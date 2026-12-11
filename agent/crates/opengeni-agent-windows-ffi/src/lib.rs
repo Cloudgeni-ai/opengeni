@@ -48,6 +48,26 @@ mod registry;
 #[allow(unsafe_code)]
 mod system_info;
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod known_folder;
+
+/// The current account's profile directory (`C:\Users\<name>`) as Windows
+/// records it, independent of the process environment.
+///
+/// `None` when Windows cannot say, and on every other platform.
+#[must_use]
+pub fn user_profile_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        known_folder::profile()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Whole-machine memory, processor-time and volume readings for the agent's
 /// metrics and capacity samples.
 ///
@@ -569,6 +589,16 @@ pub(crate) fn normalize_absolute(pixel: i32, extent: u32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn user_profile_dir_is_the_profile_windows_sets_for_the_user() {
+        let profile = user_profile_dir().expect("the shell names the user's profile");
+        assert!(profile.is_absolute());
+        if let Some(variable) = std::env::var_os("USERPROFILE") {
+            assert_eq!(profile, std::path::PathBuf::from(variable));
+        }
+    }
 
     #[cfg(windows)]
     #[test]

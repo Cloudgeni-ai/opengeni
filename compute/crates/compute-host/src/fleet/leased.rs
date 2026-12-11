@@ -89,8 +89,12 @@ impl<S: Store> Store for Leased<S> {
         self.store.fetch_image(image, path, seed).await
     }
 
-    async fn put_image(&self, path: &Path) -> Result<Option<ImageId>, EngineError> {
-        self.store.put_image(path).await
+    async fn put_image(
+        &self,
+        path: &Path,
+        over: Option<ImageId>,
+    ) -> Result<Option<ImageId>, EngineError> {
+        self.store.put_image(path, over).await
     }
 
     fn chunks(&self) -> Option<(&ChunkStore, &Arc<Lanes>)> {

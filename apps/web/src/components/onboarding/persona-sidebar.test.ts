@@ -54,7 +54,6 @@ describe("persona first run", () => {
     const everydayItems = everyday && everyday.type === "group" ? (everyday.items ?? []) : [];
     expect(everydayItems.map((item) => item.label)).toEqual([
       "Work summary",
-      "Feedback board",
       "Connect Slack, Google Drive and more",
     ]);
     expect(everydayItems.at(-1)).toMatchObject({ label: "Connect Slack, Google Drive and more" });

@@ -36,6 +36,12 @@ export type PromptCacheRequestFingerprint = {
   /** Number of history units: message content blocks, or Responses input items. */
   items: number;
   history: Array<[number, string]>;
+  /**
+   * The latest compaction summary in the history (the summary text or the
+   * provider's compaction item), when there is one. A summary that appears or
+   * changes means the history was compacted since the other request.
+   */
+  summary?: string;
 };
 
 /** What the worker observed about one model call. */
@@ -80,6 +86,15 @@ export const PROMPT_CACHE_WARM_MISS_CLASSES = [
    */
   "unobserved",
   /**
+   * Both requests were fingerprinted and the prefix was identical, but the
+   * provider served no more than the session's first call read: the prefix
+   * this session shares with other requests (tools, system prompt and any
+   * common leading items). The request reached a cache that held the shared
+   * prefix but not this session's own history, as when many sessions share
+   * one cache-routing key and the provider spreads them over its cache.
+   */
+  "shared_prefix_only",
+  /**
    * Both requests were fingerprinted, the prefix was identical and nothing
    * else explains the miss (provider eviction or routing).
    */
@@ -95,6 +110,8 @@ export type PromptCacheWarmMiss = {
   gapMs: number;
   /** For history_rewritten: the first checkpoint whose items differ. */
   divergedWithinItems?: number;
+  /** For shared_prefix_only: the cached tokens the session's first call read. */
+  sharedPrefixTokens?: number;
 };
 
 export type PromptCacheDiagnostics = PromptCacheObservation & {
@@ -110,6 +127,16 @@ export type PromptCacheCallSample = {
   connectionId: string | null;
   occurredAt: Date;
   observation: PromptCacheObservation | null;
+};
+
+/** What the session's earlier calls of the same model say about its cache. */
+export type PromptCacheSessionBaseline = {
+  /**
+   * Cached tokens the session's first call of this model read. Nothing of
+   * the session had been sent before it, so whatever it read was written by
+   * other requests: the prefix the session shares with them.
+   */
+  firstCallCachedTokens: number | null;
 };
 
 /**
@@ -144,7 +171,16 @@ function parseFingerprint(value: unknown): PromptCacheRequestFingerprint | null 
     history.push([count, digest]);
     previous = count;
   }
-  return { v: 1, tools: record.tools, system: record.system, items: record.items, history };
+  return {
+    v: 1,
+    tools: record.tools,
+    system: record.system,
+    items: record.items,
+    history,
+    ...(typeof record.summary === "string" && DIGEST.test(record.summary)
+      ? { summary: record.summary }
+      : {}),
+  };
 }
 
 function parseDropCounts(value: unknown): Record<string, number> | null {
@@ -229,10 +265,15 @@ export function firstDivergentHistoryCheckpoint(
  * anyway, so nothing the request changed cost the miss. Within it, causes the
  * request itself proves (tools, system, history) win over effects (newly
  * dropped thinking) and circumstances (account).
+ *
+ * An otherwise unexplained miss that read part of the prompt, but no more
+ * than the session's first call read, stopped at the prefix the session
+ * shares with other requests: shared_prefix_only.
  */
 export function classifyPromptCacheWarmMiss(
   previous: PromptCacheCallSample | null,
   current: PromptCacheCallSample,
+  baseline: PromptCacheSessionBaseline | null = null,
 ): PromptCacheWarmMiss | null {
   if (!previous || previous.inputTokens === null || current.inputTokens === null) return null;
   const expected = Math.min(previous.inputTokens, current.inputTokens);
@@ -253,13 +294,16 @@ export function classifyPromptCacheWarmMiss(
   // call may also be the compaction request itself, which is shorter than the
   // history built from it. A system change that compaction brings with it (on
   // Claude, leading system items of the new history join the system prompt)
-  // costs nothing beyond the history it replaced.
+  // costs nothing beyond the history it replaced. A compaction that keeps the
+  // first items (context the session restores ahead of the summary) and much
+  // of their length still shows as a summary that appeared or changed.
   if (
     current.inputTokens < previous.inputTokens * CONTEXT_REPLACED_RATIO ||
     (before &&
       after &&
       (after.items < before.items * CONTEXT_REPLACED_RATIO ||
-        firstDivergentHistoryCheckpoint(before, after) === 1))
+        firstDivergentHistoryCheckpoint(before, after) === 1 ||
+        (after.summary !== undefined && after.summary !== before.summary)))
   )
     return { class: "context_replaced", ...base };
   if (before && after) {
@@ -284,5 +328,9 @@ export function classifyPromptCacheWarmMiss(
   )
     return { class: "account_changed", ...base };
   if (!before || !after) return { class: "unobserved", ...base };
+  const cached = current.cachedTokens ?? 0;
+  const shared = baseline?.firstCallCachedTokens ?? 0;
+  if (cached > 0 && shared > 0 && cached <= shared)
+    return { class: "shared_prefix_only", ...base, sharedPrefixTokens: shared };
   return { class: "unexplained", ...base };
 }

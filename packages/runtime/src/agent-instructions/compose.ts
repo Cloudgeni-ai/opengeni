@@ -87,12 +87,6 @@ export type ComposeModularAgentInstructionsInput = {
   workspaceGovernance?: string | undefined;
   workspaceMemory?: string | undefined;
   sessionInstructions?: string | undefined;
-  /**
-   * Experiment (OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT): render the
-   * workspace- and turn-specific contract modules last and return the
-   * session-independent `stablePrefix` so a provider can cache it on its own.
-   */
-  stablePrefix?: boolean | undefined;
 };
 
 export const MODULAR_LAYER_SEPARATOR = "\n\n";
@@ -132,14 +126,11 @@ export function agentInstructionsLayerContent(
  * or resource is present. Pure and deterministic: the same configuration and
  * resources always produce the same bytes.
  */
-export function composeOperationalContract(
-  context: AgentPromptContext,
-  options: { volatileModulesLast?: boolean } = {},
-): {
+export function composeOperationalContract(context: AgentPromptContext): {
   content: string;
   modules: ModelContextInstructionModule[];
-  /** With `volatileModulesLast`: the content before the first volatile module. */
-  stableContent?: string;
+  /** The content before the first volatile module, which renders last. */
+  stableContent: string;
 } {
   const sections: Array<{ id: ModelContextInstructionModule["id"]; text: string }> = [
     { id: "base_behavior", text: renderBaseBehavior(context) },
@@ -150,8 +141,7 @@ export function composeOperationalContract(
     if (!module.applies(context)) continue;
     const text = module.render(context).trim();
     if (!text) continue;
-    if (options.volatileModulesLast && VOLATILE_CONTRACT_MODULE_IDS.has(module.id))
-      volatile.push({ id: module.id, text });
+    if (VOLATILE_CONTRACT_MODULE_IDS.has(module.id)) volatile.push({ id: module.id, text });
     else sections.push({ id: module.id, text });
   }
   const join = (parts: typeof sections) =>
@@ -160,7 +150,7 @@ export function composeOperationalContract(
   return {
     content: join(all),
     modules: all.map((section) => ({ id: section.id, chars: section.text.length })),
-    ...(options.volatileModulesLast ? { stableContent: join(sections) } : {}),
+    stableContent: join(sections),
   };
 }
 
@@ -177,7 +167,7 @@ export function composeModularAgentInstructions(input: ComposeModularAgentInstru
   layers: ModularInstructionLayer[];
   composed: string;
   /**
-   * Only with `input.stablePrefix`: the leading part of `composed` that holds
+   * The leading part of `composed` that holds
    * no workspace-, session- or turn-specific text (identity, the contract's
    * session-independent modules, then the Codemode/code-search directives when
    * no volatile module sits between, then the agent instructions, which every
@@ -185,16 +175,15 @@ export function composeModularAgentInstructions(input: ComposeModularAgentInstru
    */
   stablePrefix?: string;
 } {
-  const contract = composeOperationalContract(
-    {
-      capabilities: input.capabilities,
-      renderer: input.renderer,
-      resources: input.resources,
-      ...(input.toolAvailability ? { toolAvailability: input.toolAvailability } : {}),
-      ...(input.experiments ? { experiments: input.experiments } : {}),
-    },
-    { volatileModulesLast: input.stablePrefix === true },
-  );
+  // Workspace- and turn-specific contract modules render last, so the
+  // session-independent `stablePrefix` can be cached on its own.
+  const contract = composeOperationalContract({
+    capabilities: input.capabilities,
+    renderer: input.renderer,
+    resources: input.resources,
+    ...(input.toolAvailability ? { toolAvailability: input.toolAvailability } : {}),
+    ...(input.experiments ? { experiments: input.experiments } : {}),
+  });
   const layers: ModularInstructionLayer[] = [
     { id: "identity", title: "Identity", content: input.identity.trim(), joinBefore: "" },
     {
@@ -230,7 +219,6 @@ export function composeModularAgentInstructions(input: ComposeModularAgentInstru
     );
   }
   const composed = layers.map((layer) => `${layer.joinBefore}${layer.content}`).join("");
-  if (contract.stableContent === undefined) return { layers, composed };
   let stablePrefix = `${layers[0]!.content}${MODULAR_LAYER_SEPARATOR}${contract.stableContent}`;
   if (contract.stableContent === contract.content) {
     // Deployment-level directives whose presence follows the agent

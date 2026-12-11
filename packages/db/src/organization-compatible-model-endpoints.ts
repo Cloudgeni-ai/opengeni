@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
-import type { CompatibleModelReasoning } from "@opengeni/contracts";
+import { COMPATIBLE_MODEL_NO_API_KEY, type CompatibleModelReasoning } from "@opengeni/contracts";
 import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { type Database, withRlsContext } from "./database";
@@ -34,7 +34,7 @@ export type OrganizationCompatibleEndpoint = {
   id: string;
   status: "active" | "revoked";
   version: number;
-  /** The non-secret public HTTPS base URL, usually ending in /v1. */
+  /** The non-secret base URL, usually ending in /v1. */
   baseUrl: string;
   api: OrganizationCompatibleEndpointApi;
   label: string | null;
@@ -154,13 +154,54 @@ async function endpointRow(
   return row ?? null;
 }
 
-/** The organization's active endpoints with their active models, for its administrators. */
+/**
+ * Whether an endpoint's stored key is a real key rather than the no-key
+ * marker. Assumes a key when it can't be read, so a page never offers to add
+ * one over a key it couldn't check.
+ */
+function storedHasKey(
+  key: Uint8Array | null,
+  row: Pick<ConnectionRow, "id" | "accountId" | "credentialEncrypted">,
+): boolean {
+  if (!key || !row.credentialEncrypted) return Boolean(row.credentialEncrypted);
+  try {
+    return decryptEnvironmentValue(key, row.credentialEncrypted) !== COMPATIBLE_MODEL_NO_API_KEY;
+  } catch {
+    console.warn("compatible endpoint key could not be decrypted", {
+      organizationId: row.accountId,
+      connectionId: row.id,
+    });
+    return true;
+  }
+}
+
+/** The encryption key for reading key state; null (assume keys) when unset or malformed. */
+function keyStateKey(settings: Settings | undefined): Uint8Array | null {
+  if (!settings) return null;
+  try {
+    return environmentsEncryptionKeyBytes(settings);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The organization's active endpoints with their active models, for its
+ * administrators. With `keyState`, also whether each sends an API key
+ * (otherwise `hasKey` is null).
+ */
 export async function listOrganizationCompatibleEndpoints(
   db: Database,
   input: { organizationId: string; actorSubjectId: string },
+  options: { keyState?: Settings } = {},
 ): Promise<
-  { endpoint: OrganizationCompatibleEndpoint; models: OrganizationCompatibleEndpointModel[] }[]
+  {
+    endpoint: OrganizationCompatibleEndpoint;
+    models: OrganizationCompatibleEndpointModel[];
+    hasKey: boolean | null;
+  }[]
 > {
+  const key = keyStateKey(options.keyState);
   return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
     const rows = await scopedDb
       .select()
@@ -193,6 +234,7 @@ export async function listOrganizationCompatibleEndpoints(
     return rows.map((row) => ({
       endpoint: mapEndpoint(row),
       models: modelRows.filter((model) => model.connectionId === row.id).map(mapModel),
+      hasKey: options.keyState ? storedHasKey(key, row) : null,
     }));
   });
 }

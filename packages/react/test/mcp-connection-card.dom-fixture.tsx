@@ -4,6 +4,7 @@ import type { OpenGeniClient, CapabilityCatalogItem, ConnectionMetadata } from "
 import { OpenGeniApiError } from "@opengeni/sdk";
 import type { AppHost } from "../src/app/lib/app-host";
 import { matchingActiveMcpConnections } from "../src/mcp-connection-status";
+import { SERVICE_MARKS } from "../src/service-marks";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";
 registerDom();
 const { McpConnectionCard } = await import("../src/components/session-mcp-capability-card");
@@ -45,7 +46,8 @@ test("connection-only details finish without reading or mutating a session", asy
   const client = new Proxy(
     {
       listCapabilities: async () => ({ items: [item] }),
-      listConnections: async () => [connection],
+      // The card reads the viewer's account inventory, shared with the chat.
+      listOwnConnectionAccounts: async () => [connection],
       connectTransport: () => ({}),
     },
     {
@@ -404,8 +406,10 @@ test("a stalled connection reconciliation can close and reopen the inline card",
   try {
     await flush();
     const cardButton = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent === "Connect Example service",
+      (button) => button.getAttribute("aria-label") === "Connect Example service",
     );
+    // The title names the service; the button says only what it does.
+    expect(cardButton?.textContent).toBe("Connect");
     await actRun(() => cardButton!.click());
     await flush();
     const continueButton = [...document.querySelectorAll("button")].find(
@@ -518,7 +522,7 @@ test("a failed authorization retries with a fresh attempt", async () => {
     await flush();
     const click = async (label: string) => {
       const button = [...document.querySelectorAll("button")].find(
-        (node) => node.textContent === label,
+        (node) => (node.getAttribute("aria-label") ?? node.textContent) === label,
       );
       expect(button).toBeDefined();
       await actRun(() => button!.click());
@@ -625,7 +629,7 @@ test("changing ownership after closing a pending start uses a new idempotency ke
   try {
     await flush();
     const opener = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent === "Connect Example service",
+      (button) => button.getAttribute("aria-label") === "Connect Example service",
     );
     await actRun(() => opener!.click());
     await flush();
@@ -737,7 +741,7 @@ test("changing ownership after reopening an authorization starts a new attempt",
   try {
     await flush();
     const opener = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent === "Connect Example service",
+      (button) => button.getAttribute("aria-label") === "Connect Example service",
     );
     await actRun(() => opener!.click());
     await flush();
@@ -779,12 +783,19 @@ test("personal setup reads sender accounts without conversation grants or consen
   const personal = {
     ...item,
     connectionRef: { providerDomain: "service.example", kind: "oauth2", subjectScope: "subject" },
+    tools: [{ kind: "mcp", id: "service" }],
   };
   const client = new Proxy(
     {
       listCapabilities: async () => ({ items: [personal] }),
       listOwnConnectionAccounts: async () => [{ ...connection, subjectId: "owner" }],
-      getSession: async () => ({ tools: [], toolPolicy: { mode: "explicit" } }),
+      getSession: async () => ({
+        tools: [],
+        firstPartyMcpTools: [],
+        toolPolicy: { mode: "explicit", inheritedFromSessionId: null },
+        toolPolicyVersion: 1,
+        effectiveToolPolicy: { effectiveIds: [], mandatoryIds: [], idsTruncated: false },
+      }),
       connectTransport: () => ({}),
     },
     {
@@ -1329,6 +1340,7 @@ function conversationClient(
   const client = {
     listCapabilities: async () => ({ items: [attached] }),
     listConnections: async () => options.connections ?? [connection],
+    listOwnConnectionAccounts: async () => options.connections ?? [connection],
     getSession: async () =>
       options.session ?? {
         tools: [],
@@ -1376,6 +1388,35 @@ test("using a connection in the conversation lets the agent continue its request
     // Only after the conversation's tools were updated, and exactly once.
     expect(h.calls).toEqual(["updateSessionToolPolicy", "continueAfterCapabilitySetup"]);
     expect(h.continuations).toEqual([["workspace", "session", { capabilityId: "service" }]]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the agent's request continues once attached, even if the card goes away before it settles", async () => {
+  // The chat stops waiting on the card as soon as its tools are in the chat:
+  // a card unmounted (or still busy) after that must not leave it waiting.
+  const h = conversationClient();
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="service"
+      name="Example service"
+      returnUrl="https://host.example/"
+      onConfigured={() => new Promise<void>(() => undefined)}
+      dialogOnly
+    />,
+  );
+  try {
+    await flush();
+    const use = [...document.querySelectorAll("button.og-session-capability-primary")].find(
+      (node) => node.textContent === "Use in this conversation",
+    ) as HTMLButtonElement | undefined;
+    await actRun(() => use!.click());
+    await flush();
+    expect(h.calls).toEqual(["updateSessionToolPolicy", "continueAfterCapabilitySetup"]);
   } finally {
     await view.unmount();
   }
@@ -1599,16 +1640,16 @@ test("a reviewed service's card speaks its catalog copy and keeps the technical 
   });
   expect(plain.lead).toContain("reviewed Example REST bridge");
 
-  // Gmail's reviewed mark ships with the package. This DOM cannot load it,
-  // and a logo that fails falls back to the service's icon, not two letters.
+  // Gmail's reviewed mark ships with the package as data, so it shows even
+  // where the host serves no files.
   const gmail = await render({
     source: "built_in",
     name: "Gmail",
     metadata: { presentation: { ...presentation, icon: "mail" } },
     mcpUrl: "https://gmailmcp.googleapis.com/mcp/v1",
   });
-  expect(gmail.images.some((src) => src.endsWith("gmail.ico"))).toBe(true);
-  expect(gmail.mark).toBe("icon");
+  expect(gmail.images.some((src) => src === SERVICE_MARKS.gmail)).toBe(true);
+  expect(gmail.mark).toBe("image");
   expect(reviewed.images).toEqual([]);
 
   // A hand-added server keeps its host in the header for the person checking it.
@@ -1640,15 +1681,21 @@ test("a reviewed catalog service reads as the service; a hand-added server keeps
     await flush();
     const header = document.querySelector(".og-session-capability-header");
     const result = {
-      badge: header?.querySelector(".og-session-capability-type")?.textContent ?? null,
+      // The kind label shares the quiet line under the name; no pill beside it.
+      badge: header?.querySelector(".og-session-capability-identity span")?.textContent ?? null,
+      pills: header?.querySelectorAll(".og-session-capability-type").length ?? 0,
       provider: header?.textContent?.includes("service.example") ?? false,
     };
     await view.unmount();
     return result;
   };
   // A reviewed service shows no host on the card; a hand-added one keeps it.
-  expect(await render("library")).toEqual({ badge: null, provider: false });
-  expect(await render("manual")).toEqual({ badge: "MCP server", provider: true });
+  expect(await render("library")).toEqual({ badge: null, pills: 0, provider: false });
+  expect(await render("manual")).toEqual({
+    badge: "MCP server · service.example",
+    pills: 0,
+    provider: true,
+  });
 });
 
 test("the card asks who can use a connection only when someone else could", async () => {
@@ -2026,6 +2073,52 @@ test("after a reload a chat that already uses the connection shows it as done", 
   }
 });
 
+test("a finished card in a chat still waiting on it settles that wait once", async () => {
+  // Setup finished where no card saw it (the system browser after the card
+  // was closed, another window): the chat still waits on the card, so it
+  // would read "Waiting on you" next to a card that says Connected.
+  const h = conversationClient({
+    session: {
+      tools: [{ kind: "mcp", id: "service" }],
+      firstPartyMcpTools: [],
+      toolPolicy: { mode: "workspace_default", inheritedFromSessionId: null },
+      toolPolicyVersion: 3,
+      effectiveToolPolicy: {
+        selectedIds: [],
+        effectiveIds: ["service"],
+        mandatoryIds: [],
+        idsTruncated: false,
+      },
+      awaitingConnectionSince: "2026-12-07T10:00:00.000Z",
+    },
+  });
+  const card = (
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="service"
+      name="Example service"
+      returnUrl="https://host.example/"
+    />
+  );
+  const view = await renderComponent(card);
+  try {
+    await flush();
+    expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
+    expect(h.calls).toEqual(["continueAfterCapabilitySetup"]);
+    expect(h.continuations).toEqual([
+      ["workspace", "session", { capabilityId: "service", alreadyDone: true }],
+    ]);
+    // Later reads of the same card never ask again.
+    await view.rerender(card);
+    await flush();
+    expect(h.calls).toEqual(["continueAfterCapabilitySetup"]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("using your own login here that waits for a passkey step-up offers it, then uses the login", async () => {
   sessionStorage.clear();
   const stepUp = { required: true };
@@ -2115,3 +2208,395 @@ for (const [name, options] of [
       await view.unmount();
     }
   });
+
+/** A chat with connected personal-account connectors whose reads answer only when let go. */
+function slowChatClient(ids: readonly string[], options: { failAccounts?: number } = {}) {
+  let failAccounts = options.failAccounts ?? 0;
+  const counts = { listCapabilities: 0, listOwnConnectionAccounts: 0, getSession: 0, other: 0 };
+  const gates: (() => void)[] = [];
+  const later = <T,>(value: T) =>
+    new Promise<T>((resolve) => {
+      gates.push(() => resolve(value));
+    });
+  const items = ids.map((id) => ({
+    ...item,
+    id,
+    name: `Service ${id}`,
+    mcpUrl: `https://${id}.example/mcp`,
+    providerDomain: `${id}.example`,
+    connectionRef: { providerDomain: `${id}.example`, kind: "oauth2", subjectScope: "subject" },
+    tools: [{ kind: "mcp", id }],
+  }));
+  let accounts = ids.map((id) => ({
+    ...connection,
+    id: `account-${id}`,
+    subjectId: "user:viewer",
+    providerDomain: `${id}.example`,
+    metadata: { mcpUrl: `https://${id}.example/mcp` },
+  }));
+  const session = defaultPolicySession([...ids]);
+  const target = {
+    listCapabilities: async () => {
+      counts.listCapabilities++;
+      return await later({ items });
+    },
+    listOwnConnectionAccounts: async () => {
+      counts.listOwnConnectionAccounts++;
+      if (failAccounts > 0) {
+        failAccounts--;
+        await later(null);
+        throw new Error("Network request failed");
+      }
+      return await later(accounts);
+    },
+    getSession: async () => {
+      counts.getSession++;
+      return await later(session);
+    },
+    connectTransport: () => ({}),
+  };
+  const client = new Proxy(target, {
+    get(object, key) {
+      if (key in object) return Reflect.get(object, key);
+      // Any other read (a per-card connection list) is a request the chat didn't need.
+      return async () => {
+        counts.other++;
+        return [];
+      };
+    },
+  }) as unknown as OpenGeniClient;
+  const release = async () => {
+    while (gates.length) gates.shift()!();
+    await flush();
+  };
+  const signOut = () => {
+    accounts = accounts.map((account) => ({ ...account, status: "needs_reauth" as const }));
+  };
+  return { client, counts, release, signOut };
+}
+
+function connectCardButtons() {
+  return [...document.querySelectorAll("button")]
+    .map((node) => node.getAttribute("aria-label") ?? node.textContent ?? "")
+    .filter((text) => /^(Connect|Reconnect|Use in this conversation)/.test(text));
+}
+
+test("a connected account's card never offers Connect or Reconnect while its state is still loading", async () => {
+  const h = slowChatClient(["eleven"]);
+  const offered: string[] = [];
+  const observer = new MutationObserver(() => offered.push(...connectCardButtons()));
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="eleven"
+      name="Service eleven"
+      reconnectConnectionId="account-eleven"
+      returnUrl="https://host.example/"
+    />,
+  );
+  try {
+    // The reads are still out: a quiet card, no action and no sign-in note.
+    expect(connectCardButtons()).toEqual([]);
+    expect(document.querySelector('[data-state="pending"]')?.textContent).toContain(
+      "Checking connection…",
+    );
+    // An empty tile while checking: initials never swap for the logo later.
+    expect(document.querySelector(".og-session-capability-logo")?.getAttribute("data-mark")).toBe(
+      "blank",
+    );
+    expect(document.querySelector(".og-session-capability-note")).toBeNull();
+    await h.release();
+    expect(document.querySelector('[data-state="complete"]')?.textContent).toContain("Connected");
+    observer.takeRecords();
+    expect(offered).toEqual([]);
+  } finally {
+    observer.disconnect();
+    await view.unmount();
+  }
+});
+
+test("a chat with several connection cards reads each resource once, not once per card", async () => {
+  const ids = ["one", "two", "three", "four"];
+  const h = slowChatClient(ids);
+  const view = await renderComponent(
+    <>
+      {ids.map((id) => (
+        <McpConnectionCard
+          key={id}
+          client={h.client}
+          workspaceId="workspace"
+          sessionId="session"
+          capabilityId={id}
+          name={`Service ${id}`}
+          returnUrl="https://host.example/"
+        />
+      ))}
+    </>,
+  );
+  try {
+    await h.release();
+    expect(document.querySelectorAll('[data-state="complete"]').length).toBe(ids.length);
+    expect(h.counts).toEqual({
+      listCapabilities: 1,
+      listOwnConnectionAccounts: 1,
+      getSession: 1,
+      other: 0,
+    });
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a finished card drawn again shows Connected at once from the reads the client holds", async () => {
+  const { retainSharedQueries } = await import("../src/hooks/shared-query");
+  const h = slowChatClient(["eleven"]);
+  const stopRetaining = retainSharedQueries(h.client);
+  const card = (
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="eleven"
+      name="Service eleven"
+      returnUrl="https://host.example/"
+    />
+  );
+  try {
+    const first = await renderComponent(card);
+    await h.release();
+    expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
+    await first.unmount();
+    // Scrolled away and back, or the chat opened again: the first paint is
+    // already the finished card, and nothing is offered while it rechecks.
+    const again = await renderComponent(card);
+    try {
+      expect(document.querySelector('[data-state="complete"]')?.textContent).toContain("Connected");
+      expect(connectCardButtons()).toEqual([]);
+      await h.release();
+      expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
+    } finally {
+      await again.unmount();
+    }
+    // A reconnect card never draws Connected from retained reads before its
+    // own check, and offers nothing meanwhile.
+    const reconnect = await renderComponent(
+      <McpConnectionCard
+        client={h.client}
+        workspaceId="workspace"
+        sessionId="session"
+        capabilityId="eleven"
+        name="Service eleven"
+        reconnectConnectionId="account-eleven"
+        returnUrl="https://host.example/"
+      />,
+    );
+    try {
+      expect(connectCardButtons()).toEqual([]);
+      await h.release();
+      expect(connectCardButtons()).toEqual([]);
+    } finally {
+      await reconnect.unmount();
+    }
+  } finally {
+    stopRetaining();
+  }
+});
+
+test("a finished card follows the shared reads when its account stops working elsewhere", async () => {
+  const { fetchSharedQuery } = await import("../src/hooks/shared-query");
+  const { connectionHealthAccountsQueryKey } = await import("../src/app/lib/shared-catalog-reads");
+  const h = slowChatClient(["eleven"]);
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="eleven"
+      name="Service eleven"
+      returnUrl="https://host.example/"
+    />,
+  );
+  try {
+    await h.release();
+    expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
+    // Another view of this workspace re-reads the accounts after a sign-out.
+    h.signOut();
+    const reread = fetchSharedQuery(
+      h.client,
+      connectionHealthAccountsQueryKey("workspace"),
+      async () => await h.client.listOwnConnectionAccounts("workspace", { includeInactive: true }),
+      { fresh: true },
+    );
+    await h.release();
+    await reread;
+    await flush();
+    expect(document.querySelector('[data-state="complete"]')).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+async function failedCheckCard(h: ReturnType<typeof slowChatClient>) {
+  const offered: string[] = [];
+  const observer = new MutationObserver(() => offered.push(...connectCardButtons()));
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="eleven"
+      name="Service eleven"
+      returnUrl="https://host.example/"
+    />,
+  );
+  // Both the shared accounts read and the card's own read fail.
+  for (let round = 0; round < 4; round++) await h.release();
+  const retry = () =>
+    [...document.querySelectorAll("button")].find((node) => node.textContent === "Retry") ?? null;
+  return { offered, observer, view, retry };
+}
+
+test("a card whose first check fails offers Retry, never Connect, and recovers from the shared reads", async () => {
+  const { fetchSharedQuery } = await import("../src/hooks/shared-query");
+  const { connectionHealthAccountsQueryKey } = await import("../src/app/lib/shared-catalog-reads");
+  const h = slowChatClient(["eleven"], { failAccounts: 2 });
+  const { offered, observer, view, retry } = await failedCheckCard(h);
+  try {
+    expect(h.counts.listOwnConnectionAccounts).toBe(2);
+    expect(retry()).not.toBeNull();
+    const card = document.querySelector("section.og-session-capability-shell")!;
+    expect(card.querySelector('[role="status"]')?.textContent).toContain("Couldn");
+    // Nothing to authorize on a card that only retries.
+    expect(card.textContent).not.toContain("You choose what to authorize");
+    expect(document.querySelector('[data-state="complete"]')).toBeNull();
+    // The chat reads the same accounts again: the card rechecks from it.
+    const reread = fetchSharedQuery(
+      h.client,
+      connectionHealthAccountsQueryKey("workspace"),
+      async () => await h.client.listOwnConnectionAccounts("workspace", { includeInactive: true }),
+      { fresh: true },
+    );
+    for (let round = 0; round < 4; round++) await h.release();
+    await reread;
+    await flush();
+    expect(document.querySelector('[data-state="complete"]')?.textContent).toContain("Connected");
+    expect(retry()).toBeNull();
+    observer.takeRecords();
+    expect(offered).toEqual([]);
+  } finally {
+    observer.disconnect();
+    await view.unmount();
+  }
+});
+
+test("a card whose first check fails recovers on Retry, and a failed Retry still says it couldn't check", async () => {
+  const h = slowChatClient(["eleven"], { failAccounts: 3 });
+  const { offered, observer, view, retry } = await failedCheckCard(h);
+  try {
+    expect(retry()).not.toBeNull();
+    // The Retry fails too: still the same plain line and Retry, no setup error.
+    await actRun(() => retry()!.click());
+    for (let round = 0; round < 4; round++) await h.release();
+    expect(retry()).not.toBeNull();
+    expect(document.body.textContent).not.toContain("Connection setup could not finish");
+    await actRun(() => retry()!.click());
+    for (let round = 0; round < 4; round++) await h.release();
+    expect(document.querySelector('[data-state="complete"]')?.textContent).toContain("Connected");
+    observer.takeRecords();
+    expect(offered).toEqual([]);
+  } finally {
+    observer.disconnect();
+    await view.unmount();
+  }
+});
+
+test("a card that opens its setup at once never stays checking when its reads fail", async () => {
+  const h = slowChatClient(["eleven"], { failAccounts: 6 });
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="eleven"
+      name="Service eleven"
+      returnUrl="https://host.example/"
+      openOnMount
+    />,
+  );
+  try {
+    for (let round = 0; round < 8; round++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await h.release();
+    }
+    // The setup opened and says it couldn't load, with a way to try again.
+    expect(document.querySelector('[data-state="pending"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(
+      [...document.querySelectorAll("button")].some((node) =>
+        /Retry|Try again/.test(node.textContent ?? ""),
+      ),
+    ).toBe(true);
+    // Closed, the card still never checked: it offers Retry, never Connect.
+    await actRun(() =>
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Close connection setup"]')!
+        .click(),
+    );
+    await flush();
+    expect(connectCardButtons()).toEqual([]);
+    const card = document.querySelector("section.og-session-capability-shell")!;
+    expect([...card.querySelectorAll("button")].map((node) => node.textContent)).toEqual(["Retry"]);
+    expect(card.querySelector('[role="status"]')?.textContent).toContain("Couldn");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a reconnect card reads the accounts again, never the earlier read from before the account lapsed", async () => {
+  const { retainSharedQueries } = await import("../src/hooks/shared-query");
+  const h = slowChatClient(["eleven"]);
+  const stopRetaining = retainSharedQueries(h.client);
+  try {
+    // The chat opened and read the accounts while the account still worked.
+    const first = await renderComponent(
+      <McpConnectionCard
+        client={h.client}
+        workspaceId="workspace"
+        sessionId="session"
+        capabilityId="eleven"
+        name="Service eleven"
+        returnUrl="https://host.example/"
+      />,
+    );
+    await h.release();
+    expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
+    await first.unmount();
+    // Moments later the account stops working and the agent asks to reconnect it.
+    h.signOut();
+    const reconnect = await renderComponent(
+      <McpConnectionCard
+        client={h.client}
+        workspaceId="workspace"
+        sessionId="session"
+        capabilityId="eleven"
+        name="Service eleven"
+        reconnectConnectionId="account-eleven"
+        returnUrl="https://host.example/"
+      />,
+    );
+    try {
+      await h.release();
+      expect(document.querySelector('[data-state="complete"]')).toBeNull();
+      expect(connectCardButtons()).toEqual(["Reconnect Service eleven"]);
+      expect(h.counts.listOwnConnectionAccounts).toBe(2);
+    } finally {
+      await reconnect.unmount();
+    }
+  } finally {
+    stopRetaining();
+  }
+});

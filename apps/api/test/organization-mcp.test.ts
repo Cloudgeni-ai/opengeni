@@ -141,6 +141,19 @@ describe("organization MCP action catalog", () => {
     expect(ACTION_CATALOG.some((entry) => entry.path === path)).toBe(false);
   });
 
+  test("the direct organization Skill writer adds no agent action", () => {
+    const base = "/v1/workspaces/:workspaceId/organization-skills";
+    for (const [method, path] of [
+      ["POST", `${base}/save`],
+      ["POST", `${base}/:skillId/remove`],
+      ["PUT", `${base}/:skillId/reach`],
+    ]) {
+      expect(registeredApiRoutes()).toContainEqual(expect.objectContaining({ method, path }));
+      expect(isActionCatalogExempt(path!)).toBe(true);
+      expect(ACTION_CATALOG.some((entry) => entry.path === path)).toBe(false);
+    }
+  });
+
   test("compact UI configuration reads do not add a redundant agent action", () => {
     const path = "/v1/workspaces/:workspaceId/sessions/:sessionId";
     expect(isActionCatalogExempt(`${path}/configuration`)).toBe(true);
@@ -291,6 +304,9 @@ describe("organization MCP action catalog", () => {
         // The web app's confirmation step: an agent redeems a reset in one call.
         "POST /v1/organizations/:organizationId/codex/accounts/:accountId/reset-credits/prepare",
         "POST /v1/workspaces/:workspaceId/codex/accounts/:accountId/reset-credits/prepare",
+        // A person's own instructions: agents change them under the Instructions learning mode.
+        "PUT /v1/workspaces/:workspaceId/personal-instructions",
+        "POST /v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action",
       ].sort(),
     );
     // Every rule still names a real action.
@@ -426,6 +442,51 @@ describe("organization MCP server", () => {
       }
     },
   );
+
+  test("organization Insights forwards the inventory page and opaque next cursor unchanged", async () => {
+    const automationCursor = `${workspaceId}.${organizationId}`;
+    const body = {
+      automations: [
+        {
+          id: organizationId,
+          name: "Zero-run task",
+          workspaceId,
+          workspaceName: "Example",
+          fires: 0,
+          triggerKind: "clock",
+          status: "active",
+          ownerSubjectId: null,
+          createdByKind: "subject",
+          chatId: null,
+          lastRunAt: null,
+          recent: {
+            "24h": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "7d": { runs: 0, failures: 0, providerCostMicros: 0 },
+            "30d": { runs: 0, failures: 0, providerCostMicros: 0 },
+          },
+        },
+      ],
+      automationNextCursor: automationCursor,
+    };
+    const { client, call, seen } = await connect(person(readOnly), () => Response.json(body));
+    try {
+      const result = await call("opengeni_action_call", {
+        id: "getOrganizationInsightsUsage",
+        pathParameters: { accountId: organizationId },
+        query: { automationCursor, limit: 50 },
+      });
+      expect(result).toEqual({ isError: false, value: { status: 200, body } });
+      expect(new URL(seen[0]!.url).searchParams.get("automationCursor")).toBe(automationCursor);
+      expect(verifiedDelegatedHumanAuthorizationForRequest(seen[0]!)).toEqual({
+        organizationId,
+        subjectId,
+        permissions: readOnly.permissions,
+        workspaceScope: readOnly.workspaceScope,
+      });
+    } finally {
+      await client.close();
+    }
+  });
 
   test.each(insightsRoutes)(
     "%s forwards route denial without substituting the requested scope for caller authority",
@@ -826,7 +887,13 @@ describe("organization MCP action inputs", () => {
     expect(byId("steerMessage").request).toEqual(["SteerSessionMessageRequest"]);
     expect(byId("saveWorkspaceSkill").request).toEqual(["SaveWorkspaceSkillRequest"]);
     expect(byId("removeWorkspaceSkill").request).toEqual(["RemoveWorkspaceSkillRequest"]);
-    expect(byId("listScheduledTasks").query).toEqual(["agentId", "limit", "offset", "sessionId"]);
+    expect(byId("listScheduledTasks").query).toEqual([
+      "agentId",
+      "include",
+      "limit",
+      "offset",
+      "sessionId",
+    ]);
     expect(byId("listWorkspaceSkills").query).toEqual(expect.arrayContaining(["cursor", "limit"]));
   });
 
@@ -1054,7 +1121,7 @@ describe("organization MCP action inputs", () => {
       const list = (await call("opengeni_action_describe", { id: "listScheduledTasks" })).value as {
         queryParameters?: string[];
       };
-      expect(list.queryParameters).toEqual(["agentId", "limit", "offset", "sessionId"]);
+      expect(list.queryParameters).toEqual(["agentId", "include", "limit", "offset", "sessionId"]);
     } finally {
       await client.close();
     }

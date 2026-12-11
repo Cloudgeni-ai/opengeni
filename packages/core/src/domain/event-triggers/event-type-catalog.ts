@@ -144,6 +144,46 @@ const TAILSCALE_TYPES: CatalogEntry[] = [
 ];
 
 /**
+ * An Azure Monitor event is the whole common alert schema body, so its fields
+ * sit under the body's own `data`: `data.data.essentials.severity`.
+ */
+const AZURE_MONITOR_ALERT_FIELDS: Array<[string, string]> = [
+  ["data.data.essentials.alertRule", "The alert rule's name"],
+  ["data.data.essentials.severity", "Sev0 (most severe) to Sev4"],
+  [
+    "data.data.essentials.signalType",
+    "Metric, Log, Activity Log, or ActivityLog (Service Health alerts); use in to match both activity log spellings",
+  ],
+  [
+    "data.data.essentials.monitoringService",
+    "What raised the alert, such as Platform, Log Alerts V2 or ServiceHealth",
+  ],
+  [
+    "data.data.essentials.alertTargetIDs",
+    "The affected resources' Azure IDs; contains matches one whole ID, spelled as Azure sends it",
+  ],
+  [
+    "data.data.essentials.configurationItems",
+    "The affected resources' names; contains matches one whole name",
+  ],
+  ["data.data.essentials.description", "The alert rule's description"],
+];
+
+const AZURE_MONITOR_TYPES: CatalogEntry[] = [
+  {
+    type: "Fired",
+    description: "An alert fired: its rule's condition was met",
+    fields: AZURE_MONITOR_ALERT_FIELDS,
+  },
+  {
+    type: "Resolved",
+    description:
+      "An alert resolved: its condition cleared. Alerts that keep no state, such as activity log alerts, never send it",
+    fields: AZURE_MONITOR_ALERT_FIELDS,
+  },
+];
+
+/**
  * The documented types of apps a custom webhook preset fills in, keyed by the
  * format's `preset`. A custom source without a known preset lists the types it
  * actually received.
@@ -152,7 +192,11 @@ const PRESET_CATALOG: Record<string, CatalogEntry[]> = {
   linear: LINEAR_TYPES,
   sentry: SENTRY_TYPES,
   tailscale: TAILSCALE_TYPES,
+  "azure-monitor": AZURE_MONITOR_TYPES,
 };
+
+/** The presets whose types are documented: each needs plain names for its types. */
+export const DOCUMENTED_WEBHOOK_PRESETS: readonly string[] = Object.keys(PRESET_CATALOG);
 
 function descriptor(entry: CatalogEntry): EventTypeDescriptor {
   return {

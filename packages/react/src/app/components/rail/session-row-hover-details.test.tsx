@@ -38,6 +38,8 @@ const activeControl: SessionListEntry["effectiveControl"] = {
   settlement: null,
 };
 
+const scheduler = { kind: "service", subjectId: "scheduler" } as const;
+
 function entry(overrides: Partial<SessionListEntry> = {}): SessionListEntry {
   return {
     id: "00000000-0000-4000-8000-000000000001",
@@ -126,7 +128,7 @@ describe("SessionRowHoverDetails", () => {
     expect(text).not.toContain("2 failed");
     expect(text).not.toContain("0 queued");
     expect(text).toContain("Maja Berg");
-    expect(text).toContain("Updated 4 min ago");
+    expect(text).toContain("Updated 4\u00a0min ago");
     expect(text).toContain(
       `Created ${formatAbsoluteTime(minutesAgo(180), { now: NOW }).replace("Today", "today")}`,
     );
@@ -268,9 +270,9 @@ describe("SessionRowHoverDetails", () => {
   });
 
   test("automation and Site origins appear when relevant", () => {
-    expect(render(entry({ scheduledTaskId: "task-1" })).textContent).toContain(
-      "Started by an automation",
-    );
+    expect(
+      render(entry({ scheduledTaskId: "task-1", createdBy: scheduler })).textContent,
+    ).toContain("Started by an automation");
     expect(render(entry({ hasSchedules: true })).textContent).toContain("On a schedule");
     expect(render(entry({ hasSchedules: true, hasUpcomingSchedules: true })).textContent).toContain(
       "On a schedule",
@@ -281,6 +283,7 @@ describe("SessionRowHoverDetails", () => {
       render(
         entry({
           scheduledTaskId: "task-1",
+          createdBy: scheduler,
           hasSchedules: true,
           hasUpcomingSchedules: true,
           waitingForEvents: true,
@@ -302,7 +305,7 @@ describe("SessionRowHoverDetails", () => {
           },
         }),
       ).textContent,
-    ).toContain("Waiting for pull_request.opened from GitHub");
+    ).toContain("Waiting for “Pull request opened” from GitHub");
     // A paused schedule, or a one-time schedule whose time passed, is not upcoming.
     expect(
       render(entry({ hasSchedules: true, hasUpcomingSchedules: false })).textContent,

@@ -16,6 +16,16 @@ import {
   SandboxChannelAService,
 } from "@opengeni/runtime/sandbox";
 import { checkoutSkillDirectory } from "../src/activities/agent-turn/skill-transfer";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 const execFileAsync = promisify(execFile);
 const enabled = process.env.OPENGENI_SKILL_CHECKOUT_LIVE === "1";
@@ -61,6 +71,7 @@ test.skipIf(!enabled)(
       {
         sessionId: "skill-checkout-live",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "docker",
         environment: {},
       },

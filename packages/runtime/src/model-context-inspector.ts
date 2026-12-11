@@ -6,10 +6,17 @@ import type {
   ModelContextSkill,
   ModelContextSnapshot,
   ModelContextTool,
+  EstimatedContextPart,
+  SessionContextPartId,
 } from "@opengeni/contracts";
-import { MODEL_CONTEXT_SNAPSHOT_VERSION } from "@opengeni/contracts";
+import {
+  MODEL_CONTEXT_SNAPSHOT_VERSION,
+  readSkillCatalogContext,
+  SKILL_CATALOG_CONTEXT_PREFIX,
+} from "@opengeni/contracts";
 import { estimateTextTokens } from "./context-compaction";
-import { lazyToolRuntimeForAgent } from "./lazy-tool-transport";
+import { lazyToolRuntimeForAgent, TOOL_SEARCH_NAME } from "./lazy-tool-transport";
+import { isToolDisclosureText } from "./provider-history-adapter";
 import type { EffectiveSkillSelection } from "./runtime-skills";
 
 export type PersistentAgentInstructionLayerDraft = {
@@ -31,11 +38,8 @@ function contextTextEstimate(value: unknown, serialized?: string): number | null
     if (!part || typeof part !== "object") return false;
     const record = part as Record<string, unknown>;
     if (typeof record.encrypted_content === "string") return true;
-    if (
-      ["input_image", "image_url", "input_audio", "input_file", "compaction"].includes(
-        String(record.type),
-      )
-    )
+    const type = String(record.type);
+    if (IMAGE_PART_TYPES.has(type) || DOCUMENT_PART_TYPES.has(type) || type === "compaction")
       return true;
     return Object.values(record).some(containsNonText);
   };
@@ -48,7 +52,7 @@ function contextTextEstimate(value: unknown, serialized?: string): number | null
   );
 }
 
-export function buildProviderRequestSnapshot(input: {
+type ProviderRequestSnapshotInput = {
   provider: string;
   body: string | null;
   unavailableReason?: string;
@@ -62,7 +66,31 @@ export function buildProviderRequestSnapshot(input: {
    */
   persistentLayers?: readonly PersistentAgentInstructionLayerDraft[];
   genesisTitleDirective?: string;
-}): ModelContextSnapshot {
+};
+
+/** Estimated parts of one provider request; see `ModelContextUsageSummary`. */
+export type ModelContextParts = EstimatedContextPart[];
+
+/** What the capture of one provider request carries beside its snapshot. */
+export type ModelVisibleContextCapture = {
+  /** Null when the request body is unavailable or cannot be broken down. */
+  contextParts: ModelContextParts | null;
+};
+
+export function buildProviderRequestSnapshot(
+  input: ProviderRequestSnapshotInput,
+): ModelContextSnapshot {
+  return buildProviderRequestCapture(input).snapshot;
+}
+
+/**
+ * The snapshot of one provider request and the content-free breakdown of its
+ * context, both from the one parse of the body.
+ */
+export function buildProviderRequestCapture(input: ProviderRequestSnapshotInput): {
+  snapshot: ModelContextSnapshot;
+  contextParts: ModelContextParts | null;
+} {
   let body = input.body;
   let unavailableReason = input.unavailableReason;
   let payload: Record<string, unknown> = {};
@@ -110,7 +138,7 @@ export function buildProviderRequestSnapshot(input: {
     ? sectionLayers
     : [];
   const toolsTokens = parts.find((part) => part.key === "tools")?.estimatedTokens ?? 0;
-  return {
+  const snapshot: ModelContextSnapshot = {
     version: MODEL_CONTEXT_SNAPSHOT_VERSION,
     source: "model_request",
     capturedAt: new Date().toISOString(),
@@ -133,6 +161,322 @@ export function buildProviderRequestSnapshot(input: {
       parts,
     },
   };
+  let contextParts: ModelContextParts | null = null;
+  try {
+    contextParts =
+      body === null
+        ? null
+        : providerRequestContextParts({
+            payload,
+            parts,
+            layers: wireInstructions ? layers : chatSystemLayers(payload, input),
+            anthropicInstructionsTokens: anthropic ? instructionsTokens : null,
+          });
+  } catch {
+    // An unexpected body shape leaves the breakdown unknown, never the snapshot.
+  }
+  return { snapshot, contextParts };
+}
+
+/**
+ * Chat Completions carry the agent instructions as the leading system
+ * message; its layers give the breakdown its skills share. Breakdown only:
+ * the snapshot's layers are unchanged.
+ */
+function chatSystemLayers(
+  payload: Record<string, unknown>,
+  input: Pick<ProviderRequestSnapshotInput, "persistentLayers" | "genesisTitleDirective">,
+): ModelContextInstructionLayer[] {
+  const first = Array.isArray(payload.messages) ? payload.messages[0] : undefined;
+  if (!first || typeof first !== "object" || !input.persistentLayers?.length) return [];
+  const record = first as Record<string, unknown>;
+  if (record.role !== "system" && record.role !== "developer") return [];
+  const text = messageText(record);
+  if (!text) return [];
+  const layers = splitCapturedInstructions({
+    persistentLayers: input.persistentLayers,
+    capturedInstructions: text,
+    genesisTitleDirective: input.genesisTitleDirective ?? "",
+  });
+  return layers.some((layer) => layer.id !== "sent_system_instructions") ? layers : [];
+}
+
+/** Request settings, not context: they are not input tokens of the request. */
+const PROVIDER_REQUEST_SETTING_KEYS = new Set([
+  "model",
+  "stream",
+  "stream_options",
+  "store",
+  "temperature",
+  "top_p",
+  "top_k",
+  "max_output_tokens",
+  "max_tokens",
+  "max_completion_tokens",
+  "reasoning",
+  "reasoning_effort",
+  "thinking",
+  "include",
+  "text",
+  "metadata",
+  "prompt_cache_key",
+  "prompt_cache_retention",
+  "safety_identifier",
+  "service_tier",
+  "tool_choice",
+  "parallel_tool_calls",
+  "truncation",
+  "user",
+  "stop",
+  "stop_sequences",
+  "context_management",
+  "output_config",
+  "response_format",
+  "seed",
+  "n",
+]);
+
+const SKILL_LAYER_IDS = new Set<ModelContextInstructionLayerId>([
+  "skill_catalog",
+  "builtin_skills",
+]);
+const FILE_PART_TYPES = new Set(["input_image", "input_file", "image_url", "image", "document"]);
+const IMAGE_PART_TYPES = new Set(["input_image", "image_url", "image", "input_audio"]);
+const DOCUMENT_PART_TYPES = new Set(["input_file", "document"]);
+/**
+ * Nominal sizes of what cannot be measured locally. Providers count images
+ * by resolution and documents by pages, neither of which the body states;
+ * these are typical sizes, and the provider's total then scales every part.
+ */
+const NOMINAL_IMAGE_TOKENS = 1_000;
+const NOMINAL_DOCUMENT_TOKENS = 2_000;
+/** Base64 ciphertext of reasoning or compaction: about 0.75 bytes per character, 4 bytes per token. */
+const ENCRYPTED_CHARACTERS_PER_TOKEN = 5;
+
+/**
+ * A size for an item the text estimate cannot measure: its text at the usual
+ * rate, images and documents at a nominal size, encrypted content by length.
+ */
+function nominalContextTokens(value: unknown, depth = 0): number {
+  // The same text rate as measured items, so non-English text is not undercounted.
+  if (typeof value === "string") return estimateTextTokens(value);
+  if (depth > 12 || !value || typeof value !== "object") return 0;
+  if (Array.isArray(value))
+    return value.reduce<number>((sum, part) => sum + nominalContextTokens(part, depth + 1), 0);
+  const record = value as Record<string, unknown>;
+  const type = String(record.type);
+  if (IMAGE_PART_TYPES.has(type)) return NOMINAL_IMAGE_TOKENS;
+  if (DOCUMENT_PART_TYPES.has(type)) return NOMINAL_DOCUMENT_TOKENS;
+  let total = 0;
+  for (const [key, child] of Object.entries(record)) {
+    if (key === "type") continue;
+    total +=
+      key === "encrypted_content" && typeof child === "string"
+        ? Math.ceil(child.length / ENCRYPTED_CHARACTERS_PER_TOKEN)
+        : nominalContextTokens(child, depth + 1);
+  }
+  return total;
+}
+
+function containsFilePart(value: unknown, depth = 0): boolean {
+  if (depth > 4 || !value || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some((part) => containsFilePart(part, depth + 1));
+  const record = value as Record<string, unknown>;
+  if (FILE_PART_TYPES.has(String(record.type))) return true;
+  return Array.isArray(record.content) && containsFilePart(record.content, depth + 1);
+}
+
+function isToolResultItem(record: Record<string, unknown>): boolean {
+  const type = typeof record.type === "string" ? record.type : "";
+  if (type.endsWith("_output") || type === "mcp_call" || record.role === "tool") return true;
+  // Anthropic Messages: a user message carrying the tool results.
+  return (
+    Array.isArray(record.content) &&
+    record.content.some(
+      (block) =>
+        !!block &&
+        typeof block === "object" &&
+        (block as { type?: unknown }).type === "tool_result",
+    )
+  );
+}
+
+function messageText(record: Record<string, unknown>): string {
+  if (typeof record.content === "string") return record.content;
+  if (!Array.isArray(record.content)) return "";
+  const first = record.content[0] as { text?: unknown } | undefined;
+  return typeof first?.text === "string" ? first.text : "";
+}
+
+/** Call ids of the generic tool search, whose results carry tool definitions. */
+function toolSearchCallIds(items: readonly unknown[]): Set<string> {
+  const ids = new Set<string>();
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    // Responses
+    if (
+      record.type === "function_call" &&
+      record.name === TOOL_SEARCH_NAME &&
+      typeof record.call_id === "string"
+    )
+      ids.add(record.call_id);
+    // Chat Completions
+    if (Array.isArray(record.tool_calls))
+      for (const call of record.tool_calls as { id?: unknown; function?: { name?: unknown } }[])
+        if (call?.function?.name === TOOL_SEARCH_NAME && typeof call.id === "string")
+          ids.add(call.id);
+  }
+  return ids;
+}
+
+/** Items that load tool definitions into the conversation, rather than a tool's result. */
+function isToolLoadItem(record: Record<string, unknown>, searchCallIds: Set<string>): boolean {
+  if (record.type === "tool_search_output") return true;
+  if (
+    (record.type === "function_call_output" && searchCallIds.has(String(record.call_id))) ||
+    (record.role === "tool" && searchCallIds.has(String(record.tool_call_id)))
+  )
+    return true;
+  return (
+    (record.role === "developer" || record.role === "system") &&
+    isToolDisclosureText(messageText(record))
+  );
+}
+
+function historyItemPart(
+  item: unknown,
+  index: number,
+  searchCallIds: Set<string>,
+): SessionContextPartId {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return "conversation";
+  const record = item as Record<string, unknown>;
+  if (readSkillCatalogContext(record) !== null) return "skills";
+  if (isToolLoadItem(record, searchCallIds)) return "tools";
+  if (isToolResultItem(record)) return "tool_results";
+  // Chat Completions carry the instructions as the leading system message.
+  if (index === 0 && (record.role === "system" || record.role === "developer"))
+    return "instructions";
+  if (containsFilePart(record)) return "files";
+  return "conversation";
+}
+
+/**
+ * Whether the model leaves reasoning from earlier turns (before the latest
+ * user message) out of its context. OpenAI renders it only with
+ * `reasoning.context: "all_turns"`, the default from GPT-5.6 on; earlier
+ * reasoning models default to the current turn. Unknown models count it.
+ */
+function dropsEarlierTurnReasoning(payload: Record<string, unknown>): boolean {
+  const context = (payload.reasoning as { context?: unknown } | null | undefined)?.context;
+  if (context === "all_turns") return false;
+  if (context === "current_turn") return true;
+  const model = typeof payload.model === "string" ? payload.model : "";
+  return /^(?:o\d+|gpt-5(?:\.[0-5])?)(?:-|$)/i.test(model.slice(model.lastIndexOf("/") + 1));
+}
+
+function lastUserMessageIndex(items: readonly unknown[]): number {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const record = items[index] as Record<string, unknown> | null;
+    if (
+      record &&
+      typeof record === "object" &&
+      record.role === "user" &&
+      (record.type === undefined || record.type === "message")
+    )
+      return index;
+  }
+  return -1;
+}
+
+/**
+ * Break one provider request down by what its context is spent on, from the
+ * estimates the snapshot already holds. Content-free; null when the request
+ * continues server-side state this body does not carry. An item the text
+ * estimate cannot measure gets a nominal size (see `nominalContextTokens`).
+ */
+export function providerRequestContextParts(input: {
+  payload: Record<string, unknown>;
+  parts: readonly {
+    key: string;
+    estimatedTokens: number | null;
+    itemEstimatedTokens?: readonly (number | null)[];
+  }[];
+  layers: readonly Pick<ModelContextInstructionLayer, "id" | "estimatedTokens">[];
+  /** Estimated tokens of an Anthropic `system`'s agent instructions, when the body is one. */
+  anthropicInstructionsTokens: number | null;
+}): ModelContextParts | null {
+  const { payload } = input;
+  if (
+    (payload.previous_response_id !== undefined && payload.previous_response_id !== null) ||
+    (payload.conversation !== undefined && payload.conversation !== null)
+  )
+    return null;
+  const totals = new Map<SessionContextPartId, number>();
+  const add = (id: SessionContextPartId, tokens: number | null, value: unknown) => {
+    const estimate = tokens ?? nominalContextTokens(value);
+    totals.set(id, (totals.get(id) ?? 0) + Math.max(0, estimate));
+  };
+  const skillLayerTokens = input.layers
+    .filter((layer) => SKILL_LAYER_IDS.has(layer.id))
+    .reduce((sum, layer) => sum + layer.estimatedTokens, 0);
+  let skillsSplit = false;
+  const splitInstructions = (tokens: number) => {
+    // The skill layers are in one instructions block per request.
+    const skills = skillsSplit ? 0 : Math.min(tokens, skillLayerTokens);
+    skillsSplit = true;
+    add("instructions", tokens - skills, null);
+    if (skills > 0) add("skills", skills, null);
+  };
+  for (const part of input.parts) {
+    const value = payload[part.key];
+    if (PROVIDER_REQUEST_SETTING_KEYS.has(part.key) || part.key === "previous_response_id")
+      continue;
+    if (part.key === "instructions") {
+      splitInstructions(part.estimatedTokens ?? nominalContextTokens(value));
+    } else if (part.key === "system") {
+      // Anthropic: the agent instructions, then history folded into `system`.
+      const total = part.estimatedTokens ?? nominalContextTokens(value);
+      const instructions = Math.min(total, input.anthropicInstructionsTokens ?? 0);
+      const catalog = Math.min(
+        total - instructions,
+        (Array.isArray(value) ? value : []).reduce<number>((sum, block) => {
+          const text = (block as { text?: unknown } | null)?.text;
+          return typeof text === "string" && text.startsWith(SKILL_CATALOG_CONTEXT_PREFIX)
+            ? sum + estimateTextTokens(text)
+            : sum;
+        }, 0),
+      );
+      splitInstructions(instructions);
+      if (catalog > 0) add("skills", catalog, null);
+      if (total - instructions - catalog > 0)
+        add("conversation", total - instructions - catalog, null);
+    } else if (part.key === "tools") {
+      add("tools", part.estimatedTokens, value);
+    } else if ((part.key === "input" || part.key === "messages") && Array.isArray(value)) {
+      const searchCallIds = toolSearchCallIds(value);
+      const currentTurnStart =
+        part.key === "input" && dropsEarlierTurnReasoning(payload)
+          ? lastUserMessageIndex(value)
+          : -1;
+      value.forEach((item, index) => {
+        if (index < currentTurnStart && (item as { type?: unknown } | null)?.type === "reasoning")
+          return;
+        const id = historyItemPart(item, index, searchCallIds);
+        const tokens = part.itemEstimatedTokens?.[index] ?? null;
+        // Chat Completions: the leading system message holds the skill catalog layers too.
+        if (id === "instructions") splitInstructions(tokens ?? nominalContextTokens(item));
+        else add(id, tokens, item);
+      });
+    } else if (part.key === "input" && typeof value === "string") {
+      add("conversation", part.estimatedTokens, value);
+    } else {
+      add("other", part.estimatedTokens, value);
+    }
+  }
+  return [...totals.entries()]
+    .filter(([, estimatedTokens]) => estimatedTokens > 0)
+    .map(([id, estimatedTokens]) => ({ id, estimatedTokens }));
 }
 
 /**

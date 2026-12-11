@@ -8,8 +8,8 @@ import type {
   SandboxBackend,
 } from "@opengeni/contracts";
 import {
-  paidSandboxPlanLimit,
-  sandboxFleetLimits,
+  sandboxComputePolicy,
+  sandboxPlanLimitForStanding,
   sandboxLifecycleTransitionWaitMs,
   sandboxPlanLimits,
   settingsForSandboxPlanTier,
@@ -42,7 +42,6 @@ import {
   releaseLeaseHolder,
   resolveSandboxComputeStanding,
   sandboxOrganizationBoxLimitMessage,
-  sandboxPlanLimitFor,
   touchLeaseHolder,
   updateRigChangeStatus,
   SandboxCheckpointArtifactRegistrationConflictError,
@@ -464,11 +463,11 @@ export async function assertRigVerificationComputeAdmitted(
 ): Promise<void> {
   if (settings.sandboxBackend === "selfhosted") return;
   const limits = sandboxPlanLimits(settings);
+  const plans = { subscriptionPlansEnabled: settings.subscriptionPlansEnabled };
   let closed = false;
   try {
-    const standing = await resolveStanding(db, { accountId, limits });
-    const tierLimit = sandboxPlanLimitFor(limits, standing.tier);
-    const limit = standing.paidHistory ? paidSandboxPlanLimit(tierLimit) : tierLimit;
+    const standing = await resolveStanding(db, { accountId, limits, ...plans });
+    const limit = sandboxPlanLimitForStanding(limits, standing, plans);
     closed = limit.runningBoxesPerOrganization === 0;
   } catch {
     return;
@@ -648,9 +647,7 @@ export async function runWithOwnedRigVerificationSandbox<T>(
       // A verification box is a box of the organization like any other: the
       // plan, standing and fleet bounds apply (a held or denied organization
       // gets none, Free shares its running boxes).
-      sandboxPlanLimits: sandboxPlanLimits(input.settings),
-      subscriptionPlansEnabled: input.settings.subscriptionPlansEnabled,
-      sandboxFleetLimits: sandboxFleetLimits(input.settings),
+      computePolicy: sandboxComputePolicy(input.settings),
     });
     // The organization already runs as many boxes as its plan allows. No
     // holder exists and no box was created; the run fails with a clear
@@ -692,11 +689,7 @@ export async function runWithOwnedRigVerificationSandbox<T>(
       dependencies.establish(boxSettings, null, {
         sessionId: `${input.sessionIdPrefix}-${holderId}`,
         recovery: "create-or-restore",
-        createIdentity: {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sandboxGroupId,
-        },
+        admission: lease.createAdmission,
         environment: {},
         onSandboxCreated: async (created) => {
           // Retain the exact handle before the durable write. If registration

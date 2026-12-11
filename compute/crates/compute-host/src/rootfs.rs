@@ -82,7 +82,7 @@ pub async fn build(args: BuildArgs) -> anyhow::Result<()> {
                 // host on its own keeps them; a fleet's service builds its
                 // images on its hosts, which keep pointers in the service.
                 chunked.check_pointers().await?;
-                chunked.put_rootfs(&args.output).await?
+                chunked.put_rootfs(&args.output, None).await?
             }
             None => Directory::new(store).put_rootfs(&args.output).await?,
         },

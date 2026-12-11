@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { MCP_DESTINATION_CONNECTION_ERRORS } from "@opengeni/contracts";
+import { MCP_DESTINATION_CONNECTION_ERRORS, mcpSetupConnectionError } from "@opengeni/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { OpenGeniApiError } from "@opengeni/sdk";
@@ -156,9 +156,11 @@ describe("catalog connected accounts", () => {
       <CatalogConnectedAccounts
         item={item}
         connections={[
-          account({ status: "error", lastError: MCP_DESTINATION_CONNECTION_ERRORS.unresolvable }),
+          // Setup keeps an account whose address failed active and retries it.
+          account({ status: "active", lastError: MCP_DESTINATION_CONNECTION_ERRORS.unresolvable }),
           account({ status: "error", lastError: "raw provider diagnostic" }),
           account({ status: "active" }),
+          account({ status: "revoked", lastError: MCP_DESTINATION_CONNECTION_ERRORS.blocked }),
         ]}
       />,
     );
@@ -169,6 +171,29 @@ describe("catalog connected accounts", () => {
       ),
     ).toHaveLength(1);
     expect(view.container.textContent).not.toContain("raw provider diagnostic");
+    expect(view.container.textContent).not.toContain(MCP_DESTINATION_CONNECTION_ERRORS.blocked);
+    await view.unmount();
+  });
+
+  test("says what the server answered the last time its tools failed to load, and when it was last tried", async () => {
+    const failed = mcpSetupConnectionError(503);
+    const view = await render(
+      <CatalogConnectedAccounts
+        item={item}
+        connections={[
+          account({ status: "active", lastError: failed, lastUsedAt: "2026-10-04T00:00:00Z" }),
+          account({ status: "active" }),
+          // Only the saved diagnostic text is shown, never arbitrary errors.
+          account({ status: "active", lastError: "Couldn’t load its tools: secret (HTTP 503)." }),
+        ]}
+      />,
+    );
+    const rows = [...view.container.querySelectorAll("li")];
+    const affected = rows.filter((row) => row.textContent?.includes(failed));
+    expect(affected).toHaveLength(1);
+    expect(affected[0]?.textContent).toContain(`${failed} Last tried `);
+    expect(affected[0]?.querySelector("time")).not.toBeNull();
+    expect(view.container.textContent).not.toContain("secret");
     await view.unmount();
   });
 

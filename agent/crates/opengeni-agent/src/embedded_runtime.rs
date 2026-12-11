@@ -25,6 +25,16 @@ const COMPUTER_NATIVE: &[u8] = include_bytes!(env!("OPENGENI_EMBEDDED_COMPUTER_N
 #[cfg(opengeni_embedded_cua)]
 const CUA_RUNTIME: &[(&str, &[u8])] = &include!(env!("OPENGENI_EMBEDDED_CUA_RUNTIME"));
 
+/// Linux runtimes carry the static pasta managed browsers reach the network
+/// through (`agent/vendor/pasta`), with its license notice. The names match
+/// `build.rs`, which digests them under these names.
+#[cfg(opengeni_embedded_pasta)]
+const PASTA: &[u8] = include_bytes!(env!("OPENGENI_EMBEDDED_PASTA"));
+#[cfg(opengeni_embedded_pasta)]
+const PASTA_NOTICE: &[u8] = include_bytes!(env!("OPENGENI_EMBEDDED_PASTA_NOTICE"));
+#[cfg(opengeni_embedded_pasta)]
+const PASTA_NOTICE_FILE: &str = "pasta-NOTICE.txt";
+
 #[cfg(opengeni_embedded_runtime)]
 mod digests {
     include!(concat!(env!("OUT_DIR"), "/embedded_runtime_digests.rs"));
@@ -85,6 +95,21 @@ pub fn materialize(config_dir: &Path) -> PlatformResult<Option<PathBuf>> {
                 companion_name(crate::browser_sidecar::COMPUTER_NATIVE_FILE),
                 COMPUTER_NATIVE,
                 &digests::COMPUTER_NATIVE_DIGEST,
+            ),
+        ] {
+            materialize_executable(&directory.join(name), bytes, digest)?;
+        }
+        #[cfg(opengeni_embedded_pasta)]
+        for (name, bytes, digest) in [
+            (
+                crate::browser_sidecar::PASTA_FILE,
+                PASTA,
+                &digests::PASTA_DIGEST,
+            ),
+            (
+                PASTA_NOTICE_FILE,
+                PASTA_NOTICE,
+                &digests::PASTA_NOTICE_DIGEST,
             ),
         ] {
             materialize_executable(&directory.join(name), bytes, digest)?;
@@ -160,17 +185,28 @@ fn is_generation_name(name: &std::ffi::OsStr) -> bool {
 /// The generation the embedded bytes name, as `build.rs` computes it.
 #[cfg(all(test, opengeni_embedded_runtime))]
 fn runtime_digest() -> String {
+    #[allow(dead_code)]
+    fn named(hasher: &mut blake3::Hasher, name: &str, bytes: &[u8]) {
+        hasher.update(&(name.len() as u64).to_le_bytes());
+        hasher.update(name.as_bytes());
+        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
     let mut hasher = blake3::Hasher::new();
     for bytes in [BROWSERD, COMPUTER_NATIVE] {
         hasher.update(&(bytes.len() as u64).to_le_bytes());
         hasher.update(bytes);
     }
+    #[cfg(opengeni_embedded_pasta)]
+    for (name, bytes) in [
+        (crate::browser_sidecar::PASTA_FILE, PASTA),
+        (PASTA_NOTICE_FILE, PASTA_NOTICE),
+    ] {
+        named(&mut hasher, name, bytes);
+    }
     #[cfg(opengeni_embedded_cua)]
     for (name, bytes) in CUA_RUNTIME {
-        hasher.update(&(name.len() as u64).to_le_bytes());
-        hasher.update(name.as_bytes());
-        hasher.update(&(bytes.len() as u64).to_le_bytes());
-        hasher.update(bytes);
+        named(&mut hasher, name, bytes);
     }
     hasher.finalize().to_hex().to_string()
 }
@@ -290,6 +326,28 @@ mod tests {
             COMPUTER_NATIVE
         );
         assert_eq!(materialize(root.path()).expect("replay"), Some(browserd));
+    }
+
+    /// A Linux runtime writes out its own pasta beside browserd, where the
+    /// browser controller finds it, with the license notice beside it.
+    #[cfg(opengeni_embedded_pasta)]
+    #[test]
+    fn materializes_pasta_and_its_notice_beside_browserd() {
+        let root = tempfile::tempdir().expect("runtime root");
+        let browserd = materialize(root.path())
+            .expect("materialize runtime")
+            .expect("embedded runtime");
+        let directory = browserd.parent().expect("runtime directory");
+        let pasta = directory.join(crate::browser_sidecar::PASTA_FILE);
+        assert_eq!(std::fs::read(&pasta).expect("pasta"), PASTA);
+        assert_eq!(
+            std::fs::read(directory.join(PASTA_NOTICE_FILE)).expect("notice"),
+            PASTA_NOTICE
+        );
+        assert_eq!(&digests::PASTA_DIGEST, blake3::hash(PASTA).as_bytes());
+        assert_eq!(&PASTA[..4], b"\x7fELF");
+        std::fs::write(&pasta, b"changed pasta").expect("modify pasta");
+        assert!(materialize(root.path()).is_err());
     }
 
     /// What `build.rs` digested is what the agent embeds: the generation is

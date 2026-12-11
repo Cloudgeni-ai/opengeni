@@ -11,7 +11,7 @@ import {
   MENU_NOTE_CLASS,
   MENU_SURFACE_CLASS,
 } from "../lib/menu-styles";
-import { labelReasoningEffort, type PickerModelRow } from "../model-policy";
+import { findPickerRow, labelReasoningEffort, type PickerModelRow } from "../model-policy";
 import {
   compactEffortLabel,
   groupPresentationFor,
@@ -39,17 +39,25 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
   const view = modelPickerMenuView(t, { ...props, showPurchasePrompts }, query);
   const { messages, rows, groups } = view;
   const selected = view.selected;
+  const inherit = props.inheritOption;
+  const inheriting = inherit?.selected === true;
+  const inheritedRow = inherit?.model ? findPickerRow(rows, inherit.model) : null;
   const choose = (row: ClientPickerModelRow) => {
     if (props.disabled) return;
     const choice = modelPickerChoice(props, row);
     if (!choice) return;
-    if (choice.model !== null) props.onModelChange(choice.model);
+    // A setting that can inherit always hears which row was chosen, even the
+    // current one: while inheriting it makes that model the setting's own,
+    // and otherwise it tells a row click apart from a Thinking choice.
+    const model = choice.model ?? (inherit ? row.id : null);
+    if (model !== null) props.onModelChange(model);
     // Hosts may commit the combined model/effort draft through this callback.
     props.onEffortChange(choice.effort);
     if (choice.latencyMode !== null) props.onLatencyModeChange(choice.latencyMode);
   };
   const modelRow = (row: ClientPickerModelRow) => {
     const hint = row.unavailableReason ?? row.fundingHint;
+    const checked = !inheriting && row.id === props.model;
     return (
       <PickerNavRow
         key={row.id}
@@ -62,17 +70,17 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
         hint={hint}
         disabled={props.disabled || !row.selectable}
         title={[row.label, hint].filter(Boolean).join(" · ")}
-        active={row.selectable && row.id === props.model}
+        active={row.selectable && checked}
         showChevron={false}
         trailing={
-          row.catalog.cost === "free" || row.id === props.model ? (
+          row.catalog.cost === "free" || checked ? (
             <span className="flex items-center gap-2">
               {row.catalog.cost === "free" ? (
                 <span className="rounded-full bg-og-surface-2 px-1.5 py-0.5 text-og-control text-og-fg-muted">
                   {messages.free}
                 </span>
               ) : null}
-              {row.id === props.model ? (
+              {checked ? (
                 <CheckIcon className={MENU_CHECK_CLASS} aria-label={messages.selected} />
               ) : null}
             </span>
@@ -83,6 +91,41 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
       />
     );
   };
+  // The inheriting choice comes first, set apart like a group.
+  const inheritSection = inherit ? (
+    <section
+      aria-label={inherit.label}
+      className="[&+section]:mt-1.5 [&+section]:border-t [&+section]:border-og-border [&+section]:pt-1.5"
+    >
+      <PickerNavRow
+        icon={
+          inheritedRow && props.collapseScopes !== false ? (
+            <ModelMark model={inheritedRow.catalog} className="size-4 text-og-fg-muted" />
+          ) : undefined
+        }
+        label={inherit.label}
+        hint={inheritedRow?.label}
+        disabled={props.disabled}
+        active={inheriting}
+        showChevron={false}
+        trailing={
+          inheriting ? (
+            <CheckIcon className={MENU_CHECK_CLASS} aria-label={messages.selected} />
+          ) : null
+        }
+        testId="model-picker-choice-inherit"
+        onClick={() => {
+          if (!props.disabled) inherit.onSelect();
+        }}
+      />
+    </section>
+  ) : null;
+  // A level of its own can always go back to Default, even when its model
+  // dropped out of the catalog, offers no level to choose, or is unavailable.
+  const levelPinnedWithoutChoices =
+    props.allowModelOptions !== false &&
+    inherit?.effort?.selected === false &&
+    !(selected && view.thinking?.showThinking && view.anySelectable);
   return (
     <div
       data-testid="model-picker-menu"
@@ -158,6 +201,7 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
           </div>
         ) : rows.some((row) => row.selectable) ? (
           <>
+            {view.searching ? null : inheritSection}
             {groups.map((group) => (
               <section
                 key={group.billingClass}
@@ -186,26 +230,38 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
               </p>
             ) : null}
           </>
-        ) : props.connectModelsHref || rows.length > 0 ? (
-          <ConnectModelsPanel
-            href={props.connectModelsHref}
-            claude={props.claudeSubscriptionAvailable === true}
-            messages={messages}
-          />
         ) : (
-          <p className={MENU_NOTE_CLASS}>{messages.noModels}</p>
+          // With no model to choose, a pinned setting can still go back to
+          // inheriting; the reason there's nothing to choose follows.
+          <>
+            {inheritSection}
+            {props.connectModelsHref || rows.length > 0 ? (
+              <ConnectModelsPanel
+                href={props.connectModelsHref}
+                claude={props.claudeSubscriptionAvailable === true}
+                messages={messages}
+              />
+            ) : (
+              <p className={MENU_NOTE_CLASS}>{messages.noModels}</p>
+            )}
+          </>
         )}
       </div>
-      {view.anySelectable &&
-      selected &&
-      (view.unsupportedAttachments || (props.allowModelOptions !== false && view.thinking)) ? (
+      {(view.anySelectable &&
+        selected &&
+        (view.unsupportedAttachments || (props.allowModelOptions !== false && view.thinking))) ||
+      levelPinnedWithoutChoices ? (
         <div className="border-t border-og-border px-2.5 py-2.5">
-          {view.unsupportedAttachments ? (
+          {view.unsupportedAttachments && selected ? (
             <p className="pb-1.5 text-og-control leading-relaxed text-og-fg-subtle">
               {messages.unsupportedAttachments}
             </p>
           ) : null}
-          {props.allowModelOptions !== false ? <ModelThinkingControls {...props} /> : null}
+          {props.allowModelOptions === false ? null : selected && view.thinking ? (
+            <ModelThinkingControls {...props} />
+          ) : (
+            <EffortDefaultOnly {...props} />
+          )}
         </div>
       ) : null}
     </div>
@@ -325,6 +381,9 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
   const showFast = thinking.showFast;
   const speeds = thinking.speeds;
   const selectedSpeed = speeds?.find((speed) => speed.id === props.latencyMode) ?? speeds?.[0];
+  // "Default" follows the inherited level; the rest pin one.
+  const effortInherit = props.inheritOption?.effort;
+  const EFFORT_INHERIT = "inherit";
   return (
     <div className="space-y-2 text-og-control" data-testid="model-picker-reasoning">
       {showThinking || showFast ? (
@@ -352,16 +411,32 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
       {showThinking ? (
         <RadioGroup.Root
           aria-label={messages.thinkingEffort}
-          value={thinking.value}
-          disabled={props.disabled || thinking.disabled}
-          onValueChange={(value) => props.onEffortChange(value as ReasoningEffort)}
+          value={effortInherit?.selected ? EFFORT_INHERIT : thinking.value}
+          // An unavailable model's levels can't be chosen, but Default stays.
+          disabled={props.disabled || (thinking.disabled && !effortInherit)}
+          onValueChange={(value) => {
+            if (value === EFFORT_INHERIT) effortInherit?.onSelect();
+            else props.onEffortChange(value as ReasoningEffort);
+          }}
           orientation="horizontal"
           className="flex flex-wrap gap-0.5 rounded-og-md bg-og-surface-2 p-0.5"
         >
+          {effortInherit ? (
+            <RadioGroup.Item
+              value={EFFORT_INHERIT}
+              aria-label={effortInherit.label}
+              title={effortInherit.label}
+              data-testid="model-picker-effort-inherit"
+              className="min-h-8 min-w-10 flex-1 cursor-pointer whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 data-[state=checked]:bg-og-surface-1 data-[state=checked]:text-og-fg data-[state=checked]:shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {effortInherit.label}
+            </RadioGroup.Item>
+          ) : null}
           {efforts.map((effort) => (
             <RadioGroup.Item
               key={effort}
               value={effort}
+              disabled={thinking.disabled}
               aria-label={labelReasoningEffort(t, effort)}
               title={labelReasoningEffort(t, effort)}
               className="min-h-8 min-w-10 flex-1 cursor-pointer whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 data-[state=checked]:bg-og-surface-1 data-[state=checked]:text-og-fg data-[state=checked]:shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
@@ -370,6 +445,8 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
             </RadioGroup.Item>
           ))}
         </RadioGroup.Root>
+      ) : effortInherit && !effortInherit.selected ? (
+        <EffortDefaultOnly {...props} />
       ) : null}
       {speeds && selectedSpeed ? (
         <div className="space-y-2 pt-1" data-testid="model-picker-speed">
@@ -414,6 +491,42 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
   );
 }
 
+/**
+ * Thinking with only its Default choice, for a level of its own whose model
+ * has no levels to show (dropped from the catalog, or offering no choice).
+ */
+function EffortDefaultOnly(props: ModelPolicyPickerProps) {
+  const t = useOpenGeniText();
+  const effortInherit = props.inheritOption?.effort;
+  if (!effortInherit || effortInherit.selected) return null;
+  const messages = modelPickerMenuView(t, props, "").messages;
+  return (
+    <div className="space-y-2 text-og-control" data-testid="model-picker-reasoning-default">
+      <div className="flex min-h-7 items-center">
+        <span className="text-og-fg-subtle">{messages.thinking}</span>
+      </div>
+      <RadioGroup.Root
+        aria-label={messages.thinkingEffort}
+        value=""
+        disabled={props.disabled}
+        onValueChange={() => effortInherit.onSelect()}
+        orientation="horizontal"
+        className="flex flex-wrap gap-0.5 rounded-og-md bg-og-surface-2 p-0.5"
+      >
+        <RadioGroup.Item
+          value="inherit"
+          aria-label={effortInherit.label}
+          title={effortInherit.label}
+          data-testid="model-picker-effort-inherit"
+          className="min-h-8 min-w-10 flex-1 cursor-pointer whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {effortInherit.label}
+        </RadioGroup.Item>
+      </RadioGroup.Root>
+    </div>
+  );
+}
+
 export function ModelPolicyPickerPopover(
   props: ModelPolicyPickerProps & {
     anchor: RefObject<HTMLButtonElement | null>;
@@ -441,7 +554,10 @@ export function ModelPolicyPickerPopover(
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            if (!outside.current) props.anchor.current?.focus();
+            if (outside.current) return;
+            // Back where the host's key opened the menu (typing in the composer), else the trigger.
+            const opener = props.returnFocusRef?.current;
+            (opener?.isConnected ? opener : props.anchor.current)?.focus();
           }}
           className={cn(
             MENU_SURFACE_CLASS,
@@ -450,6 +566,7 @@ export function ModelPolicyPickerPopover(
           )}
           style={{ ...props.portalStyle, ...props.contentStyle }}
           data-testid="model-picker-content"
+          data-og-model-picker=""
         >
           <ModelPolicyPickerMenu {...props} />
         </Popover.Content>

@@ -162,3 +162,15 @@ test("generic and custom application-RLS plans bound cleanup tails and oversized
     }
   }
 }, 180_000);
+
+test("migration 1862 leaves no index that writes maintain but no query reads", async () => {
+  const rows = await shared.admin<{ name: string | null }[]>`
+    select to_regclass('sessions_workspace_activity_revision_idx')::text as name
+    union all
+    select to_regclass('session_events_meaningful_attention_idx')::text`;
+  expect(rows.map((row) => row.name)).toEqual([null, null]);
+  // The attention probes above still have their current index.
+  const [current] = await shared.admin<{ name: string | null }[]>`
+    select to_regclass('session_events_meaningful_attention_v3_idx')::text as name`;
+  expect(current?.name).toBe("session_events_meaningful_attention_v3_idx");
+}, 60_000);

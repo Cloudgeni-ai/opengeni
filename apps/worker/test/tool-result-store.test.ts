@@ -7,6 +7,7 @@ import type { ObjectStorage } from "@opengeni/storage";
 import type { Database } from "@opengeni/db";
 import {
   projectAttemptToolResultForCaller,
+  RoutingSandboxSession,
   storeOversizedFunctionToolOutput,
   wrapAttemptToolDefinitions,
 } from "@opengeni/runtime";
@@ -251,10 +252,13 @@ describe("tool result store", () => {
       output: full,
       store,
     })) as string;
-    const note = view.match(
+    // The first line says the output is partial; head, note and tail follow.
+    expect(view.startsWith("[Opengeni: partial output. This output is ")).toBe(true);
+    const body = view.slice(view.indexOf("\n") + 1);
+    const note = body.match(
       /\n\[Opengeni: bytes (\d+) to (\d+) of this \d+-byte output are not shown; the whole output is stored\. Read on with tool_result_read \{"resultId":"([0-9a-f-]+)","offset":\d+\}; load tool_result_read by that exact name with tool search first\.\]\n/,
     )!;
-    const [head, tail] = view.split(note[0]);
+    const [head, tail] = body.split(note[0]);
     const reader = createToolResultReadAttemptToolDefinition({
       read: store.readBytes,
       inlineMaxBytes: store.inlineMaxBytes,
@@ -333,6 +337,22 @@ function resolvedSandbox(session: unknown) {
   return { established: { instanceId: "instance-1", session }, leaseEpoch: 1 };
 }
 
+/** The turn's routed session: commands go wherever the session's pointer is. */
+function routedSandbox(
+  pinned: unknown,
+  pointer: () => { sandboxId: string | null; session: unknown },
+) {
+  const proxy = new RoutingSandboxSession({
+    defaultResolved: { session: pinned as never, sandboxId: null, kind: "selfhosted" },
+    readPointer: async () => ({ activeSandboxId: pointer().sandboxId, activeEpoch: 1 }),
+    resolveActiveBackend: async () => {
+      const { sandboxId, session } = pointer();
+      return { session: session as never, sandboxId, kind: "selfhosted" };
+    },
+  });
+  return resolvedSandbox(proxy);
+}
+
 describe("tool result store sandbox copy", () => {
   const key = { kind: "operation" as const, operationId: OPERATION_ID };
 
@@ -348,6 +368,50 @@ describe("tool result store sandbox copy", () => {
     expect(stored.sandboxPath).toBe(`/Users/user/projects/app/tool-results/${stored.resultId}.txt`);
     expect(mutationCalls).toBe(1);
     expect(machine.calls[0]!.cmd).toContain(`tool-results/${stored.resultId}.txt`);
+  });
+
+  test("after a mid-turn swap to another machine the copy lands where the shell runs now", async () => {
+    filesById.clear();
+    mutationCalls = 0;
+    // The attempt started on one machine; the agent then swapped to another
+    // machine with the same workspace root, so the attempt continues. The
+    // started machine now refuses writes (its route is no longer active).
+    const started = shellSession("/home/user/start", 1);
+    const moved = shellSession("/home/user/start");
+    const store = toolResultStore("selfhosted", {
+      resolved: () =>
+        routedSandbox(started.session, () => ({
+          sandboxId: "moved-machine",
+          session: moved.session,
+        })),
+      setupSession: () => started.session,
+    });
+    const stored = await store.store({ key, text: lines(200_000) });
+    expect(stored.sandboxPath).toBe(`/home/user/start/tool-results/${stored.resultId}.txt`);
+    expect(started.calls).toHaveLength(0);
+    expect(moved.calls).toHaveLength(1);
+    expect(moved.calls[0]!.cmd).toContain(`tool-results/${stored.resultId}.txt`);
+    expect(mutationCalls).toBe(1);
+  });
+
+  test("a route still on the started machine, or on the home box, writes to the setup session", async () => {
+    for (const sandboxId of ["started-machine", null]) {
+      filesById.clear();
+      const started = shellSession("/home/user/start");
+      const elsewhere = shellSession("/home/user/start");
+      const store = toolResultStore("selfhosted", {
+        resolved: () =>
+          routedSandbox(started.session, () => ({
+            sandboxId,
+            session: sandboxId === null ? elsewhere.session : started.session,
+          })),
+        setupSession: () => started.session,
+      });
+      const stored = await store.store({ key, text: lines(200_000) });
+      expect(stored.sandboxPath).toBe(`/home/user/start/tool-results/${stored.resultId}.txt`);
+      expect(started.calls).toHaveLength(1);
+      expect(elsewhere.calls).toHaveLength(0);
+    }
   });
 
   test("no running sandbox, a failed copy or no backend gives no path and starts nothing", async () => {

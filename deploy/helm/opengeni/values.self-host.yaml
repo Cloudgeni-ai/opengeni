@@ -1,0 +1,106 @@
+# Self-hosted Opengeni that people sign in to at one https address.
+# Layer it after a sizing profile and before your own values file:
+#
+#   -f values.single-node.example.yaml   (one VM: built-in Postgres, Temporal,
+#                                          NATS and Garage storage)
+#   -f values.self-host.yaml             (this file)
+#   -f my-values.yaml                    (publicUrl, who may sign in, models)
+#
+# See docs/self-hosting.md. Everything here is an ordinary chart value, so your
+# own values file can change any of it.
+
+# Stop the install, naming the setting to fix, when publicUrl or the sign-up
+# allowlist is missing.
+selfHost:
+  enabled: true
+
+# The chart creates every password, key and connection string it needs, and
+# keeps the keys you add to the runtime Secret (opengeni-runtime).
+generatedSecrets:
+  enabled: true
+
+# Browsers, the API, file transfers and Connected Machines all use publicUrl
+# through the Ingress, so nothing else is published on the machine's ports.
+api:
+  service:
+    type: ClusterIP
+    nodePort: null
+web:
+  service:
+    type: ClusterIP
+    nodePort: null
+relay:
+  service:
+    type: ClusterIP
+    nodePort: null
+nats:
+  websocketEdgeService:
+    enabled: false
+garage:
+  edgeService:
+    enabled: false
+
+postgres:
+  parameters:
+    # Temporal alone holds about 45 connections; the API, workers and a
+    # rolling upgrade's second set of pods need the rest. The default 100
+    # runs out at the first sign-in.
+    max_connections: 300
+
+ingress:
+  enabled: true
+  # k3s ships Traefik. On another cluster, set your ingress class (often nginx).
+  className: traefik
+  annotations:
+    # A cert-manager ClusterIssuer of this name gets the TLS certificate for
+    # publicUrl (docs/self-hosting.md creates it).
+    cert-manager.io/cluster-issuer: letsencrypt
+
+config:
+  OPENGENI_ENVIRONMENT: self-hosted
+  # Sign-in limits count attempts per client address. Traefik replaces
+  # X-Forwarded-For with the address it saw (the real client once its Service
+  # uses externalTrafficPolicy: Local, as docs/self-hosting.md sets up), so the
+  # API trusts that one entry. The API is not published outside the cluster;
+  # only pods inside it could send it a different header.
+  OPENGENI_API_TRUSTED_PROXY_HOPS: "1"
+  # Email and password sign-up and sign-in, limited to the addresses in
+  # OPENGENI_ALLOWED_USER_EMAILS (set it in your values file). No email is
+  # sent, so nothing proves who owns an address: only one address is accepted
+  # until email verification is on (or selfHost.unverifiedSignUps: true).
+  # The first account also needs the generated setup code
+  # (OPENGENI_FIRST_ACCOUNT_SETUP_CODE; the install prints how to read it).
+  OPENGENI_PRODUCT_ACCESS_MODE: managed
+  # Required: the addresses that may sign up, comma-separated.
+  OPENGENI_ALLOWED_USER_EMAILS: ""
+  # Or let everyone at your company's domain sign up once Microsoft (or email
+  # verification) proves the address, for example "example.com". An exact
+  # match; the first account still needs the setup code.
+  # OPENGENI_ALLOWED_USER_EMAIL_DOMAINS: example.com
+  # Create new accounts only with Microsoft sign-in (needs Microsoft set up,
+  # docs/self-hosting.md#sign-in-with-microsoft--entra-id).
+  # OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY: "true"
+  OPENGENI_MANAGED_EMAIL_DELIVERY: disabled
+  OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION: "false"
+  # The single-node profile lets model connections use private addresses
+  # (Ollama on the machine). Anyone who can add a model connection could then
+  # reach services inside the cluster, so a shared deployment turns it off.
+  # Set "true" to use a model server on your own network.
+  OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "false"
+  # Every organization may connect Entra ID single sign-on once Microsoft
+  # sign-in is set up (docs/self-hosting.md), not only those on the hosted
+  # service's Enterprise plan.
+  OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS: "true"
+  # Until you add your own GitHub App, organization admins get a "Create app"
+  # button in the chat's repository picker that makes one with GitHub's
+  # manifest flow (docs/self-hosting.md). It goes away once an App is set.
+  OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED: "true"
+  # Likewise, until you add your own Slack app, workspace admins who also
+  # administer the organization get "Create Slack app" on the Slack page,
+  # which opens Slack with this install's manifest filled in
+  # (docs/self-hosting.md#slack-on-a-self-hosted-install).
+  OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED: "true"
+
+# `helm test opengeni -n opengeni --logs` checks the deployment end to end.
+smokeTest:
+  enabled: true

@@ -122,6 +122,14 @@ export function resetUsageSourceMemo(): void {
   legacyUntil.clear();
 }
 
+/** The server can't answer this exact window and filters (it predates the usage query API). */
+export class UsageWindowUnsupported extends Error {
+  constructor() {
+    super("This server can't break usage down for a custom window.");
+    this.name = "UsageWindowUnsupported";
+  }
+}
+
 function ignored(query: UsageQuery, supported: readonly UsageFilterField[]): UsageFilterField[] {
   return (Object.entries(query.filters) as Array<[UsageFilterField, string[] | undefined]>)
     .filter(([field, values]) => (values?.length ?? 0) > 0 && !supported.includes(field))
@@ -133,6 +141,9 @@ export async function loadUsage(
   scope: UsageScope,
   query: UsageQuery,
   signal: AbortSignal,
+  /** False when only the exact window will do: an older server's year-to-date
+   * fallback throws UsageWindowUnsupported instead of loading. */
+  options: { legacy?: boolean } = {},
 ): Promise<UsageLoad> {
   // Dev only: `localStorage["opengeni.insights.fixture"] = "1"` previews the
   // full usage API shape before a local stack serves it.
@@ -187,6 +198,7 @@ export async function loadUsage(
       legacyUntil.set(memo, Date.now() + LEGACY_TTL_MS);
     }
   }
+  if (options.legacy === false) throw new UsageWindowUnsupported();
   if (scope.kind === "workspace") {
     const response = await client.getWorkspaceInsights(scope.workspaceId, {
       range: legacyRange(query.range),
@@ -230,4 +242,22 @@ export async function loadUsageCalls(
     { ...params, limit: "50" },
     { signal },
   );
+}
+
+export async function loadAutomationInventoryPage(
+  client: ChatClient<OpenGeniClient>,
+  scope: Extract<UsageScope, { kind: "organization" }>,
+  query: UsageQuery,
+  cursor: string,
+  signal: AbortSignal,
+): Promise<{ automations: NonNullable<UsageResponse["automations"]>; next: string | null }> {
+  const response = await client.requestJson<InsightsUsageResponse>(
+    "GET",
+    `${basePath(scope)}/usage`,
+    undefined,
+    { ...queryParams(query), automationCursor: cursor },
+    { signal },
+  );
+  if (!response.automations) throw new Error("Automation inventory unavailable");
+  return { automations: response.automations, next: response.automationNextCursor ?? null };
 }

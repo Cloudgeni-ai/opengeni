@@ -1,0 +1,289 @@
+/**
+ * Byte budgets for the pages people land on, measured from the production
+ * build's Vite manifest. The build's eager-graph check (apps/web/vite-eager-graph.ts)
+ * fails when a page loads code it never imports; this gate fails when a page's
+ * own code grows. CI runs it right after the production web build.
+ *
+ * Each limit is the measured size plus 1% or 8 KiB, whichever is larger,
+ * rounded up to a whole KiB, and a page may load 3 more files. The headroom
+ * lets PRs queued together each add a little without failing the batch. When a
+ * change grows a page on purpose, rebuild (`bun run --cwd apps/web build`),
+ * run `bun run check:web-bundle-budget`, and replace that page's measurement
+ * with the new one in the same PR, saying why in the PR.
+ */
+import { readdir } from "node:fs/promises";
+import path from "node:path";
+
+export const KIB = 1024;
+
+/** A page may load this many files more than measured. */
+export const FILE_HEADROOM = 3;
+
+/** Measured size plus 1% or 8 KiB, whichever is larger, rounded up to a whole KiB. */
+export function budgetFor(measured: number): number {
+  if (!Number.isSafeInteger(measured) || measured < 0) {
+    throw new TypeError("a measured size must be a non-negative integer");
+  }
+  return Math.ceil((measured + Math.max(measured * 0.01, 8 * KIB)) / KIB) * KIB;
+}
+
+export type ManifestEntry = {
+  file: string;
+  imports?: string[];
+  css?: string[];
+  isEntry?: boolean;
+};
+export type Manifest = Record<string, ManifestEntry>;
+
+export type PageGraph = Readonly<{
+  name: string;
+  /** Route modules loaded with the entry, as manifest key suffixes. */
+  routes: readonly string[];
+  /** Measured raw bytes, gzip bytes and file count (index.html, JS and CSS). */
+  measured: Readonly<{ raw: number; gzip: number; files: number }>;
+}>;
+
+/**
+ * Linux/x64, Bun 1.4.5, NODE_ENV=production, 2 Dec 2026 (GK round 21). The
+ * Console overview and API keys pages were 2.80 MB / 781 KB / 84 files before
+ * YAML became on-demand; a Console session, agent and the Members or Usage
+ * pages were 4.66 MB, 5.96 MB and 6.03 MB raw (1.35, 1.77, 1.80 MB gzip)
+ * before the conversation hooks, model marks and models UI got leaf chunks
+ * and the transcript, agent editor and test chat loaded on demand. The leaf
+ * chunks add 5 files and 13 KB raw (8 KB gzip) to a chat opened directly.
+ * The two chat pages were measured again on 7 Dec 2026, when the recorder the
+ * composer's microphone uses learned to reopen a silent microphone and move its
+ * live transcript to the new input (about 8 KB raw, 1.6 KB gzip, on main's
+ * 5.15 MB and 5.42 MB raw then).
+ * The first load and sign-in page were measured again on 8 Dec 2026, when
+ * meetings learned to keep images pinned to a moment: the image shapes in the
+ * recordings contract and the desktop app-shot route that sends a shortcut's
+ * screenshot to the meeting being recorded add about 6.5 KB raw (1.2 KB gzip)
+ * on main's 2.32 MB and 2.34 MB raw then.
+ * The two chat pages were measured again on 9 Dec 2026, when the Inbox became
+ * one calm list (#8722): its grouped rows and the Inbox settings moving to
+ * Preferences shift the entry-aware split, which adds one small shared chunk
+ * and about 4.5 KB raw (1.5 KB gzip) on main's 5.20 MB and 5.48 MB raw then.
+ * The question form's choice rows and secret field, which that split had put
+ * in a chunk every new chat loads, now stay with the form.
+ * The Console pages were measured again on 9 Dec 2026, when the shared list
+ * rows learned a desktop column header and page headers a sized ⋯ menu (calm
+ * management pages): about 2.5 KB raw (0.6 KB gzip) on main's 2.73 MB raw then.
+ * The two chat pages were measured again on 10 Dec 2026 for the calm
+ * workbench (chats side by side, the one-tool session panel,
+ * the calm chat header and the Details tool). It adds about 5.7 KB raw (0.9 KB
+ * gzip) to the first load and every page on it, and about 37-40 KB raw (14 KB
+ * gzip, 4 files) to the chat pages, the side pane and Details loading on
+ * demand.
+ */
+export const PAGE_GRAPHS: readonly PageGraph[] = [
+  { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
+  {
+    name: "chat opened directly",
+    routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
+    measured: { raw: 5_238_317, gzip: 1_543_473, files: 151 },
+  },
+  {
+    name: "new chat in a workspace",
+    routes: [
+      "src/routes/workspace.tsx",
+      "packages/react/src/app/routes/sessions-index.tsx",
+      "src/routes/session-route.tsx",
+    ],
+    measured: { raw: 5_519_464, gzip: 1_635_843, files: 170 },
+  },
+  {
+    name: "sign-in page",
+    routes: ["src/components/signed-out-page.tsx"],
+    measured: { raw: 2_349_081, gzip: 628_232, files: 60 },
+  },
+  {
+    name: "Console opened directly",
+    routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
+    measured: { raw: 2_735_615, gzip: 758_149, files: 81 },
+  },
+  {
+    name: "Console API keys opened directly",
+    routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
+    measured: { raw: 2_735_242, gzip: 758_041, files: 80 },
+  },
+  {
+    name: "Console session opened directly",
+    routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
+    measured: { raw: 2_755_031, gzip: 765_015, files: 82 },
+  },
+  {
+    name: "Console agent opened directly",
+    routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
+    measured: { raw: 2_776_338, gzip: 772_907, files: 85 },
+  },
+  {
+    name: "Console members or usage opened directly",
+    routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
+    // 7 Dec 2026: the Billing page it embeds gained the shared PlanCard and
+    // inline credit rows (#8603).
+    // 10 Dec 2026: main's later pages plus the shared management primitives'
+    // quiet icon button and detail-header inline actions (#8729).
+    measured: { raw: 2_910_035, gzip: 820_955, files: 104 },
+  },
+];
+
+/** Single files: the largest first-load file, lazy chunk and stylesheet. */
+export const FILE_MEASUREMENTS = {
+  firstLoadFileGzip: 98_923,
+  lazyChunkRaw: 833_296,
+  lazyChunkGzip: 302_402,
+  cssGzip: 54_854,
+} as const;
+
+/** Manifest keys a page loads: the entry and its routes, with their static imports. */
+export function pageKeys(manifest: Manifest, routes: readonly string[]): Set<string> {
+  const entries = Object.keys(manifest).filter((key) => manifest[key]!.isEntry);
+  if (entries.length !== 1) throw new Error(`expected one web entry, found ${entries.length}`);
+  const roots = [...entries];
+  for (const route of routes) {
+    const key = Object.keys(manifest).find((candidate) => candidate.endsWith(route));
+    if (!key) throw new Error(`the bundle manifest has no route ${route}`);
+    roots.push(key);
+  }
+  const seen = new Set<string>();
+  const pending = [...roots];
+  while (pending.length > 0) {
+    const key = pending.pop()!;
+    if (seen.has(key)) continue;
+    const entry = manifest[key];
+    if (!entry) throw new Error(`the bundle manifest is missing static import ${key}`);
+    seen.add(key);
+    pending.push(...(entry.imports ?? []));
+  }
+  return seen;
+}
+
+/** Files a page downloads: index.html plus each key's JS and CSS. */
+export function pageFiles(manifest: Manifest, keys: Iterable<string>): Set<string> {
+  const files = new Set<string>(["index.html"]);
+  for (const key of keys) {
+    files.add(manifest[key]!.file);
+    for (const css of manifest[key]!.css ?? []) files.add(css);
+  }
+  return files;
+}
+
+export type Size = { raw: number; gzip: number };
+
+export function checkBudgets(input: {
+  pages: ReadonlyMap<string, Size & { files: number }>;
+  firstLoadFileGzip: number;
+  lazyChunk: Size;
+  cssGzip: number;
+}): string[] {
+  const failures: string[] = [];
+  const over = (label: string, actual: number, measured: number, limit: number) => {
+    if (actual > limit) {
+      failures.push(`${label}: ${actual} exceeds ${limit} (measured ${measured} plus headroom)`);
+    }
+  };
+  for (const page of PAGE_GRAPHS) {
+    const actual = input.pages.get(page.name);
+    if (!actual) throw new Error(`no measurement for ${page.name}`);
+    over(`${page.name} raw bytes`, actual.raw, page.measured.raw, budgetFor(page.measured.raw));
+    over(`${page.name} gzip bytes`, actual.gzip, page.measured.gzip, budgetFor(page.measured.gzip));
+    if (actual.files > page.measured.files + FILE_HEADROOM) {
+      failures.push(
+        `${page.name} files: ${actual.files} exceeds ${page.measured.files + FILE_HEADROOM} (measured ${page.measured.files} plus ${FILE_HEADROOM})`,
+      );
+    }
+  }
+  const files = FILE_MEASUREMENTS;
+  over(
+    "largest first-load file gzip",
+    input.firstLoadFileGzip,
+    files.firstLoadFileGzip,
+    budgetFor(files.firstLoadFileGzip),
+  );
+  over(
+    "largest lazy chunk raw",
+    input.lazyChunk.raw,
+    files.lazyChunkRaw,
+    budgetFor(files.lazyChunkRaw),
+  );
+  over(
+    "largest lazy chunk gzip",
+    input.lazyChunk.gzip,
+    files.lazyChunkGzip,
+    budgetFor(files.lazyChunkGzip),
+  );
+  over("largest stylesheet gzip", input.cssGzip, files.cssGzip, budgetFor(files.cssGzip));
+  return failures;
+}
+
+async function main(): Promise<void> {
+  const distDir = path.resolve(import.meta.dir, "../apps/web/dist");
+  const manifest = (await Bun.file(path.join(distDir, ".vite/manifest.json")).json()) as Manifest;
+  const sizes = new Map<string, Size>();
+  const size = async (file: string): Promise<Size> => {
+    let known = sizes.get(file);
+    if (!known) {
+      const bytes = await Bun.file(path.join(distDir, file)).bytes();
+      known = { raw: bytes.byteLength, gzip: Bun.gzipSync(bytes).byteLength };
+      sizes.set(file, known);
+    }
+    return known;
+  };
+  const total = async (files: Iterable<string>) => {
+    const all = await Promise.all([...files].map(size));
+    return all.reduce((sum, item) => ({ raw: sum.raw + item.raw, gzip: sum.gzip + item.gzip }), {
+      raw: 0,
+      gzip: 0,
+    });
+  };
+
+  const pages = new Map<string, Size & { files: number }>();
+  for (const page of PAGE_GRAPHS) {
+    const files = pageFiles(manifest, pageKeys(manifest, page.routes));
+    pages.set(page.name, { ...(await total(files)), files: files.size });
+  }
+  const insights = Object.keys(manifest).find((key) => key.endsWith("src/routes/insights.tsx"));
+  for (const page of PAGE_GRAPHS) {
+    if (insights && pageKeys(manifest, page.routes).has(insights)) {
+      throw new Error(`Insights must stay lazy, outside the ${page.name} graph`);
+    }
+  }
+
+  const firstLoad = pageFiles(manifest, pageKeys(manifest, []));
+  const firstLoadFileGzip = Math.max(
+    ...(await Promise.all([...firstLoad].map(async (file) => (await size(file)).gzip))),
+  );
+  const assets = await readdir(path.join(distDir, "assets"));
+  const lazy = await Promise.all(
+    assets
+      .filter((file) => file.endsWith(".js") && !firstLoad.has(`assets/${file}`))
+      .map((file) => size(`assets/${file}`)),
+  );
+  const css = await Promise.all(
+    assets.filter((file) => file.endsWith(".css")).map((file) => size(`assets/${file}`)),
+  );
+  const lazyChunk = {
+    raw: Math.max(...lazy.map((item) => item.raw)),
+    gzip: Math.max(...lazy.map((item) => item.gzip)),
+  };
+  const cssGzip = Math.max(...css.map((item) => item.gzip));
+
+  console.log(
+    JSON.stringify(
+      { pages: Object.fromEntries(pages), firstLoadFileGzip, lazyChunk, cssGzip },
+      null,
+      2,
+    ),
+  );
+  const failures = checkBudgets({ pages, firstLoadFileGzip, lazyChunk, cssGzip });
+  if (failures.length > 0) {
+    console.error(`web bundle budget failed:\n- ${failures.join("\n- ")}`);
+    console.error(
+      "If the growth is intended, replace the measurement in scripts/web-bundle-budget.ts and say why in the PR.",
+    );
+    process.exit(1);
+  }
+}
+
+if (import.meta.main) await main();

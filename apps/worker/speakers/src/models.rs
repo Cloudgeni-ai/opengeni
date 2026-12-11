@@ -1,8 +1,6 @@
-//! The two ONNX models: pyannote segmentation 3.0 (who is talking in each
-//! frame of a 10 s window, up to three local speakers) and a speaker
-//! embedding model (a fixed-length voice vector for a stretch of speech).
-//! Both read their settings from the model's own metadata, as exported for
-//! sherpa-onnx.
+//! ONNX Runtime sessions, and the speaker embedding model (a fixed-length
+//! voice vector for a stretch of speech), which reads its settings from the
+//! model's own metadata, as exported for sherpa-onnx.
 
 use crate::fbank::Fbank;
 use ort::environment::Environment;
@@ -52,92 +50,6 @@ fn builder(env: &Environment, threads: usize) -> Result<ort::session::builder::S
 
 fn meta(session: &Session, key: &str) -> Option<String> {
     session.metadata().ok()?.custom(key)
-}
-
-fn meta_usize(session: &Session, key: &str) -> Result<usize> {
-    meta(session, key)
-        .and_then(|value| value.trim().parse().ok())
-        .ok_or_else(|| format!("the segmentation model has no `{key}` metadata"))
-}
-
-pub struct Segmentation {
-    session: Session,
-    /// Samples per window (10 s).
-    pub window: usize,
-    /// Samples between the starts of consecutive output frames.
-    pub frame_shift: usize,
-    /// Samples one output frame covers.
-    pub frame_size: usize,
-    /// Local speakers per window.
-    pub speakers: usize,
-    /// Powerset class to the local speakers it switches on.
-    powerset: Vec<Vec<usize>>,
-}
-
-impl Segmentation {
-    pub fn load(env: &Environment, path: &Path, threads: usize) -> Result<Self> {
-        let session = session(env, path, threads)?;
-        let window = meta_usize(&session, "window_size")?;
-        let frame_size = meta_usize(&session, "receptive_field_size")?;
-        let frame_shift = meta_usize(&session, "receptive_field_shift")?;
-        let speakers = meta_usize(&session, "num_speakers")?;
-        let max_classes = meta_usize(&session, "powerset_max_classes")?;
-        let classes = meta_usize(&session, "num_classes")?;
-        let mut powerset = vec![Vec::new()];
-        for speaker in 0..speakers {
-            powerset.push(vec![speaker]);
-        }
-        if max_classes >= 2 {
-            for first in 0..speakers {
-                for second in first + 1..speakers {
-                    powerset.push(vec![first, second]);
-                }
-            }
-        }
-        if powerset.len() != classes {
-            return Err(format!(
-                "unsupported powerset: {classes} classes for {speakers} speakers"
-            ));
-        }
-        Ok(Self {
-            session,
-            window,
-            frame_shift,
-            frame_size,
-            speakers,
-            powerset,
-        })
-    }
-
-    /// Runs a batch of windows (`batch * window` samples) and returns, per
-    /// window and frame, which local speakers are active as a bitmask, plus
-    /// the number of frames per window.
-    pub fn activity(&mut self, samples: Vec<f32>, batch: usize) -> Result<(Vec<u8>, usize)> {
-        let input = Tensor::from_array(([batch, 1, self.window], samples)).map_err(err("input"))?;
-        let outputs = self
-            .session
-            .run(ort::inputs![input])
-            .map_err(err("segmentation"))?;
-        let (shape, scores) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(err("segmentation output"))?;
-        let (frames, classes) = (shape[1] as usize, shape[2] as usize);
-        let mut masks = Vec::with_capacity(batch * frames);
-        for row in scores.chunks_exact(classes) {
-            let best = row
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(b.1))
-                .map(|(class, _)| class)
-                .unwrap_or(0);
-            masks.push(
-                self.powerset[best]
-                    .iter()
-                    .fold(0u8, |mask, speaker| mask | (1 << speaker)),
-            );
-        }
-        Ok((masks, frames))
-    }
 }
 
 pub struct Embedder {
@@ -218,11 +130,12 @@ impl Embedder {
         let (_, values) = outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(err("embedding output"))?;
-        Ok(normalized(values.to_vec()))
+        Ok(values.to_vec())
     }
 
-    /// A unit-length voice vector for `samples` (16 kHz mono).
-    pub fn embed(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+    /// The voice vector for `samples` (16 kHz mono) as the model gives it,
+    /// not unit length: a PLDA expects the model's own scale.
+    pub fn embed_raw(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
         Self::run(
             &mut self.session,
             &self.fbank,

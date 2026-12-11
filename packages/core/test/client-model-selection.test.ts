@@ -82,40 +82,38 @@ describe("fresh caller model selection", () => {
     }
   });
 
-  test("missing, stale, failed and reauth deployment resolver observations never reject admission", () => {
-    const input = {
-      settings: testSettings({
+  test("deployment identity credentials are ready, selectable and admissible without an observation", () => {
+    for (const settings of [
+      testSettings({
         openaiProvider: "azure",
         azureOpenaiBaseUrl: "https://fixture.openai.azure.com/openai/v1",
         azureOpenaiApiKey: undefined,
         azureOpenaiAdToken: undefined,
+        azureOpenaiAuthMode: "workload_identity",
       }),
-      policy: null,
-      codexSubscriptionActive: false,
-      now: new Date("2026-09-30T12:00:00.000Z"),
-    };
-    const baseline = resolveWorkspaceModelSelection(input)[0]!;
-    for (const observation of [
-      undefined,
-      { status: "ready", checkedAt: "2026-09-29T12:00:00.000Z" },
-      { status: "error", checkedAt: "2026-09-30T12:00:00.000Z" },
-      { status: "not_ready", reason: "needs_reauth", checkedAt: "2026-09-30T12:00:00.000Z" },
-    ] as const) {
-      const selection = admissibleWorkspaceModel(
-        resolveWorkspaceModelSelection({
-          ...input,
-          credentialReadinessObservations: observation
-            ? { [baseline.model.definitionVersion]: observation }
-            : {},
-        }),
-        baseline.model.id,
-      )!;
-      expect(selection).toBeDefined();
-      expect(selection.credentialReadiness.basis).toBe("resolver");
-      expect(selection.availability.selectable).toBe(false);
-      expect(selection.availability.reason).toBe(
-        observation?.status === "not_ready" ? "needs_reauth" : "credential_not_ready",
+      testSettings({ bedrockRegion: "eu-west-1", bedrockModels: "eu.anthropic.claude-opus-5-5" }),
+    ]) {
+      const selections = resolveWorkspaceModelSelection({
+        settings,
+        policy: null,
+        codexSubscriptionActive: false,
+      }).filter(
+        ({ model }) =>
+          model.credentialSource.kind === "deployment" &&
+          model.credentialSource.mechanism !== "api_key",
       );
+      expect(selections.length).toBeGreaterThan(0);
+      for (const baseline of selections) {
+        const selection = admissibleWorkspaceModel(selections, baseline.model.id)!;
+        expect(selection).toBeDefined();
+        expect(selection.credentialReadiness).toEqual({
+          status: "ready",
+          reason: null,
+          basis: "configuration",
+          checkedAt: null,
+        });
+        expect(selection.availability.selectable).toBe(true);
+      }
     }
   });
 

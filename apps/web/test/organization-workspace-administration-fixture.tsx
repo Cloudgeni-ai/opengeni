@@ -1,3 +1,4 @@
+import "../src/navigation-host";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import {
   createHashHistory,
@@ -174,6 +175,8 @@ const initialOverview: OrganizationAdministrationOverview = {
     updatedAt: timestamp,
   },
   roles: roleDefinitions,
+  workspaceCount: 1,
+  nextCursor: null,
   workspaces: [
     {
       id: workspaceId,
@@ -181,6 +184,8 @@ const initialOverview: OrganizationAdministrationOverview = {
       slug: "product-engineering",
       createdAt: timestamp,
       updatedAt: timestamp,
+      memberCount: 2,
+      membersNextCursor: null,
       members: [
         accessMember(people[0]!, "viewer", [...roleDefinitions[0]!.permissions]),
         // A legacy hand-picked grant made through the API.
@@ -286,8 +291,25 @@ function createFixtureClient(setReceipt: (receipt: Receipt) => void): OpenGeniBr
       ),
     }));
 
+  // Counts follow the grants the fixture changes.
+  const counted = () => ({
+    ...structuredClone(overview),
+    workspaceCount: overview.workspaces.length,
+    workspaces: overview.workspaces.map((workspace) => ({
+      ...structuredClone(workspace),
+      memberCount: workspace.members.length,
+    })),
+  });
+
   return {
-    getOrganizationAdministrationOverview: async () => structuredClone(overview),
+    getOrganizationAdministrationOverview: async () => counted(),
+    getOrganizationWorkspace: async (_organizationId: string, id: string) => {
+      const workspace = counted().workspaces.find((candidate) => candidate.id === id);
+      if (!workspace) {
+        throw Object.assign(new Error("organization resource not found"), { status: 404 });
+      }
+      return workspace;
+    },
     listOrganizationAdministrationMembers: async () => ({
       members: structuredClone(membersWithAccess()),
     }),
@@ -501,7 +523,7 @@ function Frame() {
   );
 }
 
-/** The organization settings frame, reduced to the People and Workspaces pages. */
+/** The organization settings frame, reduced to the Members and Workspaces pages. */
 function OrganizationSettings() {
   const search = organizationRoute.useSearch();
   const navigate = useNavigate();
@@ -526,7 +548,7 @@ function OrganizationSettings() {
                 aria-current={section === "people" ? "page" : undefined}
                 onClick={() => open({ section: "people" })}
               >
-                People
+                Members
               </Button>
               <Button
                 type="button"

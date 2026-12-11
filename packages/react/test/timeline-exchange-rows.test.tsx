@@ -264,13 +264,13 @@ describe("readable per-turn rows", () => {
       await flush();
       expect(
         r.container.querySelector('[data-og-recorded-outcome="wait"] summary')?.textContent,
-      ).toMatch(/^Waiting for 1 agent/);
+      ).toMatch(/^Waiting for 1\u00a0agent/);
       await r.rerender(timeline([...first, ...resumed, ...answer]));
       await flush();
       expect(r.container.querySelectorAll("[data-og-exchange-status]")).toHaveLength(2);
       expect(
         r.container.querySelector('[data-og-recorded-outcome="wait"] summary')?.textContent,
-      ).toMatch(/^Waited for 1 agent · \d+s/);
+      ).toMatch(/^Waited for 1\u00a0agent · \d+s/);
       expect(topLevelMessages(r.container)).toEqual([
         "The worker is still running.",
         "312 users signed up.",

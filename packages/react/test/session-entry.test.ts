@@ -61,6 +61,9 @@ describe("session-only entry", () => {
       // Claude citation tags shown as their text: a dependency-free contracts leaf.
       "@opengeni/contracts/claude-cite-tags",
       "@opengeni/contracts/claude-subscription-model-ids",
+      // Whether a notice is a connection card's, so an open chat re-reads its
+      // wait: a leaf whose only contracts import is type-only.
+      "@opengeni/contracts/connection-card-notice",
       // The shared "Machine access needed" sentence for a refused machine move:
       // a dependency-free contracts leaf shared with the worker and server.
       "@opengeni/contracts/machine-access",
@@ -242,7 +245,15 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.includes("/src/app/"))).toBe(false);
     // One reuse window for reads mounting moments apart (a constant, no imports).
     expect(reactSources.some((id) => id.endsWith("/src/lib/mount-read-reuse.ts"))).toBe(true);
-    expect(reactSources.length).toBe(70);
+    // The one relative-time rule the compact timeline stamps share (pure, no React).
+    expect(reactSources.some((id) => id.endsWith("/src/ui/time-format.ts"))).toBe(true);
+    // Pure host wording for subscription and capacity failures, from their codes.
+    expect(reactSources.some((id) => id.endsWith("/src/lib/subscription-failure-text.ts"))).toBe(
+      true,
+    );
+    // Stop shows "stopping" until the run is seen to end (React only, no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/hooks/use-settling-stop.ts"))).toBe(true);
+    expect(reactSources.length).toBe(73);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

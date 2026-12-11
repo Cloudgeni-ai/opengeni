@@ -20,8 +20,8 @@ and SQL can turn on the optional per-Site database described in
 - Sites are never hard-deleted. Every `site_data_*` row cascades from its
   workspace and Site, so data is removed when the workspace is deleted. File
   bytes live under `workspaces/<workspace>/site-data/<site>/files/<file>` in
-  object storage and follow the same retention as Site HTML objects (they are
-  not swept on workspace deletion today; see Follow-ups).
+  object storage; deleting the workspace removes them through the durable
+  cleanup outbox (see "Workspace deletion" under Site SQL).
 
 ## Storage
 
@@ -126,6 +126,69 @@ and pages keep their timed checks.
 Live hints do not cover Site SQL writes (the Durable Object commit is not
 atomic with Postgres, so no hint is published).
 
+## Sidebar badges
+
+A collection may carry a `badge` rule (`app_data_define_collection`, `PUT
+/data/collections/:name`, or an app package's `collections`), and the app's
+sidebar row then shows each person a count, a dot, or nothing, in the Inbox
+count's style, on web, desktop and the phone app.
+
+- `count: {where}` counts the records matching `where`, the query filter
+  language minus `$now` and `$owner: "me"` (each person already counts only
+  what they read), `$version` and `$updatedAt` (a write that leaves the data
+  as it was moves them without re-evaluating the badge). It is for things
+  that need the person, so it goes down as they act.
+- `dot: true` shows a dot when another principal (an agent, including the
+  person's own agents, a schedule, another viewer) changed records the
+  person can read after they last opened the app (`site_opens`). Their own
+  later write does not hide that change. Opening the app clears it; an app
+  left open records the open again when it changes, at most every 10
+  seconds.
+- Omitting `badge` keeps the current rule; `null` removes it; an empty rule
+  is refused. Giving the same rule again changes nothing; to recount a
+  collection, remove the rule and give it again.
+
+**Counts kept on write.** `site_data_badge_matches` holds one row per record
+that matches its collection's count rule, keyed by record and carrying only
+the owner principal (no data). Every write transaction re-evaluates the
+rule for the records it touched, with the same compiled filter as queries,
+and defining a new count rule resyncs the whole collection. Rows go with
+their records (foreign key cascade), so deletes and collection deletes need
+no extra work. A sidebar read is then one statement per person
+(`GET /v1/workspaces/:workspaceId/app-badges`, `listAppBadges`): for each
+active app they can open with a badge rule, at most 100 index entries per
+collection, reach-filtered as the app's page reads (every record of a
+`shared` or `shared_read` collection, otherwise only their own, each an
+index range), with the dot from `site_data_badge_changes`: one stamp per
+collection and owner (`*` for shared collections) holding the last change,
+its author and the last change by anyone else, stamped with
+`clock_timestamp()` after the Site's write lock so a change committed after
+an open is never dated before it. Counts past 99 show as 99+.
+
+**Updates.** A write that changes a collection's matches or moves a dot
+stamp (the same writer again within 5 seconds of its last hint does not), a rule
+change, a reset or delete, and a person's own open or mute send `pg_notify`
+on `opengeni_session_lists` (`appBadges`, no counts). Own-reach collections
+hint only the record owners. Each workspace live stream checks that its
+viewer can see one of the named apps, coalesces hints, sends at most one
+`workspace.apps.badges.changed` (no app id, no count) per viewer every 5
+seconds with jitter, and clients read the badges again once per hint for
+the whole sidebar. They also read on focus, on reconnect and every 60
+seconds, so a missed hint heals. A server without badges answers 404 and
+clients ask again after 5 minutes.
+
+**Per person.** `site_sidebar_states.badge_muted_at` mutes one app's badge for
+one person (`PUT /v1/workspaces/:workspaceId/published-artifacts/:artifactId/sidebar` with
+`badgeMuted`); the web menu of the
+app's sidebar row says Mute badge or Unmute badge. Nothing goes to the
+Inbox.
+
+**Rollout.** All columns and the table are new and optional, so earlier API
+replicas ignore them and earlier clients show no badge. An earlier replica
+drops `badge` from a define without an error, and a write it serves after a
+rule exists leaves that record's match stale until it is written again or
+the rule is removed and given again.
+
 ### Webhook writes
 
 App webhooks ([app-webhooks.md](app-webhooks.md)) write deliveries from other
@@ -195,7 +258,8 @@ Opengeni's own (a sync runs no model), so a trigger hears them without
 "include Opengeni's own events".
 
 Self-hosted: record events work wherever Site Data does. `app.sql.changed`
-needs Site SQL, which runs only on the hosted Cloudflare gateway.
+needs Site SQL: the Cloudflare gateway, or self-hosted the Helm chart's
+`appRuntime` ([self-hosted-app-runtime.md](self-hosted-app-runtime.md)).
 
 ## Access rules
 
@@ -492,7 +556,9 @@ database can always be rebuilt; the Durable Object holds only the rows.
 
 The deployment enables it with `OPENGENI_SITES_CLOUDFLARE_STORAGE_ENABLED=true`
 plus `OPENGENI_SITES_GATEWAY_INTERNAL_ORIGIN` (the gateway origin the API
-calls: `https://...`, or `http://` on loopback for local development) and
+calls: `https://...`, `http://` on loopback for local development, or
+`http://<service>.<namespace>.svc[:port]` for the self-hosted gateway in the
+same cluster, [self-hosted-app-runtime.md](self-hosted-app-runtime.md)) and
 `OPENGENI_SITES_GATEWAY_SECRET`. Without the origin and secret, every Site
 SQL call returns `unavailable` (503), the agent tools are not offered, and
 nothing else changes. The flag only controls offering and running Site SQL
@@ -537,16 +603,38 @@ part way the database may be empty or partly rebuilt: the error carries
 `details.partialRebuild: true` and says to run the reset again, which
 finishes the rebuild from the migrations.
 
-The Postgres rows cascade with their workspace. The Durable Objects do not:
-deleting a workspace notes its Site SQL databases first and then drops each
-one through the gateway (`reset`) after the deletion commits, best effort:
-four at a time, each call bounded to 5 seconds, none started after 20
-seconds, so a large workspace cannot hold the request. Site ids that failed
-or were not tried are logged in one structured line (`[site-sql] Site
-databases left in Durable Objects after workspace deletion`, with
-`workspaceId`, `failedSiteIds`, `skippedSiteIds` and the errors) and their
-data stays in its Durable Object. Durable, retried cleanup like the
-scheduled-task cleanup outbox is a follow-up.
+#### Workspace deletion
+
+The Postgres rows cascade with their workspace. The Durable Objects do not,
+and neither do stored files (Site Data files and app package files in object
+storage). The deletion transaction therefore records each of them in
+`workspace_deletion_cleanup_outbox` (migration 1908) before the cascade, in
+the same commit, claimed for the request deleting the workspace. Stored files
+are recorded even while object storage is not configured (with no bucket:
+they are in the deployment's bucket once it is configured again), since the
+cascade deletes their only addresses. Right after the commit that request
+drops each Site SQL database through the gateway (`reset`; four at a time,
+each call bounded to 5 seconds) and deletes each stored file (eight at a
+time, each removal bounded to 15 seconds). No removal starts more than 20
+seconds into the request or into a retry pass, across all the workspaces in
+it, so a large workspace or an object store that does not answer cannot hold
+the request or the pump; what was not started is released at once.
+
+A record is deleted once its object is gone. A reset counts only when the
+gateway confirms that no copy is left (`x-og-site-db-legacy-erase: erased`):
+when the database's frozen legacy (pre-EU) copy could not be erased yet
+(`pending`), or an earlier gateway release does not say, the record stays and
+a later attempt erases it. A failure, or a removal that timed out, releases
+the record with a backoff (30 seconds, doubling, at most an hour) and its
+error. Each API replica runs a retry pump
+(`apps/api/src/workspace-deletion-cleanup.ts`) that claims due records, so
+the data is removed even when the request, the gateway or object storage
+fails. Stopping the API stops the pump at once: removals in flight are
+abandoned (each is idempotent) and every record the pass holds is released,
+so shutdown waits only for that settlement. Records carry only the deleted
+workspace's object addresses; inside a workspace context a query sees only
+that workspace's records. An account closure keeps its own inventory of these
+objects and does not use the outbox.
 
 ### Statements
 
@@ -887,7 +975,6 @@ answered; a metering failure is logged and does not fail the call.
 
 ## Follow-ups
 
-- Sweep Site Data file objects on workspace deletion together with Site HTML.
 - Forward Site Data through `createOpenGeniSessionProxy` for embedded hosts
   that render Sites behind the session proxy (it is GET-only for Sites today).
 - `shadow`/`paid` billing with a reviewed rate; public, guest and anonymous
@@ -902,5 +989,4 @@ answered; a metering failure is logged and does not fail the call.
   queries); custom limit profiles have no Site SQL fields; a Postgres commit
   failure after a migration applied leaves the database one migration ahead
   until the next reset; blobs cannot be imported from JSON; a console view
-  of the database; durable, retried drops of Durable Objects after workspace
-  deletion through a cleanup outbox (today failures are only logged).
+  of the database.

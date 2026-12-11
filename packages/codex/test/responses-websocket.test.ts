@@ -17,6 +17,7 @@ import { normalizeCodexRequestBody } from "../src/normalize";
 import {
   markResponsesPrefixReady,
   hasResponsesTurn,
+  withResponsesWarmup,
   type ResponsesTransportDiagnostic,
 } from "@opengeni/network/responses-websocket";
 import {
@@ -631,6 +632,22 @@ test("warming ignores other URLs and transports without WebSockets", async () =>
   expect(sockets).toHaveLength(0);
   const plain = codexResponsesTransport(async () => new Response("http"), { createSocket: null });
   expect(() => plain.warm(URL, request().headers)).not.toThrow();
+});
+
+test("a warm-up through an HTTP-only transport sends nothing", async () => {
+  let httpCalls = 0;
+  const plain = codexResponsesTransport(
+    async () => {
+      httpCalls += 1;
+      return new Response("http");
+    },
+    { createSocket: null },
+  );
+  const warmed = await withResponsesWarmup(() => plain(URL, request()));
+  expect(warmed.status).toBe(204);
+  expect(httpCalls).toBe(0);
+  expect(await (await plain(URL, request())).text()).toBe("http");
+  expect(httpCalls).toBe(1);
 });
 
 function streamedRequest(body: Record<string, unknown>) {

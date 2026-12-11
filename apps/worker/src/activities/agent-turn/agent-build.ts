@@ -7,9 +7,7 @@ import {
   ensureSessionReasoningConfiguration,
   ensureSessionAgentInstructions,
   ensureSessionRepositorySkills,
-  ensureSessionSkillCatalog,
-  ensureSessionWorkspaceGovernance,
-  ensureSessionWorkspaceFilesystem,
+  ensureSessionTurnContextSnapshots,
   type SessionAgentPrompt,
   SUBSCRIPTION_CORE_XAI,
   turnWorkspaceSettingsAccess,
@@ -27,6 +25,7 @@ import {
   type ConnectorActionPolicyHooks,
   modelToolTextBudgetBytes,
   type ModelToolResultStore,
+  promptSandboxBackend,
   type RepositorySkillsIndex,
   type SandboxFileDownload,
   type TurnSandboxCommandSession,
@@ -52,6 +51,8 @@ import { createVideoGenerationToolAdapter } from "../video-generation-availabili
 import { rigProviderImageContentSourceImage } from "@opengeni/core";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
 import { recordTurnStartupPhase } from "../../observability-metrics";
+import { waitForTurnOperation } from "./sandbox-provision";
+import { publishStartupProgress } from "./model-usage";
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
@@ -75,8 +76,10 @@ import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { managedCodemodeClientDownload } from "./codemode-client-download";
 import { personalGitHubLoginForTurn } from "./personal-github-login";
 import { withSandboxStartupPhases } from "./sandbox-startup-phase";
+import { promptEpochSkillVersions } from "./prompt-epoch";
 import {
   VideoGenerationRejectedResult,
+  promptEpochModelKey,
   resolveAgentToolFamilies,
   type VideoGenerationPolicy,
 } from "@opengeni/contracts";
@@ -125,6 +128,7 @@ import {
   secretsCapabilityEnabled,
   type AttemptVaultAccess,
 } from "./secret-resolver";
+import { attemptSecretOutputRedaction } from "./secret-output-redaction";
 
 export type BuildTurnAgentDeps = {
   /** Connected-vault providers and the shared read budget for this attempt. */
@@ -167,6 +171,7 @@ export type BuildTurnAgentDeps = {
   workspaceAgentInstructions: GovernanceModelOk["workspaceAgentInstructions"];
   workspaceAgentIdentity: GovernanceModelOk["workspaceAgentIdentity"];
   workspaceGovernance: GovernanceModelOk["workspaceGovernance"];
+  personalInstructions: GovernanceModelOk["personalInstructions"];
   structuredWorkspacePolicyActive: GovernanceModelOk["structuredWorkspacePolicyActive"];
   workspaceCreditModelsAllowed: GovernanceModelOk["workspaceCreditModelsAllowed"];
   hostedToolsBillCredits: GovernanceModelOk["hostedToolsBillCredits"];
@@ -210,6 +215,8 @@ export type BuildTurnAgentDeps = {
   /** The repository skill index would prepare the workspace before the model. */
   deferRepositorySkillIndex: boolean;
   postToolPreparationStartedAt: number;
+  /** When set, the "tools" startup step is still open and settles at the eager list join. */
+  toolsStepStartedAt?: number | null;
   codexContext: CodexRequestContext | null;
 };
 
@@ -249,6 +256,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     workspaceAgentInstructions,
     workspaceAgentIdentity,
     workspaceGovernance,
+    personalInstructions,
     structuredWorkspacePolicyActive,
     workspaceMemory,
     rigVersion,
@@ -278,6 +286,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     groupBoxBackend,
     postToolPreparationStartedAt,
     codexContext,
+    toolsStepStartedAt,
   } = deps;
   const preparedTools = eventing.preparedTools!;
   // Durable recovery truth is read for every attempt, including reconstruction
@@ -719,31 +728,6 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     turnId: turn.id,
     trigger,
   });
-  const modelVisibleSkillCatalogText = await ensureSessionSkillCatalog(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: turn.id,
-    expectedExecutionGeneration: turn.executionGeneration,
-    expectedAttemptId: input.attemptId,
-    catalog: formatSkillCatalog(deps.skillCatalog),
-    // A configured agent with no Skill gets no empty index (it would only say
-    // there are none); an earlier non-empty index is still replaced.
-    omitWhenEmpty: session.agent != null && deps.skillCatalog.length === 0,
-  });
-  // Governance changes between turns and with who starts a turn. It reaches
-  // the model as a durable history item before the first turn that sees a new
-  // value, never in the system prompt, so a change does not rewrite text that
-  // earlier requests sent (which invalidated the whole cached history).
-  await ensureSessionWorkspaceGovernance(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: turn.id,
-    expectedExecutionGeneration: turn.executionGeneration,
-    expectedAttemptId: input.attemptId,
-    governance: workspaceGovernance ?? null,
-  });
   // Where this turn's workspace is. The layout below and the agent's manifest
   // are both built from it, so the model reads the workspace the box applies.
   const workspacePlacement = {
@@ -752,23 +736,58 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       ? { sandboxWorkspaceRoot: sandboxState.machinePrimarySession.workspaceRoot }
       : {}),
   };
-  // The active workspace's layout names its machine's root. It reaches the
-  // model the same way, so moving the session to another machine adds an item
-  // before the next turn instead of rewriting the system prompt (which
-  // invalidated the whole cached history). A move within a turn is reported by
-  // its own tool result; the turn keeps its snapshot.
-  await ensureSessionWorkspaceFilesystem(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: turn.id,
-    expectedExecutionGeneration: turn.executionGeneration,
-    expectedAttemptId: input.attemptId,
-    layout: workspaceFilesystemLayout(eventing.modelRunSettings, runtimeResources, {
-      ...workspacePlacement,
-      ...(session.agent ? { renderer: session.agent.renderer } : {}),
-    }),
-  });
+  // The Skill index, governance and the active workspace's layout reach the
+  // model as durable history items before the first turn that sees a new
+  // value, never in the system prompt, so a change (governance changes with
+  // who starts a turn; the layout names the machine's root, so moving the
+  // session adds an item) does not rewrite text that earlier requests sent,
+  // which invalidated the whole cached history. A move within a turn is
+  // reported by its own tool result; the turn keeps its snapshot. All three
+  // are frozen under one attempt fence, in one transaction.
+  const { skillCatalog: modelVisibleSkillCatalogText } = await ensureSessionTurnContextSnapshots(
+    db,
+    {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: turn.id,
+      expectedExecutionGeneration: turn.executionGeneration,
+      expectedAttemptId: input.attemptId,
+      catalog: formatSkillCatalog(deps.skillCatalog),
+      // A configured agent with no Skill gets no empty index (it would only
+      // say there are none); an earlier non-empty index is still replaced.
+      omitEmptyCatalog: session.agent != null && deps.skillCatalog.length === 0,
+      governance: workspaceGovernance ?? null,
+      // The person's own instructions, in their own item after governance
+      // (which wins on conflict); another person starting a turn adds a short item.
+      personalInstructions,
+      layout: workspaceFilesystemLayout(eventing.modelRunSettings, runtimeResources, {
+        ...workspacePlacement,
+        homeSandboxBackend: runSettings.sandboxBackend,
+        ...(session.agent ? { renderer: session.agent.renderer } : {}),
+        ...(activeSandboxBackend !== "selfhosted" && sandboxGitCredentialBindings
+          ? { gitCredentialBindings: sandboxGitCredentialBindings }
+          : {}),
+        // Fixed for the machine's agent, so the layout item changes only when
+        // the session moves or the agent is upgraded, never per command.
+        ...(activeSandboxBackend === "selfhosted" &&
+        sandboxState.machinePrimarySession?.githubGatewayProxySupported === true
+          ? { connectedMachineGitHubGateway: true }
+          : {}),
+      }),
+      // The session's instructions live in its prompt epoch's system prompt;
+      // a change since then (for example through updateSessionAgent) arrives
+      // as one developer item before this turn, and compaction folds it into
+      // the next epoch's system prompt. A Skill whose files changed since the
+      // model was told about it (updateSessionSkills, a saved revision, a
+      // release of a bundled Skill) is named in one developer item.
+      promptEpoch: {
+        modelKey: promptEpochModelKey(turnExecutionPolicy),
+        sessionInstructions: session.instructions ?? null,
+        skills: promptEpochSkillVersions(deps.skillCatalog),
+      },
+    },
+  );
   // An agent edit made since this chat's system prompt was built reaches the
   // model the same way, so the cached prompt stays intact until compaction
   // folds it in. A deleted agent continues as a plain chat.
@@ -867,26 +886,35 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       : undefined;
   // One resolver per attempt, shared by exec references and the credential
   // profile so approvals, audit and caching stay consistent.
-  const attemptResolver = createAttemptSecretResolver({
-    db,
-    bus,
-    settings: eventing.modelRunSettings,
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: turn.id,
-    attemptId: input.attemptId,
-    executionGeneration: turn.executionGeneration,
-    agent: session.agent,
-    vaultAccess: deps.vaultAccess,
-  });
+  // Every value it delivers is hidden in later tool results.
+  const secretOutputRedaction = attemptSecretOutputRedaction(eventing, db, input);
+  const attemptResolver = secretOutputRedaction.wrapResolver(
+    createAttemptSecretResolver({
+      db,
+      bus,
+      settings: eventing.modelRunSettings,
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: turn.id,
+      attemptId: input.attemptId,
+      executionGeneration: turn.executionGeneration,
+      agent: session.agent,
+      vaultAccess: deps.vaultAccess,
+    }),
+  );
   // Prompt text only: the repositories module names the person's login for
   // repositories mounted as them in a managed sandbox. Best effort and never
   // an authority; a failed read only drops the login from that turn's prompt.
-  const promptBackend = activeSandboxBackend ?? groupBoxBackend;
+  // It follows the kind of compute the system prompt describes, so a move to
+  // another machine neither adds nor drops it.
+  const promptBackend = promptSandboxBackend(
+    eventing.modelRunSettings,
+    activeSandboxBackend,
+    runSettings.sandboxBackend,
+  );
   const personalGitHubLogin =
     session.agent &&
-    promptBackend !== "selfhosted" &&
     promptBackend !== "none" &&
     runtimeResources.some(
       (resource) =>
@@ -895,6 +923,42 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     )
       ? await personalGitHubLoginForTurn(db, turn.personalConnectionDelegations)
       : undefined;
+  // The eager MCP tool lists ran alongside the reads and writes above. Join
+  // them here, before the Agent exists, so the first request carries exactly
+  // the same tools and a required server's failure still fails the turn
+  // before any model call.
+  if (preparedTools.eagerToolsListed) {
+    const toolListJoinStartedAt = performance.now();
+    let toolListJoinOutcome: "completed" | "failed" = "completed";
+    try {
+      await waitForTurnOperation(preparedTools.eagerToolsListed, cancellationSignal, undefined);
+    } catch (error) {
+      toolListJoinOutcome = "failed";
+      throw error;
+    } finally {
+      recordTurnStartupPhase(observability, {
+        phase: "tool_list_join",
+        provider: turnExecutionPolicy.providerId,
+        backend: activeSandboxBackend ?? groupBoxBackend,
+        outcome: toolListJoinOutcome,
+        durationSeconds: (performance.now() - toolListJoinStartedAt) / 1_000,
+      });
+      if (toolsStepStartedAt != null) {
+        await publishStartupProgress(eventing, [
+          {
+            type:
+              toolListJoinOutcome === "completed"
+                ? "turn.startup.phase.completed"
+                : "turn.startup.phase.failed",
+            payload: {
+              phase: "tools",
+              durationMs: Math.max(0, Math.round(performance.now() - toolsStepStartedAt)),
+            },
+          },
+        ]);
+      }
+    }
+  }
   const agent = (() => {
     const agentConstructionStartedAt = performance.now();
     let agentConstructionOutcome: "completed" | "failed" = "completed";
@@ -902,6 +966,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       // Approval policy must use the same accepted account identities as tool
       // preparation. Keep the separately resolved model/sandbox settings intact.
       return runtime.buildAgent({ ...eventing.modelRunSettings, mcpServers }, runtimeResources, {
+        // The session's durable backend: the route rewrites the settings'
+        // backend, and the system prompt must not follow it (promptSandboxBackend).
+        homeSandboxBackend: runSettings.sandboxBackend,
         ...(linkedToolAuthority
           ? {
               authorizeAttemptExecution: async () => {
@@ -922,6 +989,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           : {}),
         ...(preparedTools.inputWaitYield ? { inputWaitYield: preparedTools.inputWaitYield } : {}),
         modelToolResultStore: toolResultStore,
+        toolOutputSecretRedaction: secretOutputRedaction,
         ...(session.agent
           ? {
               agentConfig: session.agent,
@@ -1011,13 +1079,17 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...(eventing.modelRunSettings.sandboxBackend !== "none"
           ? {
               commandCompletionDelivery: new CommandCompletionDelivery({
+                // Stored results already hide the session's stored entries;
+                // this adds values only this attempt knows.
                 take: async ({ maxBytes }) =>
-                  await claimPendingBackgroundCommandResults(db, {
-                    accountId: input.accountId,
-                    workspaceId: input.workspaceId,
-                    sessionId: input.sessionId,
-                    maxBytes,
-                  }),
+                  (
+                    await claimPendingBackgroundCommandResults(db, {
+                      accountId: input.accountId,
+                      workspaceId: input.workspaceId,
+                      sessionId: input.sessionId,
+                      maxBytes,
+                    })
+                  ).map((result) => secretOutputRedaction.redactKnown(result)),
                 maxTextBytes: () =>
                   modelToolTextBudgetBytes(
                     eventing.modelRunSettings.modelToolOutputTruncationTokens,
@@ -1058,13 +1130,14 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           : {}),
         ...(codemodeToken ? { codemodeAvailable: true } : {}),
         ...(codeSearchAvailable ? { codeSearchAvailable: true } : {}),
-        // Managed boxes receive the bearer through their protected per-session
+        // Managed boxes receive the bearer through their protected per-attempt
         // token file. Connected Machines use transient per-exec delivery above,
         // so they must not run the file-seeding lifecycle hook.
         ...(activeSandboxBackend !== "selfhosted" && codemodeToken
           ? {
               codemodeTokenSeed: codemodeToken,
               codemodeTokenSessionId: input.sessionId,
+              codemodeTokenAttemptId: input.attemptId,
               ...(codemodeClientDownload ? { codemodeClientDownload } : {}),
             }
           : {}),

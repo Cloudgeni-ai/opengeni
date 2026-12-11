@@ -67,6 +67,10 @@ secret:
 
 config:
   OPENGENI_ENVIRONMENT: local-kubernetes
+  # Model endpoints (only) may use http and private, LAN and localhost
+  # addresses. Inside a kind node, localhost is not your computer: use its LAN
+  # address, such as http://192.168.1.20:11434/v1.
+  OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "true"
   OPENGENI_AUTH_REQUIRED: "true"
   OPENGENI_AUTH_ALLOW_HEALTH: "true"
   OPENGENI_AUTH_ALLOW_METRICS: "false"

@@ -7,7 +7,7 @@ const source = process.env.OPENGENI_PREVIOUS_WEB_DIST || "/app/apps/web/dist";
 const target = process.env.OPENGENI_PREVIOUS_WEB_ASSETS_TARGET;
 let copied = 0;
 if (target) {
-  for (const directory of ["assets", "office/assets", "react-demo/assets"]) {
+  for (const directory of ["assets", "office/assets"]) {
     const from = path.join(source, directory);
     try {
       if (!fs.statSync(from).isDirectory()) continue;

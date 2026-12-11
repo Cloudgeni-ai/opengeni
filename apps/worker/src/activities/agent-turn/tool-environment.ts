@@ -66,6 +66,7 @@ import {
   sideFeatureRouteRunnable,
   skillInstructionsBody,
   toolFamilyForCatalogIdentity,
+  type StoredToolResultReaders,
 } from "@opengeni/runtime";
 import { connectionTokenResolverForTurn } from "../mcp-credentials";
 import {
@@ -110,9 +111,8 @@ import {
   createWebSearchBilling,
   pendingSessionRepositoryCleanup,
   withoutRemovedRepositories,
-  connectionReconnectDay,
-  connectionsNeedingReconnectFor,
   listConnectionsNeedingReconnect,
+  mcpAccountsNeedingReconnect,
   nangoBackendsFor,
   postConnectionNeedsReauthNotice,
   connectionNeedsReauthNoticeKey,
@@ -120,7 +120,6 @@ import {
   addSessionLink,
   agentToolPermissionSetsForEnforcement,
   serviceConnectionCredentialReferences,
-  type ConnectionNeedingReconnect,
 } from "@opengeni/core";
 import { withFirstPartyTools } from "../goals";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
@@ -142,6 +141,7 @@ import {
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   resolveAgentToolFamilies,
   TOOL_RESULT_READ_TOOL_NAME,
+  toolResultReaderInEveryRequest,
   type AgentLearningDefaults,
   type ResourceRef,
   type Permission,
@@ -157,7 +157,6 @@ import {
 import {
   unavailableMcpConnectorReasonText,
   unavailableMcpOperationalContext,
-  type McpConnectorAccountNeedingReconnect,
   type UnavailableMcpConnector,
 } from "./errors";
 import { runtimeResourcesForTurn } from "./file-resources";
@@ -191,6 +190,7 @@ import { codeSearchToolDefinitions, codeSearchWorkspaceFromChannel } from "./cod
 import { turnWebSearchPlan, webSearchToolDefinitions } from "./web-search";
 import {
   createWorkspaceSkillTools,
+  selectedSkillContentDigest,
   sessionShadowedSkillNames,
   withoutSessionShadowedSkills,
 } from "./skill-tools";
@@ -198,6 +198,7 @@ import { loadConfiguredBundledSkills } from "./skill-selection";
 import { guardSkillFilesystem } from "./skill-transfer";
 import { turnCredentialRestriction } from "./credential-restriction";
 import { attemptSecretResolver, type AttemptVaultAccess } from "./secret-resolver";
+import { attemptSecretOutputRedaction } from "./secret-output-redaction";
 
 /**
  * The largest personal SKILL.md the Skill index reads for showing in full: a
@@ -508,40 +509,6 @@ export function unavailableMcpConnectorsForPolicy(input: {
     connectors: [...connectors.values()],
     omittedCount: Math.max(0, input.droppedCount - input.droppedIds.length),
   };
-}
-
-/**
- * Pair this chat's connection-backed connectors with the accounts of theirs
- * that stopped working. Matched by provider: a connector's address can be a
- * bridge to the same provider rather than the endpoint it was connected for.
- */
-export function mcpAccountsNeedingReconnect(
-  servers: readonly {
-    id: string;
-    name?: string | undefined;
-    connectionRef?: { providerDomain: string } | undefined;
-  }[],
-  inventory: readonly ConnectionNeedingReconnect[],
-): McpConnectorAccountNeedingReconnect[] {
-  const accounts: McpConnectorAccountNeedingReconnect[] = [];
-  const seen = new Set<string>();
-  for (const server of servers) {
-    if (!server.connectionRef) continue;
-    for (const connection of connectionsNeedingReconnectFor(inventory, {
-      providerDomain: server.connectionRef.providerDomain,
-    })) {
-      if (seen.has(connection.connectionId)) continue;
-      seen.add(connection.connectionId);
-      accounts.push({
-        connector: { id: server.id, name: server.name },
-        account: connection.account,
-        ownership: connection.ownership,
-        stoppedWorkingOn: connectionReconnectDay(connection.since),
-        reconnectHere: connection.addedHere,
-      });
-    }
-  }
-  return accounts;
 }
 
 export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
@@ -1125,13 +1092,18 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
               name: entry.title,
               description: entry.description,
               ...(instructions ? { instructions } : {}),
+              version: entry.revisionId,
             };
           }),
-          ...selectedSkills.map((entry) => ({
-            id: entry.id,
-            name: entry.artifact.name,
-            description: entry.artifact.description || entry.artifact.name,
-          })),
+          ...selectedSkills.map((entry) => {
+            const digest = selectedSkillContentDigest(entry.artifact);
+            return {
+              id: entry.id,
+              name: entry.artifact.name,
+              description: entry.artifact.description || entry.artifact.name,
+              ...(digest ? { version: digest } : {}),
+            };
+          }),
         ];
   const skillTools = createWorkspaceSkillTools({
     db,
@@ -1507,22 +1479,27 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     toolRouterExpected || !routerInstallable
       ? titleToolPlan.remoteFirstPartyMcpTools
       : titleToolPlan.remoteFirstPartyMcpTools.filter((tool) => tool !== "set_session_title");
-  // `tool_result_read` reads tool results too large to show whole. It is only
-  // needed after such a result, whose note names the exact call, so it is never
-  // in a first-request tool list: it joins as a deferred tool behind the
-  // turn's search router, loaded by exact name, and no session's prompt
-  // prefix changes for it. A turn without a router (tool search turned off, or
-  // an agent whose every tool is eager) has no reader: the shell copy, when a
-  // sandbox runs, is then its reader, otherwise the note says to narrow the
-  // call. The router decision above never counts the reader.
+  // `tool_result_read` reads tool results too large to show whole. A session
+  // of first-request tools revision 2 or later (frozen before its first model
+  // request) carries it in every request, with or without a router, so the
+  // note on a cut result names a call the model can make at once and its tool
+  // list never changes within the chat. Earlier sessions never carried it, so
+  // for them it stays a deferred tool behind the turn's search router, loaded
+  // by exact name; a turn of theirs without a router has no reader: the shell
+  // copy, when a sandbox runs, is then its reader, otherwise the note says to
+  // narrow the call. The router decision above never counts the reader.
   const searchRouterPresent =
     toolRouterExpected &&
     routerInstallable &&
     (lazyToolTransport !== undefined || (Boolean(session.agent) && toolRouterInHistory));
-  const toolResultReader: "searchable" | "none" =
-    searchRouterPresent && attemptToolFamilies.allowsFunctionTool(TOOL_RESULT_READ_TOOL_NAME)
-      ? "searchable"
-      : "none";
+  const readerAllowed = attemptToolFamilies.allowsFunctionTool(TOOL_RESULT_READ_TOOL_NAME);
+  const toolResultReader: StoredToolResultReaders["reader"] = !readerAllowed
+    ? "none"
+    : toolResultReaderInEveryRequest(firstRequestToolsRevision)
+      ? "listed"
+      : searchRouterPresent
+        ? "searchable"
+        : "none";
   toolResultStore.setReaders({
     reader: toolResultReader,
     shell: (activeSandboxBackend ?? groupBoxBackend) !== "none",
@@ -1632,6 +1609,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       ([key, integration]) => [key, integration.definition] as const,
     ),
   );
+  const secretOutputRedaction = attemptSecretOutputRedaction(eventing, db, input);
   try {
     eventing.preparedTools = await waitForTurnOperation(
       runtime.prepareTools(githubRestMcp.settings, githubRestMcp.tools, {
@@ -1658,19 +1636,22 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         attemptId: input.attemptId,
         executionGeneration: attempt.executionGeneration,
         subjectId: "worker:first-party-mcp",
-        secretResolver: attemptSecretResolver({
-          db,
-          bus,
-          settings: githubRestMcp.settings,
-          agentConfig: session.agent,
-          vaultAccess: deps.vaultAccess,
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: turn.id,
-          attemptId: input.attemptId,
-          executionGeneration: attempt.executionGeneration,
-        }),
+        secretResolver: secretOutputRedaction.wrapResolver(
+          attemptSecretResolver({
+            db,
+            bus,
+            settings: githubRestMcp.settings,
+            agentConfig: session.agent,
+            vaultAccess: deps.vaultAccess,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: turn.id,
+            attemptId: input.attemptId,
+            executionGeneration: attempt.executionGeneration,
+          }),
+        ),
+        toolOutputSecretRedaction: secretOutputRedaction,
         subjectLabel: "Opengeni worker",
         ...(credentialSubjectId ? { credentialSubjectId } : {}),
         initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
@@ -1766,6 +1747,9 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           ? {
               deferNonEagerUntilToolDemand: true,
               deferredPreparationStart: "provider-dispatch" as const,
+              // Eager tool lists overlap the post-tool work; buildTurnAgent
+              // joins them before the Agent is built.
+              eagerToolListing: "host-joins" as const,
             }
           : {}),
         onPreparationPhase: (measurement) => {
@@ -1806,18 +1790,22 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       durationSeconds: toolPreparationDurationMs / 1_000,
       count: githubRestMcp.tools.length,
     });
-    await publishStartupProgress(eventing, [
-      {
-        type:
-          toolPreparationOutcome === "completed"
-            ? "turn.startup.phase.completed"
-            : "turn.startup.phase.failed",
-        payload: {
-          phase: "tools",
-          durationMs: Math.max(0, Math.round(toolPreparationDurationMs)),
+    // While the eager tool lists are still in flight, buildTurnAgent settles
+    // this step when it joins them.
+    if (toolPreparationOutcome === "failed" || !eventing.preparedTools?.eagerToolsListed) {
+      await publishStartupProgress(eventing, [
+        {
+          type:
+            toolPreparationOutcome === "completed"
+              ? "turn.startup.phase.completed"
+              : "turn.startup.phase.failed",
+          payload: {
+            phase: "tools",
+            durationMs: Math.max(0, Math.round(toolPreparationDurationMs)),
+          },
         },
-      },
-    ]);
+      ]);
+    }
   }
   const postToolPreparationStartedAt = performance.now();
   const activatePreparedToolEnvironment = (
@@ -1851,6 +1839,12 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       tools.inputWaitYield,
       // Nobody answers an approval here: a call that needs one is refused.
       unattended,
+      // The timeline's copy hides saved secret values; the program reads the real result.
+      async (output, operation) =>
+        await secretOutputRedaction.redact(output, {
+          toolName: operation.identity.toolName,
+          input: operation.arguments,
+        }),
     );
     eventing.codemodeDispatcher.start();
   };
@@ -1873,6 +1867,8 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     mcpAvailabilityNote,
     generateSessionTitleInParallel: titleToolPlan.generateTitleInParallel,
     postToolPreparationStartedAt,
+    // Set when buildTurnAgent reports the "tools" step at the eager list join.
+    toolsStepStartedAt: eventing.preparedTools.eagerToolsListed ? toolPreparationStartedAt : null,
     preparationIndependentToolNames: [
       ...titleToolPlan.preparationIndependentToolNames,
       "skill_read",

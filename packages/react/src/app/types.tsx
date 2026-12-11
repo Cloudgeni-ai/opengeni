@@ -133,6 +133,7 @@ export type {
   ScheduledTaskPolicyDrift,
   ScheduledTaskRun,
   ScheduledTaskRunAccessFailure,
+  ScheduledTaskRunSummary,
   ScheduledTaskScheduleSpec,
   ChatSession as Session,
   SessionEvent,
@@ -150,6 +151,7 @@ export type {
   VerifyPublicGitHubRepositoryRefRequest,
   VerifyPublicGitHubRepositoryRefResponse,
   Workspace,
+  WorkspaceAttentionCounts,
   WorkspaceMember,
   WorkspaceMemberCandidate,
   WorkspaceMemorySearchMode,
@@ -173,10 +175,19 @@ export type OrganizationMemberNames = Awaited<
   ReturnType<ChatClient<OpenGeniBrowserClient>["listOrganizationMemberNames"]>
 >;
 export type OrganizationMemberName = OrganizationMemberNames["members"][number];
+/** One page of the end users a product manages through the API (not members). */
+export type OrganizationProductUsers = Awaited<
+  ReturnType<ChatClient<OpenGeniBrowserClient>["listOrganizationProductUsers"]>
+>;
+export type OrganizationProductUser = OrganizationProductUsers["productUsers"][number];
 export type OrganizationAdministrationOverview = Awaited<
   ReturnType<ChatClient<OpenGeniBrowserClient>["getOrganizationAdministrationOverview"]>
 >;
 export type OrganizationWorkspaceAccess = OrganizationAdministrationOverview["workspaces"][number];
+/** Paging and filters of the organization administration overview. */
+export type OrganizationAdministrationOverviewQuery = NonNullable<
+  Parameters<ChatClient<OpenGeniBrowserClient>["getOrganizationAdministrationOverview"]>[1]
+>;
 export type OrganizationWorkspaceAccessMember = OrganizationWorkspaceAccess["members"][number];
 export type OrganizationRetentionPolicy = Awaited<
   ReturnType<ChatClient<OpenGeniBrowserClient>["getOrganizationRetentionPolicy"]>

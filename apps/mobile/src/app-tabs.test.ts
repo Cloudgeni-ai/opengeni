@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import {
   APP_TABS,
-  EDGE_SWIPE_DISTANCE,
-  edgeSwipeOpensDrawer,
+  contentBottomOffset,
   tabBarBottomGap,
   tabBarHeight,
+  tabBarInLayout,
+  tabBarOpacity,
+  tabBarStepAsideHeight,
   tabBadge,
-  tabForPath,
   tabNavigation,
   visibleAppTabs,
   TAB_BAR_HEIGHT,
@@ -15,17 +16,6 @@ import {
 
 test("the bar has Chats, Artifacts, Meetings and Inbox, in that order", () => {
   expect(APP_TABS.map((entry) => entry.label)).toEqual(["Chats", "Artifacts", "Meetings", "Inbox"]);
-});
-
-test("each place is found from its screen path", () => {
-  expect(tabForPath("/")).toBe("chats");
-  expect(tabForPath("/artifacts")).toBe("artifacts");
-  expect(tabForPath("/meetings/")).toBe("meetings");
-  expect(tabForPath("/inbox")).toBe("inbox");
-  // Automations opens from the chats menu, not the bar.
-  expect(tabForPath("/automations")).toBeNull();
-  expect(tabForPath("/artifact/abc")).toBeNull();
-  expect(tabForPath("/session/1")).toBeNull();
 });
 
 test("switching places never grows the stack", () => {
@@ -39,23 +29,6 @@ test("switching places never grows the stack", () => {
     path: "/artifacts",
   });
   expect(tabNavigation(null, "chats")).toEqual({ kind: "home" });
-});
-
-test("a swipe right from the left edge opens the chats menu", () => {
-  expect(edgeSwipeOpensDrawer({ startX: 4, dx: EDGE_SWIPE_DISTANCE, dy: 6, vx: 100 })).toBe(true);
-  // Short but fast.
-  expect(edgeSwipeOpensDrawer({ startX: 10, dx: 20, dy: 2, vx: 900 })).toBe(true);
-});
-
-test("other swipes don't open it", () => {
-  // Started away from the edge.
-  expect(edgeSwipeOpensDrawer({ startX: 80, dx: 200, dy: 0, vx: 1000 })).toBe(false);
-  // Leftwards.
-  expect(edgeSwipeOpensDrawer({ startX: 4, dx: -120, dy: 0, vx: -900 })).toBe(false);
-  // Mostly a scroll.
-  expect(edgeSwipeOpensDrawer({ startX: 4, dx: 70, dy: 140, vx: 300 })).toBe(false);
-  // Too short and slow.
-  expect(edgeSwipeOpensDrawer({ startX: 4, dx: 30, dy: 0, vx: 100 })).toBe(false);
 });
 
 test("the pill sits just above the home indicator, with the content ending above it", () => {
@@ -84,5 +57,40 @@ test("hidden entries leave the bar, except Chats, the place in use and what need
   expect(tabs(["artifacts"], { current: "artifacts" })).toEqual(APP_TABS.map((e) => e.tab));
   expect(tabs(["meetings", "inbox"], { recording: true, inboxWaiting: true })).toEqual(
     APP_TABS.map((e) => e.tab),
+  );
+});
+
+test("the bar fades out as the keyboard rises over it and is gone by half its height", () => {
+  const bar = tabBarHeight(34);
+  expect(tabBarOpacity(0, bar)).toBe(1);
+  expect(tabBarOpacity(bar / 4, bar)).toBeCloseTo(0.5);
+  expect(tabBarOpacity(bar / 2, bar)).toBe(0);
+  expect(tabBarOpacity(336, bar)).toBe(0);
+  // An iPad hardware keyboard's shortcuts strip (about 55pt) hides it fully.
+  expect(tabBarOpacity(55, bar)).toBe(0);
+  // A negative height mid-animation leaves the bar as it was.
+  expect(tabBarOpacity(-4, bar)).toBe(1);
+});
+
+test("the bar stops taking taps exactly when it has faded out", () => {
+  for (const inset of [0, 24, 34]) {
+    const bar = tabBarHeight(inset);
+    const stepAside = tabBarStepAsideHeight(inset);
+    expect(tabBarOpacity(stepAside, bar)).toBe(0);
+    expect(tabBarOpacity(stepAside - 1, bar)).toBeGreaterThan(0);
+  }
+  expect(tabBarStepAsideHeight(34)).toBe(tabBarHeight(34) / 2);
+});
+
+test("Android leaves the bar out while the keyboard is up; iOS keeps its room", () => {
+  expect(tabBarInLayout({ android: true, keyboardShown: true })).toBe(false);
+  expect(tabBarInLayout({ android: true, keyboardShown: false })).toBe(true);
+  expect(tabBarInLayout({ android: false, keyboardShown: true })).toBe(true);
+  expect(contentBottomOffset({ android: true, keyboardShown: true, bottomInset: 24 })).toBe(0);
+  expect(contentBottomOffset({ android: true, keyboardShown: false, bottomInset: 24 })).toBe(
+    tabBarHeight(24),
+  );
+  expect(contentBottomOffset({ android: false, keyboardShown: true, bottomInset: 34 })).toBe(
+    tabBarHeight(34),
   );
 });

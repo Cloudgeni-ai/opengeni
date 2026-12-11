@@ -10,8 +10,13 @@ afterAll(() => GlobalRegistrator.unregister());
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { OwnLoginsSharedHeadsUp, ownLoginsInUse } = await import("./own-logins-shared-heads-up");
+const { ownLoginLogoResolver } = await import("./own-logins-shared-heads-up");
+const { connectionLogos } = await import("../../lib/connection-logos");
+const { bundledServiceLogoForDomain } = await import("../../../connection-service-presentation");
+const { configureContentHosting } = await import("../../../lib/content-hosting");
 const { stopOwnLoginsHere, turnOnOwnLoginsHere } = await import("./own-login-turned-on");
 type OwnLoginInUse = import("./own-logins-shared-heads-up").OwnLoginInUse;
+type CapabilityCatalogItem = import("../../types").CapabilityCatalogItem;
 
 function login(overrides: Partial<ConnectionMetadata> = {}): ConnectionMetadata {
   return {
@@ -186,7 +191,7 @@ test("the line only counts the personal connections; the menu has one switch per
     "[data-testid=own-logins-shared-heads-up]",
   )!;
   // It never names them, and holds one action: the menu button.
-  expect(line.textContent).toBe("2 personal connections in this chat");
+  expect(line.textContent).toBe("2\u00a0personal connections in this chat");
   expect(line.querySelectorAll("button")).toHaveLength(1);
   expect(trigger(line).querySelector(".truncate")).not.toBeNull();
 
@@ -201,7 +206,7 @@ test("the line only counts the personal connections; the menu has one switch per
   await view.render(
     <OwnLoginsSharedHeadsUp logins={[used([login()], "Mail")]} onChange={onChange} />,
   );
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   await view.unmount();
 });
 
@@ -216,7 +221,7 @@ test("an account connected twice is one switch, and turning it off stops both co
   );
   const onChange = mock(async (_login: OwnLoginInUse, _on: boolean) => {});
   await view.render(<OwnLoginsSharedHeadsUp logins={logins} onChange={onChange} />);
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   const menu = await openMenu(view.container);
   expect(switches(menu)).toHaveLength(1);
   await act(async () => switches(menu)[0]!.click());
@@ -250,7 +255,7 @@ test("a login turned off stays in the open menu, off, and can go back on", async
   // The inventory no longer lists Mail; it stays in place, off.
   await render();
   expect(states(menu)).toEqual(["Mail false", "Tracker true"]);
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   // Both off: the line stays, so they can go back on.
   await act(async () => switches(menu)[1]!.click());
   await render();
@@ -314,7 +319,7 @@ test("a failure after the menu closed still shows, on the line", async () => {
   expect(lineOf(view.container).querySelector("[role=alert]")?.textContent).toBe(
     "Couldn't change it. Try again.",
   );
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   await view.unmount();
 });
 
@@ -335,11 +340,11 @@ test("the account list decides once a change is done, whoever changed it", async
   // Turned back on elsewhere (the Connect card's "Use it here"): it shows on.
   await render([mail]);
   expect(states(menu)).toEqual(["Mail true"]);
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   // While the list can't be read, the line keeps what it last knew.
   await render(null);
   expect(states(menu)).toEqual(["Mail true"]);
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   await view.unmount();
 });
 
@@ -501,7 +506,7 @@ test("many logins stay one line and scroll in the menu under the sentence", asyn
     ),
   );
   await view.render(<OwnLoginsSharedHeadsUp logins={logins} onChange={async () => {}} />);
-  expect(view.container.textContent).toBe("12 personal connections in this chat");
+  expect(view.container.textContent).toBe("12\u00a0personal connections in this chat");
   const menu = await openMenu(view.container);
   const list = menu.querySelector<HTMLElement>("[data-testid=own-logins-list]")!;
   expect(list.className).toContain("overflow-y-auto");
@@ -586,4 +591,83 @@ test("turning an account off or on here covers each of its connections once", as
       workspaceSharedAcknowledged: true,
     },
   ]);
+});
+
+test("each login shows its connector's real logo, as the Connectors picker does", async () => {
+  // The catalog as staging lists these: Google's reviewed servers have no
+  // stored logo file (their mark ships with the app), Slack has one, and the
+  // workspace's own server has only its address.
+  const entry = (serverId: string, fields: Partial<CapabilityCatalogItem>) =>
+    ({
+      id: `mcp:${serverId}`,
+      kind: "mcp",
+      source: "registry",
+      name: serverId,
+      runtime: { available: true, mcpServerId: serverId },
+      connectionRef: null,
+      providerDomain: null,
+      mcpUrl: null,
+      endpointUrl: null,
+      logoAssetPath: null,
+      metadata: {},
+      ...fields,
+    }) as CapabilityCatalogItem;
+  const google = (service: string) =>
+    entry(service, {
+      id: `mcp:integrations-sh:${service}mcp-googleapis-com-0396599e6a98`,
+      mcpUrl: `https://${service}mcp.googleapis.com/mcp/v1`,
+      providerDomain: `${service}mcp.googleapis.com`,
+    });
+  const catalog = [
+    google("gmail"),
+    google("calendar"),
+    google("drive"),
+    entry("slack", { providerDomain: "slack.com", logoAssetPath: "catalog-assets/slack.png" }),
+    entry("opengeni-production", {
+      source: "manual",
+      endpointUrl: "https://app.opengeni.ai/v1/workspaces/ws-1/mcp",
+    }),
+  ];
+  const on = (serverId: string, label: string, providerDomain: string): OwnLoginInUse => ({
+    ...used([login({ providerDomain })], label),
+    serverId,
+  });
+  configureContentHosting({ imageProxy: { url: "/v1/image-proxy", directOrigins: [] } });
+  const view = await mount();
+  const resolve = ownLoginLogoResolver(
+    connectionLogos(catalog, (path) => (path ? `/v1/${path}` : null)),
+  );
+  // What each row is given to show (this test DOM loads no images).
+  const shown = new Map<string, string | null>();
+  try {
+    await view.render(
+      <OwnLoginsSharedHeadsUp
+        logins={[
+          on("gmail", "Gmail", "gmailmcp.googleapis.com"),
+          on("opengeni-production", "Opengeni Production", "app.opengeni.ai"),
+          on("calendar", "Google Calendar", "calendarmcp.googleapis.com"),
+          on("drive", "Google Drive", "drivemcp.googleapis.com"),
+          on("slack", "Slack", "slack.com"),
+        ]}
+        logoFor={(row) => {
+          const src = resolve(row);
+          shown.set(row.label, src);
+          return src;
+        }}
+        onChange={async () => {}}
+      />,
+    );
+    const menu = await openMenu(view.container);
+    expect(switches(menu).map((row) => [row.title, shown.get(row.title)])).toEqual([
+      ["Gmail", bundledServiceLogoForDomain("gmailmcp.googleapis.com")],
+      ["Opengeni Production", "https://opengeni.ai/favicon.ico"],
+      ["Google Calendar", bundledServiceLogoForDomain("calendarmcp.googleapis.com")],
+      ["Google Drive", bundledServiceLogoForDomain("drivemcp.googleapis.com")],
+      ["Slack", "/v1/catalog-assets/slack.png"],
+    ]);
+    for (const src of shown.values()) expect(src).toBeTruthy();
+  } finally {
+    configureContentHosting({});
+    await view.unmount();
+  }
 });

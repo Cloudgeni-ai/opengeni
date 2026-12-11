@@ -388,57 +388,13 @@ describe("embedding host session authorization routes", () => {
     expect(Array.from(after)).toEqual(Array.from(before));
   });
 
-  test("rejects operator-disabled HTTP relevance discovery before storage", async () => {
-    const accountId = crypto.randomUUID();
-    const workspaceId = crypto.randomUUID();
-    const subjectId = `user:${crypto.randomUUID()}`;
-    const authorization = `Bearer ${await signDelegatedAccessToken(SECRET, {
-      accountId,
-      workspaceId,
-      subjectId,
-      permissions: ["sessions:read"],
-      principalKind: "human_session",
-      exp: Math.floor(Date.now() / 1000) + 3_600,
-    })}`;
-    let databaseTouches = 0;
-    const database = new Proxy(
-      {},
-      {
-        get() {
-          databaseTouches += 1;
-          throw new Error("disabled work discovery reached storage");
-        },
-      },
-    ) as Database;
-    const app = appWith(
-      {
-        authorizeSession: async () => ({ allowed: true }),
-        resolveListScope: async () => ({ kind: "all" }),
-      },
-      database,
-      { workDiscoveryEnabled: false },
-    );
-
-    const response = await app.request(
-      `/v1/workspaces/${workspaceId}/agent-topology?query=permission-scoped`,
-      { headers: { authorization } },
-    );
-    expect(response.status).toBe(503);
-    expect(await response.text()).toContain("work discovery is disabled");
-    expect(databaseTouches).toBe(0);
-  });
-
-  test("projects the independent human-advisory rollout decision", async () => {
+  test("always projects human advisories", async () => {
     if (!available) return;
     const value = await fixture();
-    const app = appWith(
-      {
-        authorizeSession: async () => ({ allowed: true }),
-        resolveListScope: async () => ({ kind: "all" }),
-      },
-      client.db,
-      { workDiscoveryHumanAdvisoriesEnabled: false },
-    );
+    const app = appWith({
+      authorizeSession: async () => ({ allowed: true }),
+      resolveListScope: async () => ({ kind: "all" }),
+    });
 
     const response = await app.request(`/v1/workspaces/${value.grant.workspaceId}/agent-topology`, {
       headers: { authorization: value.authorization },
@@ -450,7 +406,7 @@ describe("embedding host session authorization routes", () => {
       }>;
       humanAdvisoriesEnabled: boolean;
     };
-    expect(body.humanAdvisoriesEnabled).toBe(false);
+    expect(body.humanAdvisoriesEnabled).toBe(true);
     expect(body.sessions.length).toBeGreaterThan(0);
     expect(
       body.sessions.every(
@@ -1053,7 +1009,7 @@ describe("embedding host session authorization routes", () => {
       sandboxGroupId: value.child.sandboxGroupId,
     });
     const acquired = await acquireLease(client.db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId: value.grant.accountId,
       workspaceId: value.grant.workspaceId,
       sandboxGroupId: value.child.sandboxGroupId,

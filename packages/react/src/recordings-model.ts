@@ -9,14 +9,18 @@ import {
   type Recording,
   type RecordingSpeaker,
   type RecordingTrack,
+  type RecordingImageContext,
   type RecordingTranscriptSegment,
   type RecordingTranscriptionModel,
   type RecordingTranscriptVersion,
-} from "@opengeni/contracts";
+} from "@opengeni/contracts/recordings";
 import type { RecorderSnapshot, RecordingUploadStatus } from "@opengeni/sdk/recordings";
-import { createOpenGeniText, type OpenGeniText } from "./messages/runtime";
+import { createOpenGeniText, type OpenGeniMessageKey, type OpenGeniText } from "./messages/runtime";
 
 const defaultText = createOpenGeniText();
+
+/** Whether a version is a transcript imported as text: the meeting has no audio. */
+export { recordingTranscriptImported } from "@opengeni/contracts/recordings";
 
 /** "4:07", "1:02:09". Never negative; rounds down to the second. */
 export function formatClock(milliseconds: number): string {
@@ -45,8 +49,30 @@ export type MeetingPhase =
   | { kind: "uploading" }
   | { kind: "transcribing"; version: RecordingTranscriptVersion | null }
   | { kind: "ready"; version: RecordingTranscriptVersion }
-  | { kind: "failed"; version: RecordingTranscriptVersion | null }
+  | {
+      kind: "failed";
+      version: RecordingTranscriptVersion | null;
+      /**
+       * Why: the version's error, or with no version the recording's own
+       * (`capture_interrupted`, `no_audio_received` when the device recording
+       * it never came back).
+       */
+      errorCode: string | null;
+    }
   | { kind: "no_transcript" };
+
+/** The device recording this meeting never came back, and none of its audio arrived. */
+export function meetingNeverArrived(phase: MeetingPhase): boolean {
+  return phase.kind === "failed" && phase.errorCode === "no_audio_received";
+}
+
+/** The device recording this meeting never came back: part (or none) of its audio arrived. */
+export function meetingInterrupted(phase: MeetingPhase): boolean {
+  return (
+    phase.kind === "failed" &&
+    (phase.errorCode === "capture_interrupted" || phase.errorCode === "no_audio_received")
+  );
+}
 
 /**
  * Where a recording is in its life, from the reader's side. A recording still
@@ -64,7 +90,11 @@ export function meetingPhase(recording: Recording): MeetingPhase {
     return { kind: "transcribing", version };
   }
   if (version?.state === "failed" || recording.state === "failed") {
-    return { kind: "failed", version: version ?? null };
+    return {
+      kind: "failed",
+      version: version ?? null,
+      errorCode: version ? version.errorCode : recording.errorCode,
+    };
   }
   if (recording.state === "processing") return { kind: "transcribing", version: null };
   return { kind: "no_transcript" };
@@ -83,6 +113,9 @@ export function meetingPhase(recording: Recording): MeetingPhase {
  * another page) is finished in the background from the audio kept here: it is
  * `uploading` until the server has it all, then `transcribing`, and
  * `upload_failed` when the server refused it, keeping the audio here for a retry.
+ * `waiting_for_connection` means the audio waits here, uploading again by
+ * itself: {@link uploadWait} says whether the device is offline or online but
+ * can't upload for now.
  */
 export type MeetingHereStatus =
   | "recording"
@@ -91,6 +124,32 @@ export type MeetingHereStatus =
   | "transcribing"
   | "waiting_for_connection"
   | "upload_failed";
+
+/**
+ * Why audio kept on this device isn't uploading right now, or null while it
+ * uploads normally or is done. `offline`: the browser says it is offline, or
+ * the last attempt reached nothing at all. `blocked`: the device is online,
+ * but the server or storage refused the upload or storage couldn't be
+ * reached, as when storage turns this page's upload away. In both cases the
+ * audio stays here and the upload keeps retrying, so only `offline` may say
+ * the connection is the problem. `online` is the browser's own word
+ * (`navigator.onLine`); a phone without one passes true.
+ */
+export function uploadWait(
+  upload:
+    | Pick<
+        RecordingUploadStatus,
+        "retryingAfterError" | "retryingWhileOnline" | "failed" | "finalized" | "discarded"
+      >
+    | null
+    | undefined,
+  online = true,
+): "offline" | "blocked" | null {
+  if (upload?.failed || upload?.finalized || upload?.discarded) return null;
+  if (!online) return "offline";
+  if (!upload?.retryingAfterError) return null;
+  return upload.retryingWhileOnline === false ? "offline" : "blocked";
+}
 
 export function meetingHereStatus(
   recorder:
@@ -234,7 +293,9 @@ export function meetingStatusLabel(
     case "transcribing":
       return { label: msg("meetings.recordings.transcribing"), tone: "progress" };
     case "failed":
-      return { label: msg("meetings.recordings.transcriptFailed"), tone: "danger" };
+      return meetingInterrupted(phase)
+        ? { label: msg("meetings.recordings.interrupted"), tone: "danger" }
+        : { label: msg("meetings.recordings.transcriptFailed"), tone: "danger" };
     case "no_transcript":
       return { label: msg("meetings.recordings.noTranscript"), tone: "neutral" };
     case "ready":
@@ -315,6 +376,14 @@ export function transcriptErrorText(
       return msg("meetings.recordings.errorTimedOut");
     case "worker_stopped":
       return msg("meetings.recordings.errorWorkerStopped");
+    case "speaker_models_unavailable":
+      return msg("meetings.recordings.errorSpeakerModelsUnavailable");
+    case "superseded":
+      return msg("meetings.recordings.errorSuperseded");
+    case "capture_interrupted":
+      return msg("meetings.recordings.errorCaptureInterrupted");
+    case "no_audio_received":
+      return msg("meetings.recordings.errorNoAudioReceived");
     default:
       return msg("meetings.recordings.errorUnknown");
   }
@@ -576,6 +645,43 @@ export function interleaveUnrecordedMarks(
   return items;
 }
 
+/** What a screenshot shows, in one line: the app and its window's title. */
+export function meetingImageCaption(
+  context: RecordingImageContext | null | undefined,
+): string | null {
+  if (!context) return null;
+  const app = context.app?.trim();
+  const title = context.title?.trim();
+  if (app && title && title !== app) return `${app} · ${title}`;
+  return app || title || null;
+}
+
+/**
+ * Things pinned to a moment (a meeting's images) placed in the transcript:
+ * each goes before the first line that starts at its moment or later, so it
+ * follows what was being said when it was taken; at the end when nothing
+ * does. Group the turns with the moments as breaks, so a long turn splits
+ * around it.
+ */
+export function interleaveAtMoments<Entry extends { positionMilliseconds: number }>(
+  items: readonly TranscriptItem[],
+  entries: readonly Entry[],
+): Array<TranscriptItem | { kind: "moment"; entry: Entry }> {
+  const sorted = [...entries].sort((a, b) => a.positionMilliseconds - b.positionMilliseconds);
+  const rows: Array<TranscriptItem | { kind: "moment"; entry: Entry }> = [];
+  let next = 0;
+  for (const item of items) {
+    const start = item.kind === "turn" ? item.turn.startMilliseconds : item.mark.startMilliseconds;
+    while (next < sorted.length && sorted[next]!.positionMilliseconds <= start) {
+      rows.push({ kind: "moment", entry: sorted[next]! });
+      next += 1;
+    }
+    rows.push(item);
+  }
+  for (; next < sorted.length; next += 1) rows.push({ kind: "moment", entry: sorted[next]! });
+  return rows;
+}
+
 /**
  * The person a track's audio is, when the transcript hears exactly one
  * voice on it and someone named it ("Ingrid Solberg"); otherwise null. A
@@ -654,47 +760,54 @@ export function versionSummary(
   version: RecordingTranscriptVersion,
   modelName: string | null,
   locale?: string,
+  msg?: OpenGeniText,
 ): string[] {
   const parts = [modelName ?? version.model];
-  const languages = version.languages.map((code) => languageName(code, locale)).filter(Boolean);
+  const languages = version.languages
+    .map((code) => languageName(code, locale, msg))
+    .filter(Boolean);
   if (languages.length > 0) parts.push(languages.join(", "));
   return parts;
 }
 
-/** English names for common languages, for runtimes without Intl.DisplayNames (Hermes). */
-const LANGUAGE_NAMES: Record<string, string> = {
-  ar: "Arabic",
-  cs: "Czech",
-  da: "Danish",
-  de: "German",
-  el: "Greek",
-  en: "English",
-  es: "Spanish",
-  fi: "Finnish",
-  fr: "French",
-  he: "Hebrew",
-  hi: "Hindi",
-  hu: "Hungarian",
-  id: "Indonesian",
-  is: "Icelandic",
-  it: "Italian",
-  ja: "Japanese",
-  ko: "Korean",
-  nb: "Norwegian Bokmål",
-  nl: "Dutch",
-  nn: "Norwegian Nynorsk",
-  no: "Norwegian",
-  pl: "Polish",
-  pt: "Portuguese",
-  ro: "Romanian",
-  ru: "Russian",
-  sv: "Swedish",
-  th: "Thai",
-  tr: "Turkish",
-  uk: "Ukrainian",
-  vi: "Vietnamese",
-  zh: "Chinese",
-};
+/**
+ * Languages with a name in the message catalog, for runtimes without
+ * Intl.DisplayNames (Hermes, the phone's JavaScript engine): the host's
+ * catalog names them in its own language.
+ */
+const CATALOG_LANGUAGES = {
+  ar: "recordingsModel.language.ar",
+  cs: "recordingsModel.language.cs",
+  da: "recordingsModel.language.da",
+  de: "recordingsModel.language.de",
+  el: "recordingsModel.language.el",
+  en: "recordingsModel.language.en",
+  es: "recordingsModel.language.es",
+  fi: "recordingsModel.language.fi",
+  fr: "recordingsModel.language.fr",
+  he: "recordingsModel.language.he",
+  hi: "recordingsModel.language.hi",
+  hu: "recordingsModel.language.hu",
+  id: "recordingsModel.language.id",
+  is: "recordingsModel.language.is",
+  it: "recordingsModel.language.it",
+  ja: "recordingsModel.language.ja",
+  ko: "recordingsModel.language.ko",
+  nb: "recordingsModel.language.nb",
+  nl: "recordingsModel.language.nl",
+  nn: "recordingsModel.language.nn",
+  no: "recordingsModel.language.no",
+  pl: "recordingsModel.language.pl",
+  pt: "recordingsModel.language.pt",
+  ro: "recordingsModel.language.ro",
+  ru: "recordingsModel.language.ru",
+  sv: "recordingsModel.language.sv",
+  th: "recordingsModel.language.th",
+  tr: "recordingsModel.language.tr",
+  uk: "recordingsModel.language.uk",
+  vi: "recordingsModel.language.vi",
+  zh: "recordingsModel.language.zh",
+} as const satisfies Record<string, OpenGeniMessageKey>;
 
 // Providers may report ISO 639-2 codes ("eng"). Hermes, the phone's
 // JavaScript engine, does not canonicalize them to "en", so map them here.
@@ -744,7 +857,7 @@ const THREE_LETTER_LANGUAGES: Record<string, string> = {
  * "English" for "en" or a provider's "eng", named in `locale` ("engelsk" in Norwegian);
  * the code itself when no name is known.
  */
-export function languageName(code: string, locale?: string): string {
+export function languageName(code: string, locale?: string, msg?: OpenGeniText): string {
   let tag = code;
   try {
     tag = Intl.getCanonicalLocales(code)[0] ?? code;
@@ -763,7 +876,10 @@ export function languageName(code: string, locale?: string): string {
   } catch {
     // No Intl.DisplayNames here.
   }
-  return LANGUAGE_NAMES[tag] ?? LANGUAGE_NAMES[tag.split("-")[0]!] ?? tag;
+  const known = [tag, tag.split("-")[0]!].find((candidate) =>
+    Object.hasOwn(CATALOG_LANGUAGES, candidate),
+  ) as keyof typeof CATALOG_LANGUAGES | undefined;
+  return known ? (msg ?? defaultText)(CATALOG_LANGUAGES[known]) : tag;
 }
 
 const MONTH_KEYS = [
@@ -935,3 +1051,11 @@ export function tidyLiveText(pieces: readonly string[]): string {
 export function tidyPartialText(text: string): string {
   return tidyLiveText([text]).replace(/\s*(?:…|\.{3})$/, "");
 }
+
+// The silence rule lives with the recorder, which acts on it too.
+export {
+  microphoneSilenceWatch,
+  SILENT_MICROPHONE_AFTER_MS,
+  SILENT_MICROPHONE_LEVEL,
+  type MicrophoneSilence,
+} from "@opengeni/sdk/recording-silence";

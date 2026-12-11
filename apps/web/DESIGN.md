@@ -21,9 +21,13 @@ code disagree, this file wins; bring the code in line when you touch it.
 
 1. **Flat lists, one detail page.** A resource is a row. Clicking the row opens its own page where
    everything about it lives. At most one level of disclosure, never a card inside a card.
-2. **Pages, not panels.** Nothing slides in from the side. Opening, creating and editing all happen
-   on full pages in the content area with a "← Back to list" link, like Claude's and Codex's
-   settings. Small centered modals are only for short confirmations and one-field prompts
+2. **Pages by default, panes when the person arranges them.** Nothing slides in on its own.
+   Opening, creating and editing happen on full pages in the content area with a "← Back to list"
+   link, like Claude's and Codex's settings. Panes appear only when the person asks for them: a
+   chat opened to the side (⌥-click or dragged onto the right half), a chat beside an app, or one
+   tool in the session panel picked from its quiet list. Panes stay calm: a plain title, ⋯ and ×,
+   no status and no highlighted tab strip, and the arrangement is remembered. Phones and embeds
+   keep one pane. Small centered modals are only for short confirmations and one-field prompts
    (section 8).
 3. **One row anatomy everywhere.** Leading tile, title (with an optional small chip), one line of
    quiet meta ("by Maja Berg · Read-only IAM credentials…", truncated), a right-aligned date and a
@@ -205,7 +209,8 @@ opacity-muted text.
   organization), every section is a grouped card**: the heading and description sit outside,
   above; the rows sit in one card (1px `border`, radius 14, `surface`, 20px side gutter, 4px top
   and bottom) split by inset hairlines, and sections are 32px apart with no rule between them. A
-  resource list (people, API keys) that is a page's content is itself the card. A Notice among
+  resource list (people, workspaces, API keys) is not a setting: it sits on the page without a
+  card, exactly as on Automations (see Lists below). A Notice among
   the rows loses its own box (never a card in a card); a section whose rows render nothing shows
   no empty card. The settings shell sets this (`SectionVariantProvider variant="group"`); pages
   don't choose it. Outside settings, sections stay open: one hairline with 24 above and below,
@@ -230,10 +235,12 @@ opacity-muted text.
   control is the card. A form dialog or sheet opened from a card starts fresh (`FormDialog` and
   `Sheet` wrap their content in `SectionFrameReset`; a plain `Dialog` that shows lists or choices
   does the same itself, so the startup bundle doesn't carry the section context).
-- **Lists sit on one bordered surface card** (1px `border`, radius 14, `surface`). Catalog lists
-  (`RowList variant="catalog"`, `.og-connection-catalog`) are their own card by default with an
-  8px inset, so rows keep their 12px padding and titles sit 20px in, as in settings cards; other
-  lists opt in with `card`. A list inside a card never draws a second one.
+- **Lists sit on the page, never in a box.** Every list (automations, agents, apps, workspaces,
+  people, secrets, connections, machines, keys) is the same: rows directly on the page, split by
+  quiet hairlines, with no card, outline or fill around the list, in the app and in settings
+  alike. `RowList` does this itself; don't wrap a list in a bordered `div`. Only an embedding
+  product that wants a boxed list opts in with `card`. A list inside a card never draws a second
+  one.
 - Rows: catalog 76px (40px tile, 2-column grid at 720px+, for discovery); resource 64px (32px
   tile, one column, hairline dividers, for things you own). **Every row in a list has the same
   height.** A resource row is its title plus ONE secondary line: the description and the meta
@@ -339,9 +346,10 @@ them, so a call site sets a width and nothing else.
 | Control | Use when | Never |
 | --- | --- | --- |
 | Switch | One on/off setting that saves immediately, including pausing a row in a list (a schedule's switch, not a Resume button). One exception: the single "all or pick" switch at the top of a form page that reveals the list below it ("Allow every model"); the page's Save commits it | Inside a form with a Save button otherwise |
-| Segmented control | 2-4 mutually exclusive short options, always visible | More than 4 options, or long labels |
+| Segmented control | Up to about 5 mutually exclusive short options, always visible: one click, no menu. Filters, sorts and views | More than about 5 options, or long labels |
+| Period | The time window of a page: a segmented control named "Period" ("7 days", "30 days", "90 days"). In the Console it sits top right in the page header, apart from the toolbar's filters, so two segmented rows never read as two tab bars. With more periods, the common ones stay segmented and the rest (hours, calendar, custom) sit in one "More" menu beside it | A menu for three or four periods |
 | Choice cards | 2-3 options where each needs a consequence sentence | Simple filters |
-| Select (menu style) | 5+ options or a dynamic list; model and role pickers with descriptions and payment source | Actions |
+| Select (menu style) | More than about 5 options or a dynamic list; model and role pickers with descriptions and payment source | Actions |
 | Combobox | Long or remote lists that need search (people, repositories, time zones) | Fewer than about 8 options |
 | Checkbox | Picking several from a set, inside a form with Save | Immediate on/off |
 | Dropdown menu | Actions on one object (row ⋯: Replace value, Delete) | Choosing a value |
@@ -484,6 +492,9 @@ Learned on Settings > Models, 27 Sep 2026.
   link says "Only admins manage models. Ask an admin to add one."
 - **Toolbar pieces stay in the toolbar.** `ToolbarSearch` always sits inside a `Toolbar`. A `Select`
   in a narrow `SettingRow` gets a fixed width so the column doesn't jump between values.
+- **One search field.** Every search box is `ToolbarSearch` in a `Toolbar`, search first and
+  filters after it (a segmented filter in a `ToolbarGroup align="end"`), also inside forms and
+  disclosures. `packages/react/test/one-control-per-job.test.ts` lists the few own fields and why.
 
 ### Resource pages
 
@@ -531,6 +542,13 @@ system; a new main-rail page of things follows them.
   it, with the reason; the rest of the form stays editable.
 - **Never claim a count you don't have.** Detail meta and "Used by" say "Checking use..." while
   unknown and fail closed (no count, no "Not used") when the check fails.
+- **Loading never blinks.** Never show an empty state ("No … here") before that view's data is
+  known. Switching a filter, period or tab keeps the previous content in place (dimmed only if the
+  wait passes 250 ms) until the new data arrives. Another workspace, organization, signed-in person
+  or entity (an agent) never shows the previous one's data, not even dimmed: it loads like a first
+  visit or paints its own cached data. A skeleton appears only on a first
+  load that takes longer than 250 ms. Use `LoadState` (`@opengeni/react/ui/content-swap`) and the
+  shared cached reads (`useSharedQuery`) so revisits paint from cache and recheck quietly.
 - **Say each fact once.** A detail page's aside must not repeat what the header already says
   (plan, owner, "Belongs to"). If the aside would only repeat the header, drop it. The header meta
   is one line ("ChatGPT Pro · Shared by Acme" or "ChatGPT Pro · This workspace"); an object you
@@ -708,11 +726,11 @@ way.
   `src/lib/simplified-interface-landing.ts` removes the parameter. Someone arriving with the flag
   and no appearance of their own starts in the light look. The account menu always shows a
   "Simplified interface" switch, so anyone can turn it on or off in this browser.
-  Onboarding's first question sets it too: **Not an engineer** turns it on,
-  **Software engineer** turns it off only if it was on, then ends on Get started's
+  Onboarding's first question sets it too: **For everything else** turns it on,
+  **For engineering** turns it off only if it was on, then ends on Get started's
   guided setups (`docs/agents.md`). Like the landing URL it sets this browser only; another
-  device starts in the full console until the switch is used there. Adding agents to your own
-  product is a small link under the two cards, not a third card, left out for people who
+  device starts in the full console until the switch is used there. **Opengeni inside your
+  product** is a small link under the two cards, not a third card, left out for people who
   arrived in the simplified interface.
 - **Reading it.** `useSimplifiedInterface()` from `@opengeni/react/app/lib/simplified-interface`
   gives `simplified` and `productName`. `<html data-og-simplified-interface>` is the hook for
@@ -740,7 +758,7 @@ way.
   has no room for a group and keeps both icons.
   The full console's rail has the same shape: Agents and Apps (sites in Artifacts) at the top
   under Inbox, and Get started, Capabilities, Automations, Knowledge, Artifacts and Meetings under
-  a closed "Setup" group. Each interface remembers its own group's open state in this browser.
+  a closed "More" group. Each interface remembers its own group's open state in this browser.
   A person's saved sidebar layout still applies; `apps` and `get_started` can be hidden like any
   other entry.
 - **The composer.** One action is left beside the message: add photos and files, shown as a

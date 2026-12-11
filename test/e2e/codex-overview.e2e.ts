@@ -57,21 +57,29 @@ const provider = {
   overviewCalls: 0,
   activeOverviewCalls: 0,
   maxActiveOverviewCalls: 0,
-  async trackOverview<T>(operation: () => Promise<T>): Promise<T> {
+  activeByRead: new Map<string, number>(),
+  maxActiveByRead: 0,
+  /** `read` names one provider read of one account, such as `usage:detailed`. */
+  async trackOverview<T>(read: string, operation: () => Promise<T>): Promise<T> {
     provider.overviewCalls += 1;
     provider.activeOverviewCalls += 1;
     provider.maxActiveOverviewCalls = Math.max(
       provider.maxActiveOverviewCalls,
       provider.activeOverviewCalls,
     );
+    const active = (provider.activeByRead.get(read) ?? 0) + 1;
+    provider.activeByRead.set(read, active);
+    provider.maxActiveByRead = Math.max(provider.maxActiveByRead, active);
     try {
       // Keep reads in flight long enough for organization account prefetches
-      // and the workspace batch to overlap on a fast runner too. Both routes
-      // must share the same four-call provider budget.
+      // and the workspace batch to overlap on a fast runner too. Accounts read
+      // side by side with no shared budget; each route joins its own running
+      // read of an account instead of starting another.
       await Bun.sleep(200);
       return await operation();
     } finally {
       provider.activeOverviewCalls -= 1;
+      provider.activeByRead.set(read, (provider.activeByRead.get(read) ?? 1) - 1);
     }
   },
   async fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
@@ -89,7 +97,7 @@ const provider = {
       return json({ code: "already_redeemed", windows_reset: 2 });
     }
     if (url.endsWith("/wham/usage")) {
-      return await provider.trackOverview(async () => {
+      return await provider.trackOverview(`usage:${account}`, async () => {
         if (account === "cached" || account === "error") {
           throw new Error(`${account} account is offline`);
         }
@@ -125,7 +133,7 @@ const provider = {
       });
     }
     if (url.endsWith("/wham/rate-limit-reset-credits")) {
-      return await provider.trackOverview(async () => {
+      return await provider.trackOverview(`details:${account}`, async () => {
         if (account === "cached" || account === "error") {
           throw new Error(`${account} account is offline`);
         }
@@ -323,7 +331,7 @@ async function openCodexAccount(page: Page, name: string, activation: "click" | 
   const row = accountRow(page, name);
   // A turned-off account folds behind "Show N turned off" once a provider
   // lists several accounts.
-  const showOff = page.getByRole("button", { name: /^Show \d+ Codex accounts? turned off$/ });
+  const showOff = page.getByRole("button", { name: /^Show \d+\sCodex accounts? turned off$/ });
   await row.or(showOff).first().waitFor();
   if (!(await row.isVisible())) {
     if (activation === "tap") await showOff.tap();
@@ -642,6 +650,8 @@ describe("Codex quota real browser/API/Postgres reset overview", () => {
     provider.overviewCalls = 0;
     provider.activeOverviewCalls = 0;
     provider.maxActiveOverviewCalls = 0;
+    provider.activeByRead.clear();
+    provider.maxActiveByRead = 0;
     const ownerContext = async (
       cookie: string,
       options: Parameters<Browser["newContext"]>[0] = { viewport: { width: 1280, height: 900 } },
@@ -741,7 +751,12 @@ describe("Codex quota real browser/API/Postgres reset overview", () => {
       .first()
       .waitFor();
     expect(await unowned.getByRole("button", { name: "Reconnect same account" }).count()).toBe(0);
-    expect(provider.maxActiveOverviewCalls).toBeLessThanOrEqual(4);
+    // Accounts are read side by side, with no shared budget that makes one
+    // wait for another. The organization page and the workspace overview each
+    // join their own running read of an account, so one read of an account
+    // is in flight at most once per route (they read with different
+    // authority, so their results are not shared).
+    expect(provider.maxActiveByRead).toBeLessThanOrEqual(2);
 
     const { context: mobileContext, page: mobile } = await ownerContext(
       OWNER_COOKIE_VALUE,

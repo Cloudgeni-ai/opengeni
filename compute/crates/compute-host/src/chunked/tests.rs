@@ -1184,7 +1184,7 @@ async fn stored_image(dir: &Path) -> (PathBuf, ImageId, Arc<Counted>, Chunked) {
     let backend = Arc::new(Counted::default());
     let store =
         Chunked::new(ChunkStore::new(backend.clone(), ObjectPath::from("t")).with_packs(false));
-    let image = store.put_rootfs(&path).await.unwrap();
+    let image = store.put_rootfs(&path, None).await.unwrap();
     backend.take();
     (path, image, backend, store)
 }
@@ -1208,7 +1208,7 @@ async fn an_image_fetched_over_the_one_before_downloads_only_what_changed() {
             (at_chunk(3, 4), b"usr"),
         ],
     );
-    let image = store.put_rootfs(&next).await.unwrap();
+    let image = store.put_rootfs(&next, None).await.unwrap();
     backend.take();
 
     let fetched = dir.path().join("fetched");

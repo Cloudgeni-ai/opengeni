@@ -86,7 +86,7 @@ not offered; the turn that takes over ends with one of the three turn types.
 
 ```text
 session_events insert ──trigger──▶ workspace_activity_events ◀──┐
-usage allowance lifecycle ──────▶ workspace_activity_events     │ read every 15 s as the owner
+usage allowance lifecycle ──────▶ workspace_activity_events     │ read as the owner when woken
 recording lifecycle ────────────▶ recording_events ◀────────────┤
                                                                  │
                          "This workspace" feed (one per person) ─┘
@@ -124,7 +124,9 @@ recording lifecycle ────────────▶ recording_events ◀
   about 0.86 ms the existing triggers already take
   (`packages/db/test/workspace-activity-events.benchmark.md`).
 - **The feed.** The existing "This workspace" feed reads both fact tables in
-  one step, every 15 seconds while an automation listens, looking back 10
+  one step while an automation listens: when a commit-time hint
+  (`opengeni_workspace_facts`, migration 1706) wakes it, and otherwise every
+  5 minutes (every 15 seconds where the API has no LISTEN connection), looking back 10
   minutes and skipping facts it already stored, exactly as it does for
   recordings today. One read with new facts is one delivery whose body is the
   facts read (`{ recordingEvents, activityEvents }`, each activity fact with
@@ -297,5 +299,3 @@ chat's event; facts go after 24 hours.
   type, added to the contract list for webhooks and triggers together.
 - Outbound webhooks could read the same facts table instead of their own
   per-endpoint triggers, making it the one internal event log.
-- A database notification could wake the feed instead of the 15-second read
-  when lower latency matters.

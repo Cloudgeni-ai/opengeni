@@ -14,6 +14,7 @@ import {
   oauthStateTtlMs,
   requireIntegrationsStateSecret,
 } from "./oauth-client";
+import { referenceOAuthState } from "./oauth-state-reference";
 
 export function requireOpenGeniSlackOAuthSettings(settings: ApiRouteDeps["settings"]) {
   const clientId = settings.slackClientId?.trim();
@@ -56,7 +57,7 @@ export async function startSlackBotInstall(
       message: "connectionId is not an Opengeni Slack bot connection",
     });
   const redirectUri = `${integrationBaseUrl(deps.settings.publicBaseUrl, input.requestUrl)}/v1/integrations/slack/callback`;
-  const state = createSignedState(requireIntegrationsStateSecret(deps.settings), {
+  const fullState = createSignedState(requireIntegrationsStateSecret(deps.settings), {
     kind: "slack_bot_install",
     ...connectOwnerStateFields(input, input.personalOwnershipAllowed),
     returnPath: `/workspaces/${input.workspaceId}/capabilities`,
@@ -70,6 +71,15 @@ export async function startSlackBotInstall(
         }
       : {}),
     ...(existing ? { connectionId: existing.id, connectionVersion: existing.version } : {}),
+  });
+  // Only a short signed reference goes to the provider (oauth-state-reference.ts).
+  const state = await referenceOAuthState(deps.db, deps.settings, {
+    flow: "slack",
+    state: fullState,
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    connectAttemptId: input.connectAttemptId,
   });
   const url = new URL("https://slack.com/oauth/v2/authorize");
   url.searchParams.set("client_id", slack.clientId);

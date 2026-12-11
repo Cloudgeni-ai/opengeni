@@ -1,5 +1,607 @@
 # @opengeni/runtime
 
+## 6.51.1
+
+### Patch Changes
+
+- @opengeni/agent-proto@6.51.1
+- @opengeni/capabilities@6.51.1
+- @opengeni/codemode@6.51.1
+- @opengeni/codex@6.51.1
+- @opengeni/config@6.51.1
+- @opengeni/contracts@6.51.1
+- @opengeni/decisions@6.51.1
+- @opengeni/interaction@6.51.1
+- @opengeni/jev@6.51.1
+- @opengeni/network@6.51.1
+- @opengeni/observability@6.51.1
+- @opengeni/sdk@6.51.1
+- @opengeni/tool-gateway@6.51.1
+- @opengeni/vaults@6.51.1
+- @opengeni/xai-subscription@6.51.1
+
+## 6.51.0
+
+### Minor Changes
+
+- 732ed75: gh on a Connected Machine now acts as the person for a chat with repositories attached through Your GitHub, as it does in a managed sandbox, when the machine's agent supports it. Such an agent advertises `Capabilities.github_gateway_proxy`; each of the chat's commands then carries `ExecRequest.github_gateway`, and the agent runs a GitHub gateway proxy private to that command, so gh reaches GitHub only through the Opengeni personal gateway with the command's short-lived pass, never the machine's own login. No Node.js or Bun is needed on the machine. When the person's identity can't be used, gh fails with the same reason and reconnect link as Git. Older agents keep the machine's own gh login, and the workspace layout says which applies. `run_on` exec from an exact agent attempt now carries the same Your GitHub Git (and gh) environment as that attempt's commands.
+
+  - `@opengeni/agent-proto`: `Capabilities.github_gateway_proxy` and `ExecRequest.github_gateway` (`GitHubGatewayProxy`).
+  - `@opengeni/runtime`: `takeGitHubGatewayRequest`, `githubGatewayRequestEnvironment` and `GITHUB_GATEWAY_REQUEST_ENV`; Connected Machine sessions take `githubGatewayProxySupported`; `workspaceFilesystemLayout` takes `connectedMachineGitHubGateway`.
+  - `@opengeni/core`: `@opengeni/core/git-credentials` holds the run Git credential minter and the Connected Machine Your GitHub environment, and adds `personalGitExecEnvironmentForAttempt` for `run_on`.
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+- Updated dependencies [732ed75]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/sdk@6.51.0
+  - @opengeni/agent-proto@6.51.0
+  - @opengeni/capabilities@6.51.0
+  - @opengeni/codemode@6.51.0
+  - @opengeni/codex@6.51.0
+  - @opengeni/config@6.51.0
+  - @opengeni/decisions@6.51.0
+  - @opengeni/interaction@6.51.0
+  - @opengeni/observability@6.51.0
+  - @opengeni/tool-gateway@6.51.0
+  - @opengeni/vaults@6.51.0
+  - @opengeni/jev@6.51.0
+  - @opengeni/network@6.51.0
+  - @opengeni/xai-subscription@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- 44f6a85: A shared app data sync can run its own app's server code on the sync's schedule, with no chat. Set the sync's tool to `opengeni/app_server_run` with the request's `path` and `method` as arguments; each run is recorded as an app server run with trigger `sync`.
+- 3b0dccb: A provider-deadline or idle browser save whose controller no longer has the browser (404 "browser session not found" or "browser session is not active") now ends the browser as `lost` (`controller_resource_missing`), as a person's suspend already did, instead of returning it to `active`. The reaper then releases its interaction holder on its next sweep, so the box is no longer pinned until the provider deadline and the mandatory deadline save can run. The missing-controller check moved to `@opengeni/runtime` so both paths share it.
+- dc3542d: Image generation uses newer OpenAI image models. The Vercel AI Gateway image route defaults to `openai/gpt-image-2.6-sunburst` at the same Opengeni credit price as `openai/gpt-image-2`, which stays priced for deployments that set `OPENGENI_IMAGE_GENERATION_MODEL` to it. The native hosted `image_generation` tool on direct OpenAI uses `gpt-image-2.5-sunburst`, the newest model the Responses API image tool accepts. An image tool call retried on a worker with a different image model at the same price no longer fails: before the provider is called it switches to that model, and afterwards the reserved operation is recovered without a second provider call. A switch to a model with a different price or credit usage model is still refused.
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/sdk@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/capabilities@6.50.0
+  - @opengeni/codemode@6.50.0
+  - @opengeni/codex@6.50.0
+  - @opengeni/decisions@6.50.0
+  - @opengeni/interaction@6.50.0
+  - @opengeni/observability@6.50.0
+  - @opengeni/tool-gateway@6.50.0
+  - @opengeni/vaults@6.50.0
+  - @opengeni/jev@6.50.0
+  - @opengeni/agent-proto@6.50.0
+  - @opengeni/network@6.50.0
+  - @opengeni/xai-subscription@6.50.0
+
+## 6.49.0
+
+### Minor Changes
+
+- b628998: Workspace cloud identities are now ready to set up without the API. Workspace admins open Settings > Cloud identities (under Advanced; listed for workspace admins of shared workspaces) to copy the issuer, subject and audience to trust in AWS, Azure or Google Cloud, save the cloud's settings, and verify them in one step. `WorkspaceSettingsSection` in `@opengeni/react` gains `cloud`.
+
+  The Azure CLI now signs in by itself with the workspace's Azure identity: agent commands no longer need `az login`. Before each `az` command, a small wrapper signs in with the workspace's federated token when that token has changed, so long sessions keep working after the first token expires. The Azure CLI's sign-in state is kept with the run's credentials outside the workspace folder, so it stays out of workspace archives and directory snapshots. If Azure refuses the sign-in, the command still runs, with Azure's reason; a subscription the identity cannot use leaves the CLI signed out rather than on another subscription. Azure DevOps and local `az` commands skip the sign-in, and on boxes that mount `/tmp` noexec the wrapper runs from `$HOME/.opengeni/run-credential-bin/`. Signing in as another identity with `az login`, or `az logout`, turns the automatic sign-in off for that run. AWS Secrets Manager, Azure Key Vault and Google Secret Manager now show their cloud's mark in Secrets.
+
+  `PUT /v1/workspaces/{id}/cloud-identities/{cloud}` without `enabled` (or, for AWS, without `durationSeconds`) now keeps the saved value instead of resetting it, so editing a paused identity no longer resumes it. Send `"enabled": true` to resume.
+
+  `PUT …/cloud-identities/{cloud}` accepts `expectedUpdatedAt`: the write applies only while the saved identity's `updatedAt` is still that, otherwise 409, and it never creates one; `null` creates one only if none is saved (409 otherwise). These version conflicts answer 409 with `details.code` `cloud_identity_changed` (`WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE` in `@opengeni/sdk/workspace-integrations`), apart from other 409s. The settings page sends it with every save and Resume of a saved identity, and `null` with every new setup, so a form left open never undoes another admin's change, replaces an identity set up meanwhile, or brings back a removed one. `DELETE …/cloud-identities/{cloud}` accepts an optional body with `expectedUpdatedAt` too: it removes only that version, otherwise 409, so the settings page never removes an identity another admin saved meanwhile. Without a body it removes whatever is saved, as before.
+
+  `POST …/cloud-identities/{cloud}/verify` adds `brief`: the cloud's reason and the fix without the role, client, issuer, subject and audience the settings page already shows; `message` keeps the full, self-contained text. For Azure with a subscription, verify now also checks the identity can read that subscription, so it no longer passes for a subscription agents can't use. The app-action review for `putWorkspaceCloudIdentity` no longer says an omitted `enabled` resumes or an omitted AWS `durationSeconds` is cleared. Copy values in `CopyField`'s `field` variant now show one copy icon inside the value instead of a labelled button.
+
+- 2e865cf: A session can ask for a larger Opengeni compute sandbox with `sandboxSize: "large"` on create, for heavy work such as a full typecheck or database test suites. A deployment offers it by setting `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` (and optionally `OPENGENI_COMPUTE_LARGE_VCPUS`, `..._LARGE_MEMORY_REQUEST_MIB`, `..._LARGE_CPU_REQUEST_MILLIS`, `..._LARGE_DISK_MIB`; unset requests scale with the box), and bounds how many new large boxes one organization starts while it runs that many with `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` (default 3). The standard size stays the default for everyone. A create is never refused over it: where the large size is not offered, the organization is on a Free or unpaid plan, it is at its cap, or a large sandbox cannot be placed, the session gets the standard size and is told so once. A large sandbox's warm time is metered and priced as that many standard sandboxes, so box-time limits and Insights weigh it, only for the sessions that ask. Migration 1952 (rolling) adds the nullable `sessions.sandbox_size` and lets agent-created children carry it. The per-organization cap counts running large boxes when a new box is admitted, under the organization lock, for turns and for opening a desktop, terminal or file editor; a sleeping large box holds no slot and always wakes at its own size. Migration 1982 (rolling) adds an organization-wide large-box count, created without runtime EXECUTE; until a later migration grants it, admission counts workspace by workspace. An invalid large size is not offered and is logged, never a boot failure.
+- 566b2c2: Google Vertex AI can be connected under Models, for a workspace or the whole organization, so Gemini usage is billed to a Google Cloud project and draws on its credits. Connect provider has a Google Vertex AI step that takes a service account key file, the project and the region. It is saved as an OpenAI-compatible endpoint at the project's Vertex AI address; the key file is stored encrypted and never sent anywhere, Opengeni exchanges it with Google for short-lived access tokens and signs each request with one. A key file is accepted only for a Vertex AI address, and a Vertex AI address only with a key file. Gemini models on Vertex AI accept images, are recorded with implicit prompt caching, and start with the low, medium and high reasoning levels (medium by default). Output token counts now include thinking tokens for Chat Completions servers that report them outside the completion count, as Vertex AI does.
+
+### Patch Changes
+
+- 0f58430: A turn handed to a new worker attempt no longer loses tools or queued Code Mode calls on the way.
+
+  - A best-effort MCP server call cancelled by its own caller (worker shutdown, Pause or an attempt fence) is rethrown instead of being reported as "This tool is unavailable for the rest of this turn". The call settles as cancelled or outcome-unknown, so the model and Code Mode programs are told to inspect state rather than to stop using a tool that still works.
+  - A durable Code Mode operation that the previous attempt queued but never prepared (no effect digest bound yet, no review) is adopted by the recovering attempt and prepared there, as `docs/tool-approvals.md` describes. Before, every such call was cancelled as `approval_stale` ("The tool or account changed") on recovery. Operations that already have a bound digest or a linked review keep the existing stale check.
+
+- 30c013a: A model response stream now counts as progressing only when an event carries model output: a content delta (text, reasoning, tool-call arguments), a finished output item, a partial image, the end of the response, or untyped data such as a chat-completion chunk. Status, structural (`response.output_item.added`, part added or done) and unknown event types keep only the silence bound alive. Before, every event except seven keepalive names counted as progress, so a wedged Codex WebSocket response that kept sending such events ran until the 30-minute whole-request deadline instead of failing after the 10-minute progress bound. Codex HTTP SSE still keeps only the silence bound. Every stream timeout now records what the stream sent (event and progress counts, the latest event type, and the time since progress), and the worker logs each failed or timed-out model request (`model request did not complete`) under the attempt's hashed `correlationId`, with reviewed public fields for the timeout class, transport and stream counts.
+- Updated dependencies [af6bda6]
+- Updated dependencies [b628998]
+- Updated dependencies [2e865cf]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [290c776]
+- Updated dependencies [7b47ff1]
+- Updated dependencies [30c013a]
+  - @opengeni/config@6.49.0
+  - @opengeni/network@6.49.0
+  - @opengeni/contracts@6.49.0
+  - @opengeni/sdk@6.49.0
+  - @opengeni/codex@6.49.0
+  - @opengeni/observability@6.49.0
+  - @opengeni/capabilities@6.49.0
+  - @opengeni/xai-subscription@6.49.0
+  - @opengeni/codemode@6.49.0
+  - @opengeni/decisions@6.49.0
+  - @opengeni/interaction@6.49.0
+  - @opengeni/tool-gateway@6.49.0
+  - @opengeni/vaults@6.49.0
+  - @opengeni/jev@6.49.0
+  - @opengeni/agent-proto@6.49.0
+
+## 6.48.0
+
+### Minor Changes
+
+- 0c0b9a0: The delegation, Better Auth and GitHub App manifest-state secrets can now be rotated with an overlap. During a rotation, set the value being retired as `OPENGENI_DELEGATION_SECRET_PREVIOUS`, `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` or `OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS`, and it is still accepted wherever that secret is verified or decrypted. New values are always signed with the current secret. Unset, nothing changes. See "Rotating signing secrets" in docs/deployment.md for the steps and the effects that remain.
+
+  - `OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true` keeps Better Auth on versioned secrets; set it from the first Better Auth rotation on. `bun run auth:reencrypt-tokens` (in the API image) re-encrypts stored sign-in tokens under the current secret, so the previous one can be dropped.
+  - Verification functions in `@opengeni/contracts` and `@opengeni/github` (`verifyDelegatedAccessToken`, `openCallingWorkspaceProof`, `verifyCallingWorkspaceProof`, `readSignedState` and related) also accept a list of secrets, current first; a single string works as before.
+  - The API refuses to start with a `_PREVIOUS` value that has no current value or equals it, with `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` but without `OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true`, and while rotating the delegation secret without `OPENGENI_ENROLLMENT_SIGNING_SECRET` and `OPENGENI_STREAM_TOKEN_SECRET`.
+  - The API request log records, for every request with a delegated token, its principal kind, which Opengeni minter it came from, its envelope and whether the current or a retired delegation secret verified it (`delegatedKey`), so a rotation shows who still uses the old value. `signedDelegatedAccessTokenClaimsWithKey` in `@opengeni/contracts` returns which secret verified a token.
+
+- f073941: On managed sandboxes the Codemode bearer file now belongs to one turn attempt instead of one chat. Every command a turn runs names that attempt's own file in `OPENGENI_CODEMODE_TOKEN_FILE`, and the attempt seeds and renews only that file. A process left running keeps its own attempt's bearer after the attempt ends, so its Codemode calls get the `agent_attempt_caller_stale` refusal instead of following whichever turn wrote last; this matches Connected Machines, where each command already receives its own attempt's bearer. Files of other attempts are removed once their bearer has expired (65 minutes without a write). Commands a person runs through the app (terminal, file and Git operations) name no bearer file, like the box's terminal server.
+
+  - `codemodeTokenFileForSession(manifestFile, sessionId)` is replaced by `codemodeTokenFileForAttempt(manifestFile, { sessionId, attemptId })`, and `codemodeTokenFileFromEnvironment` takes the same `{ sessionId, attemptId }` owner.
+  - `buildOpenGeniAgent` requires `codemodeTokenAttemptId` together with `codemodeTokenSeed` and `codemodeTokenSessionId`.
+
+- b5244bb: Sessions keep their system prompt and tool descriptions fixed for each live history and model (prompt epochs, `docs/prompt-epochs.md`), so releases and session state changes no longer rewrite a prefix an earlier request already sent. The session's own instructions changed mid-session arrive as one `<opengeni_session_instructions>` developer item with a line diff against the epoch's instructions (or the full text when that is smaller), a Skill save appends an `<opengeni_skill_catalog_update>` with only the changed entries instead of the whole Skill index, and Skills whose files changed without a new name or description are named in an `<opengeni_skill_updates>` item so the model reads them again. Compaction or a model switch starts the next epoch, which renders afresh. Adds migration 1938 (`session_prompt_epochs`). Existing sessions record their current render on their next request, so their bytes do not change.
+- fa0866b: Build each sandbox admission's compute policy once, with every bound required. `acquireLease` takes `computePolicy` (from `sandboxComputePolicy(settings)`, or the named `"unbounded_test_fixture"` opt-out) in place of the separate `sandboxPlanLimits`, `subscriptionPlansEnabled` and `sandboxFleetLimits` fields, so leaving one out can no longer mean "no limit". The spawner result now carries a `createAdmission`, and `establishSandboxSessionFromEnvelope` requires it for `create-or-restore` (it replaces `createIdentity`), so only the holder lease admission elected can create a provider box. A deployment that configures subscription plans, plan limits or fleet limits must enable `OPENGENI_SANDBOX_OWNERSHIP_ENABLED`: startup refuses that configuration otherwise, because the unowned per-run path creates boxes outside any lease.
+- 8a877ea: Self-hosting is easier to install and run.
+
+  - `docs/self-hosting.md` installs Opengeni on one VM (k3s) or an existing cluster in a few commands, with the essential settings, models (OpenAI, Anthropic, Claude on Amazon Bedrock), email, GitHub, sandboxes, upgrade, rollback, backups and troubleshooting.
+  - The Helm chart adds an opt-in `values.self-host.yaml` profile: set `publicUrl` and the allowed sign-up addresses, and the chart derives the ingress, TLS and URLs and creates every Secret it needs, never overwriting existing keys. Missing required settings stop the install with the setting to fix.
+  - `OPENGENI_FIRST_ACCOUNT_SETUP_CODE`: while a deployment has no account, email sign-up needs this code, so nobody who learns an allowed address can create the first account before you. The sign-up form asks for it (client config `setupCodeRequired`), and once an account exists it is no longer asked for. The self-host profile generates it and the install prints how to read it.
+  - `helm test` runs a smoke check that the API, TLS, sign-in, a model reply and a sandbox command work, with PASS, FAIL or SKIP per check.
+  - `deploy/stacks` adds production values for Temporal, NATS, ingress-nginx, cert-manager and external-secrets.
+  - Managed email can send through Amazon SES: `OPENGENI_MANAGED_EMAIL_DELIVERY=ses` with `OPENGENI_SES_REGION` and `OPENGENI_EMAIL_FROM` uses the AWS SDK default credential chain, so no email key is stored. Resend stays the default.
+  - Microsoft sign-in works with a single-tenant Entra app: `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` limits sign-in and SSO admin consent to that tenant. `OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS` offers Entra ID single sign-on to every organization; it is on in the self-host profile and off by default.
+  - Existing deployments render and behave as before.
+
+- 6d14672: Agents can use AWS through an IAM role, with no long-lived keys. A workspace admin sets the role with `PUT /v1/workspaces/:workspaceId/aws-role` (`putWorkspaceAwsRole` in `@opengeni/sdk/workspace-integrations`); Opengeni generates the external ID for the role's trust policy. The worker assumes the role with its own AWS identity (EC2 instance profile, EKS IRSA or Pod Identity, or environment) and gives agent commands `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` and, when set, `AWS_REGION`, renewed before they expire. A refused AssumeRole shows the agent and the person why and how to fix it, without blocking the turn. Operators opt in with `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true`; the worker honors `AWS_ENDPOINT_URL_STS`. Setup: `docs/credentials.md#aws-iam-roles`.
+- cca5130: Workspace cloud identities for AWS, Azure and Google Cloud, and cloud secret stores as vaults. Opengeni signs a short-lived token for each workspace (subject `workspace:<id>`) as its organization's OpenID Connect issuer; the customer's cloud trusts it for that workspace and agent commands get the cloud's standard variables and files, renewed before they expire: AWS keys through `AssumeRoleWithWebIdentity` (no worker AWS identity or `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED` needed), an Azure federated token file (`AZURE_FEDERATED_TOKEN_FILE`, `ARM_USE_OIDC`), and a GCP workload identity federation configuration (`GOOGLE_APPLICATION_CREDENTIALS`). Admins set them with `GET/PUT/DELETE /v1/workspaces/:workspaceId/cloud-identities[/:cloud]` and test them with `POST …/:cloud/verify` (`getWorkspaceCloudIdentities`, `putWorkspaceCloudIdentity`, `deleteWorkspaceCloudIdentity`, `verifyWorkspaceCloudIdentity`). AWS Secrets Manager, Azure Key Vault and Google Secret Manager connect as read-only vault providers that authenticate with the same identity, link per workspace like any provider vault, and resolve values at execution time. The `/aws-role` routes and external-ID roles keep working unchanged. Setup: `docs/credentials.md#cloud-identities`, `docs/external-vaults.md#cloud-secret-stores`. Installs on a private network can publish the issuer's discovery document and public keys to a public bucket (`OPENGENI_IDENTITY_ISSUER_URL`, `OPENGENI_IDENTITY_ISSUER_BUCKET`); the signing key stays in Opengeni. Organization admins rotate the signing key with `POST /v1/organizations/:organizationId/identity/rotate` (the next key is always published ahead and starts signing a day after clouds can read it; the previous one stays published) and publish again with `POST …/identity/publish` (`rotateOrganizationIdentityIssuer`, `publishOrganizationIdentityIssuer`).
+- fd4c5e3: Git on a Connected Machine now acts as the person for a chat's repositories attached through Your GitHub, as it does in a managed sandbox. Each command the chat runs there carries the attempt's short-lived Git broker bearer and the routes for those repositories in its own process environment (`OPENGENI_PERSONAL_GIT_PASS_<n>` and `GIT_CONFIG_COUNT` entries); nothing is written to the machine, and other repositories keep the machine's own credentials. When the person's identity can't be used, Git for those repositories stops with the reason and the link to reconnect Your GitHub instead of using the machine's identity. SSH remotes stay with the machine's own route, and a machine Git rule for exactly a repository's https URL keeps the machine's route for what it rewrites (`pushInsteadOf` for pushes, `insteadOf` for fetches and explicit push URLs); the agent checks the push URL before pushing. The system prompt of a Connected Machine chat, and the workspace layout of a chat that moved onto one, name the remotes that act as the person and point pull request work to the `github_personal__*` tools.
+
+  - `transientExecEnvironment` (Connected Machine sessions, routing and compute deps) may return a promise; a provider that fails no longer affects the command.
+  - `mergeGitConfigEnvironment` merges two `GIT_CONFIG_*` layers of a command environment; a credential profile's Git helper and Opengeni's entries now both apply.
+  - `repositoryIdentitiesFor` takes `{ byRemote: true }` to list only the person's repositories by their https remote.
+
+### Patch Changes
+
+- c5a00a6: Azure Monitor alerts can start automations without a hand-written webhook format. `WEBHOOK_FORMAT_PRESETS` has `azure-monitor`, which reads the Azure Monitor common alert schema that metric, log search and activity log alerts share. An action group's webhook can't sign, so the preset uses the `url_token` scheme: the person adds a secret of their own to the URL they give the action group and pastes the same secret into the source. The event type is the alert's monitor condition, `Fired` or `Resolved`; an alert in one state runs automations once however often Azure sends it, and its resolution is a separate event. The whole alert is the event's data, so conditions match fields such as `data.data.essentials.severity`, and the source's event-type catalog lists both types with those fields.
+
+  "Add a source" and an agent's Add trigger offer Azure Monitor by name, and agents add it with `event_sources_create_webhook` and `preset: "azure-monitor"`. `@opengeni/react/automations` adds the `azure-monitor` event source choice and `eventSourceChoiceSecretIsOwn(choice)`, and `PastedWebhookSetup` gains an optional `ownSecret` for an app that shows no secret to paste back, so the console no longer says such an app "shows" one. `EventTypeFamily` and `EVENT_TYPE_NAMES` gain `azure-monitor` ("Alert fired", "Alert resolved"). A source waiting for its URL secret names the app in its reason. No migration: the preset's name fits what a stored format's `preset` already allows, so servers and workers from before it read these sources unchanged.
+
+- de9c5ad: Fixes from testing Amazon Bedrock live. A new chat, schedule or worker that names no reasoning effort now gets the deployment effort fitted to its model, so Claude Sonnet 4.6 no longer fails with the default `xhigh`. On Bedrock's Chat Completions route (Amazon Ergo), tools beyond Bedrock's strict-tool limits (20 strict tools, 16 union-typed parameters) are sent non-strict, so agent turns no longer fail with HTTP 400. A Bedrock refusal or rejected AWS credentials now names Amazon Bedrock instead of a connected Claude account. A system inference-profile ARN for the EU profile keeps its EU residency.
+- 35cec06: Add `GET /v1/workspaces/:workspaceId/sessions/:sessionId/details` and `client.getSessionDetails(workspaceId, sessionId)`: a cheap summary of a chat for its Details panel, from stored data and without model calls. It returns the context in use (`usedTokens`, `windowTokens`, `compactAtTokens` and `parts` by kind, summing to `usedTokens`), the chat's connectors and how many need reconnecting, the instruction layers applied, and the Knowledge scopes the chat can search. Values the server cannot know are null. The worker now records a small content-free summary of each model request with that call's usage (migration 1943), so the read takes one small row and never loads the captured request.
+- d715ccd: A sandbox checkpoint that this deployment's Modal credential is not allowed to delete (its workspace or environment differs from the one it was made in, as after staging's move off the shared `main` environment) no longer retries forever. After 5 refusals in a row it becomes `delete_fenced`: checkpoint GC stops claiming it and the `OpenGeniSandboxCheckpointDeletionFailed` alert resolves, while the info-level `OpenGeniSandboxCheckpointDeletionFenced` shows for an hour after the first ones appear or more become fenced. Any other deletion failure resets the count and retries as before. The fence itself is unchanged. Only the owner's routines move a fenced checkpoint; registering its provider object again is refused until then. The migration owner lists fenced checkpoints with `opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1` and resolves them with `opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1`: `requeue` hands them back to GC once the credential owns their binding again; to delete the objects with the owning credential, `reserve` them first (new state `delete_reserved`, which nothing else moves and nothing hands back), then record `deleted`, both under a reservation id the job picks, so repeating a call is safe. `@opengeni/runtime` exports `ModalCheckpointBindingFencedError` for the refusal.
+- f9a27de: Claude models that don't support mid-conversation system messages no longer fail a turn after a background command result, a tool load or another runtime notice arrives. Before, Opengeni sent those notices as `role: "system"` messages to every Claude model. Claude Sonnet 4.6, Opus 4.6 and 4.7, Haiku 4.5 and Sonnet 5 reject that with HTTP 400 ("role 'system' is not supported on this model"), on Amazon Bedrock and the Claude API alike, and the chat then stayed broken. The model profile now says which models accept them (Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 5 and Opus 4.8). Every other model, including models without a profile, gets those notices as user content where they arrived, after a fixed "Opengeni system message" lead-in, so the prompt cache keeps working. A chat that already failed this way recovers on its next turn.
+- f19ce96: A compute sandbox's disk now grows while it runs when it fills up. When its agent reports less than 2 GiB free, the API asks compute to make the disk 8 GiB longer, up to `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` (default 32768 MiB; `0` turns it off). The sandbox's host books and lengthens the disk where it runs and the guest grows its file system live; nothing is moved or restarted. The default disk of a new sandbox is unchanged. Compute's control service gains `POST /v1/sandboxes/{id}/grow-disk` (ADR 49), and `ComputeControlClient` gains `growDisk`. A host busy with the sandbox, short of disk or from an earlier release refuses without moving it, and the API asks again later. Control services, hosts and the API roll out in any order.
+- b2ab0ae: A customer's Claude account out of credits no longer counts as a platform model-call failure. Claude refuses an account with no credits left, or at the API usage limit its owner set, with HTTP 400 `invalid_request_error`; model-call attribution read any 400 as our own malformed request, so every capacity-wait recheck of an organization whose keys were all out of credits was counted as `failure_origin="platform"` and kept `OpenGeniModelCallFailureRatioHigh` firing until someone topped up. A 400 is now classified from a bounded clone of its body, like a 404: that exact wording is the closed provider-account refusal `credits_exhausted` (`customer_provider` on customer-managed providers, still `platform` on the deployment's own account), and such a refusal is no longer counted as an invalid request either.
+- f26c15a: GitHub `pull_requests_list` now reports which pull requests merged (it always said `merged: false` before), with `mergedAt` and `closedAt`, and can list by last update (`sort: "updated"`, `direction`). `workflow_runs_list` adds each run's `headCommitAt`.
+- 6a78610: Cold restores on OpenSandbox with the desktop image work again. The workspace restore moves an entry by copying and removing it when overlayfs refuses to rename a directory from an image layer (EXDEV), in the swap and in its rollback, and the desktop image no longer bakes files into `/workspace`. A failed restore now logs the restore script's exception class, errno, fixed message and script line, never file names. The Helm chart gives the pods' IRSA role one stable STS session name (`AWS_ROLE_SESSION_NAME`, the release's full name by default, overridable), and the Amazon Bedrock docs explain how to read per-user Bedrock costs in CUR.
+- b3a3de3: With Opengeni's pinned Agents SDK, a turn no longer fails with "Live sandbox sessions cannot change manifest environment variables" after the chat moves to another sandbox (for example a Connected Machine) and the same turn starts another run, such as after context compaction. A live sandbox keeps the environment it was started with. If, after such a move within the turn, the new sandbox refuses the next run for another manifest reason, the turn continues in a fresh attempt on the committed sandbox instead of failing. A sandbox that conflicts with the agent without a move still fails the turn as before.
+- 096b167: Saved secret values no longer come back to the agent in tool output. When a chat uses a saved secret, its exact value (and its JSON-escaped, URL-encoded and base64 forms) in command output (including what a Codemode program prints), file reads, browser and connector results and tool errors is replaced with `[redacted secret: Item/field]` before the result is stored or sent to the model. Values shorter than 8 characters, usernames, URLs and one-time codes are left as they are, and `secret_get` still returns the value when asked for it. Redacting command output as it is stored for the timeline is off by default for this release; turn it on with `OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED=true` once no older release runs.
+- 3b66823: A person's own Chrome no longer reads as connected after its computer has gone away, and an agent that can't reach it, or a computer listed on the Connected Machine card, now gets the way to fix it or reach it.
+
+  - A Chrome profile is connected only while the computer it is on is connected. A computer that stopped without saying goodbye (turned off, reinstalled, its connection lost) used to leave its profiles "connected" with their tabs, for days, in discovery and in `GET /v1/attached-browsers`. They now read disconnected from when its connection ended, and connected again as soon as it is back; nothing is rewritten. Its bridge shows offline as before. A computer enrolled in two workspaces lists its profile as the copy that opening it by id uses, so a live shared copy no longer stands in for an expired personal one. Open browser lists reread their profiles' state every 20 seconds while the page is visible, so both a lease running out and the computer coming back show within that time. Ending a session whose machine's lease only ran out still tears it down on that machine as before; only a recorded disconnect or a removed machine counts as gone.
+  - A person's own computer that is set up again (a reinstall, or its agent enrolled anew) gets a new enrollment while the old one stays, offline, until they remove it. Its Chrome profile keeps its id, but when it announced itself to the new enrollment it was refused as "already owned by another active enrollment", so it stayed on the old, unreachable machine. It now moves to the new enrollment when the old one is offline and both are the same person's own machines (personal scope, same organization membership). A connected machine, or anyone else's or a workspace machine, keeps its profiles as before, and so does one whose lease renewal is in flight. Migration 1919 widens the database guard on that move to match and keeps its search path pinned with `pg_temp` last.
+  - Opening or using a person's Chrome whose profile is disconnected or whose computer is offline now refuses with HTTP 409 and the new error code `attached_browser_unavailable` (added to `ErrorCode` in `@opengeni/contracts`), with a message that says the person reconnects it on that computer. An agent's tool that gets it posts the Chrome setup card and tells the agent so, as it already did when no profile was connected at all. Before, it was a bare `conflict`: "Attached browser machine is unavailable".
+  - The Connected Machine card's result tells the agent, for each listed computer it can reach now, the placement that opens it (`computer_open` or `browser_open` with `{"kind":"connected_machine","sandboxId":...}`), and that this chat then runs there. A computer set up again under the same name leaves an older entry offline; the result names each such name once, so the agent no longer sees the same computer twice.
+
+- fca0257: Model request failures are now classified once, at the provider boundary, into a closed class (`classifyModelProviderFailure` in `@opengeni/runtime`), and the worker maps that class to its recovery policy instead of matching error text. An HTTP 408 with which a provider says it timed out before answering now retries the same turn within the ordinary provider recovery budget instead of failing it. The six-hour offline wait for an unreachable model endpoint now also requires the worker's own connectivity check to find the machine offline; an online machine whose endpoint refuses connections (for example a misconfigured custom endpoint) keeps the ordinary short budget and fails within about two minutes.
+- 1d542d2: Chat visualizations no longer load scripts from a public CDN. The helpers' Floating UI (tooltips) and Lucide (icons) libraries are inlined from exact npm versions pinned in the repository, so a deployment whose users' browsers cannot reach unpkg.com still shows tooltips and icons, and the stock visualization document makes no third-party request. Lucide is inlined only into documents that use it. The bundled `visualize` Skill's `assets/helpers.html` inlines Floating UI the same way and ships Lucide as `assets/lucide.html` for previews and standalone exports, and its guidance notes that some deployments block external resources. `@opengeni/react` now publishes `THIRD_PARTY_NOTICES` for the inlined libraries.
+- 062843d: `ws` is now 8.23.0 (was 8.21.1), which fixes GHSA-37g9-w4hg-h9qr: a peer could exhaust memory by making `ws` queue automatic pong replies without limit.
+- Updated dependencies [0c0b9a0]
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [f073941]
+- Updated dependencies [424ac05]
+- Updated dependencies [c5a00a6]
+- Updated dependencies [de9c5ad]
+- Updated dependencies [77d5478]
+- Updated dependencies [5a0d37d]
+- Updated dependencies [708137a]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [f9a27de]
+- Updated dependencies [9ffd844]
+- Updated dependencies [f19ce96]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [b0080ef]
+- Updated dependencies [92930e6]
+- Updated dependencies [b2ab0ae]
+- Updated dependencies [66a28db]
+- Updated dependencies [5d37061]
+- Updated dependencies [17e669e]
+- Updated dependencies [b68dfb7]
+- Updated dependencies [5a03283]
+- Updated dependencies [845d1f0]
+- Updated dependencies [57b4c48]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [01ca9c3]
+- Updated dependencies [b5244bb]
+- Updated dependencies [5c90dd0]
+- Updated dependencies [8dd0422]
+- Updated dependencies [9c839d3]
+- Updated dependencies [fa0866b]
+- Updated dependencies [580f8b7]
+- Updated dependencies [096b167]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [9737669]
+- Updated dependencies [21d4bbf]
+- Updated dependencies [8397eb4]
+- Updated dependencies [23de966]
+- Updated dependencies [3b66823]
+- Updated dependencies [fca0257]
+- Updated dependencies [b68265e]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [b623a30]
+- Updated dependencies [3d4986c]
+- Updated dependencies [062843d]
+  - @opengeni/config@6.48.0
+  - @opengeni/contracts@6.48.0
+  - @opengeni/observability@6.48.0
+  - @opengeni/sdk@6.48.0
+  - @opengeni/codemode@6.48.0
+  - @opengeni/agent-proto@6.48.0
+  - @opengeni/network@6.48.0
+  - @opengeni/vaults@6.48.0
+  - @opengeni/codex@6.48.0
+  - @opengeni/capabilities@6.48.0
+  - @opengeni/decisions@6.48.0
+  - @opengeni/interaction@6.48.0
+  - @opengeni/tool-gateway@6.48.0
+  - @opengeni/xai-subscription@6.48.0
+  - @opengeni/jev@6.48.0
+
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/sdk@6.47.0
+  - @opengeni/capabilities@6.47.0
+  - @opengeni/codemode@6.47.0
+  - @opengeni/codex@6.47.0
+  - @opengeni/config@6.47.0
+  - @opengeni/decisions@6.47.0
+  - @opengeni/interaction@6.47.0
+  - @opengeni/observability@6.47.0
+  - @opengeni/tool-gateway@6.47.0
+  - @opengeni/vaults@6.47.0
+  - @opengeni/jev@6.47.0
+  - @opengeni/agent-proto@6.47.0
+  - @opengeni/network@6.47.0
+  - @opengeni/xai-subscription@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+- Updated dependencies [cbfb8a7]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/sdk@6.46.1
+  - @opengeni/observability@6.46.1
+  - @opengeni/capabilities@6.46.1
+  - @opengeni/codemode@6.46.1
+  - @opengeni/codex@6.46.1
+  - @opengeni/config@6.46.1
+  - @opengeni/decisions@6.46.1
+  - @opengeni/interaction@6.46.1
+  - @opengeni/tool-gateway@6.46.1
+  - @opengeni/vaults@6.46.1
+  - @opengeni/jev@6.46.1
+  - @opengeni/agent-proto@6.46.1
+  - @opengeni/network@6.46.1
+  - @opengeni/xai-subscription@6.46.1
+
+## 6.46.0
+
+### Minor Changes
+
+- 61ee612: Event automations can start one run per subject and wait for a quiet period. `events.runPerSubject` splits pending events by their subject (a pull request, an issue, a thread) into separate runs and holds a subject's next run while its previous run's chat is still working; `events.quietSeconds` (0 to 900) waits until no new event about a run arrived for that long, and at most three times that after the first. Both are optional and off by default, so existing automations behave as before; the automation form offers them under Advanced ("One run per subject", "Wait for quiet"). The PR reviewer's ready-made trigger now also listens for new commits and reopened pull requests, with one run per pull request after 120 quiet seconds, so it re-reviews after pushes. A new bundled `code-review` Skill (`builtin:code-review`), adapted from OpenAI Codex's Apache-2.0 review rubric, gives every chat a review procedure: pin the head, review the whole merge-base diff, hunt for commonly missed defect classes, verify findings, and handle re-reviews.
+- 1cb7489: The organization identity and the workspace agent identity are retired. The Instructions page, workspace Agent defaults and organization settings no longer show their editors, and neither reaches a prompt: new chats take no identity from `settings.sessionAgentDefaults.identity`, and workspace governance no longer includes the company profile. A migration moves each workspace's existing identity text into its workspace instructions and clears the setting. A chat that started with an identity keeps its system prompt unchanged and gets a short note once. For chats with an agent configuration, the earlier-settings workspace `agentInstructions` persona now applies as it does for other chats: only while no workspace instructions are active. The agent tools `company_profile_propose` and `company_profile_confirm` are no longer offered. `sessionAgentDefaults.identity` stays accepted but is deprecated and ignored, and the company-profile REST routes and SDK methods are deprecated; set a distinct agent's identity per session or through Agents.
+
+### Patch Changes
+
+- fe2f816: Claude requests send earlier signed thinking the same way on every later request, so a new message (a person's next turn, a machine continuation or a compaction checkpoint) only appends to the cached prefix. Before, whether earlier thinking issued under another system prompt was sent depended on where the latest turn started: the reply in progress kept it, and the next turn left it out, rewriting the conversation from that block on at full cache-write cost. On Claude's own API, that thinking now stays native and Claude's `drop_block` drops it itself; elsewhere it is left out from the start. Thinking from another model or account is left out wherever it sits, instead of being refused once and retried.
+- 9b610ba: More update approvals show what changes. Before asking, Opengeni now reads the current value with a paired read and saves it with the approval as `ToolReviewContext.before`, so the card and Details show a before/after diff for workspace settings, the sidebar layout, app status and settings, connector tool permissions and other app actions with a matching read. A tool in another service can declare a read-only tool as its read in its tool `_meta` under `opengeni/currentValueRead` (Gmail drafts, Google Calendar events and Linear issues come declared); the read runs under the same person's access, only when a direct call of it would run without asking, with a bounded timeout and no retries, and falls back to naming the fields when there is no read or it fails. `ToolReviewContext.before` gains an optional `source` and `after` an optional `merges` list. Secrets stay masked, and a paired read's values show only to the person they were read as. Older clients ignore the new optional fields.
+- 3b5a4e9: Documents and presentations download as DOCX and PPTX. The artifact materializer now exports every editable artifact type: documents through the DOCX codec and presentations through the PPTX writer, each re-imported and compared with the source before the file is kept (for presentations, every element's kind, position, turn, text and chart numbers, in paint order). Presentation images export as placeholder frames, since media bytes live outside the snapshot. A deck the PPTX writer would silently change (a table or chart turned or mirrored by its group, a chart with no series, a pie with several series, a bubble without a positive size, or a scatter or bubble chart whose series have their own X values) fails to export instead. Document and presentation export jobs, whose sources carry no CRDT versions, are now claimed and checked against the kernel's per-type versions (an additive `modalityVersions` in the materializer identity; older kernels still serve spreadsheets only). A claimed job a worker can't read is left for another worker instead of failing the rest of its batch. Materializer children keep the JIT on under their address-space limit, so large exports no longer run in the interpreter.
+
+  Editable artifact results and artifact catalog items gain an optional `exportFormats` list: the formats a download of that artifact can produce on this deployment. It is empty when the deployment has no materializer or the artifact is archived, and absent from older servers. The editor view and the mobile artifact menu offer Download only when the server lists the artifact's format.
+
+- 0d7ccc9: An optional, connection-backed or Codex Apps server's eager tools now stay behind tool search on every kind of turn. Before, a turn started by a message left them out of the first request and a turn resumed by an approval or an answer to the agent's question listed them, so the tool list flipped between attempts of one chat and lost the prompt cache each time.
+- afc0654: A command for a compute sandbox whose host has no room to wake it no longer waits out its start timeout: the host answers at once, and Opengeni wakes the sandbox on a host with room and sends the command again. The event bus request connection now sends request headers with resent deliveries too, and its `RequestReply` gains an optional `resent` flag.
+
+  One compute sandbox can no longer end the agent link of every sandbox on its host: the gateway refuses an operation whose fields are out of bounds, such as a malformed header, for that sandbox's session alone, and the host refuses it before forwarding it.
+
+- e512907: computer_act's description now says that a device simulator or emulator window (an iOS Simulator device, an Android emulator) takes pointer, scroll and keyboard input unreliably even when the action completes, and to drive such a device with its own tools (simctl or idb, adb) when available, using computer_observe to see it.
+- a7bab35: computer_observe now says how to save its screenshot to a file (Code Mode target screenshot or the shell client --save-image), like browser_screenshot.
+- e512907: Observing a computer window whose picture cannot be taken (for example while a dialog sticks out past it) now returns its elements with a note saying why there is no screenshot, instead of failing the whole observation. A window that cannot be read even when tried again is refused with its own explanation instead of a generic "workspace temporarily unavailable — retry".
+- bff72c2: Operators can tell their own tool (MCP) server outages from customers'. The MCP lifecycle and tool-call metrics gain an `origin` label (`platform` or `customer`; servers a customer attached are `customer`), and a turn a customer's required tool server failed counts as `failure_origin="customer_tool_server"`, not as a platform failure. The critical `OpenGeniMcpStrictConnectFailed` alert and the MCP failure-ratio alerts now cover only servers Opengeni runs (series without the label still count), and the new warning `OpenGeniCustomerMcpStrictConnectFailed` tracks customers' servers. Existing metric names and labels, API and SDK shapes, and what customers see are unchanged.
+- 7b4cc45: A turn reaches the model sooner. Listing the tools of Opengeni's own MCP server (about 0.2 s in production) used to finish before the turn's other pre-request work could start; it now runs alongside that work and is joined just before the agent is built, so the first request has exactly the same tools and a failed required list still fails the turn before any model call. `prepareTools` gains an optional `eagerToolListing: "host-joins"` mode that returns the in-flight lists on `eagerToolsListed`; without it nothing changes.
+- d8ffc27: A chat created on a Connected Machine keeps its system prompt when it moves to the deployment's managed sandbox and back. The worker rewrites the turn's settings to the route it runs on, and the system prompt followed that rewrite, so every such move started a new cached prefix. The prompt now follows the session's own backend (`homeSandboxBackend`); on the managed sandbox, the workspace layout item says what working there means.
+- de638bb: A connect timeout to the internal API while a turn prepares its required first-party tools now keeps the same turn recovering until the API answers, as a refused connection already did, instead of failing the chat and pausing its goal.
+- b4865b5: When a connector's address gives no answer, tool search now tells the agent why in plain words (the address could not be found, is not allowed, or refused or timed out), that it is not a sign-in problem, and that it is tried again on every turn, instead of a bare "could not connect (Error)".
+- 1ebd49e: An Opengeni workspace connected to another Opengeni deployment's MCP (for example staging connected to production) now loads its tools. The runtime marks every request to Opengeni with a signed calling-workspace header, and the receiving deployment treated it as one of its own workspaces: it found nothing and answered every request, including `initialize`, with a retryable `503`. A proof this deployment can't open, or one naming a workspace whose organization isn't here either, now means what no header means: an outside client, which the connection's own credential governs. The EU-only checks for this deployment's own workspaces are unchanged and still fail closed, including for a workspace it has deleted; an expired proof it signed is still refused with `403`. MCP OAuth consent treats another deployment's workspace the same way. When the check can't be made, the `503` now says what couldn't be confirmed (`details.code: "content_flow_unchecked"`) instead of a generic "temporarily unavailable".
+
+  Connection settings now say when a connector's server answered connecting or loading its tools with an error, for example "Couldn’t load its tools: the server had a problem (HTTP 503)." and when it was last tried, instead of a plain Connected. Only the status is kept, never the server's text, and the next successful tool listing clears it.
+
+- 92118df: Personal instructions: each person has their own short instruction text in a workspace, under Knowledge > Instructions > Personal. Only they can open or change it on the tab (row-level security on their own subject; admins can't read it there); people they share a chat with can see it in that chat. It reaches the turns they start, and the agents those chats start, as its own context item after the workspace's rules, which win on conflict (in a shared chat, each turn uses the instructions of the person who sent it). When the agent learns a lasting preference such as "write me shorter", it saves it there with `instruction_policy_save` and target `"personal"`, following the Instructions learning mode: Automatic applies it with an Undo card in chat, Review first leaves an Apply/Dismiss card, Off saves nothing. New SDK methods `getPersonalInstructions`, `savePersonalInstructions`, `listPersonalInstructionHistory`, `getPersonalInstructionChange` and `decidePersonalInstructionChange` back the tab and the card. Existing personal preference Skills are unchanged; a person can ask the agent to move one.
+
+  Instruction edits no longer rewrite a running chat's prompt. A chat now pins the workspace agent identity and earlier-settings workspace instructions its system prompt was built with; an edit reaches it as a short note appended before its next message, and new chats use the new text. Prompt caching of running chats survives instruction changes.
+
+- 140d90c: When a model provider reports exhausted API credits, the chat now waits on the existing provider-capacity path, tells its owner once, and keeps incoming work queued until credits return or the model changes.
+- 0d50654: Managed sandboxes no longer save the platform's credential files in the workspace. Git provider tokens, each chat's binding tokens and personal GitHub broker passes, and the Codemode bearer were written under `$HOME/.opengeni`, and a managed sandbox's home directory is its workspace, so workspace archives and snapshots saved them and later sandboxes restored them. They now live in `/tmp/opengeni-credentials` on the sandbox (mode 0700, refused when it is a link or another user's directory), outside the workspace; a replaced or restored sandbox gets them again from the next turn's setup. `OPENGENI_GIT_CREDENTIALS_DIR`, `OPENGENI_GIT_TOKEN_FILE` and `OPENGENI_CODEMODE_TOKEN_FILE` default to that directory. A sandbox that was already running keeps its old manifest, so Opengeni's commands and the `git`, `gh`, `glab`, `az` and askpass helpers replace exactly the old default path with the new one; a path set to anything else is used as given. Connected Machines are unaffected.
+
+  The Git credential helpers move with the tokens and Git runs them through `/bin/sh`, so a sandbox whose `/tmp` is mounted noexec still authenticates. Git setup and renewal and the per-turn Codemode bearer seed remove the old token files from `.opengeni` in the workspace (only regular files with the platform's names that nothing wrote for 65 minutes, so an earlier release's worker still serving the same sandbox keeps its files, never through a link, and only when the home directory is the workspace), along with personal GitHub broker passes a stopped worker left staged in the workspace for more than ten minutes. Archives and snapshots taken before the upgrade still contain the copies present when they were taken. GitHub App tokens and Codemode bearers in them expire within an hour of minting and broker passes within five minutes; tokens an embedding host supplies for GitLab, Azure DevOps or other bindings last as long as the host issues them for, so a host that issues long-lived tokens should rotate them. See "Platform credential files in sandboxes" in `docs/credentials.md`.
+
+- 8ba3032: Self-hosting fixes from running Claude on Amazon Bedrock on EKS.
+
+  - When `OPENGENI_OPENAI_ALLOWED_MODELS` names any `bedrock/` model, Bedrock discovery no longer adds every model and inference profile in the region: it offers only the allowed and default models (and `OPENGENI_BEDROCK_MODELS`). Without a `bedrock/` entry, discovery behaves as before.
+  - The "Use Opengeni credits" switch only applies where credits are billed (Stripe billing or managed usage limits). Deployments without credit billing no longer refuse the deployment's own models, images or video when it is off, and the model access settings hide the switch. `WorkspaceModelAccessPolicy` gains an optional `creditBilling` field.
+  - Bedrock calls a person started are signed with the per-person attribution role, including chat titles, compaction without a resolved model and API model calls (including agent calls). Service, API-key and scheduled work with no person keeps the pod role.
+  - Managed sign-in reads `sslmode=require` and `prefer` like libpq and the other database pools (encrypt without verifying the CA), so RDS no longer fails Google sign-in with a self-signed certificate error. `verify-ca` and `verify-full` still verify.
+  - The Helm chart's API NetworkPolicy admits the release's worker pods, which call the API's built-in tool server on every turn. The platform NetworkPolicies select `worker-control`/`worker-turns` pods for NATS and Temporal and let Temporal's own services reach the frontend.
+  - Packaged release and canary charts set `config.OPENGENI_DEPLOYMENT_REVISION` to their source commit, so the web bundle no longer reloads once per tab after a deploy. Generated deployment plans install every new release first without the application, so the first `--wait` no longer waits on pods that need the post-install migration; they do so only when a successful `helm list` shows no release, so a failed lookup stops the plan instead of draining a live install.
+  - The OpenSandbox chart preparation verifies the assembled chart's file contents instead of tar/gzip bytes, so it reproduces on any machine.
+
+- df619e3: A turn no longer fails when its workspace machine's agent is replaced while the turn's setup runs. After a compute box is restarted because its agent stopped answering, the restart ends the old connection's record and no command is sent to it any more: the next command waits for the box's new agent, and a command sent while that recovery is still under way waits for it or for an agent that answers a ping. Before restarting such a box, the worker asks the control service once, with a time limit, to wake it; when compute-control supports moving a box (ADR 38) and another host has room, this moves a box asleep on a full host there. A box whose agent hangs while it is running is restarted after a short answer window. The restart call itself is never retried. A command stopped while it is still being admitted, or while its start is in flight to an agent that is then replaced, is never started afterwards, on compute and Connected Machines alike; Stop also ends its wait for a recovery at once. A command whose admission fails before its start was sent anywhere (for example it timed out waiting for the restarted box's agent) now says it was never sent, so a never-started setup script can be retried safely. If the agent is replaced while setup only checks whether the Sandbox Environment is already set up (or stages its script), the same turn retries setup. The setup script itself is still never run twice after its command was sent, now also when no shared setup coordinator is in use; a script command the machine provably never received or could not start is replayed after a restart, on compute and Modal alike. `runOwnedSandboxSetup` and `SandboxLifecycleHookContext` gain an optional `runRigSetupScript` wrapper around that one command; `UnresponsiveComputeMachine` gains an optional `wakeAgent`; `ComputeAgentPlane` gains an optional `releaseConnection`.
+- 0d5ea1f: A model response that both calls a deferred tool it already knows and finds that same tool with native `tool_search` no longer stops the turn with "Client tool_search execute() returned a tool that conflicts with an existing available tool." The search handed the runner the bare tool while the call bound a wrapped copy, and the SDK rejects two objects for one tool name. Tools bound outside the agent's tool list (native search results and remembered deferred names) now get the agent's own view of the tool, the same object its tool list carries, so they also run with the repeat guard, oversized-result store, finished-command and setup-notice wrappers like listed tools. If the two ever still differ in one response, the search's object is kept and a `tool_search_identity_conflict` warning names the tool. `repeatGuardedToolResolver` and `commandCompletionToolResolver` are replaced by `agentToolViewResolver`.
+- Updated dependencies [f7f8bcb]
+- Updated dependencies [6e8b232]
+- Updated dependencies [9b610ba]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [aa863a7]
+- Updated dependencies [bff72c2]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [de1f115]
+- Updated dependencies [9c959f6]
+- Updated dependencies [d3122ae]
+- Updated dependencies [163a701]
+- Updated dependencies [03f8484]
+- Updated dependencies [8e9173a]
+- Updated dependencies [1ebd49e]
+- Updated dependencies [ab466be]
+- Updated dependencies [2abbfc8]
+- Updated dependencies [12bfd00]
+- Updated dependencies [bf249dd]
+- Updated dependencies [641c896]
+- Updated dependencies [8f56247]
+- Updated dependencies [92a123a]
+- Updated dependencies [133c183]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [140d90c]
+- Updated dependencies [8d971d0]
+- Updated dependencies [4ce4d70]
+- Updated dependencies [1cb7489]
+- Updated dependencies [0d50654]
+- Updated dependencies [d6727ef]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+- Updated dependencies [2f3e3c3]
+- Updated dependencies [e18c080]
+- Updated dependencies [9b610ba]
+  - @opengeni/sdk@6.46.0
+  - @opengeni/contracts@6.46.0
+  - @opengeni/config@6.46.0
+  - @opengeni/observability@6.46.0
+  - @opengeni/capabilities@6.46.0
+  - @opengeni/codemode@6.46.0
+  - @opengeni/codex@6.46.0
+  - @opengeni/decisions@6.46.0
+  - @opengeni/interaction@6.46.0
+  - @opengeni/tool-gateway@6.46.0
+  - @opengeni/vaults@6.46.0
+  - @opengeni/jev@6.46.0
+  - @opengeni/agent-proto@6.46.0
+  - @opengeni/network@6.46.0
+  - @opengeni/xai-subscription@6.46.0
+
+## 6.45.1
+
+### Patch Changes
+
+- a4005ea: Turns in Rig sessions with a ready Modal image start faster. Choosing that image needs the Modal workspace behind the configured credential, which every such turn looked up again with a new Modal client before its session settings could load. Each worker and API process now looks it up once per credential and environment, within 3 seconds, and remembers a failed or timed-out lookup for 30 seconds (turns then use the plain image and setup, as before), as the compute backend already does. Snapshot deletion, adoption and lease checks still ask Modal every time.
+- Updated dependencies [56810e5]
+- Updated dependencies [33058b9]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/config@6.45.1
+  - @opengeni/capabilities@6.45.1
+  - @opengeni/codemode@6.45.1
+  - @opengeni/codex@6.45.1
+  - @opengeni/decisions@6.45.1
+  - @opengeni/interaction@6.45.1
+  - @opengeni/observability@6.45.1
+  - @opengeni/sdk@6.45.1
+  - @opengeni/tool-gateway@6.45.1
+  - @opengeni/vaults@6.45.1
+  - @opengeni/jev@6.45.1
+  - @opengeni/agent-proto@6.45.1
+  - @opengeni/network@6.45.1
+  - @opengeni/xai-subscription@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- e98213e: Amazon Bedrock deployments can run Amazon Ergo 1.0 (`bedrock/global.amazon.ergo-1.0`, `bedrock/us.amazon.ergo-1.0`). It uses Bedrock's OpenAI-compatible Chat Completions route with the existing SigV4 signing, AWS credentials and per-user attribution role, and Opengeni marks the stable prefix for Bedrock's explicit prompt cache. Discovery lists the Ergo profiles the account offers, and usage is priced with cache reads and writes. Claude keeps the native Messages route.
+- d0a2a24: A Claude response whose stop reason disagrees with its content no longer fails the turn. A complete tool call that arrives with `end_turn` (or `stop_sequence`) runs like any other tool call, and a `tool_use` stop without a call is an ordinary reply; the response is marked `stopReasonMismatch`. A tool call under an output-limit or pause stop is still refused, and that failure now records the response's stop reason and block types (never content) as its detail, with the request ID.
+- 9995fdc: Remove unused internal helpers. When Skills learning is off but workspace instructions can still be saved, the agent's standing-preference guidance now says "Review first saves the rule as pending" instead of "saves it". The worker and API images now check that their shared-library scan runs on every file, including a batch of one, and that it flags the Mesa GLX driver it is told to ignore.
+
+  `opengeni-agent uninstall --purge` no longer claims to be "fully uninstalled": it names the binary it leaves for you (or `uninstall.sh`) to delete, and it no longer prints `systemctl` errors on hosts without systemd. When a re-install finds a running agent too old to restart itself, `install.sh` now says to restart it instead of to connect again.
+
+  Adding a passkey to an account that already has the most it can hold (25) is now refused before the browser creates one, with the same "remove one before adding another" message the save step already gave, so the device no longer keeps a passkey the account refuses.
+
+- 19ffd5f: Models that use the deployment's own identity, Amazon Bedrock (AWS IAM) and Azure OpenAI with an AD token, workload identity or managed identity, are now ready and selectable in the workspace model catalog and the model picker. Before, nothing ever marked their credential ready, so the catalog reported `credential_not_ready` and the composer showed "Connect a model". The credential is still acquired for each request, so a broken identity fails the turn with the provider's error instead of hiding the models.
+
+  A deployment whose only models are on Amazon Bedrock can now run turns: the worker no longer needs an `OPENAI_API_KEY` to set up a Bedrock model, and the Bedrock provider's SDK client never sends a credential of its own. When Opengeni cannot get AWS credentials, the turn fails with "Amazon Bedrock could not get AWS credentials for this deployment (<AWS error name>)" instead of the AWS SDK's raw message; the full error stays in the logs.
+
+  `@opengeni/core` and `@opengeni/api-router` no longer export `ModelCredentialReadinessObservation`, and `MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS` is renamed `MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS`. The workspace model selection input drops `credentialReadinessObservations` (nothing supplied it) and renames `credentialReadinessMaxAgeMs` to `observationMaxAgeMs`, which governs provider-health observations. These are server-internal; the public API and SDK are unchanged.
+
+- 031606f: Amazon Ergo through Vercel AI Gateway keeps its prompt cache from one turn to the next. Bedrock, which serves it, moved the operational notice Opengeni adds after each new message to the top of the prompt, so the first request of every turn read nothing from the cache and paid to write the whole conversation again. That notice, and a tool declaration, now reach Ergo in place as labelled machine-origin user messages. Agent instructions edits, workspace governance and other system or developer messages keep their role. Stored history is unchanged; a chat already running on Ergo misses the cache once.
+- 1809c7c: A model server on the same computer works with locally run Opengeni without other setup. The single-machine and local Kubernetes profiles accept `http` and private, LAN and localhost OpenAI-compatible model endpoints, through the new `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`, which covers model endpoints only (other integrations keep their own setting) and keeps link-local and cloud metadata addresses refused. When Opengeni runs in a container, a loopback model URL (`localhost`, `127.0.0.1`, `::1`) is tried in the container first and, when nothing answers there, dialed at the computer it runs on, keeping its URL and `Host` header: at `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` (a hostname or IP; the single-machine profile sets the node's IP), or at `host.docker.internal` (Podman: `host.containers.internal`) where it resolves. Opengeni's own ports go straight to the computer, so a model server on 8000 is not shadowed by the API. A model server inside the container or sharing its network keeps working as before. If nothing answers on the computer either, connecting says to check the server runs and listens on more than the computer's own localhost. `@opengeni/network` adds `modelEndpointFetch`, `modelEndpointPrivateNetworkAllowed`, `modelEndpointLocalhostReroute` and `LocalhostRerouteUnreachableError`. Hosted deployments are unchanged and stay public-HTTPS-only.
+- 462f8fb: With Skills learning Off for a turn, the agent instructions no longer tell the agent to save standing preferences with `skill_save`, which that mode refuses: a personal preference is reported as not saved, and only a workspace rule is saved with `instruction_policy_save`. Other learning modes are unchanged.
+
+  The worker finds its container memory limit the same way as its CPU limit: the tightest limit on its own cgroup and the ones above it, on cgroup v2 or else v1, then the machine's. On cgroup v1 both lookups now walk up from the worker's own cgroup, so a systemd-scoped or host-namespace worker finds its limit. A cgroup path outside the worker's cgroup namespace counts as the root, and only a plain whole number counts as a limit.
+
+- Updated dependencies [e98213e]
+- Updated dependencies [e2a6007]
+- Updated dependencies [b507368]
+- Updated dependencies [1809c7c]
+- Updated dependencies [f62bc67]
+  - @opengeni/config@6.45.0
+  - @opengeni/sdk@6.45.0
+  - @opengeni/network@6.45.0
+  - @opengeni/contracts@6.45.0
+  - @opengeni/codemode@6.45.0
+  - @opengeni/capabilities@6.45.0
+  - @opengeni/codex@6.45.0
+  - @opengeni/xai-subscription@6.45.0
+  - @opengeni/decisions@6.45.0
+  - @opengeni/interaction@6.45.0
+  - @opengeni/observability@6.45.0
+  - @opengeni/tool-gateway@6.45.0
+  - @opengeni/vaults@6.45.0
+  - @opengeni/jev@6.45.0
+  - @opengeni/agent-proto@6.45.0
+
+## 6.44.0
+
+### Minor Changes
+
+- b2df3ed: OpenAI-compatible model endpoints can be connected without an API key, for servers such as Ollama, LM Studio, vLLM and llama.cpp that need none: `apiKey` is optional on `createOrganizationCompatibleEndpoint`, a workspace endpoint accepts an empty key, and such an endpoint's setup check, model listing reads and model calls carry no `Authorization` header. A key can be added later, or removed with an empty key, through `replaceOrganizationCompatibleEndpointKey`. Deployments that allow private network targets (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`, usually self-hosted) also accept `http` and private, LAN and localhost base URLs, through the same DNS-pinned transport (new `requireHttpsUnlessPrivateNetworkAllowed` option and `allowsPrivateNetworkTargets` in `@opengeni/network`). Hosted deployments stay public-HTTPS-only and now explain that Opengeni's servers call the URL, so `localhost` and private addresses mean Opengeni's network, not the person's. The server decides which addresses it accepts (`compatibleModelBaseUrlRefusal` in `@opengeni/core`); `CompatibleModelBaseUrl` checks only the URL's shape.
+
+### Patch Changes
+
+- 32b770d: Files attached to a later message now reach the agent on every sandbox backend. Modal with S3-compatible storage, and in-container backends with S3-compatible or Azure Blob storage, used to receive attachments as storage mounts. A sandbox outlives the turn that created it and a live sandbox cannot gain mounts, so a file attached after the first turn never appeared and the agent's command on it failed with "No such file or directory". Attachments now always arrive as verified short-lived signed downloads, as they already did for the other backend and storage combinations, and the runtime refuses a file resource that has no download instead of mounting it.
+- bf58405: Turns start faster. An OpenAI or Azure OpenAI turn now opens its model WebSocket while the rest of the turn is prepared, so the first model request no longer waits for its own handshake; nothing is sent to the provider until the real request, and a skipped warm-up is logged with its reason. Saving a turn's tool catalog no longer reads every entry back from the database and re-verifies it when the row was just inserted. The Console opened directly no longer downloads the chat's code, and the production web bundle budget is now checked in CI.
+- 939617c: A model request in a chat with large photos no longer waits seconds before it is sent. Each turn attempt starts with new model objects, and their image sizer cache started empty, so the first request of every attempt decoded and re-encoded every photo in the history again (about 4 seconds for eight phone photos). Sized images now live in one bounded process-wide cache shared by every sizer, with concurrent requests for the same image sharing one computation. Sizing is deterministic, so the bytes sent to the provider are unchanged.
+- 0a255a8: Event triggers read as what happened instead of raw event types: "Meeting transcript ready" for `recording.transcript.ready`, "Pull request opened", "Email received", "Device key expired". The automation event picker, its picked events, automation rows and summaries, a chat's "waiting on" words, template and agent trigger hints, and an event source's event and delivery logs all use the names, and the picker finds events by their names, so searching "meeting" finds the transcript. The raw type stays on hover and in an event's details, and the picker shows it beside each name where a source has no names (MCP, hand-written webhooks). A chat's wait quotes the names ("Waiting for “Check finished” from GitHub"), acronyms keep their case mid-sentence, `recording.*` reads "Every meeting event", and This workspace's event summaries open with the same names ("Meeting transcript ready: Weekly sync"). Names come per source, so a hand-written webhook's `push` doesn't read as GitHub's; types no source names read as their words ("deployment_status.created" is "Deployment status created").
+
+  `@opengeni/contracts/event-triggers` exports `EVENT_TYPE_NAMES`, `eventTypeName`, `eventTypePrefixName`, `eventTypeFamily` and `humanizeEventType`. `eventTypeLabel`, `eventTypesLabel` and `deliveryTitle` take an optional source, and `InboundEventRow` and `EventDeliveryRow` an optional `source` prop, whose kind picks the names. `eventTypesLabel` takes `{ quoted }`. `automationEventsPatch` gives the change a new event list makes, and `AutomationForm` takes `startsBlank`: in a blank new automation, picking the first event replaces the default schedule nobody touched, so "when a transcript is ready" doesn't also run every weekday, and removing it brings the schedule back; saved, duplicated and template automations keep theirs. An automation with events that keeps failing says when it runs again: at its next event, or its next scheduled time or event.
+
+  This workspace's event source is described as chats, meetings, apps and usage, its meeting events say "meeting", and the picker offers a typed type for This workspace or Gmail, which send only what they list, only as a wildcard that covers a listed type. The event-triggers skill now says it covers events in this workspace (meetings, chats).
+
+  An event source no longer shows "active" while every automation on it is blocked by a problem with the source (needs reconnecting, not answering, permission missing): reads, updates and agent tools show it blocked with that reason, and mark it `triggersBlocked: true` (a new optional field on `EventSource`), so pickers and templates still offer it, since fixing the source brings its automations back ("Send test event" stays hidden until it is active again). While an app isn't answering, its blocked source is checked less often the longer that lasts (up to 6 hours apart) instead of every 15 minutes forever; a block a person fixes, such as reconnecting, is still checked every 15 minutes, and saving the automation checks at once. This workspace's event summaries now open with the same plain names; an automation condition on `summary` that matched the older words ("Transcript ready") would need the new ones (none exist on staging or production).
+
+  `event_sources_list` and `event_source_get` give an agent each shared payload field description once instead of repeating it on every event type, so This workspace's event types go from 18,594 to 9,411 characters with nothing lost.
+
+- e54635a: `OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE` is retired. The Knowledge retrieval, correction and standing-preference guidance it switched on by default is now always part of the agent instructions, so the default prompt is unchanged. A deployment that still sets the variable keeps booting: the value is ignored and a one-time warning asks the operator to remove it, including when it is set to `false`.
+
+  `coreInstructions` and `composeAgentInstructions` in `@opengeni/runtime` no longer take an `experiments` parameter: they are now `coreInstructions(workspaceEnvironment, rig, session)` and `composeAgentInstructions(template, workspaceEnvironment, rig, session)`.
+
+- 7b12b21: Retire thirteen runtime settings whose feature is fully rolled out or whose code is gone. Default behaviour does not change. A deployment that still sets one keeps booting: the value is ignored and a one-time warning asks the operator to remove it.
+
+  - Always on now: `OPENGENI_AGENT_OP_STREAM_ENABLED` (Connected Machine exec already required op-stream), `OPENGENI_VOICE_INPUT_RESUMABLE_ENABLED` (still offered only when object storage and ffmpeg are available), `OPENGENI_WORK_DISCOVERY_ENABLED`, `OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED` and `OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED`.
+  - Former experiments, now always on: `OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT`, `OPENGENI_EXPERIMENT_CUT_POLLING` and `OPENGENI_EXPERIMENT_OUTPUT_COST` (the lean `exec_command` schema).
+  - Read by nothing: `OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED`, `OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED`, `OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS`, `OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED` and `OPENGENI_VOICE_INPUT_CODEX_EXPERIMENTAL`.
+
+  The matching `Settings` fields are gone from `@opengeni/config`, and `createComputeAgentPlane` and `installComputeAgentPlane` in `@opengeni/core` no longer take `settings`.
+
+- 09f96c5: Prompt-cache diagnostics record a digest of the latest compaction summary in each request, and a warm miss whose summary appeared or changed since the previous call is classified `context_replaced` instead of `history_rewritten`. A compaction that keeps the restored context items ahead of its summary, and most of the prompt's length, no longer counts as a prefix defect.
+- 5fb2505: A new chat turn no longer loses the provider's prompt cache because older screenshots were omitted. Older tool-result images are still replaced by a note in batches of 5, but the omission now only grows at a turn that starts at least 5 minutes after the previous one (when the cache may have expired anyway), or once more than 20 older images would stay inline. Before, a turn that crossed a batch boundary made the next turn's first request rewrite the history from the first newly omitted image, so everything after it was billed again uncached; on Claude chats with screenshots 3 of 4 quick turn starts lost the cached history. The count is decided from the stored history rows, so every request of a turn and every later turn computes the same history. `ActiveSessionHistoryRow` carries the row's `createdAt`.
+
+  Claude models on a workspace's or organization's OpenAI-compatible Chat endpoint (for example Claude on Bedrock behind a gateway) now get prompt-cache breakpoints: the request marks the system prompt, the end of the previous request and the newest message with `cache_control`, which such gateways pass on to Claude. Before, no breakpoint was sent, so Claude there never cached. A request that already carries its own `cache_control` is left alone. If an endpoint rejects the markers (a 400 or 422 about the field), the request is sent again once without them and that endpoint gets none from then on, so a strict server never fails a turn. Chat usage also reads cache reads and writes that a server reports only in `cache_read_input_tokens`, `cache_creation_input_tokens` or `prompt_cache_hit_tokens`.
+
+  The history-rewrite prompt-cache alert now needs 1M cached tokens in 6h instead of 10M, so a provider with few chats still alerts.
+
+- Updated dependencies [639ec54]
+- Updated dependencies [65a7088]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [bf58405]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [da4e39d]
+- Updated dependencies [0a255a8]
+- Updated dependencies [e0a40f3]
+- Updated dependencies [14e743f]
+- Updated dependencies [e54635a]
+- Updated dependencies [7b12b21]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [ec3a005]
+- Updated dependencies [93ab3bf]
+- Updated dependencies [c59e09a]
+- Updated dependencies [e2ede0b]
+- Updated dependencies [a390ce0]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/observability@6.44.0
+  - @opengeni/sdk@6.44.0
+  - @opengeni/capabilities@6.44.0
+  - @opengeni/network@6.44.0
+  - @opengeni/config@6.44.0
+  - @opengeni/xai-subscription@6.44.0
+  - @opengeni/codemode@6.44.0
+  - @opengeni/codex@6.44.0
+  - @opengeni/decisions@6.44.0
+  - @opengeni/interaction@6.44.0
+  - @opengeni/tool-gateway@6.44.0
+  - @opengeni/vaults@6.44.0
+  - @opengeni/jev@6.44.0
+  - @opengeni/agent-proto@6.44.0
+
+## 6.43.0
+
+### Minor Changes
+
+- 1450728: Embeddings. `POST /v1/workspaces/:workspaceId/embeddings` and `client.embed` take the OpenAI embeddings request (`model`, `input` as a string or up to 2,048 strings, optional `dimensions` and `encoding_format`, and a reporting-only `tenantLabel`) on an organization OpenAI model or Azure OpenAI embeddings deployment, and answer with the provider's response byte for byte, so vectors are never rounded or re-encoded. Organization custom models take `kind: "embedding"` (OpenAI and Azure OpenAI only), checked with an embeddings request and kept out of chat catalogs. Calls are admitted and settled like chat completions on the same model, with `tenantLabel` recorded on the usage; a chat model answers 400 `model_not_embedding`, provider rate limits answer 429 with the provider's `retry-after-ms` and `retry-after` passed on, provider refusals 400 and other failures 502. `text-embedding-3-large` and `text-embedding-3-small` get reviewed list rates.
+
+### Patch Changes
+
+- e4b5533: A Codex WebSocket response that keeps sending only status events (such as `response.in_progress`) after the model stops making progress now fails within 10 minutes as a `progress_stream` timeout, and the turn recovers, instead of running to the 30-minute whole-request deadline. Status-only frames no longer count as progress; reasoning, output and tool-call events do. HTTP responses keep only the 5-minute silence bound. The SSE progress scanner the OpenAI-compatible idle timeout uses moves to `@opengeni/network/stream-progress` so both share it.
+- 6111731: A connector whose address could not be found or was not allowed no longer stops working until someone reconnects it. Its account stays connected, every later turn tries the address again, and the saved note clears by itself once the address answers. Accounts an earlier release had marked failed for this reason are connected again.
+- aae7447: A Modal workspace capture no longer moves most of a large archive into worker memory. Under Bun, the HTTP/2 client keeps granting Modal flow-control credit while the exec stdout stream is paused, so the box's `tar` streamed the whole archive into worker memory whenever the worker's disk spool was slower than the network (a 1.2 GB capture grew a worker by about 3 GB). The box's `tar` now stops every 8 MB at a checkpoint until the worker grants that window over stdin, and the worker grants at most two windows ahead of what it has received. This bounds the capture's in-flight bytes however the transport buffers them. Workers also record each activity's peak process memory growth (`opengeni_worker_activity_peak_rss_growth_bytes`) and log the activity by name when it passes 256 MiB.
+- 3b59865: Apps built on the Site UI kit look cleaner by default: one type scale with nothing under 12px (`--og-text-xs` to `--og-text-2xl`), spacing on a 4px grid, a tighter title and card rhythm, equal-height cards in a grid, KPI cards that no longer stretch across the page, 44px touch targets on phones (an app's own buttons and fields get the height, not the width), readable dark-theme red, chart labels no longer crossed by lines, and KPI changes that never split mid-value. The new `@opengeni/sdk/site-ui-qa` module checks a rendered app for these defects (`siteVisualDefects`) and lints styles for off-scale sizes (`lintSiteStyles`); a Chromium gallery test keeps the kit free of them.
+
+  Dashboards lead with numbers instead of prose: `og.kpis` takes a `trend` and draws a sparkline under the value, money KPIs of 10,000 or more read compact so a row never mixes `$69,303` with `$494.5K` (the exact figure shows on hover), line charts label a run of hours under their day once, tables over 25 rows open at 15 behind Show all (a change for existing apps; `limit: false` shows every row as before), and `og-lede` styles a one-line answer. The sites Skill's dashboard guidance asks for three to five KPIs, label headings, one question per chart and no explanatory paragraphs, and `siteDashboardFindings` flags prose in the first screen, sentence headings, crowded line charts and long tables.
+
+  Publishing an app (`artifacts_create`, `artifacts_publish`) now warns, without blocking, when an inline script will fail before it runs and leave the page blank: a syntax error, a top-level `const`/`let`/`class` named like a browser global (`const top = …`), or a name declared again by a later script. The scripts are only compiled, never run.
+
+- 047fd2a: A tool result too large to show whole now says so on its first line, before the content, as well as after the part shown, and new chats carry `tool_result_read` in every request, so the model can read on with one call instead of finding the reader through tool search first. A model `skill_read` of several files returns each file whole or not at all and names the files left out with the exact read. Existing chats keep their tool list, and results already sent replay unchanged.
+- Updated dependencies [3e4f98b]
+- Updated dependencies [bc56bf0]
+- Updated dependencies [240a57e]
+- Updated dependencies [e4b5533]
+- Updated dependencies [2d054b6]
+- Updated dependencies [982f99b]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [31d82e7]
+- Updated dependencies [3b59865]
+- Updated dependencies [5932b7c]
+- Updated dependencies [bbb0e01]
+- Updated dependencies [047fd2a]
+- Updated dependencies [6d8357d]
+  - @opengeni/observability@6.43.0
+  - @opengeni/contracts@6.43.0
+  - @opengeni/sdk@6.43.0
+  - @opengeni/codex@6.43.0
+  - @opengeni/network@6.43.0
+  - @opengeni/decisions@6.43.0
+  - @opengeni/config@6.43.0
+  - @opengeni/xai-subscription@6.43.0
+  - @opengeni/tool-gateway@6.43.0
+  - @opengeni/capabilities@6.43.0
+  - @opengeni/codemode@6.43.0
+  - @opengeni/interaction@6.43.0
+  - @opengeni/vaults@6.43.0
+  - @opengeni/jev@6.43.0
+  - @opengeni/agent-proto@6.43.0
+
 ## 6.42.1
 
 ### Patch Changes

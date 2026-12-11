@@ -62,6 +62,11 @@ its exact URL in `OPENGENI_DECISION_MODEL_ENDPOINT` instead; the adapter posts t
 and appends nothing. It replaces the base URL and does not apply to `jev`, whose
 client posts to its own path.
 
+The `openai` and `openrouter` adapters send images passed as
+`DecisionOptions.assets` and set `acceptsImages`; the `jev` adapter does not.
+The public API refuses images for a model without `acceptsImages` (see
+[images](model-inference.md#images)).
+
 ### Azure OpenAI
 
 An Azure OpenAI resource serves the same typed endpoint on its v1 API. Use provider

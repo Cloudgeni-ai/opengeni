@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
-import { attachedBrowserViewer } from "../attached-browser-viewer";
+import { attachedBrowserUnavailableError, attachedBrowserViewer } from "../attached-browser-viewer";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { computerCursorIdentity } from "./computer-cursor-identity";
@@ -9,10 +9,9 @@ import {
   connectedInteractionRouteSession,
 } from "../connected-interaction-route";
 import {
+  sandboxComputePolicy,
   resolveFirstPartyDelegationSecret,
   resolveStreamTokenSecret,
-  sandboxFleetLimits,
-  sandboxPlanLimits,
   sandboxWarmRateMicrosPerSecond,
 } from "@opengeni/config";
 import {
@@ -1387,11 +1386,11 @@ export function registerComputerSessionRoutes(
         deviceWorkspaceId: expectedDeviceWorkspaceId,
       });
       if (device.state !== "connected") {
-        throw new ComputerSessionStateError("Attached browser machine is disconnected");
+        throw attachedBrowserUnavailableError("disconnected");
       }
       const enrollment = await getLiveEnrollmentConnection(deps.db, viewer, device.enrollmentId);
       if (!enrollment || enrollment.status !== "active" || !enrollment.connectionInstanceId) {
-        throw new ComputerSessionStateError("Attached browser machine is unavailable");
+        throw attachedBrowserUnavailableError("machine_unavailable");
       }
       if (!enrollment.workspaceRoot) {
         throw new ComputerSessionStateError(
@@ -1428,9 +1427,7 @@ export function registerComputerSessionRoutes(
           enrollment.agentCapabilities.transactionalFsWriteMachine === true,
         browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
         runAsSupported: enrollment.agentCapabilities.runAs === true,
-        ...(deps.settings.agentOpStreamEnabled === true &&
-        enrollment.opStream === true &&
-        deps.bus.getOpStreamConnection
+        ...(enrollment.opStream === true && deps.bus.getOpStreamConnection
           ? {
               opStream: {
                 transport: new NatsOpStreamTransport(
@@ -1969,9 +1966,7 @@ export function registerComputerSessionRoutes(
       expectedEpoch: placement.lease.leaseEpoch,
       // The plan's compute bounds apply to a computer session's box like any
       // other holder's (a held or denied organization, a spent daily budget).
-      sandboxPlanLimits: sandboxPlanLimits(deps.settings),
-      subscriptionPlansEnabled: deps.settings.subscriptionPlansEnabled,
-      sandboxFleetLimits: sandboxFleetLimits(deps.settings),
+      computePolicy: sandboxComputePolicy(deps.settings),
       actingSubjectId: sandboxActingPerson(grant.subjectId),
       onComputeStandingFallback: sandboxComputeStandingFallbackObserver(deps.observability),
       waitSignal,
@@ -2379,7 +2374,7 @@ async function assertConnectedMachineComputerAccess(
   const error = connectedMachineComputerAccessError(enrollment, requiresControl, name);
   if (!error) return;
   if (error.status === 403) {
-    throw new HTTPException(403, { message: error.message });
+    throw new HTTPException(403, { message: error.message, cause: error });
   }
   throw new ComputerSessionStateError(error.message);
 }

@@ -38,6 +38,11 @@ The OpenAI adapter calls `/v1/decisions`; OpenRouter calls
 `/api/alpha/decisions`. They are distinct typed protocols, not chat-completions
 requests. There is no prose fallback, credential discovery, retry policy or new
 timeout. The optional `endpoint` is a full URL; caller cancellation is forwarded.
+Both HTTP adapters set `acceptsImages` and send named images from
+`options.assets` (`{ type: "image", format: "jpeg" | "png", dataBase64 }`):
+OpenRouter-shaped endpoints get the `assets` map, and OpenAI gets each image as a
+data-URL part after a text part holding its name. The input or questions refer to
+an image by writing its name.
 The existing `@opengeni/jev` package exports `createJevDecisionModel(client)` and
 retains its established chunking/retry policy. The dependency points from Jev to
 this package, not both ways.

@@ -50,6 +50,10 @@ old one; old records stay as history.
 | 43 | [A fresh boot repairs a damaged file system](0043-a-fresh-boot-repairs-a-damaged-file-system.md) | Accepted |
 | 44 | [A request the kernel may compress is kept by `memory.min`](0044-a-request-the-kernel-may-compress-is-kept-by-memory-min.md) | Accepted |
 | 45 | [The leader removes a spare host, keeping programs](0045-the-leader-removes-a-spare-host-keeping-programs.md) | Accepted |
+| 46 | [A full host tells a request it cannot wake](0046-a-full-host-tells-a-request-it-cannot-wake.md) | Accepted |
+| 47 | [A sandbox's disk passes its guest's flushes on](0047-a-sandboxs-disk-passes-its-guests-flushes-on.md) | Accepted |
+| 48 | [A scratch sandbox's disk takes no flushes](0048-a-scratch-sandboxs-disk-takes-no-flushes.md) | Accepted |
+| 49 | [A disk grows where its sandbox runs](0049-a-disk-grows-where-its-sandbox-runs.md) | Accepted |
 
 ## Format
 

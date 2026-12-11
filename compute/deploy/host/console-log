@@ -1,0 +1,54 @@
+#!/bin/sh
+# Copies the host's journal at PRIORITY and above (default info) to
+# standard output: the serial console, as host-setup starts it in
+# compute-console-log.service. It writes the journal in batches of up to
+# CONSOLE_LOG_BATCH lines (default 200), and moves its place,
+# $STATE_DIRECTORY/cursor, past a batch only once the whole batch is
+# written. A write that fails, as on a port hung up under it
+# (serial-getty hangs ttyS0 up as a login there ends), ends it, so that
+# systemd opens the port again and it goes on from the last batch
+# written: a restart, or the next boot, repeats at most one batch and
+# skips nothing. Without a place, it starts at this boot. Kernel messages
+# of priority err and above are left out: the kernel prints those to the
+# console itself.
+#
+#   console-log [PRIORITY]
+set -eu
+priority=${1:-info}
+state=${STATE_DIRECTORY:?console-log needs a state directory}
+cursor=$state/cursor
+next=$state/cursor.next
+batch=$state/batch
+lines=${CONSOLE_LOG_BATCH:-200}
+idle=${CONSOLE_LOG_IDLE:-1}
+failed=0
+while :; do
+  from=
+  if [ -s "$cursor" ]; then cp "$cursor" "$next"; else rm -f "$next"; from=--boot; fi
+  # shellcheck disable=SC2086 # $from is one option or none.
+  if ! journalctl --no-pager --quiet --output=short-iso-precise \
+    --priority="$priority" --cursor-file="$next" $from --lines=+"$lines" \
+    _TRANSPORT=journal _TRANSPORT=stdout _TRANSPORT=syslog _TRANSPORT=driver \
+    + _TRANSPORT=kernel PRIORITY=4 PRIORITY=5 PRIORITY=6 PRIORITY=7 >"$batch"; then
+    failed=$((failed + 1))
+    if [ "$failed" -ge 3 ]; then
+      # Its place cannot be read from: go on from the journal's end
+      # rather than repeat the whole boot over the port.
+      echo "console-log: the journal cannot be read from its place; going on from its end" >&2
+      rm -f "$next"
+      journalctl --no-pager --quiet --lines=1 --cursor-file="$next" >/dev/null &&
+        mv "$next" "$cursor"
+      failed=0
+    fi
+    sleep "$idle"
+    continue
+  fi
+  failed=0
+  if [ -s "$batch" ]; then
+    cat "$batch"
+    mv "$next" "$cursor"
+  else
+    [ ! -s "$next" ] || mv "$next" "$cursor"
+    sleep "$idle"
+  fi
+done

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use compute_core::{
     Action, BalloonRequest, DiskSpace, Durability, Failure, Input, Level, Notice, OpId, Outcome,
-    ShrinkCause, ShrinkRequest, State, Step,
+    Resource, ShrinkCause, ShrinkRequest, State, Step,
 };
 use compute_engine::{CancellationToken, Engine, VmSpec};
 use tokio::time::Instant;
@@ -52,6 +52,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 reply,
             } => self.copy_claimed(*record, *claimed, reply),
             Event::OwnerTaken { id, result, reply } => self.owner_taken(id, result, reply),
+            Event::DiskGrown { id, result, reply } => self.disk_grown(id, result, reply),
             Event::StepDone {
                 id,
                 op,
@@ -312,7 +313,10 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             Action::Destroy { sandbox } => {
                 if let Some(slot) = self.slots.get_mut(&sandbox) {
                     slot.destroy = true;
-                    if slot.op.is_none() && !self.tearing_down.contains_key(&sandbox) {
+                    if slot.op.is_none()
+                        && !self.tearing_down.contains_key(&sandbox)
+                        && !self.growing.contains(&sandbox)
+                    {
                         self.destroy_now(Id(sandbox));
                     }
                 }
@@ -559,9 +563,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             before,
         });
         self.stats[step.index()].started += 1;
-        if self.tearing_down.contains_key(&id.0) {
-            // A dead VM's teardown still owns this sandbox's jail; the step
-            // starts once it is done.
+        if self.tearing_down.contains_key(&id.0) || self.growing.contains(&id.0) {
+            // A dead VM's teardown still owns this sandbox's jail, or its
+            // disk is being made longer; the step starts once that is done.
             slot.deferred = Some(step);
             return;
         }
@@ -887,7 +891,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             self.step_event(id, &running, outcome, &mut report);
         }
         if destroy {
-            if !self.tearing_down.contains_key(&id.0) {
+            // A teardown or a lengthening still holds its files: it is
+            // destroyed once that is done.
+            if !self.tearing_down.contains_key(&id.0) && !self.growing.contains(&id.0) {
                 self.destroy_now(id);
             }
         } else {
@@ -932,6 +938,17 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 free,
             } => {
                 tracing::warn!(%id, %resource, needed, free, "wake refused: host full");
+                // Requests on its agent link that asked to be told hear it
+                // now, rather than waiting for a wake that does not come:
+                // their senders wake it through the fleet, which moves it
+                // to a host with room. Not for processor time: it comes back
+                // as other sandboxes sleep, and the held wake then goes
+                // through here, with the sandbox's programs kept.
+                if resource != Resource::Cpu
+                    && let Some(hub) = &self.link
+                {
+                    hub.full(&id.to_string());
+                }
                 // Those waiting give up their holds when answered, so the
                 // refusal ends unless something else keeps it held.
                 if let Some(slot) = self.slots.get_mut(&id.0) {

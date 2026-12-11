@@ -116,7 +116,7 @@ test("hosted iOS entry removes offers, keeps setup and balance, and lasts across
     await page.getByText("Plan: Free", { exact: true }).waitFor();
     await page.getByText("$25.00", { exact: true }).first().waitFor();
     await page.getByRole("heading", { name: "Workspace budgets" }).waitFor();
-    await page.getByRole("button", { name: "Open Insights" }).waitFor();
+    await page.getByRole("button", { name: "See usage" }).waitFor();
     const disable = page.getByRole("button", { name: "Turn off automatic top-up", exact: true });
     await disable.waitFor();
     await capture(page, "billing-ios");
@@ -147,9 +147,9 @@ test("the iOS inbox keeps spending warnings without purchase remedies", async ()
     await capture(page, "inbox-unmarked");
     await page.goto(`${origin}${inbox}&client=ios`);
     await page.getByText("Spending is higher than usual", { exact: true }).waitFor();
-    await page
-      .getByText("$18.50 used in the last hour. Review your recent usage.", { exact: true })
-      .waitFor();
+    await page.getByText("$18.50 used in the last hour.", { exact: true }).waitFor();
+    // Where the credits went is not a purchase prompt: the spike still opens usage.
+    await page.getByRole("link", { name: "See usage" }).waitFor();
     await page.getByText("No credits were added.", { exact: true }).waitFor();
     expect(await page.locator("body").innerText()).not.toMatch(
       /manage billing|review your payment method|review your top-up limit/i,

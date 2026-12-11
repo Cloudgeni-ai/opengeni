@@ -18,6 +18,18 @@ Where each finished turn's wall time went (queue, startup, model inference,
 provider and network time, tools, sandbox, waits and gaps) is stored per turn
 in SQL and exported as metrics; see [turn timing profiles](turn-timing-profiles.md).
 
+### Managed email delivery failures
+
+Every managed email that fails or has an unknown outcome logs one
+`ManagedEmailDeliveryError` (`apps/api/src/auth/managed-email.ts`). It keeps
+only `deliveryOutcome`, the bounded `deliveryErrorClass`, `emailKind`,
+`emailProvider`, the provider's HTTP `status` and identifier-shaped
+`providerErrorName`, the deployment's own `senderDomain` and whether the
+sender is the built-in default (`builtInSender`). Recipients, bodies, links,
+tokens, provider message text and the API key never cross the boundary.
+Operator-disabled delivery (`delivery_disabled`) is configured behaviour and is
+not logged.
+
 ### Temporal SDK logs
 
 The worker process installs the Temporal Runtime with
@@ -556,7 +568,7 @@ retain only their value kind.
 `opengeni_turns_total`, `opengeni_model_calls_total`, and the canonical startup
 milestone histogram carry bounded `failure_origin` values: `none`, `platform`,
 and `customer_provider`; the turn and startup milestone series also carry
-`customer_plan`.
+`customer_plan` and `customer_tool_server`.
 Platform includes unclassified failures: missing
 labels from older workers also remain in platform alerts during rolling updates.
 
@@ -565,6 +577,55 @@ refused a sandbox (`sandbox_compute_unavailable` or `sandbox_card_required`:
 no paid plan or credit, a card to verify, or the Free plan's daily box time
 spent), whoever pays for the model. Shared unpaid capacity
 (`sandbox_capacity_unpaid_busy`) stays platform.
+
+`customer_tool_server` is a turn that failed because a required tool (MCP)
+server the customer attached, not one Opengeni runs, could not be set up: its
+connect or setup tool list failed, including after the turn's bounded setup
+retries. Customer provider and plan attribution take precedence. Which servers
+are the customer's is the MCP `origin` label below. When several servers fail
+setup together and any of them is ours, the turn stays ours. A bounded setup
+retry caused by a customer's server counts as
+`opengeni_turn_recoveries_total{cause="customer_tool_server"}`, which
+`OpenGeniTurnRecoveryRatioHigh` excludes.
+
+### Our tool servers versus customers'
+
+`opengeni_mcp_lifecycle_operations_total`,
+`opengeni_mcp_lifecycle_operation_duration_seconds`,
+`opengeni_mcp_tool_calls_total` and `opengeni_mcp_tool_call_duration_seconds`
+carry a closed `origin` label (`MCP_SERVER_ORIGINS` in
+`packages/runtime/src/metrics.ts`): `customer` for a remote server a customer
+attached by its URL (a session's API `mcpServers`, or a workspace,
+organization or plugin connector) without our connection broker in its path,
+and `platform` for everything else: Opengeni's own first-party servers,
+in-process connector bridges and API integrations, Codex Apps, any server
+reached through our connection broker (`connectionRef`, where a broker,
+credential or egress fault is ours), and servers the deployment configures in
+`OPENGENI_MCP_SERVERS`. The tag is set where a customer's server enters a
+run's settings (`origin: "customer"`); the runtime keeps first-party servers,
+bridges, brokered servers and Codex Apps `platform` whatever the config says.
+A brokered customer server's connect stays `platform`, because our broker gets
+the credential; its tool calls (including ones that need a sign-in) are
+`customer`.
+It is attribution only and never changes retries, copy, approvals or access.
+
+`OpenGeniMcpStrictConnectFailed` (critical), `OpenGeniMcpBestEffortConnectFailureRatio`
+and `OpenGeniMcpToolFailureRatio` select `origin!="customer"`, so series from
+older workers without the label still count as ours during a rolling update.
+`OpenGeniCustomerMcpStrictConnectFailed` is a warning for a customer's required
+server failing at least three connects within 15 minutes for five minutes.
+`OpenGeniCustomerMcpConnectFailureRatioHigh` and
+`OpenGeniCustomerMcpToolFailureRatioHigh` are warning safety nets: more than
+half of all customer-server connects or tool calls failing fleet-wide points
+at a fault of ours (egress, DNS, the MCP client) that only shows on customers'
+servers. The `[mcp] lifecycle operation failed` log carries `serverOrigin`.
+`OpenGeniMcpToolOutcomeUncertain` (critical) also selects `origin!="customer"`;
+a customer server dropping a call before confirming it warns as
+`OpenGeniCustomerMcpToolOutcomeUncertain` instead, since only the customer or
+vendor can confirm what happened there. Deployment operators can tag a server
+in `OPENGENI_MCP_SERVERS` with `origin: "customer"` when it is a customer's.
+`OpenGeniMcpCloseFailed` stays on every
+origin: a leaked connection holds our resources whoever runs the server.
 
 Turn attribution uses the accepted execution policy's upstream payer identity
 and the typed failure committed by the winning settlement. It never infers
@@ -578,7 +639,15 @@ provider keys with no key eligible for the request (a 404 whose body carries
 OpenRouter's restriction wording, since OpenRouter sends no structured code),
 `customer_verification_required` for a Vercel AI Gateway 403 with that
 structured type, and `key_limit_exceeded` for an OpenRouter 403 refusing the
-customer's own key at the credit or budget limit the customer set on it. Vercel AI Gateway credit and budget refusals (402) are already
+customer's own key at the credit or budget limit the customer set on it, and
+`credits_exhausted` for a Claude 400 whose wording says the customer's account
+has no credits left or reached the API usage limit the customer set (Claude
+sends both as `invalid_request_error`, so only that wording tells them from a
+malformed request). An organization whose keys are all out of credits parks
+its turns in a capacity wait that sends the request again every few minutes;
+each refused recheck is still counted as a failed call, as
+`customer_provider`, so the provider's own refusal stays visible while the
+platform alert ignores it. Vercel AI Gateway credit and budget refusals (402) are already
 exhausted quota. Other 404s, including other "No endpoints found" refusals, stay
 platform failures. Generic provider-unavailable
 turn failures remain unclassified because they can also represent our transport
@@ -587,17 +656,21 @@ names, malformed requests, internal lease errors, persistence failures and
 unknown errors remain platform failures even on a customer's connection.
 Transport-call attribution uses reserved connected-provider identities (including
 the workspace's direct and organization compatible connections) and
-provider HTTP responses (401/402/403/429/5xx, and a 404 whose bounded body clone
-carries the same account refusal); statusless failures remain unclassified. A
-404 call is counted once its body clone is classified, off the request path; a
-body that does not arrive within five seconds is counted as an unclassified 404. It
+provider HTTP responses (401/402/403/429/5xx, and a 400 or 404 whose bounded body
+clone carries the same account refusal); statusless failures remain unclassified. A
+400 or 404 call is counted once its body clone is classified, off the request path; a
+body that does not arrive within five seconds is counted unclassified. A 400
+that is an account refusal is not counted in
+`opengeni_model_invalid_requests_total`: it is not a malformed request. It
 does not change retries, copy, billing, history or session outcomes.
 
 The canonical turn-failure, model-call-failure and first-byte-availability alerts
-exclude `failure_origin` values `customer_provider` and `customer_plan` from
-both sides of their ratios and their traffic gates.
-Runtime Failures keeps all outcomes and a separate customer provider or plan
-failure series. Customer connection problems still belong in
+exclude `failure_origin` values `customer_provider` and `customer_plan` (and,
+for turns and first byte, `customer_tool_server`) from both sides of their
+ratios and their traffic gates.
+Runtime Failures keeps all outcomes and a separate customer provider, plan or
+tool server failure series, and splits its MCP panels by `origin`. Customer
+connection problems still belong in
 the session and connection UI; they are not proof of a platform outage.
 
 Custom dashboards and locally installed alert rules must adopt the same filter

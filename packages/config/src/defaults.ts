@@ -1,6 +1,6 @@
 // Immutable configuration defaults, independent of settings validation and provider adapters.
 export const DEFAULT_OPENROUTER_MODEL_ID =
-  "openrouter/nvidia/nemotron-3-super-120b-a12b:free" as const;
+  "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free" as const;
 
 export const DEFAULT_MODEL_COST_POLICY_JSON = JSON.stringify({
   [DEFAULT_OPENROUTER_MODEL_ID]: "free",

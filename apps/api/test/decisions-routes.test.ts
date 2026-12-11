@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { signDelegatedAccessToken, type Permission } from "@opengeni/contracts";
+import {
+  DECISION_ASSETS_MAX_TOTAL_BYTES,
+  DECISION_ASSET_MAX_BYTES,
+  signDelegatedAccessToken,
+  type Permission,
+} from "@opengeni/contracts";
 import type { DecisionCallService } from "@opengeni/core";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
@@ -153,5 +158,47 @@ describe("stateless inference HTTP authority and validation", () => {
       ).toBe(400);
     }
     expect(h.calls).toHaveLength(0);
+  });
+  test("images up to the total cap fit the route's request body and reach the service; larger ones are refused with their field", async () => {
+    const jpeg = (bytes: number) => {
+      const data = Buffer.alloc(bytes);
+      data.set([0xff, 0xd8, 0xff, 0xe0]);
+      return { type: "image", format: "jpeg", dataBase64: data.toString("base64") };
+    };
+    const post = async (payload: unknown) =>
+      await h.application.request(path, {
+        method: "POST",
+        headers: { authorization: await bearer(), "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+    const h = harness();
+    const count = DECISION_ASSETS_MAX_TOTAL_BYTES / DECISION_ASSET_MAX_BYTES;
+    const assets = Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [`photo${i}`, jpeg(DECISION_ASSET_MAX_BYTES)]),
+    );
+    const full = { ...validDecision, input: Object.keys(assets).join(", "), assets };
+    expect((await post(full)).status).toBe(200);
+    expect(h.calls).toHaveLength(1);
+    expect((h.calls[0] as { request: { assets: object } }).request.assets).toEqual(assets);
+
+    const tooLarge = await post({
+      ...validDecision,
+      input: "photo0",
+      assets: { photo0: jpeg(DECISION_ASSET_MAX_BYTES + 1) },
+    });
+    expect(tooLarge.status).toBe(400);
+    expect(await tooLarge.json()).toMatchObject({
+      error: { type: "invalid_request_error", param: "assets.photo0.dataBase64" },
+    });
+    expect(
+      (
+        await post({
+          ...full,
+          input: `${full.input}, extra`,
+          assets: { ...assets, extra: jpeg(64) },
+        })
+      ).status,
+    ).toBe(400);
+    expect(h.calls).toHaveLength(1);
   });
 });

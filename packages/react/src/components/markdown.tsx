@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   type ComponentPropsWithoutRef,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import ReactMarkdown, {
@@ -67,6 +68,8 @@ import { useMathPlugins } from "./markdown-math-loader";
 import { useArtifactLinkTarget } from "./artifact-link-scope";
 import { LazyPart } from "./lazy-part";
 import { displayImageSrc } from "../lib/content-hosting";
+import { useAppLinks } from "../lib/app-links";
+import { appLinkPath } from "../lib/app-link-path";
 
 /**
  * The default renderer for chat message bodies in {@link MessageTimeline}.
@@ -133,8 +136,9 @@ export type MarkdownProps = {
    */
   resolveLink?: OpenGeniLinkResolver | undefined;
   /**
-   * Draw the host's own links (its scheme, in-app paths, web URLs) instead of
-   * the default link. Asked before any `renderLink` on an
+   * Draw the host's own links (its scheme, in-app paths, web URLs), and
+   * optionally Opengeni object links (with `target` and `resolution` set),
+   * instead of the default link. Asked before any `renderLink` on an
    * {@link OpenGeniLinkProvider} above this body. A link that is the only
    * content of its paragraph or list item arrives with `standalone: true`, and
    * that paragraph renders as a block so the host may return block content.
@@ -298,6 +302,7 @@ const UNAVAILABLE_LABEL = (
   "editable-artifact": t("markdown.thisArtifactNeedsAWorkspace"),
   site: t("markdown.thisSiteNeedsAWorkspace"),
   session: t("markdown.thisChatNeedsAWorkspace"),
+  meeting: t("markdown.thisMeetingNeedsAWorkspace"),
 });
 
 function linkActionTitle(t: OpenGeniText, target: OpenGeniLinkTarget): string {
@@ -307,6 +312,7 @@ function linkActionTitle(t: OpenGeniText, target: OpenGeniLinkTarget): string {
       : t("markdown.openPath", { path: target.path });
   }
   if (target.kind === "session") return t("markdown.openChat");
+  if (target.kind === "meeting") return t("markdown.openMeeting");
   return target.kind === "file"
     ? t("markdown.openFile")
     : target.kind === "site"
@@ -334,6 +340,26 @@ function MarkdownSecretRef({ raw, children }: { raw: string; children?: ReactNod
 
 // Module-level so react-markdown keeps stable component identities across
 // renders; renderers that need host text read it through the hook.
+/**
+ * Open an in-app link in this view on a plain left click; ⌘/Ctrl/Shift/Alt and
+ * middle clicks keep the browser's (or desktop shell's) own handling of the href.
+ */
+function openOnPlainClick(open: () => void) {
+  return (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    event.preventDefault();
+    open();
+  };
+}
+
 const markdownComponents: Components = {
   ...baseComponents,
   span: MarkdownSpan,
@@ -361,6 +387,7 @@ const markdownComponents: Components = {
       useContext(MarkdownLinkContext);
     const linkClass = inline ? INLINE_MARKDOWN_LINK_CLASS : MARKDOWN_LINK_CLASS;
     const inherited = useOpenGeniLinkResolver();
+    const appLinks = useAppLinks();
     const { [STANDALONE_LINK_ATTRIBUTE]: standaloneMarker, ...props } =
       linkProps as typeof linkProps & Record<typeof STANDALONE_LINK_ATTRIBUTE, unknown>;
     const parsed = parseOpenGeniLink(href);
@@ -381,47 +408,41 @@ const markdownComponents: Components = {
     const target = resolved.target;
     if (target) {
       // Explicit per-kind props keep their historical precedence.
-      if (
+      const fileHref =
         target.kind === "file" &&
         parsed?.kind === "file" &&
         parsed.workspaceId === null &&
         artifactHref
-      ) {
-        const destination = defaultUrlTransform(artifactHref(target.fileId));
-        if (destination) {
-          return (
-            <a className={linkClass} href={destination} target="_blank" rel="noreferrer noopener">
-              {children}
-            </a>
-          );
-        }
-      }
+          ? artifactHref(target.fileId)
+          : "";
       const resolution =
-        target.kind === "sandbox-file" && onSandboxFile
-          ? { open: () => onSandboxFile(target.path, target.line ?? undefined) }
-          : chainLinkResolvers(resolveLink, inherited)?.(target);
+        fileHref && defaultUrlTransform(fileHref)
+          ? { href: fileHref }
+          : target.kind === "sandbox-file" && onSandboxFile
+            ? { open: () => onSandboxFile(target.path, target.line ?? undefined) }
+            : chainLinkResolvers(resolveLink, inherited)?.(target);
+      // The host may draw the object itself (a chip or card), knowing what it
+      // names and how it would open; undefined keeps the drawing below.
+      if (href && renderLink) {
+        const drawn = renderLink({
+          href,
+          children,
+          standalone: standaloneMarker !== undefined,
+          target,
+          resolution: resolution ?? null,
+        });
+        if (drawn !== undefined) return <>{drawn}</>;
+      }
       const destination = resolution?.href ? defaultUrlTransform(resolution.href) : "";
       const navigate = resolution?.href ? resolution.open : undefined;
       if (destination && navigate) {
-        // An in-app page: a plain click stays in this view; modified clicks keep
-        // the browser's (or desktop shell's) own new-tab handling of the href.
+        // An in-app page: a plain click stays in this view; modified clicks
+        // keep the browser's own handling of the href (see openOnPlainClick).
         return (
           <a
             className={MARKDOWN_LINK_CLASS}
             href={destination}
-            onClick={(event) => {
-              if (
-                event.defaultPrevented ||
-                event.button !== 0 ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey
-              )
-                return;
-              event.preventDefault();
-              navigate();
-            }}
+            onClick={openOnPlainClick(navigate)}
           >
             {children}
           </a>
@@ -457,10 +478,10 @@ const markdownComponents: Components = {
         );
       }
       // Never navigate: a console path resolves against the host origin and 404s.
-      // A chat reference's text is its title, which reads fine on its own.
-      if (target.kind === "session") {
+      // A chat or meeting reference's text is its title, which reads fine on its own.
+      if (target.kind === "session" || target.kind === "meeting") {
         return (
-          <span title={UNAVAILABLE_LABEL(t).session} data-og-link-unavailable="session">
+          <span title={UNAVAILABLE_LABEL(t)[target.kind]} data-og-link-unavailable={target.kind}>
             {children}
           </span>
         );
@@ -493,8 +514,19 @@ const markdownComponents: Components = {
         </span>
       );
     }
+    // A link to one of this app's workspace pages or chats opens in place,
+    // like the app's own links.
+    const appPath =
+      appLinks && typeof window !== "undefined" ? appLinkPath(safeHref, window.location) : null;
     return (
-      <a className={linkClass} target="_blank" rel="noreferrer noopener" href={safeHref} {...props}>
+      <a
+        className={linkClass}
+        target="_blank"
+        rel="noreferrer noopener"
+        href={safeHref}
+        {...props}
+        {...(appPath ? { onClick: openOnPlainClick(() => appLinks?.open(appPath)) } : {})}
+      >
         {children}
       </a>
     );

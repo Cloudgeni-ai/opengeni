@@ -63,7 +63,13 @@ import {
   type ProviderAvailability,
   type VaultConnection,
 } from "@/components/secrets/vault-providers";
-import { SecretsMissing, VaultPage, VaultPageLoading } from "@/components/secrets/vault-page";
+import {
+  SecretsMissing,
+  VaultPage,
+  VaultPageLoading,
+  vaultListKey,
+} from "@/components/secrets/vault-page";
+import { returnToList } from "@opengeni/react/app/lib/list-search";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
 import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
 import { TooltipProvider } from "@opengeni/react/ui/tooltip";
@@ -313,6 +319,14 @@ export function SecretsRoute({
       }),
     [navigate, workspaceId],
   );
+  // Back from an item or a vault page: the vault's list as you left it.
+  const backToVault = useCallback(
+    (id: string) => {
+      returnToList(vaultListKey(id));
+      openVault(id);
+    },
+    [openVault],
+  );
   const agentSettingsHref = canEditAgentDefaults
     ? `/workspaces/${encodeURIComponent(workspaceId)}/settings?section=general&view=agent-defaults`
     : null;
@@ -384,8 +398,13 @@ export function SecretsRoute({
   // A provider this server can't connect: its catalog says so, or else its connections.
   const catalogProviders = connectionList.providers;
   const unavailableProviders: ProviderAvailability = useMemo(
-    () => providersUnavailable(catalogProviders, connections),
-    [catalogProviders, connections],
+    () =>
+      providersUnavailable(
+        catalogProviders,
+        connections,
+        canWriteWorkspace || canManageOrganization ? undefined : ["user"],
+      ),
+    [catalogProviders, connections, canWriteWorkspace, canManageOrganization],
   );
   const connectProvider = connectViewProvider(view);
   // A setup link for a provider this server can't connect opens the picker, which says why.
@@ -599,7 +618,7 @@ export function SecretsRoute({
         view={view}
         api={api}
         canUse={canUse}
-        onBack={() => openVault(vault.id)}
+        onBack={() => backToVault(vault.id)}
         onOpenItem={openItem}
         onOpenVault={openVault}
         onChanged={refreshVaults}
@@ -611,7 +630,7 @@ export function SecretsRoute({
         vault={vault}
         organizationName={organizationName}
         workspaces={organizationWorkspaces}
-        onClose={() => openVault(vault.id)}
+        onClose={() => backToVault(vault.id)}
         onSave={async (availability) => {
           await attempt(() =>
             api.updateVault(vault.id, { expectedGeneration: vault.generation, availability }),
@@ -633,7 +652,7 @@ export function SecretsRoute({
         key={`${vault.id}/new`}
         vault={vault}
         initialType={parseCreatableType(type)}
-        onClose={() => openVault(vault.id)}
+        onClose={() => backToVault(vault.id)}
         onCreate={async (request) => {
           let created: VaultItem;
           try {

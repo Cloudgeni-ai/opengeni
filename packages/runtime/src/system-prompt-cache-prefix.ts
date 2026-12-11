@@ -1,5 +1,5 @@
 /**
- * Experiment OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT.
+ * Separate cache block for the session-independent system-prompt prefix.
  *
  * Instruction composition records the leading part of the system prompt that
  * holds no workspace-, session- or turn-specific text. The Anthropic Messages

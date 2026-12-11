@@ -2,12 +2,11 @@ import { NativeInboxList, useNativeTimelineTheme } from "@opengeni/react-native/
 import type { InboxEntry } from "@opengeni/sdk";
 import * as Haptics from "expo-haptics";
 import { Stack, router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { RefreshControl, ScrollView } from "react-native";
 import { useAccount } from "@/account";
 import { TabScreen, tabHeaderOptions } from "@/app-tab-bar";
 import { useAppInbox } from "@/inbox-store";
-import { syncInboxBadge } from "@/notifications";
 import { AppThemeProvider } from "@/theme";
 
 export default function InboxScreen() {
@@ -45,11 +44,6 @@ function Inbox() {
       return () => clearInterval(timer);
     }, [refreshInbox]),
   );
-  // The app badge and delivered notifications follow what is still open.
-  useEffect(() => {
-    if (inbox.data) void syncInboxBadge(inbox.data);
-  }, [inbox.data]);
-
   const open = (item: InboxEntry) => {
     // A notice about something other than a chat opens its link instead.
     if (item.sessionId === null) return;

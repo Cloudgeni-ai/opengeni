@@ -1,5 +1,5 @@
 /**
- * The inline "Add trigger" flow on an agent's page (docs/agents.md, Starts
+ * The inline "Add automation" flow on an agent's page (docs/agents.md, Starts
  * when): the kinds of trigger it offers, what each starts from, which source
  * it still needs, and the automation it saves as. A trigger is an ordinary
  * automation whose runs are new chats with the agent. Pure;
@@ -44,6 +44,7 @@ import {
   eventSourceStatusBadge,
   isAppWebhookChoice,
   eventSourceSubjectOfChoice,
+  pastedWebhookSecretIssue,
   type EventSourceChoice,
   type EventSourceChoiceMeta,
 } from "../../../components/automations/event-source-model";
@@ -165,6 +166,11 @@ function taskSignature(task: Pick<ScheduledTask, "schedule" | "events">): string
 
 export function agentTriggerOffers(input: {
   templateSuggestions: readonly AgentTemplateTrigger[];
+  /**
+   * Made from a ready-made agent: its template's suggestions fit its job, so
+   * common triggers (a PR opening, a PR mention) aren't added to them.
+   */
+  fromTemplate?: boolean | undefined;
   usesGitHub: boolean;
   agentName?: string | undefined;
   /** The agent's automations; null while they load. */
@@ -188,12 +194,13 @@ export function agentTriggerOffers(input: {
   const covered = new Set(
     fromTemplate.map((offer) => eventTypes(offer.suggestion)).filter((s) => s !== ""),
   );
-  // A schedule isn't offered to every agent: Add trigger's "On a schedule"
+  // A schedule isn't offered to every agent: Add automation's "On a schedule"
   // sets one up, with its time and repository.
-  const common: AgentTriggerOffer[] = availableCommonTriggers({
-    usesGitHub: input.usesGitHub,
-    agentName: input.agentName,
-  })
+  const common: AgentTriggerOffer[] = (
+    input.fromTemplate
+      ? []
+      : availableCommonTriggers({ usesGitHub: input.usesGitHub, agentName: input.agentName })
+  )
     .filter((entry) => entry.trigger.schedule === null)
     .filter((entry) => !covered.has(eventTypes(entry.trigger)))
     .map((entry) => ({ key: `common-${entry.key}`, suggestion: entry.trigger, common: entry.key }));
@@ -214,9 +221,56 @@ export function agentTriggerOffers(input: {
   );
 }
 
-/** How people start an agent from a pull request comment. */
-export function mentionHint(agentName: string, productName = "Opengeni"): string {
-  return `A comment that mentions ${productName} and says “${agentName}”`;
+type MentionCondition = { field: string; op: string; value?: unknown };
+
+/** Whether conditions wait for a comment that mentions Opengeni's GitHub App. */
+export function waitsForGitHubMention(conditions: readonly MentionCondition[]): boolean {
+  return conditions.some(
+    (condition) =>
+      condition.field.trim() === "data.comment.mentions_app" &&
+      condition.op === "equals" &&
+      condition.value === true,
+  );
+}
+
+/** What such a comment must also say (the agent's name), when the trigger names one. */
+export function githubMentionSays(conditions: readonly MentionCondition[]): string | null {
+  const found = conditions.find(
+    (condition) => condition.field.trim() === "data.comment.body" && condition.op === "contains",
+  );
+  const said = typeof found?.value === "string" ? found.value.trim() : "";
+  return said || null;
+}
+
+/**
+ * How people start an agent from a pull request comment. `githubMention` is
+ * the GitHub App's handle ("@opengeni-ai", `GitHubAppInfo.mentionHandle`):
+ * GitHub neither suggests nor links an App's handle, so the hint spells it
+ * out. Without it (an older server, or GitHub's status not read yet) the hint
+ * names the product. `agentName` is null when any mention starts the agent.
+ */
+export function mentionHint(
+  agentName: string | null,
+  productName = "Opengeni",
+  githubMention?: string | null,
+): string {
+  const who = githubMention?.trim() || productName;
+  return agentName
+    ? `A comment that mentions ${who} and says “${agentName}”`
+    : `A comment that mentions ${who}`;
+}
+
+/** The hint for a suggested trigger that waits for a mention; null for any other. */
+export function suggestionMentionHint(
+  suggestion: Pick<AgentTemplateTrigger, "triggers">,
+  productName = "Opengeni",
+  githubMention?: string | null,
+): string | null {
+  const listening = suggestion.triggers.find((trigger) =>
+    waitsForGitHubMention(trigger.conditions ?? []),
+  );
+  if (!listening) return null;
+  return mentionHint(githubMentionSays(listening.conditions ?? []), productName, githubMention);
 }
 
 /** Offers shown at once, so the section stays to its essentials. */
@@ -266,6 +320,58 @@ export function agentTriggerRepositoryEvents(
   };
 }
 
+/**
+ * The full form opened from Add automation with repositories chosen: each GitHub
+ * trigger is narrowed to them when it comes onto a GitHub source (`seeded`
+ * holds, by trigger key, the source each was narrowed on), so a trigger whose
+ * source is picked later is narrowed too, and a condition the person removes
+ * afterwards stays removed. Changing a trigger's source clears its
+ * conditions, so one that leaves GitHub is forgotten and one moved to another
+ * GitHub source counts as new: both are narrowed again. A template's trigger
+ * seen before it had a source keeps its conditions when it is given one, so
+ * that is the same trigger. `onGitHub` answers null while the trigger's
+ * source isn't known yet; that keeps what was seen. A trigger that already
+ * names repositories keeps its own condition.
+ */
+export function agentTriggerStartRepositoryEvents(
+  events: EventTriggersDraft,
+  onGitHub: (trigger: EventTriggerDraft) => boolean | null,
+  repositories: readonly string[],
+  seeded: ReadonlyMap<string, string>,
+): { events: EventTriggersDraft; seeded: ReadonlyMap<string, string> } {
+  if (repositories.length === 0) return { events, seeded };
+  const next = new Map<string, string>();
+  const narrow = new Set<string>();
+  for (const trigger of events.triggers) {
+    const there = onGitHub(trigger);
+    const source = seeded.get(trigger.key);
+    if (there === null) {
+      if (source !== undefined) next.set(trigger.key, source);
+      continue;
+    }
+    if (!there) continue;
+    next.set(trigger.key, trigger.sourceId);
+    const seen = source !== undefined && (source === "" || source === trigger.sourceId);
+    if (
+      !seen &&
+      !trigger.conditions.some(
+        (condition) => condition.field.trim() === AGENT_TRIGGER_REPOSITORY_FIELD,
+      )
+    ) {
+      narrow.add(trigger.key);
+    }
+  }
+  const same =
+    next.size === seeded.size && [...next].every(([key, source]) => seeded.get(key) === source);
+  return {
+    events:
+      narrow.size > 0
+        ? agentTriggerRepositoryEvents(events, (trigger) => narrow.has(trigger.key), repositories)
+        : events,
+    seeded: same ? seeded : next,
+  };
+}
+
 const NAME_MAX_LENGTH = 200;
 
 /**
@@ -282,8 +388,9 @@ export type AgentTriggerPick =
  * What a new kind of source takes before its events can start the agent:
  * Opengeni adds a GitHub, Slack or This workspace source right here
  * (`create`), a webhook is created here and shows its URL (`create_webhook`),
- * a Linear, Sentry or Tailscale webhook is created here, shows its URL and
- * takes the secret that app shows (`create_pasted`), GitHub first needs
+ * a Linear, Sentry, Tailscale or Azure Monitor webhook is created here, shows
+ * its URL and takes the secret that app shows, or for an app that can't sign
+ * the one the person added to the URL (`create_pasted`), GitHub first needs
  * connecting to the workspace (`connect_github`), and any other kind (a
  * connection or server to pick, or a kind this client doesn't know) is added
  * on the Add a source page (`add_source`).
@@ -353,9 +460,11 @@ export function agentTriggerOptions(
   if (!input.eventTriggers) return [schedule];
   const sources = input.sources ?? [];
   const have = new Set(sources.map((source) => eventSourceChoiceOf(source)));
-  // Active sources first; an inactive one still stands for its kind.
+  // Usable sources first; an inactive one still stands for its kind.
+  const usable = (source: (typeof sources)[number]) =>
+    source.status === "active" || Boolean(source.triggersBlocked);
   const existing = [...sources]
-    .sort((a, b) => Number(a.status !== "active") - Number(b.status !== "active"))
+    .sort((a, b) => Number(!usable(a)) - Number(!usable(b)))
     .map((source): AgentTriggerOption => {
       const option: AgentTriggerOption = {
         key: agentTriggerPickKey({ kind: "source", sourceId: source.id }),
@@ -364,8 +473,14 @@ export function agentTriggerOptions(
         subject: source,
       };
       // A webhook waiting for its app's secret can be picked by whoever may
-      // set it: the secret is pasted here.
-      if (source.status === "active" || agentTriggerCanPasteSecret(source)) return option;
+      // set it: the secret is pasted here. A source blocked only through its
+      // automations is fixed in place (reconnecting), so it stays pickable.
+      if (
+        source.status === "active" ||
+        source.triggersBlocked ||
+        agentTriggerCanPasteSecret(source)
+      )
+        return option;
       const badge = eventSourceStatusBadge(t, source);
       if (agentTriggerAwaitsSecret(source) && source.viewerAccess === "use")
         return { ...option, unavailable: "Its owner pastes the secret." };
@@ -434,6 +549,8 @@ export function agentTriggerDraftFromSuggestion(
       instructions: suggestion.instructions,
       schedule: suggestion.schedule,
       triggers: suggestion.triggers,
+      runPerSubject: suggestion.runPerSubject,
+      quietSeconds: suggestion.quietSeconds,
     },
     { sources: options.sources, timeZone: options.timeZone },
   );
@@ -514,9 +631,9 @@ export function agentTriggerCanPasteSecret(
 /** Why a pasted secret can't be saved, or undefined when it can. */
 export function agentTriggerSecretIssue(
   value: string,
-  setup: { app: string; secretName: string },
+  setup: { app: string; secretName: string; ownSecret?: true | undefined },
 ): string | undefined {
-  return value.trim().length < 8 ? `Paste the ${setup.secretName} ${setup.app} shows.` : undefined;
+  return pastedWebhookSecretIssue(value, setup);
 }
 
 /**
@@ -578,7 +695,12 @@ export function agentTriggerName(
 export type AgentTriggerChat =
   | { mode: "new_session_per_run" }
   | { mode: "reusable_session" }
-  | { mode: "existing_session"; sessionId: string };
+  | {
+      mode: "existing_session";
+      sessionId: string;
+      /** Only me: it can't run as the workspace. */
+      onlyMe?: boolean | undefined;
+    };
 
 export const AGENT_TRIGGER_NEW_CHAT: AgentTriggerChat = {
   mode: "new_session_per_run",
@@ -607,6 +729,8 @@ export function agentTriggerCreateRequest(
     sources: readonly Pick<EventSource, "id" | "name">[];
     now: Date;
     chat?: AgentTriggerChat | undefined;
+    /** "workspace": a schedule nobody owns (see scheduled-task-run-as). */
+    runAs?: "creator" | "workspace" | undefined;
   },
 ): CreateScheduledTaskRequest {
   const base = automationCreateRequest(
@@ -628,6 +752,7 @@ export function agentTriggerCreateRequest(
       agentId: input.agent.id,
       resources: [...(input.resources ?? [])],
     },
+    ...(input.runAs === "workspace" ? { runAs: "workspace" as const } : {}),
   };
 }
 
@@ -640,10 +765,15 @@ export function agentTriggerOnError(error: unknown): string {
   return serverRefusalText(error, ["agent_setup_incomplete"]) ?? userErrorText(error);
 }
 
-export function agentTriggerSaveError(error: unknown, visibility: "private" | "workspace"): string {
+export function agentTriggerSaveError(
+  error: unknown,
+  visibility: "private" | "workspace",
+  runAs?: "creator" | "workspace",
+): string {
   const setup = serverRefusalText(error, ["agent_setup_incomplete"]);
   if (setup) return setup;
-  if (apiErrorFacts(error).status === 403 && visibility !== "private")
+  // A workspace-run refusal says why in its own words.
+  if (apiErrorFacts(error).status === 403 && visibility !== "private" && runAs !== "workspace")
     return AGENT_TRIGGER_SHARED_DENIED;
   return userErrorText(error);
 }

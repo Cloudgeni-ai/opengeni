@@ -1,4 +1,5 @@
 import {
+  type SetupCardReader,
   type UserSetupBlocker,
   userSetupBlocker,
   userSetupCardShownMessage,
@@ -10,6 +11,8 @@ type ToolRefusal = { code?: string | undefined; reason?: string | undefined };
 
 export type UserSetupCardPost = (blocker: UserSetupBlocker) => Promise<{
   eventId: string | null;
+  /** Where the person reads this chat; the link is null when they read it here. */
+  reader: SetupCardReader;
   chatUrl: string | null;
 } | null>;
 
@@ -34,7 +37,7 @@ export async function withUserSetupCard<T extends ToolRefusal>(
   if (!posted) return result;
   return {
     ...result,
-    reason: userSetupCardShownMessage(blocker, posted.chatUrl),
+    reason: userSetupCardShownMessage(blocker, posted),
     card: "shown",
     cardEventId: posted.eventId,
     ...(posted.chatUrl ? { chatUrl: posted.chatUrl } : {}),

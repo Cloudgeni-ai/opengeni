@@ -16,6 +16,7 @@ import type {
 import {
   DirectModelName,
   WORKSPACE_GATEWAY_CUSTOM_MODEL_UPSTREAM_ID_MAX_LENGTH,
+  type OrganizationCustomModelKind as CustomModelKind,
   type OrganizationModelProviderAuthMethod,
   type OrganizationModelProviderEntraAuthentication,
 } from "@opengeni/contracts";
@@ -122,6 +123,8 @@ export function useOrganizationProviderConnection({
   const loaded = !connectionQuery.loading;
   const modelsLoaded = !modelsQuery.loading;
   const [slug, setSlug] = useState("");
+  // What the next OpenAI or Azure model added serves: chat, or the embeddings endpoint.
+  const [modelKind, setModelKind] = useState<CustomModelKind>("chat");
   const [connectionBusy, setConnectionBusy] = useState(false);
   const [modelBusy, setModelBusy] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
@@ -140,7 +143,11 @@ export function useOrganizationProviderConnection({
     version: number;
     operationId: string;
   } | null>(null);
-  const pendingCreateRef = useRef<{ slug: string; operationId: string } | null>(null);
+  const pendingCreateRef = useRef<{
+    slug: string;
+    kind: CustomModelKind;
+    operationId: string;
+  } | null>(null);
   const pendingDeletesRef = useRef(new Map<string, string>());
   const modelInputRef = useRef<HTMLInputElement | null>(null);
   const removeButtonRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -154,6 +161,7 @@ export function useOrganizationProviderConnection({
     setModelBusy(false);
     setRemovingId(null);
     setSlug("");
+    setModelKind("chat");
     setPendingRemovalState(null);
     pendingSaveRef.current = null;
     pendingCreateRef.current = null;
@@ -170,6 +178,7 @@ export function useOrganizationProviderConnection({
   // The organization's own OpenAI or Azure key: each model is checked with it
   // before it is saved, so models can only be added once it is connected.
   const direct = azure || providerKind === "openai";
+  const embedding = direct && modelKind === "embedding";
   const slugValid = upstreamIdValid(providerKind, slug);
   const slugExists = models.some((model) => model.upstreamModelId === slug);
   const slugInvalid = slug.length > 0 && (!slugValid || slugExists);
@@ -180,7 +189,9 @@ export function useOrganizationProviderConnection({
         : slug && !slugValid
           ? "Use the exact model ID: letters, numbers, dots, underscores or hyphens."
           : connected
-            ? "Enter the exact model ID, as OpenAI lists it."
+            ? embedding
+              ? "Enter the exact embeddings model ID, such as text-embedding-3-large. It serves the embeddings API, not agents or chat."
+              : "Enter the exact model ID, as OpenAI lists it."
             : "Models can be added after OpenAI is connected."
       : azure
         ? slugExists
@@ -188,7 +199,9 @@ export function useOrganizationProviderConnection({
           : slug && !slugValid
             ? "Use the exact deployment name: letters, numbers, dots, underscores or hyphens."
             : connected
-              ? "Enter the exact deployment name from your Azure OpenAI resource."
+              ? embedding
+                ? "Enter the exact name of an embeddings deployment from your Azure OpenAI resource. It serves the embeddings API, not agents or chat."
+                : "Enter the exact deployment name from your Azure OpenAI resource."
               : "Deployments can be added after Azure OpenAI is connected."
         : slugExists
           ? "That exact model slug is already configured."
@@ -378,15 +391,20 @@ export function useOrganizationProviderConnection({
       (direct && !connected)
     )
       return;
+    const kind: CustomModelKind = embedding ? "embedding" : "chat";
     const pending = pendingCreateRef.current;
-    const operationId = pending?.slug === submittedSlug ? pending.operationId : crypto.randomUUID();
-    pendingCreateRef.current = { slug: submittedSlug, operationId };
+    const operationId =
+      pending?.slug === submittedSlug && pending.kind === kind
+        ? pending.operationId
+        : crypto.randomUUID();
+    pendingCreateRef.current = { slug: submittedSlug, kind, operationId };
     const write = sharedQueryWriter(client);
     setModelBusy(true);
     const mutate = () =>
       client.createOrganizationProviderCustomModel(organizationId, providerKind, {
         operationId,
         upstreamModelId: submittedSlug,
+        ...(kind === "embedding" ? { kind } : {}),
         ...((providerKind === "anthropic" || providerKind === "claude_subscription") &&
         claudeModelLabel(submittedSlug) !== submittedSlug
           ? { label: claudeModelLabel(submittedSlug) }
@@ -405,10 +423,13 @@ export function useOrganizationProviderConnection({
       if (!epoch.active) return;
       pendingCreateRef.current = null;
       setSlug((current) => (current === submittedSlug ? "" : current));
-      toast.success(`${meta.title} ${noun} added`, {
-        description: connected
-          ? "It can now appear in shared-workspace model pickers."
-          : `It will become selectable after ${meta.shortName} is connected.`,
+      toast.success(`${meta.title} ${kind === "embedding" ? "embeddings " : ""}${noun} added`, {
+        description:
+          kind === "embedding"
+            ? "Shared workspaces can now use it through the embeddings API."
+            : connected
+              ? "It can now appear in shared-workspace model pickers."
+              : `It will become selectable after ${meta.shortName} is connected.`,
       });
     };
     try {
@@ -553,6 +574,12 @@ export function useOrganizationProviderConnection({
     modelSlugExists: slugExists,
     modelSlugInvalid: slugInvalid,
     modelSlugHelp: slugHelp,
+    ...(direct
+      ? {
+          modelKind: { value: modelKind, set: setModelKind },
+          ...(embedding ? { modelSlugPlaceholder: "text-embedding-3-large" } : {}),
+        }
+      : {}),
     removingModelId: removingId,
     modelPendingRemoval: pendingRemovalState,
     modelInputRef,
@@ -572,7 +599,13 @@ export function useOrganizationProviderConnection({
       ? {
           customModelDetail: (row: { id: string }) => {
             const model = modelById(row.id);
-            return model ? listPriceSummary(model) : null;
+            if (!model) return null;
+            const price = listPriceSummary(model);
+            return model.kind === "embedding"
+              ? price
+                ? `Embeddings · ${price}`
+                : "Embeddings"
+              : price;
           },
           customModelAction: (row: { id: string }) => {
             const model = modelById(row.id);
@@ -584,6 +617,7 @@ export function useOrganizationProviderConnection({
                 basisHint={
                   azure ? "Choose the deployment’s base model." : "Choose the model it serves."
                 }
+                azureDeployment={azure}
                 scope={client}
                 cacheKey={["model-settings", "organization-provider", organizationId, providerKind]}
                 loadPriceBasisModelIds={async () =>

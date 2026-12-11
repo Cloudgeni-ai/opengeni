@@ -4,6 +4,37 @@
 import type { ConnectionMetadata } from "../types";
 import { fetchSharedQuery } from "../../hooks/shared-query";
 
+/** The shared-read key of `loadConnectionHealthAccounts`. */
+export function connectionHealthAccountsQueryKey(workspaceId: string) {
+  return ["connection-accounts", workspaceId, "include-inactive"] as const;
+}
+
+/** The shared-read key of `loadWorkspaceCapabilities`. */
+export function workspaceCapabilitiesQueryKey(workspaceId: string) {
+  return ["workspace-capabilities", workspaceId] as const;
+}
+
+/** The one read behind `connectionHealthAccountsQueryKey`, for every reader of that key. */
+export function readConnectionHealthAccounts(
+  client: {
+    listOwnConnectionAccounts: (
+      workspaceId: string,
+      options: { includeInactive: boolean },
+    ) => Promise<ConnectionMetadata[]>;
+  },
+  workspaceId: string,
+): () => Promise<ConnectionMetadata[]> {
+  return async () => await client.listOwnConnectionAccounts(workspaceId, { includeInactive: true });
+}
+
+/** The one read behind `workspaceCapabilitiesQueryKey`, for every reader of that key. */
+export function readWorkspaceCapabilities<Catalog>(
+  client: { listCapabilities: (workspaceId: string) => Promise<Catalog> },
+  workspaceId: string,
+): () => Promise<Catalog> {
+  return async () => await client.listCapabilities(workspaceId);
+}
+
 /**
  * Read the account inventory `connectionHealth` takes: this workspace's shared
  * accounts and the caller's own accounts from every workspace, inactive ones
@@ -26,8 +57,8 @@ export async function loadConnectionHealthAccounts(
 ): Promise<ConnectionMetadata[]> {
   return await fetchSharedQuery(
     client,
-    ["connection-accounts", workspaceId, "include-inactive"],
-    async () => await client.listOwnConnectionAccounts(workspaceId, { includeInactive: true }),
+    connectionHealthAccountsQueryKey(workspaceId),
+    readConnectionHealthAccounts(client, workspaceId),
     { fresh: options.reuseRecent !== true },
   );
 }
@@ -45,8 +76,8 @@ export async function loadWorkspaceCapabilities<Catalog>(
 ): Promise<Catalog> {
   return await fetchSharedQuery(
     client,
-    ["workspace-capabilities", workspaceId],
-    async () => await client.listCapabilities(workspaceId),
+    workspaceCapabilitiesQueryKey(workspaceId),
+    readWorkspaceCapabilities(client, workspaceId),
     { fresh: options.reuseRecent !== true },
   );
 }

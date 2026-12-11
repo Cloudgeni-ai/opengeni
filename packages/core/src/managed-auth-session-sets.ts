@@ -177,7 +177,9 @@ export function requireManagedAuthMutationAdmission(input: {
   request: Request;
   allowedOrigins: readonly string[];
   authority: string;
-  signingSecret: string;
+  /** The signing secret, or a ring (current first) during a rotation: a
+   * token minted under any of them is accepted. */
+  signingSecret: string | readonly string[];
   expectedGeneration: string;
 }): void {
   const origin = input.request.headers.get("origin");
@@ -185,18 +187,17 @@ export function requireManagedAuthMutationAdmission(input: {
   const contentType = input.request.headers.get("content-type")?.split(";", 1)[0]?.trim();
   const csrf = input.request.headers.get(MANAGED_AUTH_CSRF_HEADER);
   const allowed = new Set(input.allowedOrigins.map((candidate) => new URL(candidate).origin));
-  const expectedCsrf = managedAuthCsrfToken(
-    input.signingSecret,
-    input.authority,
-    input.expectedGeneration,
-  );
+  const secrets =
+    typeof input.signingSecret === "string" ? [input.signingSecret] : input.signingSecret;
   if (
     !origin ||
     !allowed.has(origin) ||
     fetchSite !== "same-origin" ||
     contentType !== "application/json" ||
     !csrf ||
-    !equalSecret(csrf, expectedCsrf)
+    !secrets.some((secret) =>
+      equalSecret(csrf, managedAuthCsrfToken(secret, input.authority, input.expectedGeneration)),
+    )
   ) {
     throw new ManagedAuthRequestAdmissionError("Browser session-set mutation admission failed");
   }

@@ -15,10 +15,152 @@ export type CompatibleModelApi = z.infer<typeof CompatibleModelApi>;
 const COMPATIBLE_OPERATION_SUFFIX = /\/(?:chat\/completions|responses|completions|models)$/i;
 
 /**
- * The HTTPS base URL of a workspace's own OpenAI-compatible API, such as
- * `https://api.example.com/v1`. Only its shape is checked here; every request
- * to it is DNS-pinned to public addresses and refuses redirects at call time.
- * A pasted operation path (`/chat/completions`, `/responses`) is trimmed off.
+ * The stored credential of an OpenAI-compatible endpoint connected without an
+ * API key (a local Ollama, LM Studio, vLLM or llama.cpp server often needs
+ * none). Requests to such an endpoint carry no Authorization header; this
+ * value itself is never sent.
+ */
+export const COMPATIBLE_MODEL_NO_API_KEY = "opengeni:no-api-key" as const;
+
+/** An OpenAI-compatible endpoint's API key, or the no-key marker when none was given. */
+export function compatibleModelStoredApiKey(apiKey: string | null | undefined): string {
+  const key = apiKey?.trim();
+  return key ? key : COMPATIBLE_MODEL_NO_API_KEY;
+}
+
+/** The Authorization header for an OpenAI-compatible endpoint's stored key, if any. */
+export function compatibleModelAuthorizationHeaders(apiKey: string): Record<string, string> {
+  return apiKey && apiKey !== COMPATIBLE_MODEL_NO_API_KEY
+    ? { authorization: `Bearer ${apiKey}` }
+    : {};
+}
+
+/**
+ * Where a Google Vertex AI OpenAI-compatible base URL points: the Google
+ * Cloud project, the location (`global`, a region such as `europe-west4`, or
+ * the `us` / `eu` multi-region) and the endpoint (`openapi` for Gemini and the
+ * other models Google hosts, or the ID of a model the project deployed).
+ */
+export type VertexAiEndpoint = {
+  project: string;
+  location: string;
+  endpoint: string;
+};
+
+const VERTEX_AI_PATH =
+  /^\/v1(?:beta1)?\/projects\/([A-Za-z0-9][A-Za-z0-9.:_-]{0,62})\/locations\/([a-z][a-z0-9-]{0,62})\/endpoints\/([A-Za-z0-9][A-Za-z0-9_-]{0,62})$/;
+const VERTEX_AI_MULTI_REGIONS = new Set(["us", "eu"]);
+
+/** The Vertex AI API host that serves a location. */
+function vertexAiHost(location: string): string {
+  if (location === "global") return "aiplatform.googleapis.com";
+  return VERTEX_AI_MULTI_REGIONS.has(location)
+    ? `aiplatform.${location}.rep.googleapis.com`
+    : `${location}-aiplatform.googleapis.com`;
+}
+
+/**
+ * The Vertex AI endpoint a base URL names, or null for any other URL. Only
+ * Google's own HTTPS hosts count, and the host must be the one that serves
+ * the location in the path. A base URL that passes this is signed in to with a
+ * Google service account (see googleServiceAccountKeyOf), never with a key.
+ */
+export function vertexAiEndpointOf(baseUrl: string | null | undefined): VertexAiEndpoint | null {
+  if (!baseUrl) return null;
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.port || url.username || url.password) return null;
+  const match = VERTEX_AI_PATH.exec(url.pathname.replace(/\/+$/, ""));
+  if (!match) return null;
+  const [, project, location, endpoint] = match as unknown as [string, string, string, string];
+  return url.hostname.toLowerCase() === vertexAiHost(location)
+    ? { project, location, endpoint }
+    : null;
+}
+
+/** Whether a base URL is on a Google Vertex AI host at all, well-formed or not. */
+export function isVertexAiHost(baseUrl: string | null | undefined): boolean {
+  if (!baseUrl) return false;
+  try {
+    return /(?:^|[.-])aiplatform(?:\.[a-z]+\.rep)?\.googleapis\.com$/.test(
+      new URL(baseUrl).hostname.toLowerCase(),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** The OpenAI-compatible base URL of a Google Cloud project's Vertex AI models in one location. */
+export function vertexAiBaseUrl(input: { project: string; location: string }): string {
+  const location = input.location.trim().toLowerCase() || "global";
+  return `https://${vertexAiHost(location)}/v1/projects/${input.project.trim()}/locations/${location}/endpoints/openapi`;
+}
+
+/**
+ * A model ID as Vertex AI's OpenAI-compatible API takes it. Google's own
+ * models are named with their publisher (`google/gemini-3.8-flash`), so a
+ * bare ID gets the `google/` prefix; other publishers' IDs already carry one.
+ */
+export function vertexAiModelId(model: string): string {
+  const id = model.trim();
+  return id && !id.includes("/") ? `google/${id}` : id;
+}
+
+/** The parts of a Google service account key file that sign a token request. */
+export type GoogleServiceAccountKey = {
+  clientEmail: string;
+  privateKey: string;
+  privateKeyId: string | null;
+  projectId: string | null;
+};
+
+/**
+ * Read a Google service account key file (the JSON Google Cloud downloads
+ * for a service account key). Null for anything else, including the other
+ * credential files Google issues (`authorized_user`, `external_account`).
+ */
+export function googleServiceAccountKeyOf(
+  value: string | null | undefined,
+): GoogleServiceAccountKey | null {
+  const text = value?.trim();
+  if (!text || text.length > 16_384 || !text.startsWith("{")) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const key = parsed as Record<string, unknown>;
+  const read = (field: string) => (typeof key[field] === "string" ? (key[field] as string) : "");
+  const clientEmail = read("client_email").trim();
+  const privateKey = read("private_key");
+  if (
+    key.type !== "service_account" ||
+    !/^[^@\s]{1,128}@[A-Za-z0-9.-]{1,128}$/.test(clientEmail) ||
+    !privateKey.includes("PRIVATE KEY")
+  )
+    return null;
+  return {
+    clientEmail,
+    privateKey,
+    privateKeyId: read("private_key_id").trim() || null,
+    projectId: read("project_id").trim() || null,
+  };
+}
+
+/**
+ * The base URL of an OpenAI-compatible API, such as
+ * `https://api.example.com/v1`. Only its shape is checked here: which hosts
+ * and schemes a deployment accepts is the server's decision (public HTTPS
+ * only, unless the operator allows private network targets; see
+ * `compatibleModelBaseUrlRefusal`), and every request to it is DNS-pinned and
+ * refuses redirects at call time. A pasted operation path
+ * (`/chat/completions`, `/responses`) is trimmed off.
  */
 export const CompatibleModelBaseUrl = /* @__PURE__ */ defineSchema(() =>
   primitives.string
@@ -33,21 +175,17 @@ export const CompatibleModelBaseUrl = /* @__PURE__ */ defineSchema(() =>
         // The preceding URL validator supplies the normal validation issue.
         return;
       }
-      const hostname = url.hostname.replace(/^\[|\]$/g, "");
       if (
-        url.protocol !== "https:" ||
+        (url.protocol !== "https:" && url.protocol !== "http:") ||
+        !url.hostname ||
         url.username ||
         url.password ||
         url.search ||
-        url.hash ||
-        !hostname.includes(".") ||
-        /^[\d.]+$/.test(hostname) ||
-        hostname.includes(":") ||
-        /\.(?:localhost|local|internal)$/i.test(hostname)
+        url.hash
       ) {
         ctx.addIssue({
           code: "custom",
-          message: "Enter your API’s public HTTPS base URL, like https://api.example.com/v1",
+          message: "Enter your API’s base URL, like https://api.example.com/v1",
         });
       }
     })
@@ -97,6 +235,17 @@ export const DirectModelName = /* @__PURE__ */ defineSchema(() =>
     .min(1)
     .max(128)
     .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+);
+
+/**
+ * An OpenAI-compatible endpoint's API key as a person enters it; empty means
+ * the endpoint needs none. The reserved no-key marker is not a key.
+ */
+export const CompatibleModelApiKey = /* @__PURE__ */ defineSchema(() =>
+  primitives.string
+    .trim()
+    .max(8192)
+    .refine((key) => key !== COMPATIBLE_MODEL_NO_API_KEY, "Enter the key your endpoint gave you"),
 );
 
 /**

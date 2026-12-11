@@ -4,7 +4,23 @@ import type { BillingSummary } from "@opengeni/react/app/types";
 import { CreditScopeDetails } from "@/components/credits/credit-scope-details";
 import { PromotionReviewNotice } from "@/components/promotion-review-notice";
 
-/** The credit balance, large, with one line on what it means. */
+// Hairlines between the balance rows, inset to the text like the card's own
+// rows: the rows reach 8px past it so an expandable row's hover fills the edge.
+const BALANCE_ROWS_CLASS =
+  "-mx-2 [&>*+*]:relative [&>*+*]:before:absolute [&>*+*]:before:inset-x-2 [&>*+*]:before:top-0 [&>*+*]:before:h-px [&>*+*]:before:bg-border";
+
+/** "Resets Nov 1", or "Resets monthly" without a known reset time. */
+function resetsLabel(periodResetAt: string | null | undefined): string {
+  if (!periodResetAt || !Number.isFinite(Date.parse(periodResetAt))) return "Resets monthly";
+  return `Resets ${new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(
+    new Date(periodResetAt),
+  )}`;
+}
+
+/**
+ * The credit balance, as rows of the Billing "Credits" card: plan credit and
+ * credits apart, or one large total with a line on what it means.
+ */
 export function OrganizationCreditBalance({
   billing,
   canReadBilling,
@@ -48,7 +64,7 @@ export function OrganizationCreditBalance({
     return (
       <p
         role={loading && !hasError ? "status" : undefined}
-        className="text-sm leading-5 text-fg-muted"
+        className="py-4 text-sm leading-5 text-fg-muted"
       >
         {!canReadBilling || !hasAccount
           ? "You don't have permission to view billing."
@@ -63,12 +79,16 @@ export function OrganizationCreditBalance({
   // A period without a monthly grant shows no "$0.00 monthly plan credit" row.
   const plan = showPlanCredit && (balance.plan?.creditGrantedMicros ?? 0) > 0 ? balance.plan : null;
   const byokFee = balance.byokPlatformFeeMonthMicros ?? 0;
+  // Amounts line up with the right edge of the rows; beside an expandable row
+  // (its chevron at the far right) they line up with its amount instead.
+  const expandable = Boolean(balance.promotionalCredits?.length);
+  const rowClass = `flex min-h-16 items-center justify-between gap-4 py-3 pl-2 ${expandable ? "pr-8" : "pr-2"}`;
   // A charge, not a balance: set apart below the balances.
   const feeLine =
     byokFee > 0 ? (
       <div
         data-testid="byok-platform-fee"
-        className="mt-3 flex items-center justify-between gap-4 border-t border-border pt-3 pr-6"
+        className={`mt-3 flex items-center justify-between gap-4 border-t border-border pt-3 ${expandable ? "pr-6" : ""}`}
       >
         <div className="min-w-0">
           <p className="text-sm text-fg-muted">Platform fee on your own API keys</p>
@@ -91,7 +111,7 @@ export function OrganizationCreditBalance({
     // With a plan, plan credit and credits pay for different use, so they
     // show as two balances without a blended total.
     return (
-      <div className="min-w-0">
+      <div className={plan ? "min-w-0" : "min-w-0 pt-4"}>
         {plan ? null : (
           <>
             <p className="text-2xl leading-8 font-semibold tracking-[-0.5px] text-fg tabular-nums">
@@ -102,21 +122,27 @@ export function OrganizationCreditBalance({
         )}
         {holdNotice}
         <div
-          className={plan ? "-mx-2 divide-y divide-border" : "mt-4 -mx-2 divide-y divide-border"}
+          data-slot="credit-balance-rows"
+          className={plan ? BALANCE_ROWS_CLASS : `mt-4 ${BALANCE_ROWS_CLASS}`}
         >
           {plan && !scopedPlan ? (
-            <div className="flex min-h-16 items-center justify-between gap-4 py-3 pl-2 pr-8">
+            <div className={rowClass}>
               <div>
                 <p className="text-sm font-medium text-fg">Plan credit</p>
                 <p className="mt-0.5 text-xs text-fg-muted">
                   {plan.creditScoped
-                    ? "For free-credit models in the app. Resets monthly."
-                    : "For app use. Resets monthly."}
+                    ? `For free-credit models in the app. ${resetsLabel(plan.periodResetAt)}.`
+                    : `For app use. ${resetsLabel(plan.periodResetAt)}.`}
                 </p>
               </div>
-              <span className="shrink-0 text-sm font-medium text-fg tabular-nums">
-                {formatMoneyMicros(plan.creditRemainingMicros, balance.currency)}
-              </span>
+              <div className="shrink-0 text-right tabular-nums">
+                <p className="text-sm font-medium text-fg">
+                  {formatMoneyMicros(plan.creditRemainingMicros, balance.currency)}
+                </p>
+                <p className="mt-0.5 text-xs text-fg-muted">
+                  of {formatMoneyMicros(plan.creditGrantedMicros, balance.currency)}
+                </p>
+              </div>
             </div>
           ) : null}
           {balance.promotionalCredits?.map((grant) => (
@@ -124,18 +150,23 @@ export function OrganizationCreditBalance({
               key={grant.grantId}
               label={grant.planCredit ? "Plan credit" : grant.label}
               amount={formatMoneyMicros(grant.remainingMicros, balance.currency)}
+              {...(grant.planCredit && plan
+                ? {
+                    amountDetail: `of ${formatMoneyMicros(plan.creditGrantedMicros, balance.currency)}`,
+                  }
+                : {})}
               eligibleModelIds={grant.eligibleModelIds}
               coversVoice={grant.coversVoice}
               description={
                 grant.held
                   ? "On hold · Not available to spend"
                   : grant.planCredit
-                    ? "For app use · Resets monthly · View models"
+                    ? `For app use · ${resetsLabel(balance.plan?.periodResetAt)} · View models`
                     : undefined
               }
             />
           ))}
-          <div className="flex min-h-16 items-center justify-between gap-4 py-3 pl-2 pr-8">
+          <div className={rowClass}>
             <div className="min-w-0">
               <p className="text-sm font-medium text-fg">Credits</p>
               <p className="mt-0.5 text-xs leading-[18px] text-fg-muted">
@@ -155,12 +186,12 @@ export function OrganizationCreditBalance({
             </span>
           </div>
         </div>
-        {feeLine}
+        {feeLine ? <div className="pb-3">{feeLine}</div> : null}
       </div>
     );
   }
   return (
-    <div className="min-w-0">
+    <div className="min-w-0 py-4">
       <p className="text-2xl leading-8 font-semibold tracking-[-0.5px] text-fg tabular-nums">
         {isNegative
           ? `${formatMoneyMicros(Math.abs(balance.balanceMicros), balance.currency)} in prior usage`

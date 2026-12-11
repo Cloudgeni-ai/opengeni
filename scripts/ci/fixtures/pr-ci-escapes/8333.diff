@@ -1,0 +1,373 @@
+diff --git a/.changeset/web-first-load-chunks.md b/.changeset/web-first-load-chunks.md
+new file mode 100644
+index 00000000..fb2d1eb4
+--- /dev/null
++++ b/.changeset/web-first-load-chunks.md
+@@ -0,0 +1,5 @@
++---
++"@opengeni/react": patch
++---
++
++The web app loads faster: icons get their own chunk, so the sign-in page loads about half the JavaScript (1.28 MB to 0.67 MB transferred), and a workspace starts loading its shell, page and chat code together instead of one after another, then fetches the chat's code in the background so opening a chat from the list doesn't wait for it. The build now fails when the sign-in page, the new-chat page or a directly opened chat would load more code than they use. Opening a chat from a link reads the inbox once instead of twice, and the session header reads the chat's last started turn and its model account once instead of twice, including for chats served through a subscription account.
+diff --git a/apps/web/src/App.tsx b/apps/web/src/App.tsx
+index ad63f44f..90be0cba 100644
+--- a/apps/web/src/App.tsx
++++ b/apps/web/src/App.tsx
+@@ -64,0 +65 @@ import "./app-host";
++import { useEffect } from "react";
+@@ -856,0 +858,5 @@ const workspaceRoute = createRoute({
++  // Start the shell's code with the page's other chunks, not after the router
++  // has matched and rendered; rendering is unchanged.
++  beforeLoad: () => {
++    preloadPage(LazyWorkspaceShellRoute);
++  },
+@@ -881,0 +888,3 @@ const workspaceSessionsRoute = createRoute({
++  beforeLoad: () => {
++    preloadPage(LazySessionsIndexRoute);
++  },
+@@ -886,0 +896,6 @@ const workspaceSessionRoute = createRoute({
++  // The chat's code is its own chunk group: start fetching it with the
++  // workspace shell's, not after the shell has loaded and rendered. This only
++  // starts the download; the page renders exactly as before.
++  beforeLoad: () => {
++    preloadPage(LazySessionRoute);
++  },
+@@ -1681,0 +1697,3 @@ function WorkspaceShell() {
++  // Once a signed-in workspace is up, fetch the chat's code in the background,
++  // so opening a chat from the list doesn't wait for it.
++  useEffect(() => whenIdle(() => preloadPage(LazySessionRoute)), []);
+@@ -1684,0 +1703,19 @@ function WorkspaceShell() {
++/** Start loading a lazy page's code; a failure loads (and reports) on its first visit. */
++function preloadPage(page: { preload?: (() => unknown) | undefined }): void {
++  try {
++    void Promise.resolve(page.preload?.()).catch(() => undefined);
++  } catch {
++    // As above.
++  }
++}
++
++/** Run `work` once the browser is idle (within 3 s); returns a cancel. */
++function whenIdle(work: () => void): () => void {
++  if (typeof window.requestIdleCallback === "function") {
++    const handle = window.requestIdleCallback(work, { timeout: 3_000 });
++    return () => window.cancelIdleCallback(handle);
++  }
++  const timer = window.setTimeout(work, 1_500);
++  return () => window.clearTimeout(timer);
++}
++
+diff --git a/apps/web/vite-eager-graph.ts b/apps/web/vite-eager-graph.ts
+index 4d30f988..66be3cc2 100644
+--- a/apps/web/vite-eager-graph.ts
++++ b/apps/web/vite-eager-graph.ts
+@@ -125,0 +126,2 @@ export function describeEagerGraphOverflow(
++  /** Per-page allowances that differ from `allowanceBytes`, by graph name. */
++  pageAllowances: ReadonlyMap<string, number> = new Map(),
+@@ -139 +141,5 @@ export function describeEagerGraphOverflow(
+-    lines.push(`- ${report.name}: ${report.unusedBytes} unused bytes across ${report.files} files`);
++    const own = pageAllowances.get(report.name);
++    const allowance = own !== undefined && own !== allowanceBytes ? ` (allowance ${own})` : "";
++    lines.push(
++      `- ${report.name}: ${report.unusedBytes} unused bytes across ${report.files} files${allowance}`,
++    );
+@@ -162,0 +169,15 @@ export function describeEagerGraphOverflow(
++/**
++ * A page people open directly. A string is one route module, measured
++ * together with the entry. An object names a page made of several route
++ * modules (a layout and its child route), with its own allowance.
++ */
++export type EagerGraphDirectRoute =
++  | string
++  | Readonly<{
++      name: string;
++      /** Route modules the page loads with the entry, as module path suffixes. */
++      routes: readonly string[];
++      /** Rendered bytes of unimported code this page may load; defaults to the plugin's. */
++      allowanceBytes?: number;
++    }>;
++
+@@ -168 +189 @@ export type EagerGraphPluginOptions = {
+-  directRoutes: readonly string[];
++  directRoutes: readonly EagerGraphDirectRoute[];
+@@ -202,7 +223,18 @@ export function eagerGraphPlugin(options: EagerGraphPluginOptions): Plugin {
+-      for (const route of options.directRoutes) {
+-        const suffix = route.split("/").join(path.sep);
+-        const routeId = moduleIds.find((id) => id.endsWith(suffix) || id.endsWith(route));
+-        if (!routeId) {
+-          this.error(`Eager graph check: no module matches the direct route ${route}.`);
+-        }
+-        graphs.push({ name: `direct ${route}`, roots: [...entries, routeId] });
++      const allowances = new Map<string, number>([["initial load", options.allowanceBytes]]);
++      for (const direct of options.directRoutes) {
++        const page =
++          typeof direct === "string" ? { name: `direct ${direct}`, routes: [direct] } : direct;
++        const routeIds = page.routes.map((route) => {
++          const suffix = route.split("/").join(path.sep);
++          const routeId = moduleIds.find((id) => id.endsWith(suffix) || id.endsWith(route));
++          if (!routeId) {
++            this.error(`Eager graph check: no module matches the direct route ${route}.`);
++          }
++          return routeId;
++        });
++        graphs.push({ name: page.name, roots: [...entries, ...routeIds] });
++        allowances.set(
++          page.name,
++          (typeof direct === "string" ? undefined : direct.allowanceBytes) ??
++            options.allowanceBytes,
++        );
+@@ -215 +247,3 @@ export function eagerGraphPlugin(options: EagerGraphPluginOptions): Plugin {
+-      const overflowing = reports.filter((report) => report.unusedBytes > options.allowanceBytes);
++      const overflowing = reports.filter(
++        (report) => report.unusedBytes > (allowances.get(report.name) ?? options.allowanceBytes),
++      );
+@@ -217 +251,3 @@ export function eagerGraphPlugin(options: EagerGraphPluginOptions): Plugin {
+-        this.error(describeEagerGraphOverflow(overflowing, options.allowanceBytes, root));
++        this.error(
++          describeEagerGraphOverflow(overflowing, options.allowanceBytes, root, allowances),
++        );
+diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
+index a162a99a..ea748c04 100644
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -24 +24,12 @@ const allowedHosts = process.env.OPENGENI_WEB_ALLOWED_HOSTS?.split(",")
+-export default defineConfig({
++const lucideIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]/;
++// Icons the sign-in page draws that a chat group also names: in that group
++// they would make sign-in load the chat's code, so they stay in the icon leaf.
++const signInIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]message-square-text\.mjs$/;
++// The patterns of the other code-splitting groups, filled in below the config.
++const explicitGroupTests: RegExp[] = [];
++/** An icon no other group names (those stay where their group pins them), or a sign-in icon. */
++function unpinnedIcon(id: string): boolean {
++  if (!lucideIconFile.test(id)) return false;
++  return signInIconFile.test(id) || !explicitGroupTests.some((test) => test.test(id));
++}
++const config = defineConfig({
+@@ -38,0 +50,15 @@ export default defineConfig({
++            {
++              // Icons are tiny and nearly every page draws some. Left to the
++              // entry-aware groups below, each icon follows its importers, so
++              // the sign-in page's icons land in subgroups the session group
++              // merges into chat-only chunks, and signing out loaded the whole
++              // chat. One icon leaf keeps the other icons out of those merges
++              // and removes dozens of tiny requests. It takes only icons no
++              // other group names, so explicit pins keep theirs at any
++              // priority (payment-identity-glyphs keeps billing glyphs off a
++              // direct chat; session-shared-primitives keeps the composer's).
++              name: "lucide-icons",
++              test: unpinnedIcon,
++              includeDependenciesRecursively: false,
++              priority: 21,
++            },
+@@ -710,4 +736,6 @@ export default defineConfig({
+-              // Coalesce the small shared chunks left after explicitly isolating
+-              // workspace administration and the on-demand model menu. The
+-              // 512 KiB merge threshold reduces duplicate wrappers and request
+-              // fan-out; the unchanged post-build graph/chunk budgets still gate it.
++              // Merging subgroups pulls the chat's code into chunks the
++              // new-chat page needs, so that page downloads the chat early.
++              // An 8 KiB threshold avoided that but split a direct chat into
++              // ~40 requests and made it slower on slow links; at 512 KiB the
++              // early chat code also makes opening a chat from the list
++              // faster. The eager graph check below gates the first loads.
+@@ -864 +892,30 @@ export default defineConfig({
+-    eagerGraphPlugin({ directRoutes: ["src/routes/session-route.tsx"], allowanceBytes: 32 * 1024 }),
++    // The first loads people land on: a chat, the new-chat page in a
++    // workspace, and the sign-in page. Measured on 1 Dec 2026 (rendered
++    // bytes loaded but never imported): sign-in 36,152 (3.37 MB before the
++    // icon leaf); new chat 113,728, counting the chat route it loads early on
++    // purpose (see the session group) as used; a chat opened directly
++    // 115,578. Both are mostly management-ui-primitives the shell loads.
++    eagerGraphPlugin({
++      directRoutes: [
++        {
++          name: "chat opened directly",
++          routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
++          allowanceBytes: 128 * 1024,
++        },
++        {
++          name: "new chat in a workspace",
++          routes: [
++            "src/routes/workspace.tsx",
++            "packages/react/src/app/routes/sessions-index.tsx",
++            "src/routes/session-route.tsx",
++          ],
++          allowanceBytes: 128 * 1024,
++        },
++        {
++          name: "sign-in page",
++          routes: ["src/components/signed-out-page.tsx"],
++          allowanceBytes: 48 * 1024,
++        },
++      ],
++      allowanceBytes: 32 * 1024,
++    }),
+@@ -909,0 +967,12 @@ export default defineConfig({
++
++type SplitGroup = { name?: unknown; test?: unknown };
++const splitOutput = config.build?.rolldownOptions?.output as
++  | { codeSplitting?: { groups?: SplitGroup[] } }
++  | undefined;
++for (const group of splitOutput?.codeSplitting?.groups ?? []) {
++  if (group.name !== "lucide-icons" && group.test instanceof RegExp) {
++    explicitGroupTests.push(group.test);
++  }
++}
++
++export default config;
+diff --git a/packages/react/src/app/lib/inbox.tsx b/packages/react/src/app/lib/inbox.tsx
+index 04465604..18d3b4e7 100644
+--- a/packages/react/src/app/lib/inbox.tsx
++++ b/packages/react/src/app/lib/inbox.tsx
+@@ -60,0 +61,11 @@ export function hasInbox(context: Parameters<typeof accessContextHasInbox>[0]):
++function currentPath(): string {
++  return typeof window === "undefined" ? "" : window.location.pathname;
++}
++
++/** True when `path` is the address of this chat (`…/sessions/<id>`, or a view inside it). */
++function isChatPath(path: string, sessionId: string): boolean {
++  const segments = path.split("/");
++  const at = segments.lastIndexOf(sessionId);
++  return at > 0 && segments[at - 1] === "sessions";
++}
++
+@@ -69,0 +81,7 @@ export class InboxStore {
++  /**
++   * The page load's first read, as the API listed it, and the address the
++   * page was at when it started. Only the chat that address opens may take it,
++   * once, moments after it, and only while no later read has started.
++   */
++  private loadRead: { path: string; items: readonly InboxEntry[]; at: number } | null = null;
++  private readsStarted = 0;
+@@ -96,0 +115,4 @@ export class InboxStore {
++    this.readsStarted += 1;
++    // A later read replaces what the page load listed.
++    this.loadRead = null;
++    const path = currentPath();
+@@ -108,0 +131,2 @@ export class InboxStore {
++        // Only the page load's first read, while no later read has started.
++        if (this.readsStarted === 1) this.loadRead = { path, items: data.items, at: Date.now() };
+@@ -145,0 +170,24 @@ export class InboxStore {
++  /**
++   * The items a chat being opened reads. A deep link loads the page at the
++   * chat: the rail's first read of that load is the chat's opening read too,
++   * though the chat's code arrives after it settled. Any other opening (a
++   * later click, a reopen, a read since) takes {@link currentItems}. Any
++   * opening spends the page load's read, so a reopen always reads anew.
++   */
++  openingItems = async (sessionId: string): Promise<readonly InboxEntry[] | "failed" | null> => {
++    const load = this.loadRead;
++    this.loadRead = null;
++    if (
++      this.active &&
++      load &&
++      isChatPath(load.path, sessionId) &&
++      Date.now() - load.at < MOUNT_READ_REUSE_MS
++    ) {
++      return load.items;
++    }
++    const items = await this.currentItems();
++    // The read this opening joined or started may be the page load's first.
++    this.loadRead = null;
++    return items;
++  };
++
+@@ -343,2 +391,2 @@ export function useReadSessionInbox(sessionId: string) {
+-    // flight), so a deep link's rail read and this one are one request;
+-    // leaving always reads anew.
++    // flight, or taking the read of a page loaded at this chat), so a deep
++    // link's rail read and this one are one request; leaving always reads anew.
+@@ -346 +394 @@ export function useReadSessionInbox(sessionId: string) {
+-      const current = opening ? await store.currentItems() : null;
++      const current = opening ? await store.openingItems(sessionId) : null;
+diff --git a/packages/react/src/hooks/use-last-started-turn-policy.ts b/packages/react/src/hooks/use-last-started-turn-policy.ts
+index 103718a6..01c8805a 100644
+--- a/packages/react/src/hooks/use-last-started-turn-policy.ts
++++ b/packages/react/src/hooks/use-last-started-turn-policy.ts
+@@ -9 +9 @@ import type {
+-import { useCallback, useEffect } from "react";
++import { useCallback, useEffect, useRef } from "react";
+@@ -11 +11,6 @@ import { useOpenGeni, type ClientOverride } from "../session-context";
+-import { usePolledValue, useSessionEventTrigger, type SessionEventFeedOptions } from "./internal";
++import {
++  projectionReadThrough,
++  usePolledValue,
++  useSessionEventTrigger,
++  type SessionEventFeedOptions,
++} from "./internal";
+@@ -63,0 +69,22 @@ export function withServingModel(
++/**
++ * True when re-reading after `event` would return `shown` unchanged: a
++ * turn.started for the turn already shown as newest, or (with the serving
++ * model) the account selection that serves it, whose model, effort and latency
++ * are what the read projected. Any other event reads again.
++ */
++export function eventAlreadyShown(
++  event: Pick<SessionEvent, "type" | "turnId" | "payload">,
++  shown: LastStartedTurnPolicy | null | undefined,
++  includeServingModel: boolean,
++): boolean {
++  if (!shown || !event.turnId || event.turnId !== shown.turnId) return false;
++  if (isLastStartedTurnPolicyEvent(event)) return true;
++  if (!includeServingModel || event.type !== "subscription.account.selected") return false;
++  const payload = event.payload as Record<string, unknown> | null | undefined;
++  return (
++    payload?.modelId === shown.model &&
++    payload.reasoningEffort === shown.reasoningEffort &&
++    payload.latencyMode === shown.latencyMode
++  );
++}
++
+@@ -75,0 +103,8 @@ export function useLastStartedTurnPolicy(
++  // Reads in progress and the newest finished read's result. An event is
++  // compared with that result only while no read is in progress: one in flight
++  // may have seen a later selection, which the event could be undoing.
++  const readsRef = useRef<{
++    inFlight: number;
++    last: { query: string; policy: LastStartedTurnPolicy | null } | null;
++  }>({ inFlight: 0, last: null });
++  const query = `${workspaceId}\u0000${sessionId ?? ""}\u0000${includeServingModel}`;
+@@ -80,8 +115,17 @@ export function useLastStartedTurnPolicy(
+-      const turns = await client.listTurns(workspaceId, sessionId, {
+-        latestStarted: true,
+-        signal,
+-      });
+-      const policy = policyFromTurn(turns[0]);
+-      if (!includeServingModel || !policy || !client.getSessionModelAccount) return policy;
+-      const choice = await client.getSessionModelAccount(workspaceId, sessionId);
+-      return withServingModel(policy, choice.serving);
++      const reads = readsRef.current;
++      reads.inFlight += 1;
++      try {
++        const turns = await client.listTurns(workspaceId, sessionId, {
++          latestStarted: true,
++          signal,
++        });
++        let policy = policyFromTurn(turns[0]);
++        if (includeServingModel && policy && client.getSessionModelAccount) {
++          const choice = await client.getSessionModelAccount(workspaceId, sessionId);
++          policy = withServingModel(policy, choice.serving);
++        }
++        reads.last = { query, policy };
++        return policy;
++      } finally {
++        reads.inFlight -= 1;
++      }
+@@ -89 +133 @@ export function useLastStartedTurnPolicy(
+-    [client, workspaceId, sessionId, includeServingModel],
++    [client, workspaceId, sessionId, includeServingModel, query],
+@@ -105,0 +150,4 @@ export function useLastStartedTurnPolicy(
++  // The feed's historical tail arrives while the first read is in flight: it
++  // waits for that read, and an event the read already shows (the newest
++  // turn's turn.started, or the account selection serving it) changes
++  // nothing, so it does not read again.
+@@ -115 +163,6 @@ export function useLastStartedTurnPolicy(
+-    () => void refresh(),
++    (event) => {
++      const reads = readsRef.current;
++      const settled =
++        reads.inFlight === 0 && reads.last?.query === query ? reads.last.policy : null;
++      if (!eventAlreadyShown(event, settled, includeServingModel)) void refresh();
++    },
+@@ -118,0 +172 @@ export function useLastStartedTurnPolicy(
++      readThrough: projectionReadThrough(data, loading),

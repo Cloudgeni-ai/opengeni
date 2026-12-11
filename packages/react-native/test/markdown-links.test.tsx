@@ -87,6 +87,7 @@ mock.module("react-native", () => ({
   Image: host("img"),
   Pressable: host("button"),
   Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
+  useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
 }));
 mock.module("react-native-svg", () => ({
@@ -263,5 +264,30 @@ describe("the native link token matches the web stylesheet", () => {
         expect(contrast(colors.link, colors[surface])).toBeGreaterThanOrEqual(4.5);
       }
     }
+  });
+});
+
+describe("reply prose breaks between words", () => {
+  test("a paragraph of reply text wraps at word boundaries, without hyphenation", async () => {
+    rendered = undefined;
+    const shell = await renderComponent(
+      <NativeTimelineThemeProvider scheme="dark">
+        {createWebMarkdownRenderer()("The main contractor signs off.", { tone: "body" })}
+      </NativeTimelineThemeProvider>,
+    );
+    const { rules, style } = rendered!;
+    const textgroup = rules.textgroup as unknown as (
+      node: { key: string },
+      children: ReactNode,
+      parent: unknown[],
+      styles: Record<string, unknown>,
+    ) => ReactElement<Record<string, unknown>>;
+    const group = textgroup({ key: "group-1" }, "The main contractor signs off.", [], style);
+    expect(group.props).toMatchObject({
+      lineBreakStrategyIOS: "standard",
+      textBreakStrategy: "highQuality",
+      android_hyphenationFrequency: "none",
+    });
+    await shell.unmount();
   });
 });

@@ -63,6 +63,8 @@ import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Switch } from "@opengeni/react/ui/switch";
 import { modelPayerHint } from "@opengeni/react/app/lib/model-payer";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
+import { useAgent } from "@opengeni/react/app/lib/agents";
 import { formatElapsedSeconds } from "@opengeni/react/app/lib/format";
 import {
   markScheduledTaskAttentionSeen,
@@ -102,6 +104,8 @@ import {
   isFinishedOnce,
   nextRunOf,
   ownerName,
+  runsAsWorkspace,
+  scheduleSetUpBy,
   runEventsLabel,
   runTimeLabel,
   scheduleErrorReference,
@@ -156,7 +160,7 @@ export function ScheduleDetailPage({
   workspaceId: string;
   scheduleId: string;
 }) {
-  const { client } = useAppContext();
+  const { client, accessContext } = useAppContext();
   const access = useScheduleAccess(workspaceId);
   const go = useScheduleNavigation(workspaceId);
   const [load, setLoad] = useState<Load>({ status: "loading" });
@@ -414,6 +418,12 @@ export function ScheduleDetailPage({
           canEdit={perms.canEdit}
           busy={busy}
           onUseCurrentAccounts={(connectorId) => void unpinConnector(connectorId)}
+          onReconnect={() => go.connections()}
+          canReconnectShared={hasWorkspacePermission(
+            accessContext,
+            workspaceId,
+            "connections:write",
+          )}
         />
       </DetailSection>
     ) : null;
@@ -436,7 +446,11 @@ export function ScheduleDetailPage({
             chips={<StatusChip task={task} latest={latest} />}
             meta={[
               automationWhenWords(task, eventSources.sources ?? [], clock),
-              perms.own ? "by you" : `by ${ownerName(task)}`,
+              ...(runsAsWorkspace(task)
+                ? scheduleSetUpBy(task)
+                  ? [`by ${scheduleSetUpBy(task)}`]
+                  : []
+                : [perms.own ? "by you" : `by ${ownerName(task)}`]),
             ]}
             actions={
               <>
@@ -701,7 +715,8 @@ function Overview({
   const description = scheduledTaskDescription(task);
   return (
     <>
-      <DetailSection className="pt-6">
+      {/* Nothing to say here (a paused one of yours): no empty band above Message. */}
+      <DetailSection className="pt-6 [&:has(>div:empty)]:hidden">
         {accessNotices}
         {task.blocker ? (
           <ScheduleBlockerNotice
@@ -744,29 +759,32 @@ function Overview({
             rest wait and arrive together in its next run.
           </Notice>
         ) : null}
-        <SettingRow
-          label="Active"
-          description={
-            <>
-              <span className="block">{sentence}</span>
-              {status ? <span className="block">{status}</span> : null}
-            </>
-          }
-          control={
-            <Switch
-              aria-label={`${task.name} is active`}
-              checked={scheduleSwitchedOn(task)}
-              onCheckedChange={onActiveChange}
-              pending={busy}
-              disabled={!perms.canToggle}
-              disabledReason={
-                perms.own
-                  ? "You need permission to manage automations in this workspace."
-                  : `Only ${owner} can pause or resume it.`
-              }
-            />
-          }
-        />
+        {/* While paused, the header's chip and Resume already say it and fix it. */}
+        {task.status === "paused" && perms.canToggle ? null : (
+          <SettingRow
+            label="Active"
+            description={
+              <>
+                <span className="block">{sentence}</span>
+                {status ? <span className="block">{status}</span> : null}
+              </>
+            }
+            control={
+              <Switch
+                aria-label={`${task.name} is active`}
+                checked={scheduleSwitchedOn(task)}
+                onCheckedChange={onActiveChange}
+                pending={busy}
+                disabled={!perms.canToggle}
+                disabledReason={
+                  perms.own
+                    ? "You need permission to manage automations in this workspace."
+                    : `Only ${owner} can pause or resume it.`
+                }
+              />
+            }
+          />
+        )}
         {!perms.own ? (
           <InlineHelp icon className="mt-3">
             {perms.canToggle
@@ -992,19 +1010,28 @@ function ScheduleAside({
   const catalog = useWorkspaceModelCatalog(workspaceId);
   const machineId = task.agentConfig.machineTarget?.targetSandboxId;
   const fleet = useWorkspaceMachines({ enabled: Boolean(machineId) });
+  // An automation that names no model runs on its agent's own model when the
+  // agent has one this workspace can run, then on the workspace default.
+  const followsDefault = !scheduleInheritsChatSettings(task) && !task.agentConfig.model;
+  const ownAgent = useAgent(
+    workspaceId,
+    followsDefault ? (task.agentConfig.agentId ?? null) : null,
+  ).agent;
+  const agentModel = ownAgent?.model ?? null;
   const model = useMemo(() => {
     if (scheduleInheritsChatSettings(task)) return null;
     const chosen = task.agentConfig.model;
-    const id = chosen ?? catalog.defaultSelection?.model;
-    const row = id ? catalog.rows.find((candidate) => candidate.id === id) : undefined;
-    const name = row
-      ? `${row.label} · ${modelPayerHint(row)}`
-      : id
-        ? modelDisplayName(id)
-        : undefined;
-    if (chosen) return name ?? chosen;
+    const named = (id: string | undefined) => {
+      const row = id ? catalog.rows.find((candidate) => candidate.id === id) : undefined;
+      return row ? `${row.label} · ${modelPayerHint(row)}` : id ? modelDisplayName(id) : undefined;
+    };
+    if (chosen) return named(chosen) ?? chosen;
+    if (agentModel && catalog.rows.some((row) => row.id === agentModel && row.selectable)) {
+      return `Agent's model - ${named(agentModel)}`;
+    }
+    const name = named(catalog.defaultSelection?.model);
     return name ? `Workspace default - ${name}` : "Workspace default";
-  }, [catalog.defaultSelection?.model, catalog.rows, task]);
+  }, [agentModel, catalog.defaultSelection?.model, catalog.rows, task]);
   const machine = machineId
     ? fleet.machines.find((candidate) => candidate.sandboxId === machineId)
     : undefined;
@@ -1023,15 +1050,20 @@ function ScheduleAside({
           : "Managed sandbox";
   return (
     <DetailAside label={`About ${task.name}`}>
-      <DetailAsideItem label="Owner">
+      <DetailAsideItem label="Runs as">
         <OwnerValue task={task} viewerSubjectId={access.viewerSubjectId} size="md" />
       </DetailAsideItem>
-      <DetailAsideItem
-        label="Next run"
-        icon={hasEventTriggers(task) && !nextRunOf(task, now) ? <ZapIcon /> : <CalendarClockIcon />}
-      >
-        <NextRunValue task={task} now={now} />
-      </DetailAsideItem>
+      {/* A paused one's chip says Paused, so no Next run. */}
+      {task.status === "paused" ? null : (
+        <DetailAsideItem
+          label="Next run"
+          icon={
+            hasEventTriggers(task) && !nextRunOf(task, now) ? <ZapIcon /> : <CalendarClockIcon />
+          }
+        >
+          <NextRunValue task={task} now={now} />
+        </DetailAsideItem>
+      )}
       {model ? (
         <DetailAsideItem label="Model" icon={<SparklesIcon />}>
           {catalog.loading ? "Loading…" : model}

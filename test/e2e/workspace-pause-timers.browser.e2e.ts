@@ -167,14 +167,14 @@ test("all timer states through the real settings UI and API", async () => {
   await setTimer({ pauseInSeconds: 1800, pauseForSeconds: 7200 });
   await refresh();
   await runtime()
-    .getByText(/Pauses in 30 min · for 2 hr/)
+    .getByText(/Pauses in 30\smin · for 2\shr/)
     .waitFor();
   await capture("04-delayed-finite");
   await dueAndFire();
   await refresh();
   await runtime().getByText("Paused", { exact: true }).waitFor();
   await runtime()
-    .getByText(/Resumes in 2 hr/)
+    .getByText(/Resumes in 2\shr/)
     .waitFor();
   await capture("05-paused-finite");
   // Change while paused: the scheduled resume is preselected as a picked time.
@@ -198,7 +198,7 @@ test("all timer states through the real settings UI and API", async () => {
   await setTimer({ pauseInSeconds: 3600 });
   await refresh();
   await runtime()
-    .getByText(/Pauses in 1 hr · until resumed/)
+    .getByText(/Pauses in 1\shr · until resumed/)
     .waitFor();
   await capture("08-delayed-indefinite");
   await runtime().getByRole("button", { name: "Pause", exact: true }).click();
@@ -232,7 +232,7 @@ test("all timer states through the real settings UI and API", async () => {
   await submit().click();
   await dialog().waitFor({ state: "hidden" });
   await runtime()
-    .getByText(/Resumes in 1 hr (29|30) min/)
+    .getByText(/Resumes in 1\shr (29|30)\smin/)
     .waitFor();
   expect((await inferenceControl()).timer).toMatchObject({ action: "resume" });
   await runtime().getByRole("button", { name: "Resume", exact: true }).click();
@@ -261,7 +261,7 @@ test("all timer states through the real settings UI and API", async () => {
   releaseSave();
   await dialog().waitFor({ state: "hidden" });
   await runtime()
-    .getByText(/Resumes in 1 hr/)
+    .getByText(/Resumes in 1\shr/)
     .waitFor();
   expect((await inferenceControl()).state).toBe("paused");
   await dueAndFire();

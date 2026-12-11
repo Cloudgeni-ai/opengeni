@@ -17,7 +17,7 @@ import {
 } from "@/components/organization/organization-nav";
 import { organizationSettingsAccess } from "@/lib/organization-settings-access";
 
-import { useConsole } from "./console-shared";
+import { invalidateConsoleReads, useConsole, WORKSPACE_LIST_READS } from "./console-shared";
 
 /** What the signed-in person may do in this organization's settings pages. */
 export function useConsoleOrganizationAccess() {
@@ -95,6 +95,7 @@ export function ConsoleOrganizationProvider({ children }: { children: ReactNode 
         name,
         operationId,
       });
+      void invalidateConsoleReads(client, organizationId, ...WORKSPACE_LIST_READS);
       await context.revalidatePrincipalAccess();
       return created.id;
     },
@@ -107,6 +108,7 @@ export function ConsoleOrganizationProvider({ children }: { children: ReactNode 
         organizationId,
         workspaceId,
       });
+      void invalidateConsoleReads(client, organizationId, ...WORKSPACE_LIST_READS);
       await context.revalidatePrincipalAccess();
     },
     [client, context, organizationId],

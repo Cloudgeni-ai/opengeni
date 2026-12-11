@@ -167,12 +167,9 @@ test("linked authority precedes metadata; catalog history and live video checks 
   expect(agent.match(/await recoveryAwareSessionInstructions\(/g)).toHaveLength(1);
   expect(agent.match(/getWorkspaceVideoGenerationPolicy\(/g)).toHaveLength(1);
   expect(agent.indexOf("await recoveryAwareSessionInstructions(")).toBeLessThan(
-    agent.indexOf("await ensureSessionSkillCatalog("),
+    agent.indexOf("await ensureSessionTurnContextSnapshots("),
   );
-  expect(agent.indexOf("await ensureSessionSkillCatalog(")).toBeLessThan(
-    agent.indexOf("await ensureSessionWorkspaceGovernance("),
-  );
-  expect(agent.indexOf("await ensureSessionWorkspaceGovernance(")).toBeLessThan(
+  expect(agent.indexOf("await ensureSessionTurnContextSnapshots(")).toBeLessThan(
     agent.indexOf("await getExternalLinkTurnAuthorization("),
   );
 });

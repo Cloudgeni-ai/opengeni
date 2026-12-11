@@ -27,7 +27,7 @@ const service = {
 };
 test("service summarizes partial setup while retaining each option status", () => {
   const html = renderToStaticMarkup(<ConnectionServiceRow service={service} />);
-  expect(html).toContain("1 of 2 added");
+  expect(html).toContain("1\u00a0of 2\u00a0added");
   expect(html).toContain('class="og-capability-catalog-sr-only"');
   expect(html).toContain("Not connected");
   expect(html).toContain("<details");

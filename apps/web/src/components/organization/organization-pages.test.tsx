@@ -85,6 +85,8 @@ const { OrganizationDirectoryProvider, useOrganizationDirectory } =
   await import("./organization-directory");
 const { OrganizationPeoplePage } = await import("./people-page");
 const { OrganizationWorkspacesPage } = await import("./workspaces-page");
+const { RouterFrame } = await import("@/lib/list-search-test-router");
+const { forgetListSearches } = await import("@opengeni/react/app/lib/list-search");
 
 const timestamp = "2026-08-20T10:00:00.000Z";
 const identityA: OrganizationAdminIdentity = {
@@ -111,6 +113,7 @@ function person(
     status: "active",
     authorizationRevision: 3,
     sharedWorkspaceAccess: [],
+    sharedWorkspaceCount: extra.sharedWorkspaceAccess?.length ?? 0,
     revokedAt: null,
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -154,6 +157,8 @@ function overview(name = "Acme Robotics"): OrganizationAdministrationOverview {
         permissions: ["workspace:read"],
       },
     ],
+    workspaceCount: 1,
+    nextCursor: null,
     workspaces: [
       {
         id: "ws-platform",
@@ -161,6 +166,8 @@ function overview(name = "Acme Robotics"): OrganizationAdministrationOverview {
         slug: null,
         createdAt: timestamp,
         updatedAt: timestamp,
+        memberCount: 1,
+        membersNextCursor: null,
         members: [
           {
             membershipId: "wm-maria",
@@ -269,28 +276,33 @@ function Provider({
   identity = identityA,
   actorRole = "owner",
   singleUser = false,
+  url,
   children,
 }: {
   client: Client;
   identity?: OrganizationAdminIdentity;
   actorRole?: "owner" | "admin" | "member";
   singleUser?: boolean;
+  /** The page's address, such as `/settings?q=maria` after Back. */
+  url?: string;
   children: ReactNode;
 }) {
   return (
-    <OrganizationDirectoryProvider
-      client={client as unknown as ChatClient<OpenGeniBrowserClient>}
-      identity={identity}
-      actorRole={actorRole}
-      managedSession
-      singleUser={singleUser}
-      accessibleWorkspaceIds={new Set(["workspace-a"])}
-      onAuthorityChanged={() => undefined}
-      onCreateWorkspace={async () => "ws-new"}
-      onDeleteWorkspace={async () => undefined}
-    >
-      {children}
-    </OrganizationDirectoryProvider>
+    <RouterFrame url={url}>
+      <OrganizationDirectoryProvider
+        client={client as unknown as ChatClient<OpenGeniBrowserClient>}
+        identity={identity}
+        actorRole={actorRole}
+        managedSession
+        singleUser={singleUser}
+        accessibleWorkspaceIds={new Set(["workspace-a"])}
+        onAuthorityChanged={() => undefined}
+        onCreateWorkspace={async () => "ws-new"}
+        onDeleteWorkspace={async () => undefined}
+      >
+        {children}
+      </OrganizationDirectoryProvider>
+    </RouterFrame>
   );
 }
 
@@ -307,6 +319,27 @@ function button(container: ParentNode, label: string | RegExp): HTMLButtonElemen
 }
 
 let captured: ReturnType<typeof useOrganizationDirectory> | null = null;
+
+/** Types into a list's search box the way React sees a person typing. */
+async function typeInto(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    const key = Object.keys(input).find((property) => property.startsWith("__reactProps$"))!;
+    (
+      input as unknown as Record<
+        string,
+        { onChange: (event: { target: HTMLInputElement }) => void }
+      >
+    )[key]!.onChange({ target: input });
+  });
+  await flush();
+}
+
+function searchBox(container: ParentNode, label: string): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  if (!input) throw new Error(`Missing search: ${label}`);
+  return input;
+}
 function Capture() {
   captured = useOrganizationDirectory();
   return null;
@@ -318,6 +351,7 @@ beforeEach(() => {
   undoToast.mockClear();
   navigate.mockClear();
   captured = null;
+  forgetListSearches();
 });
 
 afterAll(() => {
@@ -637,6 +671,50 @@ describe("organization directory", () => {
 });
 
 describe("People page", () => {
+  test("the search survives opening a person and coming back, by Back or ← People", async () => {
+    const client = makeClient();
+    // The browser's Back lands on the list's address, which keeps the search.
+    const list = mount(null);
+    await list.render(
+      <Provider client={client} url="/settings?section=people&q=maria">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(list.container, "Search people").value).toBe("maria");
+    expect(list.container.textContent).toContain("Maria Chen");
+    expect(list.container.textContent).not.toContain("Olivia Owner");
+    // Typing replaces the address rather than adding a history entry per key.
+    await typeInto(searchBox(list.container, "Search people"), "olivia");
+    expect(navigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ replace: true, search: expect.objectContaining({ q: "olivia" }) }),
+    );
+    expect(list.container.textContent).toContain("Olivia Owner");
+    expect(list.container.textContent).not.toContain("Maria Chen");
+    await list.unmount();
+
+    // A person's own "← Members" link returns to the same search.
+    const page = mount(null);
+    await page.render(
+      <Provider client={client}>
+        <OrganizationPeoplePage workspaceId="workspace-a" person="owner" />
+      </Provider>,
+    );
+    await flush();
+    await act(async () => button(page.container, "Members").click());
+    await page.unmount();
+    const back = mount(null);
+    await back.render(
+      <Provider client={client} url="/settings?section=people">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(back.container, "Search people").value).toBe("olivia");
+    expect(back.container.textContent).not.toContain("Maria Chen");
+    await back.unmount();
+  });
+
   test.each(["seat_limit_reached", "payment_required", "status-only"])(
     "%s refusal shows the upgrade action with the verified full plan",
     async (code) => {
@@ -706,7 +784,7 @@ describe("People page", () => {
           await act(async () => resolveBilling({ balance: { plan } }));
           await flush();
         }
-        expect(view.container.textContent).toContain("5 / 5 seats used");
+        expect(view.container.textContent).toContain("5 of 5 seats used");
         expect(view.container.textContent).toContain("View upgrade options");
         expect(view.container.textContent).not.toContain("Couldn't send the invitation");
         expect(view.container.textContent).toContain("new@example.test");
@@ -773,7 +851,7 @@ describe("People page", () => {
   test("a full plan names the one plan that adds a seat before anyone is invited", async () => {
     const view = await invitePage(seatPlan("pro", 2), true);
     try {
-      expect(view.container.textContent).toContain("2 / 2 seats used");
+      expect(view.container.textContent).toContain("2 of 2 seats used");
       expect(view.container.textContent).toContain("Your plan's seat limit is reached");
       expect(view.container.textContent).not.toContain("View upgrade options");
       await act(async () => button(view.container, "Upgrade to Max").click());
@@ -826,7 +904,7 @@ describe("People page", () => {
     // The directory still believes there is room, as when someone else took the seat.
     const view = await invitePage(seatPlan("pro", 1), true, create);
     try {
-      expect(view.container.textContent).toContain("1 / 2 seats used");
+      expect(view.container.textContent).toContain("1 of 2 seats used");
       expect(view.container.textContent).not.toContain("seat limit is reached");
       const paste = new Event("paste", { bubbles: true, cancelable: true });
       Object.defineProperty(paste, "clipboardData", {
@@ -955,19 +1033,19 @@ describe("People page", () => {
     );
     await flush();
     try {
-      expect(view.container.textContent).toContain("1 / 2 seats used");
+      expect(view.container.textContent).toContain("1 of 2 seats used");
       await submitEmails(view.container, "a@example.test, b@example.test,");
       expect(create).toHaveBeenCalledTimes(2);
       // The re-read is in flight: the previous plan keeps the one notice up.
       expect(release).not.toBeNull();
       // No local guess at the count: it only changes once the server answers.
-      expect(view.container.textContent).toContain("1 / 2 seats used");
+      expect(view.container.textContent).toContain("1 of 2 seats used");
       expect(view.container.textContent).toContain("Your plan's seat limit is reached");
       expect(view.container.textContent).not.toContain("Couldn't send the invitation");
       expect(button(view.container, "Upgrade to Max")).toBeDefined();
       await act(async () => release!());
       await flush();
-      expect(view.container.textContent).toContain("2 / 2 seats used");
+      expect(view.container.textContent).toContain("2 of 2 seats used");
       expect(view.container.textContent).toContain("Your plan's seat limit is reached");
     } finally {
       await view.unmount();
@@ -1210,6 +1288,170 @@ describe("People page", () => {
   });
 });
 
+describe("Product users", () => {
+  // An end user a product manages through the API: an organization membership
+  // with an `external_user:` subject, never a member.
+  const kontaliMember = person("pu-1", "", "member", {
+    subjectId: "external_user:9f0c2a1e-0000-4000-8000-000000000001",
+    name: null,
+    email: null,
+  } as Partial<OrganizationMember>);
+  const productUser = (
+    id: string,
+    extra: Record<string, unknown> = {},
+  ): Record<string, unknown> => ({
+    id,
+    organizationId: "org-a",
+    subjectId: `external_user:${id}`,
+    source: "kontali-edge-dev",
+    externalId: `5816999${id}`,
+    displayName: null,
+    email: null,
+    status: "active",
+    authorizationRevision: 2,
+    sharedWorkspaceAccess: [
+      {
+        workspaceId: `ws-${id}`,
+        workspaceName: `kontali-dev:${id}`,
+        membershipId: `wm-${id}`,
+        role: "member",
+        updatedAt: timestamp,
+      },
+    ],
+    sharedWorkspaceCount: 1,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    ...extra,
+  });
+  const page = (users: Record<string, unknown>[], nextCursor: string | null = null) => ({
+    productUsers: users,
+    nextCursor,
+    total: users.length,
+  });
+
+  test("a product user is never listed as a member, and has no tab when there are none", async () => {
+    const client = makeClient({
+      listOrganizationAdministrationMembers: mock(async () => ({
+        members: [owner, maria, kontaliMember],
+      })),
+      listOrganizationProductUsers: mock(async () => page([])),
+    });
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(view.container.textContent).toContain("Maria Chen");
+    expect(view.container.textContent).not.toContain("Unnamed person");
+    // Members and invitations only: two people and two invitations.
+    expect(button(view.container, /^All/).textContent).toContain("4");
+    expect(view.container.querySelector('[role="tablist"]')).toBeNull();
+    // Without tabs the list is the page, not a tab panel.
+    expect(view.container.querySelector('[role="tabpanel"]')).toBeNull();
+    await view.unmount();
+  });
+
+  test("Product users is its own tab: names, the product's id, the product, and no seats", async () => {
+    const listOrganizationProductUsers = mock(
+      async (_org: string, _query: { q?: string; cursor?: string; limit?: number }) =>
+        page([
+          productUser("a", { displayName: "Kari Nordmann", email: "kari@kontali.test" }),
+          productUser("b"),
+        ]),
+    );
+    const client = makeClient({ listOrganizationProductUsers });
+    const members = mount(null);
+    await members.render(
+      <Provider client={client}>
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    const tabs = members.container.querySelector('[role="tablist"]');
+    // The page is Members; its tabs never repeat that name or call product
+    // users members.
+    expect(tabs?.getAttribute("aria-label")).toBe("Members");
+    expect(tabs?.textContent).toContain("Team");
+    expect(tabs?.textContent).not.toContain("Members");
+    expect(tabs?.textContent).toContain("Product users2");
+    // The tabs control real panels.
+    const panel = members.container.querySelector('[role="tabpanel"]');
+    expect(panel?.textContent).toContain("Maria Chen");
+    expect(panel?.getAttribute("aria-labelledby")).toBeTruthy();
+    expect(members.container.textContent).not.toContain("Kari Nordmann");
+    await members.unmount();
+
+    const view = mount(null);
+    await view.render(
+      <Provider client={client} url="/settings?section=people&tab=product-users">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("Kari Nordmann");
+    expect(text).toContain("kari@kontali.test");
+    // No name from the product: its own id instead of "Unnamed person".
+    expect(text).toContain("5816999b");
+    expect(text).not.toContain("Unnamed person");
+    expect(text).toContain("kontali-edge-dev");
+    expect(text).toContain("kontali-dev:a");
+    expect(text).toContain("Product users don't use seats.");
+    // Roles and Maria belong to Members.
+    expect(text).not.toContain("Maria Chen");
+    expect(listOrganizationProductUsers).toHaveBeenCalledWith("org-a", { limit: 50 });
+
+    await typeInto(searchBox(view.container, "Search product users"), "kari");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await flush();
+    expect(listOrganizationProductUsers).toHaveBeenLastCalledWith("org-a", {
+      q: "kari",
+      limit: 50,
+    });
+    await view.unmount();
+  });
+
+  test("removing a product user ends their membership by id and takes their row away", async () => {
+    let users = [productUser("a", { displayName: "Kari Nordmann" })];
+    const listOrganizationProductUsers = mock(async () => page(users));
+    const updateOrganizationMember = mock(
+      async (_org: string, _id: string, _request: { kind: string }) => {
+        users = [];
+        return {};
+      },
+    );
+    const client = makeClient({ listOrganizationProductUsers, updateOrganizationMember });
+    const view = mount(null);
+    await view.render(
+      <Provider client={client} url="/settings?section=people&tab=product-users">
+        <OrganizationPeoplePage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    await act(async () => button(view.container, "Remove…").click());
+    const confirm = view.container.querySelector('[data-testid="confirm"]')!;
+    expect(confirm.textContent).toContain("Remove Kari Nordmann?");
+    expect(confirm.textContent).toContain("They lose access to kontali-dev:a right away.");
+    expect(confirm.textContent).toContain(
+      "Their saved tool sign-ins, and the name and email your product sent, are deleted.",
+    );
+    await act(async () => button(confirm, "Remove").click());
+    await flush();
+    expect(updateOrganizationMember.mock.calls[0]?.[1]).toBe("a");
+    expect(updateOrganizationMember.mock.calls[0]?.[2]).toMatchObject({
+      kind: "offboard",
+      expectedAuthorizationRevision: 2,
+    });
+    expect(toastSuccess).toHaveBeenCalledWith("Removed Kari Nordmann");
+    expect(view.container.textContent).toContain("No product users.");
+    await view.unmount();
+  });
+});
+
 describe("Workspace page", () => {
   test("removing someone's access offers Undo that gives the same role back", async () => {
     const client = makeClient();
@@ -1312,9 +1554,15 @@ describe("organization with many tenant workspaces", () => {
       slug: null,
       createdAt: timestamp,
       updatedAt: timestamp,
+      memberCount: 0,
+      membersNextCursor: null,
       members: [],
     }));
-    return { ...base, workspaces: [...base.workspaces, ...tenants] };
+    return {
+      ...base,
+      workspaceCount: base.workspaces.length + tenants.length,
+      workspaces: [...base.workspaces, ...tenants],
+    };
   }
 
   async function search(container: HTMLElement, label: string, value: string) {
@@ -1332,6 +1580,52 @@ describe("organization with many tenant workspaces", () => {
     });
     await flush();
   }
+
+  test("the Workspaces search survives opening a workspace and coming back", async () => {
+    const client = makeClient({
+      getOrganizationAdministrationOverview: mock(async () => manyTenants()),
+    });
+    const list = mount(null);
+    await list.render(
+      <Provider client={client} url="/settings?section=workspaces&q=tenant%2007">
+        <OrganizationWorkspacesPage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(list.container, "Search workspaces").value).toBe("tenant 07");
+    expect(list.container.textContent).toContain("Tenant 07");
+    expect(list.container.textContent).not.toContain("Tenant 11");
+    await typeInto(searchBox(list.container, "Search workspaces"), "tenant 11");
+    expect(navigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        replace: true,
+        search: expect.objectContaining({ q: "tenant 11" }),
+      }),
+    );
+    await list.unmount();
+
+    // The workspace's own "← Workspaces" link returns to the same search.
+    const page = mount(null);
+    await page.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" workspace="ws-tenant-11" />
+      </Provider>,
+    );
+    await flush();
+    await act(async () => button(page.container, "Workspaces").click());
+    await page.unmount();
+    const back = mount(null);
+    await back.render(
+      <Provider client={client} url="/settings?section=workspaces">
+        <OrganizationWorkspacesPage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(searchBox(back.container, "Search workspaces").value).toBe("tenant 11");
+    expect(back.container.textContent).toContain("Tenant 11");
+    expect(back.container.textContent).not.toContain("Tenant 07");
+    await back.unmount();
+  });
 
   test("the Workspaces list searches by name and offers Join on a key-created workspace", async () => {
     const client = makeClient({
@@ -1380,6 +1674,159 @@ describe("organization with many tenant workspaces", () => {
     expect(view.container.textContent).toContain("10 of 13 workspaces");
     await search(view.container, "Search workspaces for Olivia Owner", "zzz");
     expect(view.container.textContent).toContain("No workspaces match.");
+    await view.unmount();
+  });
+});
+
+describe("organization with more shared workspaces than one page", () => {
+  // The server pages shared workspaces 200 at a time in name order.
+  function tenant(index: number) {
+    return {
+      id: `ws-tenant-${index}`,
+      name: `Tenant ${String(index).padStart(3, "0")}`,
+      slug: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      memberCount: 0,
+      membersNextCursor: null,
+      members: [],
+    };
+  }
+  function range(from: number, to: number) {
+    return Array.from({ length: to - from }, (_, index) => tenant(from + index));
+  }
+  function page(
+    workspaces: ReturnType<typeof tenant>[],
+    nextCursor: string | null,
+  ): OrganizationAdministrationOverview {
+    return { ...overview(), workspaceCount: 250, nextCursor, workspaces };
+  }
+  function pagedClient() {
+    const getOrganizationWorkspace = mock(
+      async (_organizationId: string, workspaceId: string, _options?: unknown) => {
+        if (workspaceId === "ws-tenant-249") return tenant(249);
+        throw Object.assign(new Error("organization resource not found"), { status: 404 });
+      },
+    );
+    const client = makeClient({
+      getOrganizationAdministrationOverview: mock(
+        async (_organizationId: string, options: { cursor?: string; query?: string } = {}) => {
+          if (options.query) {
+            const needle = options.query.toLocaleLowerCase();
+            return page(
+              range(0, 250).filter((each) => each.name.toLocaleLowerCase().includes(needle)),
+              null,
+            );
+          }
+          return options.cursor === "page-2"
+            ? page(range(200, 250), null)
+            : page(range(0, 200), "page-2");
+        },
+      ),
+    });
+    return Object.assign(client, { getOrganizationWorkspace });
+  }
+  async function waitForSearch() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    await flush();
+  }
+
+  test("the Workspaces list shows the first page and reads the next on Show more", async () => {
+    const client = pagedClient();
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    expect(view.container.textContent).toContain("Tenant 199");
+    expect(view.container.textContent).not.toContain("Tenant 249");
+    expect(view.container.textContent).toContain("200 of 250 workspaces");
+    await act(async () => button(view.container, "Show more workspaces").click());
+    await flush();
+    expect(client.getOrganizationAdministrationOverview).toHaveBeenCalledWith("org-a", {
+      cursor: "page-2",
+    });
+    expect(view.container.textContent).toContain("Tenant 249");
+    expect(() => button(view.container, "Show more workspaces")).toThrow();
+    await view.unmount();
+  });
+
+  test("the Workspaces search finds a workspace beyond the loaded pages", async () => {
+    const client = pagedClient();
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" />
+      </Provider>,
+    );
+    await flush();
+    await typeInto(searchBox(view.container, "Search workspaces"), "tenant 249");
+    await waitForSearch();
+    expect(client.getOrganizationAdministrationOverview).toHaveBeenCalledWith(
+      "org-a",
+      expect.objectContaining({ query: "tenant 249" }),
+    );
+    expect(view.container.textContent).toContain("Tenant 249");
+    expect(view.container.textContent).not.toContain("Tenant 001");
+    await view.unmount();
+  });
+
+  test("a workspace beyond the loaded pages opens by its id", async () => {
+    const client = pagedClient();
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" workspace="ws-tenant-249" />
+      </Provider>,
+    );
+    await flush();
+    await flush();
+    expect(client.getOrganizationWorkspace).toHaveBeenCalledWith("org-a", "ws-tenant-249", {
+      memberLimit: 200,
+    });
+    expect(view.container.textContent).toContain("Tenant 249");
+    expect(view.container.textContent).not.toContain("This workspace is gone");
+    await view.unmount();
+
+    const gone = mount(null);
+    await gone.render(
+      <Provider client={client}>
+        <OrganizationWorkspacesPage workspaceId="workspace-a" workspace="ws-deleted" />
+      </Provider>,
+    );
+    await flush();
+    await flush();
+    expect(gone.container.textContent).toContain("This workspace is gone");
+    await gone.unmount();
+  });
+
+  test("a person's Workspace access reads their own access page by page", async () => {
+    const client = pagedClient();
+    const view = mount(null);
+    await view.render(
+      <Provider client={client}>
+        <OrganizationPeoplePage workspaceId="workspace-a" person="owner" />
+      </Provider>,
+    );
+    await flush();
+    expect(client.getOrganizationAdministrationOverview).toHaveBeenCalledWith(
+      "org-a",
+      expect.objectContaining({ organizationMembershipId: "owner" }),
+    );
+    const rows = () =>
+      view.container.querySelectorAll('[aria-label="Workspace access for Olivia Owner"] > li');
+    expect(rows()).toHaveLength(200);
+    expect(view.container.textContent).toContain("200 of 250 workspaces");
+    await act(async () => button(view.container, "Show more workspaces").click());
+    await flush();
+    expect(rows()).toHaveLength(250);
+    // Every page read: the search filters here, without asking the server.
+    await typeInto(searchBox(view.container, "Search workspaces for Olivia Owner"), "Tenant 24");
+    expect(rows()).toHaveLength(10);
     await view.unmount();
   });
 });

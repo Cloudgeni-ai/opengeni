@@ -26,14 +26,22 @@ import {
   type RepositoryResourceRef,
   type Session,
 } from "@opengeni/contracts";
-import { attachSessionRepositoryResource } from "@opengeni/core";
+import {
+  attachSessionRepositoryResource,
+  rebindSessionGitHubRepositoryInstallation,
+} from "@opengeni/core";
 import {
   SessionRepositoryRemovedError,
   eventOccurrenceIdFromProducerKey,
+  agentRepositoriesToAttach,
+  agentRepositoryResource,
+  getAgent,
   getEventOccurrenceForRun,
   getEventOccurrenceForScheduledTaskRun,
   listAllowedGitHubRepositoryIdsForWorkspace,
   listGitHubInstallationIdsForWorkspace,
+  requireSession,
+  resourcesIncludeGitHubRepositoryId,
   type Database,
 } from "@opengeni/db";
 import type { EventBus } from "@opengeni/events";
@@ -236,8 +244,11 @@ export async function confirmedEventRepositoryResources(
  * Attach an event run's repositories (`scheduledEventRepositoryResources`,
  * resolved before any transaction, since it asks GitHub) to its chat before
  * its first turn, on the scheduler's behalf: a repository someone removed
- * from the chat stays removed, and one refused since the allowlist read is
- * left out.
+ * from the chat stays removed, one the chat already has under another name
+ * (a renamed repository) is not added twice, and one refused since the
+ * allowlist read is left out. A run that continues an agent's chat attaches
+ * the agent's repositories it lacks the same way
+ * (`continuedAgentChatRepositoryResources`).
  */
 export async function attachScheduledEventRepositories(
   deps: { db: Database; bus: EventBus },
@@ -254,7 +265,45 @@ export async function attachScheduledEventRepositories(
 }> {
   let session: Session | null = null;
   const events: Awaited<ReturnType<typeof attachSessionRepositoryResource>>["events"] = [];
+  if (input.resources.length === 0) return { session, events };
+  let held = (await requireSession(deps.db, input.workspaceId, input.sessionId)).resources;
   for (const resource of input.resources) {
+    if (
+      typeof resource.githubRepositoryId === "number" &&
+      resourcesIncludeGitHubRepositoryId(held, resource.githubRepositoryId)
+    ) {
+      // Held through the GitHub App under another installation (it was
+      // reinstalled): move that binding to the allowlisted one, in place.
+      if (typeof resource.githubInstallationId === "number") {
+        try {
+          const rebound = await rebindSessionGitHubRepositoryInstallation(
+            { db: deps.db, bus: deps.bus },
+            {
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              githubRepositoryId: resource.githubRepositoryId,
+              githubInstallationId: resource.githubInstallationId,
+            },
+            { deferPublication: input.deferPublication },
+          );
+          if (rebound.session) {
+            session = rebound.session;
+            held = rebound.session.resources;
+            events.push(...rebound.events);
+          }
+        } catch (error) {
+          const status =
+            error instanceof Error ? (error as Error & { status?: unknown }).status : undefined;
+          if (status !== 422) throw error;
+          console.warn("scheduled event repository not rebound", {
+            runId: input.runId,
+            repository: resource.uri,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      continue;
+    }
     try {
       const attached = await attachSessionRepositoryResource(
         { db: deps.db, bus: deps.bus },
@@ -262,6 +311,7 @@ export async function attachScheduledEventRepositories(
         { deferPublication: input.deferPublication, requester: "agent" },
       );
       session = attached.session;
+      held = attached.session.resources;
       events.push(...attached.events);
     } catch (error) {
       const status =
@@ -280,14 +330,42 @@ export async function attachScheduledEventRepositories(
 }
 
 /**
+ * The agent's repositories a run that continues a chat of the agent (one chat
+ * for the trigger, or an existing chat) opens: read before any transaction.
+ * A new chat gets them when it is created; a continued one gets those it
+ * lacks before the run's turn (docs/agents.md, "Repositories").
+ */
+export async function continuedAgentChatRepositoryResources(
+  db: Database,
+  task: {
+    accountId: string;
+    workspaceId: string;
+    runMode: string;
+    agentConfig: { agentId?: string | null | undefined };
+  },
+): Promise<RepositoryResourceRef[]> {
+  const agentId = task.agentConfig.agentId;
+  if (!agentId || task.runMode === "new_session_per_run") return [];
+  const agent = await getAgent(
+    db,
+    { accountId: task.accountId, workspaceId: task.workspaceId },
+    agentId,
+  );
+  return agentRepositoriesToAttach(agent?.repositories ?? []).map(agentRepositoryResource);
+}
+
+/**
  * Whether a recovered run's chat has its task's repositories plus only
  * repositories its events were about, as `scheduledEventRepositoryResources`
- * attaches them.
+ * attaches them, or, for an agent's run, repositories attached as the agent's
+ * own are (docs/agents.md, "Repositories"). The agent's list may have changed
+ * since the chat was created, so any repository in that shape is accepted.
  */
 export function sessionResourcesMatchEventRun(input: {
   sessionResources: readonly unknown[];
   taskResources: readonly unknown[];
   eventRepositoryIds: ReadonlySet<number>;
+  agentRun?: boolean;
 }): boolean {
   const taskCount = input.taskResources.length;
   if (stableJson(input.sessionResources.slice(0, taskCount)) !== stableJson(input.taskResources)) {
@@ -300,7 +378,19 @@ export function sessionResourcesMatchEventRun(input: {
       ref.kind === "repository" &&
       ref.provider === "github" &&
       typeof ref.githubRepositoryId === "number" &&
-      input.eventRepositoryIds.has(ref.githubRepositoryId)
+      (input.eventRepositoryIds.has(ref.githubRepositoryId) ||
+        (input.agentRun === true && isAgentRepositoryResource(ref)))
     );
   });
+}
+
+/** A repository attached as an agent's own: optional, GitHub App bound, default folder. */
+function isAgentRepositoryResource(ref: Partial<RepositoryResourceRef>): boolean {
+  if (ref.optional !== true || typeof ref.githubInstallationId !== "number") return false;
+  if (typeof ref.uri !== "string" || typeof ref.ref !== "string") return false;
+  try {
+    return ref.mountPath === defaultRepositoryMountPath(ref.uri, "github");
+  } catch {
+    return false;
+  }
 }

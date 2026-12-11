@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE } from "@opengeni/contracts";
+import { ENTRA_SSO_REQUIRED_CODE } from "../auth/entra-sso-sign-in";
 import {
   ManagedPasskeyCeremony,
   ManagedPasskeySignInRequest,
@@ -80,7 +81,8 @@ export function managedPasskeySignUpOffered(
     deps.settings.managedAuthPasskeySignUpEnabled &&
     deps.settings.managedAuthNewSignupsEnabled &&
     newSignupsOpen &&
-    deps.settings.allowedUserEmails === undefined
+    deps.settings.allowedUserEmails === undefined &&
+    !deps.settings.managedAuthSignUpMicrosoftOnly
   );
 }
 
@@ -169,6 +171,9 @@ async function signInVerifiedPerson(
   }
   if (refusedCode === MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE) {
     return refusal(403, refusedCode, "This email can't sign in here");
+  }
+  if (refusedCode === ENTRA_SSO_REQUIRED_CODE) {
+    return refusal(403, refusedCode, "Your organization requires signing in with Microsoft");
   }
   if (!session?.token) {
     return refusal(403, "PASSKEY_SIGN_IN_REFUSED", "This account can't sign in right now");

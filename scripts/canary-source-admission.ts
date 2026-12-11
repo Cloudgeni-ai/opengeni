@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fetchGitHubRead } from "./github-read-retry";
 
 const repository = "Cloudgeni-ai/opengeni";
 const requiredJobs = ["Typecheck and unit tests", "Deployment artifacts", "Workload image builds"];
@@ -111,11 +112,14 @@ export async function admitCanarySource(root: string, env = process.env) {
   if (source === controller) return { source, controller, mode: "current-head" as const };
   requireThat(env.GH_TOKEN, "Canary ancestor admission requires read-only GitHub access");
   const get = async (path: string): Promise<Row | Row[]> => {
-    const response = await fetch(`https://api.github.com/repos/${repository}/${path}`, {
-      headers: { accept: "application/vnd.github+json", authorization: `Bearer ${env.GH_TOKEN}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-    });
+    const response = await fetchGitHubRead(
+      `https://api.github.com/repos/${repository}/${path}`,
+      {
+        headers: { accept: "application/vnd.github+json", authorization: `Bearer ${env.GH_TOKEN}` },
+        redirect: "error",
+      },
+      { timeoutMs: 30_000 },
+    );
     requireThat(response.ok, `Canary GitHub admission read failed: ${response.status}`);
     // A truncated inventory cannot authorize a publication.
     requireThat(
@@ -142,13 +146,13 @@ export async function admitCanarySource(root: string, env = process.env) {
   const jobs: Row[] = [];
   // CI has more than 100 shards; fetch every page of the selected exact attempt.
   for (let page = 1; page <= 20; page++) {
-    const response = await fetch(
+    const response = await fetchGitHubRead(
       `https://api.github.com/repos/${repository}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100&page=${page}`,
       {
         headers: { accept: "application/vnd.github+json", authorization: `Bearer ${env.GH_TOKEN}` },
         redirect: "error",
-        signal: AbortSignal.timeout(30_000),
       },
+      { timeoutMs: 30_000 },
     );
     requireThat(response.ok, `Canary CI jobs read failed: ${response.status}`);
     const body = (await response.json()) as Row;

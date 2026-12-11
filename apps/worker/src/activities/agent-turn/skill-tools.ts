@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { modelToolOutputInlineMaxBytes } from "@opengeni/codex";
 import type { Settings } from "@opengeni/config";
 import type { SkillActor, SkillScope, SkillWriteReceipt } from "@opengeni/contracts";
 import {
@@ -21,9 +22,11 @@ import {
 import {
   createGitHubSkillSourceClient,
   createPublicSkillSearchClient,
+  PublicSkillSourcesDisabledError,
   portableSkillCapabilityId,
   portableSkillPluginKey,
   readSkill,
+  requirePublicSkillSources,
   resolveSkillImport,
   saveSkill,
   removeSkill,
@@ -147,6 +150,19 @@ function withDefiniteSkillRefusals(definition: AttemptToolDefinition): AttemptTo
       try {
         return await definition.execute(args, context);
       } catch (error) {
+        // The deployment turned public Skill sources off: nothing was sent
+        // and nothing was installed, so this is a definite refusal too.
+        if (error instanceof PublicSkillSourcesDisabledError) {
+          const message =
+            "Nothing was installed. Public Skill import (skills.sh and GitHub) is turned off on this deployment. A curated library entry (library:<id>) and Skills saved with skill_save still work. Tell the person.";
+          return {
+            isError: true,
+            content: [{ type: "text" as const, text: message }],
+            structuredContent: {
+              error: { code: "public_skill_sources_off", message, retryable: false },
+            },
+          };
+        }
         if (!(error instanceof SkillLifecycleRefusedError)) throw error;
         const refusal = skillLearningRefusal(error, args);
         const message = skillRefusalMessage(error, refusal);
@@ -286,6 +302,7 @@ export function createWorkspaceSkillTools(input: {
     createSkillReadAttemptToolDefinition({
       authorize,
       load,
+      inlineMaxBytes: () => modelToolOutputInlineMaxBytes(input.modelToolOutputTruncationTokens()),
       activeHistory: {
         readResults: async () =>
           (
@@ -387,6 +404,9 @@ export function createWorkspaceSkillTools(input: {
             license: loaded.entry.license,
           };
         } else {
+          // Refused before the source is parsed or anything is sent when the
+          // deployment turned public Skill sources off.
+          requirePublicSkillSources(input.settings);
           const resolved = await resolveSkillImport(
             request.source,
             createGitHubSkillSourceClient(input.settings),
@@ -449,20 +469,30 @@ function registrySkillSource(scope: SkillScope): SkillReadOrigin["source"] {
 // Artifacts are immutable, so each digest is computed once per loaded artifact.
 const selectedArtifactDigests = new WeakMap<RuntimeSkillArtifact, string | null>();
 
-function selectedSkillContent(
-  id: string,
-  artifact: RuntimeSkillArtifact,
-): SelectedSkillReadContent {
+/**
+ * The SHA-256 of a session or bundled Skill's files: its read identity, and
+ * the content version that tells the model about an update
+ * (docs/prompt-epochs.md). Null when the files cannot be hashed.
+ */
+export function selectedSkillContentDigest(artifact: RuntimeSkillArtifact): string | null {
   let digest = selectedArtifactDigests.get(artifact);
   if (digest === undefined) {
     try {
       digest = skillArtifactContentSha256(artifact.files);
     } catch {
-      // Telemetry identity only; an unhashable artifact still reads.
+      // An unhashable artifact still reads; it has no version.
       digest = null;
     }
     selectedArtifactDigests.set(artifact, digest);
   }
+  return digest;
+}
+
+function selectedSkillContent(
+  id: string,
+  artifact: RuntimeSkillArtifact,
+): SelectedSkillReadContent {
+  const digest = selectedSkillContentDigest(artifact);
   return {
     files: artifact.files,
     origin: {

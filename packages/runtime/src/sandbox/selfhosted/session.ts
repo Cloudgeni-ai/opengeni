@@ -114,6 +114,8 @@ import {
   spliceCarry,
 } from "../secret-delivery";
 import { errorMessage } from "@opengeni/contracts/values";
+import { mergeGitConfigEnvironment } from "../git-config-environment";
+import { GH_WITHOUT_PROXY_ENVIRONMENT, takeGitHubGatewayRequest } from "./github-gateway";
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -340,6 +342,9 @@ export interface SelfhostedOperationAdmission {
   browserControlHttpSupported?: boolean;
   /** The live runner honors per-request `runAs` (Hello `capabilities.run_as`). */
   runAsSupported?: boolean;
+  /** The live runner runs a per-command GitHub gateway proxy on request (Hello
+   * `capabilities.github_gateway_proxy`). */
+  githubGatewayProxySupported?: boolean;
   /** Workspace segment of the physical agent/relay route. Personal machines may
    * originate in a different same-organization workspace than the session. */
   workspaceId?: string;
@@ -372,6 +377,9 @@ export interface SelfhostedSessionDeps {
   /** Exact live daemon capability; absent means a `runAs` is never sent (reads
    * and commands run as the agent's account, writes refuse it). */
   runAsSupported?: boolean;
+  /** Exact live daemon capability; absent means `github_gateway` is never sent
+   * and the command's gh uses the machine's own login, as before. */
+  githubGatewayProxySupported?: boolean;
   /** Authorization/session workspace. */
   workspaceId: string;
   /** Physical control-plane workspace. Defaults to workspaceId for legacy and
@@ -472,13 +480,14 @@ export interface SelfhostedSessionDeps {
    * worker turn passes to `runtime.buildAgent`'s `sandboxEnvironment` (and that the
    * agent's TARGET manifest, `buildManifest`, carries). The SDK injects this
    * selfhosted session NON-OWNED and applies the agent's manifest as a provided-
-   * session delta; `validateNoEnvironmentDelta` throws "Live sandbox sessions cannot
-   * change manifest environment variables" on ANY env mismatch. So `state.manifest`'s
-   * `environment` MUST EQUAL the turn's environment for the delta to be empty. The
+   * session delta. `state.manifest`'s `environment` equals the turn's environment
+   * so the agent's manifest describes this session; the SDK no longer refuses a
+   * run over an environment difference (Opengeni's agents-core patch keeps the
+   * live session's). The
    * selfhosted exec routes over NATS and does NOT consume this env (the machine
    * owns its own shell and credentials). The manifest carries the full env only
-   * for provided-session parity. Omitted → `{}` (the negotiation-only
-   * / test path, which never applies a turn manifest, so there is no delta).
+   * for that parity. Omitted → `{}` (the negotiation-only / test path, which
+   * never applies a turn manifest).
    */
   environment?: Record<string, string>;
   /**
@@ -487,7 +496,9 @@ export interface SelfhostedSessionDeps {
    * envelopes, argv, and the machine filesystem. The callback is reread for
    * every exec so worker-side bearer renewal is visible without reconnecting.
    */
-  transientExecEnvironment?: () => Readonly<Record<string, string>>;
+  transientExecEnvironment?: () =>
+    | Readonly<Record<string, string>>
+    | Promise<Readonly<Record<string, string>>>;
 }
 
 /** A live reconnect changed the effective host root after this session was
@@ -674,6 +685,11 @@ export class SelfhostedSession {
    * durability hook; never retarget an already-admitted operation on reconnect. */
   private readonly opStreamClients = new Map<string, OpStreamExecClient>();
   private readonly inFlightOpStreamClients = new Map<string, OpStreamExecClient>();
+  /** Each command of this session from its op id's mint until it settles. A
+   *  cancel aborts its entry: admission (which may wait for a box's recovery)
+   *  ends at once, and no later admission of it, after a start that reached
+   *  no agent, is made. */
+  private readonly commandsStopping = new Map<string, AbortController>();
   private readonly inFlightOpStreamOutput = new Map<
     string,
     { stdout: string[]; stderr: string[]; completed?: RemoteOperationObservation }
@@ -701,7 +717,9 @@ export class SelfhostedSession {
   private readonly defaultOpStreamClient: OpStreamExecClient | undefined;
   /** Exact host-native root bound for this session/attempt. */
   readonly workspaceRoot: string;
-  private readonly transientExecEnvironment: (() => Readonly<Record<string, string>>) | undefined;
+  private readonly transientExecEnvironment:
+    | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>)
+    | undefined;
   private readonly resourcePolicy: OperationResourcePolicy | undefined;
   private readonly resourcePolicySupported: boolean;
   private readonly operationCpuQuotaSupported: boolean;
@@ -709,6 +727,8 @@ export class SelfhostedSession {
   private readonly transactionalFsWriteMachineSupported: boolean;
   private readonly browserControlHttpSupported: boolean;
   private readonly runAsSupported: boolean;
+  /** The runner advertised the per-command GitHub gateway proxy when this session was built. */
+  readonly githubGatewayProxySupported: boolean;
   private readonly defaultOpStream: SelfhostedOpStreamDeps | undefined;
   private readonly connectionInstanceId: string;
   private readonly resolveOperationAdmission:
@@ -787,6 +807,7 @@ export class SelfhostedSession {
     this.transactionalFsWriteMachineSupported = deps.transactionalFsWriteMachineSupported === true;
     this.browserControlHttpSupported = deps.browserControlHttpSupported === true;
     this.runAsSupported = deps.runAsSupported === true;
+    this.githubGatewayProxySupported = deps.githubGatewayProxySupported === true;
     this.defaultOpStream = deps.opStream;
     this.connectionInstanceId = deps.connectionInstanceId;
     this.resolveOperationAdmission = deps.resolveOperationAdmission;
@@ -818,17 +839,18 @@ export class SelfhostedSession {
             transactionalFsWriteMachineSupported: this.transactionalFsWriteMachineSupported,
             browserControlHttpSupported: this.browserControlHttpSupported,
             runAsSupported: this.runAsSupported,
+            githubGatewayProxySupported: this.githubGatewayProxySupported,
           })
         : undefined;
     // A valid Manifest whose root is the machine's actual effective root. There
     // is no virtual /workspace alias and no path translation layer. `environment`
     // is the run's declared
     // sandbox environment — the SAME object the worker turn threads into the agent's
-    // TARGET manifest — so the SDK's per-turn provided-session delta
-    // (validateNoEnvironmentDelta) finds NO mismatch. `entries: {}` because the
+    // TARGET manifest — so the agent's manifest describes this session (the SDK no
+    // longer refuses a run over an environment difference). `entries: {}` because the
     // selfhosted machine already owns its filesystem (no SDK materialization; exec
     // routes over NATS). Omitted env (the negotiation-only / test path) defaults to
-    // `{}` — no turn manifest is applied there, so there is no delta to validate.
+    // `{}` — no turn manifest is applied there.
     this.state = {
       agentId: deps.agentId,
       instanceId: deps.agentId,
@@ -889,6 +911,7 @@ export class SelfhostedSession {
     transactionalFsWriteMachineSupported: boolean;
     browserControlHttpSupported: boolean;
     runAsSupported: boolean;
+    githubGatewayProxySupported: boolean;
     controlWorkspaceId: string;
     connectionInstanceId: string;
     subject: string;
@@ -913,6 +936,7 @@ export class SelfhostedSession {
         transactionalFsWriteMachineSupported: this.transactionalFsWriteMachineSupported,
         browserControlHttpSupported: this.browserControlHttpSupported,
         runAsSupported: this.runAsSupported,
+        githubGatewayProxySupported: this.githubGatewayProxySupported,
       };
     }
 
@@ -951,6 +975,7 @@ export class SelfhostedSession {
       transactionalFsWriteMachineSupported: resolved.transactionalFsWriteMachineSupported === true,
       browserControlHttpSupported: resolved.browserControlHttpSupported === true,
       runAsSupported: resolved.runAsSupported === true,
+      githubGatewayProxySupported: resolved.githubGatewayProxySupported === true,
     };
   }
 
@@ -1328,6 +1353,22 @@ export class SelfhostedSession {
     // Mint once before local preflight so a proven refusal can settle exactly
     // this command's turn registration, including SDK-rendered error paths.
     const opId = nextDurableOpId() ?? `anon_${crypto.randomUUID()}`;
+    const stopping = new AbortController();
+    this.commandsStopping.set(opId, stopping);
+    try {
+      return await this.execAdmitted(args, allowBackground, stdin, opId, stopping.signal);
+    } finally {
+      if (this.commandsStopping.get(opId) === stopping) this.commandsStopping.delete(opId);
+    }
+  }
+
+  private async execAdmitted(
+    args: SelfhostedExecArgs,
+    allowBackground: boolean,
+    stdin: Uint8Array,
+    opId: string,
+    stopped: AbortSignal,
+  ): Promise<SelfhostedExecResult> {
     let admission: Awaited<ReturnType<SelfhostedSession["admitCommand"]>>;
     let execReq: ExecRequest;
     let opStreamClient: OpStreamExecClient | undefined;
@@ -1347,9 +1388,15 @@ export class SelfhostedSession {
     for (let readmissions = 0; ; readmissions += 1) {
       let executionTimeoutMs = 0;
       try {
+        // Stopped before this (re-)admission: never started.
+        if (stopped.aborted) throw commandCancelledBeforeStart();
         // Admission is the only mutable-policy read. Everything below retains
         // its exact connection/capability/policy snapshot through completion.
-        admission = await beforeExecDeadline(this.admitCommand(), deadlineAt, expired);
+        admission = await beforeExecDeadline(
+          untilStopped(this.admitCommand(), stopped),
+          deadlineAt,
+          expired,
+        );
         const requestedShell = args.shell?.trim();
         // Secret references (design §10.3, connected machines): splice in the
         // machine's dialect and deliver the values natively in ExecRequest.env.
@@ -1369,6 +1416,35 @@ export class SelfhostedSession {
         const commandText = secret?.command ?? args.cmd;
         const spliced = secret?.shell != null;
         const shell = secret?.shell ?? requestedShell;
+        // Attempt-local values (the Codemode bearer, the person's Git broker
+        // credentials) may be prepared on demand. They only enrich the
+        // command: a provider failure runs it without them. Waiting for them
+        // counts against the command's deadline and ends if it is stopped.
+        const transientEnv = this.transientExecEnvironment
+          ? await beforeExecDeadline(
+              untilStopped(
+                Promise.resolve()
+                  .then(() => this.transientExecEnvironment!())
+                  .catch((): Readonly<Record<string, string>> => ({})),
+                stopped,
+              ),
+              deadlineAt,
+              expired,
+            )
+          : {};
+        if (deadlineAt > 0) {
+          executionTimeoutMs = deadlineAt - Date.now();
+          if (executionTimeoutMs <= 0) throw expired();
+        }
+        // The person's gh proxy request rides the transient environment; it is
+        // always taken out, and sent only to a runner that advertises it.
+        const gateway = takeGitHubGatewayRequest(transientEnv);
+        // This session told the agent gh acts as the person; a runner that
+        // took over without the proxy must not let gh use the machine's login.
+        const ghWithoutProxy =
+          gateway.proxy !== undefined &&
+          this.githubGatewayProxySupported &&
+          !admission.githubGatewayProxySupported;
         execReq = {
           // An explicit shell is encoded as direct argv so every agent version honors
           // it. With no explicit shell, preserve the existing machine-owned default
@@ -1385,11 +1461,13 @@ export class SelfhostedSession {
           // Only attempt-local values explicitly supplied by the worker cross here;
           // snapshot now so a later renewal cannot mutate an in-flight request.
           // Credential profile variables come first, so Opengeni's own values
-          // win over them and the command's own assignments win over both.
+          // win over them and the command's own assignments win over both;
+          // Git config entries from both layers are kept (see
+          // mergeGitConfigEnvironment).
           env: {
-            ...(secret?.profileEnv ?? {}),
-            ...(this.transientExecEnvironment?.() ?? {}),
+            ...mergeGitConfigEnvironment(secret?.profileEnv ?? {}, gateway.environment),
             ...(secret?.env ?? {}),
+            ...(ghWithoutProxy ? GH_WITHOUT_PROXY_ENVIRONMENT : {}),
           },
           stdin,
           timeoutMs: executionTimeoutMs,
@@ -1397,14 +1475,18 @@ export class SelfhostedSession {
           // keep running the command as their own account unless this session
           // requires run-as. Decided on the exact admission this command uses.
           runAs: this.execRunAs(args.runAs ?? "", admission.runAsSupported),
+          githubGateway: admission.githubGatewayProxySupported ? gateway.proxy : undefined,
         };
         opStreamClient = this.opStreamClientFor(admission);
         if (!opStreamClient) throw execRequiresOpStream();
+        // Stopped while it was still being admitted: never started.
+        if (stopped.aborted) throw commandCancelledBeforeStart();
       } catch (error) {
         // This region has issued no command RPC and registered no live consumer.
-        // This local fact, not the error's code/shape, proves non-dispatch.
+        // This local fact, not the error's code/shape, proves non-dispatch,
+        // and the error carries it on, so a caller may run the command again.
         notifyRemoteOperationNotDispatched(opId);
-        throw error;
+        throw neverSentBeforeDispatch(error);
       }
       try {
         return await this.execViaOpStream(
@@ -1541,6 +1623,8 @@ export class SelfhostedSession {
       },
       cancelExecCommand: async (requestedOpId) => {
         if (requestedOpId !== opId) return false;
+        // Never admitted again after this, should this start prove never sent.
+        this.commandsStopping.get(opId)?.abort();
         await client.cancel(opId);
         return true;
       },
@@ -1945,7 +2029,11 @@ export class SelfhostedSession {
    * deadline rather than claiming the machine is quiescent.
    */
   async cancelExecCommand(opId: string): Promise<boolean> {
-    const client = this.inFlightOpStreamClients.get(opId) ?? this.defaultOpStreamClient;
+    // A command still being admitted, or one whose start may yet reach no
+    // agent and be admitted again, is never started after this.
+    this.commandsStopping.get(opId)?.abort();
+    const inFlight = this.inFlightOpStreamClients.get(opId);
+    const client = inFlight ?? this.defaultOpStreamClient;
     if (!client) return false;
     await client.cancel(opId);
     return true;
@@ -2858,7 +2946,9 @@ export class SelfhostedSandboxClient {
   private readonly timeoutMs: number | undefined;
   private readonly execTimeoutMs: number | undefined;
   private readonly environment: Record<string, string> | undefined;
-  private readonly transientExecEnvironment: (() => Readonly<Record<string, string>>) | undefined;
+  private readonly transientExecEnvironment:
+    | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>)
+    | undefined;
   private readonly workspaceRoot: string;
   private readonly operationResourcePolicy: SelfhostedOperationResourcePolicy | undefined;
   private readonly operationResourcePolicySupported: boolean | undefined;
@@ -2867,6 +2957,7 @@ export class SelfhostedSandboxClient {
   private readonly transactionalFsWriteMachineSupported: boolean | undefined;
   private readonly browserControlHttpSupported: boolean | undefined;
   private readonly runAsSupported: boolean | undefined;
+  private readonly githubGatewayProxySupported: boolean | undefined;
   private readonly resolveOperationAdmission:
     | (() => Promise<SelfhostedOperationAdmission | null>)
     | undefined;
@@ -2912,18 +3003,21 @@ export class SelfhostedSandboxClient {
     transactionalFsWriteMachineSupported?: boolean;
     browserControlHttpSupported?: boolean;
     runAsSupported?: boolean;
+    githubGatewayProxySupported?: boolean;
     resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
     adoptBackgroundCommand?: SelfhostedSessionDeps["adoptBackgroundCommand"];
     abandonCommand?: SelfhostedSessionDeps["abandonCommand"];
     settleBackgroundCommand?: SelfhostedSessionDeps["settleBackgroundCommand"];
     captureBackgroundCommandOutput?: SelfhostedSessionDeps["captureBackgroundCommandOutput"];
     /** The run's declared sandbox environment, threaded into every bound session's
-     *  `state.manifest.environment` so the SDK's per-turn manifest-env delta is
-     *  empty (validateNoEnvironmentDelta). See SelfhostedSessionDeps.environment.
+     *  `state.manifest.environment` so the agent's manifest describes the bound
+     *  session. See SelfhostedSessionDeps.environment.
      *  Omitted → `{}` (the negotiation-only path; no turn manifest is applied). */
     environment?: Record<string, string>;
     /** Attempt-local child-process environment; never persisted or manifested. */
-    transientExecEnvironment?: () => Readonly<Record<string, string>>;
+    transientExecEnvironment?: () =>
+      | Readonly<Record<string, string>>
+      | Promise<Readonly<Record<string, string>>>;
     /** The per-op observer threaded into every bound session (out-of-band telemetry). */
     onOp?: SelfhostedOpObserver;
     /** The op-stream exec transport threaded into every bound session (present
@@ -2948,6 +3042,7 @@ export class SelfhostedSandboxClient {
     this.transactionalFsWriteMachineSupported = opts.transactionalFsWriteMachineSupported;
     this.browserControlHttpSupported = opts.browserControlHttpSupported;
     this.runAsSupported = opts.runAsSupported;
+    this.githubGatewayProxySupported = opts.githubGatewayProxySupported;
     this.resolveOperationAdmission = opts.resolveOperationAdmission;
     this.adoptBackgroundCommand = opts.adoptBackgroundCommand;
     this.abandonCommand = opts.abandonCommand;
@@ -2996,6 +3091,7 @@ export class SelfhostedSandboxClient {
       transactionalFsWriteMachineSupported: this.transactionalFsWriteMachineSupported === true,
       browserControlHttpSupported: this.browserControlHttpSupported === true,
       runAsSupported: this.runAsSupported === true,
+      githubGatewayProxySupported: this.githubGatewayProxySupported === true,
       ...(this.resolveOperationAdmission !== undefined
         ? { resolveOperationAdmission: this.resolveOperationAdmission }
         : {}),
@@ -3103,7 +3199,9 @@ export interface SelfhostedSessionBuild {
    *  (env-parity; see SelfhostedSessionDeps.environment). */
   environment?: Record<string, string>;
   /** Attempt-local child-process values; see SelfhostedSessionDeps. */
-  transientExecEnvironment?: () => Readonly<Record<string, string>>;
+  transientExecEnvironment?: () =>
+    | Readonly<Record<string, string>>
+    | Promise<Readonly<Record<string, string>>>;
   /** The control-op timeout (ping/fs/desktop/pty). Absent ⇒ the 30s default. */
   timeoutMs?: number;
   /** The exec process deadline, distinct from `timeoutMs`. 0 = none; absence
@@ -3122,6 +3220,8 @@ export interface SelfhostedSessionBuild {
   browserControlHttpSupported?: boolean;
   /** Exact live runner capability for per-request run-as. */
   runAsSupported?: boolean;
+  /** Exact live runner capability for the per-command GitHub gateway proxy. */
+  githubGatewayProxySupported?: boolean;
   /** Live last-boundary operation admission resolver; see SelfhostedSessionDeps. */
   resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
   adoptBackgroundCommand?: SelfhostedSessionDeps["adoptBackgroundCommand"];
@@ -3182,6 +3282,7 @@ export async function buildSelfhostedBackendSession(
     transactionalFsWriteMachineSupported: deps.transactionalFsWriteMachineSupported === true,
     browserControlHttpSupported: deps.browserControlHttpSupported === true,
     runAsSupported: deps.runAsSupported === true,
+    githubGatewayProxySupported: deps.githubGatewayProxySupported === true,
     ...(deps.resolveOperationAdmission !== undefined
       ? { resolveOperationAdmission: deps.resolveOperationAdmission }
       : {}),
@@ -3265,6 +3366,38 @@ function execResultToChannelA(res: ExecResponse, execDeadlineMs: number): Selfho
   };
 }
 
+/** The same refusal the runner's tombstone gives (`OpTombstonedError`), for a
+ *  command cancelled before any agent was sent its start: the agent the
+ *  cancel reached may not be the one it would have started on. */
+function commandCancelledBeforeStart(): SelfhostedControlError {
+  return new SelfhostedControlError({
+    message: "The command was cancelled before the machine admitted it.",
+    code: ErrorCode.ERROR_CODE_TIMEOUT,
+    reason: null,
+    retryable: false,
+    detail: { cancelled: "true" },
+  });
+}
+
+/** `work`, unless the command is stopped first. */
+async function untilStopped<T>(work: Promise<T>, stopped: AbortSignal): Promise<T> {
+  if (stopped.aborted) {
+    void work.catch(() => {});
+    throw commandCancelledBeforeStart();
+  }
+  let onAbort: (() => void) | undefined;
+  const abort = new Promise<never>((_, reject) => {
+    onAbort = () => reject(commandCancelledBeforeStart());
+    stopped.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, abort]);
+  } finally {
+    if (onAbort) stopped.removeEventListener("abort", onAbort);
+    void work.catch(() => {});
+  }
+}
+
 function execRequiresOpStream(cause?: OpStreamUnavailableError): SelfhostedControlError {
   const runnerUpgrade = cause?.unavailableKind === "runner" || cause === undefined;
   return new SelfhostedControlError({
@@ -3329,6 +3462,35 @@ function mediaTypeFromPath(path: string): string | undefined {
   if (p.endsWith(".tif") || p.endsWith(".tiff")) return "image/tiff";
   if (p.endsWith(".svg") || p.endsWith(".svgz")) return "image/svg+xml";
   return undefined;
+}
+
+/** A command's failure before its start was sent anywhere (its admission
+ *  timed out waiting for the box's agent, its deadline passed): it says the
+ *  command never reached the machine. Stop keeps the runner's tombstone
+ *  shape, which does not. */
+function neverSentBeforeDispatch(error: unknown): unknown {
+  if (
+    !(error instanceof SelfhostedControlError) ||
+    error.neverSent ||
+    error.detail.cancelled === "true"
+  ) {
+    return error;
+  }
+  return new SelfhostedControlError({
+    message: error.message,
+    code: error.code,
+    reason: error.reason,
+    retryable: error.retryable,
+    fenced: error.fenced,
+    draining: error.draining,
+    agentOffline: error.agentOffline,
+    osNotFound: error.osNotFound,
+    payloadTooLarge: error.payloadTooLarge,
+    neverSent: true,
+    connectionReplaced: error.connectionReplaced,
+    controlRequestId: error.controlRequestId,
+    detail: error.detail,
+  });
 }
 
 /** The same error with `extra` added to its detail. */

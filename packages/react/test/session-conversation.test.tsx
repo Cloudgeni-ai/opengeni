@@ -97,6 +97,81 @@ test("an embedded existing chat loads history and live events and prepares an ed
   }
 });
 
+test("an embedded local draft sends a plain message without touching the server draft", async () => {
+  const draftCalls: string[] = [];
+  const sends = jest.fn();
+  const recalls = jest.fn();
+  const draftRoute = (route: string) => async () => {
+    draftCalls.push(route);
+    throw new Error("A local draft must not use the server draft");
+  };
+  const client = fakeClient({
+    getSession: async () =>
+      ({
+        id: SESSION_ID,
+        status: "idle",
+        model: "chat-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+      }) as never,
+    getQueue: async () => ({ items: [], pendingInputs: [] }) as never,
+    listHumanInputRequests: async () => [],
+    getComposerDraft: draftRoute("read"),
+    saveComposerDraft: draftRoute("save"),
+    submitComposerDraft: draftRoute("submit"),
+    sendMessage: async (workspaceId, sessionId, input) => {
+      if (typeof input === "string") throw new Error("Expected a structured input");
+      sends(input);
+      return {
+        id: crypto.randomUUID(),
+        workspaceId,
+        sessionId,
+        sequence: 1,
+        type: "user.message",
+        payload: { text: input.text },
+        occurredAt: new Date().toISOString(),
+      };
+    },
+  });
+  const text = "Draft only for this view";
+  const view = await renderComponent(
+    <SessionConversation
+      client={client}
+      workspaceId={WORKSPACE_ID}
+      sessionId={SESSION_ID}
+      modelPicker={false}
+      chromeProps={{ queueReadOnly: true }}
+      composerProps={{ queuedRecall: { available: true, turnId: null, recall: recalls } }}
+      composerOptions={{ draftPersistence: "local", initialDraft: { text } }}
+    />,
+  );
+  try {
+    expect(view.container.querySelector("textarea")?.value).toBe(text);
+    await flush(800);
+    expect(draftCalls).toEqual([]);
+    const send = view.container.querySelector<HTMLButtonElement>(
+      'button[data-analytics-action="send"]',
+    );
+    expect(send).not.toBeNull();
+    expect(send?.disabled).toBe(false);
+    await actRun(() => send?.click());
+    await waitFor(() => sends.mock.calls.length === 1, "Plain message was not sent");
+    expect(sends.mock.calls[0]?.[0]).toMatchObject({ text });
+    expect(sends.mock.calls[0]?.[0]).not.toHaveProperty("expectedDraftRevision");
+    expect(sends.mock.calls[0]?.[0]).not.toHaveProperty("model");
+    const input = view.container.querySelector("textarea")!;
+    expect(input.value).toBe("");
+    await actRun(() => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
+    expect(recalls).not.toHaveBeenCalled();
+    expect(draftCalls).toEqual([]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("computer offers use the embedding product's app flow", async () => {
   const client = fakeClient({
     listEvents: async () => [
@@ -141,10 +216,26 @@ test("computer offers use the embedding product's app flow", async () => {
     />,
   );
   await waitFor(
-    () => Boolean(view.container.querySelector('a[href="acme://connect?destination=current"]')),
+    () => Boolean(view.container.querySelector('a[href="https://example.com/download"]')),
     "The product's computer flow did not render",
   );
   expect(view.container.textContent).toContain("Download Acme");
+  // One step at a time: the app link shows once the download and install steps are done.
+  expect(view.container.querySelector('a[href="acme://connect?destination=current"]')).toBeNull();
+  const download = view.container.querySelector<HTMLAnchorElement>(
+    'a[href="https://example.com/download"]',
+  )!;
+  download.addEventListener("click", (event) => event.preventDefault());
+  await actRun(() => download.click());
+  const installed = [...view.container.querySelectorAll("button")].find(
+    (candidate) => candidate.textContent === "It's installed",
+  );
+  expect(installed).toBeDefined();
+  await actRun(() => installed!.click());
+  await waitFor(
+    () => Boolean(view.container.querySelector('a[href="acme://connect?destination=current"]')),
+    "The product's open-app step did not render",
+  );
   expect(view.container.textContent).not.toContain("curl");
   expect(view.container.querySelector('a[href*="app.opengeni.ai"]')).toBeNull();
   await view.unmount();
@@ -339,7 +430,7 @@ for (const mode of [
       );
       if (mode === "pending") {
         const queueButton = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find(
-          (button) => button.textContent?.includes("1 queued"),
+          (button) => button.textContent?.includes("1\u00a0queued"),
         );
         if (queueButton?.getAttribute("aria-expanded") === "true")
           await actRun(() => queueButton.click());
@@ -659,9 +750,9 @@ test("complete conversation loads queue and provides queue actions beside compos
     const surface = view.container.querySelector("[data-og-conversation]");
     expect(surface?.classList.contains("bg-og-bg")).toBe(true);
     expect(surface?.classList.contains("text-og-fg")).toBe(true);
-    expect(view.container.textContent).toContain("2 queued");
+    expect(view.container.textContent).toContain("2\u00a0queued");
     const button = [...view.container.querySelectorAll("button")].find((node) =>
-      node.textContent?.includes("2 queued"),
+      node.textContent?.includes("2\u00a0queued"),
     );
     expect(button).toBeDefined();
     if (button!.getAttribute("aria-expanded") !== "true") {

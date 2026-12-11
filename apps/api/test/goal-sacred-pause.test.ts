@@ -38,6 +38,7 @@ mock.module("@opengeni/db", () => ({
 }));
 
 const { assertGoalReactivationAllowed, isHumanDirectedTurn } = await import("../src/mcp/server");
+const { isToolRefusal } = await import("../src/mcp/tool-refusal");
 
 const deps = { db: fakeDb } as any;
 
@@ -67,6 +68,11 @@ describe("assertGoalReactivationAllowed (sacred user pause, by caller identity)"
     await expect(assertGoalReactivationAllowed(deps, "ws", "session-1", "caller")).rejects.toThrow(
       /paused by the user/,
     );
+    // A designed refusal, so the call is recorded as rejected, not as a failure.
+    const refusal = await assertGoalReactivationAllowed(deps, "ws", "session-1", "caller").catch(
+      (error: unknown) => error,
+    );
+    expect(isToolRefusal(refusal)).toBe(true);
   });
 
   test("ALLOWS when the CALLER is a genuine user turn (user re-directs)", async () => {

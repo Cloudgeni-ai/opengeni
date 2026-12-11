@@ -41,6 +41,7 @@ test("SUB-WAIT-05: a capacity wait that cannot be armed becomes an explicit, sec
       code: provider + "_capacity_wait_unavailable",
       retryable: true,
       recovery: "user_message",
+      recoveryHint: "automatic",
     });
     expect(JSON.stringify(failure)).not.toContain("private-row-identifier");
   }

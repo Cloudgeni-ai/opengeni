@@ -39,6 +39,7 @@ const accounts: string[] = [];
 let organizationId = "";
 let otherOrganizationId = "";
 const membershipIds = new Map<string, string>();
+const productUserSubject = `external_user:${crypto.randomUUID()}`;
 
 async function person(name: string): Promise<Person> {
   const userId = `member-names-${crypto.randomUUID()}`;
@@ -134,7 +135,7 @@ beforeAll(async () => {
   await join(organizationId, suspended.subjectId, "member", "suspended");
   await join(organizationId, revoked.subjectId, "member", "revoked");
   // A product's user and a service are members too, but never people here.
-  await join(organizationId, `external_user:${crypto.randomUUID()}`, "member");
+  membershipIds.set("product-user", await join(organizationId, productUserSubject, "member"));
   await join(organizationId, `service:${crypto.randomUUID()}`, "member");
   await join(otherOrganizationId, outsider.subjectId, "owner");
 
@@ -266,5 +267,48 @@ describe("organization member names", () => {
       `http://x/v1/organizations/${organizationId}/member-names`,
     );
     expect(anonymous.status).toBe(401);
+  });
+
+  test("a product's user is never a member: owners find them under product users", async () => {
+    const directory = await app!.request(`http://x/v1/organizations/${organizationId}/members`, {
+      headers: { cookie: `session=${owner.userId}` },
+    });
+    expect(directory.status).toBe(200);
+    const members = ((await directory.json()) as { members: Array<{ subjectId: string }> }).members;
+    expect(members.map((entry) => entry.subjectId)).not.toContain(productUserSubject);
+    expect(members.some((entry) => entry.subjectId.startsWith("external_user:"))).toBe(false);
+
+    for (const who of [owner, admin]) {
+      const response = await app!.request(
+        `http://x/v1/organizations/${organizationId}/product-users`,
+        { headers: { cookie: `session=${who.userId}` } },
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as {
+        productUsers: Array<{ id: string; subjectId: string }>;
+        nextCursor: string | null;
+        total: number;
+      };
+      expect(body.total).toBe(1);
+      expect(body.nextCursor).toBeNull();
+      expect(body.productUsers.map((entry) => [entry.id, entry.subjectId])).toEqual([
+        [membershipIds.get("product-user"), productUserSubject],
+      ]);
+    }
+    // Members and outsiders can't list them; a forged page link is refused.
+    for (const [who, accountId] of [
+      [member, organizationId],
+      [outsider, organizationId],
+    ] as const) {
+      const refused = await app!.request(`http://x/v1/organizations/${accountId}/product-users`, {
+        headers: { cookie: `session=${who.userId}` },
+      });
+      expect(refused.status).toBe(403);
+    }
+    const forged = await app!.request(
+      `http://x/v1/organizations/${organizationId}/product-users?cursor=not-a-cursor`,
+      { headers: { cookie: `session=${owner.userId}` } },
+    );
+    expect(forged.status).toBe(422);
   });
 });

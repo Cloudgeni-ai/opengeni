@@ -1,5 +1,202 @@
 # @opengeni/browserd
 
+## 0.4.77
+
+### Patch Changes
+
+- @opengeni/contracts@6.51.1
+- @opengeni/interaction@6.51.1
+
+## 0.4.76
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/interaction@6.51.0
+
+## 0.4.75
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/interaction@6.50.0
+
+## 0.4.74
+
+### Patch Changes
+
+- 078b785: Managed Linux browsers now get their own network namespace on machines without pasta installed. The Linux agent ships a static pasta (passt release 2026_12_04.a39d958 plus three patches in `agent/vendor/pasta`, built reproducibly by `scripts/build-static-pasta.sh`), writes it out beside browserd and passes it as `OPENGENI_BROWSERD_PASTA_BINARY`; browserd prefers it over a system pasta. Before, those machines fell back to the shared network, where a container or VPN interface coming or going made Chrome cancel requests in flight with `ERR_NETWORK_CHANGED`. The patches forward each host loopback port only on the address families the host listens on (which the launch probe requires, and stock pasta fails), cut an idle pasta from about 12 MB to about 4 MB of memory, and scan for host listeners with sock_diag instead of reading `/proc/net/tcp` every second (about 0.3% to 0.02% of a core per idle browser).
+- Updated dependencies [b628998]
+- Updated dependencies [2e865cf]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [290c776]
+  - @opengeni/contracts@6.49.0
+  - @opengeni/interaction@6.49.0
+
+## 0.4.73
+
+### Patch Changes
+
+- Updated dependencies [0c0b9a0]
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [424ac05]
+- Updated dependencies [c5a00a6]
+- Updated dependencies [de9c5ad]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [b0080ef]
+- Updated dependencies [92930e6]
+- Updated dependencies [66a28db]
+- Updated dependencies [5d37061]
+- Updated dependencies [17e669e]
+- Updated dependencies [845d1f0]
+- Updated dependencies [57b4c48]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [b5244bb]
+- Updated dependencies [9c839d3]
+- Updated dependencies [580f8b7]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [9737669]
+- Updated dependencies [8397eb4]
+- Updated dependencies [3b66823]
+- Updated dependencies [b68265e]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [b623a30]
+- Updated dependencies [3d4986c]
+  - @opengeni/contracts@6.48.0
+  - @opengeni/interaction@6.48.0
+
+## 0.4.72
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/interaction@6.47.0
+
+## 0.4.71
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/interaction@6.46.1
+
+## 0.4.70
+
+### Patch Changes
+
+- e512907: A computer-use batch that fills a field and then presses a button or key now checks the field before that press. Before, a text, number or date field, a checkbox or a switch was only checked when nothing that could submit the form came after it in the batch, so "fill the email, press Continue" went ahead even when the app had thrown the value away. Safari does this on React sign-in forms. The batch now reads the window right before the first press or key that follows such a write. If the write did not take, the batch stops there with "Action N of the batch ran, but the text field … still reads …. The batch stopped there", and the press is never sent. If it took, the remaining steps continue on the same elements in the new reading. A checkbox or switch is now also checked when only other fields are filled after it.
+- d93ffd4: An accessibility state too long to keep whole now ends in "…". A state holds at most 128 characters, and a longer one, such as the `url=` of a page or link with a long address, was cut without any mark. It then looked like a complete value, and a cut address copied from it led to a page that does not exist. The page's exact address stays available from the tab's own metadata.
+- 84ffd17: A navigate to a URL the browser saves as a file now completes, with the tab kept on its page and the file among the session's downloads, instead of failing with net::ERR_ABORTED.
+- 0805334: A navigation that the browser cancels because the machine's network changed (`net::ERR_NETWORK_CHANGED`) now loads once more, as the browser's own error page would, instead of leaving the tab on the error page with an unknown outcome. On Linux, Chromium cancels loads that are still connecting whenever any interface gains or loses an address, which includes a container's bridge or veth starting or stopping on the machine. A second network change during the reload still fails the navigation as before.
+- b9f59f6: A browser opened on a first page whose server never answers (for example a sign-in redirect whose next hop hangs) now opens on the browser's timed-out error page, with the notice "initialUrl did not load (net::ERR_TIMED_OUT)", instead of failing to start after 20 seconds. The tab can be used, navigated or closed at once, as when the first page fails to load for any other reason.
+- 37b5b8c: A managed browser no longer runs until the machine reboots when no controller takes it over. A browser handed off at shutdown, or left behind by a controller that was killed, now exits on its own once its lease lapses: when its successor would have stopped it as idle, or about twelve minutes after its controller last renewed it. A successor that adopts the browser renews the lease and keeps its live tabs as before. Isolated Linux desktops and Lightpanda servers left by a killed controller now stop the same way, and on Windows a managed browser now exits with its controller.
+- 1073c25: Resuming a browser from its checkpoint no longer fails when a saved tab's website does not answer: the tab is kept on the browser's own timed-out error page with its URL, like a saved tab whose host is unreachable. Tabs the browser reopens from its last session are loaded on first use instead of being reported as crashed. Managed Chromium no longer reloads an error page by itself, which re-asked a silent website and held every read of the tab until the read timed out as "not responding".
+- e512907: Observing a computer window whose picture cannot be taken (for example while a dialog sticks out past it) now returns its elements with a note saying why there is no screenshot, instead of failing the whole observation. A window that cannot be read even when tried again is refused with its own explanation instead of a generic "workspace temporarily unavailable — retry".
+- e512907: A computer action's result now names the frame of the screenshot last shown, not the capture the action took to send its input. A click captures the window at full size and returns no image of it, while a screenshot is usually scaled down, so a second click sent on the frame named in the first click's result, with the pixels of the screenshot the agent was looking at, landed somewhere else (on a Simulator window shown at 360x768 but 444x948 natively, about 30 pixels off). Observations and results now name only frames an image was returned for. Pointer input still scales into the latest capture as before.
+- 6994940: A computer-use batch whose first action types right after a pointer click now types at that click's point when no field shows keyboard focus, as a single type action already did. This lets a batch type into screens with no accessibility text fields, such as virtual machine windows and device simulators.
+- 3732797: Computer use builds its CUA worker from the fork rebased on upstream CUA 0.68.0, and the SDK transport is 0.68.0. Windows gets upstream's recent work: running built-in UWP apps such as Calculator are recognised, agent-cursor labels are clearer, element targeting refuses a stale read, and startup errors are logged. Apps the Windows worker launches now get the account's default environment (USERPROFILE, PROGRAMFILES and the rest), so apps that look up their config directories, such as a browser's native messaging hosts, work. The fork's own macOS fixes, run_steps batching and caller names and avatars on agent cursors are kept. The bundled desktop tool catalogs are regenerated from the new worker. Upstream's escalate_session and get_session_state are gone; computer use never called them. On macOS, desktop-scope text typed into a frontmost app that forwards key codes to a guest (a virtual machine window, Screen Sharing, the iOS Simulator, iPhone Mirroring) now goes out as physical keys, instead of arriving as repeated "a".
+- e512907: A keyboard shortcut that opens a window on macOS, such as cmd+n, now returns that window's observation. CUA runs the shortcut as the menu command behind it, which confirms nothing and opens the window only after it returns, so the result used to show the old window unchanged and say the input may not have taken effect. When a key press comes back unconfirmed and its window reads as before, the backend now waits up to 600 ms for a new window of the same app. If exactly one appears, and it is not a sheet, the action reports that it opened that window. Two new windows, another app's window, or a press that changed its own window keep the original target.
+- e512907: A Mac window that macOS shows on screen but accessibility does not (some system prompts and panels) is now read from its screenshot, with no elements, instead of failing the observation as a stale target. Background input to it is still refused, since it could reach another window of the app, and the refusal now says the window is on screen and what to do instead, rather than claiming the window is no longer on screen.
+- Updated dependencies [6e8b232]
+- Updated dependencies [9b610ba]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [d3122ae]
+- Updated dependencies [163a701]
+- Updated dependencies [03f8484]
+- Updated dependencies [1ebd49e]
+- Updated dependencies [ab466be]
+- Updated dependencies [12bfd00]
+- Updated dependencies [641c896]
+- Updated dependencies [92a123a]
+- Updated dependencies [133c183]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [140d90c]
+- Updated dependencies [8d971d0]
+- Updated dependencies [1cb7489]
+- Updated dependencies [d6727ef]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+- Updated dependencies [e18c080]
+- Updated dependencies [9b610ba]
+  - @opengeni/contracts@6.46.0
+  - @opengeni/interaction@6.46.0
+
+## 0.4.69
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/interaction@6.45.1
+
+## 0.4.68
+
+### Patch Changes
+
+- ec7ba6a: On macOS, the first reading of a Chromium-based app's window (Chrome, Edge, Electron apps) is now read again until two readings agree, for up to 5 seconds, before it is returned. Chromium builds its page accessibility only once something first reads the app and keeps rebuilding it for a few seconds; a page element pressed in that time reported the press delivered while the page never acted on it. Each app process pays this once; other apps and later readings are read once, as before.
+- 25f7924: Typing into a Tart virtual machine window now reaches the guest as the typed text. The CUA driver sent each character as a Unicode payload on the A key, which Tart passes to the guest as the key itself, so text arrived as a row of "a" while the receipt counted every character as sent. The pinned driver now types into Tart as physical US-keyboard keys, as it already did for Screen Sharing, the iOS Simulator and UTM, and every forwarded modifier carries its left key's device bit, which Tart reads instead of the general Shift or Control flag.
+- e425750: Typing with mode "keys" now sends key events at least 15 ms apart, Shift included. Remote-desktop viewers forward each key at once, and a remote side such as QEMU's VNC server takes one key event per 10 ms and drops events past its queue limit, so long typed lines arrived late and with characters missing.
+- Updated dependencies [f62bc67]
+  - @opengeni/contracts@6.45.0
+  - @opengeni/interaction@6.45.0
+
+## 0.4.67
+
+### Patch Changes
+
+- b7e880b: A browser fill replaces the field text in one edit, as typing over a selection does, so a field that refills itself when empty (a quantity that falls back to 1) ends up with the requested value instead of the old digit in front of it. An empty fill still clears the field.
+- 1a8b5c1: A click on an element its own container draws a transparent layer over (a shop's variant swatch whose `::after` selection ring covers its image) now lands, as a person's click does, instead of being refused as "only its own container is at its center, where it is clipped or hidden". The container's `::before` or `::after` must be on top with the element showing under it at that point; a layer fixed over the whole window, such as a loading mask, is still refused.
+- 5c2be2e: Clicking a login field in a person's own Chrome while a password manager shows its inline menu works reliably again: browserd now reads the extension's recorded events before dropping a tab whose debugging Chrome ended, so the click is finished on the new attachment instead of coming back as an unknown outcome. A page read whose attachment changes mid-read now reads again instead of failing with "Browser tab attachment changed"; an action that already sent input in that case reports an unknown outcome rather than `target_stale`. A background tab's first draw before input gets up to 10 s in total, so a slow answer on a busy machine no longer fails as a tab that "has not drawn its page".
+- Updated dependencies [639ec54]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [da4e39d]
+- Updated dependencies [0a255a8]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [e2ede0b]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/interaction@6.44.0
+
+## 0.4.66
+
+### Patch Changes
+
+- 8d1025e: The live browser view gets about ten frames a second again instead of about five. The frame stream waited a full 100 ms after each capture finished, and skipped a round whenever its own last frame was under 100 ms old, so a capture that took about 100 ms halved the rate. The period now runs from when the last round started, and only a frame from elsewhere (such as the refresh after an action) skips a round.
+- c8bf6d7: A machine at its limit of computer sessions now makes room for a new one by ending its least recently used session on the machine's own screen that has been unused for at least three minutes and has no action running. Such a session holds no state of its own, and the server opens it again on its next request. Before, sessions from chats that had finished were never ended, so after enough chats the machine refused every new computer session with `capacity_exhausted` until the machine agent restarted. Isolated virtual seats, which own their display and apps, are never ended this way.
+- 5597839: Typing into a field of an iOS Simulator device (or another app that shows a device's screen, such as Screen Sharing, iPhone Mirroring or UTM) after clicking it now reaches that field. The device's fields are not in the app's accessibility tree, so the CUA driver's focus step at the clicked point either failed ("focus pixel-click ... failed", nothing typed) or left the focus where it was, and the text went into the field focused before. The pinned driver now clicks the point in such an app, which moves the device's focus.
+- b9ab16c: A Windows launch now observes the window the app actually shows. A packaged app such as Calculator leaves its old frame parked off screen after being minimized, and an empty frame for a moment after it closes; launching it again could return that frame, or give up at once because the frame had nothing to read. The launch now looks at shown windows before parked ones, keeps waiting while it has found only parked or empty frames, and waits up to 5 seconds on Windows for the app's frame host to show it.
+- Updated dependencies [bc56bf0]
+- Updated dependencies [240a57e]
+- Updated dependencies [2d054b6]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [047fd2a]
+  - @opengeni/contracts@6.43.0
+  - @opengeni/interaction@6.43.0
+
 ## 0.4.65
 
 ### Patch Changes

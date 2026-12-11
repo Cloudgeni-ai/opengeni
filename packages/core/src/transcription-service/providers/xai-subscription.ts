@@ -1,4 +1,5 @@
 import { type Settings } from "@opengeni/config";
+import { longProviderRequest } from "../../provider-request";
 import type { RecordingTranscriptionProvider } from "../../recording-transcription";
 import {
   requireScope,
@@ -113,19 +114,22 @@ async function sendXaiTranscription(
     new Blob([new Uint8Array(input.audio).buffer], { type: input.mimeType }),
     input.filename,
   );
-  return await fetchImpl(TRANSCRIBE_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "User-Agent": `opengeni/${currentXaiClientVersion()}`,
-      "x-grok-client-version": currentXaiClientVersion(),
-      "x-grok-client-identifier": "opengeni",
-      "x-grok-client-mode": XAI_CLIENT_MODE,
-      "x-grok-session-id": input.requestId,
-    },
-    body: form,
-    ...(input.signal ? { signal: input.signal } : {}),
-  });
+  return await fetchImpl(
+    TRANSCRIBE_URL,
+    longProviderRequest({
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "User-Agent": `opengeni/${currentXaiClientVersion()}`,
+        "x-grok-client-version": currentXaiClientVersion(),
+        "x-grok-client-identifier": "opengeni",
+        "x-grok-client-mode": XAI_CLIENT_MODE,
+        "x-grok-session-id": input.requestId,
+      },
+      body: form,
+      ...(input.signal ? { signal: input.signal } : {}),
+    }),
+  );
 }
 
 export async function isXaiInvalidCredentialResponse(response: Response): Promise<boolean> {

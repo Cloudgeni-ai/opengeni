@@ -28,6 +28,7 @@ import {
   testWorkspaceWebhook,
   updateOrganizationWebhook,
 } from "@opengeni/sdk/workspace-integrations";
+import { listOrganizationWorkspaceNames } from "@/lib/organization-workspace-names";
 
 /**
  * One shape for workspace and organization registrations, so the Developer
@@ -218,11 +219,16 @@ export function organizationIntegrationsApi(
     rotateProviderSecret: async () =>
       (await rotateOrganizationCredentialProviderSecret(client, organizationId)).secret,
     listSharedWorkspaces: async () =>
-      (
-        await client.requestJson<OrganizationAdministrationOverview>(
+      await listOrganizationWorkspaceNames(async ({ cursor, limit, memberLimit }) => {
+        const query = new URLSearchParams({
+          limit: String(limit),
+          memberLimit: String(memberLimit),
+        });
+        if (cursor) query.set("cursor", cursor);
+        return await client.requestJson<OrganizationAdministrationOverview>(
           "GET",
-          `/v1/organizations/${encodeURIComponent(organizationId)}/overview`,
-        )
-      ).workspaces.map(({ id, name }) => ({ id, name })),
+          `/v1/organizations/${encodeURIComponent(organizationId)}/overview?${query.toString()}`,
+        );
+      }),
   };
 }

@@ -76,6 +76,8 @@ export function billingCreditEmail(input: {
   sender: string;
   email: string;
   billingUrl: string;
+  /** The usage view that explains a usage notice; listed before billing. */
+  usageUrl?: string | null;
   organizationName?: string | null;
   /** Non-production label, from billingCreditEnvironmentLabel. */
   environmentLabel?: string | null;
@@ -95,10 +97,20 @@ export function billingCreditEmail(input: {
       `${input.kind === "topup_success" ? "Credits added" : input.kind === "topup_failed" ? "Requested credits" : "Amount"}: ${dollars(input.details.amountMicros)}.`,
     );
   if (input.details.lastHourSpendMicros !== undefined)
-    lines.push(`Spent in the last hour: ${dollars(input.details.lastHourSpendMicros)}.`);
+    lines.push(`Spent in one hour: ${dollars(input.details.lastHourSpendMicros)}.`);
+  if (input.kind === "unusual_spend" && input.details.baselineHourlySpendMicros !== undefined)
+    lines.push(
+      `Busiest hour in the previous 7 days: ${dollars(input.details.baselineHourlySpendMicros)}.`,
+    );
   const workspaces = input.spend?.workspaces ?? [];
   const hours = input.spend?.windowHours ?? 1;
-  const window = hours === 1 ? "the last hour" : `the last ${hours} hours`;
+  // An unusual-spend notice is dated at the end of the hour it reports.
+  const window =
+    input.kind === "unusual_spend"
+      ? "that hour"
+      : hours === 1
+        ? "the last hour"
+        : `the last ${hours} hours`;
   const notes: string[] = [];
   if (input.kind === "topup_failed")
     notes.push(
@@ -128,12 +140,20 @@ export function billingCreditEmail(input: {
     : "";
   const paragraphs = (values: string[]) =>
     values.map((line) => `<p>${escapeHtml(line)}</p>`).join("");
+  const links = [
+    ...(input.usageUrl ? [{ label: "See usage", url: input.usageUrl }] : []),
+    { label: "Manage billing", url: input.billingUrl },
+  ];
   return {
     from: input.sender,
     to: input.email,
     subject: environment ? `[${environment}] ${title}` : title,
-    text: `${[...lines, ...textBreakdown, ...notes].join("\n")}\n\nManage billing: ${input.billingUrl}`,
-    html: `${paragraphs(lines)}${htmlBreakdown}${paragraphs(notes)}<p><a href="${escapeHtml(input.billingUrl)}">Manage billing</a></p>`,
+    text: `${[...lines, ...textBreakdown, ...notes].join("\n")}\n\n${links
+      .map((link) => `${link.label}: ${link.url}`)
+      .join("\n")}`,
+    html: `${paragraphs(lines)}${htmlBreakdown}${paragraphs(notes)}${links
+      .map((link) => `<p><a href="${escapeHtml(link.url)}">${link.label}</a></p>`)
+      .join("")}`,
   };
 }
 
@@ -163,6 +183,7 @@ export async function deliverBillingCreditNotification(input: {
         email,
         sender: input.transport.sender,
         billingUrl: new URL(path, input.appUrl).href,
+        usageUrl: context.usagePath ? new URL(context.usagePath, input.appUrl).href : null,
         organizationName: context.organizationName,
         environmentLabel,
         spend: context.spend,

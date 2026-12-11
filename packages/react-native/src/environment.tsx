@@ -9,6 +9,8 @@ import {
 } from "react";
 import type { NativeLinkAdapter, OpenGeniReactNativeAdapters } from "./adapters";
 import { sha256HexToArrayBuffer } from "./adapters";
+import type { ToolRows } from "@opengeni/react/timeline-model";
+import { NativeToolRowsProvider } from "./timeline/tool-rows";
 
 /**
  * The event a shimmed `window` or `document` listener receives. Web listeners
@@ -130,6 +132,16 @@ interface InstalledEnvironment {
   cleanup(): void;
 }
 
+// The adapters whose primitives are installed right now. A provider whose
+// adapters were just replaced (another account) renders once before its own
+// install; code that reads storage checks this first.
+let installedAdapters: OpenGeniReactNativeAdapters | null = null;
+
+/** True once `adapters` back the installed browser primitives (storage included). */
+export function nativeEnvironmentInstalledFor(adapters: OpenGeniReactNativeAdapters): boolean {
+  return installedAdapters === adapters;
+}
+
 /** Install only the browser-compatible primitives currently read by the official session hooks. */
 export function installOpenGeniReactNativeEnvironment(
   adapters: OpenGeniReactNativeAdapters,
@@ -149,9 +161,9 @@ export function installOpenGeniReactNativeEnvironment(
     setItem: (key: string, value: string) => adapters.persistence.setItem(key, value),
     removeItem: (key: string) => adapters.persistence.removeItem(key),
     clear: () => adapters.persistence.clear(),
-    key: () => null,
+    key: (index: number) => adapters.persistence.keys?.()[index] ?? null,
     get length() {
-      return 0;
+      return adapters.persistence.keys?.().length ?? 0;
     },
   };
 
@@ -177,29 +189,49 @@ export function installOpenGeniReactNativeEnvironment(
   Reflect.set(nativeCrypto, "subtle", nativeSubtle);
   Reflect.set(globals, "crypto", nativeCrypto);
 
-  Reflect.set(nativeWindow, "sessionStorage", sessionStorage);
+  // Defined, not assigned: a host window whose `sessionStorage` is a getter
+  // (a polyfill, a DOM) would otherwise keep its own storage, shared by every
+  // signed-in account.
+  Object.defineProperty(nativeWindow, "sessionStorage", {
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value: sessionStorage,
+  });
   if (typeof Reflect.get(nativeWindow, "setTimeout") !== "function") {
     Reflect.set(nativeWindow, "setTimeout", globalThis.setTimeout.bind(globalThis));
   }
   if (typeof Reflect.get(nativeWindow, "clearTimeout") !== "function") {
     Reflect.set(nativeWindow, "clearTimeout", globalThis.clearTimeout.bind(globalThis));
   }
-  if (typeof Reflect.get(nativeWindow, "addEventListener") !== "function") {
-    Reflect.set(
-      nativeWindow,
-      "addEventListener",
-      (type: string, listener: NativeEventListener | null, options?: NativeListenerOptions) =>
-        windowTarget.addEventListener(type, listener, options),
-    );
-  }
-  if (typeof Reflect.get(nativeWindow, "removeEventListener") !== "function") {
-    Reflect.set(
-      nativeWindow,
-      "removeEventListener",
-      (type: string, listener: NativeEventListener | null) =>
-        windowTarget.removeEventListener(type, listener),
-    );
-  }
+  // Listeners always join this window's own target, which carries the
+  // app's pageshow and the system's online and offline. A host window with an
+  // event target of its own (Expo's runtime has one) keeps getting them too,
+  // for the events it dispatches itself.
+  const hostWindow = isObject(existingWindow) ? existingWindow : globals;
+  const hostAddEventListener: unknown = Reflect.get(nativeWindow, "addEventListener");
+  const hostRemoveEventListener: unknown = Reflect.get(nativeWindow, "removeEventListener");
+  Reflect.set(
+    nativeWindow,
+    "addEventListener",
+    (type: string, listener: NativeEventListener | null, options?: NativeListenerOptions) => {
+      windowTarget.addEventListener(type, listener, options);
+      if (typeof hostAddEventListener === "function") {
+        Reflect.apply(hostAddEventListener, hostWindow, [type, listener, options]);
+      }
+    },
+  );
+  Reflect.set(
+    nativeWindow,
+    "removeEventListener",
+    (type: string, listener: NativeEventListener | null, options?: NativeListenerOptions) => {
+      windowTarget.removeEventListener(type, listener);
+      if (typeof hostRemoveEventListener === "function") {
+        // A capture listener only leaves a real event target with its options.
+        Reflect.apply(hostRemoveEventListener, hostWindow, [type, listener, options]);
+      }
+    },
+  );
   Reflect.set(globals, "window", nativeWindow);
   Reflect.set(globals, "sessionStorage", sessionStorage);
 
@@ -225,10 +257,22 @@ export function installOpenGeniReactNativeEnvironment(
     documentTarget.dispatch("visibilitychange", nativeDocument);
     if (!wasActive && next === "active") windowTarget.dispatch("pageshow", nativeWindow);
   });
+  let online: boolean | null = null;
+  const stopNetwork =
+    adapters.network?.subscribe((next) => {
+      const was = online;
+      online = next;
+      if (next && was !== true) windowTarget.dispatch("online", nativeWindow);
+      if (!next && was !== false) windowTarget.dispatch("offline", nativeWindow);
+    }) ?? (() => undefined);
+
+  installedAdapters = adapters;
 
   return {
     cleanup: () => {
+      if (installedAdapters === adapters) installedAdapters = null;
       unsubscribe();
+      stopNetwork();
       restoreGlobal(globals, "window", nativeWindow, existingWindow);
       restoreGlobal(globals, "sessionStorage", sessionStorage, existingSessionStorage);
       restoreGlobal(globals, "document", nativeDocument, existingDocument);
@@ -307,12 +351,20 @@ export interface OpenGeniReactNativeProviderProps {
   adapters: OpenGeniReactNativeAdapters;
   children: ReactNode;
   loadingFallback?: ReactNode;
+  /**
+   * Whether tool-call rows in the timeline open, as on the web. `"expandable"`
+   * (default) lets a row with details open. `"static"` keeps every tool-call
+   * row a single line that never opens, except a row that shows a failure,
+   * whose body is where the error is, and a row that opens on its result.
+   */
+  toolRows?: ToolRows | undefined;
 }
 
 export function OpenGeniReactNativeProvider({
   adapters,
   children,
   loadingFallback = null,
+  toolRows = "expandable",
 }: OpenGeniReactNativeProviderProps) {
   const [hydrated, setHydrated] = useState(false);
   const [active, setActive] = useState(adapters.lifecycle.currentState() === "active");
@@ -343,7 +395,9 @@ export function OpenGeniReactNativeProvider({
   const value = useMemo(() => ({ adapters, active }), [active, adapters]);
   if (!hydrated) return loadingFallback;
   return (
-    <NativeEnvironmentContext.Provider value={value}>{children}</NativeEnvironmentContext.Provider>
+    <NativeEnvironmentContext.Provider value={value}>
+      <NativeToolRowsProvider value={toolRows}>{children}</NativeToolRowsProvider>
+    </NativeEnvironmentContext.Provider>
   );
 }
 

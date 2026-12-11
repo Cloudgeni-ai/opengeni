@@ -11,6 +11,7 @@ import {
   personalGitHubConnectionNeedsReconnect,
   type PersonalGitHubRepository as PersonalGitHubRepositoryContract,
   type PersonalGitHubRepositoryAccess,
+  personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import {
   getConnectionMetadata,
@@ -412,8 +413,7 @@ export async function checkPersonalGitHubRepositoryAccess(input: {
   if (personalGitHubConnectionNeedsReconnect(connection)) return denied("reconnect_required");
   if (
     connection.status !== "active" ||
-    connection.grantedScopes.length !== 1 ||
-    connection.grantedScopes[0] !== "repo"
+    !personalGitHubTokenScopesAccepted(connection.grantedScopes)
   ) {
     return denied("connection_unavailable");
   }

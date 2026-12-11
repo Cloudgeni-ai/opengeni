@@ -1038,13 +1038,20 @@ export async function aggregateSessionDepth(
               depth: schema.sessions.nestedAgentDepth,
             })
             .from(schema.sessions)
+            .innerJoin(
+              schema.sessionEventCursors,
+              and(
+                eq(schema.sessionEventCursors.workspaceId, schema.sessions.workspaceId),
+                eq(schema.sessionEventCursors.sessionId, schema.sessions.id),
+              ),
+            )
             .where(
               and(
                 eq(schema.sessions.workspaceId, workspaceId),
                 eq(schema.sessions.nestedAgentDepth, deepestDepth),
               ),
             )
-            .orderBy(desc(schema.sessions.updatedAt))
+            .orderBy(desc(schema.sessionEventCursors.activityAt))
             .limit(1)
         : [];
     const [goals] = await scopedDb
@@ -1086,12 +1093,23 @@ export async function listFloorSessions(
         reasoningEffort: schema.sessions.reasoningEffort,
         latencyMode: schema.sessions.latencyMode,
         sandboxBackend: schema.sessions.sandboxBackend,
-        updatedAt: schema.sessions.updatedAt,
+        // The session's activity lives on its event cursor (1878).
+        updatedAt:
+          sql<Date>`coalesce(${schema.sessionEventCursors.activityAt}, ${schema.sessions.updatedAt})`.mapWith(
+            schema.sessions.updatedAt,
+          ),
         createdAt: schema.sessions.createdAt,
       })
       .from(schema.sessions)
+      .innerJoin(
+        schema.sessionEventCursors,
+        and(
+          eq(schema.sessionEventCursors.workspaceId, schema.sessions.workspaceId),
+          eq(schema.sessionEventCursors.sessionId, schema.sessions.id),
+        ),
+      )
       .where(eq(schema.sessions.workspaceId, workspaceId))
-      .orderBy(desc(schema.sessions.updatedAt))
+      .orderBy(desc(schema.sessionEventCursors.activityAt))
       .limit(limit);
     return await withEffectiveSessionPolicy(scopedDb, workspaceId, rows);
   });

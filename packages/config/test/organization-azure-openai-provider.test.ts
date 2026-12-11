@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  assertTurnExecutionPolicyMatchesConfigV1,
   configuredModels,
   configuredProviders,
   getSettings,
@@ -206,6 +207,109 @@ describe("organization Azure OpenAI rail", () => {
 
   test("the organization id is never paid in credits, even against base settings", () => {
     expect(policyChargesCreditsForModel(base(), MODEL_ID)).toBe(false);
+  });
+
+  test("a deployment priced as a reviewed GPT model takes its image input and structured output", () => {
+    const settings = base();
+    const models = configuredModels(
+      withOrganizationAzureOpenAICatalogProvider(settings, {
+        endpoint: ENDPOINT,
+        models: [
+          { upstreamModelId: "captions", listPricingModelId: "gpt-6-luna" },
+          { upstreamModelId: "plain" },
+          { upstreamModelId: "priced-other", listPricingModelId: "claude-haiku-5-5" },
+          {
+            upstreamModelId: "own-rate",
+            listPricing: {
+              inputMicrosPerMillionTokens: 1,
+              cachedInputMicrosPerMillionTokens: 1,
+              outputMicrosPerMillionTokens: 1,
+            },
+          },
+        ] as never,
+      }),
+    );
+    const byDeployment = (deployment: string) =>
+      models.find(
+        (model) => model.id === `${ORGANIZATION_AZURE_OPENAI_MODEL_ID_PREFIX}${deployment}`,
+      )!.capabilities;
+    const reviewed = byDeployment("captions");
+    expect(reviewed.inputModalities).toEqual(["text", "image"]);
+    expect(reviewed.structuredOutput).toEqual({ upstream: "supported", runnable: true });
+    const plain = byDeployment("plain");
+    expect(reviewed).toEqual({
+      ...plain,
+      inputModalities: reviewed.inputModalities,
+      structuredOutput: reviewed.structuredOutput,
+    });
+    // No basis, a basis outside the reviewed GPT families, or an explicit
+    // rate: the conservative text-only declaration stays.
+    for (const deployment of ["plain", "priced-other", "own-rate"]) {
+      expect(byDeployment(deployment).inputModalities).toEqual(["text"]);
+      expect(byDeployment(deployment).structuredOutput.runnable).toBe(false);
+    }
+  });
+
+  test("a workspace Azure key priced as a reviewed GPT model takes the same capabilities", () => {
+    const connectionId = crypto.randomUUID();
+    const workspace = (listPrice: { basis: "model"; modelId: string } | null) =>
+      configuredModels(
+        withDirectModelProviders(base(), [
+          {
+            id: connectionId,
+            version: 1,
+            subjectId: null,
+            kind: "api_key",
+            status: "active",
+            providerDomain: "contoso.openai.azure.com",
+            metadata: {
+              credentialRole: "direct_azure_openai",
+              directModelProvider: {
+                provider: "azure_openai",
+                model: DEPLOYMENT,
+                endpoint: ENDPOINT,
+              },
+            },
+            listPrice,
+          },
+        ]),
+      ).find((model) => model.providerId === `workspace-azure-openai-${connectionId}`)!
+        .capabilities;
+    const priced = workspace({ basis: "model", modelId: "gpt-6.2-sol" });
+    expect(priced.inputModalities).toEqual(["text", "image"]);
+    expect(priced.structuredOutput.runnable).toBe(true);
+    const unpriced = workspace(null);
+    expect(unpriced.inputModalities).toEqual(["text"]);
+    expect(unpriced.structuredOutput.runnable).toBe(false);
+  });
+
+  test("a turn accepted under the text-only declaration still matches once the basis capabilities apply", () => {
+    const settings = base();
+    const input = {
+      modelId: `${ORGANIZATION_AZURE_OPENAI_MODEL_ID_PREFIX}captions`,
+      requestedModelId: null,
+      modelSource: "continuation",
+      reasoningEffort: "medium",
+      reasoningSource: "continuation",
+      latencyMode: "standard",
+      latencyModeSource: "continuation",
+    } as const;
+    const overlay = (models: readonly Record<string, unknown>[]) =>
+      withOrganizationAzureOpenAICredential(settings, "fake-org-key", {
+        endpoint: ENDPOINT,
+        models: models as never,
+      });
+    const accepted = resolveTurnExecutionPolicyV1(
+      overlay([{ upstreamModelId: "captions" }]),
+      input,
+    );
+    const current = overlay([{ upstreamModelId: "captions", listPricingModelId: "gpt-6-luna" }]);
+    expect(resolveTurnExecutionPolicyV1(current, input).definitionVersion).not.toBe(
+      accepted.definitionVersion,
+    );
+    expect(assertTurnExecutionPolicyMatchesConfigV1(current, accepted, input).policy).toEqual(
+      accepted,
+    );
   });
 
   test("an accepted turn resolves only with the organization overlay; there is no fallback", () => {

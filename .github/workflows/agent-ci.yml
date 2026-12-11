@@ -1,10 +1,22 @@
 name: Agent CI
 
 # Cross-platform Rust agent checks run after pushes to main and production.
+# PR CI calls it (`pr: true`) for a PR that changes the push paths below:
+# fmt + clippy, Rust 1.82 compatibility, and test + build on Linux and
+# Windows, so agent changes can't land red.
 
 on:
   workflow_dispatch:
-  # Pull-request checks are disabled; retained triggers run below.
+  workflow_call:
+    inputs:
+      ref:
+        description: Exact commit to check out.
+        type: string
+        required: true
+      pr:
+        description: Run only the PR subset (fmt + clippy, Rust 1.82, Linux and Windows test + build).
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -40,7 +52,7 @@ defaults:
 jobs:
   cua-linux:
     name: Linux CUA (${{ matrix.runner }})
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
+    if: ${{ !inputs.pr && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -77,7 +89,7 @@ jobs:
 
   cua-windows:
     name: Windows CUA
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
+    if: ${{ !inputs.pr && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
     # Hosted Windows runners have an unlocked interactive desktop, which CUA
     # requires; Session 0 services are refused.
     runs-on: windows-latest
@@ -124,7 +136,7 @@ jobs:
 
   native-command-supervisor:
     # Skip the main -> production promotion PR: its head already ran as a main push.
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
+    if: ${{ !inputs.pr && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
     name: Linux native command supervisor
     runs-on: ubuntu-24.04
     timeout-minutes: 6
@@ -149,6 +161,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Install Rust 1.82
         uses: dtolnay/rust-toolchain@40a9285135951116a4a08e10a723a42b12d721d3 # 1.82.0
@@ -172,6 +186,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Install the Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -207,10 +223,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-latest]
+        # A PR (`pr: true`) skips macOS; main and production run all three.
+        os: ${{ fromJSON(inputs.pr && '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04","macos-26","windows-latest"]') }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Install Bun for the macOS desktop adapter and the Linux NATS install
         if: runner.os != 'Windows'
@@ -309,7 +328,7 @@ jobs:
   # script with OPENGENI_INSTALL_BASE_URL pointed at the mock dir.
   install-smoke:
     # Skip the main -> production promotion PR: its head already ran as a main push.
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
+    if: ${{ !inputs.pr && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
     name: install-smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25

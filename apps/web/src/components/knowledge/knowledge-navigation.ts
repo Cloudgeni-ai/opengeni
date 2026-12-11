@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
+import { listReturnSearch, listSearchKey } from "@opengeni/react/app/lib/list-search";
 
 import type { KnowledgeSearch, KnowledgeSubpage, KnowledgeTab } from "@/lib/knowledge-route";
 
@@ -9,13 +10,30 @@ export { parseKnowledgeSearch } from "@/lib/knowledge-route";
 /* ----------------------------------------------------------------------------
    Where the Knowledge page is: which tab, or which page you opened from it.
    Everything lives in the /state URL so every page has a link and the
-   browser's back button works. The page component stays mounted while the
-   search changes, so the Library keeps its search and filters when you come
-   back from an entry.
+   browser's back button works. The Library's own search and filters are in
+   the address too (`?q=…&type=…`, see LIBRARY_SEARCH_PARAMS); every way back
+   to the Library (a back link, the tab, clearing a file) returns to the
+   search it last showed.
    -------------------------------------------------------------------------- */
 
+/** The Library list's key for its remembered search (list-search). */
+export function knowledgeLibraryKey(workspaceId: string): string {
+  return listSearchKey("knowledge", workspaceId);
+}
+
+/** The address shows the Library list, not an entry, page or another tab. */
+export function showsLibraryList(search: KnowledgeSearch): boolean {
+  return (
+    (search.view === undefined || search.view === "files") &&
+    !search.entry &&
+    !search.page &&
+    !search.proposal
+  );
+}
+
 export interface KnowledgeNavigation {
-  showTab: (tab: KnowledgeTab, options?: { replace?: boolean }) => void;
+  /** `personal` opens the Instructions tab on the signed-in person's own instructions. */
+  showTab: (tab: KnowledgeTab, options?: { replace?: boolean; personal?: boolean }) => void;
   /** Opens one change waiting in Review; `replace` moves on without a new history entry. */
   openProposal: (key: string, options?: { replace?: boolean }) => void;
   /** Opens an entry's page; `from` is the tab its back link returns to. */
@@ -77,15 +95,27 @@ export function useKnowledgeNavigation(workspaceId: string): KnowledgeNavigation
       void navigate({
         to: "/workspaces/$workspaceId/state",
         params: { workspaceId },
-        search,
+        search: showsLibraryList(search)
+          ? { ...listReturnSearch(knowledgeLibraryKey(workspaceId)), ...search }
+          : search,
         replace,
       });
     },
     [navigate, workspaceId],
   );
   const showTab = useCallback(
-    (tab: KnowledgeTab, options: { replace?: boolean } = {}) =>
-      go(tab === "library" ? {} : { view: tab }, options.replace),
+    (tab: KnowledgeTab, options: { replace?: boolean; personal?: boolean } = {}) =>
+      go(
+        tab === "library"
+          ? {}
+          : {
+              view: tab,
+              ...(tab === "instructions" && options.personal
+                ? { instructions: "personal" as const }
+                : {}),
+            },
+        options.replace,
+      ),
     [go],
   );
   const openProposal = useCallback(

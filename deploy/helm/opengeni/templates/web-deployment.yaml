@@ -34,6 +34,9 @@ spec:
       labels:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: web
+        {{- with .Values.web.podLabels }}
+        {{- include "opengeni.podLabels" . | nindent 8 }}
+        {{- end }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         {{- with .Values.web.podAnnotations }}
@@ -94,17 +97,9 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "opengeni.fullname" . }}-config
-          {{- if or .Values.config.OPENGENI_DEPLOYMENT_REVISION .Values.web.demoApiBaseUrl .Values.api.enabled $previousAssetImages }}
+          {{- if or .Values.config.OPENGENI_DEPLOYMENT_REVISION .Values.api.enabled $previousAssetImages }}
           env:
             {{- include "opengeni.deploymentRevisionEnv" . | nindent 12 }}
-            {{- if or .Values.web.demoApiBaseUrl .Values.api.enabled }}
-            - name: OPENGENI_DEMO_API_URL
-              value: {{ default (printf "http://%s-api:%d" (include "opengeni.fullname" .) (.Values.api.service.port | int)) .Values.web.demoApiBaseUrl | quote }}
-            {{- if .Values.web.demoApiCredentialsSecret }}
-            - name: OPENGENI_DEMO_CREDENTIALS_DIR
-              value: /var/run/secrets/opengeni-demo
-            {{- end }}
-            {{- end }}
             {{- if .Values.api.enabled }}
             # The console's Content-Security-Policy sources come from this
             # deployment's own API (apps/web/src/csp.ts).
@@ -118,18 +113,11 @@ spec:
           {{- else }}
           env: []
           {{- end }}
-          {{- if or .Values.web.demoApiCredentialsSecret $previousAssetImages }}
+          {{- if $previousAssetImages }}
           volumeMounts:
-            {{- if .Values.web.demoApiCredentialsSecret }}
-            - name: demo-api-credentials
-              mountPath: /var/run/secrets/opengeni-demo
-              readOnly: true
-            {{- end }}
-            {{- if $previousAssetImages }}
             - name: previous-web-assets
               mountPath: {{ $previousAssetsMount }}
               readOnly: true
-            {{- end }}
           {{- end }}
           {{- if .Values.web.probes.startup.enabled }}
           startupProbe:
@@ -156,14 +144,8 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-      {{- if or .Values.web.demoApiCredentialsSecret $previousAssetImages }}
+      {{- if $previousAssetImages }}
       volumes:
-        {{- if .Values.web.demoApiCredentialsSecret }}
-        - name: demo-api-credentials
-          secret:
-            secretName: {{ .Values.web.demoApiCredentialsSecret | quote }}
-        {{- end }}
-        {{- if $previousAssetImages }}
         - name: previous-web-assets
           {{- with $.Values.web.previousAssets.sizeLimit }}
           emptyDir:
@@ -171,7 +153,6 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
-        {{- end }}
       {{- end }}
       {{- if .Values.web.topologySpreadConstraints.enabled }}
       topologySpreadConstraints:

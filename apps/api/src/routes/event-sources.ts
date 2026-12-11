@@ -35,6 +35,8 @@ import {
   sendTestEvent,
   updateEventSourceForViewer,
   withSlackSourceSharing,
+  changedSourceWithTriggerHealth,
+  withTriggerHealth,
   type ApiRouteDeps,
   type EventSourceViewer,
 } from "@opengeni/core";
@@ -98,10 +100,14 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.get("/v1/workspaces/:workspaceId/event-sources", async (c) => {
     const { grant, viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:run");
-    const sources = await withSlackSourceSharing(
+    const sources = await withTriggerHealth(
       db,
-      { accountId: grant.accountId, workspaceId },
-      await listEventSources(db, workspaceId, viewer.subjectId),
+      workspaceId,
+      await withSlackSourceSharing(
+        db,
+        { accountId: grant.accountId, workspaceId },
+        await listEventSources(db, workspaceId, viewer.subjectId),
+      ),
     );
     return c.json(
       ListEventSourcesResponse.parse({
@@ -159,7 +165,8 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
     const [source] = await withSlackSourceSharing(db, { accountId: grant.accountId, workspaceId }, [
       await requireEventSource(db, viewer, workspaceId, sourceIdParam(c), "use"),
     ]);
-    return c.json(EventSource.parse(forViewer(viewer, eventSourceForClient(source!, baseUrl(c)))));
+    const [shown] = await withTriggerHealth(db, workspaceId, [source!]);
+    return c.json(EventSource.parse(forViewer(viewer, eventSourceForClient(shown!, baseUrl(c)))));
   });
 
   app.patch("/v1/workspaces/:workspaceId/event-sources/:sourceId", async (c) => {
@@ -193,7 +200,11 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
             statusReasonCode: shared!.statusReasonCode,
             statusReasonDetail: shared!.statusReasonDetail,
           };
-    return c.json(EventSource.parse(forViewer(viewer, shown)));
+    return c.json(
+      EventSource.parse(
+        forViewer(viewer, await changedSourceWithTriggerHealth(db, workspaceId, source, shown)),
+      ),
+    );
   });
 
   app.delete("/v1/workspaces/:workspaceId/event-sources/:sourceId", async (c) => {

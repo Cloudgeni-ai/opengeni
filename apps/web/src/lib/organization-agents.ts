@@ -4,12 +4,8 @@
 // Console has no routes of its own. The wire shapes are the contracts in
 // `@opengeni/contracts` (organization-agents.ts).
 import {
-  ORG_AGENT_FILE_JSON_SCHEMA_URL,
   OrgAgentDefinition,
-  OrgAgentFile,
   canonicalOrgAgentDefinitionJson,
-  orgAgentDefinitionToFile,
-  orgAgentFileToDefinition,
   type CreateOrgAgentRequest,
   type ControlOrgAgentTestChatRequest,
   type ControlOrgAgentTestChatResponse,
@@ -52,7 +48,14 @@ import {
 } from "@opengeni/contracts";
 import type { SessionEvent } from "@opengeni/sdk";
 import { useSharedQuery } from "@opengeni/react/app/lib/shared-query";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+
+/**
+ * The YAML export and import helpers, loaded on demand: the YAML parser is
+ * about 100 KB and every Console page loads this module through the shell.
+ */
+export function loadOrgAgentFiles() {
+  return import("./organization-agent-files");
+}
 
 /* ------------------------------------------------------------------ calls */
 
@@ -368,71 +371,12 @@ export async function orgAgentConfigHash(definition: OrgAgentDefinitionInput): P
   return `sha256:${hex.join("")}`;
 }
 
-/** The agent file (`agents/<key>.yaml`) for a definition. */
-export function orgAgentYaml(key: string, definition: OrgAgentDefinitionInput): string {
-  const file = orgAgentDefinitionToFile(key, OrgAgentDefinition.parse(definition));
-  return stringifyYaml(file, { lineWidth: 0 });
-}
-
-/** Reads an agent file back (instructions inline): the inverse of {@link orgAgentYaml}. */
-export function parseOrgAgentYaml(text: string) {
-  return orgAgentFileToDefinition(OrgAgentFile.parse(parseYaml(text)));
-}
-
-/** Instructions longer than this, or with several lines, go to `<key>.md` (as the CLI's export). */
-const INLINE_INSTRUCTIONS_MAX = 200;
-
-/**
- * The files `opengeni agents export <key> --out <dir>` writes: `<key>.yaml`
- * with the schema header and, for long or multi-line instructions,
- * `<key>.md` that the YAML names.
- */
-export function orgAgentExportFiles(
-  key: string,
-  definition: OrgAgentDefinitionInput,
-): { name: string; text: string; type: string }[] {
-  const file = orgAgentDefinitionToFile(key, OrgAgentDefinition.parse(definition)) as Record<
-    string,
-    unknown
-  >;
-  const instructions = file["instructions"];
-  let markdown: string | null = null;
-  if (
-    typeof instructions === "string" &&
-    (instructions.includes("\n") || instructions.length > INLINE_INSTRUCTIONS_MAX)
-  ) {
-    markdown = instructions.endsWith("\n") ? instructions : `${instructions}\n`;
-    file["instructions"] = `./${key}.md`;
-  }
-  const yaml = `# yaml-language-server: $schema=${ORG_AGENT_FILE_JSON_SCHEMA_URL}\n${stringifyYaml(file, { lineWidth: 0 })}`;
-  return [
-    { name: `${key}.yaml`, text: yaml, type: "application/yaml" },
-    ...(markdown === null ? [] : [{ name: `${key}.md`, text: markdown, type: "text/markdown" }]),
-  ];
-}
-
 /** The version Export as YAML writes: the published one, else the newest (as the CLI). */
 export function exportedVersion<V extends { version: number }>(agent: {
   published: V | null;
   draft: V | null;
 }): V | null {
   return agent.published ?? agent.draft;
-}
-
-/** Starts the download of `<key>.yaml` (and `<key>.md` for long instructions). */
-export function downloadOrgAgentFiles(key: string, definition: OrgAgentDefinitionInput): string[] {
-  const files = orgAgentExportFiles(key, definition);
-  for (const file of files) {
-    const url = URL.createObjectURL(new Blob([file.text], { type: file.type }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = file.name;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
-  }
-  return files.map((file) => file.name);
 }
 
 /** The version's settings as indented canonical JSON, for the versions diff. */

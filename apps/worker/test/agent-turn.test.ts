@@ -14,7 +14,14 @@ import {
   WORKSPACE_GATEWAY_PROVIDER_ID,
   type Settings,
 } from "@opengeni/config";
-import { TurnExecutionPolicyV1, type ResourceRef } from "@opengeni/contracts";
+import {
+  CAPABILITY_DESCRIPTORS,
+  FirstPartyMcpToolName,
+  TurnExecutionPolicyV1,
+  type ResourceRef,
+  type SandboxBackend,
+} from "@opengeni/contracts";
+import { z } from "zod";
 import { createObservability } from "@opengeni/observability";
 import * as opengeniDb from "@opengeni/db";
 import {
@@ -165,9 +172,9 @@ import {
 import { preemptSandboxTurnForDeadlineRotation } from "../src/activities/agent-turn/sandbox-runtime";
 import {
   connectedMcpConnectors,
-  mcpAccountsNeedingReconnect,
   unavailableMcpConnectorsForPolicy,
 } from "../src/activities/agent-turn/tool-environment";
+import { mcpAccountsNeedingReconnect } from "@opengeni/core";
 import {
   SandboxExecReadinessTimeoutError,
   SandboxProvisionStageError,
@@ -5517,15 +5524,28 @@ describe("sandbox file materialization note", () => {
     ]);
   });
 
-  test("uses the active backend when deciding whether attachments need signed delivery", () => {
+  test("every box receives attachments as signed downloads", () => {
     const modalHome = testSettings({
       sandboxBackend: "modal",
       objectStorageBackend: "s3-compatible",
     });
-    expect(requiresSignedFileResourceDownloads(modalHome, "modal")).toBe(false);
+    // A Modal box with S3-compatible storage used to get a cloud bucket mount,
+    // which Modal applies only at create: a later message's file never appeared.
+    expect(requiresSignedFileResourceDownloads(modalHome, "modal")).toBe(true);
     expect(requiresSignedFileResourceDownloads(modalHome, "selfhosted")).toBe(true);
     expect(requiresSignedFileResourceDownloads(modalHome, "docker")).toBe(true);
     expect(requiresSignedFileResourceDownloads(modalHome, "none")).toBe(false);
+    for (const backend of Object.keys(CAPABILITY_DESCRIPTORS) as SandboxBackend[]) {
+      for (const objectStorageBackend of [
+        "s3-compatible",
+        "azure-blob",
+        "aws-s3",
+        "gcs",
+      ] as const) {
+        const home = testSettings({ sandboxBackend: backend, objectStorageBackend });
+        expect(requiresSignedFileResourceDownloads(home)).toBe(backend !== "none");
+      }
+    }
   });
 
   test("a backend that cannot mount object storage always gets signed downloads", () => {
@@ -5942,7 +5962,11 @@ describe("Codex response timeout fail-closed settlement", () => {
     const legacy = Object.assign(new Error("Request timed out."), {
       name: "APIConnectionTimeoutError",
     });
-    expect(agentRunFailurePayload(legacy).retryable).toBeUndefined();
+    // Outside a Codex turn it is an ordinary provider transport timeout.
+    expect(agentRunFailurePayload(legacy)).toMatchObject({
+      code: "provider_unavailable",
+      timeoutClass: "transport",
+    });
     expect(agentRunFailurePayload(legacy, { isCodexTurn: true })).toMatchObject({
       code: "codex_response_timeout",
       retryable: false,
@@ -6305,6 +6329,80 @@ describe("transient provider error classifier", () => {
     expect(
       JSON.stringify(preClaimAdmissionFailure(new Error("SECRET malformed metadata"))),
     ).not.toContain("SECRET");
+  });
+
+  test("data from a newer release retries admission and keeps the error class", () => {
+    const parseFailure = (schema: z.ZodType, value: unknown): unknown => {
+      const parsed = schema.safeParse(value);
+      if (parsed.success) throw new Error("expected a parse failure");
+      return parsed.error;
+    };
+    // A rolling deploy: a newer control worker accepted a run whose snapshot
+    // names a tool this older turn worker's contract does not know.
+    const unknownTool = parseFailure(z.array(FirstPartyMcpToolName), [
+      "meetings_search",
+      "tool_from_a_newer_release",
+    ]);
+    const unknownMember = parseFailure(
+      z.discriminatedUnion("type", [
+        z.object({ type: z.literal("scheduled_occurrence") }),
+        z.object({ type: z.literal("child_result") }),
+      ]),
+      { type: "kind_from_a_newer_release" },
+    );
+    const unknownKey = parseFailure(z.strictObject({ version: z.literal(1) }), {
+      version: 1,
+      addedLater: true,
+    });
+    const newerVersion = parseFailure(z.object({ version: z.literal(1) }), { version: 2 });
+    for (const skew of [unknownTool, unknownMember, unknownKey, newerVersion]) {
+      const failure = preClaimAdmissionFailure(skew);
+      expect(failure).toMatchObject({
+        type: "OpenGeniPreClaimFailure",
+        nonRetryable: true,
+        details: [{ disposition: "retryable", code: "contract_skew", errorClass: "ZodError" }],
+      });
+      expect(JSON.stringify(failure)).not.toContain("_from_a_newer_release");
+      // Wrapped by a transaction or helper: the innermost class still wins.
+      expect(
+        preClaimAdmissionFailure(new Error("claim failed", { cause: skew })).details?.[0],
+      ).toMatchObject({ disposition: "retryable", code: "contract_skew", errorClass: "ZodError" });
+    }
+
+    // A wrong type or a missing field is a real invariant breach.
+    const wrongType = parseFailure(z.object({ count: z.number() }), { count: "1" });
+    const missing = parseFailure(z.object({ id: z.string() }), {});
+    const mixed = parseFailure(z.object({ version: z.literal(1), count: z.number() }), {
+      version: 2,
+      count: "1",
+    });
+    for (const invariant of [wrongType, missing, mixed]) {
+      expect(preClaimAdmissionFailure(invariant).details).toEqual([
+        { disposition: "permanent", code: "claim_invariant", errorClass: "ZodError" },
+      ]);
+    }
+
+    // Other errors name their class, never their message.
+    class ClaimMetadataInvariantError extends Error {}
+    const named = preClaimAdmissionFailure(new ClaimMetadataInvariantError("SECRET value"));
+    expect(named.details).toEqual([
+      {
+        disposition: "permanent",
+        code: "claim_invariant",
+        errorClass: "ClaimMetadataInvariantError",
+      },
+    ]);
+    expect(JSON.stringify(named)).not.toContain("SECRET");
+    expect(preClaimAdmissionFailure(new TypeError("SECRET")).details).toEqual([
+      { disposition: "permanent", code: "claim_invariant", errorClass: "TypeError" },
+    ]);
+    const unsafeName = Object.assign(new Error("x"), { name: "SECRET value with spaces" });
+    expect(preClaimAdmissionFailure(unsafeName).details).toEqual([
+      { disposition: "permanent", code: "claim_invariant", errorClass: "Error" },
+    ]);
+    expect(preClaimAdmissionFailure("not an error").details).toEqual([
+      { disposition: "permanent", code: "claim_invariant" },
+    ]);
   });
 
   test("a claim refused for a personal machine's approval or membership names that cause", () => {
@@ -6896,6 +6994,14 @@ describe("transient provider error classifier", () => {
         detail: wrapped.message,
       });
     }
+    // A Codex turn's checkpoint keeps the same replay-safe recovery.
+    expect(
+      agentRunFailurePayload(wrap(new APIConnectionTimeoutError()), { isCodexTurn: true }),
+    ).toMatchObject({
+      error: "The context checkpoint request did not finish. The same turn will retry it.",
+      code: "provider_unavailable",
+      retryable: true,
+    });
     // An answered refusal stays terminal.
     const rejected = wrap(
       Object.assign(new Error("Invalid request"), { status: 400, code: "invalid_request_error" }),
@@ -7388,11 +7494,30 @@ describe("transient provider error classifier", () => {
       error: "SuperGrok stopped sending valid response events. Partial output was preserved.",
       code: "xai_response_stream_idle_timeout",
       retryable: false,
+      timeoutClass: "idle_stream",
       responseObserved: true,
       eventCount: 7,
       silenceDurationMs: 300_012,
       requestId: "request-1",
       lastEventType: "response.output_text.delta",
+    });
+    expect(
+      agentRunFailurePayload(
+        new XaiSubscriptionStreamIdleTimeoutError(
+          "request-2",
+          true,
+          40,
+          "response.in_progress",
+          600_004,
+          "progress_stream",
+        ),
+      ),
+    ).toMatchObject({
+      code: "xai_response_stream_idle_timeout",
+      timeoutClass: "progress_stream",
+      eventCount: 40,
+      lastEventType: "response.in_progress",
+      silenceDurationMs: 600_004,
     });
   });
 

@@ -92,6 +92,23 @@ describe("capability_setup_completed", () => {
       capabilityId: "mcp:mail",
     });
     expect(ContinueAfterCapabilitySetupRequest.safeParse({ capabilityId: "" }).success).toBe(false);
+    // A card that found setup already done when it loaded says so.
+    expect(
+      ContinueAfterCapabilitySetupRequest.parse({ capabilityId: "mcp:mail", alreadyDone: true }),
+    ).toEqual({ capabilityId: "mcp:mail", alreadyDone: true });
+    expect(
+      ContinueAfterCapabilitySetupRequest.safeParse({
+        capabilityId: "mcp:mail",
+        alreadyDone: "yes",
+      }).success,
+    ).toBe(false);
+    // A reconnect card found done settles by its account.
+    expect(
+      ContinueAfterCapabilitySetupRequest.parse({ connectionId: "c", alreadyDone: true }),
+    ).toEqual({ connectionId: "c", alreadyDone: true });
+    expect(ContinueAfterCapabilitySetupRequest.safeParse({ alreadyDone: true }).success).toBe(
+      false,
+    );
     expect(ContinueAfterCapabilitySetupResponse.parse({ outcome: "queued", updateId })).toEqual({
       outcome: "queued",
       updateId,

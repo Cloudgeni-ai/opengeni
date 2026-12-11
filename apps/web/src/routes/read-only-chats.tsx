@@ -17,21 +17,28 @@ import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "@opengeni
 import { Notice } from "@opengeni/react/ui/notice";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
+import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { Toolbar, ToolbarGroup, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { listSearchKey, useListSearch } from "@opengeni/react/app/lib/list-search";
 import { apiErrorFacts } from "@opengeni/react/ui/api-error";
 
 type SortBy = "archivedAt" | "updatedAt" | "createdAt" | "name";
 const SORT_OPTIONS: Array<{ value: SortBy; label: string }> = [
-  { value: "archivedAt", label: "Archived date" },
-  { value: "updatedAt", label: "Last activity" },
-  { value: "createdAt", label: "Created date" },
+  { value: "archivedAt", label: "Archived" },
+  { value: "updatedAt", label: "Active" },
+  { value: "createdAt", label: "Created" },
   { value: "name", label: "Name" },
 ];
 const ALL_PROJECTS = "all";
 const NO_PROJECT = "none";
 const PAGE_SIZE = 50;
+const ARCHIVED_LIST_PARAMS = ["q", "project", "sort"] as const;
+
+function sortByOf(value: string): SortBy {
+  return SORT_OPTIONS.find((option) => option.value === value)?.value ?? "archivedAt";
+}
 
 const COLUMNS: RowListColumn[] = [{ id: "activity", label: "Last activity", width: 112 }];
 
@@ -46,10 +53,15 @@ export function ReadOnlyChatsRoute({ workspaceId }: { workspaceId: string }) {
   const context = useAppContext();
   const navigate = useNavigate();
   const channelsQuery = useChannels({ pollIntervalMs: 60_000 });
-  const [searchDraft, setSearchDraft] = useState("");
-  const [search, setSearch] = useState("");
-  const [sortBy, setSortBy] = useState<SortBy>("archivedAt");
-  const [project, setProject] = useState<string>(ALL_PROJECTS);
+  // Search, project and sort are the address's, so Back from a chat finds them.
+  const list = useListSearch(listSearchKey("archived-chats", workspaceId), ARCHIVED_LIST_PARAMS);
+  const searchDraft = list.values.q;
+  const setSearchDraft = (q: string) => list.set({ q });
+  const [search, setSearch] = useState(() => searchDraft.trim());
+  const sortBy = sortByOf(list.values.sort);
+  const setSortBy = (sort: SortBy) => list.set({ sort: sort === "archivedAt" ? "" : sort });
+  const project = list.values.project || ALL_PROJECTS;
+  const setProject = (next: string) => list.set({ project: next === ALL_PROJECTS ? "" : next });
   const [rows, setRows] = useState<SessionListEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -246,10 +258,8 @@ export function ReadOnlyChatsRoute({ workspaceId }: { workspaceId: string }) {
                 onValueChange={setProject}
                 options={projectOptions}
               />
-              <SelectMenu
+              <SegmentedControl<SortBy>
                 aria-label="Sort by"
-                size="md"
-                className="w-40"
                 value={sortBy}
                 onValueChange={setSortBy}
                 options={SORT_OPTIONS}

@@ -20,7 +20,7 @@ import {
 } from "react-native";
 import { Button } from "./controls";
 import { Icon } from "./icon";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 
 /* ----------------------------------------------------------------------------
@@ -127,6 +127,7 @@ export function FeedbackSheet(props: {
   onSubmitted: (sentiment: FeedbackSentiment) => void;
 }) {
   const theme = useNativeTimelineTheme();
+  const textFieldColors = useTextFieldSelectionColors();
   const m = useNativeTimelineMessages();
   const c = theme.colors;
   const [comment, setComment] = useState("");
@@ -213,6 +214,7 @@ export function FeedbackSheet(props: {
             {t("native.timeline.feedback.commentOptional")}
           </Text>
           <TextInput
+            {...textFieldColors}
             accessibilityLabel={t("native.timeline.feedback.commentOptional")}
             value={comment}
             onChangeText={setComment}

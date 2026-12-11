@@ -7,11 +7,22 @@ import {
   type CodexRequestContext,
   type CodexUsagePayload,
 } from "@opengeni/codex";
-import { codexUpstreamModelSlugs, type ConfiguredModel, type Settings } from "@opengeni/config";
+import {
+  codexUpstreamModelSlugs,
+  creditBillingActive,
+  policyPredecessorIdsForModel,
+  organizationDirectModelIdPrefix,
+  organizationDirectModelProviderOf,
+  resolveModelProvider,
+  withOrganizationDirectEmbeddingProvider,
+  type ConfiguredModel,
+  type Settings,
+} from "@opengeni/config";
 import {
   API_CREDITS_REQUIRED_CODE,
   BYOK_PAID_CREDIT_REQUIRED_CODE,
   SUBSCRIPTION_PLAN_REQUIRED_CODE,
+  evaluateWorkspaceModelPolicy,
   modelCallProcessingResidency,
   type ModelCallProcessingResidencyV1,
   type EntitlementsPort,
@@ -31,13 +42,16 @@ import {
   requireSessionUsageLimitAllows,
   type SessionUsageLimitMetricsSink,
   sessionUsageLimitRefusalFromError,
+  settingsWithInferenceResidency,
   settingsWithModelProviderCredentials,
   settleModelUsage,
   type HeldSessionUsageReceipt,
   type ModelCallCaller,
   type ModelCallInput,
+  type ModelCallModel,
   type ModelCallOutput,
   type ModelCallService,
+  type ModelUsageSettlementInput,
   type WorkspaceModelSelection,
 } from "@opengeni/core";
 import {
@@ -46,8 +60,11 @@ import {
   ClaudeSubscriptionReconnectRequired,
   connectionModelAllowed,
   fetchSubscriptionCoreCodexUsage,
+  getOrganizationModelProviderCustomModelForExecution,
   getWorkspace,
+  getWorkspaceModelPolicy,
   listSubscriptionCoreCodexOperationCandidates,
+  loadOrganizationModelProviderCredential,
   releaseSubscriptionCoreCodexOperationLease,
   renewSubscriptionCoreCodexOperationLease,
   reserveSubscriptionCoreCodexOperationRequest,
@@ -61,19 +78,23 @@ import {
   type SubscriptionCoreCodexOperationScope,
 } from "@opengeni/db";
 import {
+  EmbeddingsProviderError,
   findInferenceRegionRestrictedError,
   MultiProviderModelProvider,
   inferenceResidencyRequirement,
   withInferenceResidency,
   normalizeModelCallUsage,
+  runEmbeddingsCall,
   runSingleModelCall,
   SingleModelCallProviderError,
   SingleModelCallUnsupportedError,
   type SingleModelCallResult,
 } from "@opengeni/runtime/model-call";
+import { withBedrockCaller } from "@opengeni/runtime/bedrock";
 import { XaiSubscriptionReloginRequired } from "@opengeni/xai-subscription";
 import { PendingUsageSettlements } from "./pending-usage-settlements";
 import {
+  bedrockCallerForGrant,
   billingOriginForAccessGrant,
   creditDebitAttributionForGrant,
   withAccessGrantSessionRlsContext,
@@ -91,6 +112,8 @@ export type ModelCallServiceDeps = {
   usageLimitMetrics?: SessionUsageLimitMetricsSink | null;
   /** Retained task usage receipts awaiting DB-only recovery (tests inject one). */
   pendingUsageSettlements?: PendingUsageSettlements;
+  /** The embeddings provider transport (tests inject one). */
+  embeddingsFetch?: typeof fetch;
 };
 
 const PROVIDER_MESSAGE_MAX_LENGTH = 512;
@@ -152,6 +175,277 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
     return { selection, catalogSettings: resolved.catalogSettings };
   }
 
+  /**
+   * One metered provider request, the same for every endpoint: admission
+   * against the caller's funding, a live agent attempt's task usage limit
+   * custody, then settlement of the usage the provider reported. `prepare`
+   * builds the execution settings once admission allows the call; `dispatch`
+   * sends the request. Settlement failure never discards a completed answer.
+   */
+  async function metered<T>(
+    input: ModelCallCaller & { requestId: string },
+    model: ConfiguredModel,
+    hooks: {
+      prepare: () => Promise<Settings>;
+      dispatch: (settings: Settings) => Promise<{
+        value: T;
+        residency: ModelCallProcessingResidencyV1 | undefined;
+        usage: {
+          normalizedUsage: ReturnType<typeof normalizeModelCallUsage>;
+          gatewayBilling?: NonNullable<SingleModelCallResult["usage"]>["gatewayBilling"];
+        } | null;
+      }>;
+      mapError: (error: unknown) => unknown;
+      /** Stateless caller provenance recorded with the usage. */
+      provenance?: Pick<ModelUsageSettlementInput, "initiator" | "initiatorContext">;
+    },
+  ): Promise<{ value: T; creditsChargedMicros: number | null }> {
+    const chargesOpenGeniCredits = model.billing.metering === "opengeni_credits";
+    const countsTowardTokenCap = model.billing.upstreamPayer === "deployment";
+    // The person's own API key pays the platform fee; their own
+    // subscription pays none but needs a paid plan.
+    const ownFunding = chargesOpenGeniCredits ? null : ownModelFunding(model);
+    const byok = ownFunding === "api_key";
+    const ownSubscription = ownFunding === "subscription";
+    // a call made by a live agent attempt (its grant was verified
+    // by the attempt boundary) counts against that task's usage limit and is
+    // refused once the limit is reached. Other callers have no task.
+    const usageLimitSessionId = attemptSessionId(input.grant);
+    const sourceId = `model_call:${input.requestId}`;
+    // Who pays: API work spends credits only, never plan credit. Decided
+    // before custody opens, so a failed read leaves no marker behind.
+    const billingOrigin = await billingOriginForAccessGrant(deps, input.grant);
+    if (usageLimitSessionId) {
+      if (pendingSettlements.full) {
+        // Never drop a retained receipt to make room for another call.
+        recordSessionUsageLimitEvent(deps.usageLimitMetrics, "single_call", "unavailable");
+        throw sessionUsageUnavailable();
+      }
+      try {
+        await pendingSettlements.flush(usageLimitSessionId);
+      } catch {
+        recordSessionUsageLimitEvent(deps.usageLimitMetrics, "single_call", "unavailable");
+        throw sessionUsageUnavailable();
+      }
+      // Admission opens this call's durable custody marker in the same
+      // statement, so its usage is owed by the task on every replica until
+      // settlement fills it (or maintenance discloses it as unpriced).
+      await requireSingleCallSessionUsageLimit(deps, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: usageLimitSessionId,
+        runtime: true,
+        openSourceId: sourceId,
+      });
+    }
+    const releaseMarker = async (): Promise<void> => {
+      if (!usageLimitSessionId) return;
+      await releaseSessionUsageReceipt(deps.db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: usageLimitSessionId,
+        sourceId,
+      }).catch(() => {
+        // An unreleased marker only blocks after the overdue window and is
+        // then disclosed as unpriced by maintenance; never fails the call.
+      });
+    };
+    // Everything between opening the marker and dispatching the request can
+    // refuse the call. No request was sent on those exits, so the marker is
+    // released; once dispatch starts, custody stays until settlement.
+    const prepareDispatch = async () => {
+      const admission = await admitModelCall(deps, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        model: model.id,
+        chargesOpenGeniCredits,
+        countsTowardTokenCap,
+        subjectId: input.subjectId,
+        billingOrigin,
+        byok,
+        ownSubscription,
+      });
+      if (!admission.allowed) {
+        throw new ModelCallError({
+          status:
+            admission.denial === "subscription_api_unavailable" ||
+            admission.denial === "account_denied"
+              ? 403
+              : admission.denial === "insufficient_credits"
+                ? 402
+                : 429,
+          type:
+            admission.denial === "subscription_api_unavailable" ||
+            admission.denial === "account_denied"
+              ? "invalid_request_error"
+              : "insufficient_quota",
+          code: admission.apiCreditsRequired
+            ? API_CREDITS_REQUIRED_CODE
+            : admission.byokPaidCreditRequired
+              ? BYOK_PAID_CREDIT_REQUIRED_CODE
+              : admission.subscriptionPlanRequired
+                ? SUBSCRIPTION_PLAN_REQUIRED_CODE
+                : admission.denial,
+          message: admission.apiCreditsRequired
+            ? `${admission.message} Add credits to use the API.`
+            : admission.message,
+        });
+      }
+      return { admission, settings: await hooks.prepare() };
+    };
+    let prepared: Awaited<ReturnType<typeof prepareDispatch>>;
+    try {
+      prepared = await prepareDispatch();
+    } catch (error) {
+      await releaseMarker();
+      throw error;
+    }
+    const { admission, settings } = prepared;
+    let dispatched: Awaited<ReturnType<typeof hooks.dispatch>>;
+    try {
+      // A call a person started is signed as them on Amazon Bedrock.
+      dispatched = await withBedrockCaller(bedrockCallerForGrant(input.grant), () =>
+        hooks.dispatch(settings),
+      );
+    } catch (error) {
+      // No response, so no reported usage to record for this call.
+      await releaseMarker();
+      const mapped = hooks.mapError(error);
+      if (mapped instanceof ModelCallError && mapped.status >= 500) {
+        // Names and statuses only: provider messages can echo prompt content.
+        deps.log?.("Model call failed", {
+          requestId: input.requestId,
+          model: model.id,
+          code: mapped.code ?? "unknown",
+          errorName: error instanceof Error ? error.name : typeof error,
+          providerStatus: providerStatus(error) ?? 0,
+        });
+      }
+      throw mapped;
+    }
+    const { usage, residency: servedResidency } = dispatched;
+    // Settlement failure must not discard a completed answer. Every write
+    // below is idempotent on the request's source identity.
+    let owedReceipt: HeldSessionUsageReceipt | null = null;
+    const logSettlementFailure = (error: unknown) => {
+      deps.log?.("Model call usage settlement failed", {
+        requestId: input.requestId,
+        model: model.id,
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+    };
+    // The Opengeni credits this call charged, once settled: its model debit
+    // plus any bring-your-own-key platform fee. Unknown (null) without a
+    // usage report or when settlement failed, never a false 0.
+    let creditsChargedMicros: number | null = null;
+    if (usage) {
+      await withCreditDebitAttribution(creditDebitAttributionForGrant(input.grant), () =>
+        // Execution settings carry the workspace catalog the price resolves from.
+        settleModelUsage(settings, deps.db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          ...(hooks.provenance?.initiator
+            ? {
+                initiator: hooks.provenance.initiator,
+                ...(hooks.provenance.initiatorContext
+                  ? { initiatorContext: hooks.provenance.initiatorContext }
+                  : {}),
+              }
+            : {}),
+          model: model.id,
+          chargesOpenGeniCredits,
+          countsTowardTokenCap,
+          creditPolicyRevision: admission.creditPolicyRevision,
+          ...(usage.gatewayBilling ? { gatewayBilling: usage.gatewayBilling } : {}),
+          normalizedUsage: usage.normalizedUsage,
+          sourceId,
+          ...(servedResidency ? { processingResidency: servedResidency } : {}),
+          ...(usageLimitSessionId ? { usageLimitSessionId } : {}),
+          usageLimitMetrics: deps.usageLimitMetrics ?? null,
+          // A failed task-usage receipt never suppresses the credit
+          // settlement that follows it; the receipt is owed below.
+          receiptCustody: (held, error) => {
+            owedReceipt = held;
+            logSettlementFailure(error);
+          },
+          // The calling agent's chat and turn, so the debit's spend source is
+          // that turn's origin. Their own keys: usage attribution (sessionId)
+          // and allowance attribution (turnId) are unchanged.
+          debitMetadata: {
+            modelCallId: input.requestId,
+            ...(usageLimitSessionId ? { agentSessionId: usageLimitSessionId } : {}),
+            ...(usageLimitSessionId && attemptTurnId(input.grant)
+              ? { agentTurnId: attemptTurnId(input.grant) }
+              : {}),
+          },
+          billingOrigin,
+          byok,
+        }),
+      )
+        .then((settled) => {
+          const priced = settled?.pricedCostMicros;
+          creditsChargedMicros =
+            typeof priced === "number" ? priced + (settled.byokPlatformFeeMicros ?? 0) : null;
+        })
+        .catch(async (error: unknown) => {
+          logSettlementFailure(error);
+          if (!usageLimitSessionId || owedReceipt) return;
+          // Settlement failed before or after the task receipt; the amount
+          // is unknown here. An unpriced receipt fills a still-open marker
+          // (disclosed, never free); a receipt already recorded for this
+          // source is kept and this write is a no-op conflict.
+          const unknownAmount: HeldSessionUsageReceipt = {
+            sessionId: usageLimitSessionId,
+            sourceId,
+            turnId: null,
+            amountMicros: null,
+            pricingSource: null,
+            model: model.id,
+          };
+          await writeOwedReceipt(deps.db, input, unknownAmount).catch(() => {
+            owedReceipt = unknownAmount;
+          });
+        });
+    } else if (usageLimitSessionId) {
+      // A response without a usage report is an unknown amount for the
+      // task: disclosed as unpriced, never counted as free.
+      const unreported: HeldSessionUsageReceipt = {
+        sessionId: usageLimitSessionId,
+        sourceId,
+        turnId: null,
+        amountMicros: null,
+        pricingSource: null,
+        model: model.id,
+      };
+      await writeOwedReceipt(deps.db, input, unreported).catch((error: unknown) => {
+        owedReceipt = unreported;
+        logSettlementFailure(error);
+      });
+    }
+    const owed = owedReceipt as HeldSessionUsageReceipt | null;
+    if (owed) {
+      // Whatever the failure class, this task's known usage is still owed.
+      // Retain the exact receipt for DB-only retry and fence the durable
+      // marker so every replica stops admitting this task's model requests
+      // until it lands. The provider is never called again.
+      const retained = pendingSettlements.retain(owed.sessionId, sourceId, () =>
+        writeOwedReceipt(deps.db, input, owed),
+      );
+      if (!retained) {
+        recordSessionUsageLimitEvent(deps.usageLimitMetrics, "single_call", "accounting_failure");
+      }
+      await fenceSessionUsageReceipt(deps.db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: owed.sessionId,
+        sourceId,
+      }).catch(() => {
+        // The unfilled marker still blocks once overdue.
+      });
+    }
+    return { value: dispatched.value, creditsChargedMicros };
+  }
+
   return {
     async listModels(caller) {
       const { selections: all } = await selections(caller);
@@ -170,6 +464,7 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
           id: model.id,
           label: model.label,
           providerLabel: model.providerLabel,
+          ...singleModelCallCapabilities(model),
         }));
     },
 
@@ -179,266 +474,181 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
       assertModelSupportsRequest(model, input.request);
       const source = model.credentialSource;
       const subscription = source.kind === "connected_subscription" ? source.provider : null;
-      const chargesOpenGeniCredits = model.billing.metering === "opengeni_credits";
-      const countsTowardTokenCap = model.billing.upstreamPayer === "deployment";
-      // The person's own API key pays the platform fee; their own
-      // subscription pays none but needs a paid plan.
-      const ownFunding = chargesOpenGeniCredits ? null : ownModelFunding(model);
-      const byok = ownFunding === "api_key";
-      const ownSubscription = ownFunding === "subscription";
-      // a call made by a live agent attempt (its grant was verified
-      // by the attempt boundary) counts against that task's usage limit and is
-      // refused once the limit is reached. Other callers have no task.
-      const usageLimitSessionId = attemptSessionId(input.grant);
-      const sourceId = `model_call:${input.requestId}`;
-      // Who pays: API work spends credits only, never plan credit. Decided
-      // before custody opens, so a failed read leaves no marker behind.
-      const billingOrigin = await billingOriginForAccessGrant(deps, input.grant);
-      if (usageLimitSessionId) {
-        if (pendingSettlements.full) {
-          // Never drop a retained receipt to make room for another call.
-          recordSessionUsageLimitEvent(deps.usageLimitMetrics, "single_call", "unavailable");
-          throw sessionUsageUnavailable();
-        }
-        try {
-          await pendingSettlements.flush(usageLimitSessionId);
-        } catch {
-          recordSessionUsageLimitEvent(deps.usageLimitMetrics, "single_call", "unavailable");
-          throw sessionUsageUnavailable();
-        }
-        // Admission opens this call's durable custody marker in the same
-        // statement, so its usage is owed by the task on every replica until
-        // settlement fills it (or maintenance discloses it as unpriced).
-        await requireSingleCallSessionUsageLimit(deps, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: usageLimitSessionId,
-          runtime: true,
-          openSourceId: sourceId,
-        });
-      }
-      const releaseMarker = async (): Promise<void> => {
-        if (!usageLimitSessionId) return;
-        await releaseSessionUsageReceipt(deps.db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: usageLimitSessionId,
-          sourceId,
-        }).catch(() => {
-          // An unreleased marker only blocks after the overdue window and is
-          // then disclosed as unpriced by maintenance; never fails the call.
-        });
-      };
-      // Everything between opening the marker and dispatching the request can
-      // refuse the call. No request was sent on those exits, so the marker is
-      // released; once dispatch starts, custody stays until settlement.
-      const prepareDispatch = async () => {
-        const admission = await admitModelCall(deps, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          model: model.id,
-          chargesOpenGeniCredits,
-          countsTowardTokenCap,
-          subjectId: input.subjectId,
-          billingOrigin,
-          byok,
-          ownSubscription,
-        });
-        if (!admission.allowed) {
-          throw new ModelCallError({
-            status:
-              admission.denial === "subscription_api_unavailable"
-                ? 403
-                : admission.denial === "insufficient_credits"
-                  ? 402
-                  : 429,
-            type:
-              admission.denial === "subscription_api_unavailable"
-                ? "invalid_request_error"
-                : "insufficient_quota",
-            code: admission.apiCreditsRequired
-              ? API_CREDITS_REQUIRED_CODE
-              : admission.byokPaidCreditRequired
-                ? BYOK_PAID_CREDIT_REQUIRED_CODE
-                : admission.subscriptionPlanRequired
-                  ? SUBSCRIPTION_PLAN_REQUIRED_CODE
-                  : admission.denial,
-            message: admission.apiCreditsRequired
-              ? `${admission.message} Add credits to use the API.`
-              : admission.message,
-          });
-        }
-        const settings = await settingsWithModelProviderCredentials(deps.db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          settings: catalogSettings,
-          productModelId: model.id,
-          codexSubscriptionActive: subscription === "codex",
-        });
-        // A single Claude subscription call has no shared-core operation path
-        // yet and the legacy Claude pool is deleted (C4): fail closed.
-        if (subscription === "claude") throw subscriptionCapacityUnavailable("Claude");
-        return { admission, settings };
-      };
-      let prepared: Awaited<ReturnType<typeof prepareDispatch>>;
-      try {
-        prepared = await prepareDispatch();
-      } catch (error) {
-        await releaseMarker();
-        throw error;
-      }
-      const { admission, settings } = prepared;
       const request = {
         ...input.request,
         ...reasoningEffortFor(model, input.request.reasoningEffort),
         ...(input.signal ? { signal: input.signal } : {}),
       };
-      // EU-only inference: resolution refuses a non-EU route, and the
-      // transport refuses any request that is not on one.
-      let servedResidency: ModelCallProcessingResidencyV1 | undefined;
-      const execute = async (): Promise<SingleModelCallResult> =>
-        await withInferenceResidency(settings, async () => {
-          const binding = new MultiProviderModelProvider(settings).resolveBinding(model.id);
-          // Where the call ran: the served route's residency claim; a missing
-          // or invalid record is unknown (the model-call fact's projection).
-          servedResidency = modelCallProcessingResidency(binding.residency);
-          return await runSingleModelCall(
-            {
-              client: binding.client,
-              provider: binding.provider,
-              modelId: binding.modelId,
-              residency: inferenceResidencyRequirement(settings),
-            },
-            request,
-            input.onTextDelta ? { onTextDelta: input.onTextDelta } : {},
-          );
-        });
-      let result: SingleModelCallResult;
-      try {
-        result =
-          subscription === "codex"
-            ? await withCodexOperation(deps, settings, input, model, execute)
-            : await execute();
-      } catch (error) {
-        // No response, so no reported usage to record for this call.
-        await releaseMarker();
-        const mapped = publicModelCallError(error);
-        if (mapped instanceof ModelCallError && mapped.status >= 500) {
-          // Names and statuses only: provider messages can echo prompt content.
-          deps.log?.("Model call failed", {
-            requestId: input.requestId,
-            model: model.id,
-            code: mapped.code ?? "unknown",
-            errorName: error instanceof Error ? error.name : typeof error,
-            providerStatus: providerStatus(error) ?? 0,
-          });
-        }
-        throw mapped;
-      }
-      const usage = result.usage;
-      // Settlement failure must not discard a completed answer. Every write
-      // below is idempotent on the request's source identity.
-      let owedReceipt: HeldSessionUsageReceipt | null = null;
-      const logSettlementFailure = (error: unknown) => {
-        deps.log?.("Model call usage settlement failed", {
-          requestId: input.requestId,
-          model: model.id,
-          errorName: error instanceof Error ? error.name : typeof error,
-        });
-      };
-      // The Opengeni credits this call charged, once settled: its model debit
-      // plus any bring-your-own-key platform fee. Unknown (null) without a
-      // usage report or when settlement failed, never a false 0.
-      let creditsChargedMicros: number | null = null;
-      if (usage) {
-        await withCreditDebitAttribution(creditDebitAttributionForGrant(input.grant), () =>
-          // Execution settings carry the workspace catalog the price resolves from.
-          settleModelUsage(settings, deps.db, {
+      const { value: result, creditsChargedMicros } = await metered(input, model, {
+        prepare: async () => {
+          const settings = await settingsWithModelProviderCredentials(deps.db, {
             accountId: input.accountId,
             workspaceId: input.workspaceId,
-            model: model.id,
-            chargesOpenGeniCredits,
-            countsTowardTokenCap,
-            creditPolicyRevision: admission.creditPolicyRevision,
-            ...(usage.gatewayBilling ? { gatewayBilling: usage.gatewayBilling } : {}),
-            normalizedUsage: normalizeModelCallUsage(usage.usage),
-            sourceId,
-            ...(servedResidency ? { processingResidency: servedResidency } : {}),
-            ...(usageLimitSessionId ? { usageLimitSessionId } : {}),
-            usageLimitMetrics: deps.usageLimitMetrics ?? null,
-            // A failed task-usage receipt never suppresses the credit
-            // settlement that follows it; the receipt is owed below.
-            receiptCustody: (held, error) => {
-              owedReceipt = held;
-              logSettlementFailure(error);
-            },
-            debitMetadata: { modelCallId: input.requestId },
-            billingOrigin,
-            byok,
-          }),
-        )
-          .then((settled) => {
-            const priced = settled?.pricedCostMicros;
-            creditsChargedMicros =
-              typeof priced === "number" ? priced + (settled.byokPlatformFeeMicros ?? 0) : null;
-          })
-          .catch(async (error: unknown) => {
-            logSettlementFailure(error);
-            if (!usageLimitSessionId || owedReceipt) return;
-            // Settlement failed before or after the task receipt; the amount
-            // is unknown here. An unpriced receipt fills a still-open marker
-            // (disclosed, never free); a receipt already recorded for this
-            // source is kept and this write is a no-op conflict.
-            const unknownAmount: HeldSessionUsageReceipt = {
-              sessionId: usageLimitSessionId,
-              sourceId,
-              turnId: null,
-              amountMicros: null,
-              pricingSource: null,
-              model: model.id,
-            };
-            await writeOwedReceipt(deps.db, input, unknownAmount).catch(() => {
-              owedReceipt = unknownAmount;
-            });
+            settings: catalogSettings,
+            productModelId: model.id,
+            codexSubscriptionActive: subscription === "codex",
           });
-      } else if (usageLimitSessionId) {
-        // A response without a usage report is an unknown amount for the
-        // task: disclosed as unpriced, never counted as free.
-        const unreported: HeldSessionUsageReceipt = {
-          sessionId: usageLimitSessionId,
-          sourceId,
-          turnId: null,
-          amountMicros: null,
-          pricingSource: null,
-          model: model.id,
-        };
-        await writeOwedReceipt(deps.db, input, unreported).catch((error: unknown) => {
-          owedReceipt = unreported;
-          logSettlementFailure(error);
-        });
-      }
-      const owed = owedReceipt as HeldSessionUsageReceipt | null;
-      if (owed) {
-        // Whatever the failure class, this task's known usage is still owed.
-        // Retain the exact receipt for DB-only retry and fence the durable
-        // marker so every replica stops admitting this task's model requests
-        // until it lands. The provider is never called again.
-        const retained = pendingSettlements.retain(owed.sessionId, sourceId, () =>
-          writeOwedReceipt(deps.db, input, owed),
-        );
-        if (!retained) {
-          recordSessionUsageLimitEvent(deps.usageLimitMetrics, "single_call", "accounting_failure");
-        }
-        await fenceSessionUsageReceipt(deps.db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: owed.sessionId,
-          sourceId,
-        }).catch(() => {
-          // The unfilled marker still blocks once overdue.
-        });
-      }
+          // A single Claude subscription call has no shared-core operation path
+          // yet and the legacy Claude pool is deleted (C4): fail closed.
+          if (subscription === "claude") throw subscriptionCapacityUnavailable("Claude");
+          return settings;
+        },
+        dispatch: async (settings) => {
+          // EU-only inference: resolution refuses a non-EU route, and the
+          // transport refuses any request that is not on one.
+          let residency: ModelCallProcessingResidencyV1 | undefined;
+          const execute = async (): Promise<SingleModelCallResult> =>
+            await withInferenceResidency(settings, async () => {
+              const binding = new MultiProviderModelProvider(settings).resolveBinding(model.id);
+              // Where the call ran: the served route's residency claim; a missing
+              // or invalid record is unknown (the model-call fact's projection).
+              residency = modelCallProcessingResidency(binding.residency);
+              return await runSingleModelCall(
+                {
+                  client: binding.client,
+                  provider: binding.provider,
+                  modelId: binding.modelId,
+                  residency: inferenceResidencyRequirement(settings),
+                },
+                request,
+                input.onTextDelta ? { onTextDelta: input.onTextDelta } : {},
+              );
+            });
+          const value =
+            subscription === "codex"
+              ? await withCodexOperation(deps, settings, input, model, execute)
+              : await execute();
+          const usage = value.usage;
+          return {
+            value,
+            residency,
+            usage: usage
+              ? {
+                  normalizedUsage: normalizeModelCallUsage(usage.usage),
+                  ...(usage.gatewayBilling ? { gatewayBilling: usage.gatewayBilling } : {}),
+                }
+              : null,
+          };
+        },
+        mapError: publicModelCallError,
+      });
       return { model: model.id, result, creditsChargedMicros } satisfies ModelCallOutput;
+    },
+
+    async embed(input) {
+      const modelId = input.request.model;
+      const providerKind = organizationDirectModelProviderOf(modelId);
+      if (!providerKind) throw notAnEmbeddingModel(modelId);
+      const upstreamModelId = modelId.slice(organizationDirectModelIdPrefix(providerKind).length);
+      const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
+      // Four reads, no catalog build: the model row, the workspace's model
+      // policy, its EU setting and the connection's credential.
+      const { row, policy, residencySettings, credential } = await withAccessGrantSessionRlsContext(
+        deps,
+        input.grant,
+        async () => {
+          const [found, workspacePolicy, withResidency] = await Promise.all([
+            getOrganizationModelProviderCustomModelForExecution(deps.db, {
+              ...scope,
+              providerKind,
+              upstreamModelId,
+            }),
+            getWorkspaceModelPolicy(deps.db, input.workspaceId),
+            settingsWithInferenceResidency(deps.db, { ...scope, settings: deps.settings }),
+          ]);
+          const active = found && found.retiredAt === null ? found : null;
+          return {
+            row: active,
+            policy: workspacePolicy,
+            residencySettings: withResidency,
+            credential:
+              active?.kind === "embedding"
+                ? await loadOrganizationModelProviderCredential(deps.db, deps.settings, {
+                    ...scope,
+                    providerKind,
+                  })
+                : null,
+          };
+        },
+      );
+      if (!row) throw modelNotFound(modelId);
+      if (row.kind !== "embedding") throw notAnEmbeddingModel(modelId);
+      // Without an active connection the route keeps no credential and the
+      // call fails closed with the connection's reconnect guidance.
+      const settings = withOrganizationDirectEmbeddingProvider(residencySettings, providerKind, {
+        endpoint: credential?.endpoint ?? null,
+        models: [row],
+        ...(credential && "azureEntra" in credential
+          ? { azureEntra: credential.azureEntra }
+          : credential
+            ? { apiKey: credential.apiKey }
+            : {}),
+      });
+      const resolved = resolveModelProvider(settings, modelId);
+      if (!resolved) throw modelNotFound(modelId);
+      const { provider, model } = resolved;
+      if (
+        !evaluateWorkspaceModelPolicy(policy, {
+          providerId: model.providerId,
+          modelId: model.id,
+          chargesCredits:
+            creditBillingActive(settings) && model.billing.metering === "opengeni_credits",
+          predecessorModelIds: () => policyPredecessorIdsForModel(settings, model.id),
+        }).allowed
+      )
+        throw modelNotFound(modelId);
+      const tenantLabel = input.request.tenantLabel;
+      const { value: result } = await metered(input, model, {
+        prepare: async () => settings,
+        dispatch: async (prepared) => {
+          const value = await withInferenceResidency(prepared, () =>
+            runEmbeddingsCall(
+              { provider, modelId: model.upstreamModelId, settings: prepared },
+              {
+                input: input.request.input,
+                ...(input.request.dimensions !== undefined
+                  ? { dimensions: input.request.dimensions }
+                  : {}),
+                ...(input.request.encoding_format !== undefined
+                  ? { encodingFormat: input.request.encoding_format }
+                  : {}),
+                ...(input.signal ? { signal: input.signal } : {}),
+              },
+              deps.embeddingsFetch ? { fetch: deps.embeddingsFetch } : {},
+            ),
+          );
+          return {
+            value,
+            residency: modelCallProcessingResidency(model.residency),
+            usage:
+              value.inputTokens === null && value.totalTokens === null
+                ? null
+                : {
+                    normalizedUsage: normalizeModelCallUsage({
+                      ...(value.inputTokens !== null ? { inputTokens: value.inputTokens } : {}),
+                      outputTokens: 0,
+                      ...(value.totalTokens !== null ? { totalTokens: value.totalTokens } : {}),
+                    }),
+                  },
+          };
+        },
+        mapError: publicEmbeddingsError,
+        provenance: {
+          initiator: {
+            kind:
+              input.grant.principalKind === "api_key" || input.grant.principalKind === "service"
+                ? "service"
+                : "subject",
+            subjectId: input.subjectId,
+          },
+          initiatorContext: {
+            modelCallId: input.requestId,
+            model: model.id,
+            ...(tenantLabel !== undefined ? { tenantLabel } : {}),
+          },
+        },
+      });
+      return { model: model.id, body: result.body };
     },
   };
 }
@@ -467,6 +677,13 @@ function sessionUsageUnavailable(): ModelCallError {
     code: "session_usage_limit_unavailable",
     message: "Usage for this task is temporarily unavailable. Try again shortly.",
   });
+}
+
+/** The turn of a verified live agent attempt, when its credential names one. */
+function attemptTurnId(grant: ModelCallInput["grant"]): string | null {
+  if (grant?.principalKind !== "agent_attempt") return null;
+  const turnId = grant.metadata?.turnId;
+  return typeof turnId === "string" && turnId.length > 0 ? turnId : null;
 }
 
 /** The session of a verified live agent attempt, or null for every other caller. */
@@ -509,12 +726,16 @@ async function requireSingleCallSessionUsageLimit(
   }
 }
 
-function assertModelSupportsRequest(model: ConfiguredModel, request: ModelCallInput["request"]) {
+/** Refuses image parts or JSON-schema output the model's declared capabilities do not cover. */
+export function assertModelSupportsRequest(
+  model: ConfiguredModel,
+  request: ModelCallInput["request"],
+) {
   const hasImage = request.messages.some(
     (message) =>
       typeof message.content !== "string" && message.content.some((part) => part.type === "image"),
   );
-  if (hasImage && !model.capabilities.inputModalities.includes("image")) {
+  if (hasImage && !singleModelCallCapabilities(model).inputModalities.includes("image")) {
     throw new ModelCallError({
       status: 400,
       type: "invalid_request_error",
@@ -525,7 +746,7 @@ function assertModelSupportsRequest(model: ConfiguredModel, request: ModelCallIn
   }
   if (
     request.outputFormat?.type === "json_schema" &&
-    !model.capabilities.structuredOutput.runnable
+    !singleModelCallCapabilities(model).structuredOutput
   ) {
     throw new ModelCallError({
       status: 400,
@@ -535,6 +756,19 @@ function assertModelSupportsRequest(model: ConfiguredModel, request: ModelCallIn
       message: `The model '${model.id}' does not support structured output.`,
     });
   }
+}
+
+/**
+ * What a single call may use on this model: the models list reports it and
+ * `assertModelSupportsRequest` enforces it, so the two never disagree.
+ */
+export function singleModelCallCapabilities(
+  model: ConfiguredModel,
+): Pick<ModelCallModel, "inputModalities" | "structuredOutput"> {
+  return {
+    inputModalities: [...model.capabilities.inputModalities],
+    structuredOutput: model.capabilities.structuredOutput.runnable,
+  };
 }
 
 /** A requested effort clamps to the model's nearest supported effort, or is dropped. */
@@ -769,4 +1003,49 @@ export function publicModelCallError(error: unknown): unknown {
 function providerStatus(error: unknown): number | null {
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status === "number" ? status : null;
+}
+
+function modelNotFound(modelId: string): ModelCallError {
+  return new ModelCallError({
+    status: 404,
+    type: "not_found_error",
+    code: "model_not_found",
+    param: "model",
+    message: `The model '${modelId}' does not exist or is not available in this workspace.`,
+  });
+}
+
+function notAnEmbeddingModel(modelId: string): ModelCallError {
+  return new ModelCallError({
+    status: 400,
+    type: "invalid_request_error",
+    code: "model_not_embedding",
+    param: "model",
+    message: `The model '${modelId}' is not an embedding model. Use an organization OpenAI or Azure OpenAI model added as an embedding model.`,
+  });
+}
+
+/**
+ * {@link publicModelCallError} for the embeddings endpoint, which also passes
+ * on the provider's `retry-after-ms` and `retry-after` headers when it is
+ * rate limited or failing, so a caller's retry budget can honour them.
+ */
+export function publicEmbeddingsError(error: unknown): unknown {
+  const mapped = publicModelCallError(error);
+  if (!(error instanceof EmbeddingsProviderError) || !(mapped instanceof ModelCallError))
+    return mapped;
+  const headers: Record<string, string> = {};
+  if (error.retryAfter.retryAfterMs !== null)
+    headers["retry-after-ms"] = error.retryAfter.retryAfterMs;
+  if (error.retryAfter.retryAfter !== null) headers["retry-after"] = error.retryAfter.retryAfter;
+  if (Object.keys(headers).length === 0 || (mapped.status !== 429 && mapped.status < 500))
+    return mapped;
+  return new ModelCallError({
+    status: mapped.status,
+    type: mapped.type,
+    code: mapped.code,
+    param: mapped.param,
+    message: mapped.message,
+    headers,
+  });
 }

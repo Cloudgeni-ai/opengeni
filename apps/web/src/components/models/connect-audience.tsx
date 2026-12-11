@@ -8,6 +8,7 @@ import {
   WorkspaceReachFields,
   type WorkspaceReach,
 } from "@opengeni/react/app/components/workspace-reach";
+import { listOrganizationWorkspaceNames } from "@/lib/organization-workspace-names";
 
 /* ----------------------------------------------------------------------------
    Connect account, step two: which workspaces can use what you connect.
@@ -50,15 +51,11 @@ export function useOrganizationWorkspaces(
     setState({ workspaces: null, error: false });
     if (!enabled || !organizationId) return;
     let live = true;
-    client
-      .getOrganizationAdministrationOverview(organizationId)
-      .then((overview) => {
-        if (live) {
-          setState({
-            workspaces: overview.workspaces.map(({ id, name }) => ({ id, name })),
-            error: false,
-          });
-        }
+    listOrganizationWorkspaceNames(
+      async (page) => await client.getOrganizationAdministrationOverview(organizationId, page),
+    )
+      .then((workspaces) => {
+        if (live) setState({ workspaces, error: false });
       })
       .catch(() => {
         if (live) setState({ workspaces: null, error: true });

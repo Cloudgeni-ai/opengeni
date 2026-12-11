@@ -357,11 +357,15 @@ pub trait Store: Send + Sync + 'static {
 
     /// Stores the sandbox image file at `path` (ADR 19) and returns the
     /// id creates name it by; `None` from a store that keeps no images.
+    /// With `over`, the image it was built over (ADR 40), a store may name
+    /// what it holds of `over` at the same offsets rather than store it
+    /// again.
     fn put_image(
         &self,
         path: &Path,
+        over: Option<ImageId>,
     ) -> impl Future<Output = Result<Option<ImageId>, EngineError>> + Send {
-        let _ = path;
+        let _ = (path, over);
         ready(Ok(None))
     }
 }
@@ -819,7 +823,11 @@ impl Store for Directory {
         .await
     }
 
-    async fn put_image(&self, path: &Path) -> Result<Option<ImageId>, EngineError> {
+    async fn put_image(
+        &self,
+        path: &Path,
+        _over: Option<ImageId>,
+    ) -> Result<Option<ImageId>, EngineError> {
         self.put_rootfs(path).await.map(Some)
     }
 

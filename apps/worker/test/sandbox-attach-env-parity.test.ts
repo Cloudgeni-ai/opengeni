@@ -67,11 +67,13 @@ describe("attach-vs-turn manifest-environment parity (no repo attached)", () => 
     expect(attachEnv.HOME).toBe("/workspace");
     // TOKEN-BROKER (B1): the STABLE token FILE PATH rides the shared base, so it is
     // present + IDENTICAL on both manifests (the token VALUE never does).
-    expect(attachEnv.OPENGENI_GIT_TOKEN_FILE).toBe("/workspace/.opengeni/git-token");
-    expect(attachEnv.OPENGENI_GIT_CREDENTIALS_DIR).toBe("/workspace/.opengeni/git-credentials");
+    expect(attachEnv.OPENGENI_GIT_TOKEN_FILE).toBe("/tmp/opengeni-credentials/git-token");
+    expect(attachEnv.OPENGENI_GIT_CREDENTIALS_DIR).toBe(
+      "/tmp/opengeni-credentials/git-credentials",
+    );
     expect(attachEnv.OPENGENI_GIT_CLI_WRAPPER_DIR).toBe("/workspace/.opengeni/bin");
     expect(attachEnv.PATH?.split(":")[0]).toBe("/workspace/.opengeni/bin");
-    expect(turnEnv.OPENGENI_GIT_TOKEN_FILE).toBe("/workspace/.opengeni/git-token");
+    expect(turnEnv.OPENGENI_GIT_TOKEN_FILE).toBe("/tmp/opengeni-credentials/git-token");
   });
 
   test("no user environment rides either manifest (W1: per-command delivery only)", async () => {
@@ -166,8 +168,8 @@ describe("repo-attached turn: token VALUE is OFF the manifest, only the FILE PAT
 
     // The STABLE pointer layer is present even when the value mint is skipped.
     const attachEnv = applyGitAuthPointerEnvironment(stableSandboxEnvironmentForRun(settings));
-    expect(turnEnv.OPENGENI_GIT_TOKEN_FILE).toBe("/workspace/.opengeni/git-token");
-    expect(turnEnv.OPENGENI_GIT_CREDENTIALS_DIR).toBe("/workspace/.opengeni/git-credentials");
+    expect(turnEnv.OPENGENI_GIT_TOKEN_FILE).toBe("/tmp/opengeni-credentials/git-token");
+    expect(turnEnv.OPENGENI_GIT_CREDENTIALS_DIR).toBe("/tmp/opengeni-credentials/git-credentials");
     expect(turnEnv.OPENGENI_GIT_CLI_WRAPPER_DIR).toBe("/workspace/.opengeni/bin");
     expect(turnEnv.OPENGENI_GIT_TOKEN_FILE).toBe(attachEnv.OPENGENI_GIT_TOKEN_FILE);
     expect(turnEnv.GIT_ASKPASS).toBe("/workspace/.opengeni/askpass");

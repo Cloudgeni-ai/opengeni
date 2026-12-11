@@ -199,7 +199,7 @@ describe("quiet wait cycles", () => {
     expect(row!.items.filter((item) => item.kind === "tool-call")).toHaveLength(6);
     const status = readableWorkStatus(englishText, { ...row!, work: row!.work! });
     expect(status.kind).toBe("worked");
-    expect(status.label).toBe("3 updates over");
+    expect(status.label).toBe("3\u00a0updates over");
     // From the first cycle's work to the end of its last wait.
     expect(status.durationMs).toBeGreaterThan(10 * 60_000);
   });
@@ -389,7 +389,7 @@ describe("quiet wait cycles", () => {
       const trigger = summary
         ?.closest("[data-og-work-section]")
         ?.querySelector<HTMLButtonElement>("[data-og-work-header]");
-      expect(trigger?.textContent).toContain("2 updates over");
+      expect(trigger?.textContent).toContain("2\u00a0updates over");
       expect(trigger?.getAttribute("aria-expanded")).toBe("false");
       await actRun(() => trigger!.click());
       await flush(50);
@@ -428,7 +428,7 @@ describe("quiet wait cycles", () => {
       await flush(50);
       // The wait-reason preview hides while the fold is open; find it by its label.
       const header = [...view.container.querySelectorAll("[data-og-work-header]")].find((entry) =>
-        entry.textContent?.includes("3 updates over"),
+        entry.textContent?.includes("3\u00a0updates over"),
       )!;
       const section = header.closest("[data-og-work-section]")!;
       expect(section.querySelector("[data-og-work-header]")?.getAttribute("aria-expanded")).toBe(

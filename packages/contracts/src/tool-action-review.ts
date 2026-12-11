@@ -15,6 +15,22 @@ const ToolReviewSelectionLabel = /* @__PURE__ */ defineSchema(() =>
     })
     .strict(),
 );
+/**
+ * One record a review names as what the action acts on. The server's
+ * reviews name them from trusted provider metadata (`provider_metadata`); a
+ * host that builds its own review (`loadReview`) names them from its own
+ * records (`host`). Never from the call's arguments.
+ */
+const ToolReviewSample = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      id: z.string().max(256),
+      title: z.string().max(256),
+      subtitle: z.string().max(256).optional(),
+      provenance: z.enum(["provider_metadata", "host"]),
+    })
+    .strict(),
+);
 
 /**
  * Access the connected account still lacks for the action, read from the
@@ -95,6 +111,41 @@ export const ToolReviewContext = /* @__PURE__ */ defineSchema(() =>
         .max(TOOL_REVIEW_SELECTION_LABELS_MAX)
         .optional(),
       accessNeeded: ToolReviewAccessNeeded.optional(),
+      /**
+       * An update's current values, read by the server from its own records
+       * when the approval was prepared: only the fields the call sets, never
+       * a secret. With the call's values they show what changes
+       * (`ToolActionReview.changes`). `revision` is the record's version then.
+       */
+      before: z
+        .object({
+          values: z.record(primitives.string, z.unknown()),
+          revision: z.string().max(64).optional(),
+          /** Who it was read as: they see it again without another read. */
+          subjectId: z.string().max(256).optional(),
+          /**
+           * `paired_read`: read with a paired read as `subjectId`, possibly of
+           * their own data (a draft), so only they see it again; nobody else
+           * by their own access to the record.
+           */
+          source: z.literal("paired_read").optional(),
+        })
+        .strict()
+        .optional(),
+      /**
+       * What the fields read as after the update, where that isn't the value
+       * the call sends (a patch merged into the current value, changes
+       * applied to a list), computed with `before` from the same read.
+       * `replaces` names the sent fields such a result stands for.
+       */
+      after: z
+        .object({
+          values: z.record(primitives.string, z.unknown()),
+          replaces: z.array(z.string().max(128)).max(32).optional(),
+          merges: z.array(z.string().max(128)).max(32).optional(),
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
 );
@@ -285,6 +336,24 @@ export const ToolReviewAgentRule = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type ToolReviewAgentRule = z.infer<typeof ToolReviewAgentRule>;
+/**
+ * One field an update changes, as display text, so every surface shows the
+ * same old → new and line diff. `format`: `text` for long or multi-line text
+ * and `list` for one item per line (both read as a line diff), `value` for a
+ * short value (read as old → new). `before`/`after` are null when it has none.
+ */
+export const ToolReviewChange = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      key: z.string().max(256),
+      label: z.string().max(256),
+      format: z.enum(["text", "list", "value"]),
+      before: z.string().max(262_144).nullable(),
+      after: z.string().max(262_144).nullable(),
+    })
+    .strict(),
+);
+export type ToolReviewChange = z.infer<typeof ToolReviewChange>;
 export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -301,10 +370,20 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
       toolName: z.string().max(256).optional(),
       accountLabel: z.string().optional(),
       consequence: z.string().optional(),
+      /**
+       * What kind of consequence `consequence` states, so a card can mark it:
+       * `irreversible` (it can't be undone) or `external` (it reaches people
+       * or systems outside, such as sending a message). Absent: a plain note.
+       */
+      consequenceKind: z.enum(["irreversible", "external"]).optional(),
       effects: z.array(primitives.string),
       selectionCount: z.number().int().nonnegative().optional(),
       selectionKind: z.enum(["messages", "threads"]).optional(),
-      samples: ToolReviewContext.shape.samples,
+      /**
+       * Up to three of the records the action acts on, by name; with
+       * `selectionCount`, the card adds "and N more".
+       */
+      samples: z.array(ToolReviewSample).max(3).optional(),
       fields: z.array(ToolReviewField),
       moreFields: primitives.nonnegativeInteger,
       reason: primitives.string,
@@ -335,6 +414,24 @@ export const ToolActionReview = /* @__PURE__ */ defineSchema(() =>
        * It stays after the decision, so a review rendered again looks the same.
        */
       accessNeeded: ToolReviewAccessNeeded.optional(),
+      /**
+       * What an update changes: each field it sets that differs from the
+       * value the server read when it was requested, old and new as display
+       * text (see `toolReviewChanges`). Absent when nothing was read.
+       */
+      changes: z.array(ToolReviewChange).max(32).optional(),
+      /**
+       * With `changes`: the other fields the update sets, by label, whose
+       * current value wasn't read, so they show only as sent.
+       */
+      otherFields: z.array(z.string().max(64)).max(16).optional(),
+      /**
+       * The record changed after the version the call expects, so allowing it
+       * fails its version check and the changes may not match what it replaces.
+       */
+      changedSinceRequested: primitives.optionalBoolean,
+      /** For an app action: whether it creates, updates or removes something. */
+      changeKind: z.enum(["create", "update", "delete"]).optional(),
       detailsAvailable: primitives.boolean,
     })
     .strict(),
@@ -366,6 +463,18 @@ export const ToolReviewDetailsPage = /* @__PURE__ */ defineSchema(() =>
 );
 export type ToolReviewDetailsPage = z.infer<typeof ToolReviewDetailsPage>;
 
+export {
+  TOOL_REVIEW_CHANGED,
+  TOOL_REVIEW_HIDDEN,
+  toolReviewBeforeValues,
+  toolReviewChangeFacts,
+  toolReviewChangeSummary,
+  toolReviewChangedSinceRequested,
+  toolReviewChanges,
+  toolReviewOtherFields,
+  type ToolReviewAfter,
+  type ToolReviewBefore,
+} from "./tool-review-changes";
 export {
   decodeReviewArguments,
   safeReviewValue,

@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createOpenGeniText } from "@opengeni/react/messages";
 import {
   composerAlternateSend,
@@ -38,6 +40,17 @@ describe("composer trailing action", () => {
     expect(composerTrailingMode({ ...idle, running: true })).toBe("pause");
     expect(composerTrailingMode({ ...idle, paused: true })).toBe("resume");
     expect(composerTrailingMode({ ...idle, running: true, canPause: false })).toBe("call");
+  });
+
+  test("while it runs, the one trailing button is Stop until the person types, then Send", () => {
+    const running = { ...idle, running: true, canStop: true };
+    expect(composerTrailingMode(running)).toBe("stop");
+    // Typing makes it Send (the message queues); clearing brings Stop back.
+    expect(composerTrailingMode({ ...running, value: "also this" })).toBe("send");
+    expect(composerTrailingMode({ ...running, value: "" })).toBe("stop");
+    // Stop never pauses, and a pause applied elsewhere still offers Resume.
+    expect(composerTrailingMode({ ...running, canPause: false })).toBe("stop");
+    expect(composerTrailingMode({ ...running, paused: true })).toBe("resume");
   });
 });
 
@@ -85,7 +98,37 @@ describe("textFieldSelectionColors", () => {
     }
   });
 
-  test("iOS keeps the system selection tint", () => {
-    expect(textFieldSelectionColors(webColorsDark, "ios")).toEqual({});
+  test("iOS tints the field with the selection token's hue, opaque, so the caret stays solid", () => {
+    // UIKit draws the highlight as its own translucent wash of the tint.
+    expect(textFieldSelectionColors(webColorsDark, "ios")).toEqual({
+      selectionColor: "rgba(73, 139, 235, 1)",
+    });
+    expect(textFieldSelectionColors(webColorsLight, "ios")).toEqual({
+      selectionColor: "rgba(56, 131, 255, 1)",
+    });
+  });
+
+  test("a host's selection color reaches the iOS caret and highlight", () => {
+    const branded = { ...webColorsLight, "text-selection": "#e0601a52" };
+    expect(textFieldSelectionColors(branded, "ios").selectionColor).toBe("rgba(224, 96, 26, 1)");
+    expect(textFieldSelectionColors(branded, "android").selectionColor).toBe("#e0601a52");
+  });
+
+  test("every themed text field takes the theme's caret and selection colors", () => {
+    const root = join(import.meta.dir, "../src");
+    const files = ["timeline", "meetings"].flatMap((dir) =>
+      readdirSync(join(root, dir))
+        .filter((name) => name.endsWith(".tsx"))
+        .map((name) => join(root, dir, name)),
+    );
+    const fields = files.flatMap((file) => {
+      const source = readFileSync(file, "utf8");
+      return [...source.matchAll(/<TextInput\b[^>]*?>/gs)].map((match) => ({
+        file: file.slice(root.length + 1),
+        themed: match[0].includes("{...textFieldColors}"),
+      }));
+    });
+    expect(fields.length).toBeGreaterThan(10);
+    expect(fields.filter((field) => !field.themed)).toEqual([]);
   });
 });

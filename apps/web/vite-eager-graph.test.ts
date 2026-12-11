@@ -194,11 +194,70 @@ describe("eager graph build check", () => {
       buildFixture(false, eagerGraphPlugin({ directRoutes: ["missing.js"], allowanceBytes: 256 })),
     ).rejects.toThrow(/no module matches the direct route missing\.js/);
   });
+
+  test("holds a named page of several routes to its own allowance", async () => {
+    // The default allowance lets the initial load through; the page's own does not.
+    await expect(
+      buildFixture(
+        true,
+        eagerGraphPlugin({
+          directRoutes: [{ name: "helper page", routes: ["needed.js"], allowanceBytes: 256 }],
+          allowanceBytes: 1024 * 1024,
+        }),
+      ),
+    ).rejects.toThrow(/- helper page: \d+ unused bytes across \d+ files \(allowance 256\)/);
+    // A page whose routes import the heavy module itself stays within it.
+    await buildFixture(
+      true,
+      eagerGraphPlugin({
+        directRoutes: [
+          { name: "route page", routes: ["needed.js", "route.js"], allowanceBytes: 256 },
+        ],
+        allowanceBytes: 1024 * 1024,
+      }),
+    );
+  });
 });
 
 describe("web build configuration", () => {
-  test("checks the initial load and direct chat loads", async () => {
+  test("checks the initial load, direct chat, new chat and sign-in loads", async () => {
     const source = await Bun.file(path.join(import.meta.dir, "vite.config.ts")).text();
-    expect(source).toContain('eagerGraphPlugin({ directRoutes: ["src/routes/session-route.tsx"]');
+    expect(source).toContain(
+      'routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"]',
+    );
+    expect(source).toMatch(
+      /name: "new chat in a workspace",\s*routes: \[\s*"src\/routes\/workspace\.tsx",\s*"packages\/react\/src\/app\/routes\/sessions-index\.tsx",\s*"src\/routes\/session-route\.tsx",\s*\],\s*allowanceBytes: 128 \* 1024,/,
+    );
+    expect(source).toContain('routes: ["src/components/signed-out-page.tsx"]');
+    // Icons stay in one leaf so the entry-aware groups cannot merge them into chat-only code.
+    expect(source).toContain('name: "lucide-icons"');
+    // …but only icons no other group pins, so explicit pins keep theirs.
+    expect(source).toContain("test: unpinnedIcon,");
+    // Sign-in stays small: its allowance is far below the chat's code.
+    expect(source).toContain("allowanceBytes: 48 * 1024");
+  });
+
+  test("checks Console pages opened directly and keeps their shared code in leaves", async () => {
+    const source = await Bun.file(path.join(import.meta.dir, "vite.config.ts")).text();
+    for (const page of [
+      "overview",
+      "api-keys",
+      "session-detail",
+      "agent-detail",
+      "organization-pages",
+    ]) {
+      expect(source).toContain(
+        `routes: ["src/routes/console/shell.tsx", "src/routes/console/${page}.tsx"]`,
+      );
+    }
+    for (const leaf of [
+      "console-shared-leaves",
+      "credit-balance-events",
+      "model-marks",
+      "rail-surface",
+      "conversation-hooks",
+    ]) {
+      expect(source).toContain(`name: "${leaf}"`);
+    }
   });
 });

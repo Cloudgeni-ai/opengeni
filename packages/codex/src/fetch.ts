@@ -21,8 +21,10 @@ import {
   markModelSocketFailure,
   isModelSocketTransportError,
   MODEL_SOCKET_FAILURE_HEADER,
+  snapshotModelRequestTransport,
   type ModelRequestTransport,
 } from "@opengeni/network/responses-websocket";
+import { SseProgressScanner, streamTimeoutEvidence } from "@opengeni/network/stream-progress";
 import { hasMeaningfulCodexOutput } from "./meaningful-output";
 import { CODEX_ORIGINATOR } from "./constants";
 import { normalizeCodexRequestBody } from "./normalize";
@@ -41,6 +43,7 @@ import {
   type CodexRequestPreparationPhase,
   type CodexRequestContext,
   type CodexReportedUsage,
+  type CodexResponseTimeoutClass,
   type CodexResponseTimeoutPolicy,
   type CodexTokenSnapshot,
   type CodexUsageHeaderSnapshot,
@@ -458,6 +461,15 @@ function requestFailureCause(
   };
 }
 
+/** Carry the stalled socket's ping/pong record on its timeout. Record only. */
+function recordSocketLiveness(error: CodexResponseTimeoutError, audit: RequestAudit): void {
+  if (audit.transport?.kind !== "websocket" || !audit.transport.liveness) return;
+  const snapshot = snapshotModelRequestTransport(audit.transport);
+  if (snapshot.kind !== "websocket" || !snapshot.liveness) return;
+  error.socketLiveness = snapshot.liveness;
+  error.socketReused = snapshot.connection === "reused";
+}
+
 function requestEventFor(
   audit: RequestAudit,
   event: Omit<
@@ -481,7 +493,7 @@ function requestEventFor(
     ...(audit.dispatchDelayMs === undefined ? {} : { dispatchDelayMs: audit.dispatchDelayMs }),
     // The transport fills timing as provider events arrive. Snapshot per receipt
     // so later frames never mutate an already delivered diagnostic event.
-    ...(audit.transport ? { transport: structuredClone(audit.transport) } : {}),
+    ...(audit.transport ? { transport: snapshotModelRequestTransport(audit.transport) } : {}),
   };
 }
 
@@ -637,6 +649,7 @@ async function fetchBeforeHeaders(
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       deadlineError = new CodexResponseTimeoutError(timeoutClass, audit.requestId, false);
+      recordSocketLiveness(deadlineError, audit);
       reject(deadlineError);
     }, deadlineMs);
   });
@@ -682,38 +695,53 @@ async function observedResponse(
   }
 
   const reader = res.body.getReader();
+  const overSocket =
+    parseCodexRequestTransport(res.headers.get(CODEX_TRANSPORT_HEADER))?.kind === "websocket";
+  // Every transport is scanned, so a timeout records which events kept the
+  // stream alive. A socket keeps itself alive with protocol pings, so every
+  // message on it is a response event, and messages without model output
+  // mean a wedged response: the socket is bounded by progress. HTTP SSE must
+  // carry its keepalive in band through proxies, and long silent reasoning
+  // legitimately looks like that, so HTTP keeps only the silence bound.
+  const scanner = new SseProgressScanner();
+  const progressBounded = overSocket;
+  let lastProgressAt = performance.now();
   let terminal = false;
   let firstByte = false;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let progressTimer: ReturnType<typeof setTimeout> | undefined;
   let wholeTimer: ReturnType<typeof setTimeout> | undefined;
   let armIdle: () => void = () => undefined;
+  let armProgress: () => void = () => undefined;
   let abortFromOutside: (() => void) | undefined;
 
   const clearTimers = () => {
     if (idleTimer) clearTimeout(idleTimer);
+    if (progressTimer) clearTimeout(progressTimer);
     if (wholeTimer) clearTimeout(wholeTimer);
     if (abortFromOutside) externalSignal?.removeEventListener("abort", abortFromOutside);
   };
 
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      const timeOut = (klass: "idle_stream" | "whole_request") => {
+      const timeOut = (klass: "idle_stream" | "progress_stream" | "whole_request") => {
         if (terminal) return;
         terminal = true;
         clearTimers();
         const semanticPhase = semanticTerminal?.phase;
         const phase = semanticPhase ?? "timed_out";
         const error = new CodexResponseTimeoutError(klass, audit.requestId, true);
-        if (
-          parseCodexRequestTransport(res.headers.get(CODEX_TRANSPORT_HEADER))?.kind === "websocket"
-        )
-          markModelSocketFailure(error);
+        recordSocketLiveness(error, audit);
+        const streamEvidence = streamTimeoutEvidence(scanner, lastProgressAt, performance.now());
+        if (streamEvidence) error.streamEvidence = streamEvidence;
+        if (overSocket) markModelSocketFailure(error);
         void reader.cancel(error).catch(() => undefined);
         void emitRequestEvent(audit, {
           phase,
           ...semanticCompletionEvidence(semanticTerminal),
           responseObserved: true,
           ...(phase === "timed_out" ? { timeoutClass: klass } : {}),
+          ...(phase === "timed_out" && streamEvidence ? { streamEvidence } : {}),
           status: res.status,
           ...(requestId ? { providerRequestId: requestId } : {}),
         }).then(
@@ -724,6 +752,19 @@ async function observedResponse(
       armIdle = () => {
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => timeOut("idle_stream"), audit.policy.streamIdleTimeoutMs);
+      };
+      // Every provider event proves the connection is alive; only model output
+      // proves the generation is. A socket that keeps delivering status,
+      // structural or unknown events behind a wedged generation resets the
+      // idle bound forever, so it is bounded by progress separately.
+      armProgress = () => {
+        lastProgressAt = performance.now();
+        if (!progressBounded) return;
+        if (progressTimer) clearTimeout(progressTimer);
+        progressTimer = setTimeout(
+          () => timeOut("progress_stream"),
+          audit.policy.streamProgressTimeoutMs,
+        );
       };
       armIdle();
       const wholeRemaining = Math.max(
@@ -783,6 +824,7 @@ async function observedResponse(
         }
         if (!firstByte) {
           firstByte = true;
+          scanner.push(chunk.value);
           // Deliver the provider byte before durable audit I/O. Audit latency
           // is not provider silence and must not manufacture an idle timeout.
           if (idleTimer) clearTimeout(idleTimer);
@@ -793,10 +835,15 @@ async function observedResponse(
             status: res.status,
             ...(requestId ? { providerRequestId: requestId } : {}),
           });
-          if (!terminal) armIdle();
+          if (!terminal) {
+            armIdle();
+            // The progress window opens with the response itself.
+            armProgress();
+          }
           return;
         }
         armIdle();
+        if (scanner.push(chunk.value)) armProgress();
         controller.enqueue(chunk.value);
       } catch (error) {
         // EOF sets terminal before awaiting the durable observer. If that
@@ -859,7 +906,7 @@ async function observedResponse(
 }
 
 function timeoutErrorResponse(info: {
-  timeoutClass: "connect" | "headers" | "idle_stream" | "whole_request";
+  timeoutClass: CodexResponseTimeoutClass;
   requestId: string;
   responseObserved: boolean;
   message: string;
@@ -1285,6 +1332,26 @@ export function classifyCodexUsageLimitError(error: unknown): CodexUsageLimitInf
     cur = e.cause;
   }
   return null;
+}
+
+/**
+ * An explicit `usage_limit_reached` type or code anywhere on the error: its
+ * message, code, type, name or param, through `error`, `cause`, `response`
+ * and `data`. Unlike the looser 429 "usage limit" wording, this closed type
+ * is Codex usage-cap evidence however the error was wrapped.
+ */
+export function hasCodexUsageLimitType(value: unknown, seen = new WeakSet<object>()): boolean {
+  if (typeof value === "string") return value.includes(CODEX_USAGE_LIMIT_ERROR_TYPE);
+  if (!value || typeof value !== "object" || seen.has(value)) return false;
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  for (const key of ["message", "code", "type", "name", "param"]) {
+    const field = record[key];
+    if (typeof field === "string" && field.includes(CODEX_USAGE_LIMIT_ERROR_TYPE)) return true;
+  }
+  return ["error", "cause", "response", "data"].some((key) =>
+    hasCodexUsageLimitType(record[key], seen),
+  );
 }
 
 /**

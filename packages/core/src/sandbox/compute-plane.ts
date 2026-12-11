@@ -3,11 +3,11 @@
 // process's database and NATS bus. The API and worker install it at boot; the
 // compute provider uses it only when a session selects compute.
 
-import type { Settings } from "@opengeni/config";
 import {
   createSandboxEnrollment,
   getEnrollment,
   getLiveEnrollmentConnection,
+  releaseEnrollmentConnection,
   revokeSandboxEnrollment,
   type Database,
   type EnrollmentRecord,
@@ -72,16 +72,11 @@ export function agentConnectionCurrent(db: Database): (subject: string) => Promi
   };
 }
 
-export function createComputeAgentPlane(deps: {
-  db: Database;
-  bus: EventBus;
-  settings: Pick<Settings, "agentOpStreamEnabled">;
-}): ComputeAgentPlane {
-  const { db, bus, settings } = deps;
-  const opStream =
-    settings.agentOpStreamEnabled === true && bus.getOpStreamConnection
-      ? new NatsOpStreamTransport(async () => bus.getOpStreamConnection?.() ?? null)
-      : null;
+export function createComputeAgentPlane(deps: { db: Database; bus: EventBus }): ComputeAgentPlane {
+  const { db, bus } = deps;
+  const opStream = bus.getOpStreamConnection
+    ? new NatsOpStreamTransport(async () => bus.getOpStreamConnection?.() ?? null)
+    : null;
   return {
     controlRpc: (options) =>
       new NatsControlRpc(
@@ -115,15 +110,14 @@ export function createComputeAgentPlane(deps: {
     revokeEnrollment: async (input) => {
       await revokeSandboxEnrollment(db, input);
     },
+    releaseConnection: async (input) => {
+      await releaseEnrollmentConnection(db, { ...input, reason: "sandbox_restarted" });
+    },
   };
 }
 
 /** Install the compute agent plane for this process (the API and worker call
  * this once at boot). Cheap and inert until a session selects compute. */
-export function installComputeAgentPlane(deps: {
-  db: Database;
-  bus: EventBus;
-  settings: Pick<Settings, "agentOpStreamEnabled">;
-}): void {
+export function installComputeAgentPlane(deps: { db: Database; bus: EventBus }): void {
   setComputeAgentPlane(createComputeAgentPlane(deps));
 }

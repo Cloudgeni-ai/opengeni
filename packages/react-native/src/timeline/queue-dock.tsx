@@ -1,7 +1,8 @@
-import type { ComposerDraft, ResourceRef, SessionTurn } from "@opengeni/sdk";
+import type { ResourceRef, SessionTurn } from "@opengeni/sdk";
 import {
   isStoredImage,
   useStoredFiles,
+  type ComposerState,
   type StoredFileSource,
   type useTurnQueue,
 } from "@opengeni/react/session";
@@ -24,6 +25,7 @@ import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import type { NativeAnnotationLike } from "./annotations";
 import { StoredFileImage } from "../stored-file-image";
+import { touchTargetSlop, MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP } from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    The web session-chrome queue dock above the composer: a "N queued · Steer"
@@ -36,12 +38,10 @@ import { StoredFileImage } from "../stored-file-image";
 type TurnQueue = ReturnType<typeof useTurnQueue>;
 
 /** The composer surface the dock checks prompts out into. */
-export interface QueueDockComposer {
-  draftRevision: number;
-  hasDraftContent: () => boolean;
-  applyDraft: (draft: ComposerDraft) => void;
-  draftPersistence?: "durable" | "disabled" | undefined;
-}
+export type QueueDockComposer = Pick<
+  ComposerState,
+  "draftRevision" | "hasDraftContent" | "applyDraft" | "draftPersistence"
+>;
 
 export function QueueDock({
   queue,
@@ -77,7 +77,11 @@ export function QueueDock({
   // A failed queue action stays visible until tapped, whether or not prompts
   // are queued (a Steer is never a queue row).
   const mutationError = queue.mutationError ? (
-    <Pressable accessibilityRole="alert" onPress={queue.clearMutationError}>
+    <Pressable
+      hitSlop={TEXT_CONTROL_SLOP}
+      accessibilityRole="alert"
+      onPress={queue.clearMutationError}
+    >
       <Text style={{ ...fontStyle(theme), fontSize: theme.size.xs, color: c["status-failed"] }}>
         {queue.mutationError.message}
       </Text>
@@ -97,9 +101,12 @@ export function QueueDock({
   const first = turns[0]!;
   // The compact signal chip text (goal, agents and the queue share one row).
   const small = { ...fontStyle(theme, 500), fontSize: 13, color: c.fg };
-  const canEdit = composer !== undefined && composer.draftPersistence !== "disabled";
+  const canEdit =
+    composer !== undefined &&
+    composer.draftPersistence !== "disabled" &&
+    composer.draftPersistence !== "local";
   const checkout = async (turnId: string, replaceDraft: boolean) => {
-    if (!composer) return;
+    if (!canEdit) return;
     const draft = await queue.editTurn(turnId, {
       expectedDraftRevision: composer.draftRevision,
       replaceDraft,
@@ -110,7 +117,7 @@ export function QueueDock({
     }
   };
   const edit = (turn: SessionTurn) => {
-    if (!composer) return;
+    if (!canEdit) return;
     if (composer.hasDraftContent()) setReplaceDraftFor(turn.id);
     else void checkout(turn.id, false);
   };
@@ -122,7 +129,7 @@ export function QueueDock({
           style={{
             flexDirection: "row",
             alignItems: "center",
-            height: 30,
+            minHeight: 30,
             borderRadius: 15,
             backgroundColor: c["surface-2"],
           }}
@@ -137,12 +144,12 @@ export function QueueDock({
               flexDirection: "row",
               alignItems: "center",
               gap: 5,
-              height: 30,
+              minHeight: 30,
               paddingLeft: 10,
               paddingRight: 6,
             }}
           >
-            <Icon name="list-ordered" size={13} color={c["fg-muted"]} />
+            <Icon scaleWithText name="list-ordered" size={13} color={c["fg-muted"]} />
             <Text style={small}>{t("sessionChrome.queuedCount", { count: turns.length })}</Text>
           </Pressable>
           {singleSend ? (
@@ -160,12 +167,12 @@ export function QueueDock({
                   flexDirection: "row",
                   alignItems: "center",
                   gap: 4,
-                  height: 30,
+                  minHeight: 30,
                   paddingLeft: 6,
                   paddingRight: 10,
                 }}
               >
-                <Icon name="corner-down-right" size={13} color={c["fg-muted"]} />
+                <Icon scaleWithText name="corner-down-right" size={13} color={c["fg-muted"]} />
                 <Text style={small}>{m.steer}</Text>
               </Pressable>
             </>
@@ -203,7 +210,7 @@ export function QueueDock({
                   style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 6 }}
                 >
                   {voice ? (
-                    <Icon name="audio-lines" size={12} color={c.accent} />
+                    <Icon scaleWithText name="audio-lines" size={12} color={c.accent} />
                   ) : (
                     <Text
                       style={{
@@ -234,20 +241,20 @@ export function QueueDock({
                       accessibilityLabel={t("timelineAnnotations.reviewCountlabel", {
                         countLabel: t("counts.annotations", { count: annotationCount }),
                       })}
-                      hitSlop={8}
+                      hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, 22)}
                       onPress={() => onReviewAnnotations(turn.annotations ?? [])}
                       style={({ pressed }) => ({
                         flexDirection: "row",
                         alignItems: "center",
                         gap: 3,
-                        height: 22,
+                        minHeight: 22,
                         paddingHorizontal: 7,
                         borderRadius: 11,
                         backgroundColor: c["accent-soft"],
                         opacity: pressed ? 0.6 : 1,
                       })}
                     >
-                      <Icon name="quote" size={10} color={c["fg-muted"]} />
+                      <Icon scaleWithText name="quote" size={10} color={c["fg-muted"]} />
                       <Text
                         style={{
                           ...fontStyle(theme, 500),
@@ -305,7 +312,7 @@ export function QueueDock({
                 {fileSource && turn.resources.length > 0 ? (
                   <QueuedTurnFiles source={fileSource} resources={turn.resources} />
                 ) : null}
-                {replaceDraftFor === turn.id ? (
+                {canEdit && replaceDraftFor === turn.id ? (
                   <View
                     style={{
                       gap: 4,
@@ -377,14 +384,14 @@ function RowAction(props: {
       accessibilityState={{ disabled: Boolean(props.disabled), busy: Boolean(props.busy) }}
       disabled={props.disabled}
       onPress={props.onPress}
-      hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
+      hitSlop={touchTargetSlop(30, 32)}
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
         gap: 4,
         minWidth: 30,
-        height: 32,
+        minHeight: 32,
         paddingHorizontal: props.text ? 6 : 0,
         borderRadius: theme.radius.sm,
         backgroundColor: pressed ? c.hover : "transparent",
@@ -394,7 +401,7 @@ function RowAction(props: {
       {props.busy ? (
         <ActivityIndicator size="small" color={c["fg-muted"]} />
       ) : (
-        <Icon name={props.icon} size={14} color={c.fg} />
+        <Icon name={props.icon} size={14} color={c.fg} scaleWithText={Boolean(props.text)} />
       )}
       {props.text ? (
         <Text style={{ ...fontStyle(theme), fontSize: theme.size.xs, color: c.fg }}>

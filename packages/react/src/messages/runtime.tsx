@@ -9,6 +9,9 @@ import { singleSendText } from "./single-send";
  * - Keys are stable, dot-separated identifiers (`composer.send`). `englishMessages` is the
  *   complete default catalog; export it to your translation tooling as is.
  * - Templates use single-brace interpolation: `"Move queued prompt {index} up"`.
+ * - A number keeps the word after it on its line: the space right after a numeric value
+ *   (`"{count} files"`, `"{count} s"`) becomes a no-break space, so "40 s" or "3 files"
+ *   never wraps between the number and its unit, in any language.
  * - `{product}` is the product name the person knows (`productName`, "Opengeni" by default), so
  *   an embedding product shows its own name without supplying every string that names it.
  * - Counted text uses plural-category suffixes (`_zero`, `_one`, `_two`, `_few`, `_many`,
@@ -125,11 +128,22 @@ function createPluralRules(locale: string | undefined): PluralSelector | null {
   }
 }
 
+const NO_BREAK_SPACE = "\u00a0";
+
+/** A number, or a number already formatted as text: "40", "1.5", "12,345". */
+function isNumericValue(value: MessageParamValue): boolean {
+  if (typeof value === "number") return Number.isFinite(value);
+  return typeof value === "string" && /^-?\d[\d.,\u00a0\u202f]*$/.test(value);
+}
+
 function interpolate(template: string, params: Record<string, MessageParamValue> | undefined) {
   if (!params) return template;
-  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
-    Object.prototype.hasOwnProperty.call(params, name) ? String(params[name] ?? "") : match,
-  );
+  return template.replace(/\{(\w+)\}( ?)/g, (match, name: string, space: string) => {
+    if (!Object.prototype.hasOwnProperty.call(params, name)) return match;
+    const value = params[name];
+    // A number and the unit or word after it stay together: "40 s", "3 files".
+    return String(value ?? "") + (space && isNumericValue(value) ? NO_BREAK_SPACE : space);
+  });
 }
 
 function pick(

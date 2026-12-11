@@ -222,6 +222,16 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/core",
     "@opengeni/db",
   ],
+  "test/integration/slack-bot-direct-message.integration.ts": [
+    "@opengeni/api-router",
+    "@opengeni/worker-bundle",
+    "@opengeni/contracts",
+    "@opengeni/core",
+    "@opengeni/db",
+    "@opengeni/events",
+    "@opengeni/runtime",
+    "@opengeni/testing",
+  ],
   "test/e2e/browser.e2e.ts": [
     "opengeni-web",
     "@opengeni/react",
@@ -316,6 +326,12 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/sdk",
     "@opengeni/testing",
   ],
+  "test/e2e/credits-insights.browser.e2e.ts": [
+    "opengeni-web",
+    "@opengeni/react",
+    "@opengeni/sdk",
+    "@opengeni/testing",
+  ],
   "test/e2e/usage-allowances.browser.e2e.ts": [
     "opengeni-web",
     "@opengeni/react",
@@ -374,6 +390,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   "test/e2e/compact-session-view.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/queue-surface.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/annotation-scroll.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
+  "test/e2e/approval-room.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/user-message-disclosure.browser.e2e.ts": ["@opengeni/react", "@opengeni/testing"],
   "test/e2e/realtime-demo.browser.e2e.ts": [
     "@opengeni/react",
@@ -381,6 +398,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/testing",
   ],
   "test/e2e/react-compiled-css.browser.e2e.ts": ["@opengeni/react"],
+  "test/e2e/site-ui-visual-quality.browser.e2e.ts": ["@opengeni/sdk"],
   "test/e2e/session-relay-headers.browser.e2e.ts": ["@opengeni/sdk", "@opengeni/contracts"],
   "test/e2e/secrets-fake-login-suite.browser.e2e.ts": ["@opengeni/testing"],
   "test/e2e/external-vaults.e2e.ts": [
@@ -498,6 +516,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
   "test/e2e/project-rename.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/session-sidebar.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/desktop-rail.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
+  "test/e2e/sidebar-context-menu.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/desktop-corner.browser.e2e.ts": ["opengeni-web", "@opengeni/testing"],
   "test/e2e/agents.browser.e2e.ts": ["opengeni-web", "@opengeni/react", "@opengeni/testing"],
   "test/e2e/admin-step-up-page-load.browser.e2e.ts": [

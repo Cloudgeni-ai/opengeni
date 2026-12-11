@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { resolveWorkspaceBusySend } from "@opengeni/contracts";
 
 import { AgentActivityRow } from "@/components/settings/agent-activity";
+import { interfaceListsSettingsSection } from "@/components/rail/workspace-nav-data";
 import { MeetingDefaultsSection } from "@/components/meetings/meeting-defaults-section";
 import { VideoGenerationPreferenceRow } from "@/components/video-generation-settings";
 import { ConnectedAppsDefaultRow } from "@/components/workspace-capability-defaults";
@@ -29,6 +30,8 @@ import {
 } from "@/components/settings/organization-workspace-administration";
 import { VoiceInputPreferenceRow } from "@opengeni/react/app/components/transcription-settings";
 import { Button } from "@opengeni/react/ui/button";
+import { DetailPage } from "@opengeni/react/ui/detail-page";
+import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { CopyField } from "@opengeni/react/ui/copy-field";
 import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
 import {
@@ -61,6 +64,7 @@ import {
 } from "@opengeni/react/app/lib/permissions";
 import { WorkspaceApiKeysPage } from "./workspace-api-keys";
 import type { DeveloperLocation } from "@/lib/developer-route";
+import type { CloudIdentityCloud } from "@/lib/cloud-identities-route";
 import { openSettingsDestination } from "@/lib/open-settings-destination";
 import { canAdministerOrganization } from "@opengeni/react/app/lib/workspaces";
 import { OrganizationManagedWorkspaceAccess } from "./workspace-managed-access";
@@ -72,11 +76,14 @@ export function WorkspaceSettingsRoute({
   apiKey,
   developer,
   access,
+  cloud,
 }: {
   workspaceId: string;
   section: WorkspaceSettingsSection;
-  /** Settings > General: the Agent defaults page, when open. */
-  generalView?: "agent-defaults" | undefined;
+  /** Settings > Cloud identities: the cloud whose page is open. */
+  cloud?: CloudIdentityCloud | undefined;
+  /** Settings > General: the Agent defaults or Meetings page, when open. */
+  generalView?: "agent-defaults" | "meetings" | undefined;
   /** Settings > Developer: the webhook or provider page, or form, that is open. */
   developer?: DeveloperLocation | undefined;
   /** Settings > API keys: `new` or the key whose page is open. */
@@ -104,6 +111,7 @@ export function WorkspaceSettingsRoute({
       apiKey={apiKey}
       developer={developer}
       access={access}
+      cloud={cloud}
     />
   );
 }
@@ -129,13 +137,15 @@ function OperationalWorkspaceSettingsRoute({
   apiKey,
   developer,
   access,
+  cloud,
 }: {
   workspaceId: string;
   section: WorkspaceSettingsSection;
-  generalView?: "agent-defaults" | undefined;
+  generalView?: "agent-defaults" | "meetings" | undefined;
   apiKey?: string | undefined;
   developer?: DeveloperLocation | undefined;
   access?: AccessSearch | undefined;
+  cloud?: CloudIdentityCloud | undefined;
 }) {
   const context = useAppContext();
   const navigate = useNavigate();
@@ -200,6 +210,35 @@ function OperationalWorkspaceSettingsRoute({
             }
           />
         </Suspense>
+      ) : section === "general" && generalView === "meetings" ? (
+        <DetailPage
+          back={{
+            label: "General",
+            onClick: () =>
+              void navigate({
+                to: "/workspaces/$workspaceId/settings",
+                params: { workspaceId },
+                search: { section: "general" },
+              }),
+          }}
+          className={FLUSH_DETAIL_PAGE_CLASS}
+        >
+          <MeetingDefaultsSection
+            workspaceId={workspaceId}
+            personal={personal}
+            canManage={canManageSettings}
+            onConnectModels={
+              administersOrganization
+                ? () =>
+                    void navigate({
+                      to: "/workspaces/$workspaceId/organization",
+                      params: { workspaceId },
+                      search: { section: "models", workspace: workspaceId },
+                    })
+                : undefined
+            }
+          />
+        </DetailPage>
       ) : section === "general" ? (
         <WorkspaceGeneralSettings
           workspaceId={workspaceId}
@@ -262,9 +301,33 @@ function OperationalWorkspaceSettingsRoute({
         </Suspense>
       ) : null}
 
+      {section === "preferences" ? (
+        <Suspense fallback={<SettingsRowsFallback label="Loading preferences" />}>
+          <LazyPreferencesPage key={workspaceId} workspaceId={workspaceId} />
+        </Suspense>
+      ) : null}
+
       {section === "mine" ? (
         <Suspense fallback={<SettingsRowsFallback label="Loading your things" />}>
           <LazyMyThings key={workspaceId} client={context.client} workspaceId={workspaceId} />
+        </Suspense>
+      ) : null}
+
+      {section === "cloud" ? (
+        <Suspense fallback={<SettingsRowsFallback label="Loading cloud identities" />}>
+          <LazyCloudIdentitiesSettings
+            key={workspaceId}
+            client={context.client}
+            workspaceId={workspaceId}
+            cloud={cloud}
+            onOpen={(next) =>
+              void navigate({
+                to: "/workspaces/$workspaceId/settings",
+                params: { workspaceId },
+                search: { section: "cloud", ...(next ? { cloud: next } : {}) },
+              })
+            }
+          />
         </Suspense>
       ) : null}
 
@@ -441,7 +504,10 @@ function WorkspaceGeneralSettings({
             </RowValue>
           }
         />
-        {allSettings ? (
+        {/* The workspace ID lives on Developer, next to the API keys that need it.
+            Without a Developer page (Personal workspaces, simplified interface),
+            General is its one place. */}
+        {personal || !interfaceListsSettingsSection(!allSettings, "developer") ? (
           <SettingRow
             label="Workspace ID"
             description={
@@ -492,21 +558,19 @@ function WorkspaceGeneralSettings({
             <BusySendPreferenceRow workspaceId={workspaceId} canManage={canManageSettings} />
           </Section>
 
-          <MeetingDefaultsSection
-            workspaceId={workspaceId}
-            personal={personal}
-            canManage={canManageSettings}
-            onConnectModels={
-              canAddAccounts
-                ? () =>
-                    void navigate({
-                      to: "/workspaces/$workspaceId/organization",
-                      params: { workspaceId },
-                      search: { section: "models", workspace: workspaceId },
-                    })
-                : undefined
-            }
-          />
+          <Section title="Meetings">
+            <SettingNavRow
+              label="Meeting defaults"
+              description="Defaults for new meetings, and how long meetings are kept."
+              onOpen={() =>
+                void navigate({
+                  to: "/workspaces/$workspaceId/settings",
+                  params: { workspaceId },
+                  search: { section: "general", view: "meetings" },
+                })
+              }
+            />
+          </Section>
 
           <Section
             title="New session defaults"
@@ -1071,6 +1135,11 @@ const LazySessionDefaultsPage = lazy(async () => {
 });
 
 // Usage reads load only on their page, never with the rest of settings.
+const LazyPreferencesPage = lazy(async () => {
+  const module = await import("@/components/settings/preferences-page");
+  return { default: module.PreferencesPage };
+});
+
 const LazyAgentLearningSettingsPage = lazy(async () => {
   const module = await import("@/components/settings/agent-learning-page");
   return { default: module.AgentLearningSettingsPage };
@@ -1094,6 +1163,11 @@ const LazyMyThings = lazy(async () => {
 const LazyWorkspaceDeveloperSettings = lazy(async () => {
   const module = await import("@/components/workspace-developer-settings");
   return { default: module.WorkspaceDeveloperSettings };
+});
+
+const LazyCloudIdentitiesSettings = lazy(async () => {
+  const module = await import("@/components/settings/cloud-identities-page");
+  return { default: module.CloudIdentitiesSettings };
 });
 
 const LazyMembersSection = lazy(async () => {

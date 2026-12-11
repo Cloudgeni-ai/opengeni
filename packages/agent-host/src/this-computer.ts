@@ -25,6 +25,7 @@ import type {
 } from "@opengeni/sdk/this-computer";
 import {
   MAC_FOLDERS_ALLOWED_ENV,
+  isComputerNotListedError,
   macSystemNames,
   type MacSystemNameCatalog,
 } from "@opengeni/sdk/this-computer";
@@ -1394,11 +1395,20 @@ export class ThisComputer {
             );
           }
         }
-        await this.deps.allowAgents(accountId, workspaceId, connection.agentId);
       } catch (caught) {
         if (this.serviceBacked && connection === own)
           throw serverFailure(caught, "Couldn't use the existing agent");
         continue;
+      }
+      try {
+        await this.deps.allowAgents(accountId, workspaceId, connection.agentId);
+      } catch (caught) {
+        // Only the workspace not listing this connection as the person's own
+        // means it can't be used here; any other failure is reported, never
+        // turned into a second enrollment of this computer.
+        if (isComputerNotListedError(caught) && !(this.serviceBacked && connection === own))
+          continue;
+        throw serverFailure(caught, "Couldn't use the existing agent");
       }
       if (connection === own) {
         this.saveState({ turnedOff: this.state.turnedOff.filter((entry) => entry !== key) });

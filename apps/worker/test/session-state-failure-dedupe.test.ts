@@ -987,6 +987,90 @@ describe("failSessionAttempt child-terminal identity", () => {
     expect(parentWakeCalls).toHaveLength(1);
   });
 
+  test("retries contract skew and records a permanent failure's error class", async () => {
+    const enqueue = mock(async () => 1);
+    const terminalSettlement = mock(async () => ({
+      action: "failed" as const,
+      turnId: null,
+      events: [{ id: "status-1", type: "session.status.changed" }],
+    }));
+    const activities = createSessionStateActivities(
+      async () =>
+        ({
+          db: {},
+          bus: { publish: async () => undefined },
+          settings: {},
+          observability: {},
+          wakeSessionWorkflow: null,
+        }) as any,
+      {
+        requireSession: mock(
+          async () => ({ status: "queued", temporalWorkflowId: "session-child-1" }) as any,
+        ),
+        getSessionTurnForAttempt: mock(async () => null),
+        getSessionAttemptActivityRef: mock(async () => null),
+        failSessionWorkBeforeAttemptClaim: terminalSettlement as any,
+        enqueueSessionWorkflowWake: enqueue as any,
+        publishDurableSessionEvents: mock(async () => undefined),
+        deliverFailedChildTurnToParent: mock(async () => undefined),
+      },
+    );
+    const base = {
+      accountId: "account-1",
+      workspaceId: "workspace-1",
+      sessionId: "child-1",
+      attemptId: "attempt-never-created",
+      workflowId: "session-child-1",
+      retryDelayMs: 2_000,
+      trigger: { kind: "next" } as const,
+      error: "Activity task failed",
+    };
+
+    // An older worker could not read a newer release's data: no failure, no
+    // owner notice; the work waits for a worker that can read it.
+    expect(
+      await activities.failSessionAttempt({
+        ...base,
+        preClaimFailureDisposition: "retryable",
+        preClaimFailure: {
+          disposition: "retryable",
+          code: "contract_skew",
+          errorClass: "ZodError",
+        },
+      }),
+    ).toEqual({ action: "unclaimed" });
+    expect(terminalSettlement).not.toHaveBeenCalled();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ reason: "turn_activity_failed_before_attempt_claim" }),
+    );
+
+    // Still unreadable after the rollout window: permanent, with its cause.
+    expect(
+      await activities.failSessionAttempt({
+        ...base,
+        preClaimFailureDisposition: "permanent",
+        preClaimFailure: {
+          disposition: "permanent",
+          code: "contract_skew",
+          errorClass: "ZodError",
+        },
+      }),
+    ).toEqual({ action: "failed" });
+    expect(terminalSettlement).toHaveBeenCalledWith(
+      expect.anything(),
+      "workspace-1",
+      expect.objectContaining({
+        admissionFailure: {
+          disposition: "permanent",
+          code: "contract_skew",
+          errorClass: "ZodError",
+        },
+      }),
+    );
+  });
+
   test("does not manufacture a wake when the exact attempt already settled", async () => {
     const enqueue = mock(async () => 1);
     const activities = createSessionStateActivities(

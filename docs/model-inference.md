@@ -36,6 +36,53 @@ refusal. The existing provider adapter validates all answers. A malformed answer
 fails the request, but any usage already reported by the provider is retained.
 The SDK does not silently retry a failed decision call.
 
+## Images
+
+Questions can be about pictures. Send each image once in `assets`, under a name,
+and write that name where the image belongs: in `input`, or in a question's
+`instructions` or `criteria`. Predicate, choice and score questions are unchanged.
+
+```ts
+const result = await client.decide(platformWorkspaceId, {
+  input: "A photo from the site walk: image:frame",
+  assets: {
+    frame: { type: "image", format: "jpeg", dataBase64: jpegBase64 },
+  },
+  questions: {
+    ladder: {
+      type: "predicate",
+      instructions: "Is a ladder visible in the photo?",
+      criteria: { true: "A ladder is visible", false: "No ladder is visible" },
+    },
+  },
+});
+```
+
+- An asset is `{ type: "image", format: "jpeg" | "png", dataBase64 }`, where
+  `dataBase64` is the whole file in standard base64 without a `data:` prefix. Its
+  first bytes must match the format.
+- Names are 1–64 letters, digits, `.`, `_` or `-`. Every asset must be referred
+  to: a name that appears nowhere in `input` or the questions is refused, as the
+  providers do.
+- Each image may be up to 4 MiB and a request's images up to 12 MiB in total,
+  decoded (about 16 MiB as base64). That fits within the API's ordinary 32 MiB
+  request body limit, so the route needs no larger one.
+- Image input is billed by the provider as input tokens. It appears in
+  `usage.inputTokens` and settles exactly like text-only calls, with the same
+  `tenantLabel`.
+
+The OpenAI and OpenRouter-shaped adapters accept images, which covers OpenAI,
+Azure OpenAI, OpenRouter and Azure AI Foundry decision models. OpenRouter-shaped
+endpoints receive the `assets` map as is and resolve each name where it is
+written. OpenAI-shaped endpoints receive the input as a user message whose text is
+followed by each image as a data-URL part, introduced by a text part holding its
+name. When the configured decision model cannot read images (the direct Jev
+client), a request with assets fails before any provider call with 400
+`invalid_request_error`, code `unsupported_parameter` and `param: "assets"`.
+An endpoint that rejects images for a particular model answers like any other
+provider rejection (502). Invalid assets fail with 400 `invalid_value` and a
+`param` naming the asset field, such as `assets.frame.dataBase64`.
+
 ## Authority, funding and configuration
 
 The same API key and `sessions:create` authority as chat completions apply.

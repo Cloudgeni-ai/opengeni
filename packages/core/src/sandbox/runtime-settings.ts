@@ -23,7 +23,7 @@ import {
 import {
   computeSourceImage,
   resolveComputeProviderBinding,
-  resolveModalCheckpointProviderBinding,
+  resolveModalTurnProviderBinding,
 } from "@opengeni/runtime/sandbox";
 import { HTTPException } from "hono/http-exception";
 import {
@@ -187,7 +187,7 @@ export async function resolveRigProviderImageBinding(
   backend: SandboxBackend,
 ): Promise<{ key: string }> {
   if (backend === "compute") return await resolveComputeProviderBinding(settings);
-  return await resolveModalCheckpointProviderBinding(settings);
+  return await resolveModalTurnProviderBinding(settings);
 }
 
 export type RigProviderImageSelectionReason =

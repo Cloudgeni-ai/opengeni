@@ -54,10 +54,10 @@ test("connecting another computer opens in place and keeps focus on its button",
   expect(steps.hidden).toBe(false);
   // The steps happen on the other computer; this device's links say who
   // they're for.
-  expect(steps.textContent).toContain("Do this on the computer you want to connect");
+  expect(steps.textContent).toContain("Do this on the computer you want to use");
   expect(steps.textContent).toContain("If it's this computer:");
   expect(steps.textContent).toContain("Download Acme");
-  expect(steps.textContent).toContain("Open app and connect");
+  expect(steps.textContent).toContain("Open this chat in the app");
 
   await act(async () => button.click());
   expect(button.getAttribute("aria-expanded")).toBe("false");

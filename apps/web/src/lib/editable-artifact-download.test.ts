@@ -7,6 +7,7 @@ const MIME = {
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  pdf: "application/pdf",
 } as const;
 
 function fixture(mime: string) {
@@ -42,6 +43,7 @@ describe("editable artifact Office download", () => {
         client,
         "workspace",
         opened,
+        format,
         new AbortController().signal,
       );
       expect(calls.map((call) => call.path.split("/").pop())).toEqual([
@@ -52,6 +54,26 @@ describe("editable artifact Office download", () => {
       expect(calls[0]!.body).toMatchObject({ name: `${format.toUpperCase()} download` });
       expect(calls[1]!.body).toMatchObject({ versionId: "pinned", format, replicaId: "replica" });
       expect(blob.type).toBe(MIME[format]);
+    });
+  }
+
+  for (const modality of ["document", "presentation"] as const) {
+    test(`${modality} exports the pinned head as pdf`, async () => {
+      const { client, calls } = fixture(MIME.pdf);
+      const opened = {
+        artifact: { id: "artifact", modality, headSequence: 1 },
+        replicaId: "replica",
+      } as OpenedEditableArtifact;
+      const blob = await downloadEditableArtifact(
+        client,
+        "workspace",
+        opened,
+        "pdf",
+        new AbortController().signal,
+      );
+      expect(calls[0]!.body).toMatchObject({ name: "PDF download" });
+      expect(calls[1]!.body).toMatchObject({ versionId: "pinned", format: "pdf" });
+      expect(blob.type).toBe(MIME.pdf);
     });
   }
 });

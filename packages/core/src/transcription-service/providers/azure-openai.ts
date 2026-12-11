@@ -1,4 +1,5 @@
 import { voiceInputModelReportsDurationOnly, type VoiceInputPricing } from "@opengeni/config";
+import { longProviderRequest } from "../../provider-request";
 import {
   RecordingTranscriptionError,
   type RecordingTranscriptionProvider,
@@ -94,12 +95,15 @@ export function createAzureOpenAiTranscriptionProvider(input: {
       };
       let response: Response;
       try {
-        response = await fetchImpl(url, {
-          method: "POST",
-          headers,
-          body: form,
-          ...(signal ? { signal } : {}),
-        });
+        response = await fetchImpl(
+          url,
+          longProviderRequest({
+            method: "POST",
+            headers,
+            body: form,
+            ...(signal ? { signal } : {}),
+          }),
+        );
       } catch (error) {
         throw fetchError(error);
       }

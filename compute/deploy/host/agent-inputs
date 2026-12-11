@@ -13,9 +13,10 @@
 #
 # What it starts with: the release /opt/compute/current names and that
 # release's files (its SHA256SUMS), /etc/compute/installed.env, host.env
-# and ca.pem, the base image (base.ref), and the agent's unit with its
-# drop-ins. Its certificate is not: compute-host-certificate restarts the
-# agent when it switches one in.
+# and ca.pem, the base image (base.ref, which a new host's agent starts
+# without: install.sh builds it once the agent is up), and the agent's
+# unit with its drop-ins. Its certificate is not: compute-host-certificate
+# restarts the agent when it switches one in.
 #
 # At boot systemd starts the agent before a startup script that installs
 # again (on Google Cloud, host-startup.sh at every boot). Restarting an
@@ -41,7 +42,8 @@ var=${COMPUTE_VAR:-/var/lib/compute}
 record=${COMPUTE_RUN:-/run}/compute-host.inputs
 
 # The digest of what the agent starts with; fails if a part is missing or
-# unreadable, but for ca.pem, which a host outside a fleet does without.
+# unreadable, but for ca.pem, which a host outside a fleet does without,
+# and base.ref, which a new host's agent starts without.
 # Each part is chained with &&: a command substitution does not inherit
 # set -e, so a failed part would otherwise go unnoticed.
 digest() {
@@ -57,7 +59,7 @@ digest() {
       echo "ca.pem" &&
       { [ ! -e "$etc/ca.pem" ] || cat "$etc/ca.pem"; } &&
       echo "base.ref" &&
-      cat "$var/base.ref" &&
+      { [ ! -e "$var/base.ref" ] || cat "$var/base.ref"; } &&
       echo "unit" &&
       systemctl cat compute-host.service
   ) || return 1

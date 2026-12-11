@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Issue tracker</title>
+    <link rel="stylesheet" href="/__opengeni/ui.css" />
+  </head>
+  <body class="og-app">
+    <main class="og-page og-page-wide og-stack" style="gap: 24px">
+      <header class="og-row" style="justify-content: space-between">
+        <div>
+          <h1 class="og-title">Issue tracker</h1>
+          <p class="og-muted">Bugs and tasks for the web app, by status and owner.</p>
+        </div>
+        <div class="og-row">
+          <button class="og-button og-button-ghost" type="button" aria-label="Filter">⚲</button
+          ><button class="og-button og-button-primary" type="button">New issue</button>
+        </div>
+      </header>
+      <div class="og-row" role="tablist">
+        <button class="og-button" role="tab" aria-selected="true" type="button">
+          Open <span class="og-muted">12</span>
+        </button>
+        <button class="og-button" role="tab" aria-selected="false" type="button">
+          In review <span class="og-muted">4</span>
+        </button>
+        <button class="og-button" role="tab" aria-selected="false" type="button">
+          Done <span class="og-muted">38</span>
+        </button>
+        <input
+          class="og-input"
+          type="search"
+          placeholder="Search issues"
+          aria-label="Search issues"
+          style="max-width: 16rem; margin-left: auto"
+        />
+      </div>
+      <div class="og-card" style="padding: 0">
+        <div class="og-table-wrap">
+          <table class="og-table">
+            <thead>
+              <tr>
+                <th>Issue</th>
+                <th>Status</th>
+                <th>Owner</th>
+                <th class="og-num">Age</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="og-wrap">
+                  <span class="og-strong"
+                    >Sign-in link expires before the email arrives for some Outlook users</span
+                  >
+                </td>
+                <td><span class="og-badge og-badge-danger">Late</span></td>
+                <td>Ingrid Solberg</td>
+                <td class="og-num">12 days</td>
+                <td><button class="og-button og-button-ghost" type="button">Open</button></td>
+              </tr>
+              <tr>
+                <td class="og-wrap">
+                  <span class="og-strong">Export to CSV drops the last row</span>
+                </td>
+                <td><span class="og-badge og-badge-warning">Needs info</span></td>
+                <td>Marius Holm</td>
+                <td class="og-num">3 days</td>
+                <td><button class="og-button og-button-ghost" type="button">Open</button></td>
+              </tr>
+              <tr>
+                <td class="og-wrap">
+                  <span class="og-strong">Dark theme: chart tooltips unreadable</span>
+                </td>
+                <td><span class="og-badge">Open</span></td>
+                <td>Sara Nilsen</td>
+                <td class="og-num">1 day</td>
+                <td><button class="og-button og-button-ghost" type="button">Open</button></td>
+              </tr>
+              <tr>
+                <td class="og-wrap">
+                  <span class="og-strong">Settings page loads slowly with 400+ members</span>
+                </td>
+                <td><span class="og-badge og-badge-success">Fixed</span></td>
+                <td>Jonas Berg</td>
+                <td class="og-num">20 days</td>
+                <td><button class="og-button og-button-ghost" type="button">Open</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <section class="og-stack">
+        <h2 class="og-heading">Owners</h2>
+        <div class="og-grid">
+          <article class="og-card og-stack">
+            <div class="og-row" style="justify-content: space-between">
+              <h3 class="og-heading" style="margin: 0">Ingrid Solberg</h3>
+              <span class="og-badge og-badge-danger">2 late</span>
+            </div>
+            <p class="og-muted" style="margin: 0">
+              Sign-in, email delivery, data residency and the audit log, plus two customer
+              escalations from the enterprise tier that need a reply this week.
+            </p>
+            <div class="og-row">
+              <button class="og-button" type="button">Show issues</button
+              ><button class="og-button og-button-ghost" type="button">Reassign</button>
+            </div>
+          </article>
+          <article class="og-card og-stack">
+            <div class="og-row" style="justify-content: space-between">
+              <h3 class="og-heading" style="margin: 0">Marius Holm</h3>
+              <span class="og-badge">3 open</span>
+            </div>
+            <p class="og-muted" style="margin: 0">Exports.</p>
+            <div class="og-row"><button class="og-button" type="button">Show issues</button></div>
+          </article>
+          <article class="og-card og-stack">
+            <div class="og-row" style="justify-content: space-between">
+              <h3 class="og-heading" style="margin: 0">
+                A very long owner name that keeps going, Maximiliana Konstantinopoulou-Ravndal
+              </h3>
+              <span class="og-badge og-badge-success">On track</span>
+            </div>
+            <p class="og-muted" style="margin: 0">Charts and dark theme.</p>
+          </article>
+        </div>
+      </section>
+      <section class="og-stack">
+        <h2 class="og-heading">Blocked</h2>
+        <div class="og-empty">Nothing is blocked. Issues marked blocked show up here.</div>
+      </section>
+      <section class="og-card og-stack">
+        <h2 class="og-heading" style="margin: 0">Report a bug</h2>
+        <label class="og-label"
+          >Title<input class="og-input" type="text" value="Export to CSV drops the last row"
+        /></label>
+        <label class="og-label"
+          >Steps to reproduce<textarea class="og-input">
+Open Reports, choose Export, open the file.</textarea>
+        </label>
+        <div class="og-row">
+          <button class="og-button og-button-primary" type="button">Add issue</button
+          ><button class="og-button" type="button" disabled>Save draft</button>
+        </div>
+        <p class="og-subtle" style="margin: 0">Issues are visible to everyone in the workspace.</p>
+      </section>
+    </main>
+  </body>
+</html>

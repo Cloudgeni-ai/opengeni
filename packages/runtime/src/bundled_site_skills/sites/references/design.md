@@ -57,7 +57,8 @@ A minute of thought, no document:
 - **Past the kit, build from tokens** so light and dark both work: space in
   steps of 4, 8, 12, 16, 24, 32, 48px, the same gap between the same kinds of
   thing; `--og-radius` on controls and `--og-radius-card` on containers; 1px
-  `--og-border`; shadow only on what floats (menu, dialog, toast). Also
+  `--og-border`; shadow only on what floats (menu, dialog, toast); text sizes
+  only from `--og-text-xs` (12px) to `--og-text-2xl`, never smaller. Also
   available: `og-stack`, `og-row`, `og-label`, `og-subtle`, `og-mono`,
   `og-link`, `og-button-danger`, `--og-surface-2`, `--og-fg-subtle`,
   `--og-focus`.

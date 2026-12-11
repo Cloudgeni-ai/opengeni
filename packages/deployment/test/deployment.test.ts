@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   contractForProfile,
   deploymentProfiles,
@@ -14,15 +17,18 @@ import {
   preflightChecksFor,
   requiredRuntimeEnvVars,
   SANDBOX_REQUIRED_ENV,
+  OUTBOUND_FETCH_PASSTHROUGH_ENV,
   SANDBOX_LIFECYCLE_PASSTHROUGH_ENV,
   SANDBOX_SURFACING_PASSTHROUGH_ENV,
   WORKSPACE_CONTROL_PASSTHROUGH_ENV,
   CHILD_LIFECYCLE_NOTICES_PASSTHROUGH_ENV,
   SESSION_USAGE_LIMITS_PASSTHROUGH_ENV,
+  CLOUD_IDENTITY_PASSTHROUGH_ENV,
   EVENT_TRIGGERS_PASSTHROUGH_ENV,
   MCP_OAUTH_PASSTHROUGH_ENV,
   API_REQUEST_SOURCE_PASSTHROUGH_ENV,
   SLACK_WORKSPACE_ROUTING_PASSTHROUGH_ENV,
+  OUTBOUND_LOOKUP_PASSTHROUGH_ENV,
   SecretDeliveryMode,
   stackPlanFor,
 } from "../src/index";
@@ -206,6 +212,40 @@ describe("deployment contract", () => {
     );
   });
 
+  test("single-node bootstrap commands are ones kubectl accepts", () => {
+    // kubectl rejects --from-env-file combined with --from-file or
+    // --from-literal, which left Garage (and OpenSandbox's runtime keys)
+    // without their Secret.
+    for (const backend of ["selfhosted", "opensandbox"] as const) {
+      const contract = parseDeploymentContract({
+        ...deploymentProfiles["single-node-kubernetes"],
+        sandbox: { ...deploymentProfiles["single-node-kubernetes"].sandbox, backend },
+      });
+      const commands = stackPlanFor(contract).deployCommands;
+      for (const command of commands.filter((entry) => entry.includes("--from-env-file"))) {
+        expect(command).not.toMatch(/--from-file|--from-literal/);
+      }
+      expect(commands).toContain(
+        "kubectl -n opengeni apply -k .agent/generated/single-node/secrets",
+      );
+      const patch = commands.find((entry) => entry.includes("patch secret opengeni-runtime"));
+      if (backend === "opensandbox") {
+        // kubectl encodes the values (no hand-built JSON), and an unset
+        // variable stops the command instead of saving an empty key.
+        expect(patch).toContain(
+          '--from-literal=OPENGENI_OPENSANDBOX_API_KEY="${OPENGENI_OPENSANDBOX_API_KEY:?}"',
+        );
+        expect(patch).toContain("--patch-file /dev/stdin");
+        expect(patch).not.toMatch(/ -p /);
+        expect(commands.indexOf(patch ?? "")).toBeGreaterThan(
+          commands.indexOf("kubectl -n opengeni apply -k .agent/generated/single-node/secrets"),
+        );
+      } else {
+        expect(patch).toBeUndefined();
+      }
+    }
+  });
+
   test("models Azure managed profile with external Temporal/NATS and Azure Blob storage", () => {
     const contract = deploymentProfiles["azure-managed"];
 
@@ -303,6 +343,55 @@ describe("deployment contract", () => {
     expect(main).toContain('resource "azurerm_monitor_metric_alert" "postgres_connections"');
     expect(main).toContain('metric_name      = "active_connections"');
     expect(main).toContain('metric_name      = "cpu_percent"');
+  });
+
+  test("Azure Terraform models opt-in private networking without replacing existing resources", () => {
+    const read = (name: string) =>
+      readFileSync(new URL(`../../../deploy/terraform/azure/${name}`, import.meta.url), "utf8");
+    const variables = read("variables.tf");
+    const main = read("main.tf");
+    const network = read("network.tf");
+    const outputs = read("outputs.tf");
+
+    expect(variables).toContain('variable "private_networking"');
+    // Off by default, and the cluster network choice is never implicit.
+    expect(variables).toMatch(/enabled\s*=\s*optional\(bool, false\)/);
+    expect(variables).toMatch(/nodes_in_virtual_network\s*=\s*optional\(bool\)/);
+    expect(variables).toContain("nodes_in_virtual_network must be set explicitly");
+
+    expect(network).toContain('resource "azurerm_virtual_network" "private"');
+    expect(network).toContain('resource "azurerm_private_endpoint" "private_link"');
+    expect(network).toContain('resource "azurerm_private_dns_zone" "private_link"');
+    for (const zone of [
+      "privatelink.postgres.database.azure.com",
+      "privatelink.blob.core.windows.net",
+      "privatelink.vaultcore.azure.net",
+      "privatelink.azurecr.io",
+    ]) {
+      expect(network).toContain(zone);
+    }
+
+    // PostgreSQL private access is a private endpoint. A delegated subnet can
+    // only be chosen at creation, so setting it would replace the server.
+    for (const source of [main, network]) {
+      expect(source).not.toMatch(/^\s*delegated_subnet_id\s*=/m);
+    }
+
+    // With the mode off each argument is null, i.e. absent, so existing
+    // resources plan unchanged.
+    expect(main).toContain(
+      "public_network_access_enabled = local.postgres_public_network_access_enabled ? null : false",
+    );
+    expect(main).toContain(
+      "private_cluster_enabled             = local.aks_private_cluster_enabled ? true : null",
+    );
+    expect(main).toContain("local.aks_existing_network_matches");
+    expect(outputs).toContain('output "private_networking"');
+
+    const plan = stackPlanFor(deploymentProfiles["azure-managed"]);
+    expect(plan.creates).toContain(
+      "optional virtual network, private endpoints, and private DNS zones",
+    );
   });
 
   test("models AWS and GCP managed profiles with native object storage", () => {
@@ -590,13 +679,20 @@ describe("deployment contract", () => {
       plan.deployCommands.some((command) => command.includes("deployment:runtime-artifacts")),
     ).toBe(true);
     expect(plan.deployCommands.some((command) => command.includes("opengeni-runtime"))).toBe(true);
-    expect(
-      plan.deployCommands.filter(
-        (command) => command.includes("helm upgrade") && command.includes("deploy/helm/opengeni"),
-      ),
-    ).toHaveLength(1);
-    expect(plan.deployCommands.join("\n")).not.toContain("--set migrations.enabled=false");
-    expect(plan.deployCommands.join("\n")).not.toContain("wait --for=delete pod");
+    // Managed dependencies still need the first install without the
+    // application: the schema Job is post-install, so a first full install
+    // with --wait would wait for API/workers that need the schema first.
+    const applicationUpgrades = plan.deployCommands.filter(
+      (command) => command.includes("helm upgrade") && command.includes("deploy/helm/opengeni"),
+    );
+    expect(applicationUpgrades).toHaveLength(2);
+    expect(applicationUpgrades[0]).toStartWith(
+      `existing_release="$(helm list --namespace opengeni --all --short --filter '^opengeni$')"`,
+    );
+    expect(applicationUpgrades[0]).toContain("--set migrations.enabled=false");
+    expect(applicationUpgrades[0]).toContain("--set api.enabled=false");
+    expect(applicationUpgrades[1]).toStartWith("helm upgrade --install opengeni");
+    expect(applicationUpgrades[1]).not.toContain("--set migrations.enabled=false");
     expect(
       plan.deployCommands.some((command) =>
         command.includes(".agent/generated/gcp-managed/helm-values.generated.yaml"),
@@ -630,6 +726,55 @@ describe("deployment contract", () => {
       plan.destroyCommands.some((command) => command.includes("helm uninstall opengeni-nats")),
     ).toBe(true);
     expect(plan.destroyCommands.at(-1)).toContain("terraform -chdir=deploy/terraform/gcp destroy");
+  });
+
+  test("bootstraps without the application only when Helm proves the release is absent", async () => {
+    const plan = stackPlanFor(deploymentProfiles["aws-managed"]);
+    const bootstrap = plan.deployCommands.find((command) =>
+      command.includes("--set migrations.enabled=false"),
+    );
+    expect(bootstrap).toBeDefined();
+    const scratch = await mkdtemp(join(tmpdir(), "opengeni-bootstrap-"));
+    try {
+      const calls = join(scratch, "calls.log");
+      // helm list prints $HELM_LIST and exits $HELM_LIST_EXIT; every other
+      // helm and kubectl call is recorded and succeeds.
+      for (const tool of ["helm", "kubectl"]) {
+        await writeFile(
+          join(scratch, tool),
+          [
+            "#!/bin/sh",
+            `echo "${tool} $*" >> "${calls}"`,
+            `if [ "${tool}" = helm ] && [ "$1" = list ]; then printf '%s' "$HELM_LIST"; exit "$HELM_LIST_EXIT"; fi`,
+            "exit 0",
+            "",
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+      }
+      const run = async (list: string, listExit: number) => {
+        await rm(calls, { force: true });
+        const child = Bun.spawn(["sh", "-c", bootstrap!], {
+          env: {
+            PATH: `${scratch}:${process.env.PATH ?? ""}`,
+            HELM_LIST: list,
+            HELM_LIST_EXIT: String(listExit),
+          },
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+        const exitCode = await child.exited;
+        const log = await readFile(calls, "utf8").catch(() => "");
+        return { exitCode, upgraded: log.includes("helm upgrade") };
+      };
+      // A failed lookup (timeout, throttling, expired credentials) must never
+      // drain a live release; it stops the plan instead.
+      expect(await run("", 1)).toEqual({ exitCode: 1, upgraded: false });
+      expect(await run("opengeni\n", 0)).toEqual({ exitCode: 0, upgraded: false });
+      expect(await run("", 0)).toEqual({ exitCode: 0, upgraded: true });
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 
   test("renders AWS Temporal TLS commands with concrete generated paths", () => {
@@ -863,9 +1008,9 @@ describe("deployment contract", () => {
         ...testImageDigests,
         OPENGENI_MODEL_CATALOG_SOURCE: "database",
         OPENGENI_MODEL_COST_POLICY_JSON:
-          '{"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"free"}',
+          '{"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"free"}',
         OPENGENI_MODEL_NOTES_JSON:
-          '{"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"Starter model."}',
+          '{"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"Starter model."}',
         OPENGENI_OPENAI_API_KEY: "openai",
         OPENGENI_OPENROUTER_API_KEY: "openrouter",
         OPENGENI_OPPER_API_KEY: "opper",
@@ -892,10 +1037,10 @@ describe("deployment contract", () => {
     expect(artifacts.runtimeEnv).toContain("OPENGENI_DEPLOYMENT_REVISION=test-sha");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_MODEL_CATALOG_SOURCE=database");
     expect(artifacts.runtimeEnv).toContain(
-      'OPENGENI_MODEL_COST_POLICY_JSON={"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"free"}',
+      'OPENGENI_MODEL_COST_POLICY_JSON={"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"free"}',
     );
     expect(artifacts.runtimeEnv).toContain(
-      'OPENGENI_MODEL_NOTES_JSON={"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"Starter model."}',
+      'OPENGENI_MODEL_NOTES_JSON={"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"Starter model."}',
     );
     expect(artifacts.runtimeEnv).toContain("OPENGENI_OPENROUTER_API_KEY=openrouter");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_OPPER_API_KEY=opper");
@@ -971,6 +1116,17 @@ describe("deployment contract", () => {
     expect(emailDisabledVars).toContain("OPENGENI_MANAGED_EMAIL_DELIVERY");
     expect(emailDisabledVars).not.toContain("OPENGENI_RESEND_API_KEY");
     expect(emailDisabledVars).not.toContain("OPENGENI_EMAIL_FROM");
+    const emailSmtpVars = requiredRuntimeEnvVars(contract, {
+      OPENGENI_MANAGED_EMAIL_DELIVERY: "smtp",
+    });
+    expect(emailSmtpVars).toContain("OPENGENI_MANAGED_EMAIL_DELIVERY");
+    expect(emailSmtpVars).toContain("OPENGENI_SMTP_HOST");
+    expect(emailSmtpVars).toContain("OPENGENI_EMAIL_FROM");
+    expect(emailSmtpVars).not.toContain("OPENGENI_RESEND_API_KEY");
+    const sesVars = requiredRuntimeEnvVars(contract, { OPENGENI_MANAGED_EMAIL_DELIVERY: "ses" });
+    expect(sesVars).toContain("OPENGENI_SES_REGION");
+    expect(sesVars).toContain("OPENGENI_EMAIL_FROM");
+    expect(sesVars).not.toContain("OPENGENI_RESEND_API_KEY");
     expect(vars).toContain("OPENGENI_STRIPE_WEBHOOK_SECRET");
     expect(vars).toContain("OPENGENI_STRIPE_CREDITS_PRODUCT_ID");
     expect(vars).toContain("OPENGENI_MODEL_PRICING_JSON");
@@ -1012,6 +1168,10 @@ describe("deployment contract", () => {
         OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY:
           "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----",
         OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER: "ai.example.app",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-login-staging",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY:
+          "-----BEGIN PRIVATE KEY-----\nmicrosoft\n-----END PRIVATE KEY-----",
+        OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: "ab".repeat(32),
         OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY: testEnvironmentsEncryptionKey,
         OPENGENI_INTEGRATIONS_ENABLED: "true",
         OPENGENI_INTEGRATIONS_STATE_SECRET: "integration-state",
@@ -1081,6 +1241,15 @@ describe("deployment contract", () => {
     );
     expect(artifacts.runtimeEnv).toContain(
       "OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\\nfixture\\n-----END PRIVATE KEY-----",
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID=microsoft-login-staging",
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      `OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT=${"ab".repeat(32)}`,
+    );
+    expect(artifacts.runtimeEnv).toContain(
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----\\nmicrosoft\\n-----END PRIVATE KEY-----",
     );
     expect(artifacts.helmValuesYaml).not.toContain("PRIVATE KEY");
     expect(artifacts.runtimeEnv).not.toContain("OPENGENI_ACCESS_KEY=");
@@ -1730,6 +1899,30 @@ describe("deployment contract", () => {
     expect(absent.missingEnvVars).not.toContain("OPENGENI_WORKSPACE_CONTROL_LOCK_TIMEOUT_MS");
   });
 
+  test("renders the outbound lookup switches only when configured", () => {
+    expect(OUTBOUND_LOOKUP_PASSTHROUGH_ENV).toEqual([
+      "OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED",
+      "OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED",
+    ]);
+    const outputs = {
+      temporal_host: { value: "host:7233" },
+      object_storage_bucket: { value: "opengeni-files" },
+      object_storage_azure_connection_string: { value: "x", sensitive: true },
+      helm_set_values: { value: {} },
+    };
+    const configured = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
+      OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED: "false",
+      OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED: "false",
+    });
+    expect(configured.runtimeEnv).toContain("OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false");
+    expect(configured.runtimeEnv).toContain("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false");
+    const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
+    for (const key of OUTBOUND_LOOKUP_PASSTHROUGH_ENV) {
+      expect(absent.runtimeEnv).not.toContain(`${key}=`);
+      expect(absent.missingEnvVars).not.toContain(key);
+    }
+  });
+
   test("renders the child lifecycle notices rollout flag only when configured", () => {
     const outputs = {
       temporal_host: { value: "host:7233" },
@@ -1740,30 +1933,94 @@ describe("deployment contract", () => {
     const configured = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
       OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED: "true",
       OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED: "true",
-      OPENGENI_WORK_DISCOVERY_ENABLED: "false",
-      OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED: "false",
-      OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED: "false",
-      OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED: "true",
     });
     expect(configured.runtimeEnv).toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED=true");
     expect(configured.runtimeEnv).toContain("OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED=true");
-    expect(configured.runtimeEnv).toContain("OPENGENI_WORK_DISCOVERY_ENABLED=false");
-    expect(configured.runtimeEnv).toContain("OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED=false");
-    expect(configured.runtimeEnv).toContain(
-      "OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED=false",
-    );
-    expect(configured.runtimeEnv).toContain(
-      "OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED=true",
-    );
     expect(configured.missingEnvVars).not.toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED");
     const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
     expect(absent.runtimeEnv).not.toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED=");
     expect(absent.runtimeEnv).not.toContain("OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_DISCOVERY_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED=");
-    expect(absent.runtimeEnv).not.toContain("OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED=");
     expect(absent.missingEnvVars).not.toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED");
+  });
+
+  test("renders the public Skill source and remote image switches only when configured", () => {
+    expect(OUTBOUND_FETCH_PASSTHROUGH_ENV).toEqual([
+      "OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED",
+      "OPENGENI_REMOTE_IMAGE_FETCH_ENABLED",
+    ]);
+    const outputs = {
+      temporal_host: { value: "host:7233" },
+      object_storage_bucket: { value: "opengeni-files" },
+      object_storage_azure_connection_string: { value: "x", sensitive: true },
+      helm_set_values: { value: {} },
+    };
+    const configured = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
+      OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED: "false",
+      OPENGENI_REMOTE_IMAGE_FETCH_ENABLED: "false",
+    });
+    expect(configured.runtimeEnv).toContain("OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false");
+    expect(configured.runtimeEnv).toContain("OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false");
+    const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
+    for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
+      expect(absent.runtimeEnv).not.toContain(`${key}=`);
+      expect(absent.missingEnvVars).not.toContain(key);
+    }
+  });
+
+  test("forwards the public Skill source and remote image switches in the non-Terraform Kubernetes plans", () => {
+    for (const profileId of ["local-kubernetes", "single-node-kubernetes"] as const) {
+      const contract = deploymentProfiles[profileId];
+      const finalHelm = (env: Record<string, string | undefined>) => {
+        const commands = stackPlanFor(contract, "none", env).deployCommands.filter((command) =>
+          command.startsWith("helm upgrade --install"),
+        );
+        return commands[commands.length - 1] ?? "";
+      };
+      const configured = finalHelm({
+        OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED: "false",
+        OPENGENI_REMOTE_IMAGE_FETCH_ENABLED: "Off",
+      });
+      expect(configured).toContain(
+        "--set-string config.OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false",
+      );
+      expect(configured).toContain("--set-string config.OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false");
+      const absent = finalHelm({});
+      for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
+        expect(absent).not.toContain(`config.${key}`);
+      }
+      expect(() =>
+        stackPlanFor(contract, "none", { OPENGENI_REMOTE_IMAGE_FETCH_ENABLED: "maybe; rm -rf /" }),
+      ).toThrow("OPENGENI_REMOTE_IMAGE_FETCH_ENABLED must be true or false");
+    }
+  });
+
+  test("forwards the MCP registry and desktop release switches in the non-Terraform Kubernetes plans", () => {
+    for (const profileId of ["local-kubernetes", "single-node-kubernetes"] as const) {
+      const contract = deploymentProfiles[profileId];
+      const finalHelm = (env: Record<string, string | undefined>) => {
+        const commands = stackPlanFor(contract, "none", env).deployCommands.filter((command) =>
+          command.startsWith("helm upgrade --install"),
+        );
+        return commands[commands.length - 1] ?? "";
+      };
+      const configured = finalHelm({
+        OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED: "false",
+        OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED: "Off",
+      });
+      expect(configured).toContain(
+        "--set-string config.OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false",
+      );
+      expect(configured).toContain(
+        "--set-string config.OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false",
+      );
+      const absent = finalHelm({});
+      for (const key of OUTBOUND_LOOKUP_PASSTHROUGH_ENV) {
+        expect(absent).not.toContain(`config.${key}`);
+      }
+      expect(() =>
+        stackPlanFor(contract, "none", { OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED: "maybe" }),
+      ).toThrow("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED must be true or false");
+    }
   });
 
   test("renders the session usage limits producer flag only when configured", () => {
@@ -1782,6 +2039,28 @@ describe("deployment contract", () => {
     const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
     expect(absent.runtimeEnv).not.toContain("OPENGENI_SESSION_USAGE_LIMITS_ENABLED=");
     expect(absent.missingEnvVars).not.toContain("OPENGENI_SESSION_USAGE_LIMITS_ENABLED");
+  });
+
+  test("renders the cloud identity settings only when configured", () => {
+    const outputs = {
+      temporal_host: { value: "host:7233" },
+      object_storage_bucket: { value: "opengeni-files" },
+      object_storage_azure_connection_string: { value: "x", sensitive: true },
+      helm_set_values: { value: {} },
+    };
+    const configured = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
+      OPENGENI_IDENTITY_ISSUER_URL: "https://issuer.example.com",
+      OPENGENI_IDENTITY_ISSUER_BUCKET: "opengeni-issuer",
+    });
+    expect(configured.runtimeEnv).toContain(
+      "OPENGENI_IDENTITY_ISSUER_URL=https://issuer.example.com",
+    );
+    expect(configured.runtimeEnv).toContain("OPENGENI_IDENTITY_ISSUER_BUCKET=opengeni-issuer");
+    const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
+    for (const key of CLOUD_IDENTITY_PASSTHROUGH_ENV) {
+      expect(absent.runtimeEnv).not.toContain(`${key}=`);
+      expect(absent.missingEnvVars).not.toContain(key);
+    }
   });
 
   test("renders the event triggers flag and webhook address only when configured", () => {

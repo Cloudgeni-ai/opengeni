@@ -6,13 +6,17 @@ import { withoutProviderCitationHandles } from "@opengeni/contracts/provider-cit
 import {
   claimNativePushDeliveries,
   listSessionHumanInputRequests,
+  nativePushReplyRead,
   pruneNativePushDeliveries,
+  QUEUE_DUE_WAKE_TRIGGERS,
+  sessionListChangesFor,
   settleNativePushDelivery,
   type ClaimedNativePushDelivery,
   type Database,
   type NativePushOutcome,
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
+import { queueWakeTriggersReady, startWakeablePump } from "./queue-wake-pump";
 
 // Sends queued native app pushes (0638) through APNs (token auth over HTTP/2)
 // and FCM HTTP v1. At-least-once: a delivery is settled only after the
@@ -20,14 +24,38 @@ import type { Observability } from "@opengeni/observability";
 
 const POLL_INTERVAL_MS = 1_000;
 const CLAIM_SECONDS = 60;
+/**
+ * A send gives up this long before its claim's lease ends, so it is never
+ * still in flight once another dispatcher may send the thread's next push
+ * (1957: one of a thread's pushes to a phone at a time).
+ */
+const SEND_LEASE_MARGIN_MS = 10_000;
+/** The longest one provider request (or FCM token exchange) may take. */
+const PROVIDER_REQUEST_MS = 10_000;
 const MAX_ATTEMPTS = 6;
-const PRUNE_EVERY_TICKS = 600;
+/** Settled deliveries are pruned about every ten minutes. */
+const PRUNE_EVERY_MS = 600_000;
+/** How a reply push that is not sent because its person already read the answer is settled. */
+export const REPLY_ALREADY_READ = "Not sent: the reply was already read";
 
 export type NativePushSendResult = { outcome: NativePushOutcome; error?: string };
 
 export type NativePushSender = (
   delivery: ClaimedNativePushDelivery,
+  /** When the send must have finished (epoch ms); it doesn't start after. */
+  options?: { deadline?: number },
 ) => Promise<NativePushSendResult>;
+
+/** How long a provider step may take before `deadline`; 0 when it's too late. */
+export function nativePushStepMs(deadline: number | undefined, now = Date.now()): number {
+  if (deadline === undefined) return PROVIDER_REQUEST_MS;
+  return Math.max(0, Math.min(PROVIDER_REQUEST_MS, deadline - now));
+}
+
+const LEASE_ENDED: NativePushSendResult = {
+  outcome: "retry",
+  error: "The send's claim ran out before it could start",
+};
 
 /**
  * A claimed payload, marked when its question asks for a secret or is
@@ -108,6 +136,40 @@ async function markSecretQuestionDeliveries(
       return { ...delivery, payload };
     }),
   );
+}
+
+/**
+ * Reply pushes (1987) whose person already read the answer, on any device:
+ * the web and phone apps advance the chat's read marker while it is on
+ * screen, and the push waited long enough for that to land. A failed read
+ * sends the push, as before. Each reply push checks on its own, so other
+ * pushes in the batch (calls, questions) never wait for these reads; pushes
+ * for the same answer share one read.
+ */
+function replyReadCheck(db: Database): (delivery: ClaimedNativePushDelivery) => Promise<boolean> {
+  const reads = new Map<string, Promise<boolean>>();
+  return async (delivery) => {
+    const { payload } = delivery;
+    if (
+      payload.rule !== "reply_ready" ||
+      !payload.sessionId ||
+      typeof payload.sequence !== "number"
+    ) {
+      return false;
+    }
+    const key = `${payload.workspaceId}:${payload.subjectId}:${payload.sessionId}:${payload.sequence}`;
+    let lookup = reads.get(key);
+    if (!lookup) {
+      lookup = nativePushReplyRead(db, {
+        workspaceId: payload.workspaceId,
+        subjectId: payload.subjectId,
+        sessionId: payload.sessionId,
+        sequence: payload.sequence,
+      }).catch(() => false);
+      reads.set(key, lookup);
+    }
+    return await lookup;
+  };
 }
 
 export type NativePushDispatchDeps = {
@@ -198,6 +260,24 @@ export function nativePushInterruptionLevel(
  * What the app reads on tap: enough to open the session in the right account,
  * or for a notice about something other than a chat, the address to open.
  */
+/**
+ * How iOS groups and replaces an alert. A chat-less notice (1503) groups
+ * with the other notices and shows on its own; one session's alerts of a
+ * rule replace each other; one schedule's notes (1957) group and replace
+ * each other across the chats its runs post from.
+ */
+export function nativeApnsGrouping(payload: ClaimedNativePushDelivery["payload"]): {
+  threadId: string;
+  collapseId?: string;
+} {
+  const collapseId =
+    payload.collapseKey ?? (payload.sessionId ? `${payload.sessionId}:${payload.rule}` : undefined);
+  return {
+    threadId: payload.collapseKey ?? payload.sessionId ?? "notices",
+    ...(collapseId ? { collapseId: collapseId.slice(0, 64) } : {}),
+  };
+}
+
 export function nativePushData(payload: NativePushPayload) {
   return {
     ...(payload.url ? { url: payload.url } : {}),
@@ -205,6 +285,12 @@ export function nativePushData(payload: NativePushPayload) {
     workspaceId: payload.workspaceId,
     subjectId: payload.subjectId,
     rule: payload.rule,
+    // A schedule's note (1957): the app keeps its alert while the thread is open.
+    ...(payload.collapseKey ? { thread: payload.collapseKey } : {}),
+    // Which of the thread's alerts is newest, whatever order they reach the phone in.
+    ...(payload.collapseKey && typeof payload.threadOrder === "number"
+      ? { threadOrder: payload.threadOrder }
+      : {}),
     ...(payload.eventType ? { eventType: payload.eventType } : {}),
     ...(payload.sequence ? { sequence: payload.sequence } : {}),
     ...(payload.callId ? { callId: payload.callId } : {}),
@@ -294,13 +380,18 @@ export function nativeFcmMessage(
     token: delivery.token,
     android: {
       priority: "HIGH",
-      collapse_key: ring ? delivery.payload.callId : delivery.payload.sessionId,
+      collapse_key: ring
+        ? delivery.payload.callId
+        : (delivery.payload.collapseKey ?? delivery.payload.sessionId),
       ...(Number.isFinite(ringSeconds) ? { ttl: `${ringSeconds}s` } : {}),
     },
     data: {
       title: alert.title,
       message: [alert.subtitle, alert.body].filter(Boolean).join("\n") || alert.title,
       body: JSON.stringify(nativePushData(delivery.payload)),
+      // No `tag`: each alert keeps its own identifier (the message id), so the
+      // app can dismiss exactly one delivery. It clears a thread's older
+      // alerts itself once a newer one is shown (`thread` in the data).
       ...(ring
         ? { opengeniCall: JSON.stringify({ type: "ring", ...nativeCallRing(delivery.payload) }) }
         : {}),
@@ -383,7 +474,7 @@ export function createApnsSender(input: {
     sessions.set(host, created);
     return created;
   };
-  return async (delivery) => {
+  return async (delivery, options) => {
     const host =
       delivery.environment === "development" ? "api.sandbox.push.apple.com" : "api.push.apple.com";
     if (nativePushEndsCall(delivery.payload)) {
@@ -404,7 +495,7 @@ export function createApnsSender(input: {
               alert,
               sound: "default",
               // A chat-less notice (1503) groups with the other notices.
-              "thread-id": delivery.payload.sessionId ?? "notices",
+              "thread-id": nativeApnsGrouping(delivery.payload).threadId,
               "interruption-level": nativePushInterruptionLevel(delivery.payload),
               ...(category ? { category } : {}),
             },
@@ -431,22 +522,21 @@ export function createApnsSender(input: {
           "apns-topic": delivery.appId,
           "apns-push-type": "alert",
           "apns-priority": "10",
-          // Each chat-less notice (1503) shows on its own; one session's pushes collapse.
-          ...(delivery.payload.sessionId
-            ? {
-                "apns-collapse-id": `${delivery.payload.sessionId}:${delivery.payload.rule}`.slice(
-                  0,
-                  64,
-                ),
-              }
-            : {}),
+          ...(() => {
+            const { collapseId } = nativeApnsGrouping(delivery.payload);
+            return collapseId ? { "apns-collapse-id": collapseId } : {};
+          })(),
           "content-type": "application/json",
         };
+    const stepMs = nativePushStepMs(options?.deadline);
+    if (stepMs <= 0) return LEASE_ENDED;
     return await new Promise<NativePushSendResult>((resolve) => {
       const request = session(host).request(requestHeaders);
       let status = 0;
       let text = "";
-      request.setTimeout(10_000, () => request.close());
+      // A hard limit, not an idle one: the send ends within its lease.
+      const limit = setTimeout(() => request.close(), stepMs);
+      request.on("close", () => clearTimeout(limit));
       request.on("response", (headers) => {
         status = Number(headers[":status"] ?? 0);
       });
@@ -494,7 +584,7 @@ export function createFcmSender(input: {
   };
   const http = input.fetch ?? fetch;
   let access: { token: string; expiresAt: number } | null = null;
-  const accessToken = async () => {
+  const accessToken = async (timeoutMs: number) => {
     if (access && access.expiresAt - 60_000 > Date.now()) return access.token;
     const now = Math.floor(Date.now() / 1000);
     const tokenUri = account.token_uri ?? "https://oauth2.googleapis.com/token";
@@ -517,24 +607,32 @@ export function createFcmSender(input: {
         grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
         assertion,
       }),
+      // The whole exchange, reading the answer included, stays within the send's lease.
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) throw new Error(`FCM token exchange failed: ${response.status}`);
     const json = (await response.json()) as { access_token: string; expires_in: number };
     access = { token: json.access_token, expiresAt: Date.now() + json.expires_in * 1000 };
     return access.token;
   };
-  return async (delivery) => {
+  return async (delivery, options) => {
     try {
+      const tokenMs = nativePushStepMs(options?.deadline);
+      if (tokenMs <= 0) return LEASE_ENDED;
+      const authorization = `Bearer ${await accessToken(tokenMs)}`;
+      // The token exchange may have used up the lease: never start the send then.
+      const sendMs = nativePushStepMs(options?.deadline);
+      if (sendMs <= 0) return LEASE_ENDED;
       const response = await http(
         `https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`,
         {
           method: "POST",
           headers: {
-            authorization: `Bearer ${await accessToken()}`,
+            authorization,
             "content-type": "application/json",
           },
           body: JSON.stringify({ message: nativeFcmMessage(delivery) }),
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.timeout(sendMs),
         },
       );
       if (response.ok) return { outcome: "delivered" };
@@ -580,11 +678,16 @@ export function configuredNativePushSenders(
   return senders;
 }
 
-export async function drainNativePushDeliveries(
-  deps: NativePushDispatchDeps,
-): Promise<{ claimed: number; delivered: number }> {
+export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): Promise<{
+  claimed: number;
+  delivered: number;
+  /** When each push this batch left to retry comes due, ascending. */
+  retryAts: number[];
+}> {
   const senders = deps.senders ?? configuredNativePushSenders(deps.settings);
   const claimId = randomUUID();
+  // Measured before the claim, so it ends before the lease the database sets.
+  const deadline = Date.now() + CLAIM_SECONDS * 1000 - SEND_LEASE_MARGIN_MS;
   const claimed = withNativePushLinkUrls(
     await markSecretQuestionDeliveries(
       deps.db,
@@ -596,9 +699,22 @@ export async function drainNativePushDeliveries(
     ),
     deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
   );
+  const alreadyRead = replyReadCheck(deps.db);
   let delivered = 0;
+  const retryAts = new Set<number>();
   await Promise.all(
     claimed.map(async (delivery) => {
+      if (await alreadyRead(delivery)) {
+        // Settled as not sent (as a call that stopped ringing is), so only
+        // pushes that went out count as delivered.
+        await settleNativePushDelivery(deps.db, {
+          claimId,
+          deliveryId: delivery.deliveryId,
+          outcome: "failed",
+          error: REPLY_ALREADY_READ,
+        });
+        return;
+      }
       const sender = senders[delivery.platform];
       const rangOut =
         delivery.payload.rule === "call" &&
@@ -606,7 +722,7 @@ export async function drainNativePushDeliveries(
       const result: NativePushSendResult = rangOut
         ? { outcome: "failed", error: "The call stopped ringing before it could be sent" }
         : sender
-          ? await sender(delivery).catch((error: unknown) => ({
+          ? await sender(delivery, { deadline }).catch((error: unknown) => ({
               outcome: "retry" as const,
               error: String(error),
             }))
@@ -620,42 +736,51 @@ export async function drainNativePushDeliveries(
           outcome,
           error: result.error,
         });
+      const retrySeconds = Math.min(3600, 5 * 2 ** delivery.attempts);
       await settleNativePushDelivery(deps.db, {
         claimId,
         deliveryId: delivery.deliveryId,
         outcome,
         error: result.error ?? null,
-        retrySeconds: Math.min(3600, 5 * 2 ** delivery.attempts),
+        retrySeconds,
       });
+      if (outcome === "retry") {
+        // Each failed push reports its own due time: with only the earliest,
+        // a later one waited for the pump's idle cap instead.
+        retryAts.add(Date.now() + retrySeconds * 1000);
+      }
     }),
   );
-  return { claimed: claimed.length, delivered };
+  return { claimed: claimed.length, delivered, retryAts: [...retryAts].sort((a, b) => a - b) };
 }
 
+/**
+ * Claims queued pushes every second while there are some; when idle it waits
+ * for the database's hint that a push was queued (see `startWakeablePump`).
+ */
 export function startNativePushDispatchPump(deps: NativePushDispatchDeps): () => Promise<void> {
   const senders = deps.senders ?? configuredNativePushSenders(deps.settings);
-  let stopped = false;
-  let ticks = 0;
-  let running: Promise<void> | null = null;
-  const tick = async () => {
-    ticks += 1;
-    try {
-      const { claimed } = await drainNativePushDeliveries({ ...deps, senders });
-      if (claimed > 0) deps.observability?.info("Native push batch", { claimed });
-      if (ticks % PRUNE_EVERY_TICKS === 0) await pruneNativePushDeliveries(deps.db);
-    } catch (error) {
-      deps.observability?.error("Native push dispatch failed", { error: String(error) });
-    }
-  };
-  const timer = setInterval(() => {
-    if (stopped || running) return;
-    running = tick().finally(() => {
-      running = null;
-    });
-  }, POLL_INTERVAL_MS);
-  return async () => {
-    stopped = true;
-    clearInterval(timer);
-    await running;
-  };
+  let prunedAt = Date.now();
+  return startWakeablePump({
+    queues: ["native_push"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs: POLL_INTERVAL_MS,
+    // A held reply push (1987) hints when it comes due.
+    hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.native_push),
+    pass: async (context) => {
+      try {
+        const { claimed, retryAts } = await drainNativePushDeliveries({ ...deps, senders });
+        for (const at of retryAts) context.retryAt(at);
+        if (claimed > 0) deps.observability?.info("Native push batch", { claimed });
+        if (Date.now() - prunedAt >= PRUNE_EVERY_MS) {
+          prunedAt = Date.now();
+          await pruneNativePushDeliveries(deps.db);
+        }
+        return claimed > 0;
+      } catch (error) {
+        deps.observability?.error("Native push dispatch failed", { error: String(error) });
+        return true;
+      }
+    },
+  });
 }

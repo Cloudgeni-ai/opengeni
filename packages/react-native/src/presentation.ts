@@ -76,6 +76,8 @@ export interface OpenGeniNativeLabels {
   /** Queue a message behind the running work (the alternate action when Send steers). */
   queue: string;
   pause: string;
+  /** Stop the run; the chat is left idle. Falls back to `pause` when unset. */
+  stop?: string | undefined;
   resume: string;
   savingDraft: string;
   draftConflict: string;
@@ -145,6 +147,7 @@ export interface OpenGeniNativeLabels {
   /** An archived chat: read-only, continuable in a new chat. */
   statusArchived: string;
   relativeNow: string;
+  /** @deprecated No longer shown: under a minute reads `relativeNow`. */
   relativeSeconds: string;
   relativeMinutes: string;
   relativeHours: string;
@@ -213,6 +216,7 @@ export const DEFAULT_OPENGENI_NATIVE_LABELS = (t: OpenGeniText) =>
     steer: t("native.presentation.steer"),
     queue: t("native.presentation.queue"),
     pause: t("native.presentation.pause"),
+    stop: t("native.presentation.stop"),
     resume: t("native.presentation.resume"),
     savingDraft: t("native.presentation.savingDraft"),
     draftConflict: t("native.presentation.thisDraftChangedElsewhere"),

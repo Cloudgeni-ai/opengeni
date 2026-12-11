@@ -24,6 +24,16 @@ import {
 import { downloadWorkspaceArchiveSpool, type ObjectStorage } from "@opengeni/storage";
 import { testSettings } from "@opengeni/testing/settings";
 import { putVersion1TarArchiveOrInline } from "../../src/sandbox-archive-storage";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 const runtimeDirectory = join(import.meta.dir, "../../../../packages/runtime");
 const { ModalSandboxSession } = (await import(
@@ -70,6 +80,48 @@ async function run(argv: string[], cwd?: string) {
   return { stdout, stderr, exitCode };
 }
 
+/** Takes everything `source` produces as soon as it can and queues it for the
+ * reader, the way Modal's exec transport does under a runtime whose HTTP/2
+ * client grants flow-control credit on receipt: the box's output never waits
+ * for the worker. */
+function eagerTransport(source: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  const queue: Uint8Array[] = [];
+  let ended = false;
+  let failure: { error: unknown } | undefined;
+  let wake: (() => void) | undefined;
+  void (async () => {
+    try {
+      for await (const chunk of source) {
+        queue.push(chunk);
+        wake?.();
+      }
+    } catch (error) {
+      failure = { error };
+    } finally {
+      ended = true;
+      wake?.();
+    }
+  })();
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        // The source loop above ends the wait; read the state through a call.
+        const waiting = () => queue.length === 0 && !ended;
+        while (waiting()) {
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+        }
+        const chunk = queue.shift();
+        if (chunk) controller.enqueue(chunk);
+        else if (failure) controller.error(failure.error);
+        else controller.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 /** Modal's `Sandbox` surface the SDK and Opengeni use, on this host. */
 function localModalSandbox() {
   return {
@@ -86,7 +138,9 @@ function localModalSandbox() {
         stderr: "pipe",
       });
       const text = (stream: ReadableStream<Uint8Array>) =>
-        params.mode === "binary" ? stream : stream.pipeThrough(new TextDecoderStream());
+        params.mode === "binary"
+          ? eagerTransport(stream)
+          : stream.pipeThrough(new TextDecoderStream());
       const sink = child.stdin;
       if (params.mode !== "binary") await sink.end();
       return {
@@ -257,6 +311,7 @@ if (phase === "save") {
     {
       sessionId: "workspace-archive-stream-memory",
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "modal",
       environment: {},
       clientFactory: (() => ({

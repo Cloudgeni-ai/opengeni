@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { testSettings } from "@opengeni/testing/settings";
 import {
   ControlRequest,
   ControlResponse,
@@ -14,6 +15,9 @@ import {
   ComputeSandboxSession,
   ComputeWakeGate,
   ComputeWakingControlRpc,
+  computeSandboxSizeOf,
+  establishedSandboxSizeBilling,
+  type ComputeCreateShape,
   MockAgentResponder,
   NatsControlRpc,
   SandboxConfigError,
@@ -41,14 +45,27 @@ import {
   resolveComputeProviderBinding,
 } from "../src/sandbox";
 import { COMPUTE_ORPHAN_SWEEP_LIMIT } from "../src/sandbox/compute/orphans";
-import { COMPUTE_BINDING_FAILURE_CACHE_MS } from "../src/sandbox/providers/compute";
+import {
+  COMPUTE_BINDING_FAILURE_CACHE_MS,
+  computeProvider,
+} from "../src/sandbox/providers/compute";
 import {
   AGENT_UNRESPONSIVE_DETAIL_KEY,
   AGENT_UNRESPONSIVE_MACHINE_DETAIL_KEY,
   AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY,
+  CONNECTION_REPLACED_DETAIL_KEY,
+  NEVER_SENT_DETAIL_KEY,
   RESPONDER_WAIT_EXHAUSTED_DETAIL_KEY,
 } from "../src/sandbox/selfhosted/control-rpc";
-import { NO_WAKE_HEADER } from "../src/sandbox/selfhosted/control-replay";
+import {
+  AGENT_UNANSWERED_HEADER,
+  ANSWER_IF_FULL_HEADER,
+  NO_WAKE_HEADER,
+} from "../src/sandbox/selfhosted/control-replay";
+import {
+  runWithToolCallCorrelation,
+  type RemoteOperationControl,
+} from "../src/sandbox/op-correlation";
 import { selfhostedFaultContext } from "../src/sandbox/selfhosted/fault-rendering";
 import { applyDiff } from "@openai/agents";
 import { Manifest } from "@openai/agents/sandbox";
@@ -76,11 +93,22 @@ class FakeControlService {
   readonly requests: Array<{ method: string; path: string; body: unknown; apiKey: string | null }> =
     [];
   wakes = 0;
+  /** How long each wake took its host (µs): under a second, the box was running. */
+  wakeWaitedUs = 10;
   restarts = 0;
+  /** Answer every wake `503 unavailable`, as a control service without
+   *  room to move a box does once its wait for room ends. */
+  failWakes = false;
+  /** Refuse every restart: as unavailable (`503`, which does not prove that
+   *  nothing was restarted) or as busy (`409`, nothing was). */
+  failRestarts: false | "unavailable" | "busy" = false;
   /** Answer the next N creates with this status before succeeding. */
   failCreates: number[] = [];
   /** Refuse the next create as invalid with this message. */
   refuseCreate: string | null = null;
+  /** Refuse every create asking for more memory than this, as no host has
+   *  room for it (`503 no_capacity`). */
+  maxPlaceableMemoryMib: number | null = null;
   /** Make the sandbox but never answer a create (every attempt is a 504). */
   loseCreateAnswers = false;
   /** Fail request lookups and deletes (the control service is unreachable for cleanup). */
@@ -169,6 +197,15 @@ class FakeControlService {
             this.refuseCreate = null;
             return Response.json({ code: "invalid", message }, { status: 400 });
           }
+          if (
+            this.maxPlaceableMemoryMib !== null &&
+            Number(body.memory_mib) > this.maxPlaceableMemoryMib
+          ) {
+            return Response.json(
+              { code: "no_capacity", message: "no host has room" },
+              { status: 503 },
+            );
+          }
           if (body.template && !this.template(body.template)) {
             return Response.json(
               { code: "invalid", message: `no such template: ${body.template}` },
@@ -217,13 +254,21 @@ class FakeControlService {
         }
         if (request.method === "POST" && parts[3] === "restart") {
           this.restarts += 1;
+          if (this.failRestarts) {
+            return this.failRestarts === "unavailable"
+              ? Response.json({ code: "unavailable", message: "host busy" }, { status: 503 })
+              : Response.json({ code: "busy", message: "sandbox busy" }, { status: 409 });
+          }
           this.onRestart(box);
           return Response.json(this.view(box));
         }
         if (request.method === "POST" && parts[3] === "wake") {
           this.wakes += 1;
+          if (this.failWakes) {
+            return Response.json({ code: "unavailable", message: "no room" }, { status: 503 });
+          }
           this.onWake(box);
-          return Response.json({ waited_us: 10, generation: 1, host: "h1" });
+          return Response.json({ waited_us: this.wakeWaitedUs, generation: 1, host: "h1" });
         }
         if (request.method === "GET") return Response.json(this.view(box));
         if (request.method === "DELETE") {
@@ -322,10 +367,14 @@ class FakeAgentPlane implements ComputeAgentPlane {
   readonly natsSubjects: string[] = [];
   /** Every request sent over that connection: its op and whether it asked
    * the host not to wake the box. */
-  readonly natsRequests: Array<{ op: string | undefined; noWake: boolean }> = [];
+  readonly natsRequests: Array<{ op: string | undefined; noWake: boolean; cmd?: string }> = [];
   /** Instances whose host still takes requests but whose agent is gone: a
    * request there is held and never answered, so it times out. */
   readonly heldInstances = new Set<string>();
+  /** Instances whose sandbox sleeps on a host with no room to wake it. The
+   * host answers a request that asks to be told at once, "full"; it holds
+   * any other until it times out, as a host did before. */
+  readonly fullInstances = new Set<string>();
   /** The agent's Hello advertised transactional file writes, and whether
    * they also accept machine-addressed (epoch 0) transactions. */
   transactional = false;
@@ -377,12 +426,22 @@ class FakeAgentPlane implements ComputeAgentPlane {
       supportsHeaders: true,
       request: async (subject, payload, opts) => {
         this.natsSubjects.push(subject);
+        const sent = ControlRequest.decode(payload).op;
+        const started = sent?.$case === "opStart" ? sent.opStart.op : undefined;
         this.natsRequests.push({
-          op: ControlRequest.decode(payload).op?.$case,
+          op: sent?.$case,
           noWake: opts.headers?.[NO_WAKE_HEADER] === "1",
+          ...(started?.$case === "exec" ? { cmd: started.exec.command.join(" ") } : {}),
         });
         const base = subject.split(".replay.")[0]!;
-        if (this.heldInstances.has(base.split(".")[4] ?? "")) {
+        const full = this.fullInstances.has(base.split(".")[4] ?? "");
+        if (full && opts.headers?.[ANSWER_IF_FULL_HEADER] === "1") {
+          return {
+            data: new Uint8Array(0),
+            headers: { get: (name: string) => (name === AGENT_UNANSWERED_HEADER ? "full" : "") },
+          };
+        }
+        if (full || this.heldInstances.has(base.split(".")[4] ?? "")) {
           await Bun.sleep(opts.timeout);
           throw Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" });
         }
@@ -547,6 +606,19 @@ class FakeAgentPlane implements ComputeAgentPlane {
     this.sessions.delete(input.enrollmentId);
   }
 
+  /** Connection records ended after a restart, as `enrollment:instance`. */
+  readonly released: string[] = [];
+
+  async releaseConnection(input: {
+    enrollmentId: string;
+    connectionInstanceId: string;
+  }): Promise<void> {
+    this.released.push(`${input.enrollmentId}:${input.connectionInstanceId}`);
+    if (this.sessions.get(input.enrollmentId) === input.connectionInstanceId) {
+      this.sessions.delete(input.enrollmentId);
+    }
+  }
+
   /** enrollment id -> when it was created (tests may backdate it). */
   readonly createdAtMs = new Map<string, number>();
 
@@ -584,6 +656,9 @@ function setup(
     unresponsiveRecoveryMs?: number;
     diskMib?: number;
     template?: string;
+    /** Create at this shape, falling back to `standardShape` (the large size). */
+    shape?: ComputeCreateShape;
+    standardShape?: ComputeCreateShape;
   } = {},
 ) {
   const control = new FakeControlService();
@@ -604,8 +679,8 @@ function setup(
     gateway: GATEWAY,
     image: "registry.test/compute:1",
     desktop: options.desktop ?? false,
-    vcpus: 2,
-    memoryMib: 4096,
+    ...(options.shape ?? { vcpus: 2, memoryMib: 4096 }),
+    ...(options.standardShape ? { standardShape: options.standardShape } : {}),
     ...(options.diskMib !== undefined ? { diskMib: options.diskMib } : {}),
     ...(options.template !== undefined ? { template: options.template } : {}),
     readyTimeoutMs: options.readyTimeoutMs ?? 2_000,
@@ -691,6 +766,161 @@ describe("compute sandbox client", () => {
       (r) => r.method === "POST" && r.path === "/v1/sandboxes",
     );
     expect(creates).toHaveLength(1);
+  });
+
+  describe("the large size", () => {
+    const large = { vcpus: 8, memoryMib: 16_384, memoryRequestMib: 8192, diskMib: 65_536 };
+    const standard = { vcpus: 4, memoryMib: 8192, memoryRequestMib: 4096 };
+    const createBodies = (control: FakeControlService) =>
+      control.requests
+        .filter((r) => r.method === "POST" && r.path === "/v1/sandboxes")
+        .map((r) => r.body as Record<string, unknown>);
+
+    test("a large create asks for the large shape and records the box as large", async () => {
+      const { control, client } = setup({ shape: large, standardShape: standard });
+      const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+      expect(createBodies(control)).toEqual([
+        expect.objectContaining({
+          vcpus: 8,
+          memory_mib: 16_384,
+          memory_request_mib: 8192,
+          disk_mib: 65_536,
+        }),
+      ]);
+      expect(session.state.sandboxSize).toBe("large");
+      expect(computeSandboxSizeOf(session.state)).toBe("large");
+      // The box records the shape it was made at, which its warm time is priced from.
+      expect(session.state.sandboxShape).toEqual({ vcpus: 8, memoryMib: 16_384 });
+      // The size and shape survive the lease envelope, so a resumed box keeps them.
+      const serialized = await client.serializeSessionState(session.state);
+      expect(serialized.sandboxSize).toBe("large");
+      expect(serialized.sandboxShape).toEqual({ vcpus: 8, memoryMib: 16_384 });
+      const restored = await client.deserializeSessionState(JSON.parse(JSON.stringify(serialized)));
+      expect(restored.sandboxSize).toBe("large");
+      expect(restored.sandboxShape).toEqual({ vcpus: 8, memoryMib: 16_384 });
+      const resumed = await client.resumeExact(restored);
+      expect(computeSandboxSizeOf(resumed.state)).toBe("large");
+    });
+
+    test("a large create no host has room for falls back to the standard shape", async () => {
+      const { control, plane, client } = setup({ shape: large, standardShape: standard });
+      control.maxPlaceableMemoryMib = 8192;
+      const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+      const bodies = createBodies(control);
+      const largeAttempts = bodies.filter((body) => body.memory_mib === 16_384);
+      const standardAttempts = bodies.filter((body) => body.memory_mib === 8192);
+      expect(largeAttempts.length).toBeGreaterThanOrEqual(1);
+      expect(standardAttempts).toHaveLength(1);
+      expect(standardAttempts[0]).toMatchObject({ vcpus: 4, memory_request_mib: 4096 });
+      expect("disk_mib" in standardAttempts[0]!).toBe(false);
+      // The fallback is a new request on a new enrollment: a request id is
+      // never reused with another body.
+      expect(standardAttempts[0]!.request_id).not.toBe(largeAttempts[0]!.request_id);
+      expect(session.state.enrollmentId).toBe(standardAttempts[0]!.request_id);
+      expect(plane.created).toHaveLength(2);
+      expect(session.state.sandboxSize).toBeUndefined();
+      expect(session.state.sandboxShape).toBeUndefined();
+      expect(computeSandboxSizeOf(session.state)).toBe("standard");
+      const serialized = await client.serializeSessionState(session.state);
+      expect("sandboxSize" in serialized).toBe(false);
+      expect(control.boxes.size).toBe(1);
+    });
+
+    test("the provider falls back to the standard shape with a longer large disk", () => {
+      const settings = testSettings({
+        sandboxBackend: "compute",
+        computeApiUrl: "http://compute.test:8080",
+        computeApiKey: "k",
+        computeVcpus: 4,
+        computeMemoryMib: 8192,
+        computeDiskMib: 20_480,
+        computeLargeVcpus: 8,
+        computeLargeMemoryMib: 16_384,
+        computeLargeDiskMib: 40_960,
+        sandboxSize: "large",
+      });
+      const built = computeProvider.build({ settings, environment: {} } as never) as unknown as {
+        options: { vcpus: number; diskMib?: number; standardShape?: Record<string, unknown> };
+      };
+      expect(built.options).toMatchObject({ vcpus: 8, diskMib: 40_960 });
+      expect(built.options.standardShape).toMatchObject({
+        vcpus: 4,
+        memoryMib: 8192,
+        diskMib: 40_960,
+      });
+      // A standard box has no fallback, and keeps the standard disk.
+      const plain = computeProvider.build({
+        settings: { ...settings, sandboxSize: "standard" },
+        environment: {},
+      } as never) as unknown as { options: { diskMib?: number; standardShape?: unknown } };
+      expect(plain.options.diskMib).toBe(20_480);
+      expect(plain.options.standardShape).toBeUndefined();
+    });
+
+    test("a large shape the control service refuses falls back to the standard shape", async () => {
+      const { control, client } = setup({ shape: large, standardShape: standard });
+      control.refuseCreate = "memory_mib is more than a host has";
+      const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+      expect(createBodies(control).map((body) => body.memory_mib)).toEqual([16_384, 8192]);
+      expect(computeSandboxSizeOf(session.state)).toBe("standard");
+    });
+
+    test("a standard create never retries at another shape", async () => {
+      const { control, client } = setup({ shape: standard });
+      control.refuseCreate = "memory_mib is more than a host has";
+      await expect(
+        client.create(undefined, { opengeniCreateIdentity: identity }),
+      ).rejects.toBeInstanceOf(ComputeControlError);
+      expect(createBodies(control)).toHaveLength(1);
+    });
+
+    test("only a large compute box is billed as large", () => {
+      const settings = testSettings({
+        computeVcpus: 4,
+        computeMemoryMib: 8192,
+        computeLargeVcpus: 8,
+        computeLargeMemoryMib: 16_384,
+      });
+      expect(
+        establishedSandboxSizeBilling(settings, {
+          backendId: "compute",
+          sessionState: { sandboxSize: "large" },
+          session: {},
+        }),
+      ).toEqual({ size: "large", warmRateFactor: 2 });
+      // Priced from the box's recorded shape: switching the large size off, or
+      // changing it, while a large box runs keeps that box's factor.
+      const off = testSettings({ computeVcpus: 4, computeMemoryMib: 8192 });
+      const recorded = {
+        backendId: "compute",
+        sessionState: { sandboxSize: "large", sandboxShape: { vcpus: 8, memoryMib: 16_384 } },
+        session: {},
+      } as const;
+      expect(establishedSandboxSizeBilling(off, recorded)).toEqual({
+        size: "large",
+        warmRateFactor: 2,
+      });
+      expect(
+        establishedSandboxSizeBilling(
+          { ...settings, computeLargeVcpus: 16, computeLargeMemoryMib: 32_768 },
+          recorded,
+        ),
+      ).toEqual({ size: "large", warmRateFactor: 2 });
+      expect(
+        establishedSandboxSizeBilling(settings, {
+          backendId: "compute",
+          sessionState: {},
+          session: { state: {} },
+        }),
+      ).toEqual({ size: "standard", warmRateFactor: 1 });
+      expect(
+        establishedSandboxSizeBilling(settings, {
+          backendId: "modal",
+          sessionState: { sandboxSize: "large" },
+          session: {},
+        }),
+      ).toEqual({ size: "standard", warmRateFactor: 1 });
+    });
   });
 
   test("create makes the enrollment, names the agent in the init and waits for it", async () => {
@@ -1330,6 +1560,64 @@ describe("compute sandbox client", () => {
     expect(control.wakes).toBe(1);
     expect(Date.now() - started).toBeLessThan(3_000);
   });
+
+  // The live case (staging, 2026-12-04): a host with no memory left refused
+  // to wake a sleeping sandbox and said nothing, so its next command waited
+  // out its whole start allowance. Asked to be told, the host answers at
+  // once, and the control service wakes the sandbox on a host with room.
+  for (const moved of ["kept its agent", "restarted its agent"] as const) {
+    test(`a command for a sandbox whose host is full runs at once on another host that ${moved}`, async () => {
+      const { control, plane, client } = setup();
+      plane.natsTransport = true;
+      const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+      expect((await session.exec({ cmd: "echo hi" })).exitCode).toBe(0);
+      const instance = plane.sessions.get(session.state.enrollmentId)!;
+      plane.fullInstances.add(instance);
+      control.onWake = () => {
+        plane.fullInstances.delete(instance);
+        if (moved === "restarted its agent") plane.open(session.state.enrollmentId);
+      };
+      const before = plane.natsRequests.length;
+      const startedAt = Date.now();
+      const outcome = await Promise.race([
+        session.exec({ cmd: "echo moved" }).then(
+          (result) => result.exitCode,
+          (caught: unknown) => caught,
+        ),
+        Bun.sleep(10_000).then(() => "still waiting" as const),
+      ]);
+      expect(outcome).toBe(0);
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+      expect(control.wakes).toBe(1);
+      expect(plane.natsRequests.slice(before).some((request) => request.op === "opStart")).toBe(
+        true,
+      );
+    }, 30_000);
+  }
+
+  // A control service that cannot move boxes (before compute ADR 38) waits
+  // for room on the full host and then gives up. The command keeps trying
+  // until its own deadline, so a host that frees room by itself still runs
+  // it, as before the host said it was full.
+  test("a command for a sandbox on a full host still runs when the wake fails and the host makes room itself", async () => {
+    const { control, plane, client } = setup();
+    plane.natsTransport = true;
+    const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+    expect((await session.exec({ cmd: "echo hi" })).exitCode).toBe(0);
+    const instance = plane.sessions.get(session.state.enrollmentId)!;
+    plane.fullInstances.add(instance);
+    control.failWakes = true;
+    setTimeout(() => plane.fullInstances.delete(instance), 3_000);
+    const outcome = await Promise.race([
+      session.exec({ cmd: "echo later" }).then(
+        (result) => result.exitCode,
+        (caught: unknown) => caught,
+      ),
+      Bun.sleep(15_000).then(() => "still waiting" as const),
+    ]);
+    expect(outcome).toBe(0);
+    expect(control.wakes).toBeGreaterThanOrEqual(1);
+  }, 30_000);
 
   test("a sandbox with no open session is woken before the operation is sent", async () => {
     const { control, plane, client } = setup();
@@ -2468,6 +2756,589 @@ describe("an exec whose agent stops answering and does not come back", () => {
     expect(control.restarts).toBe(0);
     expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
   }, 30_000);
+});
+
+describe("a box restarted because its agent stopped answering", () => {
+  // Staging, 2026-12-04: a box asleep on a full host never woke for the
+  // turn's first setup command, so its agent was taken as unresponsive and
+  // the box restarted. The next setup command (the rig's marker probe) was
+  // admitted at once on the connection the restart had ended, whose record
+  // still named it, and failed when the new agent connected: "The machine's
+  // agent was replaced before this command's outcome was known".
+  async function restartedBox(
+    recover: (machine: UnresponsiveComputeMachine) => Promise<UnresponsiveAgentRecovery>,
+    options: {
+      unresponsiveRecoveryMs?: number;
+      bootAfterMs?: number;
+      wakeMoves?: boolean;
+      failRestarts?: "unavailable" | "busy";
+      wakeWaitedUs?: number;
+    } = {},
+  ) {
+    const { plane, client, control } = setup({
+      controlTimeoutMs: 300,
+      execTimeoutMs: 0,
+      startUnansweredMs: 1_500,
+      readyTimeoutMs: 8_000,
+      ...(options.unresponsiveRecoveryMs !== undefined
+        ? { unresponsiveRecoveryMs: options.unresponsiveRecoveryMs }
+        : {}),
+    });
+    plane.natsTransport = true;
+    const created = await client.create(undefined, { opengeniCreateIdentity: identity });
+    const session = (created as ComputeSandboxSession).bindTurn({
+      recoverUnresponsiveAgent: recover,
+    });
+    const agentId = session.state.enrollmentId;
+    expect((await session.exec({ cmd: "echo hi" })).exitCode).toBe(0);
+    const old = plane.sessions.get(agentId)!;
+    // The host holds requests for the asleep box and never wakes it.
+    plane.heldInstances.add(old);
+    // The restart ends the old agent; the box boots afresh and its new agent
+    // connects a little later. Until then the record still names the old one.
+    control.onRestart = () => {
+      setTimeout(() => plane.open(agentId), options.bootAfterMs ?? 600);
+    };
+    // The control service's wake hands the box to a host with room, where it
+    // comes up on a new agent connection.
+    if (options.wakeMoves) control.onWake = () => void plane.open(agentId);
+    if (options.failRestarts) control.failRestarts = options.failRestarts;
+    if (options.wakeWaitedUs !== undefined) control.wakeWaitedUs = options.wakeWaitedUs;
+    const first = await session.exec({ cmd: "echo repair" }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    return { plane, control, session, old, first };
+  }
+
+  test("the next command waits for the restarted box's new agent and runs there once", async () => {
+    const { plane, control, session, old, first } = await restartedBox(async (machine) => {
+      await machine.restartMachine();
+      return "restarted";
+    });
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "restarted",
+    );
+    expect(control.restarts).toBe(1);
+    // Its record is ended too, so every process waits for the new agent.
+    expect(plane.released).toEqual([`${session.state.enrollmentId}:${old}`]);
+    const result = await session.exec({ cmd: "echo probe" });
+    expect(result.exitCode).toBe(0);
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo probe"))).toHaveLength(1);
+    const subjects = plane.natsSubjects.filter((subject) => subject.includes(old));
+    const after = plane.natsSubjects.slice(plane.natsSubjects.lastIndexOf(subjects.at(-1)!) + 1);
+    expect(after.length).toBeGreaterThan(0);
+    expect(after.every((subject) => !subject.includes(old))).toBe(true);
+  }, 30_000);
+
+  test("a command sent while the recovery is still under way waits for it", async () => {
+    const { plane, control, session, first } = await restartedBox(
+      async (machine) => {
+        await Bun.sleep(700);
+        await machine.restartMachine();
+        return "restarted";
+      },
+      { unresponsiveRecoveryMs: 100 },
+    );
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "restarting",
+    );
+    const result = await session.exec({ cmd: "echo probe" });
+    expect(result.exitCode).toBe(0);
+    expect(control.restarts).toBe(1);
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo probe"))).toHaveLength(1);
+  }, 30_000);
+
+  test("a command whose admission outlasts the restarted box's boot says it was never sent", async () => {
+    const { plane, session } = await restartedBox(
+      async (machine) => {
+        await machine.restartMachine();
+        return "restarted";
+      },
+      // The new agent connects only after the next command's ready bound.
+      { bootAfterMs: 30_000 },
+    );
+    const late = await session.exec({ cmd: "echo late" }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(late).toBeInstanceOf(SelfhostedControlError);
+    // Proof the setup replay guard needs to run the command again safely.
+    expect((late as SelfhostedControlError).neverSent).toBe(true);
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo late"))).toHaveLength(0);
+  }, 60_000);
+
+  test("a command stopped while it waits for the recovery is never started", async () => {
+    const { plane, session } = await restartedBox(
+      async (machine) => {
+        await Bun.sleep(700);
+        await machine.restartMachine();
+        return "restarted";
+      },
+      { unresponsiveRecoveryMs: 100 },
+    );
+    const running = runWithToolCallCorrelation("call_stopped", async () => {
+      return await session.exec({ cmd: "echo stopped" });
+    }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    // The turn is stopped while the command still waits to be admitted.
+    await Bun.sleep(100);
+    await session.cancelExecCommand("call_stopped:0").catch(() => false);
+    const stopped = await running;
+    expect(stopped).toBeInstanceOf(SelfhostedControlError);
+    expect((stopped as SelfhostedControlError).detail.cancelled).toBe("true");
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo stopped"))).toHaveLength(0);
+    // The next command runs normally on the restarted box.
+    expect((await session.exec({ cmd: "echo next" })).exitCode).toBe(0);
+  }, 30_000);
+
+  test("a command stopped while its start is in flight to a replaced agent is not started on the new one", async () => {
+    const { plane, client } = setup({ controlTimeoutMs: 500, execTimeoutMs: 30_000 });
+    plane.natsTransport = true;
+    const session = (await client.create(undefined, {
+      opengeniCreateIdentity: identity,
+    })) as ComputeSandboxSession;
+    expect((await session.exec({ cmd: "echo hi" })).exitCode).toBe(0);
+    const agentId = session.state.enrollmentId;
+    const recorded = await plane.resolveConnection({
+      workspaceId: WORKSPACE,
+      enrollmentId: agentId,
+    });
+    // The record still names the old connection, but no host serves it: the
+    // start is held in its no-responder retries.
+    let stale = true;
+    const resolve = plane.resolveConnection.bind(plane);
+    plane.resolveConnection = async (input) => (stale ? recorded : await resolve(input));
+    plane.sessions.delete(agentId);
+    const transports: RemoteOperationControl[] = [];
+    const running = runWithToolCallCorrelation(
+      "call_inflight",
+      async () => {
+        return await session.exec({ cmd: "echo stopped" });
+      },
+      { onRemoteOperationTransportSelected: (transport) => transports.push(transport) },
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    await Bun.sleep(300);
+    // The turn is stopped as its cancellation fence does it: through the
+    // transport bound to the start, whose cancel goes to the old connection.
+    expect(transports).toHaveLength(1);
+    void transports[0]!.cancelExecCommand!("call_inflight:0").catch(() => false);
+    // Then the box comes back on a new agent connection: the start never
+    // reached the old one, which would admit it again on the new one.
+    plane.open(agentId);
+    stale = false;
+    const stopped = await running;
+    expect(stopped).toBeInstanceOf(SelfhostedControlError);
+    expect((stopped as SelfhostedControlError).detail.cancelled).toBe("true");
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo stopped"))).toHaveLength(0);
+    expect(transports).toHaveLength(1);
+    expect((await session.exec({ cmd: "echo next" })).exitCode).toBe(0);
+  }, 30_000);
+
+  test("a restart that was refused keeps the box's connection in use", async () => {
+    const { plane, control, session, old, first } = await restartedBox(
+      async (machine) => {
+        try {
+          await machine.restartMachine();
+          return "restarted";
+        } catch {
+          return "restart_failed";
+        }
+      },
+      { failRestarts: "busy" },
+    );
+    expect(control.restarts).toBe(1);
+    expect(plane.released).toEqual([]);
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "restart_failed",
+    );
+    // Its agent answers again on the same connection.
+    plane.heldInstances.clear();
+    const wakes = control.wakes;
+    const startedAt = Date.now();
+    expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(control.wakes).toBe(wakes);
+    expect(plane.natsSubjects.at(-1)).toContain(old);
+  }, 30_000);
+
+  test("a refused restart whose box was ended anyway starts nothing on the ended agent", async () => {
+    const { plane, control, session, old } = await restartedBox(
+      async (machine) => {
+        try {
+          await machine.restartMachine();
+          return "restarted";
+        } catch {
+          return "restart_failed";
+        }
+      },
+      { failRestarts: "busy" },
+    );
+    expect(control.restarts).toBe(1);
+    // An earlier pass of the restart had ended the old agent after all: the
+    // record still names it, and the box comes back on a new agent.
+    const sentBefore = plane.natsRequests.length;
+    setTimeout(() => plane.open(session.state.enrollmentId), 600);
+    expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo after"))).toHaveLength(1);
+    expect(plane.natsSubjects.at(-1)).not.toContain(old);
+    // Its old connection was only pinged; the command started on the new one.
+    const sent = plane.natsRequests.slice(sentBefore).map((request, index) => ({
+      ...request,
+      toOld: plane.natsSubjects[sentBefore + index]!.includes(old),
+    }));
+    expect(sent.some((request) => request.toOld && request.op === "ping")).toBe(true);
+    const starts = sent.filter((request) => request.cmd?.includes("echo after"));
+    expect(starts.length).toBeGreaterThan(0);
+    expect(starts.every((request) => !request.toOld)).toBe(true);
+  }, 30_000);
+
+  test("a restart refused as unavailable may have happened, so its connection stays out of use", async () => {
+    const { plane, control, session, old, first } = await restartedBox(
+      async (machine) => {
+        try {
+          await machine.restartMachine();
+          return "restarted";
+        } catch {
+          return "host_unavailable";
+        }
+      },
+      { failRestarts: "unavailable" },
+    );
+    // Never retried: a second restart could end the agent the first brought.
+    expect(control.restarts).toBe(1);
+    expect(plane.released).toEqual([]);
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "host_unavailable",
+    );
+    // The box did restart after all: its new agent connects a little later.
+    setTimeout(() => plane.open(session.state.enrollmentId), 600);
+    expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
+    expect(plane.execs.filter((exec) => exec.cmd.includes("echo after"))).toHaveLength(1);
+    expect(plane.natsSubjects.at(-1)).not.toContain(old);
+  }, 30_000);
+
+  test("a box the control service's wake moves to a host with room is not restarted", async () => {
+    let woken: "answering" | "restarted" | null | undefined;
+    const { plane, control, session, old, first } = await restartedBox(
+      async (machine) => {
+        woken = await machine.wakeAgent!();
+        if (woken) return woken;
+        await machine.restartMachine();
+        return "restarted";
+      },
+      { wakeMoves: true, wakeWaitedUs: 3_000_000 },
+    );
+    // It came back on a new agent: booted afresh, so its programs ended.
+    expect(woken).toBe("restarted");
+    expect(control.wakes).toBe(1);
+    expect(control.restarts).toBe(0);
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "restarted",
+    );
+    expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
+    expect(plane.natsSubjects.at(-1)).not.toContain(old);
+  }, 30_000);
+
+  test("a box the wake found running with its agent hung is restarted after a short wait", async () => {
+    let woken: "answering" | "restarted" | null | undefined;
+    const { control, session, first } = await restartedBox(async (machine) => {
+      const startedAt = Date.now();
+      woken = await machine.wakeAgent!();
+      expect(Date.now() - startedAt).toBeLessThan(12_000);
+      if (woken) return woken;
+      await machine.restartMachine();
+      return "restarted";
+    });
+    expect(woken).toBeNull();
+    expect(control.restarts).toBe(1);
+    expect((first as SelfhostedControlError).detail[AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY]).toBe(
+      "restarted",
+    );
+    expect((await session.exec({ cmd: "echo after" })).exitCode).toBe(0);
+  }, 30_000);
+
+  test("the wake of an unresponsive box is one bounded call, and a held ping does not outlast it", async () => {
+    // Staging E2E: on a running box whose agent hangs, a ping after the wake
+    // was held for minutes, so the restart came late.
+    const never = () => new Promise<never>(() => {});
+    const calls: unknown[] = [];
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async (_id: string, options?: unknown) => {
+          calls.push(options);
+          return { waited_us: 10, generation: 1, host: "h1" };
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: "hung" }) as ComputeAgentConnection,
+      probe: async () => await never(),
+      readyTimeoutMs: 300,
+    });
+    const startedAt = Date.now();
+    expect(await gate.wakeUnresponsive()).toBeNull();
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(calls).toEqual([{ timeoutMs: 70_000, maxAttempts: 1 }]);
+  }, 10_000);
+
+  test("an operation waits for a recovery under way however long it takes, and never gets the connection it retires", async () => {
+    let current = "hung";
+    let wakes = 0;
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async () => {
+          wakes += 1;
+          return { waited_us: 10, generation: 1, host: "h1" };
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: current }) as ComputeAgentConnection,
+      probe: async (connection) => connection.connectionInstanceId !== "hung",
+      readyTimeoutMs: 200,
+    });
+    let settled = false;
+    void gate.recoverUnresponsiveOnce(async () => {
+      // Outlasts the ready bound, then restarts the box: its agent comes back
+      // on a new connection.
+      await Bun.sleep(600);
+      gate.retire("hung");
+      current = "new";
+      settled = true;
+      return "restarted";
+    });
+    const admitted = await gate.admit();
+    expect(settled).toBe(true);
+    expect(admitted.connectionInstanceId).toBe("new");
+    // The recovery owns waking the box: the waiting operation woke nothing.
+    expect(wakes).toBe(0);
+  }, 10_000);
+
+  test("after an unclear restart failure, the connection is used again only once its agent answers after a grace", async () => {
+    let clock = 0;
+    let answers = false;
+    const gate = new ComputeWakeGate({
+      control: { wake: async () => ({ waited_us: 10, generation: 1, host: "h1" }) },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: "same" }) as ComputeAgentConnection,
+      probe: async () => answers,
+      readyTimeoutMs: 120_000,
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+    });
+    const retirement = gate.retire("same");
+    gate.verifyBeforeUse(retirement, 30_000);
+    // The restart was not made after all: the same agent answers. It is not
+    // used until the grace passed, within which a restart made ends it.
+    answers = true;
+    const admitted = await gate.admit();
+    expect(admitted.connectionInstanceId).toBe("same");
+    expect(clock).toBeGreaterThanOrEqual(30_000);
+    expect(gate.retiredInstance()).toBeNull();
+    // A connection whose agent never answers is never used again.
+    answers = false;
+    clock = 0;
+    gate.verifyBeforeUse(gate.retire("same"), 30_000);
+    const refused = await gate.admit().then(
+      (connection) => connection,
+      (error: unknown) => error,
+    );
+    expect(refused).toBeInstanceOf(SelfhostedControlError);
+  }, 10_000);
+
+  test("a wake already in flight is not sent again", async () => {
+    let clock = 0;
+    let calls = 0;
+    let finish: () => void = () => {};
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async () => {
+          calls += 1;
+          await new Promise<void>((resolve) => {
+            finish = resolve;
+          });
+          return { waited_us: 10, generation: 1, host: "h1" };
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () => null,
+      probe: async () => false,
+      readyTimeoutMs: 1_000,
+      now: () => clock,
+    });
+    const first = gate.wake();
+    // Past the throttle interval while the first wake is still in flight.
+    clock += 60_000;
+    const second = gate.wake();
+    expect(calls).toBe(1);
+    finish();
+    await Promise.all([first, second]);
+    expect(calls).toBe(1);
+  }, 10_000);
+
+  test("a recovery that joins a wake in flight gets its deleted-sandbox error", async () => {
+    let fail!: () => void;
+    const gate = new ComputeWakeGate({
+      control: {
+        wake: async () => {
+          await new Promise<void>((resolve) => {
+            fail = resolve;
+          });
+          throw new ComputeControlError({ kind: "not_found", status: 404, message: "gone" });
+        },
+      },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () => null,
+      probe: async () => false,
+      readyTimeoutMs: 5_000,
+    });
+    const first = gate.wake().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const joined = gate.recover().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    fail();
+    expect(await first).toBeInstanceOf(SandboxExactResumeInstanceUnavailableError);
+    expect(await joined).toBeInstanceOf(SandboxExactResumeInstanceUnavailableError);
+  }, 10_000);
+
+  test("concurrent admissions share one ping of a failed restart's connection", async () => {
+    let pings = 0;
+    const gate = new ComputeWakeGate({
+      control: { wake: async () => ({ waited_us: 10, generation: 1, host: "h1" }) },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: "same" }) as ComputeAgentConnection,
+      probe: async () => {
+        pings += 1;
+        await Bun.sleep(50);
+        return true;
+      },
+      readyTimeoutMs: 2_000,
+    });
+    gate.verifyBeforeUse(gate.retire("same"));
+    const admitted = await Promise.all([gate.admit(), gate.admit(), gate.admit()]);
+    expect(admitted.map((connection) => connection.connectionInstanceId)).toEqual([
+      "same",
+      "same",
+      "same",
+    ]);
+    expect(pings).toBe(1);
+  }, 10_000);
+
+  test("a request to a connection a restart ended is never sent there", async () => {
+    let sends = 0;
+    const gate = new ComputeWakeGate({
+      control: { wake: async () => ({ waited_us: 10, generation: 1, host: "h1" }) },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: "ended" }) as ComputeAgentConnection,
+      probe: async () => false,
+      readyTimeoutMs: 2_000,
+    });
+    const retirement = gate.retire("ended");
+    const waking = new ComputeWakingControlRpc(
+      {
+        request: async (_subject, req) => {
+          sends += 1;
+          return offlineControlResponse(req.requestId, true);
+        },
+      },
+      gate,
+      "agent",
+    );
+    const subject = `agent.${WORKSPACE}.agent.connection.ended.rpc`;
+    // While the restart call is under way, a ping is a transient blip (the
+    // agent may yet be kept), and a start is admitted again elsewhere.
+    const pending = await waking.request(subject, pingRequestFor(), { timeoutMs: 1_000 });
+    expect(pending.error?.detail?.[NEVER_SENT_DETAIL_KEY]).toBe("1");
+    expect(pending.error?.detail?.[CONNECTION_REPLACED_DETAIL_KEY]).toBeUndefined();
+    const start = ControlRequest.fromPartial({
+      requestId: crypto.randomUUID(),
+      op: { $case: "opStart", opStart: { opId: "call:1" } },
+    });
+    const startPending = await waking.request(subject, start, { timeoutMs: 1_000 });
+    expect(startPending.error?.detail?.[CONNECTION_REPLACED_DETAIL_KEY]).toBe("1");
+    expect(sends).toBe(0);
+    // Once the restart was made, the agent is gone.
+    gate.markRestarted(retirement);
+    const answer = await waking.request(subject, pingRequestFor(), { timeoutMs: 1_000 });
+    expect(answer.error?.code).toBe(ErrorCode.ERROR_CODE_AGENT_OFFLINE);
+    // Answered as a replaced connection that never received it, so the
+    // session admits the operation again on the new agent.
+    expect(answer.error?.detail?.[CONNECTION_REPLACED_DETAIL_KEY]).toBe("1");
+    expect(answer.error?.detail?.[NEVER_SENT_DETAIL_KEY]).toBe("1");
+    expect(sends).toBe(0);
+    // A look-alike connection id is not the ended connection.
+    const other = `agent.${WORKSPACE}.agent.connection.ended-not.rpc`;
+    await waking.request(other, pingRequestFor(), { timeoutMs: 1_000 });
+    expect(sends).toBeGreaterThan(0);
+  }, 10_000);
+
+  test("after a failed restart, only requests that start something are withheld from its connection", async () => {
+    let clock = 0;
+    const sent: string[] = [];
+    const gate = new ComputeWakeGate({
+      control: { wake: async () => ({ waited_us: 10, generation: 1, host: "h1" }) },
+      sandboxId: "box",
+      enrollmentId: "agent",
+      resolveConnection: async () =>
+        ({ workspaceId: WORKSPACE, connectionInstanceId: "refused" }) as ComputeAgentConnection,
+      probe: async () => true,
+      readyTimeoutMs: 2_000,
+      now: () => clock,
+    });
+    gate.verifyBeforeUse(gate.retire("refused"), 60_000);
+    const waking = new ComputeWakingControlRpc(
+      {
+        request: async (_subject, req) => {
+          sent.push(req.op?.$case ?? "");
+          return { requestId: req.requestId, error: undefined, result: undefined };
+        },
+      },
+      gate,
+      "agent",
+    );
+    const subject = `agent.${WORKSPACE}.agent.connection.refused.rpc`;
+    const cancel = ControlRequest.fromPartial({
+      requestId: crypto.randomUUID(),
+      op: { $case: "opCancel", opCancel: { opId: "call:0" } },
+    });
+    const start = ControlRequest.fromPartial({
+      requestId: crypto.randomUUID(),
+      op: { $case: "opStart", opStart: { opId: "call:1" } },
+    });
+    expect((await waking.request(subject, pingRequestFor(), { timeoutMs: 1_000 })).error).toBe(
+      undefined,
+    );
+    expect((await waking.request(subject, cancel, { timeoutMs: 1_000 })).error).toBe(undefined);
+    const withheld = await waking.request(subject, start, { timeoutMs: 1_000 });
+    expect(withheld.error?.detail?.[CONNECTION_REPLACED_DETAIL_KEY]).toBe("1");
+    expect(sent).toEqual(["ping", "opCancel"]);
+    // Once an admission's ping lets the connection back in, starts reach it.
+    clock += 60_000;
+    expect((await gate.admit()).connectionInstanceId).toBe("refused");
+    expect((await waking.request(subject, start, { timeoutMs: 1_000 })).error).toBe(undefined);
+  }, 10_000);
 });
 
 function pingRequestFor(): ControlRequest {

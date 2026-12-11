@@ -10,6 +10,13 @@
 export { MultiProviderModelProvider } from "./model-provider-routing";
 export { configuredDecisionModel, type WorkerDecisionSettings } from "./configured-decision-model";
 export {
+  EmbeddingsProviderError,
+  runEmbeddingsCall,
+  type EmbeddingsCallRequest,
+  type EmbeddingsCallResult,
+  type EmbeddingsCallTarget,
+} from "./embeddings-call";
+export {
   InferenceRegionRestrictedError,
   assertSideFeatureRoute,
   findInferenceRegionRestrictedError,

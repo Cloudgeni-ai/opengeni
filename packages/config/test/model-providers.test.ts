@@ -24,7 +24,6 @@ import {
   parseModelProvidersJson,
   policyProviderIdForModel,
   productLabelForModelId,
-  productShortLabelForModelId,
   resolveModelProvider,
   resolveProviderApiKey,
   resolveTurnExecutionPolicyV1,
@@ -178,7 +177,7 @@ describe("curated AI Gateway catalogue", () => {
     const kimi = models.find((model) => model.id === OPENGENI_GATEWAY_MODELS.kimi.productId)!;
     expect(deepseek.upstreamModelId).toBe(OPENGENI_GATEWAY_MODELS.deepseek.upstreamModelId);
     expect(deepseek.label).toBe("DeepSeek V4 Flash 0731");
-    expect(deepseek.shortLabel).toBe("V4 Flash");
+    expect(deepseek.shortLabel).toBe("DeepSeek V4 Flash");
     expect(kimi.shortLabel).toBe("Kimi K3");
     expect(deepseek.requestPolicy).toEqual({
       gateway: { only: ["baseten", "novita", "deepinfra"], caching: "auto" },
@@ -256,7 +255,7 @@ describe("curated AI Gateway catalogue", () => {
       resolvedOpenRouterModelsJson: undefined,
     };
     const model = configuredModels(settings).find(
-      (candidate) => candidate.id === "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
+      (candidate) => candidate.id === "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
     )!;
     expect(model.capabilities.reasoning).toEqual({
       upstream: "supported",
@@ -1076,22 +1075,6 @@ describe("productLabelForModelId", () => {
   });
 });
 
-describe("productShortLabelForModelId", () => {
-  test("curates compact GPT-5.6 and Grok product labels and leaves others unset", () => {
-    expect(productShortLabelForModelId("gpt-5.6-sol")).toBe("5.6 Sol");
-    expect(productShortLabelForModelId("codex/gpt-5.6-sol")).toBe("5.6 Sol");
-    expect(productShortLabelForModelId("gpt-5.6-luna")).toBe("5.6 Luna");
-    expect(productShortLabelForModelId("gpt-5.6-terra")).toBe("5.6 Terra");
-    expect(productShortLabelForModelId("gpt-6-sol")).toBe("6 Sol");
-    expect(productShortLabelForModelId("gpt-6-luna")).toBe("6 Luna");
-    expect(productShortLabelForModelId("codex/gpt-6-astra")).toBe("6 Astra");
-    expect(productShortLabelForModelId("codex/gpt-6.1-sol")).toBe("6.1 Sol");
-    expect(productShortLabelForModelId("gpt-6.1-terra")).toBe("6.1 Terra");
-    expect(productShortLabelForModelId("grok-4.7")).toBe("4.7");
-    expect(productShortLabelForModelId("gpt-5.4-mini")).toBeNull();
-  });
-});
-
 describe("configuredModels", () => {
   test("parses the SuperGrok valid-event idle interval and rejects invalid bounds", () => {
     const configured = withEnv(
@@ -1133,7 +1116,6 @@ describe("configuredModels", () => {
       id: "supergrok/grok-4.7",
       upstreamModelId: "grok-4.7",
       label: "Grok 4.7",
-      shortLabel: "4.7",
       contextWindowTokens: 500_000,
       effectiveContextWindowTokens: 475_000,
       autoCompactTokenLimit: 400_000,
@@ -1145,6 +1127,8 @@ describe("configuredModels", () => {
     });
     expect(resolved.model.capabilities.hostedTools.webSearch.runnable).toBe(true);
     expect(resolved.model.capabilities.hostedTools.xSearch.runnable).toBe(true);
+    // The model chip reads "Grok 4.7", never a bare "4.7".
+    expect(resolved.model.shortLabel).toBeUndefined();
     expect(resolved.model.capabilities.hostedTools.imageGeneration.runnable).toBe(true);
     expect(resolved.model.capabilities.inputModalities).toEqual(["text", "image"]);
     expect(resolved.model.capabilities.reasoning).toMatchObject({
@@ -1187,10 +1171,11 @@ describe("configuredModels", () => {
     const models = configuredModels(settings);
     expect(models.find((model) => model.id === "gpt-5.6-luna")?.label).toBe("GPT-5.6 Luna");
     expect(models.find((model) => model.id === "codex/gpt-6-luna")?.label).toBe("GPT-6 Luna");
-    expect(models.find((model) => model.id === "gpt-5.6-sol")?.shortLabel).toBe("5.6 Sol");
-    expect(models.find((model) => model.id === "codex/gpt-6-sol")?.shortLabel).toBe("6 Sol");
-    expect(models.find((model) => model.id === "gpt-5.6-luna")?.shortLabel).toBe("5.6 Luna");
-    expect(models.find((model) => model.id === "codex/gpt-6-luna")?.shortLabel).toBe("6 Luna");
+    // The compact model chip shows the product name, never a bare version
+    // such as "6 Luna": GPT models have no separate short label.
+    for (const id of ["gpt-5.6-sol", "codex/gpt-6-sol", "gpt-5.6-luna", "codex/gpt-6-luna"]) {
+      expect(models.find((model) => model.id === id)?.shortLabel).toBeUndefined();
+    }
     expect(
       models.find((model) => model.id === "gpt-5.6-luna")?.capabilities.inputModalities,
     ).toEqual(["text", "image"]);
@@ -1201,7 +1186,6 @@ describe("configuredModels", () => {
     const astra = models.find((model) => model.id === "codex/gpt-6.2-astra");
     expect(astra).toMatchObject({
       label: "GPT-6.2 Astra",
-      shortLabel: "6.2 Astra",
       contextWindowTokens: CODEX_MODEL_CONTEXT_WINDOW_TOKENS,
       effectiveContextWindowTokens: CODEX_MODEL_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
       autoCompactTokenLimit: CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT,
@@ -1213,7 +1197,8 @@ describe("configuredModels", () => {
     ]);
     expect(astra?.capabilities.inputModalities).toEqual(["text", "image"]);
     const sol = models.find((model) => model.id === "codex/gpt-6.2-sol");
-    expect(sol).toMatchObject({ label: "GPT-6.2 Sol", shortLabel: "6.2 Sol" });
+    expect(sol).toMatchObject({ label: "GPT-6.2 Sol" });
+    expect(sol?.shortLabel).toBeUndefined();
     expect(sol?.capabilities.latencyModes.map(({ id }) => id)).toEqual([
       "standard",
       "fast",

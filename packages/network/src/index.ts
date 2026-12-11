@@ -1,7 +1,14 @@
 // The explicit entrypoint avoids Bun's native `undici` compatibility shim,
 // which exposes an Agent-shaped object without Dispatcher methods.
-import { Agent, fetch as undiciFetchImpl, request as undiciRequestImpl } from "undici/index.js";
+import {
+  Agent,
+  buildConnector,
+  fetch as undiciFetchImpl,
+  request as undiciRequestImpl,
+} from "undici/index.js";
+import { AsyncResource } from "node:async_hooks";
 import { lookup as nodeLookup } from "node:dns/promises";
+import { existsSync } from "node:fs";
 import { isIP } from "node:net";
 
 export * from "./json-base64";
@@ -21,12 +28,38 @@ export type OutboundNetworkSettings = {
   integrationsAllowPrivateNetworkTargets: boolean;
   /** Operator-approved exact hostnames, optionally restricted to one port. */
   integrationsPrivateNetworkAllowedHosts?: readonly string[];
+  /**
+   * Lets OpenAI-compatible model endpoints, and only them, use http and
+   * private, LAN and localhost addresses (see
+   * {@link modelEndpointPrivateNetworkAllowed}). The local deployment profiles
+   * turn it on; hosted deployments leave it off.
+   */
+  modelEndpointsAllowPrivateNetworkTargets?: boolean;
+  /**
+   * Where a model endpoint at localhost is reached when Opengeni runs in a
+   * container: the address of the computer the container runs on (see
+   * {@link modelEndpointLocalhostReroute}).
+   */
+  modelEndpointsLocalhostAddress?: string | undefined;
+  /**
+   * This deployment's own listening ports: a localhost model URL on one of
+   * them means the computer, not Opengeni itself ({@link LocalhostReroute}).
+   */
+  apiPort?: number | undefined;
+  apiMetricsPort?: number | undefined;
+  workerHttpPort?: number | undefined;
 };
 
 export type PinnedDestination = {
   url: URL;
   hostname: string;
+  /** For a loopback URL with a {@link LocalhostReroute}, the loopback addresses tried first. */
   addresses: readonly DnsAddress[];
+  /**
+   * Where a loopback URL is dialed when nothing answers on loopback itself
+   * ({@link LocalhostReroute}); looked up only then.
+   */
+  localhostReroute?: LocalhostReroute;
 };
 
 export type DispatcherLifecycle = {
@@ -42,6 +75,35 @@ export type PinnedFetchOptions = {
   agentFactory?: (addresses: readonly DnsAddress[]) => DispatcherLifecycle;
   label?: string;
   requireHttpsOutsideLocalTest?: boolean;
+  /**
+   * Require https unless the deployment allows private network targets
+   * everywhere ({@link allowsPrivateNetworkTargets}: local/test, or the
+   * operator's global setting on a self-hosted deployment), so plain http to
+   * a local server works only there. An operator-approved private host alone
+   * still needs https.
+   */
+  requireHttpsUnlessPrivateNetworkAllowed?: boolean;
+  /** See {@link ResolvePinnedDestinationOptions.localhostReroute}. */
+  localhostReroute?: LocalhostReroute;
+  /** See {@link ResolvePinnedDestinationOptions.refuseLinkLocal}. */
+  refuseLinkLocal?: boolean;
+};
+
+/**
+ * Another host for a loopback URL (localhost, 127.0.0.0/8, ::1, 0.0.0.0): the
+ * computer a container runs on. Loopback is tried first, so a server inside
+ * the container (or sharing its network) still wins; when nothing answers
+ * there the request is dialed at this host, keeping its URL and Host header.
+ * With `optional`, a host that doesn't resolve leaves the URL on loopback.
+ */
+export type LocalhostReroute = {
+  host: string;
+  optional: boolean;
+  /**
+   * Ports Opengeni itself listens on: loopback is skipped for them, so a model
+   * server on the computer at the same port (vLLM's 8000) isn't shadowed.
+   */
+  skipLoopbackPorts?: readonly number[];
 };
 
 const DISPATCHER_CLOSE_TIMEOUT_MS = 100;
@@ -239,6 +301,21 @@ export type ResolvePinnedDestinationOptions = {
   dnsLookup?: DnsLookup;
   label?: string;
   requireHttpsOutsideLocalTest?: boolean;
+  /** See {@link PinnedFetchOptions.requireHttpsUnlessPrivateNetworkAllowed}. */
+  requireHttpsUnlessPrivateNetworkAllowed?: boolean;
+  /**
+   * Where a loopback URL is dialed when nothing answers on loopback, when
+   * private targets are allowed for it (never otherwise: a loopback URL is
+   * refused first).
+   */
+  localhostReroute?: LocalhostReroute;
+  /**
+   * Refuse link-local and cloud metadata addresses (169.254.0.0/16,
+   * fe80::/10, fd00:ec2::254, 100.100.100.200) even where private targets are
+   * allowed: set where only model endpoints may reach private addresses, since
+   * no model server lives there.
+   */
+  refuseLinkLocal?: boolean;
 };
 
 export type DestinationPolicyReason =
@@ -266,8 +343,15 @@ const defaultDnsLookup: DnsLookup = async (hostname) => {
   return answers.map((entry) => normalizeDnsAnswer(entry));
 };
 
+// Dispatch from the module's bootstrap context, not the caller's. Undici pools
+// keep-alive sockets and their timers beyond the request, and on Bun those
+// capture the async context active when they are created, which would keep
+// the caller's whole execution context alive until the socket retires. The
+// caller still awaits the returned promise in its own context.
+const outsideCallerContext = AsyncResource.bind(<T>(operation: () => T): T => operation());
+
 const defaultFetch: FetchLike = (input, init) =>
-  (undiciFetchImpl as unknown as FetchLike)(input, init);
+  outsideCallerContext(() => (undiciFetchImpl as unknown as FetchLike)(input, init));
 
 const pinnedRequestFetch: FetchLike = async (input, init) => {
   const source = input instanceof Request ? input : null;
@@ -286,14 +370,16 @@ const pinnedRequestFetch: FetchLike = async (input, init) => {
   const rawBody = init?.body ?? (method !== "GET" && method !== "HEAD" ? source?.body : undefined);
   const body = await normalizeUndiciRequestBody(rawBody, headers);
   const dispatcher = (init as (RequestInit & { dispatcher?: unknown }) | undefined)?.dispatcher;
-  const result = await undiciRequestImpl(url, {
-    method: method as never,
-    headers,
-    ...(body !== undefined && body !== null ? { body: body as never } : {}),
-    ...(init?.signal ? { signal: init.signal } : source?.signal ? { signal: source.signal } : {}),
-    ...(dispatcher ? { dispatcher: dispatcher as never } : {}),
-    maxRedirections: 0,
-  });
+  const result = await outsideCallerContext(() =>
+    undiciRequestImpl(url, {
+      method: method as never,
+      headers,
+      ...(body !== undefined && body !== null ? { body: body as never } : {}),
+      ...(init?.signal ? { signal: init.signal } : source?.signal ? { signal: source.signal } : {}),
+      ...(dispatcher ? { dispatcher: dispatcher as never } : {}),
+      maxRedirections: 0,
+    }),
+  );
   const iterator = result.body[Symbol.asyncIterator]();
   const responseBody = new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -411,6 +497,14 @@ export async function resolvePinnedDestination(
       `${label} must use https outside local/test`,
     );
   }
+  if (
+    options.requireHttpsUnlessPrivateNetworkAllowed &&
+    !allowsPrivateNetworkTargets(settings) &&
+    url.protocol !== "https:"
+  ) {
+    throw new DestinationPolicyError("https_required", `${label} must use https`);
+  }
+  const privateEscape = privateNetworkTargetAllowed(url, settings);
 
   const hostname = normalizeHostname(url.hostname);
   if (!hostname) {
@@ -418,6 +512,17 @@ export async function resolvePinnedDestination(
   }
 
   const literalFamily = isIP(hostname);
+  // A loopback URL that may reach the container's host computer: loopback
+  // first (no DNS, so `*.localhost` works in any container), then the host.
+  if (privateEscape && options.localhostReroute && isModelLoopbackHostname(hostname)) {
+    const loopback: DnsAddress[] = literalFamily
+      ? [{ address: hostname, family: literalFamily === 6 ? 6 : 4 }]
+      : [
+          { address: "127.0.0.1", family: 4 },
+          { address: "::1", family: 6 },
+        ];
+    return { url, hostname, addresses: loopback, localhostReroute: options.localhostReroute };
+  }
   let addresses: readonly DnsAddress[];
   try {
     addresses = literalFamily
@@ -444,10 +549,6 @@ export async function resolvePinnedDestination(
     );
   }
 
-  const privateEscape =
-    localTestEscape ||
-    settings.integrationsAllowPrivateNetworkTargets === true ||
-    privateNetworkHostAllowed(url, settings.integrationsPrivateNetworkAllowedHosts);
   if (
     !privateEscape &&
     (isLocalHostname(hostname) ||
@@ -458,7 +559,223 @@ export async function resolvePinnedDestination(
       `${label} may not target a private or special-use network address`,
     );
   }
+  if (
+    options.refuseLinkLocal &&
+    normalizedAddresses.some((entry) => isLinkLocalOrMetadataAddress(entry.address))
+  ) {
+    throw new DestinationPolicyError(
+      "private_or_special_use",
+      `${label} may not target a link-local or cloud metadata address`,
+    );
+  }
   return { url, hostname, addresses: preferIpv4Addresses(normalizedAddresses) };
+}
+
+/**
+ * The addresses of a localhost reroute's host, or null when an optional one
+ * doesn't resolve (the URL then stays on loopback).
+ */
+async function resolveLocalhostReroute(
+  reroute: LocalhostReroute,
+  dnsLookup: DnsLookup | undefined,
+): Promise<readonly DnsAddress[] | null> {
+  const host = normalizeHostname(reroute.host);
+  const family = isIP(host);
+  if (family) return [{ address: host, family: family === 6 ? 6 : 4 }];
+  let addresses: readonly DnsAddress[];
+  try {
+    addresses = dedupeAddresses(await (dnsLookup ?? defaultDnsLookup)(host));
+  } catch {
+    if (reroute.optional) return null;
+    throw new DestinationPolicyError(
+      "dns_failed",
+      `The address for localhost (${reroute.host}) could not be resolved`,
+    );
+  }
+  if (addresses.length === 0 || addresses.some((entry) => isInvalidAddress(entry.address))) {
+    if (reroute.optional) return null;
+    throw new DestinationPolicyError(
+      "invalid_dns_answer",
+      `The address for localhost (${reroute.host}) did not resolve to an address`,
+    );
+  }
+  // Docker's and Podman's host names are private; a public answer (a search
+  // domain's wildcard record) is not the computer the container runs on.
+  // Rootless Podman can map host.containers.internal to a public address.
+  if (
+    reroute.optional &&
+    host === "host.docker.internal" &&
+    addresses.some((entry) => !isNonPublicAddress(entry.address))
+  ) {
+    return null;
+  }
+  return addresses;
+}
+
+/**
+ * Raised when nothing answered a loopback URL, neither on loopback nor at the
+ * container's host computer ({@link LocalhostReroute}): the model server
+ * isn't running, or listens only on that computer's own localhost.
+ */
+export class LocalhostRerouteUnreachableError extends Error {
+  readonly code: "ECONNREFUSED" | "ENOTFOUND";
+  /** False when the container has no way to its computer (`host` doesn't resolve). */
+  readonly hostFound: boolean;
+  constructor(
+    readonly host: string,
+    readonly port: string,
+    options?: { cause?: unknown; loopbackTried?: boolean; hostFound?: boolean },
+  ) {
+    super(
+      options?.hostFound === false
+        ? `Nothing answered on localhost:${port} in this container, and ${host}, where it would reach the computer it runs on, doesn't resolve`
+        : `Nothing answered ${options?.loopbackTried === false ? "" : "on localhost or "}at ${host}:${port}, where this container reaches the computer it runs on`,
+      options,
+    );
+    this.hostFound = options?.hostFound !== false;
+    // The person's endpoint is unreachable, as for any refused connection.
+    this.code = this.hostFound ? "ECONNREFUSED" : "ENOTFOUND";
+    this.name = "LocalhostRerouteUnreachableError";
+  }
+}
+
+const CONNECT_FAILURE_CODES = new Set([
+  "ECONNREFUSED",
+  "EADDRNOTAVAIL",
+  "EAFNOSUPPORT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+/** Whether an error (or one it wraps) is a failure to connect at all. */
+function isConnectFailure(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== "object" || depth > 5) return false;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === "string" && CONNECT_FAILURE_CODES.has(code)) return true;
+  // Happy Eyeballs reports every address's failure in an AggregateError.
+  const errors = (error as { errors?: unknown }).errors;
+  if (Array.isArray(errors) && errors.some((entry) => isConnectFailure(entry, depth + 1)))
+    return true;
+  return isConnectFailure((error as { cause?: unknown }).cause, depth + 1);
+}
+
+/**
+ * Whether OpenAI-compatible model endpoints may use http and private, LAN and
+ * localhost addresses: wherever every integration may
+ * ({@link allowsPrivateNetworkTargets}), or where the deployment allows it
+ * for model endpoints only (the local deployment profiles do).
+ */
+export function modelEndpointPrivateNetworkAllowed(settings: OutboundNetworkSettings): boolean {
+  return (
+    allowsPrivateNetworkTargets(settings) ||
+    settings.modelEndpointsAllowPrivateNetworkTargets === true
+  );
+}
+
+/** The outbound policy for model endpoint requests ({@link modelEndpointPrivateNetworkAllowed}). */
+export function modelEndpointNetworkSettings(
+  settings: OutboundNetworkSettings,
+): OutboundNetworkSettings {
+  return modelEndpointPrivateNetworkAllowed(settings)
+    ? { ...settings, integrationsAllowPrivateNetworkTargets: true }
+    : settings;
+}
+
+let containerRuntime: boolean | undefined;
+
+/** Whether this process runs in a Docker or Podman container. */
+export function runsInContainer(): boolean {
+  containerRuntime ??= existsSync("/.dockerenv") || existsSync("/run/.containerenv");
+  return containerRuntime;
+}
+
+/** The name a container reaches its host computer by: Podman's own, else Docker's. */
+function containerHostName(): string {
+  return existsSync("/run/.containerenv") && !existsSync("/.dockerenv")
+    ? "host.containers.internal"
+    : "host.docker.internal";
+}
+
+/**
+ * Where a model endpoint at localhost is dialed: inside a container
+ * localhost is the container, not the computer the person runs the model on.
+ * The configured address wins (the Kubernetes local profiles set the node's
+ * IP); otherwise, in a Docker or Podman container, `host.docker.internal`
+ * when it resolves (Docker Desktop, or `host-gateway` on Linux). Elsewhere a
+ * localhost URL stays on loopback.
+ */
+export function modelEndpointLocalhostReroute(
+  settings: OutboundNetworkSettings,
+  inContainer: boolean = runsInContainer(),
+): LocalhostReroute | undefined {
+  const skipLoopbackPorts = [
+    settings.apiPort,
+    settings.apiMetricsPort,
+    settings.workerHttpPort,
+  ].filter((port): port is number => typeof port === "number");
+  const configured = settings.modelEndpointsLocalhostAddress?.trim();
+  if (configured) return { host: configured, optional: false, skipLoopbackPorts };
+  return inContainer ? { host: containerHostName(), optional: true, skipLoopbackPorts } : undefined;
+}
+
+/**
+ * The transport for a customer-chosen OpenAI-compatible model endpoint: each
+ * request resolves the host once, refuses private and special-use addresses
+ * and plain http (unless {@link modelEndpointPrivateNetworkAllowed}), pins
+ * the connection to the vetted addresses, never follows a redirect, and
+ * reaches a localhost endpoint on the container's host computer
+ * ({@link modelEndpointLocalhostReroute}).
+ */
+export function modelEndpointFetch(
+  settings: OutboundNetworkSettings,
+  options: Pick<PinnedFetchOptions, "dnsLookup" | "fetchImpl" | "agentFactory"> & {
+    inContainer?: boolean;
+  } = {},
+): typeof globalThis.fetch {
+  const { inContainer, ...pinned } = options;
+  const policy = modelEndpointNetworkSettings(settings);
+  const localhostReroute = modelEndpointPrivateNetworkAllowed(settings)
+    ? modelEndpointLocalhostReroute(settings, inContainer)
+    : undefined;
+  // Only model endpoints may reach private addresses here: keep link-local
+  // and cloud metadata addresses out of reach.
+  const refuseLinkLocal =
+    settings.modelEndpointsAllowPrivateNetworkTargets === true &&
+    !allowsPrivateNetworkTargets(settings);
+  return ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+    pinnedFetch(input as string | URL | Request, init, policy, {
+      ...pinned,
+      label: "Model endpoint",
+      requireHttpsUnlessPrivateNetworkAllowed: true,
+      refuseLinkLocal,
+      ...(localhostReroute ? { localhostReroute } : {}),
+    })) as typeof globalThis.fetch;
+}
+
+/**
+ * Whether the deployment lets every outbound integration request reach
+ * private, loopback and other special-use addresses: in local/test, or when
+ * the operator allows private integration targets (self-host).
+ */
+export function allowsPrivateNetworkTargets(settings: OutboundNetworkSettings): boolean {
+  return (
+    isLocalTestEnvironment(settings.environment) ||
+    settings.integrationsAllowPrivateNetworkTargets === true
+  );
+}
+
+/**
+ * Whether this deployment lets a request to `url` reach private, loopback and
+ * other special-use addresses: everywhere ({@link allowsPrivateNetworkTargets})
+ * or for an operator-approved host.
+ */
+export function privateNetworkTargetAllowed(url: URL, settings: OutboundNetworkSettings): boolean {
+  return (
+    allowsPrivateNetworkTargets(settings) ||
+    privateNetworkHostAllowed(url, settings.integrationsPrivateNetworkAllowedHosts)
+  );
 }
 
 function privateNetworkHostAllowed(url: URL, entries: readonly string[] = []): boolean {
@@ -500,26 +817,124 @@ export async function pinnedFetch(
 ): Promise<Response> {
   const rawUrl = input instanceof Request ? input.url : input;
   const destination = await resolvePinnedDestination(rawUrl, settings, options);
-  const dispatcher =
-    options.agentFactory?.(destination.addresses) ?? createPinnedAgent(destination.addresses);
   const fetchImpl = options.fetchImpl ?? pinnedRequestFetch;
-  const fetchInit = {
-    ...init,
-    redirect: "manual" as const,
-    dispatcher: dispatcher.dispatcher ?? dispatcher,
-  } as RequestInit & { dispatcher: DispatcherLifecycle };
-  let response: Response;
-  try {
-    response = await fetchImpl(input, fetchInit);
-  } catch (error) {
-    await destroyDispatcher(dispatcher, error);
-    throw error;
-  }
+  const send = async (
+    request: string | URL | Request,
+    addresses: readonly DnsAddress[],
+    dialPinnedAddress: boolean,
+    body?: BodyInit,
+  ): Promise<[Response, DispatcherLifecycle]> => {
+    const dispatcher =
+      options.agentFactory?.(addresses) ?? createPinnedAgent(addresses, dialPinnedAddress);
+    try {
+      const response = await fetchImpl(request, {
+        ...init,
+        ...(body === undefined ? {} : { body }),
+        redirect: "manual" as const,
+        dispatcher: dispatcher.dispatcher ?? dispatcher,
+      } as RequestInit & { dispatcher: DispatcherLifecycle });
+      return [response, dispatcher];
+    } catch (error) {
+      await destroyDispatcher(dispatcher, error);
+      throw error;
+    }
+  };
+  const [response, dispatcher] = await sendPinned(
+    input,
+    init,
+    destination,
+    send,
+    options.dnsLookup,
+  );
   if (!response.body) {
     await closeDispatcher(dispatcher, DISPATCHER_CLOSE_TIMEOUT_MS);
     return response;
   }
   return responseWithDispatcherLifecycle(response, dispatcher, DISPATCHER_CLOSE_TIMEOUT_MS);
+}
+
+/**
+ * The fetch-init hook a model client sets when it can rebuild a streamed body
+ * for another attempt (see `@opengeni/runtime` replayable JSON bodies).
+ */
+const REPLAYABLE_REQUEST_BODY_FACTORY = Symbol.for("opengeni.replayable-request-body-factory");
+type ReplayableBodyInit = RequestInit & {
+  [REPLAYABLE_REQUEST_BODY_FACTORY]?: () => BodyInit;
+};
+
+/** A body that can be read only once (a stream or async iterable). */
+function isStreamedBody(body: unknown): boolean {
+  return (
+    body instanceof ReadableStream ||
+    (typeof body === "object" && body !== null && Symbol.asyncIterator in body)
+  );
+}
+
+/**
+ * Send a pinned request. A loopback URL in a container goes to loopback first
+ * (a server in the container or sharing its network), then, when nothing
+ * answers there, to the computer the container runs on. Loopback is skipped
+ * on Opengeni's own ports and for a streamed body that can't be sent twice.
+ */
+async function sendPinned(
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+  destination: PinnedDestination,
+  send: (
+    request: string | URL | Request,
+    addresses: readonly DnsAddress[],
+    dialPinnedAddress: boolean,
+    body?: BodyInit,
+  ) => Promise<[Response, DispatcherLifecycle]>,
+  dnsLookup: DnsLookup | undefined,
+): Promise<[Response, DispatcherLifecycle]> {
+  const reroute = destination.localhostReroute;
+  if (!reroute) return send(input, destination.addresses, false);
+  const port = destination.url.port || (destination.url.protocol === "https:" ? "443" : "80");
+  // A streamed body can be sent twice only when its client can rebuild it
+  // (the model clients' replayable JSON bodies).
+  const rebuildBody = (init as ReplayableBodyInit | undefined)?.[REPLAYABLE_REQUEST_BODY_FACTORY];
+  const streamed = isStreamedBody(init?.body);
+  const tryLoopback =
+    !reroute.skipLoopbackPorts?.includes(Number(port)) &&
+    (!streamed || typeof rebuildBody === "function");
+  let loopbackFailure: unknown;
+  if (tryLoopback) {
+    try {
+      return await send(
+        input instanceof Request ? input.clone() : input,
+        destination.addresses,
+        false,
+      );
+    } catch (error) {
+      if (init?.signal?.aborted || !isConnectFailure(error)) throw error;
+      loopbackFailure = error;
+    }
+  }
+  const hostAddresses = await resolveLocalhostReroute(reroute, dnsLookup);
+  if (!hostAddresses) {
+    // No way to the computer (Docker Engine without host-gateway).
+    throw new LocalhostRerouteUnreachableError(reroute.host, port, {
+      cause: loopbackFailure,
+      loopbackTried: tryLoopback,
+      hostFound: false,
+    });
+  }
+  try {
+    return await send(
+      input,
+      preferIpv4Addresses(hostAddresses),
+      true,
+      tryLoopback && streamed && typeof rebuildBody === "function" ? rebuildBody() : undefined,
+    );
+  } catch (error) {
+    if (init?.signal?.aborted || !isConnectFailure(error)) throw error;
+    // Nothing answered on loopback or on the computer: say where it looked.
+    throw new LocalhostRerouteUnreachableError(reroute.host, port, {
+      cause: error,
+      loopbackTried: tryLoopback,
+    });
+  }
 }
 
 export function isLocalTestEnvironment(environment: string): boolean {
@@ -570,40 +985,28 @@ export function isNonPublicAddress(address: string): boolean {
 // Backwards-compatible name used by the database token-broker API.
 export const isPrivateAddress = isNonPublicAddress;
 
-function createPinnedAgent(addresses: readonly DnsAddress[]): DispatcherLifecycle {
+/**
+ * An agent that connects only to `addresses`. With `dialPinnedAddress` (a
+ * rerouted localhost URL) the socket dials the first pinned address itself:
+ * a URL with an IP literal, such as 127.0.0.1, is never looked up, so the
+ * pinned lookup alone would leave it on loopback. TLS still names the URL's
+ * host. Only the first address is dialed (IPv4 first): the reroute target is
+ * one computer, so another family's address would reach the same server.
+ */
+function createPinnedAgent(
+  addresses: readonly DnsAddress[],
+  dialPinnedAddress = false,
+): DispatcherLifecycle {
+  const lookup = pinnedLookup(addresses);
+  const connector = dialPinnedAddress ? buildConnector({ lookup } as never) : undefined;
   const agent = new Agent({
-    connect: {
-      lookup: ((
-        _hostname: string,
-        options: { all?: boolean; family?: number },
-        callback: (
-          error: Error | null,
-          address?: string | Array<{ address: string; family: number }>,
-          family?: number,
-        ) => void,
-      ) => {
-        const candidates =
-          options.family === 4 || options.family === 6
-            ? addresses.filter((entry) => entry.family === options.family)
-            : addresses;
-        if (candidates.length === 0) {
-          callback(new Error("pinned DNS answer has no address for requested family"));
-          return;
-        }
-        if (options.all) {
-          callback(
-            null,
-            candidates.map((entry) => ({
-              address: entry.address,
-              family: entry.family,
-            })),
-          );
-          return;
-        }
-        const first = candidates[0]!;
-        callback(null, first.address, first.family);
-      }) as never,
-    },
+    connect: connector
+      ? (((options: Record<string, unknown>, callback: unknown) =>
+          connector(
+            { ...options, hostname: addresses[0]!.address } as never,
+            callback as never,
+          )) as never)
+      : { lookup },
   });
   return {
     dispatcher: agent,
@@ -614,6 +1017,40 @@ function createPinnedAgent(addresses: readonly DnsAddress[]): DispatcherLifecycl
       await agent.destroy(error instanceof Error ? error : null);
     },
   };
+}
+
+/** A DNS lookup that answers only with the pinned addresses. */
+function pinnedLookup(addresses: readonly DnsAddress[]): never {
+  return ((
+    _hostname: string,
+    options: { all?: boolean; family?: number },
+    callback: (
+      error: Error | null,
+      address?: string | Array<{ address: string; family: number }>,
+      family?: number,
+    ) => void,
+  ) => {
+    const candidates =
+      options.family === 4 || options.family === 6
+        ? addresses.filter((entry) => entry.family === options.family)
+        : addresses;
+    if (candidates.length === 0) {
+      callback(new Error("pinned DNS answer has no address for requested family"));
+      return;
+    }
+    if (options.all) {
+      callback(
+        null,
+        candidates.map((entry) => ({
+          address: entry.address,
+          family: entry.family,
+        })),
+      );
+      return;
+    }
+    const first = candidates[0]!;
+    callback(null, first.address, first.family);
+  }) as never;
 }
 
 function responseWithDispatcherLifecycle(
@@ -736,9 +1173,40 @@ function isLoopbackHostname(hostname: string): boolean {
   );
 }
 
+/** Loopback for a model URL: also 0.0.0.0 and IPv4-mapped 127.x (::ffff:127.0.0.1). */
+function isModelLoopbackHostname(hostname: string): boolean {
+  const normalized = normalizeHostname(hostname);
+  const mapped = ipv4FromMappedText(normalized);
+  return (
+    isLoopbackHostname(normalized) ||
+    normalized === "0.0.0.0" ||
+    (mapped !== null && isLoopbackIpv4(mapped))
+  );
+}
+
 function isLoopbackIpv4(hostname: string): boolean {
   if (isIP(hostname) !== 4) return false;
   return hostname.split(".")[0] === "127";
+}
+
+/** Link-local (169.254.0.0/16, fe80::/10) and cloud metadata addresses. */
+function isLinkLocalOrMetadataAddress(address: string): boolean {
+  const normalized = stripAddressBrackets(address.trim().toLowerCase());
+  const ipv4 = isIP(normalized) === 4 ? normalized : ipv4FromMappedText(normalized);
+  if (ipv4 !== null) return ipv4.startsWith("169.254.") || ipv4 === "100.100.100.200";
+  const value = parseIpv6(normalized);
+  if (value === null) return false;
+  // IPv4-mapped (::ffff:a.b.c.d), NAT64 (64:ff9b::a.b.c.d) and 6to4
+  // (2002:aabb:ccdd::) forms embed an IPv4 address.
+  const asMapped = (bits: bigint) => ipv4FromMappedIpv6((bits & 0xffffffffn) | (0xffffn << 32n));
+  const embedded =
+    ipv4FromMappedIpv6(value) ??
+    (hasIpv6Prefix(value, IPV6_NAT64_PREFIX, 96) ? asMapped(value) : null) ??
+    (hasIpv6Prefix(value, IPV6_6TO4_PREFIX, 16) ? asMapped(value >> 80n) : null);
+  if (embedded !== null) return embedded.startsWith("169.254.") || embedded === "100.100.100.200";
+  return (
+    hasIpv6Prefix(value, IPV6_LINK_LOCAL_PREFIX, 10) || IPV6_METADATA_ADDRESSES.includes(value)
+  );
 }
 
 function dedupeAddresses(addresses: readonly DnsAddress[]): DnsAddress[] {
@@ -826,6 +1294,15 @@ function inIpv4Range(value: number, start: number, end: number): boolean {
 }
 
 const IPV6_GLOBAL_UNICAST_PREFIX = ipv6Constant("2000::");
+const IPV6_LINK_LOCAL_PREFIX = ipv6Constant("fe80::");
+// AWS, Google Cloud and Oracle Cloud instance metadata over IPv6.
+const IPV6_METADATA_ADDRESSES = [
+  ipv6Constant("fd00:ec2::254"),
+  ipv6Constant("fd20:ce::254"),
+  ipv6Constant("fd00:c1::a9fe:a9fe"),
+];
+const IPV6_NAT64_PREFIX = ipv6Constant("64:ff9b::");
+const IPV6_6TO4_PREFIX = ipv6Constant("2002::");
 
 const IPV6_SPECIAL_PREFIXES: readonly [bigint, number][] = [
   [ipv6Constant("::"), 96],

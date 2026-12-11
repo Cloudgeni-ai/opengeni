@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use super::confine::{Beneath, Confined, confine};
 use super::dir::Dir;
 use super::quiesce::AskVmm;
 use super::user::User;
@@ -240,7 +241,7 @@ fn run(options: &Options) -> io::Result<()> {
         .map(WakeProfile::load)
         .unwrap_or_default();
     let (control, control_file) = bind(&options.control)?;
-    let (vmm, _vmm_file) = bind(&options.vmm_socket)?;
+    let (vmm, vmm_file) = bind(&options.vmm_socket)?;
     // A done file is this pager's word alone: one an earlier pager left,
     // even for the same launch (an engine may start the VMM and its pager
     // again), would tell the host this one finished before it has.
@@ -261,6 +262,20 @@ fn run(options: &Options) -> io::Result<()> {
     // within the directories it opened (see `super::dir`).
     if let Some(user) = options.user {
         user.assume()?;
+    }
+    // Nor may it reach anything of the host beyond those directories,
+    // whatever its user may (see `super::confine`).
+    {
+        let mut rules = vec![
+            (prepared.done.0.as_fd(), Beneath::Write),
+            (vmm_file.dir.as_fd(), Beneath::Remove),
+        ];
+        if let Some((dir, _)) = &prepared.learned {
+            rules.push((dir.as_fd(), Beneath::Write));
+        }
+        if confine(&rules)? == Confined::Unsupported {
+            eprintln!("pager: no Landlock in this kernel; confined to the VM's user only");
+        }
     }
     {
         let mut out = io::stdout().lock();

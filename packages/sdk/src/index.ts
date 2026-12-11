@@ -23,6 +23,8 @@ export type {
 export type {
   ModelDecisionRequest,
   ModelDecisionResponse,
+  ModelEmbeddingRequest,
+  ModelEmbeddingResponse,
   DecisionQuestion,
   DecisionResult,
   DecisionUsage,
@@ -32,6 +34,8 @@ export type {
   DecisionPredicateQuestion,
   DecisionChoiceQuestion,
   DecisionScoreQuestion,
+  DecisionAssets,
+  DecisionImageAsset,
 } from "@opengeni/contracts";
 export type {
   BillingAlertSettings,
@@ -41,10 +45,16 @@ export type {
   BillingCreditNotificationDetails,
   ListBillingCreditNotificationsResponse,
 } from "@opengeni/contracts/billing-credit-notifications";
+export type {
+  BillingCreditDailySpend,
+  BillingCreditSourceSpend,
+  BillingCreditSpendSource,
+} from "@opengeni/contracts/billing-credit-spend";
 export { isConnectedMachineOutcomeUnknownOutput } from "./connected-machine-output";
 export { parseCustomMcpSetupRequest } from "./prepared-mcp-setup";
 export type {
   AvailableOpenGeniSlackBots,
+  OpenGeniSlackAppSetup,
   OpenGeniSlackBotOrganizationAccess,
   UpdateOpenGeniSlackBotOrganizationAccess,
 } from "./types";
@@ -71,6 +81,8 @@ export type {
   AgentSlackIntroResponse,
   AgentSummary,
   AgentSkillRef,
+  AgentRepository,
+  AgentRepositoryInput,
   AgentTemplate,
   AgentTemplateTrigger,
   AgentToolPermission,
@@ -629,6 +641,17 @@ export type {
   UpdateEditableArtifactVisibilityRequest,
 } from "./editable-artifact-resources";
 export {
+  EDITABLE_ARTIFACT_EXPORT_DEADLINE_MS,
+  EDITABLE_ARTIFACT_PDF_EXPORT_DEADLINE_MS,
+  EDITABLE_ARTIFACT_OFFICE_FORMAT,
+  exportEditableArtifact,
+} from "./editable-artifact-export";
+export type {
+  EditableArtifactExport,
+  EditableArtifactExportClient,
+  ExportEditableArtifactOptions,
+} from "./editable-artifact-export";
+export {
   OpenGeniApiContractMismatchError,
   OpenGeniApiError,
   OpenGeniSetupError,
@@ -678,6 +701,9 @@ export type {
   ModelContextTokenCounts,
   ModelContextTool,
   ModelContextToolVisibility,
+  SessionContextPartId,
+  SessionDetailsKnowledgeScope,
+  SessionDetailsResponse,
   SessionModelContextResponse,
 } from "./model-context";
 export {
@@ -710,6 +736,7 @@ export {
   openGeniLinkScheme,
   parseRetainedFileReference,
   parseSessionReference,
+  parseMeetingReference,
   parseSandboxLink,
   SESSION_SCOPE_HEADER,
 } from "./message-links";
@@ -774,13 +801,14 @@ export type {
   CodexRealtimeDiagnosticKind,
   CodexRealtimeControllerSnapshot,
   CodexRealtimeControllerStatus,
+  CodexRealtimeFailureCode,
   CodexRealtimeMicrophoneState,
   CodexRealtimeOwnerStorage,
   CodexRealtimeRefusal,
   CreateCodexRealtimeControllerOptions,
   RealtimeControllerTransportStarter,
 } from "./codex-realtime-controller";
-export { codexRealtimeRefusal } from "./codex-realtime-controller";
+export { codexRealtimeFailureCode, codexRealtimeRefusal } from "./codex-realtime-controller";
 export {
   createGatewayRealtimeTransportStarter,
   createRealtimeWebsocketTransportStarter,
@@ -826,14 +854,26 @@ export type { WorkspaceControlStreamTransport } from "./workspace-control-stream
 export { streamWorkspaceInteractionRevisions } from "./interaction-revision-stream";
 export type { WorkspaceInteractionRevisionStreamTransport } from "./interaction-revision-stream";
 export { parseWorkspaceLiveEvent, streamWorkspaceLiveEvents } from "./workspace-live-stream";
+export {
+  inboxAttention,
+  inboxBadgeCount,
+  inboxEntryNeedsYou,
+  inboxHasUpdates,
+  inboxResponseAttention,
+  type InboxAttention,
+} from "./inbox-attention";
 export type {
+  WorkspaceAppBadgesChangedEvent,
   WorkspaceDraftsChangedEvent,
+  WorkspaceInboxChangedEvent,
   WorkspaceLiveEvent,
   WorkspaceSessionListEvent,
   WorkspaceLiveStreamOptions,
   WorkspaceLiveStreamTransport,
 } from "./workspace-live-stream";
 export type {
+  AppBadge,
+  AppBadgesResponse,
   CreateWorkspaceArtifactRequest,
   DuplicateWorkspaceArtifactRequest,
   PublishWorkspaceArtifactVersionRequest,
@@ -985,6 +1025,7 @@ export type {
   SkillWriteReceipt,
   SkillPublicationReceipt,
   SkillSourceReleaseReceipt,
+  SaveOrganizationSkillRequest,
   SaveWorkspaceSkillRequest,
   RemoveWorkspaceSkillRequest,
   ApplyWorkspaceSkillRevisionRequest,
@@ -1110,6 +1151,8 @@ export type {
   OrganizationAdministrationMember,
   OrganizationAdministrationMemberWorkspaceAccess,
   OrganizationAdministrationOverview,
+  OrganizationProductUser,
+  ListOrganizationProductUsersResponse,
   OrganizationApiKeyAccess,
   OrganizationAccessPreset,
   OrganizationWorkspaceScope,
@@ -1264,6 +1307,7 @@ export type {
   OrganizationProviderCustomModel,
   OrganizationProviderCustomModelsResponse,
   CreateOrganizationProviderCustomModelRequest,
+  OrganizationCustomModelKind,
   DeleteOrganizationProviderCustomModelRequest,
   OrganizationCompatibleEndpoint,
   OrganizationCompatibleEndpointsResponse,
@@ -1278,6 +1322,7 @@ export type {
   OrganizationCompatibleEndpointModel,
   SetOrganizationCompatibleEndpointModelReasoningRequest,
   ConnectedModelListPricing,
+  ConnectedModelAzureDeployment,
   ConnectedModelListPrice,
   SetOrganizationCustomModelListPriceRequest,
   SetWorkspaceModelKeyListPriceRequest,
@@ -1425,6 +1470,7 @@ export type {
   InboxItemKind,
   InboxItemSender,
   InboxItemServerQuestion,
+  InboxItemThread,
   InboxSettings,
   MemberNotificationsSetting,
   SessionInboxMute,
@@ -1466,6 +1512,7 @@ export type {
   CreateCheckoutResponse,
   CreateDocumentBaseRequest,
   AppShotCapture,
+  PastedTextInfo,
   CreateFileUploadRequest,
   CreateFileUploadResponse,
   CreateGitHubAppManifestRequest,
@@ -1594,6 +1641,7 @@ export type {
   ListApiKeysResponse,
   ListOrganizationSessionsOptions,
   ListConnectionsResponse,
+  WorkspaceAttentionCounts,
   ListSlackUserLinkAccessRequestsResponse,
   ListWorkspaceMemberCandidatesResponse,
   ListWorkspaceMembersResponse,
@@ -1655,6 +1703,9 @@ export type {
   ScheduledTaskAccountPlan,
   ScheduledTaskAccountPlanAccount,
   ScheduledTaskAccountPlanConnector,
+  ScheduledTaskAccountPlanSignedOutAccount,
+  ScheduledTaskRunSummary,
+  ScheduledTaskRunSummaryRun,
   ScheduledTaskToolPolicy,
   ScheduledTaskAgentConfig,
   ScheduledTaskAgentConfigInput,
@@ -1665,6 +1716,7 @@ export type {
   ScheduledTaskRun,
   ScheduledTaskRunAccessFailure,
   ScheduledTaskRunMode,
+  ScheduledTaskRunAs,
   ScheduledTaskRunStatus,
   ScheduledTaskAction,
   KnowledgeSourceSyncLimits,
@@ -1992,6 +2044,8 @@ export type {
   ProposeRigChangeRequest,
   WorkspaceMember,
   WorkspaceMemberCandidate,
+  WorkspaceListPage,
+  WorkspaceListPageOptions,
   PreviewSkillImportRequest,
   ApiIntegrationAuthPreview,
   ApiIntegrationInstallationSummary,
@@ -2048,6 +2102,10 @@ export type {
   WorkspaceSettings,
   WorkspaceDefaultExecutionTarget,
   MemberDefaultExecutionTarget,
+  PersonalInstructionChange,
+  PersonalInstructionHistory,
+  PersonalInstructionRevision,
+  PersonalInstructions,
   WorkspaceVideoGenerationSettings,
   WorkspaceVoiceInputSettings,
   VoiceInputProviderId,

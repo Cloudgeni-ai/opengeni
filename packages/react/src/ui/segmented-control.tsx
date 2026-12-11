@@ -51,9 +51,10 @@ export interface SegmentedControlProps<Value extends string = string> extends Om
   ComponentPropsWithoutRef<"div">,
   "defaultValue" | "onChange" | "dir" | "children"
 > {
-  /** 2 to 4 options. Use a select for more. */
+  /** 2 to about 5 short options. Use a select for more, or for a dynamic list. */
   options: readonly SegmentedControlOption<Value>[];
-  value?: Value | undefined;
+  /** The selected option; `null` selects none (the value lives elsewhere, such as a "More" menu). */
+  value?: Value | null | undefined;
   defaultValue?: Value | undefined;
   onValueChange?: ((value: Value) => void) | undefined;
   variant?: SegmentedControlVariant | undefined;
@@ -90,7 +91,7 @@ function SegmentedControlRender<Value extends string = string>(
   const [uncontrolled, setUncontrolled] = useState<Value | undefined>(
     defaultValue ?? options.find((option) => !option.disabled)?.value,
   );
-  const value = valueProp ?? uncontrolled;
+  const value = valueProp === null ? undefined : (valueProp ?? uncontrolled);
 
   const select = (next: string) => {
     // Radix sends "" when the active option is pressed again; one option always stays on.
@@ -230,7 +231,8 @@ export const SegmentedControl = /* @__PURE__ */ forwardRef(SegmentedControlRende
 // replaces data-state on the items it wraps.
 function itemClasses(variant: SegmentedControlVariant, size: SegmentedControlSize): string {
   const base = cn(
-    "relative inline-flex min-w-0 shrink-0 items-center justify-center gap-1.5 font-medium whitespace-nowrap transition-colors duration-[120ms] ease-out select-none",
+    // Options shrink (their labels truncate) only when the row is narrower than the control.
+    "relative inline-flex min-w-0 shrink items-center justify-center gap-1.5 font-medium whitespace-nowrap transition-colors duration-[120ms] ease-out select-none",
     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55 focus-visible:z-20",
     "disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
     // Touch: 44px tall targets without changing the look.

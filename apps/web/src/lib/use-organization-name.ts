@@ -27,7 +27,8 @@ export function useOrganizationNameFrom(
     if (!wanted) return;
     let live = true;
     client
-      .getOrganizationAdministrationOverview(accountId)
+      // The organization summary only: no workspace page.
+      .getOrganizationAdministrationOverview(accountId, { limit: 0, memberLimit: 0 })
       .then((overview) => {
         const name = overview?.organization?.name?.trim();
         if (live && name) setFetched({ accountId, name });

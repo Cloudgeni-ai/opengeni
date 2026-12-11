@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
+import { withActivityLivenessHeartbeat } from "../src/activities/activity-liveness";
 import { createSessionStorageActivities } from "../src/activities/session-storage";
 import type { ActivityServices } from "../src/activities/types";
 
@@ -113,5 +114,76 @@ describe("session storage maintenance", () => {
       "session content collection pass finished",
       expect.objectContaining({ deleted: 120 }),
     );
+  });
+
+  test("heartbeats through a slow step with its progress, and stops when the pass returns", async () => {
+    const beats: Record<string, unknown>[] = [];
+    const heartbeat = mock((details: Record<string, unknown>) => {
+      beats.push(details);
+    });
+    const activities = createSessionStorageActivities(
+      services({ info: () => undefined, warn: () => undefined }),
+      {
+        compactLegacyContent: (async () => ({
+          scanned: 2,
+          compacted: 0,
+          skipped: 0,
+          failed: 0,
+        })) as never,
+        // One collection step that outlasts several beat intervals, like a
+        // long purge; nothing in it reports progress itself.
+        collectContentGarbage: (async () => {
+          await Bun.sleep(60);
+          return { available: true, sessions: 1, deleted: 5, failed: 0 };
+        }) as never,
+        liveness: { context: { heartbeat } as never, intervalMs: 10 },
+      },
+    );
+
+    await activities.maintainSessionStorage();
+    const beatsWhenDone = heartbeat.mock.calls.length;
+    expect(beatsWhenDone).toBeGreaterThanOrEqual(4);
+    expect(beats[0]).toEqual({
+      phase: "compaction",
+      scanned: 0,
+      compacted: 0,
+      skipped: 0,
+      failed: 0,
+    });
+    expect(beats.at(-1)).toEqual({
+      phase: "collection",
+      scanned: 2,
+      compacted: 0,
+      skipped: 0,
+      failed: 0,
+    });
+    await Bun.sleep(40);
+    expect(heartbeat).toHaveBeenCalledTimes(beatsWhenDone);
+  });
+
+  test("a failing heartbeat never fails the work, and the work's own error still surfaces", async () => {
+    const heartbeat = mock(() => {
+      throw new Error("activity cancelled");
+    });
+    expect(
+      await withActivityLivenessHeartbeat(
+        () => ({}),
+        async () => {
+          await Bun.sleep(25);
+          return "done";
+        },
+        { context: { heartbeat } as never, intervalMs: 5 },
+      ),
+    ).toBe("done");
+    expect(heartbeat.mock.calls.length).toBeGreaterThan(1);
+    await expect(
+      withActivityLivenessHeartbeat(
+        () => ({}),
+        async () => {
+          throw new Error("purge failed");
+        },
+        { context: { heartbeat } as never, intervalMs: 5 },
+      ),
+    ).rejects.toThrow("purge failed");
   });
 });

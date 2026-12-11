@@ -197,10 +197,12 @@ describe("web API auth helpers", () => {
         expect(result.status).toBe(status);
         expect(result.headers.get("x-test-response")).toBe("preserved");
         expect(result.body).toBeNull();
-        expect(cancel).toHaveBeenCalledTimes(1);
+        // The native stream is read to its end, never cancelled: Chromium
+        // reports a cancelled no-content body as an aborted request.
+        expect(cancel).not.toHaveBeenCalled();
         expect(managedActorMutationBusySnapshot()).toBe(false);
         configureManagedActorEpoch(null);
-        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(cancel).not.toHaveBeenCalled();
       } finally {
         configureManagedActorEpoch(null);
         globalThis.fetch = originalFetch;
@@ -217,7 +219,7 @@ describe("web API auth helpers", () => {
     try {
       configureManagedActorEpoch("bodyless-goal-test");
       await createOpenGeniClient().deleteGoal("workspace-test", "session-test");
-      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(cancel).not.toHaveBeenCalled();
       expect(managedActorMutationBusySnapshot()).toBe(false);
     } finally {
       configureManagedActorEpoch(null);

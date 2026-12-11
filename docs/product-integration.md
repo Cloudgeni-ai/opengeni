@@ -296,6 +296,16 @@ What users see is the UI's decision, not the proxy's: component props
 permissions do not allow. See
 [Product relay](design/product-relay.md) for the design.
 
+For a host view that should not edit another view's draft or queued prompts,
+pass `composerOptions={{ draftPersistence: "local" }}` and
+`chromeProps={{ queueReadOnly: true }}` to `SessionConversation` (or under
+`OpenGeniChat`'s `conversationProps`). The local draft lives in memory; Send
+and Steer use the regular message routes, not the server draft. Queued prompts
+can still be steered, but not recalled, edited, removed, or reordered in that
+view. These are UI choices, not an authorization boundary: enforce host
+permissions in the relay too. Without these props, draft syncing and queue
+controls are unchanged.
+
 The handler is JavaScript. A Django, Rails, Go, PHP, or Java backend implements
 the same relay in its own framework instead of running a Node sidecar: see
 [Proxy from any backend](../docs-site/integrate/proxy-from-any-backend.mdx)
@@ -402,9 +412,10 @@ and privacy facts under `"none"`. `GET .../model-context` returns the latest
 request's provider body; on the native Anthropic route it also lists the
 instructions, their layers and each tool.
 
-`identity` replaces only how Opengeni introduces the agent. `instructions` is
-the session `instructions` field. The prompt order is identity, Opengeni's
-working style, organization identity, workspace instructions, session
+`identity` replaces only how Opengeni introduces the agent; set it per session
+(a workspace default identity, `sessionAgentDefaults.identity`, is deprecated
+and ignored). `instructions` is the session `instructions` field. The prompt
+order is identity, Opengeni's working style, workspace instructions, session
 instructions; instructions take priority over Opengeni's default working style,
 never over its safety rules or how it runs tools. `renderer` is `"opengeni"`
 for Opengeni's React components (`sandbox:`/`artifact:` links and inline
@@ -1172,7 +1183,8 @@ Use each prompt surface for its actual lifetime:
 
 | Information | Contract | Lifetime |
 | --- | --- | --- |
-| Stable Opengeni workspace persona | workspace `agentInstructions` | Every session in that workspace |
+| Stable Opengeni workspace persona | session `agent.identity`, or Agents | One session, or every chat of that agent |
+| Tenant-wide standing guidance | workspace instructions (earlier form: `agentInstructions`, only while no instructions are active) | Every session in that workspace |
 | One agent/session role refinement | session `instructions` | One session |
 | Selected inline capabilities or procedures | session `skills` | Fixed onto one session |
 | Current product route/selection snapshot | `modelContext` | One accepted user message |
@@ -1466,7 +1478,12 @@ rendered link text, and `standalone: true` when the link is the only content of
 its paragraph or list item, which lets you draw a card. That paragraph then
 renders as a block. Return `undefined` to keep the default: web links open in
 a new tab and unknown schemes show as unavailable. The `href` is not sanitized,
-so check it before navigating. Opengeni object links never reach `renderLink`.
+so check it before navigating. Opengeni object links (`artifact:`, `sandbox:`,
+`session:`, `meeting:`) reach `renderLink` too, after `resolveLink`, with
+`target` (what the link names, such as `{ kind: "meeting", recordingId }`) and
+`resolution` (how the resolvers would open it, or `null`). Draw them your own
+way, such as a chip for a meeting, or return `undefined` for any link with a
+`target` to keep Opengeni's drawing.
 
 A non-React frontend applies the same rule with `parseOpenGeniLink(href)` from
 `@opengeni/sdk`, which classifies an agent href into `file`, `sandbox-file`,
@@ -1476,13 +1493,15 @@ file with `fsRead(workspaceId, sessionId, { path, encoding: "base64" })`.
 
 Editable artifacts are live collaborative objects, not files. The artifact
 export tool advertises the formats the deployment serves in its description;
-the stock deployment serves spreadsheet XLSX only. Custom exporters supply
+the stock deployment serves spreadsheet XLSX, document DOCX and presentation
+PPTX. Each editable artifact result and artifact catalog item reports the same
+list for its type in `exportFormats` (empty when it can't be downloaded; absent
+from older servers), so a host offers only downloads that work. Custom exporters supply
 their own supported formats; the exact profile and options are preflighted
 before any snapshot or version pin. Unsupported requests are refused with
 `unsupported_format` and configured-format guidance. Agents are told
-to share the live artifact link instead of promising a PDF or DOCX, so a host
-that needs file delivery of documents should plan on the artifact page rather
-than an export.
+to share the live artifact link instead of promising an unlisted format such as
+PDF.
 
 ## Live browser and computer viewers
 

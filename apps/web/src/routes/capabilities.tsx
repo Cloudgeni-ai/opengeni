@@ -41,6 +41,7 @@ import {
 } from "@/components/capabilities/capability-copy";
 import { ConnectionAccessNotice } from "@/components/capabilities/connection-access-notice";
 import {
+  connectorRowDetail,
   connectorRowHealth,
   connectorRowRepairAction,
 } from "@/components/capabilities/connector-row-health";
@@ -87,6 +88,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 
+import { useListScrollPosition, useListSearch } from "@opengeni/react/app/lib/list-search";
 import { AddCustomDialog } from "@/components/capabilities/add-custom-dialog";
 import { BundlesSection } from "@/components/capabilities/bundles-section";
 import type {
@@ -94,7 +96,11 @@ import type {
   ReadyMadeKind,
 } from "@/components/capabilities/capabilities-section";
 import { ReadyMadeSection } from "@/components/capabilities/ready-made-section";
-import { SetupTabs, setupTabLabel } from "@/components/capabilities/setup-tabs";
+import {
+  capabilitiesListKey,
+  SetupTabs,
+  setupTabLabel,
+} from "@/components/capabilities/setup-tabs";
 import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SKILL_OWNER_FILTER_OPTIONS, SkillsPanel, type SkillOwnerFilter } from "./skills-panel";
@@ -240,6 +246,13 @@ export { IntegrationsReturnRoute } from "@/routes/capabilities-legacy-redirect";
 /** About 30 popular providers before search; the registry long tail needs a search. */
 const POPULAR_LIMIT = 30;
 
+/** The catalog's search and the Skills owner filter, kept in the address. */
+const CAPABILITIES_LIST_PARAMS = ["q", "owner"] as const;
+
+function skillOwnerFilterOf(value: string): SkillOwnerFilter {
+  return value === "mine" || value === "workspace" || value === "organization" ? value : "all";
+}
+
 /** Row copy for integrations whose adapter description is written for the page, not the row. */
 const INTEGRATION_ROW_COPY: Record<string, string> = {
   github: "Work on repositories, issues, and pull requests.",
@@ -325,6 +338,9 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   const client = context.client;
   // Where event triggers run, pull-request review is an automation.
   const eventTriggersEnabled = context.clientConfig.eventTriggers?.enabled === true;
+  // Public Skill search and import (skills.sh and GitHub), unless this
+  // deployment's operator turned them off.
+  const publicSkillSources = context.clientConfig.publicSkillSources !== false;
   const onRuntimeChanged = useCallback(
     () => void context.refreshWorkspaceMcpServers(workspaceId),
     [context, workspaceId],
@@ -367,9 +383,22 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   const activeTab = chosenTab;
   // Its own apps come first; the rest of the catalog waits behind one button.
   const [moreAppsShown, setMoreAppsShown] = useState(false);
-  const [query, setQuery] = useState("");
-  const [skillOwner, setSkillOwner] = useState<SkillOwnerFilter>("all");
+  // The search and the Skills owner filter are the address's (`?q=`,
+  // `?owner=`), with the tab, so Back from anything opened here finds them.
+  const listSearch = useListSearch(capabilitiesListKey(workspaceId), CAPABILITIES_LIST_PARAMS);
+  const query = listSearch.values.q;
+  const setListSearch = listSearch.set;
+  const setQuery = useCallback((q: string) => setListSearch({ q }), [setListSearch]);
+  const skillOwner: SkillOwnerFilter = skillOwnerFilterOf(listSearch.values.owner);
+  const setSkillOwner = (owner: SkillOwnerFilter) =>
+    setListSearch({ owner: owner === "all" ? "" : owner });
   const hasQuery = query.trim().length > 0;
+  const catalogScrollRef = useListScrollPosition(
+    capabilitiesListKey(workspaceId),
+    // Per tab, and only for a filtered list: an unfiltered list opens at the top.
+    query || listSearch.values.owner ? { ...listSearch.values, section: activeTab } : {},
+    !loading,
+  );
 
   // Detail/connect sheet. We store the id (+ registry flag + a snapshot for
   // registry items not yet in the catalog), NOT the item object: the rendered
@@ -401,17 +430,29 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     [navigate],
   );
   // Strip one-shot return parameters (OAuth outcomes) but keep the tab and the open page.
-  const clearReturnParams = useCallback(() => {
-    const current = new URLSearchParams(window.location.search);
-    const kept = new URLSearchParams();
-    for (const key of ["section", "kind", "open", "from", "fromLabel"]) {
-      const value = current.get(key);
-      if (value) kept.set(key, value);
-    }
-    const next = kept.size > 0 ? `?${kept.toString()}` : "";
-    window.history.replaceState(window.history.state, "", `${window.location.pathname}${next}`);
-    void navigate({ href: `${window.location.pathname}${next}`, replace: true });
-  }, [navigate]);
+  // `search` puts that in the search box instead (a deep link that found nothing).
+  const clearReturnParams = useCallback(
+    (search?: string) => {
+      const current = new URLSearchParams(window.location.search);
+      const kept = new URLSearchParams();
+      for (const key of [
+        "section",
+        "kind",
+        "open",
+        "from",
+        "fromLabel",
+        ...CAPABILITIES_LIST_PARAMS,
+      ]) {
+        const value = current.get(key);
+        if (value) kept.set(key, value);
+      }
+      if (search) kept.set("q", search);
+      const next = kept.size > 0 ? `?${kept.toString()}` : "";
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}${next}`);
+      void navigate({ href: `${window.location.pathname}${next}`, replace: true });
+    },
+    [navigate],
+  );
   const [selectionSnapshot, setSelectionSnapshot] = useState<SheetSelection | null>(null);
   const itemKey = openKey?.startsWith("item:") ? openKey.slice("item:".length) : null;
   const selected: SheetSelection | null = useMemo(() => {
@@ -518,7 +559,9 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     removesDefinition: boolean;
   } | null>(null);
 
-  // Public MCP registry search (only offered when the catalog has no matches).
+  // Public MCP registry search (only offered when the catalog has no matches,
+  // and never on a deployment whose operator turned the registry lookup off).
+  const registrySearchOffered = context.clientConfig.mcpRegistryDiscovery !== false;
   const [registryBusy, setRegistryBusy] = useState(false);
   const [registryResults, setRegistryResults] = useState<CapabilityCatalogItem[]>([]);
   const [registrySearched, setRegistrySearched] = useState<string | null>(null);
@@ -748,6 +791,10 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
             description: personalExtensionOrigin(item)
               ? `From ${personalExtensionOrigin(item)}`
               : (capabilityDescription(item) ?? undefined),
+            detail: connectorRowDetail(
+              item,
+              connectionHealth(item, accounts ?? [], accounts !== null),
+            ),
             ...connectorRowStatus(item),
             connected: item.enabled,
             onOpen: () => openItem(item),
@@ -1589,7 +1636,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         true,
       );
     } else {
-      setQuery(capabilityId.replace(/^[^:]+:/, ""));
+      clearReturnParams(capabilityId.replace(/^[^:]+:/, ""));
       toast.error("That recommended capability is no longer available");
     }
   }, [loading, items, setQuery, setSelected, clearReturnParams]);
@@ -1624,7 +1671,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         true,
       );
     } else {
-      setQuery(domain);
+      clearReturnParams(domain);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, items, setQuery]);
@@ -2174,7 +2221,13 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                   />
                 }
                 tabs={
-                  focused ? undefined : <SetupTabs workspaceId={workspaceId} active={activeTab} />
+                  focused ? undefined : (
+                    <SetupTabs
+                      workspaceId={workspaceId}
+                      active={activeTab}
+                      search={{ q: query, owner: listSearch.values.owner }}
+                    />
+                  )
                 }
               />
             </WindowBarTitleBoundary>
@@ -2200,7 +2253,6 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                     variant="outline"
                     onClick={() => {
                       setCallbackNotice(null);
-                      setQuery("");
                       void navigate({
                         to: "/workspaces/$workspaceId/plugins",
                         params: { workspaceId },
@@ -2237,7 +2289,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
               ) : null}
             </Toolbar>
             <CatalogActionContext.Provider value={catalogToolbar}>
-              <div className="min-w-0">
+              <div ref={catalogScrollRef} className="min-w-0">
                 <div>
                   <div hidden={activeTab !== "connections"}>
                     <CatalogHeader
@@ -2402,7 +2454,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                       />
                     ) : null}
 
-                    {hasQuery ? (
+                    {hasQuery && registrySearchOffered ? (
                       <div className="mt-4">
                         <p className="mb-3 text-xs leading-5 text-fg-muted">
                           Still can’t find it?{" "}
@@ -2468,15 +2520,21 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                       workspaceId={workspaceId}
                       query={query}
                       owner={skillOwner}
-                      onImportSkill={() => importSkillRef.current?.()}
-                      onFindSkill={() => {
-                        const search =
-                          capabilityFocusFallbackRef.current?.querySelector<HTMLInputElement>(
-                            'input[type="search"]',
-                          );
-                        search?.scrollIntoView({ block: "center", behavior: "smooth" });
-                        search?.focus({ preventScroll: true });
-                      }}
+                      onImportSkill={
+                        publicSkillSources ? () => importSkillRef.current?.() : undefined
+                      }
+                      onFindSkill={
+                        publicSkillSources
+                          ? () => {
+                              const search =
+                                capabilityFocusFallbackRef.current?.querySelector<HTMLInputElement>(
+                                  'input[type="search"]',
+                                );
+                              search?.scrollIntoView({ block: "center", behavior: "smooth" });
+                              search?.focus({ preventScroll: true });
+                            }
+                          : undefined
+                      }
                     />
                   </div>
                   {activeTab === "ready-made" ? (
@@ -2528,6 +2586,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                           },
                         }))}
                       discoveryEnabled={activeTab === "skills" || activeTab === "ready-made"}
+                      publicSkillSources={publicSkillSources}
                       onSearchSkills={() => {
                         const search =
                           capabilityFocusFallbackRef.current?.querySelector<HTMLInputElement>(
@@ -2716,25 +2775,41 @@ export function integrationQuickConnect(
  * name and one status line ("Connected"), and what needs you first.
  */
 function ConnectedServiceList({ services }: { services: ConnectionCatalogService[] }) {
+  const rows = services.flatMap((service) =>
+    service.options.map((option) => ({
+      service,
+      option,
+      name:
+        service.options.length > 1 && option.name !== service.name
+          ? `${service.name} · ${option.name}`
+          : service.name,
+    })),
+  );
+  // Two connections with one name read the same; their address tells them apart.
+  const shared = new Set(
+    rows.map((row) => row.name).filter((name, index, names) => names.indexOf(name) !== index),
+  );
   return (
     <ConnectionInstalled
-      title="Connected"
-      items={services.flatMap((service) =>
-        service.options.map((option) => {
-          const name =
-            service.options.length > 1 && option.name !== service.name
-              ? `${service.name} · ${option.name}`
-              : service.name;
-          return {
-            id: `${service.id}/${option.id}`,
-            name,
-            icon: service.logo ?? <LogoTile name={name} />,
-            status: option.status,
-            needsAttention: option.state === "attention" || option.state === "unavailable",
-            onOpen: option.onOpen,
-          };
-        }),
-      )}
+      // Not "Connected": a signed-out connection is listed here too, and its
+      // row says so. The heading names whose they are, not their state.
+      title="Your connections"
+      items={rows.map(({ service, option, name }) => {
+        const needsAttention = option.state === "attention" || option.state === "unavailable";
+        return {
+          id: `${service.id}/${option.id}`,
+          name,
+          icon: service.logo ?? <LogoTile name={name} />,
+          status: option.status,
+          // The account or address that needs signing in again, or that tells
+          // two connections with one name apart.
+          detail: needsAttention || shared.has(name) ? option.detail : undefined,
+          needsAttention,
+          // The row's one fix sits on the row: no second trip to its page.
+          action: needsAttention ? option.action : undefined,
+          onOpen: option.onOpen,
+        };
+      })}
     />
   );
 }

@@ -22,6 +22,14 @@ describe("hosted iOS app context", () => {
     expect(tab()("/workspaces/a/settings")).toBe(false);
   });
 
+  test("keeps the app's viewer marked on queryless pages and reloads in the same tab", () => {
+    const viewer = tab();
+    expect(viewer("/native-view/workspaces/a/sites/s?client=ios")).toBe(true);
+    expect(viewer("/native-view/workspaces/a/sites/s")).toBe(true);
+    expect(viewer("/native-view/workspaces/a/artifacts/editable/d")).toBe(true);
+    expect(viewer("/workspaces/a")).toBe(true);
+  });
+
   test("recognizes native iOS sign-in, not a platform hint on another route or device", () => {
     const signIn = tab();
     expect(signIn("/workspaces/a/settings?platform=ios")).toBe(false);

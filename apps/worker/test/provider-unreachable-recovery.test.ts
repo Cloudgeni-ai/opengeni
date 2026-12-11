@@ -5,6 +5,7 @@ import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
   PROVIDER_UNREACHABLE_RECOVERY_CODE,
   agentRunFailurePayload,
+  isProviderUnreachableFailure,
   modelSocketFallbackRecoveryLimit,
   providerRecoveryCode,
   providerRecoveryLimit,
@@ -23,10 +24,10 @@ function coded(message: string, code: string, name = "Error"): Error {
 }
 
 function recoveryCodeFor(error: unknown): string | undefined {
-  return providerRecoveryCode(error, agentRunFailurePayload(error));
+  return providerRecoveryCode(error, agentRunFailurePayload(error), { workerOffline: true });
 }
 
-test("a provider that cannot be reached at all waits for the connection to return", () => {
+test("an offline machine whose provider cannot be reached waits for the connection to return", () => {
   const offline = [
     // A name lookup with no working resolver behind it.
     coded("getaddrinfo EAI_AGAIN api.example.test", "EAI_AGAIN"),
@@ -58,7 +59,14 @@ test("a provider that cannot be reached at all waits for the connection to retur
     const failure = agentRunFailurePayload(error);
     expect(failure.retryable).toBe(true);
     expect(["provider_unavailable", "upstream_connectivity_unavailable"]).toContain(failure.code);
-    expect(providerRecoveryCode(error, failure)).toBe(PROVIDER_UNREACHABLE_RECOVERY_CODE);
+    expect(isProviderUnreachableFailure(error, failure)).toBe(true);
+    expect(providerRecoveryCode(error, failure, { workerOffline: true })).toBe(
+      PROVIDER_UNREACHABLE_RECOVERY_CODE,
+    );
+    // The same failure on a machine that is online is the endpoint's fault, a
+    // misconfigured custom endpoint for example: the short budget applies.
+    expect(providerRecoveryCode(error, failure, { workerOffline: false })).toBe(failure.code);
+    expect(providerRecoveryCode(error, failure)).toBe(failure.code);
   }
 });
 
@@ -86,11 +94,11 @@ test("provider faults and slow or dropped connections keep the short budget", ()
   }
   // A request that timed out says nothing about reachability.
   expect(
-    providerRecoveryCode(new APIConnectionError({}), {
-      code: "provider_unavailable",
-      retryable: true,
-      timeoutClass: "transport",
-    }),
+    providerRecoveryCode(
+      new APIConnectionError({}),
+      { code: "provider_unavailable", retryable: true, timeoutClass: "transport" },
+      { workerOffline: true },
+    ),
   ).toBe("provider_unavailable");
   // A tool's own unreachable upstream is the tool's failure, not the model's.
   const toolFailure = new ToolCallError(
@@ -98,14 +106,19 @@ test("provider faults and slow or dropped connections keep the short budget", ()
     coded("getaddrinfo EAI_AGAIN tool.example.test", "EAI_AGAIN"),
   );
   expect(
-    providerRecoveryCode(toolFailure, { code: "provider_unavailable", retryable: true }),
+    providerRecoveryCode(
+      toolFailure,
+      { code: "provider_unavailable", retryable: true },
+      { workerOffline: true },
+    ),
   ).not.toBe(PROVIDER_UNREACHABLE_RECOVERY_CODE);
   // Non-retryable failures are never reinterpreted.
   expect(
-    providerRecoveryCode(new APIConnectionError({}), {
-      code: "provider_unavailable",
-      retryable: false,
-    }),
+    providerRecoveryCode(
+      new APIConnectionError({}),
+      { code: "provider_unavailable", retryable: false },
+      { workerOffline: true },
+    ),
   ).toBe("provider_unavailable");
 });
 

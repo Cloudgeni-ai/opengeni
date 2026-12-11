@@ -1,0 +1,159 @@
+name: Publish speaker models artifact
+
+# Publishes the pinned recording speaker models (apps/worker/src/speaker-models/artifact.ts)
+# to ghcr as one OCI artifact, addressed by its manifest digest, so control
+# workers without a baked copy can fetch them (docs/recordings.md). The
+# manifest bytes are built by scripts/publish-speaker-models.ts, not by oras,
+# so the digest is reproducible and every caller publishes the same bytes.
+# Idempotent: when the digest is already in the registry nothing is uploaded.
+# Blocking: worker images no longer bake the models, so a release whose
+# control workers could not fetch them must not go out.
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Exact source SHA whose pins are published.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish pinned speaker models (OCI, by digest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write # push the speaker models artifact to ghcr; this job only
+    env:
+      ORAS_VERSION: 1.4.0
+      ORAS_SHA256: d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1
+    steps:
+      - name: Check out exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+
+      - name: Verify exact source
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [ "$(git rev-parse HEAD)" = "$SOURCE_SHA" ]
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+          token: "" # the job token can write packages; this action needs none
+
+      - name: Install pinned oras
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/oras"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/oras.tar.gz" \
+            "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/oras_${ORAS_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$ORAS_SHA256" "$dir/oras.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/oras.tar.gz" -C "$dir" oras
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Resolve the pinned reference
+        id: pin
+        shell: bash
+        run: bun scripts/publish-speaker-models.ts reference >> "$GITHUB_OUTPUT"
+
+      - name: Check whether the digest is already published
+        id: existing
+        shell: bash
+        env:
+          REPOSITORY: ${{ steps.pin.outputs.repository }}
+          DIGEST: ${{ steps.pin.outputs.digest }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Anonymously first, as a worker pulls: once the package is public,
+          # nothing here needs a credential.
+          if bun scripts/publish-speaker-models.ts check-anonymous; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "The pinned digest is already published; nothing to upload."
+            exit 0
+          fi
+          # A private package is invisible anonymously: look with the job token,
+          # then log out again before anything is downloaded.
+          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          published=false
+          if found="$(oras manifest fetch --descriptor "${REPOSITORY}@${DIGEST}" 2>/dev/null)" &&
+            [ "$(jq -r '.digest' <<<"$found")" = "$DIGEST" ]; then
+            published=true
+            echo "${REPOSITORY}@${DIGEST} is already published (not yet anonymously readable)."
+          fi
+          oras logout ghcr.io
+          echo "published=${published}" >> "$GITHUB_OUTPUT"
+
+      # Download and verify before the push credential exists on the runner.
+      - name: Stage and verify the pinned files
+        if: ${{ steps.existing.outputs.published != 'true' }}
+        shell: bash
+        run: bun scripts/publish-speaker-models.ts stage "$RUNNER_TEMP/speaker-models"
+
+      - name: Log in to GHCR
+        if: ${{ steps.existing.outputs.published != 'true' }}
+        shell: bash
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Push blobs and manifest by digest
+        if: ${{ steps.existing.outputs.published != 'true' }}
+        shell: bash
+        working-directory: ${{ runner.temp }}/speaker-models
+        env:
+          REPOSITORY: ${{ steps.pin.outputs.repository }}
+          DIGEST: ${{ steps.pin.outputs.digest }}
+          TAG: ${{ steps.pin.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for file in *; do
+            [ "$file" = manifest.json ] && continue
+            oras blob push "${REPOSITORY}@sha256:$(sha256sum "$file" | cut -d' ' -f1)" "$file"
+          done
+          oras manifest push --media-type application/vnd.oci.image.manifest.v1+json \
+            "${REPOSITORY}:${TAG}" manifest.json
+          pushed="$(oras manifest fetch --descriptor "${REPOSITORY}@${DIGEST}" | jq -r '.digest')"
+          [ "$pushed" = "$DIGEST" ]
+          echo "published ${REPOSITORY}@${DIGEST}"
+
+      - name: Log out of GHCR
+        if: ${{ always() }}
+        shell: bash
+        run: oras logout ghcr.io || true
+
+      - name: Check a worker can pull it without credentials
+        shell: bash
+        run: |
+          # Package visibility is ghcr configuration, not something this job can set.
+          # A brief registry hiccup is retried; only a lasting failure fails the release.
+          for attempt in 1 2 3; do
+            if bun scripts/publish-speaker-models.ts check-anonymous; then exit 0; fi
+            [ "$attempt" = 3 ] || sleep "$((attempt * 10))"
+          done
+          echo "::error::The speaker models artifact is not anonymously readable; make the ghcr package opengeni-speaker-models public."
+          exit 1
+
+      # Once, when this run pushed the digest: every later run finds it published.
+      - name: Fetch every file without credentials, as a worker does
+        if: ${{ steps.existing.outputs.published != 'true' }}
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if bun scripts/publish-speaker-models.ts check-fetch; then exit 0; fi
+            [ "$attempt" = 3 ] || sleep "$((attempt * 10))"
+          done
+          exit 1

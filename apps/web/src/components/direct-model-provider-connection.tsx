@@ -88,7 +88,7 @@ export function DirectModelProviderForm({
           field === "endpoint"
             ? "Enter the HTTPS endpoint from your Azure OpenAI resource."
             : field === "baseUrl"
-              ? "Enter your API’s public HTTPS base URL, like https://api.example.com/v1."
+              ? "Enter your API’s base URL, like https://api.example.com/v1."
               : field === "label"
                 ? "Use a name of up to 60 characters."
                 : compatible
@@ -101,7 +101,8 @@ export function DirectModelProviderForm({
     }
     setErrors({});
     const key = apiKey.trim();
-    if (!key) return;
+    // An OpenAI-compatible endpoint's key is optional (a local model server often needs none).
+    if (!key && !compatible) return;
     const signature = JSON.stringify([key, config.data]);
     if (operation.current?.signature !== signature)
       operation.current = { signature, id: crypto.randomUUID() };
@@ -113,7 +114,7 @@ export function DirectModelProviderForm({
         const created = await client.createOrganizationCompatibleEndpoint(organizationId!, {
           operationId: operation.current!.id,
           baseUrl: directModelBaseUrl(config.data),
-          apiKey: key,
+          ...(key ? { apiKey: key } : {}),
           model: config.data.model,
           api,
           ...(config.data.label ? { label: config.data.label } : {}),
@@ -195,12 +196,16 @@ export function DirectModelProviderForm({
         </div>
       ) : null}
       <div className="grid gap-1.5">
-        <Label htmlFor={`${id}-key`}>{compatible ? "API key" : `${label} API key`}</Label>
+        <Label htmlFor={`${id}-key`}>
+          {compatible ? "API key (optional)" : `${label} API key`}
+        </Label>
         <Input
           id={`${id}-key`}
           type="password"
           autoComplete="off"
-          placeholder="Paste your API key"
+          placeholder={
+            compatible ? "Leave empty if your endpoint needs none" : "Paste your API key"
+          }
           value={apiKey}
           onChange={(e) => {
             setApiKey(e.target.value);
@@ -266,7 +271,7 @@ export function DirectModelProviderForm({
             onChange={(e) => setModel(e.target.value)}
             placeholder={
               provider === "openai"
-                ? "gpt-6-sol"
+                ? "gpt-6.2-sol"
                 : compatible
                   ? "The model’s ID, like provider/model-name"
                   : "Your model deployment name"
@@ -341,7 +346,7 @@ export function DirectModelProviderForm({
         disabled={
           !client ||
           busy ||
-          !apiKey.trim() ||
+          (!compatible && !apiKey.trim()) ||
           !model.trim() ||
           (provider === "azure_openai" && !endpoint.trim()) ||
           (compatible && (!baseUrl.trim() || !organizationId))

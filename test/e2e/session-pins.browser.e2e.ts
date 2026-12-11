@@ -44,6 +44,23 @@ const test = quarantineTest(bunTest, import.meta.path);
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const ownerHeaders = { "x-opengeni-subject": "sessionpin-owner" };
+
+/**
+ * Pause a chat as its owner. The composer has no Pause button (Stop is the
+ * send button and cancels); Pause stays an API and header action, and a paused
+ * chat's composer still offers Resume.
+ */
+async function pauseWorkstream(apiBaseUrl: string, workspaceId: string, sessionId: string) {
+  const response = await fetch(
+    `${apiBaseUrl}/v1/workspaces/${workspaceId}/sessions/${sessionId}/control`,
+    {
+      method: "POST",
+      headers: { ...ownerHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ action: "pause", clientEventId: crypto.randomUUID() }),
+    },
+  );
+  if (!response.ok) throw new Error(`Pause failed: ${response.status} ${await response.text()}`);
+}
 const otherMemberHeaders = { "x-opengeni-subject": "sessionpin-other-member" };
 const ACKNOWLEDGEMENT_TIMEOUT_MS = 30_000;
 const workflowClient: SessionWorkflowClient = {
@@ -689,7 +706,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     }
   }, 120_000);
 
-  test("keeps rail shortcuts and the Setup group usable at every viewport height", async () => {
+  test("keeps rail shortcuts and the More group usable at every viewport height", async () => {
     const context = await configuredContext(browser, {
       viewport: { width: 1280, height: 900 },
       extraHTTPHeaders: ownerHeaders,
@@ -699,16 +716,18 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await page.goto(webBaseUrl);
       await workspaceFromPage(page);
       await page.getByRole("link", { name: "Agents", exact: true }).waitFor();
-      expect(await page.getByRole("button", { name: "More", exact: true }).count()).toBe(0);
       expect(await page.getByRole("button", { name: "Less", exact: true }).count()).toBe(0);
-      // Setup is closed by default and opens only when asked.
-      const setup = page.getByRole("button", { name: "Setup", exact: true });
-      expect(await setup.getAttribute("aria-expanded")).toBe("false");
+      expect(await page.getByRole("button", { name: "Setup", exact: true }).count()).toBe(0);
+      // More is closed by default and opens only when asked.
+      const more = page
+        .locator("[data-rail-scroll-viewport]")
+        .getByRole("button", { name: "More", exact: true });
+      expect(await more.getAttribute("aria-expanded")).toBe("false");
       expect(await page.getByRole("link", { name: "Capabilities", exact: true }).count()).toBe(0);
       await page.setViewportSize({ width: 1280, height: 600 });
-      await setup.click();
+      await more.click();
       await page.getByRole("link", { name: "Capabilities", exact: true }).waitFor();
-      await setup.click();
+      await more.click();
       expect(await page.getByRole("link", { name: "Capabilities", exact: true }).count()).toBe(0);
       for (const height of [400, 300]) {
         await page.setViewportSize({ width: 1280, height });
@@ -751,7 +770,13 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       }
       await page.setViewportSize({ width: 1280, height: 900 });
       await page.getByRole("link", { name: "Agents", exact: true }).waitFor();
-      expect(await page.getByRole("button", { name: "More", exact: true }).count()).toBe(0);
+      // The rail's one More is the group: no overflow More/Less toggle.
+      expect(
+        await page
+          .locator("[data-rail-scroll-viewport]")
+          .getByRole("button", { name: "More", exact: true })
+          .count(),
+      ).toBe(1);
       expect(await page.getByRole("button", { name: "Less", exact: true }).count()).toBe(0);
     } finally {
       await context.close();
@@ -1025,7 +1050,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       expect(
         await page
           .getByRole("group", { name: emptyProject.name })
-          .getByRole("button", { name: /Show \d+ more|Load older|Retry/ })
+          .getByRole("button", { name: /Show \d+\smore|Load older|Retry/ })
           .count(),
       ).toBe(0);
       expect(
@@ -1240,7 +1265,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         );
       }, groupedRoots.length);
       const rootCountAnnouncement = await liveRegion.textContent();
-      expect(rootCountAnnouncement).toMatch(/^\d+ matching sessions?\.$/);
+      expect(rootCountAnnouncement).toMatch(/^\d+\smatching sessions?\.$/);
 
       // Browse grouping keeps root-only pagination and lazy child loading. The
       // child must not appear beside its manager as another top-level result.
@@ -3065,7 +3090,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       // result only means the child went idle, so it never says "finished".
       const deliveredLabel = (await delivered.locator("summary").first().textContent()) ?? "";
       expect(
-        ["2 agent results received", "2 updates from "].some((label) =>
+        ["2\u00a0agent results received", "2\u00a0updates from "].some((label) =>
           deliveredLabel.startsWith(label),
         ),
       ).toBe(true);
@@ -3440,7 +3465,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await goalChip.waitFor();
       await activityButton.waitFor();
       await activityButton.click();
-      await chrome.getByRole("button", { name: /^\d+ agents?$/ }).waitFor();
+      await chrome.getByRole("button", { name: /^\d+\sagents?$/ }).waitFor();
       await activityButton.click();
       await composer.waitFor();
       expect(await desktopPage.getByTestId("session-chrome").count()).toBe(1);
@@ -3572,15 +3597,14 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       );
       await queueChip.getByText("2 queued", { exact: true }).waitFor();
 
-      // Pause's mutation receipt updates the toolbar before the independent
-      // queue read necessarily catches up. Hold that old read deliberately:
-      // Steer must reject its stale control fence, not silently resume Pause.
+      // Hold an old queue read deliberately while the chat is paused, so the
+      // page still carries the pre-pause control fence: Steer must reject that
+      // stale fence, not silently resume Pause.
       const queueUrl = `${apiBaseUrl}/v1/workspaces/${workspaceId}/sessions/${manager.id}/queue`;
       const staleQueue = await (await desktopPage.request.get(queueUrl)).json();
       expect(staleQueue.effectiveControl.state).toBe("active");
       await desktopPage.route(queueUrl, (route) => route.fulfill({ json: staleQueue }));
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).click();
-      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
+      await pauseWorkstream(apiBaseUrl, workspaceId, manager.id);
       const staleSteerResponsePromise = desktopPage.waitForResponse(
         (response) => response.request().method() === "POST" && response.url().endsWith("/steer"),
       );
@@ -3631,7 +3655,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         status: 200,
         receipt: { snapshot: { effectiveControl: { state: "active" } } },
       });
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).waitFor();
+      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor({
+        state: "detached",
+      });
       try {
         await timeline
           .getByText("A second prompt queued from the composer (edited)", { exact: true })
@@ -3689,8 +3715,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       // header breadcrumb remains bounded and exposes every ancestor: the
       // earlier ones share one explicit menu, and the parent stays a visible
       // link even with the paused control and a long title on the same row.
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).click();
-      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
+      await pauseWorkstream(apiBaseUrl, workspaceId, manager.id);
       const deepChildUrl = `${webBaseUrl}/workspaces/${workspaceId}/sessions/${deepChild.id}`;
       await desktopPage.goto(deepChildUrl);
       const ancestry = desktopPage.getByRole("navigation", {
@@ -3702,10 +3727,10 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       expect(await parentLink.count()).toBe(1);
       const parentBox = await parentLink.boundingBox();
       expect(parentBox?.width ?? 0).toBeGreaterThanOrEqual(40);
+      // The calm header shows no state: the composer says who paused it.
       await desktopPage
-        .getByRole("button", {
-          name: /^Paused by .*\. Open workstream controls$/,
-        })
+        .getByRole("button", { name: /^Paused by \S/ })
+        .first()
         .waitFor();
       await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
       await expectContainedInViewport(ancestry, 1280);
@@ -3729,7 +3754,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await desktopPage.goto(managerUrl);
       await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
       await desktopPage.getByRole("button", { name: "Resume this workstream" }).click();
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).waitFor();
+      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor({
+        state: "detached",
+      });
       // The session record and lineage tree are independent reads. Navigation
       // must not require one to block the other, so await both independently
       // owned chips before asserting the settled control stack.

@@ -373,3 +373,38 @@ async fn a_create_naming_an_image_the_fleet_lacks_is_refused() {
         .await;
     assert_eq!(status, 201, "{body}");
 }
+
+/// A host that handed a sandbox off before the service heard, its copy
+/// published and its own gone, answers the delete's removal that it has no
+/// such sandbox: the delete still leaves no copy behind with nothing to
+/// delete it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_a_host_answers_after_an_unheard_hand_off_leaves_no_copy() {
+    let fleet = Fleet::start().await;
+    let host = fleet.host("host-a.example").await;
+    let sandbox = fleet.create(json!({})).await;
+    let path = format!("/v1/sandboxes/{sandbox}");
+    let (_, row) = fleet.get(&path).await;
+    let epoch = row["owner_epoch"].as_u64().expect("an owner epoch");
+    host.archive(id(&sandbox), epoch).await;
+    assert!(fleet.archive.get_pointer(&sandbox).await.unwrap().is_some());
+    host.behave(|envelope| match envelope.request {
+        Request::Remove { .. } => Act::Reply(Reply::Error {
+            code: ErrorCode::NotFound,
+            message: "no such sandbox".into(),
+        }),
+        _ => Act::Ordinary,
+    });
+
+    let mut status = 0;
+    until(Duration::from_secs(20), "the delete is final", async || {
+        status = fleet.delete(&path).await.0;
+        status == 204
+    })
+    .await;
+    assert_eq!(fleet.get(&path).await.0, 404);
+    assert!(
+        fleet.archive.get_pointer(&sandbox).await.unwrap().is_none(),
+        "the handed-off copy is deleted with its sandbox"
+    );
+}

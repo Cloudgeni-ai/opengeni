@@ -1,5 +1,7 @@
 // Minimal stroke icon set (Lucide geometry, ISC) so the kit has no icon-font dependency.
+import { useWindowDimensions } from "react-native";
 import Svg, { Circle, Path, Polyline, Rect } from "react-native-svg";
+import { textScaledSize } from "../text-scale";
 
 export type AgentIconName =
   | "terminal"
@@ -26,12 +28,20 @@ export function AgentIcon({
   size = 18,
   color,
   strokeWidth = 2,
+  scaleWithText,
 }: {
   name: AgentIconName;
   size?: number;
   color: string;
   strokeWidth?: number;
+  /**
+   * Grow with the system text size beside a label (true), up to a multiplier
+   * (a number); leave off in a fixed-size control.
+   */
+  scaleWithText?: boolean | number | undefined;
 }) {
+  const { fontScale } = useWindowDimensions();
+  const shown = textScaledSize(size, fontScale, scaleWithText);
   const common = {
     stroke: color,
     strokeWidth,
@@ -40,7 +50,7 @@ export function AgentIcon({
     fill: "none",
   };
   return (
-    <Svg width={size} height={size} viewBox="0 0 24 24">
+    <Svg width={shown} height={shown} viewBox="0 0 24 24">
       {name === "terminal" ? (
         <>
           <Polyline points="4 17 10 11 4 5" {...common} />

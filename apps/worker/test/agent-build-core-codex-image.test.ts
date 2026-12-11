@@ -36,13 +36,11 @@ async function capturedImageGeneration(coreCodex: boolean, coreLeaseGeneration: 
       enabledModelIds: [],
       defaultModelId: null,
     }),
-    spyOn(db, "ensureSessionSkillCatalog").mockImplementation(async (_db, input) => input.catalog),
-    spyOn(db, "ensureSessionWorkspaceFilesystem").mockImplementation(
-      async (_db, input) => input.layout,
-    ),
-    spyOn(db, "ensureSessionWorkspaceGovernance").mockImplementation(
-      async (_db, input) => input.governance,
-    ),
+    spyOn(db, "ensureSessionTurnContextSnapshots").mockImplementation(async (_db, input) => ({
+      skillCatalog: input.catalog,
+      governance: input.governance,
+      layout: input.layout,
+    })),
     spyOn(db, "getExternalLinkTurnAuthorization").mockResolvedValue(null),
   );
   const options: Array<BuildAgentOptions | undefined> = [];

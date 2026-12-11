@@ -10,6 +10,7 @@ import {
 
 import { resolveWorkspaceAgentDefaults, type AgentCapabilities } from "@opengeni/contracts";
 import { userErrorText } from "../../../ui/api-error";
+import { formatRelativeTime, inSentence } from "../../../ui/time-format";
 
 /* ----------------------------------------------------------------------------
    Secrets: vocabulary, grouping and error copy shared by every Secrets page.
@@ -97,6 +98,9 @@ export const SOURCE_LABEL: Record<VaultSummary["source"], string> = {
   protonpass: "Proton Pass",
   keeper: "Keeper",
   bitwarden: "Bitwarden",
+  awssecretsmanager: "AWS Secrets Manager",
+  azurekeyvault: "Azure Key Vault",
+  gcpsecretmanager: "Google Secret Manager",
 };
 
 export const MODE_LABEL: Record<VaultSummary["mode"], string> = {
@@ -218,9 +222,10 @@ export function expiryState(expiresAt: string | null, now = Date.now()): ExpiryS
   return days <= EXPIRING_SOON_DAYS ? { kind: "expiring", at, days } : null;
 }
 
-export function expiryLabel(state: NonNullable<ExpiryState>): string {
+/** "Expired", or when it expires: "Expires in 6 hours", "Expires tomorrow", "Expires in 3 days", "Expires 24 Oct". */
+export function expiryLabel(state: NonNullable<ExpiryState>, now: number = Date.now()): string {
   if (state.kind === "expired") return "Expired";
-  return state.days <= 1 ? "Expires today" : `Expires in ${state.days} days`;
+  return `Expires ${inSentence(formatRelativeTime(state.at, { now }))}`;
 }
 
 /* ------------------------------------------------------------- sync */

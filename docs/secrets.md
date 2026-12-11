@@ -16,7 +16,7 @@ each hosted field keeps encrypted **versions**.
 | Concept | Values |
 |---|---|
 | Vault owner kind | `user` (shown as **Only me**), `workspace`, `organization`, `task` |
-| Vault source | `opengeni` (hosted), `onepassword`, `host` (in-process embedder), `external` (remote embedder), `protonpass`, `keeper`, `bitwarden` |
+| Vault source | `opengeni` (hosted), `onepassword`, `host` (in-process embedder), `external` (remote embedder), `protonpass`, `keeper`, `bitwarden`, and the read-only cloud secret stores `awssecretsmanager`, `azurekeyvault`, `gcpsecretmanager` ([details](external-vaults.md#cloud-secret-stores)) |
 | Vault mode | `read_write`, `read_only` (hosted vaults are always read-write) |
 | Item type | `login`, `api_key`, `note`, `card`, `identity`, `ssh_key`, `file`, `passkey` |
 | Item category | optional lower-case token such as `database` or `bank_account` ([details](external-vaults.md#item-types)) |
@@ -487,6 +487,177 @@ tool-policy access for a chat profile. Use the HTTP routes below or
 the `secret_profile_get` and `secret_profile_set` agent tools; there is no web
 UI yet. Profiles hold references, never values.
 
+## Secret values in tool output
+
+A command that prints a resolved value (`echo {{secret:X}}`, `env`, `cat` of a
+file the value was written to) no longer puts it in the chat. Every tool
+result is checked once, when the tool returns it, and every saved secret value
+the session resolved is replaced with `[redacted secret: Item/field]` before
+the result is stored, shown or sent to the model. The marker names the item
+and field, never the value, and has no braces, so it can never resolve again.
+
+**What is matched.** Only exact text of concealed fields (or fields of unknown
+kind) the session's references resolved: usernames, emails, URLs, file fields
+and TOTP codes are not. A value matches when it appears trimmed, as written,
+JSON-escaped, percent-encoded (either hex case), or base64-encoded in the
+standard or URL alphabet: alone, inside longer encoded data at any byte
+offset (every bit of the value is confirmed, including the 2 or 4 bits in
+the character at each edge, and the marker covers those characters too), or
+wrapped at 64 or 76 characters. In a multi-line value, each line of 16
+characters or more made only of base64 characters (a PEM or key body, also
+inside JSON) matches on its own; other lines, such as
+`"type": "service_account",`, never do. Nothing else: no patterns, no
+guessing, and no hex or other encodings. A string that is entirely a base64
+data URL of an image, audio or video, and the base64 or byte data of image
+and audio parts, are not scanned (file parts are, since a text file's base64
+holds its text); every other string is, at any depth,
+including an error's message, stack, own fields, `cause` and nested errors,
+the fields of class instances, Maps and Sets, and the JSON form of objects
+such as URLs. An error that can't be changed (frozen, or with a read-only
+message) is replaced by a plain error with the redacted text.
+
+**Minimum length.** Values shorter than 8 characters (after trimming) are
+never redacted, because matching them would hide ordinary text. A value
+shorter than 16 characters matches only as a whole word: no letter, digit or
+`_` directly before or after it, nor a `-` or `.` with one of those beyond
+it. So a password like `postgres` never hides part of `postgresql://`,
+`postgres-db`, `postgres_backup` or `db.postgres.internal`, while
+`user=postgres`, `"postgres"`, a sentence ending `postgres.` and a whole path
+segment (`/srv/postgres/`) are still hidden. The same rule leaves a short
+value glued to a letter visible, as in `mysql -pFakePass9`; save passwords of
+16 characters or more, which match anywhere. JSON-escaped and percent-encoded
+forms match from 12 characters (as whole words below 16). Base64 forms match
+from 8 characters and never need a word boundary, because inside longer
+encoded data a base64 character is always next to them: a short password in
+an `Authorization: Basic` header is found whatever the username, with no
+part of it left encoded beside the marker, and base64 of a different value
+that merely begins the same way (`postgraduate` for `postgres`) is never hidden.
+
+**What non-secret text can be hidden.** Only text identical to a saved
+concealed value. Save identifiers you want to read back (tenant, client or
+subscription IDs, usernames) as plain fields: a value saved in a concealed
+field, or in a connected vault field of unknown kind, is hidden wherever it
+appears in the chat's output, including paths and URLs. The marker is plain
+text, so an agent that reads a file holding a value and writes the file back
+writes the marker; it should write the `{{secret:Item/field}}` reference
+instead, which the marker names. A call whose input contains one of the
+chat's markers (a command, a patch, a typed text) gets a one-line note
+saying so at the end of its result; other results are unchanged. Output can
+also contain text that only looks like a marker, and printing candidate
+values shows which one is hidden; neither tells an agent with shell access
+anything it couldn't already learn.
+
+**Where it runs.** In the agent's tool boundary, innermost: every function
+tool (`exec_command`, background command reads, file reads, `apply_patch`
+and the hosted patch editor, browser and computer reads, connectors and
+first-party tools, `tool_result_read`, child session results), a thrown tool
+error (an Error is redacted in place, a thrown string or object is replaced
+by a redacted copy), and finished background command results delivered with
+a tool result. A Codemode program's own tool calls get real results, so a
+program can copy a value it is allowed to use from one tool to another (rule
+4 below); what the program prints reaches the model only through its
+command's output, which is redacted like any other (a reference such a call
+resolved elsewhere makes the next result read the stored entries again; so
+does a reference the attempt resolved only before the call started, since
+its value may have been rotated and typed through the API meanwhile). A
+value a program reads with `secret_get` is a plaintext read, like the
+model's own, and is hidden only if the chat also resolved it by reference.
+The timeline's copy of a program's call (its `agent.toolCall.output` event)
+is redacted; the program's own journal keeps the real result.
+The oversized-result store, the stored tool-output event, the history item
+and the model input all receive the same redacted bytes, produced once per
+call. A retained connector copy shown in the timeline is redacted when its
+event is built, so it can hide a value learned after the model got the
+result; it never shows more than the model got. The output a background
+command result carries is redacted from the joined text, so a value split
+across output chunks is replaced whole there.
+`secret_get`, the explicit plaintext read, is left as it is. Attempt tools
+are exempted by identity (server `opengeni`, tool `secret_get`), so a
+connector's tool of the same name is still redacted; the model-facing
+wrapper outside them skips the first-party name only to avoid scanning the
+same result twice.
+
+**Stored command output.** Command output stored for the chat
+(`sandbox.command.output.delta`, shown in the timeline) is redacted when it
+is stored once `OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED=true`. It
+is off by default for one release: a release without it rejects a replayed
+output frame that differs from its stored copy, so a stored redacted frame
+would stall its command's completion during a rolling deploy or after a
+rollback. Turn it on once every running release and the rollback floor
+include it. With it on, each output frame is matched on its own, so a
+replay of any frame stores the same text: a value split across two frames
+stays in both stored frames (the timeline shows it), while the agent's
+background command result, matched on the joined text, shows the marker.
+
+**Not covered.** Interactive terminal output (`terminal.pty.output.delta`),
+commands the API runs with streamed output, text inside screenshots and
+recordings, values only a child session resolved (its answer is matched
+against the parent's values), base64 of a larger file wrapped into lines
+where a line break falls inside the value's encoding, and the part of a value
+left at a cut: where a long result's head-and-tail window or a
+`command_read` page ends inside a value, neither piece is the whole value,
+so neither is hidden. A value a running command prints in two pieces
+on either side of the point where `exec_command` yields: the partial result
+returned at the yield shows the first piece (the redactor only holds
+fingerprints, so it cannot tell an unfinished value from other text), while
+later reads and the final result show the marker. These are mostly started
+by a person or need a deliberate split; rotate a value that leaked there, or
+remove it with the
+[scrub](#removing-secrets-from-stored-history).
+
+**Which values.** The attempt's resolvers add each value as it is delivered,
+in memory. Every resolution by a live attempt (the worker, the API's browser
+and computer typing, `run_on`) also stores entries in
+`session_secret_redactions`: a 128-bit HMAC of each matched text, keyed with
+a key derived from `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` and scoped to the
+workspace, the marker's label, and the length with two short keyed hashes
+(a 16-bit anchor of the first 8 characters and a 32-bit hash of the last 8)
+sealed with AES-256-GCM under another key derived from the same secret,
+bound to the row's HMAC and label. No value is stored, and no row helps
+recover or confirm one without the server key, which already decrypts the
+workspace's vault connections: unsealed, the short hashes of a short value
+could be solved from a dump. Without the key a reader still sees the
+labels, how many rows each value has (a rough length band) and whether two
+chats or items of the workspace used the same value. Each row names its key
+(`key_id`), so rows from before a key rotation are skipped rather than
+misread: after rotating `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY`, values an
+old chat resolved before the rotation are hidden again only once it
+resolves them again. A failed write of the rows never fails the use; it
+logs a warning that names no value, and that value is then hidden only by
+the process that resolved it. Rows are never changed; the runtime role may only read and add
+them, and a private chat's rows are visible only to those who can see the
+chat. An attempt starts reading them
+when it starts, and reads them again before a result while a call is running
+whose references its own resolver did not resolve (another process resolved
+them). Entries belong to one chat and leave with it; a fork copies them.
+Values used only in another chat are not matched. Without an encryption key
+nothing is stored, each process matches only the values it resolved itself,
+and the worker reports that at start.
+
+**Prompt cache.** The redaction is deterministic for a value set and only
+ever applies to a result as it is produced, so nothing already sent to a
+model changes and every replay sends the same bytes. Learning a new value
+changes only later results.
+
+**Speed.** One pass per text with an 8-character rolling hash. A candidate
+must match an anchor, a length and the tail hash before its HMAC is
+computed, so a common run (spaces, zeros) that shares an anchor costs no
+HMAC. On one core: about 6 ms per MiB of varied output with 50 saved values
+(258 matched texts), about 80 ms per MiB for output made entirely of runs
+that share anchors, and nothing at all when the chat has resolved no secret.
+Stored command output reads its entries and finds matches before it takes
+the chat's event-write lock.
+
+**Rollout.** The table is new, and a release that predates it never reads or
+writes it. A retry that stores a chunk again accepts the stored copy when it
+differs only where the session's saved values match (each run of
+overlapping matches the earlier writer knew replaced by one marker, the rest
+left as it is, so learning a value that contains or overlaps a known one
+later is fine), and rejects any other change. Only a
+stored copy holding a marker of values this process doesn't know (another
+key) is compared more loosely, as the same chunk with some text replaced by
+markers.
+
 ## Agent-visible content
 
 Opengeni never rewrites what an agent sees to hide secrets. These rules are
@@ -496,7 +667,10 @@ also in `AGENTS.md`:
    rewritten, re-masked or reordered later.
 2. Agent-visible content is never rewritten for secrecy: secrets flow by
    reference, delivery keeps values out of output, and leaks are removed by an
-   explicit operator scrub.
+   explicit operator scrub. The one exception is
+   [Secret values in tool output](#secret-values-in-tool-output): exact values
+   of saved secrets the session resolved are replaced in each tool result
+   once, as it is produced, before it is stored or sent.
 3. No heuristics that guess whether text is secret in the agent path.
 4. Protection may leave a field value out by standard markup; it never
    refuses an action the agent is authorized to take and never fails closed.
@@ -514,9 +688,12 @@ How secrets stay out of the chat instead:
 - Delivery keeps values out of output: environment files deleted by the same
   command, secret-file paths, and browser or desktop fills that type a value
   without echoing it.
-- What a tool returns is what the agent sees and what is stored. A command
-  that prints a secret puts that secret in the chat; rotate it, or remove it
-  with the [scrub](#removing-secrets-from-stored-history).
+- What a tool returns is what the agent sees and what is stored, with the
+  values of saved secrets the session resolved replaced by a marker
+  ([Secret values in tool output](#secret-values-in-tool-output)). Anything
+  else a command prints, such as a value that was never saved or one shorter
+  than 8 characters, stays in the chat; rotate it, or remove it with the
+  [scrub](#removing-secrets-from-stored-history).
 - Page reads leave out the values of fields that standard markup marks
   private: `type=password`, the `autocomplete` tokens `current-password`,
   `new-password`, `one-time-code` and `cc-*`, `type=hidden`, and the
@@ -549,6 +726,21 @@ workspace or task). The submitted value is written to a vault in the same
 transaction as the answer; the agent receives only the reference, username and
 vault name.
 
+- The card is a page of the app that shows it, not of the site the secret is
+  for, so it never asks a password manager to fill it: a stored login there
+  would be the app's own. The web value field is `autocomplete="new-password"`
+  (browsers never fill saved logins into it), the username is `off` and not
+  named like a username, and every field carries the 1Password, LastPass,
+  Bitwarden, Dashlane and Proton Pass opt-outs. The native card sets no
+  password or username content type. The card names the site from `website`
+  ("Your login for example.com") so the person knows whose login to type or
+  paste.
+- Save to lists the destinations this person can write as a visible choice,
+  each saying who can use the value, with the agent's `saveTo` preselected
+  and marked Suggested. Only the person changes it. Answering again for an
+  item name that already exists in the chosen vault saves a new version of
+  that item (the old value stays as `#previous`); a chat limited to its own
+  answers gets a new, suffixed item instead.
 - Only hosted vaults can be the target. Saving to Only me needs a signed-in
   human answering for their own turn. A verified external person using an
   embedding host's `asUser()` can do the same with `secrets:write`. This saves

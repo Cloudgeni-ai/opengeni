@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ListRow, RowList, type RowListSort } from "./list-row";
 import { LogoTile } from "./logo-tile";
 import { RelativeTime } from "./relative-time";
+import { SectionVariantProvider } from "./section-variant";
 
 beforeAll(() => {
   GlobalRegistrator.register();
@@ -256,9 +257,65 @@ describe("ListRow", () => {
     });
     expect(sizes).toEqual(["lg", "md", "sm"]);
   });
+
+  test("every list sits on the page without a box, in settings and catalogs alike", () => {
+    const frames = [
+      renderToStaticMarkup(
+        <SectionVariantProvider variant="group">
+          <RowList label="Workspaces" flush>
+            <ListRow title="Platform team" />
+          </RowList>
+        </SectionVariantProvider>,
+      ),
+      renderToStaticMarkup(
+        <RowList label="Agents" variant="catalog">
+          <ListRow title="Release helper" />
+        </RowList>,
+      ),
+      renderToStaticMarkup(
+        <RowList label="Automations" flush>
+          <ListRow title="Daily digest" />
+        </RowList>,
+      ),
+    ];
+    for (const html of frames) {
+      expect(html).not.toContain('data-frame="card"');
+      expect(html).not.toContain("border border-border");
+    }
+    // Flush lists line up the same way in settings and on app pages.
+    expect(frames[0]).toContain("-mx-3");
+    expect(frames[2]).toContain("-mx-3");
+  });
+
+  test("an embedder can still ask for a boxed list", () => {
+    const html = renderToStaticMarkup(
+      <RowList label="Agents" variant="catalog" card>
+        <ListRow title="Release helper" />
+      </RowList>,
+    );
+    expect(html).toContain('data-frame="card"');
+  });
 });
 
 describe("RowList table", () => {
+  test("just past the fold the title keeps room and the facts give way", () => {
+    const columns = [
+      { id: "kind", label: "Kind", width: 160 },
+      { id: "key", label: "Created by key", width: 140 },
+      { id: "spend", label: "Spend", width: 88, align: "end" as const },
+      { id: "turns", label: "Turns", width: 44, align: "end" as const },
+      { id: "region", label: "Region" },
+    ];
+    const html = renderToStaticMarkup(
+      <RowList variant="table" label="Workspaces" nameLabel="Workspace" columns={columns}>
+        <ListRow title="Platform team" cells={{ kind: "Team", key: "—", spend: "$0.00" }} />
+      </RowList>,
+    );
+    expect(html).toContain(
+      "--row-list-template:minmax(min(10rem,100%),1fr) minmax(80px,160px) minmax(70px,140px) minmax(56px,88px) minmax(44px,44px) minmax(66px,132px) minmax(2.5rem,auto)",
+    );
+  });
+
   test("sortable headers expose aria-sort and flip the direction", async () => {
     const changes: RowListSort[] = [];
     function Sortable() {

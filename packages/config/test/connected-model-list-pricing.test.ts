@@ -14,6 +14,9 @@ import {
   withOrganizationCompatibleProviders,
   withDirectModelProviders,
   withOrganizationDirectCatalogProvider,
+  withOrganizationDirectEmbeddingProvider,
+  configuredModels,
+  reviewedModelListPricing,
   workspaceModelKeyListPriceKnown,
 } from "../src";
 import { directModelConnectionSpec } from "@opengeni/contracts";
@@ -37,6 +40,68 @@ function azure(model: Record<string, unknown> = {}) {
     models: [{ upstreamModelId: DEPLOYMENT, ...model }],
   });
 }
+
+describe("organization embedding models", () => {
+  const models = [
+    { upstreamModelId: DEPLOYMENT },
+    {
+      upstreamModelId: "emb-large",
+      kind: "embedding" as const,
+      listPricingModelId: "text-embedding-3-large",
+    },
+  ];
+  const embeddingId = `${ORGANIZATION_AZURE_OPENAI_MODEL_ID_PREFIX}emb-large`;
+
+  test("are never offered as chat models", () => {
+    const ids = configuredModels(
+      withOrganizationAzureOpenAICredential(base(), "azure-org-key", {
+        endpoint: ENDPOINT,
+        models,
+      }),
+    ).map((model) => model.id);
+    expect(ids).toContain(MODEL_ID);
+    expect(ids).not.toContain(embeddingId);
+    expect(
+      configuredModels(
+        withOrganizationDirectCatalogProvider(base(), "azure_openai", {
+          endpoint: ENDPOINT,
+          models,
+        }),
+      ).map((model) => model.id),
+    ).not.toContain(embeddingId);
+  });
+
+  test("the embedding overlay carries only them, organization-funded and priced from their base model", () => {
+    const settings = withOrganizationDirectEmbeddingProvider(base(), "azure_openai", {
+      endpoint: ENDPOINT,
+      models,
+      apiKey: "azure-org-key",
+    });
+    const routed = configuredModels(settings).filter((model) =>
+      model.id.startsWith(ORGANIZATION_AZURE_OPENAI_MODEL_ID_PREFIX),
+    );
+    expect(routed.map((model) => model.id)).toEqual([embeddingId]);
+    expect(routed[0]).toMatchObject({
+      upstreamModelId: "emb-large",
+      billing: { upstreamPayer: "organization", metering: "external" },
+    });
+    expect(modelListPriceKnown(settings, embeddingId)).toBe(true);
+  });
+
+  test("text-embedding-3-large and -small have reviewed input-only list rates", () => {
+    expect(reviewedModelListPricing["text-embedding-3-large"]?.default).toMatchObject({
+      inputMicrosPerMillionTokens: 130_000,
+      outputMicrosPerMillionTokens: 0,
+    });
+    expect(reviewedModelListPricing["text-embedding-3-small"]?.default).toMatchObject({
+      inputMicrosPerMillionTokens: 20_000,
+      outputMicrosPerMillionTokens: 0,
+    });
+    expect(connectedModelPriceBasisFromReportedModel(base(), "text-embedding-3-large")).toBe(
+      "text-embedding-3-large",
+    );
+  });
+});
 
 describe("connected model list pricing", () => {
   test("an Azure deployment without a declared price stays unknown, never free", () => {

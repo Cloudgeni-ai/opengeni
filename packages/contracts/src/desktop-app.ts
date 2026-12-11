@@ -65,6 +65,7 @@ export const OAUTH_SIGN_IN_TO_FINISH_PATH = "/connect-continue";
 export const OAUTH_SIGN_IN_TO_FINISH_STEPS = [
   "/v1/integrations/oauth/callback",
   "/v1/integrations/provider-oauth/callback",
+  "/v1/integrations/github-personal/oauth/callback",
   "/v1/integrations/nango/connect",
 ] as const;
 

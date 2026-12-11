@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 // regenerated (scripts/generate-cua-desktop-tools.ts) and their byte and sha256
 // pins in scripts/check-public-repo-hygiene.ts updated: native calls are refused
 // when the worker's schema differs from the bundled one.
-export const cuaSourceRevision = "272995334d4beabe3432844f97b408796bb9a202";
+export const cuaSourceRevision = "9c4e39756cfedbbf3aedc029953498421844332e";
 const repository = "https://github.com/Cloudgeni-ai/cua.git";
 
 export async function buildCuaWorker(architecture: string): Promise<string> {
@@ -41,12 +41,19 @@ export async function buildCuaWorker(architecture: string): Promise<string> {
   ) {
     await run(["git", "init"]);
     await run(["git", "remote", "add", "origin", repository]);
+    // Only what the worker build reads: the rest of libs/cua holds test
+    // fixtures whose paths exceed Windows' path limit.
     await run([
       "git",
       "sparse-checkout",
       "set",
       "libs/cua-driver",
-      "libs/cua/crates",
+      "libs/cua/crates/cua-agent-setup",
+      "libs/cua/crates/cua-home",
+      "libs/cua/crates/cua-telemetry",
+      // Files cua-telemetry and cua-agent-setup embed at build time.
+      "libs/cua/crates/cua-teleport/src/ux",
+      "libs/cua/skills",
       "libs/images",
     ]);
     await run(["git", "fetch", "--depth=1", "origin", cuaSourceRevision]);

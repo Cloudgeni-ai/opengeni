@@ -48,7 +48,7 @@ test("the options menu picks the language, and says what the live transcript cos
     expect(live?.textContent).toBe("Live transcript");
     expect(live?.getAttribute("aria-checked")).toBe("true");
     expect(document.body.textContent).toContain(
-      "Shows rough text while you record. About $0.39 per hour.",
+      "Shows rough text while you record. About $0.39\u00a0per hour.",
     );
     await act(async () => languages[0]!.click());
     expect(picked).toEqual(["auto"]);

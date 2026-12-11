@@ -8,6 +8,7 @@ import {
   type RecordingTranscriptionProvider,
 } from "../../recording-transcription";
 import { TranscriptionServiceError } from "../../transcription";
+import { longProviderRequest } from "../../provider-request";
 import {
   deploymentTextModel,
   keytermsPrompt,
@@ -75,16 +76,19 @@ export function createOpenAiTranscriptionProvider(input: {
       }
       let response: Response;
       try {
-        response = await fetchImpl(`${input.baseUrl}/audio/transcriptions`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${input.apiKey}`,
-            // Observability only; the upstream API is not treated as idempotent.
-            "x-opengeni-request-id": requestId,
-          },
-          body: form,
-          ...(signal ? { signal } : {}),
-        });
+        response = await fetchImpl(
+          `${input.baseUrl}/audio/transcriptions`,
+          longProviderRequest({
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${input.apiKey}`,
+              // Observability only; the upstream API is not treated as idempotent.
+              "x-opengeni-request-id": requestId,
+            },
+            body: form,
+            ...(signal ? { signal } : {}),
+          }),
+        );
       } catch (error) {
         throw fetchError(error);
       }

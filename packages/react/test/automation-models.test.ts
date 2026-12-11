@@ -7,7 +7,9 @@ import {
   DEFAULT_EVENT_RUNS_PER_HOUR,
   EVENT_TRIGGER_TYPES_MAX,
   MAX_EVENT_RUNS_PER_HOUR,
+  automationEventsPatch,
   byteSizeLabel,
+  newAutomationDraft,
   createEventSourceRequest,
   deliveryEventsLabel,
   deliveryTitle,
@@ -17,6 +19,8 @@ import {
   eventConditionsLabel,
   eventSourceAddLabel,
   eventSourceChoiceOf,
+  eventSourceChoiceSecretIsOwn,
+  eventSourceChoices,
   eventSourceKindLabel,
   eventSourceProviderDomain,
   eventSourceStatusBadge,
@@ -26,12 +30,14 @@ import {
   eventTriggersInputFrom,
   eventTriggersShortLabel,
   eventTriggerWords,
+  eventTypeLabel,
   eventTypeIssue,
   eventTypesLabel,
   hasEventTriggerIssues,
   isEventSourceChoice,
   newEventConditionDraft,
   newEventTriggerDraft,
+  pastedWebhookSecretIssue,
   pastedWebhookSetup,
   sameEventTriggers,
   validateEventTriggers,
@@ -119,6 +125,19 @@ describe("event trigger drafts and requests", () => {
     });
   });
 
+  test("one run per subject and the quiet period round-trip, and turning them off is sent", () => {
+    const saved = { ...savedEvents, runPerSubject: true, quietSeconds: 120 };
+    const draft = eventTriggersDraftFrom(saved);
+    expect(eventTriggersInputFrom(draft)).toMatchObject({ runPerSubject: true, quietSeconds: 120 });
+    expect(
+      eventTriggersInputFrom({ ...draft, runPerSubject: false, quietSeconds: null }),
+    ).toMatchObject({ runPerSubject: false, quietSeconds: null });
+    // A new automation leaves them to the server's defaults.
+    const fresh = eventTriggersInputFrom(emptyEventTriggersDraft());
+    expect("runPerSubject" in fresh).toBe(false);
+    expect("quietSeconds" in fresh).toBe(false);
+  });
+
   test("MCP subscription settings are edited as JSON and sent only when filled in", () => {
     const trigger = newEventTriggerDraft(MCP_SOURCE_ID);
     trigger.eventTypes = ["order.created"];
@@ -148,6 +167,45 @@ describe("event trigger drafts and requests", () => {
         }),
       ),
     ).toBe(false);
+  });
+});
+
+describe("a new automation's first event", () => {
+  test("replaces a blank automation's default schedule once an event is picked", () => {
+    const initial = newAutomationDraft();
+    expect(initial.cadence).not.toBeNull();
+    const added = { ...emptyEventTriggersDraft(), triggers: [newEventTriggerDraft()] };
+    // Add an event alone keeps the schedule: nothing is picked yet.
+    expect(automationEventsPatch(initial, added, initial, true)).toEqual({ events: added });
+    const withAdded = { ...initial, events: added };
+    const events = {
+      ...added,
+      triggers: [{ ...added.triggers[0]!, eventTypes: ["recording.transcript.ready"] }],
+    };
+    expect(automationEventsPatch(withAdded, events, initial, true)).toEqual({
+      events,
+      cadence: null,
+    });
+    // Removing the event brings the schedule back.
+    const picked = { ...initial, cadence: null, events };
+    expect(automationEventsPatch(picked, emptyEventTriggersDraft(), initial, true)).toEqual({
+      events: emptyEventTriggersDraft(),
+      cadence: initial.cadence,
+    });
+    // A schedule the person changed, or a second event, keep what is there.
+    const changed = { ...withAdded, cadence: { ...initial.cadence! } };
+    expect(automationEventsPatch(changed, events, initial, true)).toEqual({ events });
+    const two = { ...events, triggers: [...events.triggers, newEventTriggerDraft()] };
+    expect(automationEventsPatch(picked, two, initial, true)).toEqual({ events: two });
+  });
+
+  test("keeps the schedule of a saved, duplicated or template automation", () => {
+    const initial = newAutomationDraft();
+    const events = {
+      ...emptyEventTriggersDraft(),
+      triggers: [{ ...newEventTriggerDraft(), eventTypes: ["turn.completed"] }],
+    };
+    expect(automationEventsPatch(initial, events, initial, false)).toEqual({ events });
   });
 });
 
@@ -190,7 +248,7 @@ describe("event trigger validation", () => {
     );
     expect(issues.triggers[mcp.key]?.eventTypes).toContain("listens to one event");
     expect(issues.triggers[many.key]?.eventTypes).toBe(
-      `Pick at most ${EVENT_TRIGGER_TYPES_MAX} events.`,
+      `Pick at most ${EVENT_TRIGGER_TYPES_MAX}\u00a0events.`,
     );
   });
 
@@ -236,6 +294,26 @@ describe("event trigger validation", () => {
     ).toBeUndefined();
   });
 
+  test("a quiet period is empty or a whole number of seconds within the limit", () => {
+    for (const quietSeconds of [-1, 1.5, 901, Number.NaN]) {
+      const issues = validateEventTriggers(
+        t,
+        { ...emptyEventTriggersDraft(), quietSeconds },
+        sources,
+      );
+      expect(issues.quietSeconds).toBe(
+        "Enter a whole number of seconds from 0 to 900, or leave it empty.",
+      );
+      expect(hasEventTriggerIssues(issues)).toBe(true);
+    }
+    for (const quietSeconds of [null, undefined, 0, 120, 900]) {
+      expect(
+        validateEventTriggers(t, { ...emptyEventTriggersDraft(), quietSeconds }, sources)
+          .quietSeconds,
+      ).toBeUndefined();
+    }
+  });
+
   test("event types have no spaces and a bounded length", () => {
     expect(eventTypeIssue(t, "")).toBe("Enter an event type.");
     expect(eventTypeIssue(t, "pull request")).toBe("Event types have no spaces.");
@@ -248,10 +326,41 @@ describe("event trigger words", () => {
   test("types read as a short phrase with wildcards spelled out", () => {
     expect(eventTypesLabel(t, [])).toBe("No events picked");
     expect(eventTypesLabel(t, ["*"])).toBe("Every event");
-    expect(eventTypesLabel(t, ["pull_request.*", "issues.opened"])).toBe(
-      "Every pull_request event or issues.opened",
+    expect(eventTypesLabel(t, ["pull_request.*", "issues.opened"], { kind: "github" })).toBe(
+      "Every pull request event or issue opened",
     );
-    expect(eventTypesLabel(t, ["a", "b", "c"])).toBe("a and 2 more");
+    expect(eventTypesLabel(t, ["a", "b", "c"])).toBe("A and 2\u00a0more");
+  });
+
+  test("types read as what happened, never as the raw type", () => {
+    const workspace = { kind: "workspace" };
+    expect(eventTypesLabel(t, ["recording.transcript.ready"], workspace)).toBe(
+      "Meeting transcript ready",
+    );
+    expect(eventTypesLabel(t, ["turn.completed", "app.record.added"], workspace)).toBe(
+      "Chat finished or app record added",
+    );
+    // Without a source that names it, a type reads as its words.
+    expect(eventTypesLabel(t, ["deployment_status.created"])).toBe("Deployment status created");
+    expect(eventTypesLabel(t, ["nodeKeyExpired"])).toBe("Node key expired");
+    // A Linear webhook names Linear's types; a hand-written one doesn't borrow GitHub's.
+    expect(
+      eventTypesLabel(t, ["Issue.create"], {
+        kind: "webhook",
+        adapter: "custom",
+        format: { preset: "linear" },
+      }),
+    ).toBe("Issue created");
+    expect(eventTypesLabel(t, ["push"], { kind: "webhook", adapter: "standard" })).toBe("Push");
+  });
+
+  test("acronyms keep their case mid-sentence, and a meeting wildcard says meeting", () => {
+    expect(eventTypesLabel(t, ["deploy.done", "PR.opened"])).toBe("Deploy done or PR opened");
+    expect(eventTypesLabel(t, ["deploy.done", "API.*"])).toBe("Deploy done or every API event");
+    expect(eventTypesLabel(t, ["recording.*"], { kind: "workspace" })).toBe("Every meeting event");
+    expect(eventTypesLabel(t, ["check_run.completed", "PR.opened"], null, { quoted: true })).toBe(
+      "“Check run completed” or “PR opened”",
+    );
   });
 
   test("conditions read as one only-when clause", () => {
@@ -263,7 +372,7 @@ describe("event trigger words", () => {
       "only when data.assignee is not set",
     );
     expect(eventConditionsLabel(t, savedEvents.triggers[0]!.conditions)).toBe(
-      "only when 4 conditions hold",
+      "only when 4\u00a0conditions hold",
     );
   });
 
@@ -271,13 +380,13 @@ describe("event trigger words", () => {
     const hidden = { sourceId: "hidden", eventTypes: ["push"], conditions: [] };
     expect(eventTriggerWords(t, hidden, sources)).toEqual({
       source: "A source you can't see",
-      events: "push",
+      events: "Push",
       conditions: null,
-      short: "push from a source you can't see",
+      short: "Push from a source you can't see",
     });
     expect(eventTriggersShortLabel(t, [], sources)).toBeNull();
     expect(eventTriggersShortLabel(t, [savedEvents.triggers[0]!, hidden], sources)).toBe(
-      "pull_request.opened or pull_request.reopened from Acme GitHub · 1 more",
+      "Pull request opened or pull request reopened from Acme GitHub · 1\u00a0more",
     );
   });
 
@@ -364,6 +473,83 @@ describe("event sources", () => {
     expect(isEventSourceChoice("sentry")).toBe(true);
     expect(isEventSourceChoice("tailscale")).toBe(true);
     expect(isEventSourceChoice("zapier")).toBe(false);
+  });
+
+  test("Azure Monitor is a webhook picked by name, whose secret is the person's own", () => {
+    const azureMonitor = {
+      kind: "webhook" as const,
+      adapter: "custom" as const,
+      format: { preset: "azure-monitor" },
+    };
+    expect(isEventSourceChoice("azure-monitor")).toBe(true);
+    expect(eventSourceChoices(t).map((choice) => choice.choice)).toContain("azure-monitor");
+    expect(eventSourceChoiceOf(azureMonitor)).toBe("azure-monitor");
+    expect(eventSourceKindLabel(t, azureMonitor)).toBe("Azure Monitor webhook");
+    expect(eventSourceProviderDomain(azureMonitor)).toBe("azure.microsoft.com");
+    expect(eventSourceAddLabel(t, "azure-monitor")).toBe("Add Azure Monitor");
+    expect(eventSourceSubjectOfChoice(t, "azure-monitor")).toEqual({
+      kind: "webhook",
+      adapter: "custom",
+      format: { preset: "azure-monitor" },
+      name: "Azure Monitor",
+      mcp: null,
+    });
+    // Its event types read as words.
+    expect(eventTypeLabel(t, "Fired", azureMonitor)).toBe("Alert fired");
+    expect(eventTypeLabel(t, "Resolved", azureMonitor)).toBe("Alert resolved");
+    // An action group can't sign, so no secret is ever shown to paste back.
+    expect(eventSourceChoiceSecretIsOwn("azure-monitor")).toBe(true);
+    for (const choice of ["linear", "sentry", "tailscale", "webhook", "github"] as const) {
+      expect(eventSourceChoiceSecretIsOwn(choice)).toBe(false);
+    }
+    expect(pastedWebhookSetup(t, azureMonitor)).toEqual({
+      app: "Azure Monitor",
+      secretName: "secret",
+      urlStep:
+        "In the Azure portal, open Monitor, then Alerts, then Action groups. Add a Webhook action with this URL, with ?token= and a long random secret added at the end, and turn on the common alert schema.",
+      secretStep:
+        "Azure Monitor can't sign its deliveries, so the URL carries a secret instead. Paste the secret you added to the URL, at least 24 letters and digits.",
+      ownSecret: true,
+    });
+    expect(
+      createEventSourceRequest(t, { choice: "azure-monitor", name: "", visibility: "workspace" }),
+    ).toEqual({
+      kind: "webhook",
+      adapter: "custom",
+      name: "Azure Monitor",
+      visibility: "workspace",
+      format: WEBHOOK_FORMAT_PRESETS["azure-monitor"],
+    });
+    // The console forms ask for as many characters as the server keeps.
+    const azureSetup = pastedWebhookSetup(t, azureMonitor)!;
+    expect(pastedWebhookSecretIssue("a".repeat(23), azureSetup)).toBe(
+      "Paste the secret you added to the URL, at least 24 letters and digits.",
+    );
+    expect(pastedWebhookSecretIssue("a".repeat(24), azureSetup)).toBeUndefined();
+    // A source whose saved format renames the query parameter says that name.
+    expect(
+      pastedWebhookSetup(t, {
+        ...azureMonitor,
+        format: {
+          preset: "azure-monitor",
+          signature: { scheme: "url_token", parameter: "key" },
+        },
+      })?.urlStep,
+    ).toBe(
+      "In the Azure portal, open Monitor, then Alerts, then Action groups. Add a Webhook action with this URL, with ?key= and a long random secret added at the end, and turn on the common alert schema.",
+    );
+    // Another app's hand-written format that can't sign says the same.
+    expect(
+      pastedWebhookSetup(t, {
+        kind: "webhook",
+        adapter: "custom",
+        format: { signature: { scheme: "url_token", parameter: "key" } },
+      }),
+    ).toMatchObject({ app: "the app", ownSecret: true });
+    expect(
+      pastedWebhookSetup(t, { kind: "webhook", adapter: "custom", format: { preset: "linear" } })
+        ?.ownSecret,
+    ).toBeUndefined();
   });
 
   test("a healthy source shows no badge; a held one says why", () => {
@@ -556,28 +742,37 @@ describe("event sources", () => {
 
   test("deliveries, sizes and actors read in plain words", () => {
     expect(deliveryEventsLabel(t, { eventIds: [] })).toBe("No events");
-    expect(deliveryEventsLabel(t, { eventIds: ["a"] })).toBe("1 event");
-    expect(deliveryEventsLabel(t, { eventIds: ["a", "b"] })).toBe("2 events");
+    expect(deliveryEventsLabel(t, { eventIds: ["a"] })).toBe("1\u00a0event");
+    expect(deliveryEventsLabel(t, { eventIds: ["a", "b"] })).toBe("2\u00a0events");
     expect(deliveryTitle(t, { eventIds: [], eventTypes: [] })).toBe("No events");
-    expect(deliveryTitle(t, { eventIds: ["a"], eventTypes: ["push"] })).toBe("push");
+    const github = { kind: "github" };
+    expect(deliveryTitle(t, { eventIds: ["a"], eventTypes: ["push"] }, github)).toBe(
+      "Commits pushed",
+    );
     expect(
-      deliveryTitle(t, {
-        eventIds: ["a", "b"],
-        eventTypes: ["issues.opened", "issue_comment.created"],
-      }),
-    ).toBe("issues.opened and issue_comment.created");
+      deliveryTitle(
+        t,
+        { eventIds: ["a", "b"], eventTypes: ["issues.opened", "issue_comment.created"] },
+        github,
+      ),
+    ).toBe("Issue opened and comment on an issue or pull request");
     expect(
-      deliveryTitle(t, {
-        eventIds: ["a", "b", "c"],
-        eventTypes: ["push", "check_run.completed", "release.published"],
-      }),
-    ).toBe("push and 2 more");
+      deliveryTitle(
+        t,
+        {
+          eventIds: ["a", "b", "c"],
+          eventTypes: ["push", "check_run.completed", "release.published"],
+        },
+        github,
+      ),
+    ).toBe("Commits pushed and 2\u00a0more");
+    expect(deliveryTitle(t, { eventIds: ["a"], eventTypes: ["push"] })).toBe("Push");
     // A server that does not name the types still gets a count.
-    expect(deliveryTitle(t, { eventIds: ["a", "b"] })).toBe("2 events");
-    expect(byteSizeLabel(t, 512)).toBe("512 B");
-    expect(byteSizeLabel(t, 1536)).toBe("1.5 KB");
-    expect(byteSizeLabel(t, 20 * 1024)).toBe("20 KB");
-    expect(byteSizeLabel(t, 3 * 1024 * 1024)).toBe("3.0 MB");
+    expect(deliveryTitle(t, { eventIds: ["a", "b"] })).toBe("2\u00a0events");
+    expect(byteSizeLabel(t, 512)).toBe("512\u00a0B");
+    expect(byteSizeLabel(t, 1536)).toBe("1.5\u00a0KB");
+    expect(byteSizeLabel(t, 20 * 1024)).toBe("20\u00a0KB");
+    expect(byteSizeLabel(t, 3 * 1024 * 1024)).toBe("3.0\u00a0MB");
     expect(eventActorLabel(t, { kind: "opengeni", name: null })).toBe("Opengeni");
     expect(eventActorLabel(t, { kind: "opengeni", name: "Reviewer" })).toBe("Reviewer (Opengeni)");
     expect(eventActorLabel(t, { kind: "bot", name: "dependabot" })).toBe("dependabot (bot)");

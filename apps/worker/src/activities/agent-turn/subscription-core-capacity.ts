@@ -33,8 +33,13 @@ import {
   subscriptionCoreLeaseBusyFailure,
 } from "./codex-core-errors";
 import type { CoreSubscriptionTurnLease } from "./credential-leases";
+import type { RunAgentTurnResult } from "../types";
 import type { SubscriptionCoreTurn } from "./turn-context";
-import { reconcileCoreCapacityWait, type CoreWaitBinding } from "../subscription-core-codex-waits";
+import {
+  reconcileCoreCapacityWait,
+  type CapacityWaitBinding,
+  type CoreWaitBinding,
+} from "../subscription-core-codex-waits";
 import {
   subscriptionCapacityArmingDiagnostic,
   subscriptionCapacityArmingFailure,
@@ -101,6 +106,27 @@ export function isCoreSourceDisconnectedError(error: unknown): boolean {
   for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
     if ((current as { code?: unknown }).code === "subscription_core_source_disconnected")
       return true;
+    current = current.cause;
+  }
+  return false;
+}
+
+const CORE_SOURCE_LIFECYCLE_CODES = new Set([
+  "subscription_core_source_disconnected",
+  "subscription_core_source_unavailable",
+]);
+
+/**
+ * Whether an error (or a cause up to eight deep) is a core source state met
+ * at the pre-dispatch fence, of any provider: a graceful disconnect or a
+ * health quarantine. Both re-place the same turn, so callers that rethrow
+ * for recovery treat them alike.
+ */
+export function isCoreSourceLifecycleError(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && CORE_SOURCE_LIFECYCLE_CODES.has(code)) return true;
     current = current.cause;
   }
   return false;
@@ -392,6 +418,47 @@ export async function parkCoreSubscriptionTurn(
   waits: CoreWaitBinding,
   displayName: string,
 ): Promise<CapacityPhaseOutcome> {
+  return await parkProviderCapacityTurn(
+    deps,
+    wait,
+    waits,
+    subscriptionCoreCapacityWaitPayload(
+      wait.reason,
+      wait.earliestResetAt,
+      displayName,
+      wait.waitAccount,
+    ),
+  );
+}
+
+type ParkCapacityDeps = Pick<
+  CapacityPhaseDeps,
+  | "input"
+  | "db"
+  | "bus"
+  | "settings"
+  | "control"
+  | "attempt"
+  | "claimedResult"
+  | "acknowledgeLostAttemptOwnership"
+  | "observability"
+  | "wakeSessionWorkflow"
+  | "signalCodexCapacityWorkflow"
+> & {
+  eventing: { settle: CapacityPhaseDeps["eventing"]["settle"] };
+  session: Pick<CapacityPhaseDeps["session"], "parentSessionId">;
+};
+
+/** Both placement and a definitive billing refusal park the same logical turn. */
+export async function parkProviderCapacityTurn(
+  deps: ParkCapacityDeps,
+  wait: Pick<
+    WaitPlacement,
+    "reason" | "earliestResetAt" | "healthRetryAt" | "waitAccount" | "candidateProviders"
+  >,
+  waits: CapacityWaitBinding,
+  failurePayload: Record<string, unknown>,
+): Promise<{ exit: RunAgentTurnResult }> {
   const {
     input,
     db,
@@ -422,12 +489,7 @@ export async function parkCoreSubscriptionTurn(
       ...(wait.candidateProviders !== undefined
         ? { candidateProviders: wait.candidateProviders }
         : {}),
-      failurePayload: subscriptionCoreCapacityWaitPayload(
-        wait.reason,
-        wait.earliestResetAt,
-        displayName,
-        wait.waitAccount,
-      ),
+      failurePayload,
     });
   } catch (error) {
     // Connectivity failures may hide a committed waiter: recover this exact

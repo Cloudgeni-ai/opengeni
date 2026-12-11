@@ -58,7 +58,7 @@ describe("organization workspace administration in Chromium", () => {
   }, 30_000);
 
   test("uses named roles, exact CAS requests, legacy custom access, and destructive confirms", async () => {
-    // People: one list, you first, invitations as rows.
+    // Members: one list, you first, invitations as rows.
     const people = page.getByRole("list", { name: "People in Acme Engineering" });
     await people.getByText("Ada Member", { exact: true }).waitFor();
     // The sole owner has no row actions; their page says why the role is locked.
@@ -77,7 +77,7 @@ describe("organization workspace administration in Chromium", () => {
       .waitFor();
     const ownerRoles = page.getByRole("radiogroup", { name: "Organization role" });
     expect(await ownerRoles.getByRole("radio", { name: /^Admin/ }).isDisabled()).toBe(true);
-    await page.getByRole("button", { name: "People", exact: true }).click();
+    await page.getByRole("button", { name: "Members", exact: true }).click();
     await people.waitFor();
 
     // Delivery outcomes: both unknown outcomes are shown, only the safe one can be resent.
@@ -104,7 +104,7 @@ describe("organization workspace administration in Chromium", () => {
       .getByText("Sent a new invitation to retry-member@example.test", { exact: true })
       .waitFor();
     await people
-      .getByText(/^Invited · expires in \d+ days$/)
+      .getByText(/^Invited · expires in \d+\sdays$/)
       // The status sits in the status column on wide lists and in the meta line on narrow ones.
       .filter({ visible: true })
       .first()
@@ -197,7 +197,7 @@ describe("organization workspace administration in Chromium", () => {
     // Removing a person from the organization is a typed destructive confirm, and
     // their page states the Personal workspace boundary.
     await page.getByRole("button", { name: "Workspaces", exact: true }).click();
-    await page.getByRole("button", { name: "People", exact: true }).click();
+    await page.getByRole("button", { name: "Members", exact: true }).click();
     await page.getByRole("button", { name: "Ada Member", exact: true }).click();
     await page.getByRole("heading", { name: "Ada Member", exact: true }).waitFor();
     await page
@@ -271,7 +271,7 @@ describe("organization workspace administration in Chromium", () => {
     const people = page.getByRole("list", { name: "People in Acme Engineering" });
     await people.getByText("new-member@example.test", { exact: true }).waitFor();
     await people
-      .getByText(/^Invited · expires in \d+ days$/)
+      .getByText(/^Invited · expires in \d+\sdays$/)
       // The status sits in the status column on wide lists and in the meta line on narrow ones.
       .filter({ visible: true })
       .first()

@@ -82,11 +82,14 @@ const PYTHON_SESSION_EXEC =
   'import os,sys; os.setsid(); s=os.environ.get("OPENGENI_SYSTEM_SHELL") or "/bin/sh"; os.execv(s, [s, "-c", sys.argv[1]])';
 const TURN_PROVIDER_YIELD_SLICE_MS = 250;
 const TURN_DEFAULT_MODEL_WAIT_MS = 10_000;
-const TURN_MAX_MODEL_WAIT_MS = 30_000;
 /**
- * Cut polling (settings.experimentCutPolling, on by default, kill
- * switch `OPENGENI_EXPERIMENT_CUT_POLLING=false`): honor the model's requested
- * foreground wait up to this ceiling instead of the 30-second cap.
+ * The ordinary window: a wait longer than this returns once output produced
+ * during the call has gone quiet (CUT_POLLING_OUTPUT_QUIET_MS).
+ */
+const TURN_ORDINARY_MODEL_WAIT_MS = 30_000;
+/**
+ * Cut polling: honor the model's requested foreground wait up to this ceiling
+ * instead of a 30-second cap.
  * Models request 60-300 s for builds and test suites; the silent 30-second cap
  * turned each such command into repeated empty `write_stdin` polls, each a
  * full-context model request. The wait still returns on exit and stays
@@ -96,7 +99,7 @@ const TURN_MAX_MODEL_WAIT_MS = 30_000;
  */
 const CUT_POLLING_MAX_MODEL_WAIT_MS = 240_000;
 /**
- * Finish floor (part of cut polling): an `exec_command` without a TTY that the
+ * Finish floor: an `exec_command` without a TTY that the
  * model did not explicitly background waits at least this long for its exit,
  * however short a wait it asked for, and still returns the moment it exits.
  * Models often ask for a wait of a second or less and then poll the
@@ -112,7 +115,7 @@ const CUT_POLLING_MAX_MODEL_WAIT_MS = 240_000;
  */
 export const COMMAND_FINISH_FLOOR_MS = 60_000;
 /**
- * With cut polling a long wait must not hold a dev server, watcher, tail or
+ * A long wait must not hold a dev server, watcher, tail or
  * REPL for minutes after it printed what the model needs. Once the ordinary
  * (30-second) window has passed, a command that produced output during this
  * call and then stayed quiet this long returns control. The 30-second floor
@@ -499,11 +502,20 @@ function cappedYield(value: unknown, cap: number): number {
     : cap;
 }
 
-export function modelWaitMs(value: unknown, cutPolling: boolean): number {
-  const max = cutPolling ? CUT_POLLING_MAX_MODEL_WAIT_MS : TURN_MAX_MODEL_WAIT_MS;
+function boundedModelWaitMs(value: unknown, max: number): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0
     ? Math.min(value, max)
     : TURN_DEFAULT_MODEL_WAIT_MS;
+}
+
+/** The model's requested foreground wait, capped at CUT_POLLING_MAX_MODEL_WAIT_MS. */
+export function modelWaitMs(value: unknown): number {
+  return boundedModelWaitMs(value, CUT_POLLING_MAX_MODEL_WAIT_MS);
+}
+
+/** The requested wait within the ordinary window. */
+function ordinaryWaitMs(value: unknown): number {
+  return boundedModelWaitMs(value, TURN_ORDINARY_MODEL_WAIT_MS);
 }
 
 // oxlint-disable-next-line no-control-regex
@@ -526,37 +538,33 @@ export function looksLikeInputPrompt(output: string): boolean {
 /** Model-facing foreground wait for one exec/read call. */
 function foregroundWait(
   value: unknown,
-  cutPolling: boolean,
   options: { finishFloor?: boolean } = {},
-): { waitMs: number; quietReturnAfterMs?: number } {
-  if (!cutPolling) return { waitMs: modelWaitMs(value, false) };
+): { waitMs: number; quietReturnAfterMs: number } {
   if (options.finishFloor === true) {
-    const requested = modelWaitMs(value, true);
+    const requested = modelWaitMs(value);
     const waitMs = Math.max(requested, COMMAND_FINISH_FLOOR_MS);
     // A wait the model itself asked to make longer than the ordinary window
     // keeps its ordinary quiet return; only a raised short wait delays it to
     // the floor.
-    return requested > TURN_MAX_MODEL_WAIT_MS
-      ? { waitMs, quietReturnAfterMs: modelWaitMs(value, false) }
+    return requested > TURN_ORDINARY_MODEL_WAIT_MS
+      ? { waitMs, quietReturnAfterMs: ordinaryWaitMs(value) }
       : { waitMs, quietReturnAfterMs: COMMAND_FINISH_FLOOR_MS };
   }
-  return { waitMs: modelWaitMs(value, true), quietReturnAfterMs: modelWaitMs(value, false) };
+  return { waitMs: modelWaitMs(value), quietReturnAfterMs: ordinaryWaitMs(value) };
 }
 
 /**
- * The model-facing wait of one `exec_command` call. With the finish floor on
- * (`finishFloor`, set only where the model is offered `background`), a command
- * without a TTY that is not explicitly backgrounded waits at least
- * COMMAND_FINISH_FLOOR_MS; `tty: true` and `background: true` keep the
- * requested wait.
+ * The model-facing wait of one `exec_command` call. A command without a TTY
+ * that is not explicitly backgrounded waits at least COMMAND_FINISH_FLOOR_MS;
+ * `tty: true` and `background: true` keep the requested wait.
  */
-export function execCommandForegroundWait(
-  args: { yield_time_ms?: unknown; tty?: unknown; background?: unknown },
-  cutPolling: boolean,
-  finishFloor: boolean,
-): { waitMs: number; quietReturnAfterMs?: number } {
-  return foregroundWait(args.yield_time_ms, cutPolling, {
-    finishFloor: finishFloor && args.tty === false && args.background !== true,
+export function execCommandForegroundWait(args: {
+  yield_time_ms?: unknown;
+  tty?: unknown;
+  background?: unknown;
+}): { waitMs: number; quietReturnAfterMs: number } {
+  return foregroundWait(args.yield_time_ms, {
+    finishFloor: args.tty === false && args.background !== true,
   });
 }
 
@@ -1319,8 +1327,6 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
   private drainPromise: Promise<void> | null = null;
   private readonly signal: AbortSignal | undefined;
   private readonly onAbort = (): void => this.cancel(this.signal?.reason);
-  private readonly cutPolling: boolean;
-  private readonly finishFloor: boolean;
   private readonly shellMarkerDirectory: string;
   private readonly secretResolver: SecretResolver | null;
   /** Keeps values this attempt delivers out of git commits and pushes. */
@@ -1334,8 +1340,6 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
     this.signal = signal;
     const temporaryDirectory = options.sandboxTemporaryDirectory || "/tmp";
     this.shellMarkerDirectory = posix.join(temporaryDirectory, "opengeni-turn-shell");
-    this.cutPolling = options.cutPolling === true;
-    this.finishFloor = this.cutPolling && options.finishFloor === true;
     const resolver = options.secretResolver ?? null;
     this.leakGuard = resolver
       ? new SecretLeakGuard(
@@ -2011,7 +2015,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
     }
     // `background` only selects this call's model-facing wait; no inner layer
     // reads it, so it is removed before the arguments are forwarded.
-    const execWait = execCommandForegroundWait(parsed, this.cutPolling, this.finishFloor);
+    const execWait = execCommandForegroundWait(parsed);
     const backgroundArgumentPresent = Object.hasOwn(parsed, "background");
     delete parsed.background;
     const token = crypto.randomUUID();
@@ -2081,9 +2085,11 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       wrappedCommand ?? commandText,
     );
     // A remote operation waits in the provider for its own yield, so it is
-    // sent the effective wait: a finish floor, or the ordinary cap when cut
-    // polling is off. Connected Machines cap it at the floor and end it early
-    // for a Steer (yieldExecCommand); OpenSandbox has no early yield yet.
+    // sent the effective wait: the larger of the requested wait and the
+    // 60-second finish floor for a non-TTY foreground call, otherwise the
+    // requested wait; requests are capped at 4 minutes.
+    // Connected Machines cap it at the floor and end it early for a Steer
+    // (yieldExecCommand); OpenSandbox has no early yield yet.
     const remoteYieldMs = parsed.yield_time_ms === execWait.waitMs ? null : execWait.waitMs;
     const cancellableInput = useRemoteOpCancellation
       ? commandText === parsed.cmd && !backgroundArgumentPresent && remoteYieldMs === null
@@ -2431,7 +2437,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
                   initialOutput: output,
                   ...(initialObservationFailure ? { initialObservationFailure } : {}),
                   startedAt,
-                  ...foregroundWait(parsed?.yield_time_ms, this.cutPolling),
+                  ...foregroundWait(parsed?.yield_time_ms),
                   maxOutputTokens:
                     typeof parsed?.max_output_tokens === "number"
                       ? parsed.max_output_tokens
@@ -2527,7 +2533,7 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
     startedAt: number;
     waitMs: number;
     /**
-     * Cut polling only: after this much of the wait, return once output produced
+     * After this much of the wait, return once output produced
      * during this call has gone quiet (see CUT_POLLING_OUTPUT_QUIET_MS).
      */
     quietReturnAfterMs?: number;
@@ -3522,19 +3528,6 @@ export type TurnToolCancellationControllerOptions = {
    * Resolve once so launch, reads and cancellation retain the same literal
    * marker identity even if the environment changes later. */
   sandboxTemporaryDirectory?: string;
-  /**
-   * Honor long model-requested foreground waits (settings.experimentCutPolling,
-   * OPENGENI_EXPERIMENT_CUT_POLLING; on by default in production settings).
-   * Omitted means the ordinary 30-second cap.
-   */
-  cutPolling?: boolean;
-  /**
-   * With cut polling, wait at least COMMAND_FINISH_FLOOR_MS for an
-   * `exec_command` without a TTY or `background: true`. Set only where the
-   * model's `exec_command` schema offers `background` and describes the floor
-   * (the lean schema), so the model always has a way to keep a short wait.
-   */
-  finishFloor?: boolean;
   /**
    * The attempt's secret resolver. Commands, stdin, patches and image paths
    * holding `{{secret:…}}` / `{{secretfile:…}}` references are resolved below

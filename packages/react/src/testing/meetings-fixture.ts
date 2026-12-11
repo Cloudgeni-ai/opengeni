@@ -4,8 +4,10 @@
  * and models. Edits apply to the fixture so naming and moving work.
  */
 import type {
+  CreateRecordingImageRequest,
   ListRecordingModelsResponse,
   Recording,
+  RecordingImage,
   RecordingLiveSegment,
   RecordingNote,
   RecordingNoteKind,
@@ -270,6 +272,17 @@ export function createMeetingsFixture(
      * anyone else in this workspace, read only.
      */
     sharedFromPersonal?: boolean;
+    /**
+     * The ready meeting was imported as a text transcript: no tracks or
+     * audio, a version marked `import`/`text`, and each speaker named as the
+     * transcript gave it (`imported:1`, `imported:2`, …).
+     */
+    imported?: boolean;
+    /**
+     * Nothing was said in the ready meeting: its transcript is complete with
+     * no segments, so no notes were written.
+     */
+    silent?: boolean;
   } = {},
 ): MeetingsFixture {
   const readyId = "5f2d1c4b-0a9e-4d8c-b7f6-e5d4c3b2a190";
@@ -320,6 +333,7 @@ export function createMeetingsFixture(
       edited: false,
     };
   });
+  if (options.silent) segments = [];
   const readyDuration = 152_000;
   const ready = recording(readyId, "Weekly product sync", minutes(55), readyDuration, {
     visibility: "workspace",
@@ -328,6 +342,45 @@ export function createMeetingsFixture(
       segmentCount: segments.length,
     }),
   });
+  // An imported transcript's speakers are labelled in order of first
+  // appearance and named as the transcript gave them.
+  const importedLabels = new Map([
+    ["track-0", "imported:1"],
+    ["speaker_0", "imported:2"],
+    ["speaker_1", "imported:3"],
+    ["speaker_2", "imported:4"],
+  ]);
+  const importedNames = ["Ingrid Solberg", "Tomas Eriksen", "Sam Okafor", "Lea Haugen"];
+  let notesBody = SUMMARY_NOTES;
+  if (options.imported) {
+    speakers = importedNames.map((name, index) => ({
+      label: `imported:${index + 1}`,
+      name,
+      personId: null,
+      source: "confirmed",
+      confidence: null,
+    }));
+    segments = segments.map((segment) => ({
+      ...segment,
+      trackNumber: null,
+      speakerLabel: importedLabels.get(segment.speakerLabel ?? "") ?? null,
+    }));
+    for (const [label, imported] of importedLabels) {
+      notesBody = notesBody.replaceAll(`(speaker:${label})`, `(speaker:${imported})`);
+    }
+    Object.assign(ready, {
+      tracks: [],
+      transcript: version(readyId, 1, "complete", {
+        providerId: "import",
+        model: "text",
+        options: { language: "en" },
+        diarized: false,
+        diarization: "none",
+        audioMilliseconds: readyDuration,
+        segmentCount: segments.length,
+      }),
+    } satisfies Partial<Recording>);
+  }
   const reruns = new Map<string, RecordingTranscriptVersion[]>();
   let recordings: Recording[] =
     options.state === "empty"
@@ -576,12 +629,45 @@ export function createMeetingsFixture(
         },
         {
           kind: "notes",
-          body: SUMMARY_NOTES,
+          body: notesBody,
           revision: 1,
           updatedAt: iso(minutes(36)),
           updatedBy: { subjectId: ME, sessionId: "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f" },
         },
       ],
+    ],
+  ]);
+  if (options.silent) notes.set(readyId, []);
+  // Two screenshots pinned to moments of the ready meeting, taken with the
+  // desktop shortcut while it was discussed.
+  const images = new Map<string, RecordingImage[]>([
+    [
+      readyId,
+      options.silent
+        ? []
+        : [
+            fixtureImage(
+              "9b1f7c2e-3d4a-4b5c-8d6e-7f8091a2b3c4",
+              31_000,
+              minutes(54),
+              {
+                app: "Arc",
+                title: "Session replay · Onboarding, first run",
+                url: "https://analytics.example.com/replays/onboarding",
+              },
+              screenshotSvg("Session replay", "#4f7cff"),
+            ),
+            fixtureImage(
+              "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+              99_000,
+              minutes(52),
+              {
+                app: "Figma",
+                title: "Pricing page · Annual plan",
+              },
+              screenshotSvg("Pricing", "#16a34a"),
+            ),
+          ],
     ],
   ]);
   if (options.sharedFromPersonal) {
@@ -775,7 +861,8 @@ export function createMeetingsFixture(
     },
     listRecordingModels: async () => await delay(models),
     listRecordingNotes: async (_workspaceId: string, id: string) =>
-      await delay({ notes: notes.get(id) ?? [] }),
+      // Notes are written automatically; the fixture's notes are already written, so no chat runs.
+      await delay({ notes: notes.get(id) ?? [], summary: { automatic: true, chat: null } }),
     saveRecordingNote: async (
       _workspaceId: string,
       id: string,
@@ -793,6 +880,46 @@ export function createMeetingsFixture(
       };
       notes.set(id, [...current.filter((note) => note.kind !== kind), saved]);
       return await delay(saved);
+    },
+    listRecordingImages: async (_workspaceId: string, id: string) =>
+      await delay({ images: images.get(id) ?? [] }),
+    // The fixture keeps no bytes: an added picture shows as a placeholder.
+    createRecordingImage: async (
+      _workspaceId: string,
+      id: string,
+      request: CreateRecordingImageRequest,
+    ) => {
+      const added = {
+        ...fixtureImage(
+          request.imageId,
+          request.positionMilliseconds,
+          0,
+          request.context ?? null,
+          screenshotSvg("Added picture", "#a855f7"),
+        ),
+        source: request.source,
+        width: request.width ?? 1440,
+        height: request.height ?? 900,
+      };
+      images.set(
+        id,
+        [...(images.get(id) ?? []).filter((image) => image.id !== added.id), added].sort(
+          (a, b) => a.positionMilliseconds - b.positionMilliseconds,
+        ),
+      );
+      return await delay({
+        image: added,
+        upload: { uploaded: true, url: null, method: "PUT" as const, headers: {}, expiresAt: null },
+      });
+    },
+    completeRecordingImage: async (_workspaceId: string, id: string, imageId: string) =>
+      await delay((images.get(id) ?? []).find((image) => image.id === imageId)!),
+    deleteRecordingImage: async (_workspaceId: string, id: string, imageId: string) => {
+      images.set(
+        id,
+        (images.get(id) ?? []).filter((image) => image.id !== imageId),
+      );
+      await delay(undefined);
     },
     listRecordingLiveSegments: async (
       _workspaceId: string,
@@ -815,6 +942,48 @@ export function createMeetingsFixture(
     workspaceId: WORKSPACE,
     viewerSubjectId: ME,
     readyId,
+  };
+}
+
+/** A screenshot-like picture: a window with a sidebar, a header and an accent chart. */
+function screenshotSvg(heading: string, accent: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900">
+<rect width="1440" height="900" fill="#f6f7f9"/>
+<rect width="1440" height="56" fill="#ffffff"/><circle cx="28" cy="28" r="7" fill="#ff5f57"/><circle cx="52" cy="28" r="7" fill="#febc2e"/><circle cx="76" cy="28" r="7" fill="#28c840"/>
+<rect x="120" y="16" width="520" height="24" rx="12" fill="#eef0f3"/>
+<rect x="0" y="56" width="260" height="844" fill="#ffffff"/>
+${[0, 1, 2, 3, 4, 5].map((row) => `<rect x="28" y="${96 + row * 44}" width="${row === 1 ? 180 : 150 - row * 8}" height="14" rx="7" fill="${row === 1 ? accent : "#dfe3e8"}"/>`).join("")}
+<text x="316" y="140" font-family="Inter, Arial, sans-serif" font-size="40" font-weight="700" fill="#14181f">${heading}</text>
+<rect x="316" y="176" width="420" height="16" rx="8" fill="#dfe3e8"/>
+<rect x="316" y="232" width="1068" height="360" rx="16" fill="#ffffff" stroke="#e5e8ec"/>
+<polyline points="356,540 476,500 596,520 716,430 836,450 956,360 1076,380 1196,300 1344,320" fill="none" stroke="${accent}" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/>
+${[0, 1, 2].map((card) => `<rect x="${316 + card * 364}" y="624" width="340" height="220" rx="16" fill="#ffffff" stroke="#e5e8ec"/><rect x="${348 + card * 364}" y="660" width="160" height="14" rx="7" fill="#dfe3e8"/><rect x="${348 + card * 364}" y="700" width="${120 + card * 30}" height="36" rx="8" fill="${card === 0 ? accent : "#c9ced6"}"/>`).join("")}
+</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+function fixtureImage(
+  id: string,
+  positionMilliseconds: number,
+  ago: number,
+  context: RecordingImage["context"],
+  url: string,
+): RecordingImage {
+  return {
+    id,
+    positionMilliseconds,
+    capturedAt: new Date(NOW - ago).toISOString(),
+    source: "screenshot",
+    mimeType: "image/png",
+    byteLength: 180_000,
+    width: 1440,
+    height: 900,
+    context,
+    state: "uploaded",
+    createdBy: ME,
+    createdAt: new Date(NOW - ago).toISOString(),
+    url,
+    urlExpiresAt: new Date(NOW + 3_600_000).toISOString(),
   };
 }
 

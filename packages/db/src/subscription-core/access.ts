@@ -17,6 +17,7 @@
  * core tables' policies and the scope guard decide authority. Personal
  * sharing additionally uses an owner-fenced, versioned database capability.
  */
+import { assertOrganizationAdministrationAuthority } from "../organization-administration-directory";
 import { sql, type SQL } from "drizzle-orm";
 import { rawRows, withRlsContext, withWorkspaceSubjectRls } from "../database";
 import type { Database } from "../database";
@@ -173,9 +174,7 @@ export async function withSubscriptionCoreAccessScope<T>(
       await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended(
         ${`organization-membership:${target.accountId}`}, 0))`);
       if (!(await setSubscriptionAdministrationSubject(tx, target))) {
-        await tx.execute(
-          sql`select get_organization_administration_overview(${target.accountId}::uuid, ${target.subjectId})`,
-        );
+        await assertOrganizationAdministrationAuthority(tx, target.accountId, target.subjectId);
       }
       return await use(tx);
     },

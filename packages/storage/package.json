@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/storage",
-  "version": "6.42.1",
+  "version": "6.51.1",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -36,7 +36,8 @@
     "@azure/storage-blob": "^12.29.1",
     "@google-cloud/storage": "^7.19.0",
     "@opengeni/config": "workspace:*",
-    "@opengeni/contracts": "workspace:*"
+    "@opengeni/contracts": "workspace:*",
+    "@opengeni/network": "workspace:*"
   },
   "devDependencies": {
     "tsup": "^8.5.0",

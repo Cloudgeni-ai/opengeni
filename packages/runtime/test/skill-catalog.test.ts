@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
+import { KNOWLEDGE_GUIDANCE } from "../src/agent-instructions/modules/knowledge";
 import { inspectPersistentAgentInstructions } from "../src/index";
 import {
   formatSkillCatalog,
@@ -303,7 +304,10 @@ describe("sandbox-independent Skill catalog", () => {
     );
     expect(inspection.composed.endsWith("Session-specific instructions")).toBe(true);
     expect(inspection.composed).not.toContain("skill-management");
-    expect(inspection.composed).not.toContain("skill_save");
+    // The Knowledge storage paragraph names skill_save for standing preferences;
+    // nothing else in the prompt may introduce Skill management.
+    expect(inspection.composed).toContain(KNOWLEDGE_GUIDANCE[0]!);
+    expect(inspection.composed.replace(KNOWLEDGE_GUIDANCE[0]!, "")).not.toContain("skill_save");
   });
 
   test("places a rendered catalog in instructions and refreshes only on a new composition", () => {

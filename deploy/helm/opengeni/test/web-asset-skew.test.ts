@@ -176,7 +176,7 @@ describe.skipIf(!helm)("previous web assets", () => {
     expect(pod.volumes).toEqual([{ name: "previous-web-assets", emptyDir: { sizeLimit: "1Gi" } }]);
   });
 
-  test("keeps the demo credential mount and env alongside the previous assets", async () => {
+  test("renders no demo API proxy env, mount or volume, even with the retired values set", async () => {
     const pod = webDeployment(
       await render({
         api: { enabled: false },
@@ -189,35 +189,25 @@ describe.skipIf(!helm)("previous web assets", () => {
       }),
     ).spec.template.spec;
     expect(pod.containers[0].volumeMounts.map((mount: { name: string }) => mount.name)).toEqual([
-      "demo-api-credentials",
       "previous-web-assets",
     ]);
     expect(pod.volumes.map((volume: { name: string }) => volume.name)).toEqual([
-      "demo-api-credentials",
       "previous-web-assets",
     ]);
     expect(pod.containers[0].env.map((entry: { name: string }) => entry.name)).toEqual([
       "OPENGENI_DEPLOYMENT_REVISION",
-      "OPENGENI_DEMO_API_URL",
-      "OPENGENI_DEMO_CREDENTIALS_DIR",
       "OPENGENI_WEB_PREVIOUS_ASSET_ROOTS",
     ]);
-    expect(pod.volumes[1]).toEqual({ name: "previous-web-assets", emptyDir: {} });
+    expect(pod.volumes[0]).toEqual({ name: "previous-web-assets", emptyDir: {} });
   });
 
   test("the web server reads its content-security sources from this release's API", async () => {
-    const env = webDeployment(
-      await render({
-        ...webImage("v2"),
-        web: { ...(webImage("v2").web as object), demoApiBaseUrl: "https://demo.example.test" },
-      }),
-    ).spec.template.spec.containers[0].env as { name: string; value: string }[];
+    const env = webDeployment(await render(webImage("v2"))).spec.template.spec.containers[0]
+      .env as { name: string; value: string }[];
     expect(
       env.find((entry) => entry.name === "OPENGENI_WEB_CONTENT_SECURITY_API_URL")?.value,
     ).toMatch(/^http:\/\/[a-z0-9-]+-api:\d+$/u);
-    expect(env.find((entry) => entry.name === "OPENGENI_DEMO_API_URL")?.value).toBe(
-      "https://demo.example.test",
-    );
+    expect(env.some((entry) => entry.name.startsWith("OPENGENI_DEMO_"))).toBe(false);
   });
 
   test("the first upgrade that ships this carries the live pre-feature web image", async () => {
@@ -441,7 +431,6 @@ describe.skipIf(!helm)("web asset ingress", () => {
       "app.example.test": [
         "/assets Prefix skew-opengeni-web-assets:http",
         "/office/assets Prefix skew-opengeni-web-assets:http",
-        "/react-demo/assets Prefix skew-opengeni-web-assets:http",
       ],
     });
   });
@@ -493,7 +482,14 @@ describe.skipIf(!helm)("web asset ingress", () => {
                 // Explicit asset routes stay with the primary Ingress.
                 { path: "/assets", pathType: "Prefix", service: "web" },
                 { path: "/office/", pathType: "Prefix", service: "api" },
-                { path: "/react-demo/assets/exact", pathType: "Exact", service: "api" },
+              ],
+            },
+            {
+              host: "exact.example.test",
+              paths: [
+                { path: "/", pathType: "Prefix", service: "web" },
+                // An Exact route does not take over the asset prefix.
+                { path: "/office/assets/exact", pathType: "Exact", service: "api" },
               ],
             },
             {
@@ -514,11 +510,13 @@ describe.skipIf(!helm)("web asset ingress", () => {
       "skew-opengeni-web-assets",
     );
     expect(rulePaths(assets)).toEqual({
-      "app.example.test": ["/react-demo/assets Prefix skew-opengeni-web-assets:http"],
+      "exact.example.test": [
+        "/assets Prefix skew-opengeni-web-assets:http",
+        "/office/assets Prefix skew-opengeni-web-assets:http",
+      ],
       "legacy.example.test": [
         "/assets Prefix skew-opengeni-web-assets:http",
         "/office/assets Prefix skew-opengeni-web-assets:http",
-        "/react-demo/assets Prefix skew-opengeni-web-assets:http",
       ],
     });
   });
@@ -550,14 +548,10 @@ describe.skipIf(!helm)("web asset ingress", () => {
       "skew-opengeni-web-assets",
     );
     expect(rulePaths(assets)).toEqual({
-      "app.example.test": [
-        "/office/assets Prefix skew-opengeni-web-assets:http",
-        "/react-demo/assets Prefix skew-opengeni-web-assets:http",
-      ],
+      "app.example.test": ["/office/assets Prefix skew-opengeni-web-assets:http"],
       "split.example.test": [
         "/assets Prefix skew-opengeni-web-assets:http",
         "/office/assets Prefix skew-opengeni-web-assets:http",
-        "/react-demo/assets Prefix skew-opengeni-web-assets:http",
       ],
     });
     expect(assets?.spec.rules).toHaveLength(2);
@@ -583,7 +577,6 @@ describe.skipIf(!helm)("web asset ingress", () => {
     expect(assets?.spec.rules[0].http.paths.map((path: any) => path.path)).toEqual([
       "/assets",
       "/office/assets",
-      "/react-demo/assets",
     ]);
     expect(assets?.spec.rules[1].host).toBe("app.example.test");
   });

@@ -53,9 +53,26 @@ describe("phone recorder wording", () => {
     expect(
       phoneUploadLine(
         msg,
-        recorder({ state: "recording", upload: upload({ retryingAfterError: true }) }),
+        recorder({
+          state: "recording",
+          upload: upload({
+            retryingAfterError: "Network request failed",
+            retryingWhileOnline: false,
+          }),
+        }),
       ),
     ).toStartWith("Offline. Recording continues");
+    // Storage refusing it while the phone is online is not called offline.
+    const refused = upload({
+      retryingAfterError: "Storage refused a chunk upload (HTTP 403).",
+      retryingWhileOnline: true,
+    });
+    expect(phoneUploadLine(msg, recorder({ state: "recording", upload: refused }))).toBe(
+      "Can't upload right now. Recording continues, and the audio is kept on this phone and keeps retrying.",
+    );
+    expect(phoneUploadLine(msg, recorder({ state: "idle", upload: refused }))).toBe(
+      "Can't upload right now. The audio is kept on this phone and keeps retrying.",
+    );
     expect(
       phoneUploadLine(msg, recorder({ state: "idle", upload: upload({ pendingChunks: 3 }) })),
     ).toBe("Saving the rest of the audio.");
@@ -88,7 +105,7 @@ describe("phone recorder wording", () => {
     expect(phoneLiveStatus(msg, [{ state: "reconnecting" }], false)).toBe("Reconnecting…");
     expect(phoneLiveStatus(msg, [{ state: "connecting" }], false)).toBe("Connecting…");
     expect(phoneLiveStatus(msg, [{ state: "streaming" }], false)).toBe(null);
-    expect(liveCostHint(msg, 0.36)).toBe("It adds about $0.36 per hour of audio.");
+    expect(liveCostHint(msg, 0.36)).toBe("It adds about $0.36\u00a0per hour of audio.");
     expect(liveCostHint(msg, null)).toBe("");
   });
 

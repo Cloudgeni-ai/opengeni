@@ -1,3 +1,4 @@
+import "../src/navigation-host";
 import { createRoot } from "react-dom/client";
 import {
   capabilitiesSectionFromSearch,

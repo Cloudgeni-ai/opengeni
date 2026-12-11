@@ -1,7 +1,8 @@
 # Single model calls (Chat Completions)
 
 For the deployment's typed decision model, use the adjacent
-[decisions endpoint](model-inference.md).
+[decisions endpoint](model-inference.md); for embeddings, the
+[embeddings endpoint](embeddings.md).
 
 Opengeni exposes a stateless, OpenAI-compatible Chat Completions endpoint for
 single model calls: one request, one model response, no tools and no agent
@@ -37,6 +38,13 @@ const completion = await client.chat.completions.create({
 `model` is a workspace catalog model ID (as returned by `/models`); omit it to
 use the workspace default for new work. A model the caller cannot use returns
 `404 model_not_found`, exactly like an unknown one.
+
+Each `/models` entry also carries `capabilities`, an Opengeni extension to the
+OpenAI list shape, so a client can check at startup what a model accepts:
+`input_modalities` (for example `["text", "image"]`; image parts need
+`image`) and `structured_output` (whether `response_format: json_schema` is
+accepted). Calls that need a capability the model lacks are refused with
+`400 unsupported_content` or `400 unsupported_parameter`.
 
 ## Supported request
 

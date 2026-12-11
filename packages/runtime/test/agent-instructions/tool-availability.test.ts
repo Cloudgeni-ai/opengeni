@@ -230,7 +230,7 @@ describe("modular prompt: tool-specific clauses", () => {
   });
 
   test("knowledge guidance with every tool available equals the shared legacy constant", () => {
-    expect(knowledgeGuidance(() => true)).toEqual(KNOWLEDGE_GUIDANCE);
+    expect(knowledgeGuidance(() => true, { skillSave: true })).toEqual(KNOWLEDGE_GUIDANCE);
   });
 
   for (const tool of PROMPT_NAMED_TOOLS) {
@@ -330,7 +330,7 @@ describe("modular prompt: tool-specific clauses", () => {
       unavailable: ["knowledge_save", "knowledge_prepare_save", "knowledge_retain_message"],
     });
     expect(composed).toContain(
-      "Use knowledge_search and knowledge_get before work that depends on prior decisions or requirements; skip unrelated searches.",
+      "Use knowledge_search and knowledge_get before answering about this workspace's own projects,",
     );
     expect(composed).toContain("Follow the accepted learning modes and scope:");
     expect(composed).toContain("Learn from user corrections, adopted choices");
@@ -342,7 +342,7 @@ describe("modular prompt: tool-specific clauses", () => {
   test("knowledge_save allowed but knowledge_search absent keeps saving guidance", () => {
     const composed = compose({ unavailable: ["knowledge_search"] });
     expect(composed).toContain(
-      "Use knowledge_get before work that depends on prior decisions or requirements.",
+      "Use knowledge_get before answering about this workspace's own projects,",
     );
     expect(composed).toContain("Save useful lasting findings with knowledge_save");
     expect(composed).toContain("Before saving, use knowledge_prepare_save");

@@ -80,11 +80,38 @@ function machineScope(scope: MachineView["scope"]): string {
   }
 }
 
+/** Whether an agent can open a browser or the screen on it now. */
+function reachable(state: MachineView["state"]): boolean {
+  return state === "online" || state === "display_unavailable";
+}
+
+/**
+ * The computers a card result names: each one that can be reached now, and
+ * each other name once. A computer that was set up again (a reinstall makes
+ * it a new machine) leaves its old entry behind, offline under the same
+ * name, and the agent can't tell the two apart or use the old one, so only
+ * the one that can be reached is named.
+ */
+function namedComputers(computers: readonly MachineView[]): MachineView[] {
+  const key = (machine: MachineView) => `${machine.scope}\u0000${machine.name}`;
+  const named = new Set(
+    computers.filter((machine) => reachable(machine.state)).map((machine) => key(machine)),
+  );
+  return computers.filter((machine) => {
+    if (reachable(machine.state)) return true;
+    if (named.has(key(machine))) return false;
+    named.add(key(machine));
+    return true;
+  });
+}
+
 /**
  * What a Connected Machine card result tells the agent when computers are
- * already connected: which of them the person can use and their state, as
- * the card lists them. It claims nothing about how this app lets the person
- * connect another, which depends on the app and the device they're on.
+ * already connected: which of them the person can use, their state, and for
+ * each one that can be reached now the placement that opens it, since a
+ * chat that is not on that computer reaches it only through that placement.
+ * It claims nothing about how this app lets the person connect another,
+ * which depends on the app and the device they're on.
  */
 export function connectedMachineCardReadyMessage(
   machines: readonly MachineView[] | null,
@@ -97,15 +124,25 @@ export function connectedMachineCardReadyMessage(
   if (computers.length === 0) {
     return "The Connected Machine card is in this chat. None of the person's own computers is connected here, so nothing they can use is ready yet. Do not describe the card's buttons or steps.";
   }
-  const listed = computers
+  const named = namedComputers(computers);
+  const opened = named.filter((machine) => reachable(machine.state) && !machine.active);
+  const listed = named
     .map(
       (machine) =>
         `${machine.name} (${machineScope(machine.scope)}, ${machineState(machine.state)}${
           machine.active ? ", this chat runs on it" : ""
+        }${
+          reachable(machine.state) && !machine.active
+            ? `, placement {"kind":"connected_machine","sandboxId":"${machine.sandboxId}"}`
+            : ""
         })`,
     )
     .join("; ");
+  const howToOpen =
+    opened.length === 0
+      ? ""
+      : " To work on a computer listed with a placement, call computer_open or browser_open with that placement; this chat then runs there.";
   return `The Connected Machine card is in this chat. The person's connected ${
-    computers.length === 1 ? "computer" : "computers"
-  }: ${listed}. This doesn't show which computer the person is using right now. If they mean that one and it isn't listed, it isn't connected: say so and name the computers that are, instead of quietly using another one. Do not describe the card's buttons or steps. ${browserExtensionSentence(extension)}`;
+    named.length === 1 ? "computer" : "computers"
+  }: ${listed}.${howToOpen} This doesn't show which computer the person is using right now. If they mean that one and it isn't listed, it isn't connected: say so and name the computers that are, instead of quietly using another one. Do not describe the card's buttons or steps. ${browserExtensionSentence(extension)}`;
 }

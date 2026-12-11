@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { mountWithRealScheduling, registerDom } from "./render-hook";
+import { SERVICE_MARKS } from "../src/service-marks";
 
 registerDom();
 const { SessionIntegrationCapabilityCard } =
@@ -134,7 +135,7 @@ function backend(signInUrl = "https://login.example.com/authorize") {
 const text = () => document.body.textContent ?? "";
 const button = (label: string) =>
   [...document.querySelectorAll("button")].find((candidate) =>
-    candidate.textContent?.includes(label),
+    (candidate.getAttribute("aria-label") ?? candidate.textContent)?.includes(label),
   );
 
 function card(client: unknown) {
@@ -155,6 +156,8 @@ async function startSignIn() {
     () => button("Connect Outlook Mail")?.disabled === false,
     "The Connect button did not render",
   );
+  // The title names the service; the button says only what it does.
+  expect(button("Connect Outlook Mail")!.textContent).toBe("Connect");
   button("Connect Outlook Mail")!.click();
   await waitFor(
     () => text().includes("Finish signing in to Outlook Mail"),
@@ -297,9 +300,8 @@ test("a SharePoint setup card shows the SharePoint mark and name, not a letter",
       returnUrl="https://app.example.com/chat"
     />,
   );
-  expect(html).toMatch(
-    /class="og-session-capability-logo"[^>]*><img [^>]*src="[^"]*sharepoint[^"]*"/,
-  );
+  const logo = html.match(/class="og-session-capability-logo"[^>]*><img [^>]*src="([^"]*)"/);
+  expect(logo?.[1]).toBe(SERVICE_MARKS.sharepoint);
   expect(html).toContain("Connect SharePoint");
 });
 

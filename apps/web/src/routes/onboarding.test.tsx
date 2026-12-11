@@ -917,6 +917,64 @@ describe("organization onboarding UI", () => {
     }
   });
 
+  test("an OpenAI-compatible endpoint connects without a key, and the server decides its address", async () => {
+    const refusal =
+      "Opengeni’s servers call this URL, so localhost and private addresses mean our network, not yours. Use a public HTTPS URL, for example through a tunnel.";
+    let refuse = true;
+    const createOrganizationCompatibleEndpoint = mock(
+      async (_organization: string, request: Record<string, unknown>) => {
+        if (refuse) throw new Error(refusal);
+        return {
+          id: "00000000-0000-4000-8000-0000000000e2",
+          status: "active",
+          version: 1,
+          baseUrl: request.baseUrl,
+          api: request.api,
+          label: null,
+          models: [],
+        };
+      },
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <DirectModelProviderForm
+            client={{ createOrganizationCompatibleEndpoint } as never}
+            workspaceId="workspace"
+            organizationId="organization"
+            provider="openai_compatible"
+          />,
+        ),
+      );
+      expect(container.textContent).toContain("API key (optional)");
+      const [baseUrl, , model] = Array.from(container.querySelectorAll("input"));
+      await enter(baseUrl!, "http://localhost:11434/v1");
+      await enter(model!, "llama3.2");
+      const connect = Array.from(container.querySelectorAll("button")).find(
+        (button) => button.textContent === "Connect endpoint",
+      )!;
+      // No key and a local address are not refused here: the server decides.
+      expect(connect.disabled).toBe(false);
+      await act(async () => connect.click());
+      await flush();
+      expect(container.textContent).toContain(refusal);
+      // A self-hosted server that allows it connects the same request, with no key in it.
+      refuse = false;
+      await act(async () => connect.click());
+      await flush();
+      expect(createOrganizationCompatibleEndpoint).toHaveBeenCalledTimes(2);
+      const sent = createOrganizationCompatibleEndpoint.mock.calls[1]![1];
+      expect(sent).toMatchObject({ baseUrl: "http://localhost:11434/v1", model: "llama3.2" });
+      expect(sent).not.toHaveProperty("apiKey");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   test("SuperGrok onboarding connects for the whole organization", async () => {
     const organizationSupergrokConnectStart = mock(async (_organizationId: string) => ({
       state: "state-a",
@@ -1769,21 +1827,21 @@ describe("organization onboarding UI", () => {
           />,
         ),
       );
-      expect(container.querySelector("h1")!.textContent).toBe("What do you do?");
+      expect(container.querySelector("h1")!.textContent).toBe("How will you use Opengeni?");
       expect(container.querySelector("#organization-onboarding-name")).toBeNull();
       const choices = Array.from(container.querySelectorAll("li button")).map(
         (button) => button.querySelector("span.font-medium")?.textContent,
       );
-      expect(choices).toEqual(["Software engineer", "Not an engineer"]);
+      expect(choices).toEqual(["For engineering", "For everything else"]);
       // Adding agents to a product is a small link, not a third choice.
       expect(
         Array.from(container.querySelectorAll("button")).some(
-          (button) => button.textContent === "Adding agents to your own product?",
+          (button) => button.textContent === "Opengeni inside your product",
         ),
       ).toBe(true);
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Software engineer"))!
+          .find((button) => button.textContent?.includes("For engineering"))!
           .click(),
       );
       // No organization form: one named after the person is created right away.
@@ -1830,7 +1888,7 @@ describe("organization onboarding UI", () => {
       await flush();
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Software engineer"))!
+          .find((button) => button.textContent?.includes("For engineering"))!
           .click(),
       );
       await flush();
@@ -1842,11 +1900,11 @@ describe("organization onboarding UI", () => {
         "Your organization is called Anna Berg. You can rename it any time in Organization settings.",
       );
       await clickButton(container, "Back");
-      expect(container.querySelector("h1")!.textContent).toBe("What do you do?");
+      expect(container.querySelector("h1")!.textContent).toBe("How will you use Opengeni?");
       // Choosing the developer path now skips its name form: the organization exists.
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Adding agents to your own product?"))!
+          .find((button) => button.textContent?.includes("Opengeni inside your product"))!
           .click(),
       );
       await flush();
@@ -1873,7 +1931,7 @@ describe("organization onboarding UI", () => {
       await clickButton(container, "Back");
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Software engineer"))!
+          .find((button) => button.textContent?.includes("For engineering"))!
           .click(),
       );
       await flush();
@@ -1887,7 +1945,7 @@ describe("organization onboarding UI", () => {
       await clickButton(container, "Back");
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Adding agents to your own product?"))!
+          .find((button) => button.textContent?.includes("Opengeni inside your product"))!
           .click(),
       );
       await flush();
@@ -1931,7 +1989,7 @@ describe("organization onboarding UI", () => {
       await flush();
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Not an engineer"))!
+          .find((button) => button.textContent?.includes("For everything else"))!
           .click(),
       );
       await flush();
@@ -1954,7 +2012,7 @@ describe("organization onboarding UI", () => {
     }
   });
 
-  test("Not an engineer turns the simplified interface on in this browser, and keeps the product link", async () => {
+  test("For everything else turns the simplified interface on in this browser, and keeps the product link", async () => {
     window.localStorage.removeItem("opengeni.simplifiedInterface");
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -1974,10 +2032,10 @@ describe("organization onboarding UI", () => {
         ),
       );
       await flush();
-      expect(container.textContent).toContain("Adding agents to your own product?");
+      expect(container.textContent).toContain("Opengeni inside your product");
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Not an engineer"))!
+          .find((button) => button.textContent?.includes("For everything else"))!
           .click(),
       );
       await flush();
@@ -2040,7 +2098,7 @@ describe("organization onboarding UI", () => {
       );
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Adding agents to your own product?"))!
+          .find((button) => button.textContent?.includes("Opengeni inside your product"))!
           .click(),
       );
       expect(createOrganizationApiKey).not.toHaveBeenCalled();
@@ -2471,7 +2529,7 @@ describe("organization onboarding UI", () => {
           .click(),
       );
       await flush();
-      expect(container.textContent).toContain("What do you do?");
+      expect(container.textContent).toContain("How will you use Opengeni?");
       expect(container.textContent).toContain("Signed in as ada@example.test");
       await act(async () =>
         Array.from(container.querySelectorAll("button"))
@@ -3228,8 +3286,8 @@ describe("onboarding leads with Pro where plans are sold", () => {
       expect(container.querySelector("h1")!.textContent).toBe("Start with Pro");
       const offer = container.querySelector("[data-testid=onboarding-plan-offer]")!;
       expect(offer.textContent).toContain("$20");
-      expect(offer.textContent).toContain("$100 in credit every month");
-      expect(offer.textContent).toContain("Use your own AI subscriptions, no fee");
+      expect(offer.textContent).toContain("$100 credit every month");
+      expect(offer.textContent).toContain("Your own AI subscriptions, no fee");
       expect(offer.textContent).toContain("5 seats");
       const getPro = Array.from(offer.querySelectorAll("button")).find(
         (button) => button.textContent?.trim() === "Get Pro",

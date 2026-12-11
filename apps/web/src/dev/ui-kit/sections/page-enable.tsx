@@ -4,10 +4,6 @@ import { OpenGeniProvider } from "@opengeni/react";
 import { AppContext } from "@opengeni/react/app/app-context";
 import { AvailableApps } from "@opengeni/react/app/components/artifacts/available-apps";
 import { Button } from "@opengeni/react/ui/button";
-import decisionLog from "../../../../../../packages/core/src/app-templates/decision-log.app.json";
-import feedbackBoard from "../../../../../../packages/core/src/app-templates/feedback-board.app.json";
-import incidentLog from "../../../../../../packages/core/src/app-templates/incident-log.app.json";
-import issueTracker from "../../../../../../packages/core/src/app-templates/issue-tracker.app.json";
 import workSummary from "../../../../../../packages/core/src/app-templates/work-summary.app.json";
 import { EnablePage } from "../../../components/enable/enable-page";
 import { GetStartedPage } from "../../../components/get-started/get-started-page";
@@ -39,12 +35,12 @@ const STATES: { value: State; label: string }[] = [
   { value: "enable-ask-admin", label: "Enable: ask an admin" },
   { value: "enable-app", label: "Enable: ready-made app" },
   { value: "enable-app-added", label: "Enable: app already added" },
-  { value: "apps-available", label: "Apps: available" },
+  { value: "apps-available", label: "Apps: ready-made" },
   { value: "onboarding", label: "First run" },
 ];
 
 // The real ready-made apps, as listAppTemplates returns them.
-const APP_TEMPLATES = [workSummary, issueTracker, feedbackBoard, incidentLog, decisionLog];
+const APP_TEMPLATES = [workSummary];
 
 const SETUP_NONE = {
   connections: [],
@@ -206,11 +202,27 @@ function fixtureClient(state: State) {
   });
 }
 
+// What the workspace's GitHub shares with Opengeni, for the Repositories row.
+const GITHUB_REPOS = ["acme/api", "acme/web", "acme/infra", "acme/docs"].map((fullName, index) => ({
+  id: index + 1,
+  installationId: 1,
+  fullName,
+  name: fullName.split("/")[1]!,
+  private: true,
+  htmlUrl: `https://github.com/${fullName}`,
+  cloneUrl: `https://github.com/${fullName}.git`,
+  defaultBranch: "main",
+  accountLogin: "acme",
+  accountType: "Organization",
+}));
+
 function Provider({ state, children }: { state: State; children: ReactNode }) {
   const value = useMemo(
     () => ({
       client: fixtureClient(state),
       githubStatus: { status: "bound" },
+      githubRepos: GITHUB_REPOS,
+      githubCatalogReady: true,
       accessContext: {
         subjectId: "kit-person",
         workspaceGrants: [

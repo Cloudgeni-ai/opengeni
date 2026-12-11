@@ -10,10 +10,7 @@ import { PrimaryNavExtras, WorkspaceShortcutLinks } from "@/components/rail/prim
 import { RailFooter } from "@/components/rail/rail-footer";
 import { SwitcherBlock } from "@/components/rail/switcher-block";
 import { WorkspacePausedBanner } from "@/components/rail/workspace-paused-banner";
-import {
-  appsArchivedFromSidebar,
-  SidebarLayoutSection,
-} from "@/components/sidebar-layout/sidebar-layout-section";
+import { appsArchivedFromSidebar } from "@/components/sidebar-layout/sidebar-layout-section";
 import { appsPlacementChange } from "@/components/sidebar-layout/apps-placement-change";
 import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
 import { userErrorText } from "@opengeni/react/ui/api-error";
@@ -21,7 +18,7 @@ import { toast } from "sonner";
 import type { SidebarAppsPlacement } from "@opengeni/sdk";
 import { AppPages } from "@opengeni/react/app/routes/app-page";
 import { PromotionReviewBanner } from "@/components/rail/promotion-review-banner";
-import { workspaceSectionForPath } from "@/components/rail/workspace-nav-data";
+import { workspaceSectionCrumb } from "@/components/rail/section-crumb";
 import { DesktopUpdateButton } from "@opengeni/react/app/components/desktop/app-update";
 import { DesktopThisComputerOffer } from "@opengeni/react/app/components/desktop/this-computer";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
@@ -92,7 +89,7 @@ function useWebShellSlots(): SessionShellSlots {
       switcher: <SwitcherBlock />,
       primaryNav: <PrimaryNavExtras />,
       primaryNavPlacesNewSession: true,
-      layout: <SidebarLayoutSection />,
+      // The sidebar's own items share the primary list (PrimaryNavExtras), in the person's order.
       mobileWorkspacePanel: (
         <>
           <WorkspaceShortcutLinks className="px-2" />
@@ -113,12 +110,8 @@ function useWebShellSlots(): SessionShellSlots {
           <OpenInAppBanner />
         </>
       ),
-      windowBarSection: (pathname: string) => {
-        const section = workspaceSectionForPath(pathname, workspaceId);
-        return section
-          ? { label: section.label, onClick: () => void navigate({ to: section.path }) }
-          : null;
-      },
+      windowBarSection: (pathname: string) =>
+        workspaceSectionCrumb(pathname, workspaceId, (options) => void navigate(options)),
       sessionsShowApps,
       appsPlacement,
       onAppsPlacementChange,

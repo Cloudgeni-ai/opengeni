@@ -2,6 +2,7 @@ import {
   CompatibleModelBaseUrl,
   CompatibleModelName,
   REASONING_EFFORT_LEVELS,
+  vertexAiEndpointOf,
   type CompatibleModelApi,
   type CompatibleModelReasoning,
   type ReasoningEffort,
@@ -45,7 +46,7 @@ import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { cn } from "@opengeni/react/app/lib/utils";
 
 /* ----------------------------------------------------------------------------
-   The organization's own OpenAI-compatible endpoints: a base URL, a key and
+   The organization's own OpenAI-compatible endpoints: a base URL, an optional key and
    the model IDs it serves. Each is an organization model account like its
    OpenAI key, connected from Connect provider with the same "Available in"
    step, and an organization can connect several. Every endpoint returns the
@@ -135,7 +136,30 @@ async function once<T>(mutate: () => Promise<T>): Promise<T> {
   }
 }
 
-function presentation(endpoint: Pick<Endpoint, "label" | "baseUrl"> | undefined) {
+function presentation(
+  endpoint: Pick<Endpoint, "label" | "baseUrl"> | undefined,
+): ProviderPresentation {
+  const compatible = compatiblePresentation(endpoint);
+  // Vertex AI signs in with a service account key file and names models by publisher.
+  return endpoint && vertexAiEndpointOf(endpoint.baseUrl)
+    ? {
+        ...compatible,
+        mark: "google_vertex",
+        billedTo: "Your Google Cloud project",
+        summary:
+          "Use Gemini and the other models your Google Cloud project serves through Vertex AI, billed to that project.",
+        keyHelp:
+          "The JSON key file of a service account with the Vertex AI User role on the project.",
+        credentialLabelText: "Service account key",
+        keyAriaLabel: "Service account key file",
+        customModelsDescription:
+          "Exact model IDs Vertex AI serves in this project and region. Each one is checked with Vertex AI before it is saved.",
+        customModelPlaceholder: "google/gemini-3.8-flash",
+      }
+    : compatible;
+}
+
+function compatiblePresentation(endpoint: Pick<Endpoint, "label" | "baseUrl"> | undefined) {
   return {
     title: endpoint ? compatibleEndpointTitle(endpoint) : COMPATIBLE_ENDPOINT_CHOICE.title,
     provider: "openai_compatible",
@@ -147,7 +171,7 @@ function presentation(endpoint: Pick<Endpoint, "label" | "baseUrl"> | undefined)
     endpointLabel: "Base URL",
     customModelsHeading: "Models",
     customModelsDescription:
-      "Exact model IDs this endpoint serves. Each one is checked with the endpoint’s key before it is saved.",
+      "Exact model IDs this endpoint serves. Each one is checked with the endpoint before it is saved.",
     customModelsAfterConnect: "Models can be added while the endpoint is connected.",
     customModelInputAriaLabel: "Model ID",
     customModelPlaceholder: "provider/model-name",
@@ -162,7 +186,7 @@ function presentation(endpoint: Pick<Endpoint, "label" | "baseUrl"> | undefined)
 
 /**
  * One endpoint as the organization's other keys present themselves: its
- * models, Replace key, Disconnect and Available in.
+ * models, Replace or Add key, Remove key, Disconnect and Available in.
  */
 export function useCompatibleEndpointConnection({
   endpoints,
@@ -205,9 +229,9 @@ export function useCompatibleEndpointConnection({
       ? "Use the model ID exactly as your provider lists it, with no spaces."
       : "Enter the exact model ID, as your provider lists it under /models.";
 
-  async function saveKey(apiKey: string): Promise<boolean> {
-    const key = apiKey.trim();
-    if (!endpoint || !key || busy) return false;
+  /** Saves a new key; an empty one makes the endpoint keyless. */
+  async function writeKey(key: string): Promise<boolean> {
+    if (!endpoint || busy) return false;
     const pending = pendingKey.current;
     const operationId =
       pending?.key === key && pending.version === endpoint.version
@@ -225,16 +249,21 @@ export function useCompatibleEndpointConnection({
       );
       writeEndpoint(client, organizationId, saved);
       pendingKey.current = null;
-      toast.success(`${config.title} key replaced`);
+      toast.success(key ? `${config.title} key saved` : `${config.title} key removed`);
       return true;
     } catch (error) {
-      toast.error(`Couldn't replace the ${config.title} key`, {
+      toast.error(`Couldn't ${key ? "save" : "remove"} the ${config.title} key`, {
         description: providerRefusalText(error),
       });
       return false;
     } finally {
       if (mounted.current) setBusy(false);
     }
+  }
+
+  async function saveKey(apiKey: string): Promise<boolean> {
+    const key = apiKey.trim();
+    return key ? await writeKey(key) : false;
   }
 
   async function disconnect(): Promise<boolean> {
@@ -426,6 +455,9 @@ export function useCompatibleEndpointConnection({
     refreshCustomModels: endpoints.refresh,
     endpoint: endpoint?.baseUrl,
     saveKey,
+    hasKey: endpoint?.hasKey ?? true,
+    // Vertex AI always signs in with its key file, so there is no keyless form of it.
+    ...(endpoint && vertexAiEndpointOf(endpoint.baseUrl) ? {} : { removeKey: () => writeKey("") }),
     disconnect,
     addCustomModel,
     removeCustomModel,
@@ -655,7 +687,8 @@ function ApiFormatControl({
 /** What a custom endpoint's connect step sends; the API checks it before saving. */
 export type CompatibleEndpointRequest = {
   baseUrl: string;
-  apiKey: string;
+  /** Omitted for an endpoint that needs no key, such as a local model server. */
+  apiKey?: string | undefined;
   model: string;
   api: CompatibleModelApi;
   label?: string | undefined;
@@ -720,8 +753,8 @@ export function CompatibleEndpointConnectPage({
   const connectedId = useRef<string | null>(null);
   const parsedBaseUrl = CompatibleModelBaseUrl.safeParse(baseUrl);
   const modelValid = CompatibleModelName.safeParse(model).success;
-  const ready =
-    parsedBaseUrl.success && modelValid && Boolean(apiKey.trim()) && label.trim().length <= 60;
+  // The server decides which addresses this deployment accepts; only the shape is checked here.
+  const ready = parsedBaseUrl.success && modelValid && label.trim().length <= 60;
   return (
     <ModelsFormPage
       connectStep
@@ -741,7 +774,7 @@ export function CompatibleEndpointConnectPage({
         setError(null);
         const request = {
           baseUrl: parsedBaseUrl.data,
-          apiKey: apiKey.trim(),
+          ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
           model: model.trim(),
           api,
           ...(label.trim() ? { label: label.trim() } : {}),
@@ -776,7 +809,7 @@ export function CompatibleEndpointConnectPage({
           hint="The address your provider’s docs give for its OpenAI-compatible API, usually ending in /v1."
           error={
             checked.baseUrl && baseUrl.trim() && !parsedBaseUrl.success
-              ? "Enter your API’s public HTTPS base URL, like https://api.example.com/v1."
+              ? "Enter your API’s base URL, like https://api.example.com/v1."
               : undefined
           }
           required
@@ -801,8 +834,8 @@ export function CompatibleEndpointConnectPage({
         </Field>
         <Field
           label="API key"
-          hint="The key your provider gave you. It is stored encrypted and never shown again."
-          required
+          optional
+          hint="Leave it empty if your endpoint needs no key. A key is stored encrypted and never shown again."
         >
           <SecretInput
             value={apiKey}

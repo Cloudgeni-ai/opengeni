@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import * as titleDb from "@opengeni/db";
 import * as titlePolicy from "../src/activities/agent-turn/tool-policy";
-import { resolveTurnModel } from "@opengeni/runtime";
+import { currentBedrockCaller, resolveTurnModel } from "@opengeni/runtime";
 import { recordModelTransportStarted } from "../../../packages/runtime/src/model-preparation-diagnostics";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -246,6 +246,21 @@ describe.skipIf(!enabled)("independent title native request custody", () => {
           source: "user",
         });
       let generated = 0;
+      // The title is signed for the person who started its turn (Bedrock).
+      const [source] = await shared.admin<{ subject: string | null }[]>`
+        select initiating_human_subject_id as subject from session_turns
+        where id = ${work.identity.turnId}::uuid`;
+      expect(
+        await titleDb.readTurnInitiatingHuman(fixture.client.db, {
+          accountId: org.accountId,
+          workspaceId: org.workspaceId,
+          turnId: work.identity.turnId,
+        }),
+      ).toBe(source!.subject);
+      const initiatingHuman = spyOn(titleDb, "readTurnInitiatingHuman").mockResolvedValue(
+        "user:title-person",
+      );
+      const callers: (string | null)[] = [];
       const service = {
         db: fixture.client.db,
         settings,
@@ -255,6 +270,7 @@ describe.skipIf(!enabled)("independent title native request custody", () => {
           resolveTurnModel: () => resolved,
           generateSessionTitle: async () => {
             generated++;
+            callers.push(currentBedrockCaller());
             if (scenario === "permanent") throw new Error("Invalid configuration");
             if (scenario === "busy" && generated === 1) throw new SessionTitleLeaseBusyError();
             if (scenario === "serialization" && generated === 1)
@@ -367,8 +383,11 @@ describe.skipIf(!enabled)("independent title native request custody", () => {
             ? 0
             : 1,
         );
+        expect(callers).toHaveLength(generated);
+        for (const caller of callers) expect(caller).toBe("user:title-person");
       } finally {
         route.mockRestore();
+        initiatingHuman.mockRestore();
         titleFailure?.mockRestore();
         terminalFailure?.mockRestore();
       }

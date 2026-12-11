@@ -7,13 +7,18 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { PlusIcon, Trash2Icon, XIcon } from "lucide-react";
 
+import { eventTypeFamily, type EventTypeNameSource } from "@opengeni/contracts/event-triggers";
 import type { EventSource, EventTypeDescriptor } from "@opengeni/sdk";
 
 import { useOpenGeniText, type OpenGeniText } from "../../messages/runtime";
 import { Button } from "../../ui/button";
 import { CheckboxField, Field, TextInput } from "../../ui/field";
-import { ComboboxSelect, SelectMenu, type SelectOption } from "../../ui/select-menu";
-import { cn } from "../../lib/cn";
+import {
+  ComboboxSelect,
+  filterSelectOptions,
+  SelectMenu,
+  type SelectOption,
+} from "../../ui/select-menu";
 import { EventArgumentsField } from "./event-arguments-field";
 import { eventArgumentsForEvent } from "./event-arguments-model";
 import {
@@ -361,7 +366,7 @@ export function EventTriggerEditor({
       {wanted && wantedChoice && sources !== undefined ? (
         <p className="m-0 text-sm leading-5 text-fg-muted">
           {t("automations.editor.templateWants", {
-            events: eventTypesLabel(t, value.eventTypes),
+            events: eventTypesLabel(t, value.eventTypes, wanted, { quoted: true }),
             source:
               wanted.kind === "mcp" && wanted.mcpServerId
                 ? wanted.mcpServerId
@@ -417,6 +422,7 @@ export function EventTriggerEditor({
               }
               state={eventTypes}
               sourceName={source?.name}
+              source={source}
               single={source?.kind === "mcp"}
               grouped={source?.kind === "workspace"}
               invalid={Boolean(issues?.eventTypes)}
@@ -477,11 +483,23 @@ function workspaceEventGroup(t: OpenGeniText, type: string): string | undefined 
   return undefined;
 }
 
+/** "A meeting recording finished" says nothing "Meeting recording finished" doesn't. */
+function sameWords(sentence: string, name: string): boolean {
+  const words = (text: string) =>
+    text
+      .toLowerCase()
+      .replace(/^(a|an|the)\s+/u, "")
+      .replace(/[.!]+$/u, "")
+      .trim();
+  return words(sentence) === words(name);
+}
+
 export function EventTypePicker({
   value,
   onChange,
   state,
   sourceName,
+  source,
   single = false,
   grouped = false,
   invalid = false,
@@ -492,6 +510,8 @@ export function EventTypePicker({
   state: EventTypesState | undefined;
   /** The source's name, which the reasons a type can't be picked mention. */
   sourceName?: string | undefined;
+  /** The source, whose kind names its types; This workspace and Gmail send only the types listed. */
+  source?: EventTypeNameSource | undefined;
   /** Only one type (MCP triggers); picking replaces it. */
   single?: boolean | undefined;
   /** Headings for "This workspace" types: Chats, Usage, Meetings and Apps. */
@@ -502,6 +522,9 @@ export function EventTypePicker({
   const t = useOpenGeniText();
   const [query, setQuery] = useState("");
   const descriptors = state?.status === "ready" ? state.eventTypes : NO_EVENT_TYPES;
+  const closed = source?.kind === "workspace" || source?.kind === "gmail";
+  // Where types have no plain names (MCP, hand-written webhooks), the raw type tells them apart.
+  const showsRawType = eventTypeFamily(source) === null;
   const options = useMemo(() => {
     const picked = new Set(value);
     const known: SelectOption[] = descriptors
@@ -518,16 +541,21 @@ export function EventTypePicker({
               },
               sourceName,
             );
+        const label = eventTypeLabel(t, descriptor.type, source);
         return {
           value: descriptor.type,
-          label: descriptor.type,
-          description: unavailable ?? descriptor.description,
+          label,
+          ...(showsRawType ? { meta: descriptor.type } : {}),
+          // The catalog's sentence when it says more than the name.
+          description:
+            unavailable ??
+            (sameWords(descriptor.description, label) ? undefined : descriptor.description),
           disabled: !descriptor.available,
           ...(grouped ? { group: workspaceEventGroup(t, descriptor.type) } : {}),
           ...(descriptor.available
             ? {}
             : { disabledReason: unavailable ?? t("automations.picker.cantReceive") }),
-          keywords: [descriptor.description],
+          keywords: [descriptor.type, descriptor.description],
         };
       });
     const all: SelectOption[] =
@@ -540,19 +568,17 @@ export function EventTypePicker({
               description: t("automations.picker.everyEventDescription"),
             },
           ];
-    const needle = query.trim().toLowerCase();
-    const matches = [...all, ...known].filter(
-      (option) =>
-        !needle ||
-        option.value.toLowerCase().includes(needle) ||
-        String(option.description ?? "")
-          .toLowerCase()
-          .includes(needle),
-    );
+    const matches = filterSelectOptions([...all, ...known], query);
     const typed = query.trim();
+    // A closed source sends only what it lists, so a typed prefix must cover a listed type.
+    const typedFits =
+      !closed ||
+      (typed.endsWith(".*") &&
+        descriptors.some((descriptor) => descriptor.type.startsWith(typed.slice(0, -1))));
     const custom =
       typed &&
       !single &&
+      typedFits &&
       !picked.has(typed) &&
       !descriptors.some((descriptor) => descriptor.type === typed) &&
       eventTypeIssue(t, typed) === null
@@ -567,7 +593,7 @@ export function EventTypePicker({
           ]
         : [];
     return [...matches, ...custom];
-  }, [descriptors, grouped, query, single, sourceName, t, value]);
+  }, [closed, descriptors, grouped, query, showsRawType, single, source, sourceName, t, value]);
 
   const add = (picked: string) => {
     const type = picked.startsWith(CUSTOM_PREFIX) ? picked.slice(CUSTOM_PREFIX.length) : picked;
@@ -584,20 +610,20 @@ export function EventTypePicker({
         >
           {value.map((type) => {
             const description = descriptors.find((entry) => entry.type === type)?.description;
+            const label = eventTypeLabel(t, type, source);
             return (
               <li
                 key={type}
-                title={description}
+                // The raw type stays a hover away, for those who match on it.
+                title={type === "*" ? description : [description, type].filter(Boolean).join(" · ")}
                 className="inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-full border border-border bg-surface-2 pr-0.5 pl-2.5 text-xs font-medium text-fg"
               >
-                <span className={cn("min-w-0 truncate", type !== "*" && "font-mono")}>
-                  {eventTypeLabel(t, type)}
-                </span>
+                <span className="min-w-0 truncate">{label}</span>
                 <button
                   type="button"
                   onClick={() => onChange(value.filter((entry) => entry !== type))}
                   disabled={disabled}
-                  aria-label={t("automations.picker.removeType", { type: eventTypeLabel(t, type) })}
+                  aria-label={t("automations.picker.removeType", { type: label })}
                   className="grid size-6 shrink-0 place-items-center rounded-full text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:size-8"
                 >
                   <XIcon aria-hidden="true" className="size-3" />

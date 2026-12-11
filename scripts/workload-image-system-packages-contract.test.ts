@@ -16,7 +16,9 @@ function stage(source: string, name: string): string {
 }
 
 function aptTransactions(source: string): number {
-  return source.match(/RUN apt-get update/gmu)?.length ?? 0;
+  // One RUN instruction (with its continuation lines) that runs apt-get update.
+  const runs = source.match(/^RUN\b(?:[^\n]*\\\n)*[^\n]*/gmu) ?? [];
+  return runs.filter((run) => run.includes("apt-get update")).length;
 }
 
 function keepsSpecializedWorkloadPackagesCoalesced(source: string): boolean {
@@ -50,11 +52,12 @@ function keepsSpecializedWorkloadPackagesCoalesced(source: string): boolean {
     !api.includes("TESSDATA_PREFIX=") &&
     api.includes("apt-get install -y --no-install-recommends docker-ce-cli") &&
     api.includes("docker --version") &&
-    worker.startsWith("FROM oven/bun:${BUN_VERSION}-slim AS worker") &&
+    worker.startsWith("FROM server-runtime-base AS worker") &&
     aptTransactions(worker) === 1 &&
     worker.includes(
-      "apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng",
+      "apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini",
     ) &&
+    worker.includes('ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]') &&
     worker.includes("TESSDATA_PREFIX=/opt/opengeni/tessdata") &&
     worker.includes("apt-get install -y --no-install-recommends docker-ce-cli") &&
     worker.includes("/usr/bin/python3 -c 'import pty'") &&
@@ -74,7 +77,9 @@ describe("workload image system package contract", () => {
     expect(builder).toContain("COPY --from=workspace-manifests / /app/");
     expect(builder).toContain("bun run --cwd apps/web build");
     expect(builder).toContain("bun build apps/web/src/server.ts --target=bun");
-    expect(runtime).toStartWith("FROM oven/bun:${BUN_VERSION} AS web");
+    expect(runtime).toStartWith("FROM server-runtime-base AS web");
+    // Web inherits its whole runtime base, which must not need emulation either.
+    expect(stage(dockerfile, "server-runtime-base")).not.toMatch(/^RUN\s/mu);
     expect(runtime).not.toMatch(/^RUN\s/mu);
     expect(runtime).not.toContain("node_modules");
     expect(runtime).toContain("/app/apps/web/dist ./apps/web/dist");
@@ -119,26 +124,33 @@ describe("workload image system package contract", () => {
     expect(keepsSpecializedWorkloadPackagesCoalesced(missingApiDockerCli)).toBe(false);
 
     const duplicateApiTransaction = dockerfile.replace(
-      "FROM oven/bun:${BUN_VERSION}-slim AS api\n",
-      "FROM oven/bun:${BUN_VERSION}-slim AS api\nRUN apt-get update && rm -rf /var/lib/apt/lists/*\n",
+      "FROM server-runtime-base AS api\n",
+      "FROM server-runtime-base AS api\nRUN apt-get update && rm -rf /var/lib/apt/lists/*\n",
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(duplicateApiTransaction)).toBe(false);
 
     const inheritedWorkerCommonInstall = dockerfile.replace(
-      "FROM oven/bun:${BUN_VERSION}-slim AS worker\n",
+      "FROM server-runtime-base AS worker\n",
       "FROM base AS worker\n",
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(inheritedWorkerCommonInstall)).toBe(false);
 
     const missingWorkerSourceControlTools = dockerfile.replace(
-      "ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng",
+      "ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini",
       "ca-certificates curl ffmpeg gnupg python3",
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(missingWorkerSourceControlTools)).toBe(false);
 
+    // Without an init, LibreOffice's orphaned helpers stay zombies under Bun.
+    const workerWithoutInit = dockerfile.replace(
+      'ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]\n',
+      "",
+    );
+    expect(keepsSpecializedWorkloadPackagesCoalesced(workerWithoutInit)).toBe(false);
+
     const duplicateWorkerTransaction = dockerfile.replace(
-      "FROM oven/bun:${BUN_VERSION}-slim AS worker\n",
-      "FROM oven/bun:${BUN_VERSION}-slim AS worker\nRUN apt-get update && rm -rf /var/lib/apt/lists/*\n",
+      "FROM server-runtime-base AS worker\n",
+      "FROM server-runtime-base AS worker\nRUN apt-get update && rm -rf /var/lib/apt/lists/*\n",
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(duplicateWorkerTransaction)).toBe(false);
   });

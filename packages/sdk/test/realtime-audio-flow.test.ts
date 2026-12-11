@@ -153,4 +153,18 @@ describe("realtime audio flow", () => {
     for (let second = 0; second < 20; second += 1) await call.second();
     expect(call.issues).toEqual([]);
   });
+
+  test("remembers when received reply audio last carried sound", async () => {
+    const call = harness();
+    await call.second();
+    expect(call.watch.lastOutputAudioAt()).toBeNull();
+    await call.second({ output: 1e-3 });
+    expect(call.watch.lastOutputAudioAt()).toBe(2_000);
+    await call.second();
+    await call.second();
+    expect(call.watch.lastOutputAudioAt()).toBe(2_000);
+    await call.second({ output: 1e-3 });
+    expect(call.watch.lastOutputAudioAt()).toBe(5_000);
+    call.watch.stop();
+  });
 });

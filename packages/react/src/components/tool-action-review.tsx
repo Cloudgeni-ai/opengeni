@@ -4,10 +4,17 @@ import {
   ChevronRightIcon,
   CircleAlertIcon,
   CircleSlashIcon,
+  FileTextIcon,
+  InfoIcon,
   LoaderCircleIcon,
+  MailIcon,
+  MessagesSquareIcon,
+  SendIcon,
   ShieldCheckIcon,
 } from "lucide-react";
 import {
+  createContext,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -20,12 +27,19 @@ import type { ToolActionReview, ToolReviewDetailsPage, ToolReviewStatus } from "
 import { cn } from "../lib/cn";
 import { SecretRefText } from "./secret-ref-chip";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
-import { reviewFacts } from "../approval-review-model";
+import {
+  REVIEW_CLAMP_LINES,
+  reviewConsequenceIcon,
+  reviewFacts,
+  type ReviewConsequenceIcon,
+  type ReviewSampleIcon,
+} from "../approval-review-model";
+import { DiffView } from "../ui/diff-view";
 import { toolActionTitle, wordedToolActionReview } from "../tool-action-wording";
 import {
+  ClampedText,
   DecisionActions,
   DecisionButton,
-  DecisionMark,
   decisionCardClass,
   decisionCardPad,
 } from "./decision-card";
@@ -79,10 +93,6 @@ const statusTone: Record<ToolReviewStatus, Tone> = {
   failed: "failed",
   unavailable: "muted",
 };
-/** One part of the header's status line, led by a separator dot that screen readers skip. */
-const headerPart =
-  "before:inline-block before:w-3 before:text-center before:text-og-fg-muted before:content-['·'_/_'']";
-
 const toneText: Record<Tone, string> = {
   waiting: "text-og-fg-muted",
   ok: "text-og-fg-muted",
@@ -107,7 +117,45 @@ function StatusIcon({ status, busy }: { status: ToolReviewStatus; busy?: boolean
   return <CircleSlashIcon aria-hidden="true" className={className} />;
 }
 
-/** Card chrome shared by the review, its loading state and its load failure. */
+const ReviewFit = createContext(false);
+
+/**
+ * Inside it, a review card fits the height its container gives it. The card is
+ * as tall as its review, and when that would not fit, only the review's facts
+ * scroll: the title and the buttons stay in view. Without a bounded container
+ * (the timeline) nothing changes.
+ */
+export function FitReviewsToRoom({ children }: { children: ReactNode }) {
+  return <ReviewFit.Provider value>{children}</ReviewFit.Provider>;
+}
+
+/**
+ * What the approval stack adds to the waiting card it shows: the ‹ 1 of N ›
+ * pager at the end of its status line, and a decision that failed to send
+ * (with a way to send it again) above its buttons. Cards outside a stack
+ * (the timeline) have neither.
+ */
+export type ApprovalStackChrome = {
+  pager?: ReactNode;
+  failure?: ReactNode;
+};
+const ApprovalStack = createContext<ApprovalStackChrome | null>(null);
+
+export function ApprovalStackChromeProvider({
+  value,
+  children,
+}: {
+  value: ApprovalStackChrome;
+  children: ReactNode;
+}) {
+  return <ApprovalStack.Provider value={value}>{children}</ApprovalStack.Provider>;
+}
+
+/**
+ * Card chrome shared by the review, its loading state and its load failure:
+ * a quiet status line, the action as the heading, the facts, then the
+ * buttons. Only the facts give up height when the card must fit its room.
+ */
 export function ToolReviewFrame({
   tone,
   icon,
@@ -133,12 +181,17 @@ export function ToolReviewFrame({
   bare?: boolean | undefined;
 } & Omit<HTMLAttributes<HTMLElement>, "title">) {
   const waiting = tone === "waiting";
+  const fit = useContext(ReviewFit) && !bare;
+  const stack = useContext(ApprovalStack);
+  const chrome = bare ? null : stack;
+  const hasFooter = Boolean(footer || chrome?.failure);
   return (
     <article
       aria-labelledby={titleId}
       {...rest}
       className={cn(
         "min-w-0 text-og-fg",
+        fit && "flex min-h-0 flex-col",
         !bare &&
           (waiting
             ? decisionCardClass
@@ -148,57 +201,75 @@ export function ToolReviewFrame({
     >
       <header
         className={cn(
-          "flex min-w-0 items-start gap-3",
-          bare ? "pb-1" : cn(decisionCardPad, "pt-4", !children && !footer && "pb-4"),
+          "flex min-w-0 flex-col",
+          fit && "shrink-0",
+          bare ? "pb-1" : cn(decisionCardPad, "pt-3.5", !children && !hasFooter && "pb-4"),
         )}
       >
-        <DecisionMark tone={tone === "failed" ? "danger" : "neutral"}>{icon}</DecisionMark>
-        <div className="min-w-0 flex-1 pt-px">
-          <h3
-            tabIndex={-1}
-            id={titleId}
-            className="m-0 break-words text-og-md font-semibold leading-snug text-balance text-og-fg outline-hidden [overflow-wrap:anywhere]"
-          >
-            {title}
-          </h3>
-          {/* Each part leads with its separator, and the row is shifted left
-              by one separator and clipped, so a part that starts a line never
-              shows a dot and none is left dangling at a line's end. */}
-          <p className="m-0 mt-0.5 min-w-0 overflow-hidden text-og-xs leading-5 text-og-fg-muted">
-            <span className="-ml-3 flex min-w-0 flex-wrap items-center">
-              <span className={headerPart}>
-                <span
-                  className={cn("inline-flex items-center gap-1.5", toneText[tone])}
-                  role="status"
-                  aria-live="polite"
-                >
-                  {waiting ? (
-                    <span
-                      aria-hidden="true"
-                      className="size-1.5 shrink-0 rounded-full bg-og-status-waiting"
-                    />
-                  ) : null}
-                  {eyebrow}
-                </span>
+        {/* The quiet status line: the state of the action and its account,
+            with the stack's pager at its end. */}
+        <div className="flex min-h-6 min-w-0 items-center gap-2" data-og-review-status-line="">
+          <p className="m-0 flex min-w-0 flex-1 items-center gap-1.5 text-og-xs leading-5 text-og-fg-muted">
+            {waiting ? (
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-og-status-waiting"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className={cn("inline-flex shrink-0 [&_svg]:size-3.5", toneText[tone])}
+              >
+                {icon}
               </span>
-              {subtitle ? (
-                <span className={cn(headerPart, "min-w-0 break-words [overflow-wrap:anywhere]")}>
-                  {subtitle}
-                </span>
-              ) : null}
+            )}
+            <span
+              className={cn("shrink-0 font-medium", toneText[tone])}
+              role="status"
+              aria-live="polite"
+            >
+              {eyebrow}
             </span>
+            {subtitle ? (
+              <>
+                <span aria-hidden="true" className="shrink-0">
+                  ·
+                </span>
+                <span className="min-w-0 truncate">{subtitle}</span>
+              </>
+            ) : null}
           </p>
+          {chrome?.pager}
         </div>
+        <h3
+          tabIndex={-1}
+          id={titleId}
+          className="m-0 mt-1 break-words text-og-md font-semibold leading-snug text-balance text-og-fg outline-hidden"
+        >
+          {title}
+        </h3>
       </header>
       {children ? (
         <div
-          className={cn("min-w-0", bare ? "pt-2" : cn(decisionCardPad, "pt-3", !footer && "pb-4"))}
+          className={cn(
+            "min-w-0",
+            fit && "min-h-0 overflow-y-auto overscroll-contain",
+            bare ? "pt-2" : cn(decisionCardPad, "pt-3", !hasFooter && "pb-4"),
+          )}
+          data-og-review-body=""
         >
           {children}
         </div>
       ) : null}
-      {footer ? (
-        <footer className={cn("min-w-0", bare ? "pt-3" : cn(decisionCardPad, "pb-4 pt-4"))}>
+      {hasFooter ? (
+        <footer
+          className={cn(
+            "min-w-0",
+            fit && "shrink-0",
+            bare ? "pt-3" : cn(decisionCardPad, "pb-3.5 pt-3"),
+          )}
+        >
+          {chrome?.failure ? <div className="mb-3">{chrome.failure}</div> : null}
           {footer}
         </footer>
       ) : null}
@@ -209,7 +280,54 @@ export function ToolReviewFrame({
 const linkButton =
   "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 inline-flex min-h-8 items-center gap-1 rounded-og-sm text-left text-og-sm text-og-fg underline decoration-og-border-strong underline-offset-4 hover:decoration-current [@media(pointer:coarse)]:min-h-11";
 
-/** The facts of one saved action: consequences, selection and its key values. */
+const SAMPLE_ICONS: Record<ReviewSampleIcon, typeof MailIcon> = {
+  mail: MailIcon,
+  conversation: MessagesSquareIcon,
+  record: FileTextIcon,
+};
+const CONSEQUENCE_ICONS: Record<ReviewConsequenceIcon, typeof MailIcon> = {
+  irreversible: CircleAlertIcon,
+  external: SendIcon,
+  note: InfoIcon,
+};
+
+/**
+ * One calm line about what approving does: an icon that says what kind of
+ * consequence it is (it can't be undone, it reaches outside, or a plain
+ * note), never a change of the card's layout or a red button.
+ */
+function ConsequenceLine({ review, text }: { review: ToolActionReview; text: string }) {
+  const t = useOpenGeniText();
+  const kind = reviewConsequenceIcon(review);
+  const Icon = CONSEQUENCE_ICONS[kind];
+  return (
+    <div className="flex min-w-0 items-start gap-2" data-og-review-consequence={kind}>
+      <Icon
+        aria-hidden="true"
+        className={cn(
+          "mt-[0.2em] size-4 shrink-0",
+          kind === "note" ? "text-og-fg-subtle" : "text-og-status-waiting",
+        )}
+      />
+      <div className="min-w-0 flex-1 leading-relaxed text-og-fg">
+        <ClampedText
+          lines={REVIEW_CLAMP_LINES}
+          showAll={t("toolActionReview.showAll")}
+          showLess={t("toolActionReview.showLess")}
+          className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        >
+          {text}
+        </ClampedText>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The facts of one saved action, in the card's order: the records it acts
+ * on, what approving does, the other effects, then its values (label over
+ * value).
+ */
 function ReviewFacts({
   review,
   onViewDetails,
@@ -221,16 +339,18 @@ function ReviewFacts({
 }) {
   const t = useOpenGeniText();
   const canOpen = Boolean(onViewDetails && review.detailsAvailable);
-  const { selection, shown, hiddenFields, effects } = reviewFacts(review);
-  const note =
-    (showStatusDetail
-      ? review.status === "blocked"
-        ? t("toolActionReview.reasonItDidNotRun", {
-            reason: review.reason || t("toolActionReview.yourPermissionSettingsBlockThis"),
-          })
-        : statusDetail(t)[review.status]
-      : undefined) ?? review.consequence;
-  const samples = review.samples ?? [];
+  const { selection, samples, moreSamples, sampleIcon, shown, hiddenFields, effects } =
+    reviewFacts(review);
+  // A decided action says what became of it; a waiting one what approving does.
+  const statusNote = showStatusDetail
+    ? review.status === "blocked"
+      ? t("toolActionReview.reasonItDidNotRun", {
+          reason: review.reason || t("toolActionReview.yourPermissionSettingsBlockThis"),
+        })
+      : statusDetail(t)[review.status]
+    : undefined;
+  const consequence = statusNote ? undefined : review.consequence?.trim() || undefined;
+  const SampleIcon = SAMPLE_ICONS[sampleIcon];
   const count = review.selectionCount ?? 0;
   const noun =
     review.selectionKind === "threads"
@@ -241,52 +361,57 @@ function ReviewFacts({
         ? "message"
         : "messages";
   const hasContent =
-    note || effects.length || selection || shown.length || hiddenFields > 0 || samples.length;
+    statusNote ||
+    consequence ||
+    effects.length ||
+    selection ||
+    shown.length ||
+    hiddenFields > 0 ||
+    samples.length;
   if (!hasContent) return null;
   return (
     <div className="flex min-w-0 flex-col gap-3 text-og-sm">
-      {note ? <p className="m-0 leading-relaxed text-og-fg-muted">{note}</p> : null}
-      {effects.length > 0 ? (
-        <ul className="m-0 list-none space-y-1 p-0" aria-label={t("toolActionReview.alsoChanges")}>
-          {effects.map((effect) => (
-            <li key={effect} className="flex items-start gap-2 text-og-fg">
-              <span
-                aria-hidden="true"
-                className="mt-[0.55em] size-1 shrink-0 rounded-full bg-og-fg-muted"
-              />
-              <span className="min-w-0 break-words">{effect}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {selection ? (
-        <div className="min-w-0">
+      {statusNote ? <p className="m-0 leading-relaxed text-og-fg-muted">{statusNote}</p> : null}
+      {samples.length > 0 || (selection && canOpen && count > 0) ? (
+        <div className="min-w-0" data-og-review-samples="">
           {samples.length > 0 ? (
             <>
-              <p className="m-0 mb-1 text-og-xs text-og-fg-muted">
-                {t("toolActionReview.includes")}
-              </p>
-              <ul className="m-0 list-none divide-y divide-og-border rounded-og-md border border-og-border bg-og-surface-1 p-0">
+              {/* The named records sit together in one quiet box, one row each,
+                  each led by a small icon tile. */}
+              <ul
+                className="m-0 list-none divide-y divide-og-border overflow-hidden rounded-og-md bg-og-fg/[0.035] p-0"
+                aria-label={t("toolActionReview.includes")}
+              >
                 {samples.map((sample) => (
-                  <li key={sample.id} className="min-w-0 px-3 py-2">
-                    <p className="m-0 truncate text-og-sm text-og-fg">{sample.title}</p>
-                    {sample.subtitle ? (
-                      <p className="m-0 mt-0.5 truncate text-og-xs text-og-fg-muted">
-                        {sample.subtitle}
-                      </p>
-                    ) : null}
+                  <li key={sample.id} className="flex min-w-0 items-center gap-3 px-3 py-2.5">
+                    <span
+                      aria-hidden="true"
+                      className="grid size-9 shrink-0 place-items-center rounded-og-sm border border-og-border bg-og-surface-1 text-og-fg-muted"
+                    >
+                      <SampleIcon className="size-4" data-og-sample-icon={sampleIcon} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-og-sm font-medium text-og-fg">
+                        {sample.title}
+                      </span>
+                      {sample.subtitle ? (
+                        <span className="block truncate text-og-xs text-og-fg-muted">
+                          {sample.subtitle}
+                        </span>
+                      ) : null}
+                    </span>
                   </li>
                 ))}
-                {count > samples.length ? (
-                  <li className="px-3 py-2 text-og-xs text-og-fg-muted">
-                    {t("toolActionReview.and")} {(count - samples.length).toLocaleString(t.locale)}{" "}
-                    {t("toolActionReview.more")}
-                  </li>
-                ) : null}
               </ul>
+              {moreSamples > 0 ? (
+                <p className="m-0 mt-1.5 text-og-xs text-og-fg-muted" data-og-review-more="">
+                  {t("toolActionReview.and")} {moreSamples.toLocaleString(t.locale)}{" "}
+                  {t("toolActionReview.more")}
+                </p>
+              ) : null}
             </>
           ) : null}
-          {canOpen && count > 0 ? (
+          {selection && canOpen && count > 0 ? (
             <button
               type="button"
               className={cn(linkButton, samples.length > 0 && "mt-1")}
@@ -304,17 +429,26 @@ function ReviewFacts({
           ) : null}
         </div>
       ) : null}
+      {consequence ? <ConsequenceLine review={review} text={consequence} /> : null}
+      {effects.length > 0 ? (
+        <ul className="m-0 list-none space-y-1 p-0" aria-label={t("toolActionReview.alsoChanges")}>
+          {effects.map((effect) => (
+            <li key={effect} className="flex items-start gap-2 text-og-fg">
+              <span
+                aria-hidden="true"
+                className="mt-[0.55em] size-1 shrink-0 rounded-full bg-og-fg-muted"
+              />
+              <span className="min-w-0 break-words">{effect}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {shown.length > 0 ? (
-        <dl className="m-0 min-w-0 space-y-2.5 rounded-og-md bg-og-fg/[0.035] px-3.5 py-3">
+        <dl className="m-0 min-w-0 space-y-3">
           {shown.map((field) => (
-            <div
-              key={field.path}
-              className="grid min-w-0 gap-x-4 gap-y-0.5 @[30rem]/decision:grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)]"
-            >
-              <dt className="m-0 break-words text-og-xs text-og-fg-muted @[30rem]/decision:pt-px @[30rem]/decision:text-og-sm">
-                {field.label}
-              </dt>
-              <dd className="m-0 min-w-0 whitespace-pre-wrap break-words text-og-fg [overflow-wrap:anywhere]">
+            <div key={field.path} className="min-w-0" data-og-review-field="">
+              <dt className="m-0 break-words text-og-xs text-og-fg-muted">{field.label}</dt>
+              <dd className="m-0 mt-0.5 min-w-0 whitespace-pre-wrap break-words text-og-fg [overflow-wrap:anywhere]">
                 {field.protected ? (
                   <span className="text-og-fg-muted">{t("toolActionReview.hidden")}</span>
                 ) : field.truncated && canOpen ? (
@@ -328,13 +462,21 @@ function ReviewFacts({
                     onClick={() => onViewDetails!(field.path)}
                     className={cn(linkButton, "max-w-full")}
                   >
-                    <span className="line-clamp-4 min-w-0 break-words [overflow-wrap:anywhere]">
+                    <span className="line-clamp-6 min-w-0 break-words [overflow-wrap:anywhere]">
                       <SecretRefText text={field.preview} linkable={false} />
                     </span>
                     <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden="true" />
                   </button>
+                ) : countedChange(review, field) ? (
+                  <ChangeCount text={field.preview} />
                 ) : (
-                  <SecretRefText text={field.preview} />
+                  <ClampedText
+                    lines={REVIEW_CLAMP_LINES}
+                    showAll={t("toolActionReview.showAll")}
+                    showLess={t("toolActionReview.showLess")}
+                  >
+                    <SecretRefText text={field.preview} />
+                  </ClampedText>
                 )}
               </dd>
             </div>
@@ -353,20 +495,133 @@ function ReviewFacts({
   );
 }
 
+/** "+6 −2 lines", "+1 item", "−3 lines": how much a field's text changes. */
+const CHANGE_COUNT = /^(\+[\d,]+)?(?: ?(−[\d,]+))? (lines?|items?)$/u;
+
+/** A card line that counts one of the review's own text or list changes. */
+const countedChange = (review: ToolActionReview, field: { label: string; preview: string }) =>
+  CHANGE_COUNT.test(field.preview) &&
+  /\d/.test(field.preview) &&
+  (review.changes ?? []).some(
+    (change) => change.format !== "value" && change.label === field.label,
+  );
+
+/** A change count with its additions and removals in the diff's colours. */
+function ChangeCount({ text }: { text: string }) {
+  const [, added, removed, unit] = CHANGE_COUNT.exec(text) ?? [];
+  return (
+    <span className="tabular-nums">
+      {added ? <span className="text-og-status-idle">{added}</span> : null}
+      {added && removed ? " " : null}
+      {removed ? <span className="text-og-danger">{removed}</span> : null}{" "}
+      <span className="text-og-fg-muted">{unit}</span>
+    </span>
+  );
+}
+
+/** The record changed after the version the update expects. */
+function ChangedSinceNotice() {
+  const t = useOpenGeniText();
+  return (
+    <div
+      role="status"
+      className="flex min-w-0 items-start gap-2 text-og-sm leading-relaxed"
+      data-og-review-stale=""
+    >
+      <CircleAlertIcon
+        className="mt-[0.2em] size-4 shrink-0 text-og-status-waiting"
+        aria-hidden="true"
+      />
+      <p className="m-0 min-w-0">
+        <span className="font-medium text-og-fg">
+          {t("toolActionReview.changedSinceRequested")}
+        </span>
+        <span className="block text-og-fg-muted">
+          {t("toolActionReview.changedSinceRequestedDetail")}
+        </span>
+      </p>
+    </div>
+  );
+}
+
+type ReviewChange = NonNullable<ToolActionReview["changes"]>[number];
+
+/**
+ * What an update changes, one field at a time: short values on one row each,
+ * "Memory  On → Off" with the old value struck through, as the card words
+ * them; long text as a line diff and lists with their unchanged items folded.
+ */
+export function ToolReviewChanges({ changes }: { changes: readonly ReviewChange[] }) {
+  const t = useOpenGeniText();
+  const values = changes.filter((change) => change.format === "value");
+  const diffs = changes.filter((change) => change.format !== "value");
+  return (
+    <div className="flex min-w-0 flex-col gap-3" data-og-review-changes="">
+      {values.length > 0 ? (
+        <dl className="m-0 divide-y divide-og-border border-y border-og-border">
+          {values.map((change) => (
+            <div
+              key={change.key}
+              className="flex min-w-0 items-baseline gap-x-4 py-3 text-og-sm"
+              data-og-review-value-change=""
+            >
+              <dt className="m-0 w-32 shrink-0 break-words text-og-fg-muted">{change.label}</dt>
+              <dd className="m-0 min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                {change.before !== null ? (
+                  <>
+                    <del className="text-og-fg-muted line-through">{change.before}</del>
+                    <span className="mx-1 text-og-fg-muted" aria-hidden="true">
+                      →
+                    </span>
+                    <span className="sr-only"> {t("toolActionReview.changesTo")} </span>
+                  </>
+                ) : null}
+                <span className="font-medium text-og-fg">
+                  {change.after ?? t("toolActionReview.none")}
+                </span>
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {diffs.map((change) => (
+        <DiffView
+          key={change.key}
+          title={change.label}
+          before={change.before ?? ""}
+          after={change.after ?? ""}
+          format={change.format === "text" ? "markdown" : "text"}
+          size="sm"
+          // A list's unchanged items stay folded; text keeps lines around each change.
+          context={change.format === "list" ? 0 : 2}
+        />
+      ))}
+    </div>
+  );
+}
+
 export function DeclineButton({
   busy,
   submitting,
   label,
   onClick,
+  primary = false,
 }: {
   busy: boolean;
   submitting: boolean;
   label?: string | undefined;
   onClick: () => void;
+  /** Leads the row, when declining is the expected answer. */
+  primary?: boolean | undefined;
 }) {
   const t = useOpenGeniText();
   return (
-    <DecisionButton kind="secondary" disabled={busy} busy={submitting} onClick={onClick}>
+    <DecisionButton
+      kind={primary ? "primary" : "secondary"}
+      disabled={busy}
+      busy={submitting}
+      onClick={onClick}
+    >
       {submitting ? t("toolActionReview.declining") : (label ?? t("toolActionReview.decline"))}
     </DecisionButton>
   );
@@ -386,6 +641,7 @@ export function ToolActionReviewCard({
   notice,
   approvingLabel,
   interruptible,
+  loading = false,
 }: {
   review: ToolActionReview;
   onApprove?: (() => void) | undefined;
@@ -406,6 +662,12 @@ export function ToolActionReviewCard({
    * buttons stay pressable: pressing again stops that wait.
    */
   interruptible?: boolean | undefined;
+  /**
+   * The review is still being read: the card shows what the call itself
+   * says, and Approve waits (disabled) until the review arrives. Decline
+   * stays available.
+   */
+  loading?: boolean | undefined;
 }) {
   const t = useOpenGeniText();
   // The host's words for the action, its fields, the reason and the button.
@@ -424,7 +686,7 @@ export function ToolActionReviewCard({
       ? (pendingLabel ?? statusText(t).pending)
       : statusText(t)[review.status];
   const detailsLink =
-    review.detailsAvailable && onViewDetails ? (
+    review.detailsAvailable && onViewDetails && !loading ? (
       <button
         type="button"
         className="inline-flex min-h-8 items-center rounded-og-sm text-og-sm text-og-fg-muted underline decoration-og-border-strong underline-offset-4 hover:text-og-fg hover:decoration-current [@media(pointer:coarse)]:min-h-11 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
@@ -444,15 +706,29 @@ export function ToolActionReviewCard({
       titleId={titleId}
       subtitle={review.accountLabel}
       bare={bare}
-      aria-busy={Boolean(submitting)}
+      aria-busy={Boolean(submitting) || loading}
       data-og-tool-review=""
+      data-og-tool-review-loading={loading ? "" : undefined}
       data-review-status={review.status}
       footer={
         actionable ? (
           <DecisionActions
+            pair
             lead={
-              detailsLink || reason ? (
+              detailsLink || reason || loading ? (
                 <>
+                  {loading ? (
+                    <span
+                      role="status"
+                      className="inline-flex min-w-0 items-center gap-1.5 text-og-xs text-og-fg-subtle"
+                    >
+                      <LoaderCircleIcon
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 animate-spin"
+                      />
+                      {t("approvalSurface.loadingActionDetails")}
+                    </span>
+                  ) : null}
                   {detailsLink}
                   {reason ? (
                     <span className="min-w-0 text-og-xs leading-relaxed text-og-fg-subtle">
@@ -469,14 +745,16 @@ export function ToolActionReviewCard({
                 submitting={submitting === "reject"}
                 label={rejectLabel}
                 onClick={onReject!}
+                primary={Boolean(review.changedSinceRequested)}
               />
             ) : null}
             {canApprove ? (
               <DecisionButton
-                kind="primary"
-                disabled={busy}
+                kind={review.changedSinceRequested ? "secondary" : "primary"}
+                disabled={busy || loading}
                 busy={submitting === "approve"}
                 onClick={onApprove}
+                data-og-review-approve=""
               >
                 {submitting === "approve"
                   ? (approvingLabel ?? t("toolActionReview.approving"))
@@ -498,6 +776,11 @@ export function ToolActionReviewCard({
         <p className="m-0 mb-3 text-og-sm leading-relaxed text-og-fg">
           {t("toolActionReview.onlyYouCanApprove")}
         </p>
+      ) : null}
+      {actionable && review.changedSinceRequested ? (
+        <div className="mb-3">
+          <ChangedSinceNotice />
+        </div>
       ) : null}
       <ReviewFacts
         review={review}
@@ -533,6 +816,12 @@ export function ToolActionReviewDetails({
   manageFocus?: boolean;
 }) {
   const t = useOpenGeniText();
+  // An update leads with what it changes; the values sent stay one tap away.
+  const changes = initialPath === "" ? (review.changes ?? []) : [];
+  const otherFields = changes.length > 0 ? (review.otherFields ?? []) : [];
+  // Open while some fields it sets show only as sent, until the person toggles it.
+  const [sentToggled, setSentToggled] = useState<boolean | null>(null);
+  const showSent = sentToggled ?? (changes.length === 0 || otherFields.length > 0);
   const [path, setPath] = useState(initialPath);
   const [trail, setTrail] = useState<Array<{ path: string; label: string }>>([]);
   const [offset, setOffset] = useState(0);
@@ -597,20 +886,69 @@ export function ToolActionReviewDetails({
         <ArrowLeftIcon className="size-4" aria-hidden="true" />
         {t("toolActionReview.backToReview")}
       </button>
-      <h2
-        ref={heading}
-        tabIndex={-1}
-        className="m-0 break-words text-og-md font-semibold outline-hidden [overflow-wrap:anywhere]"
-      >
-        {toolActionTitle(t, review.toolName) ?? review.title}
-      </h2>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+        <h2
+          ref={heading}
+          tabIndex={-1}
+          className="m-0 min-w-0 break-words text-og-md font-semibold outline-hidden [overflow-wrap:anywhere]"
+        >
+          {toolActionTitle(t, review.toolName) ?? review.title}
+        </h2>
+        {review.changeKind === "create" || review.changeKind === "delete" ? (
+          <span
+            className={cn(
+              "inline-flex h-5 shrink-0 items-center rounded-full border px-2 text-og-xs font-medium",
+              review.changeKind === "create"
+                ? "border-og-status-idle/30 text-og-status-idle"
+                : "border-og-danger/30 text-og-danger",
+            )}
+            data-og-review-change-kind={review.changeKind}
+          >
+            {review.changeKind === "create"
+              ? t("toolActionReview.changeKind.create")
+              : t("toolActionReview.changeKind.delete")}
+          </span>
+        ) : null}
+      </div>
       {review.accountLabel ? (
         <p className="m-0 mt-1 text-og-sm text-og-fg-muted">{review.accountLabel}</p>
       ) : null}
-      <p className="m-0 mt-2 text-og-xs text-og-fg-subtle">
-        {t("toolActionReview.theExactValuesSavedFor")}
-      </p>
-      {trail.length > 0 ? (
+      {changes.length > 0 ? null : (
+        <p className="m-0 mt-2 text-og-xs text-og-fg-subtle">
+          {t("toolActionReview.theExactValuesSavedFor")}
+        </p>
+      )}
+      {changes.length > 0 ? (
+        <div className="mt-4 flex min-w-0 flex-col gap-4">
+          {review.status === "pending" && review.changedSinceRequested ? (
+            <ChangedSinceNotice />
+          ) : null}
+          <ToolReviewChanges changes={changes} />
+          {otherFields.length > 0 ? (
+            <p className="m-0 text-og-sm text-og-fg-muted" data-og-review-other-fields="">
+              {t("toolActionReview.alsoSets", { fields: otherFields.join(", ") })}
+            </p>
+          ) : null}
+          <div>
+            <button
+              type="button"
+              aria-expanded={showSent}
+              onClick={() => setSentToggled(!showSent)}
+              className={linkButton}
+              data-og-review-sent-toggle=""
+            >
+              {showSent
+                ? t("toolActionReview.hideSentValues")
+                : t("toolActionReview.showSentValues")}
+              <ChevronRightIcon
+                className={cn("size-3.5 shrink-0 transition-transform", showSent && "rotate-90")}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {!showSent ? null : trail.length > 0 ? (
         <button
           type="button"
           className="mt-3 inline-flex min-h-11 items-center gap-1.5 text-og-sm text-og-fg-muted underline underline-offset-4 hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
@@ -620,7 +958,7 @@ export function ToolActionReviewDetails({
           {t("toolActionReview.backTo")} {trail.at(-1)?.label ?? t("toolActionReview.allValues")}
         </button>
       ) : null}
-      {error ? (
+      {!showSent ? null : error ? (
         <div role="alert" className="mt-4 py-4 text-og-sm">
           {t("toolActionReview.couldnTLoadTheseDetails")}{" "}
           <button

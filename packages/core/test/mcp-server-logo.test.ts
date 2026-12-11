@@ -67,6 +67,53 @@ describe("storeMcpServerLogo", () => {
     expect(objects.get(key ?? "")?.contentType).toBe("image/svg+xml");
   });
 
+  test("with remote image fetching turned off, an icon named by URL is never requested and an inline one is kept", async () => {
+    const remoteOnly = memoryStorage();
+    const { fetch, calls } = routes({
+      "https://cdn.example.com/icon.png": () =>
+        new Response(PNG, { headers: { "content-type": "image/png" } }),
+    });
+    const remote = { src: "https://cdn.example.com/icon.png", mimeType: "image/png" };
+    expect(
+      await storeMcpServerLogo({
+        serverInfo: { name: "messages", version: "1.0.0", icons: [remote] },
+        endpointUrl: "https://mcp.example.com/mcp",
+        objectStorage: remoteOnly.storage,
+        fetch,
+        remoteFetchEnabled: false,
+      }),
+    ).toBeNull();
+    expect(remoteOnly.objects.size).toBe(0);
+    const mixed = memoryStorage();
+    const key = await storeMcpServerLogo({
+      serverInfo: {
+        name: "messages",
+        version: "1.0.0",
+        icons: [
+          remote,
+          {
+            src: `data:image/svg+xml;base64,${Buffer.from(SAFE_SVG).toString("base64")}`,
+            mimeType: "image/svg+xml",
+          },
+        ],
+      },
+      endpointUrl: "https://mcp.example.com/mcp",
+      objectStorage: mixed.storage,
+      fetch,
+      remoteFetchEnabled: false,
+    });
+    expect(key).toMatch(/^catalog-assets\/mcp-icons\/mcp\.example\.com\/[0-9a-f]{24}\.svg$/);
+    expect(calls).toEqual([]);
+    // The same server with fetching on does request its icon.
+    await storeMcpServerLogo({
+      serverInfo: { name: "messages", version: "1.0.0", icons: [remote] },
+      endpointUrl: "https://mcp.example.com/mcp",
+      objectStorage: memoryStorage().storage,
+      fetch,
+    });
+    expect(calls).toEqual(["https://cdn.example.com/icon.png"]);
+  });
+
   test("skips a scripted SVG and stores the next icon", async () => {
     const { storage, objects } = memoryStorage();
     const { fetch, calls } = routes({

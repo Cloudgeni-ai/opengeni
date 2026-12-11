@@ -9,6 +9,7 @@ import { toast } from "sonner";
 
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { OrganizationRecoverySection } from "@/components/organization-recovery";
+import { EntraSsoSection } from "./entra-sso-section";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { FormDialog } from "@opengeni/react/ui/form-dialog";
 import { MetaChip } from "@opengeni/react/ui/meta-chip";
@@ -109,6 +110,14 @@ export function OrganizationSecurityPage() {
             canEdit={directory.actorRole === "owner"}
           />
         </Section>
+      ) : null}
+      {managedPeople && administrator && directory.identity.organizationId ? (
+        <EntraSsoSection
+          key={organizationAdminIdentityKey(directory.identity)}
+          client={client}
+          organizationId={directory.identity.organizationId}
+          isOwner={directory.actorRole === "owner"}
+        />
       ) : null}
       {managedPeople ? (
         <Section

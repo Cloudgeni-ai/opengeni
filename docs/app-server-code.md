@@ -14,7 +14,8 @@ So a member without their own Linear connection sees the same Linear issues
 as everyone else, an app can use an API key without exposing it, and writes
 and rules run where the page can't skip them. Scheduled refreshes and inbound
 events stay with [data syncs](app-sync.md) and [app webhooks](app-webhooks.md);
-server code serves requests from the app's page.
+server code serves requests from the app's page, and a shared data sync can
+run it on a schedule ([Server code](app-sync.md#server-code)).
 
 Code: `packages/contracts/src/app-server.ts` (schemas, limits),
 `packages/db/src/app-server.ts`, `apps/api/src/app-server/` (service, run
@@ -36,7 +37,7 @@ A deployment runs server code when all of these hold:
 | Setting | Purpose |
 | --- | --- |
 | `OPENGENI_SITES_SERVER_CODE_ENABLED=true` | Turns the feature on (off by default). |
-| Site gateway with a `LOADER` binding (`[[worker_loaders]]`, Workers Paid) | Runs the code in Cloudflare Dynamic Workers. |
+| Site gateway with a `LOADER` binding (`[[worker_loaders]]`, Workers Paid), or self-hosted the Helm chart's `appRuntime` ([self-hosted-app-runtime.md](self-hosted-app-runtime.md)) | Runs the code in Cloudflare Dynamic Workers, or self-hosted in a separate workerd runner pod. |
 | `SITES_GATEWAY_INTERNAL_ORIGIN`, `SITES_GATEWAY_SECRET`, `SITES_DOMAIN` | The API reaches the gateway's signed internal route, and the gateway calls back. |
 | Object storage | Stores the code by content. |
 
@@ -257,6 +258,18 @@ shows managers one line per affected collection or database.
 
 ## Self-hosting
 
-Server code needs Cloudflare Dynamic Workers. A deployment without the
-gateway's `LOADER` binding keeps every other app feature; publishing server
+The Helm chart's `appRuntime` runs the gateway on workerd in the cluster and
+loads server code in a separate runner pod with no network but the gateway,
+no data and no credentials ([self-hosted-app-runtime.md](self-hosted-app-runtime.md)).
+The gateway hands each verified run to the runner, which loads it as above
+and passes its `HOST` calls back through the gateway's relay route
+(`/_og/internal/app-server/<siteId>/host/<versionId>`, served only on the
+gateway's cluster-local Service name), which signs them for the API. The
+runner answers at once and sends a space each second until the result; the
+gateway fails a run whose runner stays silent for 10 seconds. Self-hosted,
+the CPU limit is enforced per runner, not per run: code that holds the
+runner's one thread past `appRuntime.serverCode.stallSeconds` restarts it and
+fails every run in flight there
+([how it differs from hosted](self-hosted-app-runtime.md#how-it-differs-from-hosted)).
+A deployment without either keeps every other app feature; publishing server
 code is refused while the setting is off.

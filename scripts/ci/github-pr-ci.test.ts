@@ -1,5 +1,7 @@
 import { test, expect } from "bun:test";
 import {
+  agentChanged,
+  agentCiPaths,
   docsOnly,
   isVersionPr,
   mainReleaseApprovalOnly,
@@ -176,4 +178,20 @@ test("legacy full Version validation cancellation is exact-title bound, never ma
       "b".repeat(40),
     ),
   ).toEqual([10]);
+});
+
+test("agent changes select Agent CI by its own main trigger paths", () => {
+  const patterns = agentCiPaths();
+  expect(patterns).toContain("agent/**");
+  expect(patterns).toContain(".github/workflows/agent-ci.yml");
+  expect(agentChanged(["agent/crates/opengeni-agent/src/main.rs"], patterns)).toBe(true);
+  expect(agentChanged(["docs/x.md", ".github/workflows/agent-ci.yml"], patterns)).toBe(true);
+  expect(agentChanged(["packages/browserd/src/cua/x.ts"], patterns)).toBe(true);
+  for (const paths of [
+    [],
+    ["apps/api/src/x.ts"],
+    ["docs/agent.md"],
+    ["packages/browserd/src/x.ts"],
+  ])
+    expect(agentChanged(paths, patterns)).toBe(false);
 });

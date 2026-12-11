@@ -14,14 +14,19 @@ import {
   formatClock,
   formatDuration,
   groupTranscriptTurns,
+  interleaveAtMoments,
   interleaveUnrecordedMarks,
   languageName,
   meetingHereStatus,
   meetingPhase,
   meetingStatusLabel,
+  meetingInterrupted,
+  meetingNeverArrived,
   meetingTitle,
   meetingUploadFailure,
+  microphoneSilenceWatch,
   ownerLiveLaneName,
+  SILENT_MICROPHONE_AFTER_MS,
   speakerColorSlots,
   speakerDisplayName,
   speakerIsNamed,
@@ -32,6 +37,7 @@ import {
   transcriptNeedsCredits,
   transcriptUnrecordedMarks,
   unrecordedMarkText,
+  uploadWait,
 } from "../src/recordings-model";
 import { createOpenGeniText } from "../src/messages/runtime";
 
@@ -165,6 +171,29 @@ describe("meetingPhase", () => {
     expect(meetingPhase(recordingWith("failed", version("failed"))).kind).toBe("failed");
     expect(meetingPhase(recordingWith("failed", null)).kind).toBe("failed");
   });
+
+  test("a meeting whose device never came back is interrupted, and says whether any audio arrived", () => {
+    const ended = (errorCode: string) => ({ ...recordingWith("failed", null), errorCode });
+    const partly = meetingPhase(ended("capture_interrupted"));
+    expect(partly).toMatchObject({ kind: "failed", errorCode: "capture_interrupted" });
+    expect([meetingInterrupted(partly), meetingNeverArrived(partly)]).toEqual([true, false]);
+    expect(meetingStatusLabel(partly)).toEqual({ label: "Interrupted", tone: "danger" });
+    const nothing = meetingPhase(ended("no_audio_received"));
+    expect([meetingInterrupted(nothing), meetingNeverArrived(nothing)]).toEqual([true, true]);
+    expect(transcriptErrorText("capture_interrupted")).toContain("transcribe the part that did");
+    expect(transcriptErrorText("no_audio_received")).toContain("None of this meeting's audio");
+    // Transcribing what arrived and failing shows that version's error instead.
+    const rerun = meetingPhase({
+      ...ended("capture_interrupted"),
+      transcript: version("failed"),
+    });
+    expect(rerun).toMatchObject({ kind: "failed", errorCode: null });
+    expect(meetingInterrupted(rerun)).toBe(false);
+    expect(meetingStatusLabel(meetingPhase(recordingWith("failed", version("failed"))))).toEqual({
+      label: "Transcript failed",
+      tone: "danger",
+    });
+  });
 });
 
 describe("meeting status", () => {
@@ -215,6 +244,36 @@ describe("meeting status", () => {
     // Capture failed before Stop: nothing is transcribing until it's recovered.
     expect(here("failed")).toBeNull();
     expect(here("failed", { finalized: true, pendingChunks: 0 })).toBe("transcribing");
+  });
+
+  test("audio waiting here is offline only when it is, and otherwise online but refused for now", () => {
+    // The browser says it is offline.
+    expect(uploadWait(upload(), false)).toBe("offline");
+    // Online, but nothing answered the last attempt (the API couldn't be reached).
+    expect(
+      uploadWait(upload({ retryingAfterError: "Failed to fetch", retryingWhileOnline: false })),
+    ).toBe("offline");
+    // Online and storage refused it, with an HTTP answer or by turning this page away.
+    expect(
+      uploadWait(
+        upload({
+          retryingAfterError: "Storage refused a chunk upload (HTTP 403).",
+          retryingWhileOnline: true,
+        }),
+      ),
+    ).toBe("blocked");
+    expect(
+      uploadWait(upload({ retryingAfterError: "Failed to fetch", retryingWhileOnline: true })),
+    ).toBe("blocked");
+    // Without word on what answered, the browser's online is believed.
+    expect(uploadWait(upload({ retryingAfterError: "Failed to fetch" }))).toBe("blocked");
+    // Uploading normally, or done.
+    expect(uploadWait(upload())).toBeNull();
+    expect(uploadWait(upload({ finalized: true }), false)).toBeNull();
+    expect(
+      uploadWait(upload({ failed: { code: "not_found", message: "Not found" } }), false),
+    ).toBeNull();
+    expect(uploadWait(null)).toBeNull();
   });
 
   test("another meeting, or no recorder, is left to the server's state", () => {
@@ -352,6 +411,12 @@ describe("fixing a failed transcript", () => {
     expect(transcriptErrorText("allowance_exhausted")).toContain("allowance");
     expect(transcriptErrorText("monthly_model_cost_limit")).toContain("monthly spending limit");
     expect(transcriptErrorText("timed_out")).toContain("took too long");
+    expect(transcriptErrorText("speaker_models_unavailable")).toContain(
+      "models that tell speakers apart",
+    );
+    expect(transcriptErrorText("superseded")).toBe(
+      "Replaced by a newer transcript before it finished.",
+    );
     expect(transcriptErrorText("policy_blocked")).toContain("policy");
   });
 });
@@ -657,7 +722,7 @@ test("a host's catalog and locale reach every label the helpers make", () => {
 test("a meeting started without a title shows as a recorder would have named it", () => {
   const startedAt = "2026-10-26T11:15:40.000Z";
   const named = defaultMeetingTitle(new Date(startedAt));
-  expect(defaultMeetingTitle(new Date(2026, 9, 23, 14, 5))).toBe("Meeting, 23 Oct, 14:05");
+  expect(defaultMeetingTitle(new Date(2026, 9, 23, 14, 5))).toBe("Meeting, 23\u00a0Oct, 14:05");
   expect(meetingTitle({ title: "Recording 2026-10-26 11:15 UTC", startedAt })).toBe(named);
   expect(meetingTitle({ title: "  ", startedAt })).toBe(named);
   // Its own title, or the stand-in for another time, stays as it is.
@@ -665,4 +730,54 @@ test("a meeting started without a title shows as a recorder would have named it"
   expect(meetingTitle({ title: "Recording 2026-10-25 11:15 UTC", startedAt })).toBe(
     "Recording 2026-10-25 11:15 UTC",
   );
+});
+
+test("a microphone that delivers only digital silence is called silent after a few seconds", () => {
+  expect(SILENT_MICROPHONE_AFTER_MS).toBeLessThanOrEqual(3_000);
+  const watch = microphoneSilenceWatch(1_000);
+  expect(watch(0, 1_500)).toBe("listening");
+  // A level not known yet counts as nothing heard.
+  expect(watch(undefined, 2_000)).toBe("listening");
+  expect(watch(0, 1_000 + SILENT_MICROPHONE_AFTER_MS)).toBe("silent");
+  // The first sound shows it is working, and a quiet stretch after it never
+  // makes it silent again.
+  expect(watch(0.002, 5_000)).toBe("heard");
+  expect(watch(0, 60_000)).toBe("heard");
+});
+
+test("a quiet room's own noise is sound, not silence", () => {
+  const watch = microphoneSilenceWatch(0);
+  // About -100 dBFS of room noise, as RMS x 4.
+  expect(watch(0.00004, 500)).toBe("heard");
+  expect(watch(0, 10_000)).toBe("heard");
+});
+
+test("images go into the transcript at their moments, and turns break there", () => {
+  const segments = [
+    segment(0, 0, 4_000, "speaker_0"),
+    segment(1, 5_000, 9_000, "speaker_0"),
+    segment(2, 12_000, 15_000, "speaker_1"),
+  ];
+  const images = [
+    { id: "late", positionMilliseconds: 90_000 },
+    { id: "middle", positionMilliseconds: 5_000 },
+    { id: "first", positionMilliseconds: 0 },
+  ];
+  // One speaker's two segments would be one turn; the image at 0:05 splits it.
+  const turns = groupTranscriptTurns(
+    segments,
+    undefined,
+    images.map((image) => image.positionMilliseconds),
+  );
+  const items = turns.map((turn) => ({ kind: "turn" as const, turn }));
+  const order = interleaveAtMoments(items, images).map((row) =>
+    row.kind === "moment" ? row.entry.id : row.kind === "turn" ? row.turn.key : row.mark.key,
+  );
+  // An image goes before the turn starting at its moment; one after every turn ends it.
+  expect(order).toEqual(["first", 0, "middle", 1, 2, "late"]);
+  expect(interleaveAtMoments([], images).map((row) => row.kind)).toEqual([
+    "moment",
+    "moment",
+    "moment",
+  ]);
 });

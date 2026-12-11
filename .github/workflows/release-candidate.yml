@@ -35,7 +35,7 @@ on:
         default: ""
         type: string
       reuse_images:
-        description: Hotfix only. Comma list of images to reuse from the reuse_source_sha candidate instead of rebuilding (api, worker, sandbox, relay, artifact-materializer, artifact-outbox-dispatcher, desktop). Web is always rebuilt because it bakes the deployment revision. The ops hotfix lane proposes it from the diff.
+        description: Hotfix only. Comma list of images to reuse from the reuse_source_sha candidate instead of rebuilding (api, worker, sandbox, relay, artifact-materializer, artifact-outbox-dispatcher, app-runtime, desktop). Web is always rebuilt because it bakes the deployment revision. The ops hotfix lane proposes it from the diff.
         required: false
         default: ""
         type: string
@@ -78,6 +78,17 @@ jobs:
     needs: admission
     if: ${{ vars.RELEASE_ENABLED == 'true' }}
     uses: ./.github/workflows/artifact-runtime.yml
+    with:
+      source_sha: ${{ inputs.source_sha }}
+
+  speaker-models:
+    name: Publish speaker models artifact
+    needs: admission
+    if: ${{ vars.RELEASE_ENABLED == 'true' }}
+    permissions:
+      contents: read
+      packages: write # push the speaker models OCI artifact by digest; this job only
+    uses: ./.github/workflows/publish-speaker-models.yml
     with:
       source_sha: ${{ inputs.source_sha }}
 
@@ -262,7 +273,7 @@ jobs:
                 }
                 for role in ${REUSE_IMAGES//,/ }; do
                   case "$role" in
-                    api|worker|sandbox|relay|artifact-materializer|artifact-outbox-dispatcher|desktop) ;;
+                    api|worker|sandbox|relay|artifact-materializer|artifact-outbox-dispatcher|app-runtime|desktop) ;;
                     *)
                       echo "unknown reuse_images entry: $role" >&2
                       exit 1
@@ -348,6 +359,8 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
 
       - name: Set up Helm
         uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5
@@ -369,7 +382,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher; do
+          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher app-runtime; do
             ref="${OPENGENI_RELEASE_OCI_PREFIX}/opengeni-${role}:${RELEASE_VERSION}"
             digest="$(cd .release/controller && bun scripts/resolve-optional-oci-manifest.ts "$ref")"
             if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -389,7 +402,7 @@ jobs:
           CANDIDATE_TAG: ${{ steps.meta.outputs.candidate_tag }}
         run: |
           set -euo pipefail
-          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher desktop; do
+          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher app-runtime desktop; do
             ref="${OPENGENI_RELEASE_OCI_PREFIX}/opengeni-${role}:${CANDIDATE_TAG}"
             digest="$(cd .release/controller && bun scripts/resolve-optional-oci-manifest.ts "$ref")"
             if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -397,6 +410,74 @@ jobs:
               exit 1
             fi
           done
+
+      # lane=release promotes the sandbox, relay and desktop images from the
+      # exact-main-SHA canary build instead of rebuilding them. Their build has
+      # no per-release input, and each digest is reused only when GitHub build
+      # provenance signed by ci.yml for a push to main at exactly source_sha
+      # covers it (scripts/release/plan-main-image-reuse.ts). Any doubt rebuilds
+      # that image as before. Every other image is always rebuilt. Rollback:
+      # set the RELEASE_REUSE_MAIN_CI_IMAGES repository variable to anything but
+      # "true" (or delete it) and every image is rebuilt.
+      - name: Plan main CI image reuse
+        id: main-reuse
+        if: ${{ inputs.lane == 'release' && vars.RELEASE_REUSE_MAIN_CI_IMAGES == 'true' }}
+        # Reuse is optional: a crash or hang rebuilds every image.
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_CI_WORKFLOW: ${{ github.workspace }}/.github/workflows/ci.yml
+          CANDIDATE_WORKFLOW: ${{ github.workspace }}/.release/controller/.github/workflows/release-candidate.yml
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cd .release/controller
+          bun scripts/release/plan-main-image-reuse.ts "$GITHUB_WORKSPACE/evidence/release-candidate-reuse.json"
+
+      # The candidate run attests its promotion record: which canary digests it
+      # promoted and the verified main CI provenance of each. Without that
+      # attestation nothing is promoted.
+      - name: Attest the main CI image promotion
+        id: attest-main-promotion
+        if: ${{ steps.main-reuse.outcome == 'success' && (steps.main-reuse.outputs.sandbox == 'true' || steps.main-reuse.outputs.relay == 'true' || steps.main-reuse.outputs.desktop == 'true') }}
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: evidence/release-candidate-reuse.json
+
+      # The only source of promoted digests for the steps below.
+      - name: Accept the attested main CI image promotion
+        id: main-promoted
+        if: ${{ steps.main-reuse.outcome == 'success' && steps.attest-main-promotion.outcome == 'success' }}
+        # A malformed plan output promotes nothing and rebuilds every image.
+        continue-on-error: true
+        env:
+          SANDBOX: ${{ steps.main-reuse.outputs.sandbox }}
+          SANDBOX_DIGEST: ${{ steps.main-reuse.outputs.sandbox_digest }}
+          RELAY: ${{ steps.main-reuse.outputs.relay }}
+          RELAY_DIGEST: ${{ steps.main-reuse.outputs.relay_digest }}
+          DESKTOP: ${{ steps.main-reuse.outputs.desktop }}
+          DESKTOP_DIGEST: ${{ steps.main-reuse.outputs.desktop_digest }}
+        run: |
+          set -euo pipefail
+          accepted=""
+          for role in sandbox relay desktop; do
+            reused_var="${role^^}"
+            digest_var="${reused_var}_DIGEST"
+            [ "${!reused_var}" = "true" ] || continue
+            [[ "${!digest_var}" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+              echo "::error::Main CI promotion of ${role} has no exact digest; rebuilding every image"
+              exit 1
+            }
+            accepted+="${role}=true"$'\n'"${role}_digest=${!digest_var}"$'\n'
+          done
+          printf '%s' "$accepted" >> "$GITHUB_OUTPUT"
+
+      - name: Drop an unattested main CI promotion record
+        if: ${{ inputs.lane == 'release' && steps.main-promoted.outcome != 'success' }}
+        run: rm -f evidence/release-candidate-reuse.json
 
       - name: Set up source Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -416,15 +497,62 @@ jobs:
       - name: Install pinned agent build and signing tools
         run: scripts/install-agent-build-tools.sh zigbuild rsign
 
+      # An earlier bake of the same agent inputs, signed by the release key,
+      # is staged byte-for-byte instead of compiled (scripts/bake-agent.sh,
+      # OGE_BAKE_REUSE_DIR), so the API image's agent layer stays the same.
+      - name: Fingerprint agent inputs
+        id: agent-inputs
+        run: |
+          set -euo pipefail
+          digest="$(scripts/bake-agent.sh inputs)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Agent input digest: $digest"
+
+      - name: Restore a signed x86_64 agent bake of the same inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/x86_64-unknown-linux-musl
+          key: opengeni-agent-bake-x86_64-unknown-linux-musl-${{ steps.agent-inputs.outputs.digest }}
+
+      - name: Restore a signed aarch64 agent bake of the same inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/aarch64-unknown-linux-musl
+          key: opengeni-agent-bake-aarch64-unknown-linux-musl-${{ steps.agent-inputs.outputs.digest }}
+
       - name: Bake per-SHA agent binaries
         env:
-          OPENGENI_RUNTIME_BUILD_ID: ${{ inputs.source_sha }}
+          OGE_BAKE_REUSE_DIR: ${{ runner.temp }}/agent-bake-reuse
         run: scripts/bake-agent.sh build
 
       - name: Sign per-SHA agent binaries
         env:
           OPENGENI_AGENT_MINISIGN_KEY: ${{ secrets.OPENGENI_AGENT_MINISIGN_KEY }}
         run: scripts/bake-agent.sh sign
+
+      - name: Collect signed agent bakes for reuse
+        env:
+          REUSE_DIR: ${{ runner.temp }}/agent-bake-reuse
+        run: |
+          set -euo pipefail
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            asset="opengeni-agent-$target"
+            mkdir -p "$REUSE_DIR/$target"
+            cp "agent/install/baked/$asset" "agent/install/baked/$asset.sha256" \
+              "agent/install/baked/$asset.minisig" "$REUSE_DIR/$target/"
+          done
+
+      - name: Save the signed x86_64 agent bake
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/x86_64-unknown-linux-musl
+          key: opengeni-agent-bake-x86_64-unknown-linux-musl-${{ steps.agent-inputs.outputs.digest }}
+
+      - name: Save the signed aarch64 agent bake
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/aarch64-unknown-linux-musl
+          key: opengeni-agent-bake-aarch64-unknown-linux-musl-${{ steps.agent-inputs.outputs.digest }}
 
       # A hotfix rebuilds every image except those it reuses by exact digest
       # from the live candidate's verified receipt: the relay whenever agent/
@@ -475,7 +603,7 @@ jobs:
             for role in api sandbox desktop; do roles="${roles// ${role} / }"; done
           fi
           reused='{}'
-          for role in api worker sandbox relay artifact-materializer artifact-outbox-dispatcher desktop; do
+          for role in api worker sandbox relay artifact-materializer artifact-outbox-dispatcher app-runtime desktop; do
             [[ "$roles" == *" ${role} "* ]] || continue
             if [ "$role" = desktop ]; then
               # The desktop box is pinned by the chart, not the receipt.
@@ -611,7 +739,7 @@ jobs:
 
       - name: Build and push headless sandbox candidate
         id: build-sandbox
-        if: ${{ steps.reuse.outputs.sandbox != 'true' }}
+        if: ${{ steps.reuse.outputs.sandbox != 'true' && steps.main-promoted.outputs.sandbox != 'true' }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -633,7 +761,7 @@ jobs:
         env:
           IMAGE_REF: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-sandbox:${{ steps.meta.outputs.candidate_tag }}
           BUILT_DIGEST: ${{ steps.build-sandbox.outputs.digest }}
-          REUSED_DIGEST: ${{ steps.reuse.outputs.sandbox_digest }}
+          REUSED_DIGEST: ${{ steps.reuse.outputs.sandbox_digest || steps.main-promoted.outputs.sandbox_digest }}
         run: |
           set -euo pipefail
           if [ -n "$REUSED_DIGEST" ]; then
@@ -649,8 +777,10 @@ jobs:
       # The API, worker, web and sandbox images fill the runner's disk, and the
       # relay's cross-compilation toolchain then fails to unpack ("no space left
       # on device"). Free the runner before it, as before the desktop image.
+      # A promoted relay still frees the runner for the artifact images after it
+      # unless the sandbox image was promoted too.
       - name: Make room for the relay candidate
-        if: ${{ steps.reuse.outputs.relay != 'true' }}
+        if: ${{ steps.reuse.outputs.relay != 'true' && (steps.main-promoted.outputs.relay != 'true' || steps.main-promoted.outputs.sandbox != 'true') }}
         run: |
           set -euo pipefail
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -659,7 +789,7 @@ jobs:
 
       - name: Build and push relay candidate
         id: build-relay
-        if: ${{ steps.reuse.outputs.relay != 'true' }}
+        if: ${{ steps.reuse.outputs.relay != 'true' && steps.main-promoted.outputs.relay != 'true' }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: agent
@@ -676,7 +806,7 @@ jobs:
         env:
           IMAGE_REF: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-relay:${{ steps.meta.outputs.candidate_tag }}
           BUILT_DIGEST: ${{ steps.build-relay.outputs.digest }}
-          REUSED_DIGEST: ${{ steps.reuse.outputs.relay_digest }}
+          REUSED_DIGEST: ${{ steps.reuse.outputs.relay_digest || steps.main-promoted.outputs.relay_digest }}
         run: |
           set -euo pipefail
           if [ -n "$REUSED_DIGEST" ]; then
@@ -759,11 +889,51 @@ jobs:
           [ -z "$BUILT_DIGEST" ] || [ "$digest" = "$BUILT_DIGEST" ] || exit 1
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      # The self-hosted app runtime (docs/self-hosted-app-runtime.md). Hosted
+      # Opengeni never deploys it; the release ships it for self-hosted
+      # installs. Every stage that runs code runs on the build machine; the
+      # target stage only copies, so arm64 needs no emulation.
+      # A hotfix source that predates docker/app-runtime.Dockerfile has no
+      # app runtime to build; its receipt omits the role
+      # (scripts/release-candidate.ts requiredReleaseImageRoles).
+      - name: Build and push app runtime candidate
+        id: build-app-runtime
+        if: ${{ steps.reuse.outputs.app_runtime != 'true' && hashFiles('docker/app-runtime.Dockerfile') != '' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/app-runtime.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-app-runtime:${{ steps.meta.outputs.candidate_tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ inputs.source_sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      - name: Resolve app runtime candidate digest
+        id: app-runtime
+        if: ${{ hashFiles('docker/app-runtime.Dockerfile') != '' }}
+        env:
+          IMAGE_REF: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-app-runtime:${{ steps.meta.outputs.candidate_tag }}
+          BUILT_DIGEST: ${{ steps.build-app-runtime.outputs.digest }}
+          REUSED_DIGEST: ${{ steps.reuse.outputs.app_runtime_digest }}
+        run: |
+          set -euo pipefail
+          if [ -n "$REUSED_DIGEST" ]; then
+            # Anonymous pull of this exact digest is proven below with the others.
+            echo "digest=$REUSED_DIGEST" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          digest="$(docker buildx imagetools inspect "$IMAGE_REF" --format '{{.Manifest.Digest}}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          [ -z "$BUILT_DIGEST" ] || [ "$digest" = "$BUILT_DIGEST" ] || exit 1
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
       # The Modal Computer/Browser box is not a BOM role, but the packaged chart
       # pins it by digest as desktop.imageRef, so every release carries the box
       # built from its own source. It is large: free the runner first.
       - name: Make room for the desktop candidate
-        if: ${{ steps.reuse.outputs.desktop != 'true' }}
+        if: ${{ steps.reuse.outputs.desktop != 'true' && steps.main-promoted.outputs.desktop != 'true' }}
         run: |
           set -euo pipefail
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -772,7 +942,7 @@ jobs:
 
       - name: Build and push desktop candidate
         id: build-desktop
-        if: ${{ steps.reuse.outputs.desktop != 'true' }}
+        if: ${{ steps.reuse.outputs.desktop != 'true' && steps.main-promoted.outputs.desktop != 'true' }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -794,7 +964,7 @@ jobs:
         env:
           IMAGE_REF: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-desktop:${{ steps.meta.outputs.candidate_tag }}
           BUILT_DIGEST: ${{ steps.build-desktop.outputs.digest }}
-          REUSED_DIGEST: ${{ steps.reuse.outputs.desktop_digest }}
+          REUSED_DIGEST: ${{ steps.reuse.outputs.desktop_digest || steps.main-promoted.outputs.desktop_digest }}
         run: |
           set -euo pipefail
           if [ -n "$REUSED_DIGEST" ]; then
@@ -807,6 +977,88 @@ jobs:
           [ -z "$BUILT_DIGEST" ] || [ "$digest" = "$BUILT_DIGEST" ] || exit 1
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      # Sigstore keyless build provenance for every image this attempt built,
+      # bound to the exact pushed digest and stored both in GitHub's attestation
+      # store and as an OCI referrer next to the image. It runs while the
+      # publishing credential is still present and before the receipt exists, so
+      # a failed attestation leaves only this attempt's run-scoped candidate tags
+      # and no receipt that release.yml could promote. Images a hotfix reuses
+      # keep the attestation of the candidate run that built them, and promoted
+      # main CI images keep main CI's provenance (verified above before
+      # promotion; this run attests the promotion record instead).
+      - name: Attest API candidate build provenance
+        if: ${{ steps.reuse.outputs.api != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-api
+          subject-digest: ${{ steps.api.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest worker candidate build provenance
+        if: ${{ steps.reuse.outputs.worker != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-worker
+          subject-digest: ${{ steps.worker.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest web candidate build provenance
+        if: ${{ steps.reuse.outputs.web != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-web
+          subject-digest: ${{ steps.web.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest sandbox candidate build provenance
+        if: ${{ steps.reuse.outputs.sandbox != 'true' && steps.main-promoted.outputs.sandbox != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-sandbox
+          subject-digest: ${{ steps.sandbox.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest relay candidate build provenance
+        if: ${{ steps.reuse.outputs.relay != 'true' && steps.main-promoted.outputs.relay != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-relay
+          subject-digest: ${{ steps.relay.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest artifact materializer candidate build provenance
+        if: ${{ steps.reuse.outputs.artifact_materializer != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-artifact-materializer
+          subject-digest: ${{ steps.artifact-materializer.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest artifact outbox dispatcher candidate build provenance
+        if: ${{ steps.reuse.outputs.artifact_outbox_dispatcher != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-artifact-outbox-dispatcher
+          subject-digest: ${{ steps.artifact-outbox-dispatcher.outputs.digest }}
+          push-to-registry: true
+
+      # A hotfix source that predates the app runtime resolves no digest.
+      - name: Attest app runtime candidate build provenance
+        if: ${{ steps.reuse.outputs.app_runtime != 'true' && steps.app-runtime.outputs.digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-app-runtime
+          subject-digest: ${{ steps.app-runtime.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest desktop candidate build provenance
+        if: ${{ steps.reuse.outputs.desktop != 'true' && steps.main-promoted.outputs.desktop != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-desktop
+          subject-digest: ${{ steps.desktop.outputs.digest }}
+          push-to-registry: true
+
       - name: Verify candidate images support anonymous pull
         env:
           REGISTRY: ${{ steps.registry.outputs.registry }}
@@ -817,6 +1069,7 @@ jobs:
           SANDBOX_DIGEST: ${{ steps.sandbox.outputs.digest }}
           ARTIFACT_MATERIALIZER_DIGEST: ${{ steps.artifact-materializer.outputs.digest }}
           ARTIFACT_OUTBOX_DISPATCHER_DIGEST: ${{ steps.artifact-outbox-dispatcher.outputs.digest }}
+          APP_RUNTIME_DIGEST: ${{ steps.app-runtime.outputs.digest }}
           DESKTOP_DIGEST: ${{ steps.desktop.outputs.digest }}
         run: |
           set -euo pipefail
@@ -827,9 +1080,12 @@ jobs:
           # consume.
           docker logout "$REGISTRY"
           helm registry logout "$REGISTRY"
-          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher desktop; do
+          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher app-runtime desktop; do
             digest_var="$(printf '%s_DIGEST' "$role" | tr '[:lower:]-' '[:upper:]_')"
             expected="${!digest_var}"
+            if [ "$role" = app-runtime ] && [ -z "$expected" ] && [ ! -f docker/app-runtime.Dockerfile ]; then
+              continue
+            fi
             image="${OPENGENI_RELEASE_OCI_PREFIX}/opengeni-${role}@${expected}"
             resolved=""
             for attempt in 1 2 3 4 5; do
@@ -862,6 +1118,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
           DESKTOP_IMAGE_REF: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-desktop@${{ steps.desktop.outputs.digest }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
           mkdir -p .release/charts .release/chart-proof
@@ -873,7 +1130,8 @@ jobs:
               --output "$GITHUB_WORKSPACE/$chart_path" \
               --version "$RELEASE_VERSION" \
               --app-version "$RELEASE_VERSION" \
-              --desktop-image-ref "$DESKTOP_IMAGE_REF"
+              --desktop-image-ref "$DESKTOP_IMAGE_REF" \
+              --deployment-revision "$SOURCE_SHA"
           )
           chart_bytes_sha256="$(sha256sum "$chart_path" | awk '{print $1}')"
           (
@@ -883,7 +1141,8 @@ jobs:
               --output "$GITHUB_WORKSPACE/.release/chart-proof/opengeni.tgz" \
               --version "$RELEASE_VERSION" \
               --app-version "$RELEASE_VERSION" \
-              --desktop-image-ref "$DESKTOP_IMAGE_REF"
+              --desktop-image-ref "$DESKTOP_IMAGE_REF" \
+              --deployment-revision "$SOURCE_SHA"
           )
           cmp "$chart_path" .release/chart-proof/opengeni.tgz
           helm lint "$chart_path"
@@ -894,6 +1153,12 @@ jobs:
           helm show values "$chart_path" > .release/chart-proof/values.yaml
           grep -qxF "  imageRef: \"${DESKTOP_IMAGE_REF}\"" .release/chart-proof/values.yaml || {
             echo "packaged chart desktop.imageRef is not this candidate's desktop image ${DESKTOP_IMAGE_REF}" >&2
+            exit 1
+          }
+          # Release gate: the chart's default deployment revision is the source
+          # commit the candidate web bundle bakes, so tabs never reload for skew.
+          grep -qxF "  OPENGENI_DEPLOYMENT_REVISION: \"${SOURCE_SHA}\"" .release/chart-proof/values.yaml || {
+            echo "packaged chart config.OPENGENI_DEPLOYMENT_REVISION is not this candidate's source ${SOURCE_SHA}" >&2
             exit 1
           }
           echo "Desktop pin: \`${DESKTOP_IMAGE_REF}\`" >> "$GITHUB_STEP_SUMMARY"
@@ -945,6 +1210,7 @@ jobs:
           SANDBOX_DIGEST: ${{ steps.sandbox.outputs.digest }}
           ARTIFACT_MATERIALIZER_DIGEST: ${{ steps.artifact-materializer.outputs.digest }}
           ARTIFACT_OUTBOX_DISPATCHER_DIGEST: ${{ steps.artifact-outbox-dispatcher.outputs.digest }}
+          APP_RUNTIME_DIGEST: ${{ steps.app-runtime.outputs.digest }}
         run: |
           set -euo pipefail
           packages="$(jq -c '[.packages[] | {name, version}]' evidence/release-packages-plan.json)"
@@ -956,6 +1222,7 @@ jobs:
             --arg sandbox "$SANDBOX_DIGEST" \
             --arg artifactMaterializer "$ARTIFACT_MATERIALIZER_DIGEST" \
             --arg artifactOutboxDispatcher "$ARTIFACT_OUTBOX_DISPATCHER_DIGEST" \
+            --arg appRuntime "$APP_RUNTIME_DIGEST" \
             '{
               api:$api,
               worker:$worker,
@@ -963,7 +1230,8 @@ jobs:
               relay:$relay,
               sandbox:$sandbox,
               "artifact-materializer":$artifactMaterializer,
-              "artifact-outbox-dispatcher":$artifactOutboxDispatcher
+              "artifact-outbox-dispatcher":$artifactOutboxDispatcher,
+              "app-runtime":$appRuntime
             }')" \
           OPENGENI_RELEASE_CANDIDATE_PACKAGES="$packages" \
             bash -c 'cd .release/controller && bun scripts/release-candidate.ts'

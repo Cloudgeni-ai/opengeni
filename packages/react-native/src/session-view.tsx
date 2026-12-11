@@ -33,9 +33,13 @@ import type {
 } from "@opengeni/react/session";
 import {
   isAgentWorkHumanInput,
+  isStaticToolRow,
+  sandboxCommandExitCode,
   sessionStatusItemDisplayStatus,
+  stringifyPayload,
   type SessionDisplayStatus,
 } from "@opengeni/react/timeline-model";
+import { NativeToolCallRowProvider, useNativeToolRowsHere } from "./timeline/tool-rows";
 import type { OpenGeniNativeSessionController } from "./use-native-session";
 import type { NativeFileAttachmentsResult } from "./attachments";
 import { StoredFileImage, useNativeComposerAttachments } from "./stored-file-image";
@@ -64,6 +68,8 @@ import {
   validateHumanInputAnswers,
   type NativeHumanInputDraft,
 } from "./view-model";
+import { LabelText } from "./timeline/label-text";
+import { TEXT_CONTROL_SLOP } from "./timeline/touch-target";
 
 const NO_COMPOSER_INSETS = { bottom: 0, left: 0, right: 0 } as const;
 const NO_RESTORED_RESOURCES: readonly unknown[] = [];
@@ -468,8 +474,7 @@ function SettledTurn({
         >
           {group.outcome === "complete" ? "✓" : group.outcome === "failed" ? "!" : "–"}
         </Text>
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={[
             styles.turnSummaryText,
             {
@@ -478,7 +483,7 @@ function SettledTurn({
           ]}
         >
           {summary.content}
-        </Text>
+        </LabelText>
         {summary.duration ? (
           <Text style={[styles.turnDuration, { color: theme.colors.mutedText }]}>
             {summary.duration}
@@ -647,9 +652,16 @@ function TimelineRow({
   theme: OpenGeniNativeTheme;
 }) {
   if (item.kind === "turn-steps") return <TurnStepsAction item={item} theme={theme} />;
-  if (item.kind === "tool-call" && renderTool) {
-    const rendered = renderTool(item, { compact: compactActivity, labels, theme });
-    if (rendered !== null && rendered !== undefined) return <>{rendered}</>;
+  if (item.kind === "tool-call") {
+    return (
+      <SessionToolCallRow
+        compact={compactActivity}
+        item={item}
+        labels={labels}
+        renderTool={renderTool}
+        theme={theme}
+      />
+    );
   }
 
   if (item.kind === "user-message" || item.kind === "agent-message") {
@@ -724,17 +736,6 @@ function TimelineRow({
     return <SessionStatusRow item={item} labels={labels} theme={theme} />;
   }
 
-  if (item.kind === "tool-call") {
-    return (
-      <NativeActivityDisclosure
-        compact={compactActivity}
-        item={item}
-        labels={labels}
-        theme={theme}
-      />
-    );
-  }
-
   if (isActivityItem(item)) {
     return (
       <NativeActivityDisclosure
@@ -777,6 +778,36 @@ function TimelineRow({
   );
 }
 
+/**
+ * One tool call's row in the session view, from the host's `renderTool` or the
+ * built-in disclosure. Marked as a tool call, so the host's `toolRows` applies
+ * to either (a custom row built on `ActivityDisclosure` follows it too).
+ */
+export function SessionToolCallRow({
+  compact,
+  item,
+  labels,
+  renderTool,
+  theme,
+}: {
+  compact: boolean;
+  item: ToolCallItem;
+  labels: OpenGeniNativeLabels;
+  renderTool?: NativeToolRenderer | undefined;
+  theme: OpenGeniNativeTheme;
+}) {
+  const rendered = renderTool?.(item, { compact, labels, theme });
+  return (
+    <NativeToolCallRowProvider value={true}>
+      {rendered !== null && rendered !== undefined ? (
+        rendered
+      ) : (
+        <NativeActivityDisclosure compact={compact} item={item} labels={labels} theme={theme} />
+      )}
+    </NativeToolCallRowProvider>
+  );
+}
+
 function NativeActivityDisclosure({
   compact,
   item,
@@ -789,8 +820,22 @@ function NativeActivityDisclosure({
   theme: OpenGeniNativeTheme;
 }) {
   const presentation = nativeActivityPresentation(item, labels);
-  const [open, setOpen] = useState(presentation.expandedByDefault);
-  const expandable = Boolean(presentation.detail);
+  // Under `toolRows="static"` a tool-call row that shows no failure never
+  // opens. A command that exited non-zero shows one even when it completed.
+  const exitCode =
+    item.kind === "tool-call" && item.output !== undefined
+      ? sandboxCommandExitCode(
+          typeof item.output === "string" ? item.output : stringifyPayload(item.output),
+        )
+      : null;
+  const staticRow = isStaticToolRow(useNativeToolRowsHere(), {
+    expandable: Boolean(presentation.detail),
+    failed: presentation.tone === "failed",
+    chipTone: exitCode != null && exitCode !== 0 ? "bad" : undefined,
+  });
+  const [openState, setOpen] = useState(presentation.expandedByDefault);
+  const open = openState && !staticRow;
+  const expandable = Boolean(presentation.detail) && !staticRow;
   const foreground =
     presentation.tone === "failed"
       ? theme.colors.danger
@@ -826,15 +871,14 @@ function NativeActivityDisclosure({
           {expandable ? (open ? "⌄" : "›") : "·"}
         </Text>
         <View style={[styles.activityStatusDot, { backgroundColor: foreground }]} />
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={[
             styles.activityDisclosureTitle,
             { color: presentation.tone === "failed" ? theme.colors.danger : theme.colors.text },
           ]}
         >
           {presentation.title}
-        </Text>
+        </LabelText>
         {!open && presentation.preview ? (
           <Text
             numberOfLines={1}
@@ -844,9 +888,9 @@ function NativeActivityDisclosure({
           </Text>
         ) : null}
         {presentation.status ? (
-          <Text numberOfLines={1} style={[styles.activityDisclosureStatus, { color: foreground }]}>
+          <LabelText style={[styles.activityDisclosureStatus, { color: foreground }]}>
             {presentation.status}
-          </Text>
+          </LabelText>
         ) : null}
       </Pressable>
       {open && presentation.detail ? (
@@ -936,8 +980,7 @@ function ReasoningDisclosure({
           {open ? "⌄" : "›"}
         </Text>
         <Text style={[styles.disclosureIcon, { color: theme.colors.mutedText }]}>◌</Text>
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={[
             styles.disclosureTitle,
             {
@@ -948,7 +991,7 @@ function ReasoningDisclosure({
           ]}
         >
           {title}
-        </Text>
+        </LabelText>
         {!open ? (
           <Text
             numberOfLines={1}
@@ -1013,6 +1056,7 @@ function NoticeRow({
         {item.details ? (
           <View style={styles.noticeDetails}>
             <Pressable
+              hitSlop={TEXT_CONTROL_SLOP}
               accessibilityRole="button"
               accessibilityState={{ expanded: detailsOpen }}
               onPress={() => setDetailsOpen((current) => !current)}
@@ -1031,6 +1075,7 @@ function NoticeRow({
       </View>
       {action ? (
         <Pressable
+          hitSlop={TEXT_CONTROL_SLOP}
           accessibilityRole="link"
           onPress={() => openLink(action.url)}
           style={styles.noticeLink}
@@ -1054,7 +1099,8 @@ function SessionStatusRow({
   const status = sessionStatusItemDisplayStatus(item);
   const label = nativeSessionStatusLabel(status, labels).toLocaleLowerCase();
   const dotColor = sessionStatusColor(status, theme);
-  const relativeTime = formatNativeRelativeTime(item.occurredAt, labels);
+  const t = useOpenGeniText();
+  const relativeTime = formatNativeRelativeTime(item.occurredAt, labels, new Date(), t);
 
   return (
     <View
@@ -1309,9 +1355,9 @@ function QueueSurface({
         <Text style={[styles.queueChevron, { color: theme.colors.mutedText }]}>
           {open ? "⌄" : "›"}
         </Text>
-        <Text numberOfLines={1} style={[styles.queueTitle, { color: theme.colors.text }]}>
+        <LabelText style={[styles.queueTitle, { color: theme.colors.text }]}>
           {controller.queue.queue.length} {labels.queueTitle}
-        </Text>
+        </LabelText>
         {!open ? (
           <Text numberOfLines={1} style={[styles.queuePreview, { color: theme.colors.mutedText }]}>
             {controller.queue.queue[0]?.prompt}
@@ -1420,12 +1466,9 @@ function HumanInputWorkspace({
         <Text style={[styles.disclosureChevron, { color: theme.colors.mutedText }]}>
           {expanded ? "⌄" : "›"}
         </Text>
-        <Text
-          numberOfLines={1}
-          style={[styles.humanInputDisclosureTitle, { color: theme.colors.text }]}
-        >
+        <LabelText style={[styles.humanInputDisclosureTitle, { color: theme.colors.text }]}>
           {labels.questionsTitle}
-        </Text>
+        </LabelText>
         {!expanded && preview ? (
           <Text
             numberOfLines={1}
@@ -1855,7 +1898,10 @@ function Composer({
 }) {
   const paused = controller.queue.effectiveControl?.state === "paused";
   const busy =
-    controller.composer.sending || controller.composer.pausing || controller.composer.resuming;
+    controller.composer.sending ||
+    controller.composer.pausing ||
+    controller.composer.resuming ||
+    controller.composer.stopping === true;
   const actionContext: NativeComposerActionContext = {
     accessory,
     labels,
@@ -1876,7 +1922,11 @@ function Composer({
             : null,
     onAttachDocument: () => void controller.attachments.pickDocuments(),
     onAttachImage: () => void controller.attachments.pickImages(),
-    onTogglePause: () => void (paused ? controller.composer.resume() : controller.composer.pause()),
+    // Paused elsewhere: Resume. Otherwise Stop, which leaves the chat idle.
+    onTogglePause: () =>
+      void (paused
+        ? controller.composer.resume()
+        : (controller.composer.stop ?? controller.composer.pause)()),
     onSubmit: () => void controller.composer.send(),
     onAlternateSubmit: () => void controller.composer.sendAlternate?.(),
   };
@@ -1978,7 +2028,9 @@ function DefaultComposerActions(context: NativeComposerActionContext) {
       </View>
       <View style={styles.buttonWrap}>
         <ActionButton
-          label={context.paused ? context.labels.resume : context.labels.pause}
+          label={
+            context.paused ? context.labels.resume : (context.labels.stop ?? context.labels.pause)
+          }
           onPress={() => context.onTogglePause()}
           theme={context.theme}
           variant="quiet"

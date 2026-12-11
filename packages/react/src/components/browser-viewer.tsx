@@ -33,13 +33,16 @@ import {
   FileCheck2Icon,
   Globe2Icon,
   LoaderCircleIcon,
+  LockIcon,
   MonitorIcon,
   MoonIcon,
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  RotateCwIcon,
   SaveIcon,
   UserRoundIcon,
+  WifiOffIcon,
   XIcon,
   ZapIcon,
 } from "lucide-react";
@@ -62,6 +65,7 @@ import {
 } from "react";
 import {
   useBrowserFrameStream,
+  type BrowserFrameStreamFailure,
   type BrowserFrameWebSocketFactory,
 } from "../hooks/use-browser-frame-stream";
 import { useAttachedBrowsers } from "../hooks/use-attached-browsers";
@@ -76,6 +80,7 @@ import { copyTextToClipboard } from "../lib/clipboard";
 import { formatBytes } from "../lib/format";
 import {
   isInteractionControlUnavailable,
+  isNonRetryableInteractionError,
   isSourcePlacementChangedError,
   isSourcePlacementElsewhereError,
 } from "../lib/interaction-errors";
@@ -90,6 +95,7 @@ import { BrowserSelectControl } from "./browser-select-control";
 import { useViewerMenuDismiss } from "./use-viewer-menu-dismiss";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { browserViewerFrameLimit, useFitBrowserViewport } from "./use-fit-browser-viewport";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 
 /** Auto-ending a lost attached-device browser: bounded retries for transient failures only. */
 const STALE_BROWSER_END_MAX_ATTEMPTS = 3;
@@ -126,6 +132,12 @@ export type BrowserViewerProps = EmbeddedBrowserInteractionClientOverride<ChatCl
    * Changes the real layout and agent screenshots. Defaults to scaling the frame. */
   fitViewport?: boolean | undefined;
   className?: string | undefined;
+  /** Host actions at the end of the tab row, such as buttons that widen or hide
+   * the panel. Shown in every state, including loading and errors. */
+  toolbarEnd?: ReactNode | undefined;
+  /** A short hint shown quietly over the live page while the pointer is on it,
+   * until the person first clicks or types there (for example how to take over). */
+  pageHint?: string | undefined;
   onNotify?: ((notification: BrowserViewerNotification) => void) | undefined;
   /** Tests/demos only. Production uses the browser's native WebSocket. */
   webSocketFactory?: BrowserFrameWebSocketFactory | undefined;
@@ -190,6 +202,8 @@ export function BrowserViewer({
   showAdvancedControls = true,
   fitViewport = false,
   className,
+  toolbarEnd,
+  pageHint,
   onNotify,
   webSocketFactory,
   renderEmpty,
@@ -297,10 +311,11 @@ export function BrowserViewer({
   const viewportFocusHandoffRef = useRef<string | null>(null);
   const [diagnosticsView, setDiagnosticsView] = useState<BrowserDiagnosticsView | null>(null);
 
+  // Says what failed in the viewer's own words. A server or transport message is
+  // English diagnostic text and never reaches people.
   const notifyError = useCallback(
-    (cause: unknown, fallback: string) => {
-      const message = cause instanceof Error ? cause.message : fallback;
-      onNotify?.({ kind: "error", message });
+    (_cause: unknown, fallback: string) => {
+      onNotify?.({ kind: "error", message: fallback });
     },
     [onNotify],
   );
@@ -368,12 +383,9 @@ export function BrowserViewer({
       try {
         const response = await resumeSession(session.id, operationId);
         if (response.operation.state !== "completed") {
-          throw Object.assign(
-            new Error(
-              response.operation.error?.message ?? t("browserViewer.browserCouldNotReopen2"),
-            ),
-            { terminal: true },
-          );
+          throw Object.assign(new Error(t("browserViewer.browserCouldNotReopen2")), {
+            terminal: true,
+          });
         }
         resumeAttemptsRef.current.delete(session.id);
         setResumeAttempt((visible) => (visible?.sessionId === session.id ? null : visible));
@@ -483,6 +495,71 @@ export function BrowserViewer({
     () => (receivedFrame ? { ...receivedFrame, data: receivedFrame.data.slice().buffer } : null),
     [receivedFrame],
   );
+  // The last picture of each tab, shown dimmed while switching back to it until
+  // its live picture arrives. Never a source of input.
+  const lastFramesRef = useRef(new Map<string, BrowserViewportFrame>());
+  useEffect(() => {
+    if (!displayedFrame) return;
+    const lastFrames = lastFramesRef.current;
+    const key = `${displayedFrame.browserSessionId}:${displayedFrame.targetId}`;
+    lastFrames.delete(key);
+    lastFrames.set(key, displayedFrame);
+    while (lastFrames.size > 12) lastFrames.delete(lastFrames.keys().next().value!);
+  }, [displayedFrame]);
+  const selectedTargetForFrames = browser.selectedTarget;
+  const cachedFrame =
+    !displayedFrame && selection && selectedTargetForFrames
+      ? (lastFramesRef.current.get(`${selection.sessionId}:${selectedTargetForFrames.id}`) ?? null)
+      : null;
+  const placeholderFrame =
+    cachedFrame && cachedFrame.targetGeneration === selectedTargetForFrames?.targetGeneration
+      ? cachedFrame
+      : null;
+  // The live picture shows a new page before the tab inventory does. Read the
+  // inventory once for that page so the address and title follow at once
+  // instead of on the next poll.
+  // Which side is newer when the picture's document differs from the tab's: a
+  // document the stream already painted is older, so a tab still on it is
+  // behind the picture (the page loaded; the inventory follows). Otherwise the
+  // tab moved on (navigation started) and the picture shows the page it left,
+  // so it stays on screen, dimmed, and takes no input until the new page paints.
+  const paintedDocumentsRef = useRef(new Set<string>());
+  if (receivedFrame) {
+    paintedDocumentsRef.current.add(
+      JSON.stringify([
+        receivedFrame.targetId,
+        receivedFrame.targetGeneration,
+        receivedFrame.documentGeneration,
+      ]),
+    );
+    if (paintedDocumentsRef.current.size > 64) paintedDocumentsRef.current.clear();
+  }
+  const pageLoading =
+    receivedFrame !== null &&
+    browser.selectedTarget !== null &&
+    receivedFrame.documentGeneration !== browser.selectedTarget.documentGeneration &&
+    !paintedDocumentsRef.current.has(
+      JSON.stringify([
+        browser.selectedTarget.id,
+        browser.selectedTarget.targetGeneration,
+        browser.selectedTarget.documentGeneration,
+      ]),
+    );
+  const refreshTargets = browser.refreshTargets;
+  const reconciledDocumentRef = useRef<string | null>(null);
+  const frameDocument = receivedFrame
+    ? `${receivedFrame.targetId}:${receivedFrame.documentGeneration}`
+    : null;
+  const frameShowsNewDocument =
+    receivedFrame !== null &&
+    !pageLoading &&
+    receivedFrame.documentGeneration !== browser.selectedTarget?.documentGeneration;
+  useEffect(() => {
+    if (!frameShowsNewDocument || browser.mutating || !frameDocument) return;
+    if (reconciledDocumentRef.current === frameDocument) return;
+    reconciledDocumentRef.current = frameDocument;
+    void refreshTargets();
+  }, [browser.mutating, frameDocument, frameShowsNewDocument, refreshTargets]);
   const frameIsLive = frames.state === "live" && displayedFrame !== null;
   useEffect(() => {
     setHasLiveFrame(frameIsLive);
@@ -490,7 +567,13 @@ export function BrowserViewer({
   const supportsLiveFrames =
     (browser.session ?? selectedRegistrySession)?.capabilities.liveFrames === true;
   const controlUnavailable = isInteractionControlUnavailable(browser.error);
-  const connectionError = controlUnavailable ? browser.error : (frames.error ?? browser.error);
+  // While the live view retries by itself it is reconnecting, not failed.
+  const framesRetrying = frames.failure?.retrying === true;
+  const connectionError = controlUnavailable
+    ? browser.error
+    : framesRetrying
+      ? null
+      : (frames.error ?? browser.error);
   // A managed controller can reject a stale attachment while the same browser
   // remains healthy. Only extension-attached Chrome requires a new browser on
   // connection-generation loss; an unrelated lost Chrome must not poison the
@@ -544,7 +627,9 @@ export function BrowserViewer({
         : supportsLiveFrames
           ? frames.state === "live" && !displayedFrame
             ? "connecting"
-            : frames.state
+            : frames.state === "idle"
+              ? "connecting"
+              : frames.state
           : "semantic";
   const selectedProfile = useMemo(
     () =>
@@ -871,20 +956,36 @@ export function BrowserViewer({
   if (!enabled) return null;
   if (registry.loading && liveSessions.length === 0) {
     return (
-      <BrowserNotice
-        icon={<LoaderCircleIcon className="animate-spin" />}
-        text={t("browserViewer.findingBrowsers")}
-        {...(className ? { className } : {})}
-      />
+      <BrowserFrame className={className} toolbarEnd={toolbarEnd}>
+        <BrowserNotice
+          icon={<LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />}
+          text={t("browserViewer.findingBrowsers")}
+        />
+      </BrowserFrame>
     );
   }
   if (liveSessions.length === 0 || (!showAdvancedControls && !selectedRegistrySession)) {
-    if (showAdvancedControls && renderEmpty && !unavailableBrowser)
-      return <>{renderEmpty(() => createBrowser(), creating)}</>;
+    if (showAdvancedControls && renderEmpty && !unavailableBrowser) {
+      const empty = renderEmpty(() => createBrowser(), creating);
+      // The host's own empty screen keeps the host's toolbar actions above it.
+      return toolbarEnd ? (
+        <TooltipProvider delayDuration={400}>
+          <div
+            className={cn(
+              "og-root flex h-full min-h-0 flex-col overflow-hidden bg-og-bg",
+              className,
+            )}
+          >
+            <BrowserChromeRow end={toolbarEnd} />
+            <div className="flex min-h-0 flex-1 flex-col">{empty}</div>
+          </div>
+        </TooltipProvider>
+      ) : (
+        <>{empty}</>
+      );
+    }
     return (
-      <div
-        className={cn("flex h-full min-h-0 items-center justify-center bg-og-bg p-6", className)}
-      >
+      <BrowserFrame className={className} toolbarEnd={toolbarEnd}>
         <div className="max-w-sm text-center">
           <span className="mx-auto grid size-10 place-items-center rounded-og-md border border-og-border bg-og-surface-1 text-og-fg-muted">
             <Globe2Icon className="size-4.5" />
@@ -923,290 +1024,303 @@ export function BrowserViewer({
             />
           ) : null}
           {registry.error ? (
-            <p className="mt-3 text-og-control text-og-danger">{registry.error.message}</p>
+            <p className="mt-3 text-og-control text-og-danger">
+              {t("browserViewer.couldNotLoadBrowsers")}
+            </p>
           ) : null}
         </div>
-      </div>
+      </BrowserFrame>
     );
   }
 
   return (
-    <div
-      className={cn("relative flex h-full min-h-0 flex-col overflow-hidden bg-og-bg", className)}
-    >
-      {showAdvancedControls ? (
-        <BrowserToolbar
-          sessions={liveSessions}
-          relevantSessionIds={new Set(relevant.map((session) => session.id))}
-          selectedSessionId={selection?.sessionId ?? null}
-          identities={profiles.identities}
-          attachedBridges={onlineAttachedBridges}
-          attachedDevices={attached.devices}
-          selectedProfile={selectedProfile}
-          baseRevisionOrdinal={baseRevisionOrdinal}
-          profileHistory={profileHistory}
-          authConnections={selectedProfileAuth}
-          creating={creating}
-          savingProfile={savingProfile}
-          refreshing={registry.refreshing || attached.refreshing}
-          interventionCounts={interventionCounts}
-          onSelect={(browserSessionId) =>
-            selectBrowserSession({ sessionId: browserSessionId, pinned: true })
-          }
-          onFollow={() => {
-            const preferred = relevant[0];
-            if (preferred) selectBrowserSession({ sessionId: preferred.id, pinned: false });
-          }}
-          onCreate={createBrowser}
-          onSaveProfile={saveProfileVersion}
-          onUpdateProfile={updateProfile}
-          onOpenProfileVersion={(identityId, baseRevisionId) =>
-            createBrowser({ kind: "profile", identityId, baseRevisionId })
-          }
-          onRefresh={() => void Promise.all([registry.refresh(), attached.refresh()])}
-          setupUrl={browserExtensionSetupUrl}
-          extensionName={browserExtensionName}
-        />
-      ) : null}
-      <InteractionInterventionBanner
-        interventions={selectedInterventions}
-        activeTargetId={browser.selectedTarget?.id ?? null}
-        mutating={interventions.mutating}
-        onOpen={(intervention) =>
-          void browser
-            .selectTarget(intervention.targetId)
-            .catch((cause) => notifyError(cause, t("browserViewer.couldNotOpenTheRequested")))
-        }
-        onResolve={resolveIntervention}
-      />
-      {!selectedRegistrySession ? (
-        <BrowserUnselectedPanel
-          unavailableBrowser={unavailableBrowser}
-          peerCount={liveSessions.length}
-          creating={creating}
-          onCreate={() => createBrowser()}
-        />
-      ) : !controllerReady ? (
-        <BrowserLifecyclePanel
-          session={selectedRegistrySession}
-          attempt={
-            resumeAttempt?.sessionId === selectedRegistrySession.id ? resumeAttempt.attempt : null
-          }
-          onResume={() => void wakeBrowser(selectedRegistrySession, true)}
-        />
-      ) : (
-        <>
-          <BrowserTabs
-            targets={browser.targets}
-            selectedTargetId={browser.selectedTarget?.id ?? null}
-            mutating={savingProfile}
-            tabControl={browser.session?.capabilities.tabs === true}
-            onSelect={(targetId) =>
-              void browser
-                .selectTarget(targetId)
-                .catch((cause) => notifyError(cause, t("browserViewer.couldNotSwitchTabs")))
+    <TooltipProvider delayDuration={400}>
+      <div
+        className={cn(
+          "og-root relative flex h-full min-h-0 flex-col overflow-hidden bg-og-bg",
+          className,
+        )}
+      >
+        {showAdvancedControls ? (
+          <BrowserToolbar
+            sessions={liveSessions}
+            relevantSessionIds={new Set(relevant.map((session) => session.id))}
+            selectedSessionId={selection?.sessionId ?? null}
+            identities={profiles.identities}
+            attachedBridges={onlineAttachedBridges}
+            attachedDevices={attached.devices}
+            selectedProfile={selectedProfile}
+            baseRevisionOrdinal={baseRevisionOrdinal}
+            profileHistory={profileHistory}
+            authConnections={selectedProfileAuth}
+            creating={creating}
+            savingProfile={savingProfile}
+            refreshing={registry.refreshing || attached.refreshing}
+            interventionCounts={interventionCounts}
+            onSelect={(browserSessionId) =>
+              selectBrowserSession({ sessionId: browserSessionId, pinned: true })
             }
-            onClose={(targetId) =>
-              void browser
-                .closeTarget(targetId)
-                .catch((cause) => notifyError(cause, t("browserViewer.couldNotCloseTheTab")))
-            }
-            onOpen={() =>
-              void browser
-                .openTarget(HUMAN_BROWSER_HOME_URL)
-                .catch((cause) => notifyError(cause, t("browserViewer.couldNotOpenATab")))
-            }
-          />
-          <BrowserAddressBar
-            target={browser.selectedTarget}
-            loading={browser.loading || browser.mutating || savingProfile}
-            onNavigate={(url) =>
-              void browser
-                .act({ type: "navigate", url })
-                .catch((cause) => notifyError(cause, t("browserViewer.couldNotNavigate")))
-            }
-            onHistory={async (direction) => {
-              try {
-                const action = { type: "history", direction } as const;
-                if (receivedFrame) await browser.actFromFrame(action, receivedFrame);
-                else {
-                  if (!browser.observation)
-                    throw new Error("The browser page is not ready for input.");
-                  await browser.actFromObservation(action, browser.observation);
-                }
-              } catch (cause) {
-                notifyError(
-                  cause,
-                  direction === "back"
-                    ? t("browserViewer.couldNotGoBack")
-                    : t("browserViewer.couldNotGoForward"),
-                );
-              }
+            onFollow={() => {
+              const preferred = relevant[0];
+              if (preferred) selectBrowserSession({ sessionId: preferred.id, pinned: false });
             }}
-            onReload={() => {
-              const url = browser.selectedTarget?.url;
-              if (url)
+            onCreate={createBrowser}
+            onSaveProfile={saveProfileVersion}
+            onUpdateProfile={updateProfile}
+            onOpenProfileVersion={(identityId, baseRevisionId) =>
+              createBrowser({ kind: "profile", identityId, baseRevisionId })
+            }
+            onRefresh={() => void Promise.all([registry.refresh(), attached.refresh()])}
+            setupUrl={browserExtensionSetupUrl}
+            extensionName={browserExtensionName}
+          />
+        ) : null}
+        <InteractionInterventionBanner
+          interventions={selectedInterventions}
+          activeTargetId={browser.selectedTarget?.id ?? null}
+          mutating={interventions.mutating}
+          onOpen={(intervention) =>
+            void browser
+              .selectTarget(intervention.targetId)
+              .catch((cause) => notifyError(cause, t("browserViewer.couldNotOpenTheRequested")))
+          }
+          onResolve={resolveIntervention}
+        />
+        {(!selectedRegistrySession || !controllerReady) && toolbarEnd ? (
+          <BrowserChromeRow end={toolbarEnd} />
+        ) : null}
+        {!selectedRegistrySession ? (
+          <BrowserUnselectedPanel
+            unavailableBrowser={unavailableBrowser}
+            peerCount={liveSessions.length}
+            creating={creating}
+            onCreate={() => createBrowser()}
+          />
+        ) : !controllerReady ? (
+          <BrowserLifecyclePanel
+            session={selectedRegistrySession}
+            attempt={
+              resumeAttempt?.sessionId === selectedRegistrySession.id ? resumeAttempt.attempt : null
+            }
+            onResume={() => void wakeBrowser(selectedRegistrySession, true)}
+          />
+        ) : (
+          <>
+            <BrowserTabs
+              targets={browser.targets}
+              selectedTargetId={browser.selectedTarget?.id ?? null}
+              mutating={savingProfile}
+              tabControl={browser.session?.capabilities.tabs === true}
+              end={toolbarEnd}
+              onSelect={(targetId) =>
+                void browser
+                  .selectTarget(targetId)
+                  .catch((cause) => notifyError(cause, t("browserViewer.couldNotSwitchTabs")))
+              }
+              onClose={(targetId) =>
+                void browser
+                  .closeTarget(targetId)
+                  .catch((cause) => notifyError(cause, t("browserViewer.couldNotCloseTheTab")))
+              }
+              onOpen={() =>
+                void browser
+                  .openTarget(HUMAN_BROWSER_HOME_URL)
+                  .catch((cause) => notifyError(cause, t("browserViewer.couldNotOpenATab")))
+              }
+            />
+            <BrowserAddressBar
+              target={browser.selectedTarget}
+              connectionState={displayConnectionState}
+              errorCount={
+                (browser.observation?.diagnostics.consoleErrorCount ?? 0) +
+                (browser.observation?.diagnostics.pageErrorCount ?? 0) +
+                (browser.observation?.diagnostics.failedRequestCount ?? 0)
+              }
+              diagnosticsOpen={diagnosticsView !== null}
+              onOpenComputer={
+                browser.session?.linkedComputerSessionId && onOpenComputer
+                  ? () => {
+                      const computerSessionId = browser.session?.linkedComputerSessionId;
+                      if (computerSessionId) onOpenComputer(computerSessionId);
+                    }
+                  : undefined
+              }
+              onDiagnostics={
+                showAdvancedControls
+                  ? diagnosticsView
+                    ? closeDiagnostics
+                    : loadDiagnostics
+                  : undefined
+              }
+              loading={browser.loading || browser.mutating || savingProfile}
+              onNavigate={(url) =>
                 void browser
                   .act({ type: "navigate", url })
-                  .catch((cause) => notifyError(cause, t("browserViewer.couldNotReload")));
-            }}
-          />
-          {browser.inputFailure ? (
-            <div
-              role="alert"
-              aria-label={t("browserViewer.browserInputStatus")}
-              className="flex shrink-0 items-center gap-2 border-t border-og-border bg-og-surface-1 px-3 py-2 text-og-xs"
-            >
-              <CircleAlertIcon className="size-4 shrink-0 text-og-status-failed" />
-              <div className="min-w-0 flex-1">
-                <span className="font-medium">
-                  {browser.inputFailure.state === "failed"
-                    ? t("browserViewer.browserInputFailed")
-                    : t("browserViewer.inputResultUnknown")}
-                </span>
-                <p className="text-og-fg-subtle">
-                  {browser.inputFailure.error?.message ??
-                    t("browserViewer.inspectThePageBeforeContinuing")}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void browser.refresh()}
-                className="shrink-0 rounded border border-og-border px-2 py-1 transition hover:bg-og-surface-2"
-              >
-                {t("browserViewer.checkBrowser")}
-              </button>
-            </div>
-          ) : null}
-          <div ref={viewportRef} className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-            <BrowserViewport
-              // A new control scope must discard every buffered gesture and queued action.
-              key={JSON.stringify([
-                selection?.sessionId,
-                browser.selectedTarget?.id,
-                browser.selectedTarget?.targetGeneration,
-                browser.selectedTarget?.documentGeneration,
-                frames.attachment?.controllerGeneration,
-              ])}
-              focusHandoffRef={viewportFocusHandoffRef}
-              focusScope={JSON.stringify([
-                selection?.sessionId,
-                browser.selectedTarget?.id,
-                browser.selectedTarget?.targetGeneration,
-              ])}
-              frame={displayedFrame}
-              connectionState={displayConnectionState}
-              supportsLiveFrames={supportsLiveFrames}
-              connectionError={connectionError}
-              controlUnavailable={controlUnavailable}
-              observation={browser.observation}
-              mutating={browser.mutating || savingProfile}
-              activityLabel={savingProfile ? t("browserViewer.savingBrowserVersion") : undefined}
-              clipboardEnabled={browser.session?.capabilities.clipboard === true}
-              inputBatchAttachment={frames.attachment}
-              onAction={async (action, frame) => {
-                const focusedInput =
-                  frame &&
-                  action.type === "pointer" &&
-                  action.action === "click" &&
-                  (action.button === undefined || action.button === "left") &&
-                  frames.attachment?.focusedInputObservations === true &&
-                  frames.attachment.browserSessionId === frame.browserSessionId &&
-                  frames.attachment.controllerGeneration === frame.controllerGeneration &&
-                  frames.attachment.targetId === frame.targetId &&
-                  Date.parse(frames.attachment.expiresAt) > Date.now();
-                const receipt = frame
-                  ? await browser.actFromFrame(
-                      action,
-                      frame,
-                      undefined,
-                      focusedInput ? "input" : "none",
-                    )
-                  : await browser.act(action);
-                if (receipt.state !== "completed") {
-                  throw new Error(
-                    receipt.error?.message ?? t("browserViewer.browserInputDidNotComplete"),
+                  .catch((cause) => notifyError(cause, t("browserViewer.couldNotNavigate")))
+              }
+              onHistory={async (direction) => {
+                try {
+                  const action = { type: "history", direction } as const;
+                  if (receivedFrame) await browser.actFromFrame(action, receivedFrame);
+                  else {
+                    if (!browser.observation)
+                      throw new Error("browser page is not ready for input");
+                    await browser.actFromObservation(action, browser.observation);
+                  }
+                } catch (cause) {
+                  notifyError(
+                    cause,
+                    direction === "back"
+                      ? t("browserViewer.couldNotGoBack")
+                      : t("browserViewer.couldNotGoForward"),
                   );
                 }
-                return receipt;
               }}
-              onReadClipboard={browser.readClipboard}
-              onObserveForInput={browser.observeForInput}
-              onSelectFromObservation={browser.actFromObservation}
-              onReconnect={
-                selectedChromeGenerationLoss && showAdvancedControls
-                  ? () => {
-                      if (replacementChromeDevice) {
-                        createBrowser({ kind: "attached", device: replacementChromeDevice });
-                      }
-                    }
-                  : () => {
-                      void browser.refresh();
-                      frames.reconnect();
-                    }
-              }
-              reconnectLabel={
-                selectedChromeGenerationLoss && showAdvancedControls && replacementChromeDevice
-                  ? t("browserViewer.openAFreshConnectedChrome")
-                  : undefined
-              }
-              reconnectMessage={
-                selectedChromeGenerationLoss
-                  ? t("browserViewer.chromeReconnectedOpenAFresh")
-                  : undefined
-              }
-              onError={(cause) => notifyError(cause, t("browserViewer.browserInputFailed2"))}
+              onReload={() => {
+                const url = browser.selectedTarget?.url;
+                if (url)
+                  void browser
+                    .act({ type: "navigate", url })
+                    .catch((cause) => notifyError(cause, t("browserViewer.couldNotReload")));
+              }}
             />
-            {showAdvancedControls && diagnosticsView ? (
-              <BrowserDiagnosticsDrawer
-                session={browser.session}
-                profile={selectedProfile}
-                target={browser.selectedTarget}
-                observation={browser.observation}
-                baseRevisionOrdinal={baseRevisionOrdinal}
-                state={diagnosticsView}
-                downloads={downloads.downloads}
-                downloadsEnabled={browser.session?.capabilities.downloads === true}
-                downloadsLoading={downloads.loading}
-                downloadsRefreshing={downloads.refreshing}
-                downloadsError={downloads.error}
-                savingDownloadIds={downloads.savingDownloadIds}
-                onSaveDownload={saveDownload}
-                onRefreshDownloads={() => void downloads.refresh()}
-                onRefresh={refreshDiagnostics}
-                onClose={closeDiagnostics}
-              />
+            {browser.inputFailure ? (
+              <div
+                role="alert"
+                aria-label={t("browserViewer.browserInputStatus")}
+                className="flex shrink-0 items-center gap-2.5 border-b border-og-border bg-og-surface-1 px-3 py-1.5"
+              >
+                <CircleAlertIcon
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 text-og-status-failed"
+                />
+                <p className="min-w-0 flex-1 truncate text-og-control text-og-fg">
+                  <span className="font-medium">
+                    {browser.inputFailure.state === "failed"
+                      ? t("browserViewer.browserInputFailed")
+                      : t("browserViewer.inputResultUnknown")}
+                  </span>{" "}
+                  <span className="text-og-fg-muted">
+                    {t("browserViewer.inspectThePageBeforeContinuing")}
+                  </span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void browser.refresh()}
+                  className="h-7 shrink-0 rounded-og-sm border border-og-border bg-og-bg px-2.5 text-og-control font-medium text-og-fg transition-colors hover:bg-og-surface-2"
+                >
+                  {t("browserViewer.checkBrowser")}
+                </button>
+              </div>
             ) : null}
-          </div>
-          <BrowserStatusBar
-            session={browser.session}
-            profile={selectedProfile}
-            showProfile={showAdvancedControls}
-            target={browser.selectedTarget}
-            observation={browser.observation}
-            inputFailure={browser.inputFailure}
-            connectionState={displayConnectionState}
-            refreshing={registry.refreshing}
-            diagnosticsOpen={diagnosticsView !== null}
-            onOpenComputer={
-              browser.session?.linkedComputerSessionId && onOpenComputer
-                ? () => {
-                    const computerSessionId = browser.session?.linkedComputerSessionId;
-                    if (computerSessionId) onOpenComputer(computerSessionId);
+            <div ref={viewportRef} className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+              <BrowserViewport
+                // A new control scope must discard every buffered gesture and queued action.
+                // A page load inside the same tab keeps the viewport (and its picture)
+                // and drops buffered input itself when the picture's document changes.
+                key={JSON.stringify([
+                  selection?.sessionId,
+                  browser.selectedTarget?.id,
+                  browser.selectedTarget?.targetGeneration,
+                  frames.attachment?.controllerGeneration,
+                ])}
+                focusHandoffRef={viewportFocusHandoffRef}
+                focusScope={JSON.stringify([
+                  selection?.sessionId,
+                  browser.selectedTarget?.id,
+                  browser.selectedTarget?.targetGeneration,
+                ])}
+                frame={displayedFrame}
+                placeholderFrame={placeholderFrame}
+                pageLoading={pageLoading}
+                pageHint={pageHint}
+                connectionState={displayConnectionState}
+                supportsLiveFrames={supportsLiveFrames}
+                connectionError={connectionError}
+                streamFailure={frames.failure}
+                streamError={frames.error}
+                controlUnavailable={controlUnavailable}
+                observation={browser.observation}
+                mutating={browser.mutating || savingProfile}
+                activityLabel={savingProfile ? t("browserViewer.savingBrowserVersion") : undefined}
+                clipboardEnabled={browser.session?.capabilities.clipboard === true}
+                inputBatchAttachment={frames.attachment}
+                onAction={async (action, frame) => {
+                  const focusedInput =
+                    frame &&
+                    action.type === "pointer" &&
+                    action.action === "click" &&
+                    (action.button === undefined || action.button === "left") &&
+                    frames.attachment?.focusedInputObservations === true &&
+                    frames.attachment.browserSessionId === frame.browserSessionId &&
+                    frames.attachment.controllerGeneration === frame.controllerGeneration &&
+                    frames.attachment.targetId === frame.targetId &&
+                    Date.parse(frames.attachment.expiresAt) > Date.now();
+                  const receipt = frame
+                    ? await browser.actFromFrame(
+                        action,
+                        frame,
+                        undefined,
+                        focusedInput ? "input" : "none",
+                      )
+                    : await browser.act(action);
+                  if (receipt.state !== "completed") {
+                    throw new Error(t("browserViewer.browserInputDidNotComplete"));
                   }
-                : undefined
-            }
-            onDiagnostics={
-              showAdvancedControls
-                ? diagnosticsView
-                  ? closeDiagnostics
-                  : loadDiagnostics
-                : undefined
-            }
-          />
-        </>
-      )}
-    </div>
+                  return receipt;
+                }}
+                onReadClipboard={browser.readClipboard}
+                onObserveForInput={browser.observeForInput}
+                onSelectFromObservation={browser.actFromObservation}
+                onReconnect={
+                  selectedChromeGenerationLoss && showAdvancedControls
+                    ? () => {
+                        if (replacementChromeDevice) {
+                          createBrowser({ kind: "attached", device: replacementChromeDevice });
+                        }
+                      }
+                    : () => {
+                        void browser.refresh();
+                        frames.reconnect();
+                      }
+                }
+                reconnectLabel={
+                  selectedChromeGenerationLoss && showAdvancedControls && replacementChromeDevice
+                    ? t("browserViewer.openAFreshConnectedChrome")
+                    : undefined
+                }
+                reconnectMessage={
+                  selectedChromeGenerationLoss
+                    ? t("browserViewer.chromeReconnectedOpenAFresh")
+                    : undefined
+                }
+                onError={(cause) => notifyError(cause, t("browserViewer.browserInputFailed2"))}
+              />
+              {showAdvancedControls && diagnosticsView ? (
+                <BrowserDiagnosticsDrawer
+                  session={browser.session}
+                  profile={selectedProfile}
+                  target={browser.selectedTarget}
+                  observation={browser.observation}
+                  baseRevisionOrdinal={baseRevisionOrdinal}
+                  state={diagnosticsView}
+                  downloads={downloads.downloads}
+                  downloadsEnabled={browser.session?.capabilities.downloads === true}
+                  downloadsLoading={downloads.loading}
+                  downloadsRefreshing={downloads.refreshing}
+                  downloadsError={downloads.error}
+                  savingDownloadIds={downloads.savingDownloadIds}
+                  onSaveDownload={saveDownload}
+                  onRefreshDownloads={() => void downloads.refresh()}
+                  onRefresh={refreshDiagnostics}
+                  onClose={closeDiagnostics}
+                />
+              ) : null}
+            </div>
+          </>
+        )}
+      </div>
+    </TooltipProvider>
   );
 }
 
@@ -1228,7 +1342,7 @@ function BrowserLifecyclePanel(props: {
           ? t("browserViewer.startingBrowser")
           : t("browserViewer.browserIsSleeping");
   const detail = failed
-    ? failed.message
+    ? t("browserViewer.browserCouldNotReopenDetail")
     : sleeping
       ? t("browserViewer.itsPrivateStateIsSaved")
       : t("browserViewer.theBrowserWillReconnectHere");
@@ -2060,68 +2174,123 @@ function BrowserTabs(props: {
   selectedTargetId: string | null;
   mutating: boolean;
   tabControl: boolean;
+  end?: ReactNode;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onOpen: () => void;
 }) {
   const t = useOpenGeniText();
   const pages = props.targets.filter((target) => target.kind === "page" || target.kind === "popup");
+  const listRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const selected = listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [props.selectedTargetId, pages.length]);
+  const focusTab = (index: number) => {
+    const tabs = listRef.current?.querySelectorAll<HTMLElement>('[role="tab"]');
+    if (!tabs || tabs.length === 0) return;
+    tabs[(index + tabs.length) % tabs.length]?.focus();
+  };
   return (
-    <div className="flex h-9 shrink-0 items-end gap-px overflow-x-auto border-b border-og-border bg-og-surface-1 px-1 pt-1">
-      {pages.map((target) => (
-        <div
-          key={target.id}
-          className={cn(
-            "group flex h-8 min-w-24 max-w-48 items-center rounded-t-og-sm border border-b-0 border-transparent px-2",
-            target.id === props.selectedTargetId
-              ? "border-og-border bg-og-bg text-og-fg"
-              : "text-og-fg-muted hover:bg-og-surface-1",
-          )}
-        >
-          <button
-            type="button"
-            onClick={() => props.onSelect(target.id)}
-            className="min-w-0 flex-1 truncate text-left text-og-control"
-          >
-            {target.title || shortUrl(target.url)}
-          </button>
-          {props.tabControl ? (
-            <button
-              type="button"
-              onClick={() => props.onClose(target.id)}
-              disabled={props.mutating}
-              className="ml-1 grid size-4 shrink-0 place-items-center rounded opacity-0 transition hover:bg-og-surface-3 group-hover:opacity-100 focus:opacity-100 disabled:opacity-30"
-              aria-label={t("browserViewer.closeTitle", { title: target.title || "tab" })}
+    // The row's bottom line is an inset shadow so the selected tab, painted over
+    // it, joins the address row below like a real browser tab.
+    <BrowserChromeRow
+      end={props.end}
+      className="items-end border-b-0 pt-1 shadow-[inset_0_-1px_0_var(--og-color-border)]"
+    >
+      <div
+        ref={listRef}
+        role="tablist"
+        aria-label={t("browserViewer.tabs")}
+        className="flex h-full min-w-0 items-end gap-px overflow-x-auto px-px overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {pages.map((target, index) => {
+          const selected = target.id === props.selectedTargetId;
+          const title = target.title || shortUrl(target.url) || t("browserViewer.newTab");
+          return (
+            <div
+              key={target.id}
+              className={cn(
+                "group relative flex h-8 w-44 min-w-24 shrink items-center gap-1.5 rounded-t-og-md pl-2.5 pr-1 text-og-control transition-colors duration-100",
+                selected
+                  ? "bg-og-bg text-og-fg shadow-[0_0_0_1px_var(--og-color-border)] [clip-path:inset(-1px_-1px_0_-1px)]"
+                  : "text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg",
+              )}
             >
-              <XIcon className="size-3" />
-            </button>
-          ) : null}
-        </div>
-      ))}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
+                title={target.url ? `${title}\n${target.url}` : title}
+                onClick={() => {
+                  if (!selected) props.onSelect(target.id);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "ArrowRight") focusTab(index + 1);
+                  else if (event.key === "ArrowLeft") focusTab(index - 1);
+                  else return;
+                  event.preventDefault();
+                }}
+                className="flex h-full min-w-0 flex-1 items-center gap-2 text-left outline-hidden after:absolute after:inset-0 after:rounded-t-og-md focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-og-accent"
+              >
+                <Globe2Icon
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    selected ? "text-og-fg-muted" : "text-og-fg-subtle",
+                  )}
+                />
+                <span className="truncate">{title}</span>
+              </button>
+              {props.tabControl ? (
+                <button
+                  type="button"
+                  onClick={() => props.onClose(target.id)}
+                  disabled={props.mutating}
+                  className={cn(
+                    "relative z-10 grid size-5 shrink-0 place-items-center rounded-og-sm text-og-fg-subtle outline-hidden transition-[opacity,background-color,color] duration-100 hover:bg-og-surface-3 hover:text-og-fg focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-og-accent disabled:opacity-30",
+                    selected ? "opacity-100" : "opacity-0 group-hover:opacity-100",
+                  )}
+                  aria-label={t("browserViewer.closeTitle", { title })}
+                  title={t("browserViewer.closeTab")}
+                >
+                  <XIcon aria-hidden="true" className="size-3" />
+                </button>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
       {props.tabControl ? (
-        <button
-          type="button"
+        <ViewerIconButton
+          label={t("browserViewer.newTab")}
           onClick={props.onOpen}
           disabled={props.mutating}
-          className="mb-1 grid size-6 shrink-0 place-items-center rounded-og-sm text-og-fg-muted transition hover:bg-og-surface-2 hover:text-og-fg disabled:opacity-40"
-          aria-label={t("browserViewer.newTab")}
+          className="mb-0.5 ml-0.5"
         >
-          <PlusIcon className="size-3.5" />
-        </button>
+          <PlusIcon aria-hidden="true" className="size-3.5" />
+        </ViewerIconButton>
       ) : null}
-    </div>
+    </BrowserChromeRow>
   );
 }
 
 function BrowserAddressBar(props: {
   target: BrowserTarget | null;
   loading: boolean;
+  connectionState: string;
+  errorCount: number;
+  diagnosticsOpen: boolean;
+  onOpenComputer?: (() => void) | undefined;
+  onDiagnostics?: (() => void) | undefined;
   onNavigate: (url: string) => void;
   onHistory: (direction: "back" | "forward") => Promise<void>;
   onReload: () => void;
 }) {
   const t = useOpenGeniText();
   const [draft, setDraft] = useState(props.target?.url ?? "");
+  const [focused, setFocused] = useState(false);
   const focusedRef = useRef(false);
   const historyPendingRef = useRef(false);
   const [historyPending, setHistoryPending] = useState(false);
@@ -2145,70 +2314,230 @@ function BrowserAddressBar(props: {
       setHistoryPending(false);
     }
   };
+  const secure = /^https:\/\//iu.test(props.target?.url ?? "");
+  const busy = props.loading || historyPending;
   return (
     <form
       onSubmit={submit}
       aria-busy={historyPending || undefined}
-      className="flex h-10 shrink-0 items-center gap-1.5 border-b border-og-border bg-og-bg px-2"
+      className="flex h-10 shrink-0 items-center gap-0.5 border-b border-og-border bg-og-bg px-1.5"
     >
       {(["back", "forward"] as const).map((direction) => (
-        <button
+        <ViewerIconButton
           key={direction}
-          type="button"
+          label={direction === "back" ? t("browserViewer.back") : t("browserViewer.forward")}
           onClick={() => void navigateHistory(direction)}
           disabled={!props.target || props.loading}
           aria-disabled={historyPending || undefined}
-          className={cn(
-            "grid size-7 shrink-0 place-items-center rounded-og-sm text-og-fg-muted transition hover:bg-og-surface-2 hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent disabled:opacity-35",
-            historyPending && "opacity-50",
-          )}
-          aria-label={direction === "back" ? t("browserViewer.back") : t("browserViewer.forward")}
-          title={direction === "back" ? t("browserViewer.back") : t("browserViewer.forward")}
+          className={cn(historyPending && "opacity-50")}
         >
           {direction === "back" ? (
-            <ArrowLeftIcon className="size-3.5" />
+            <ArrowLeftIcon aria-hidden="true" className="size-4" />
           ) : (
-            <ArrowRightIcon className="size-3.5" />
+            <ArrowRightIcon aria-hidden="true" className="size-4" />
           )}
-        </button>
+        </ViewerIconButton>
       ))}
-      <button
-        type="button"
+      <ViewerIconButton
+        label={t("browserViewer.reload")}
         onClick={props.onReload}
-        disabled={!props.target || props.loading || historyPending}
-        className="grid size-7 shrink-0 place-items-center rounded-og-sm text-og-fg-muted transition hover:bg-og-surface-2 hover:text-og-fg disabled:opacity-35"
-        aria-label={t("browserViewer.reload")}
+        disabled={!props.target || busy}
       >
-        <RefreshCwIcon
-          className={cn("size-3.5", (props.loading || historyPending) && "animate-spin")}
-        />
-      </button>
-      <div className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-og-sm border border-og-border bg-og-surface-1 px-2 focus-within:border-og-accent/60">
-        <Globe2Icon className="size-3 shrink-0 text-og-fg-subtle" />
+        <RotateCwIcon aria-hidden="true" className={cn("size-3.5", busy && "animate-spin")} />
+      </ViewerIconButton>
+      <div
+        className={cn(
+          "ml-1 flex h-7 min-w-0 flex-1 items-center gap-2 rounded-full bg-og-surface-2 px-3 transition-[background-color,box-shadow] duration-100",
+          "hover:bg-og-surface-3 focus-within:bg-og-bg focus-within:shadow-[0_0_0_2px_var(--og-color-accent)] focus-within:hover:bg-og-bg",
+        )}
+      >
+        {secure && !focused ? (
+          <LockIcon aria-hidden="true" className="size-3 shrink-0 text-og-fg-subtle" />
+        ) : (
+          <Globe2Icon aria-hidden="true" className="size-3 shrink-0 text-og-fg-subtle" />
+        )}
         <input
-          value={draft}
+          value={focused ? draft : displayAddress(draft)}
           onChange={(event) => setDraft(event.target.value)}
-          onFocus={() => {
+          onFocus={(event) => {
             focusedRef.current = true;
+            setFocused(true);
+            const input = event.currentTarget;
+            // Show the full address, selected, as a browser's address bar does.
+            requestAnimationFrame(() => input.select());
           }}
           onBlur={() => {
             focusedRef.current = false;
+            setFocused(false);
+            setDraft(props.target?.url ?? "");
           }}
           onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setDraft(props.target?.url ?? "");
+              event.currentTarget.blur();
+              return;
+            }
             if (event.key !== "Enter") return;
             event.preventDefault();
             if (historyPendingRef.current) return;
             const normalized = normalizeBrowserAddress(draft);
-            if (normalized) props.onNavigate(normalized);
+            if (normalized) {
+              props.onNavigate(normalized);
+              event.currentTarget.blur();
+            }
           }}
           disabled={!props.target}
-          className="min-w-0 flex-1 bg-transparent text-og-control text-og-fg placeholder:text-og-fg-subtle focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent disabled:opacity-50"
+          className="min-w-0 flex-1 bg-transparent text-og-control text-og-fg outline-hidden placeholder:text-og-fg-subtle disabled:opacity-50"
           aria-label={t("browserViewer.address")}
           spellCheck={false}
+          autoComplete="off"
           placeholder={t("browserViewer.searchOrEnterAddress")}
         />
+        <BrowserConnectionBadge state={props.connectionState} />
       </div>
+      {props.onOpenComputer ? (
+        <ViewerIconButton
+          label={t("browserViewer.openThisBrowserWindowIn")}
+          onClick={props.onOpenComputer}
+          className="ml-1"
+        >
+          <MonitorIcon aria-hidden="true" className="size-3.5" />
+        </ViewerIconButton>
+      ) : null}
+      {props.onDiagnostics ? (
+        <ViewerIconButton
+          label={t("browserViewer.tabDiagnostics")}
+          onClick={props.onDiagnostics}
+          aria-expanded={props.diagnosticsOpen}
+          aria-controls="browser-diagnostics-drawer"
+          pressed={props.diagnosticsOpen}
+          className={cn("relative", !props.onOpenComputer && "ml-1")}
+        >
+          <BugIcon aria-hidden="true" className="size-3.5" />
+          {props.errorCount > 0 ? (
+            <span className="absolute -right-0.5 -top-0.5 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-og-status-failed px-1 text-[9px] font-semibold leading-none text-og-bg">
+              {props.errorCount > 99 ? "99+" : props.errorCount}
+            </span>
+          ) : null}
+        </ViewerIconButton>
+      ) : null}
     </form>
+  );
+}
+
+/** The connection, inline at the end of the address: nothing while live. */
+function BrowserConnectionBadge(props: { state: string }) {
+  const t = useOpenGeniText();
+  if (props.state === "live") return null;
+  const failed = props.state === "error";
+  const semantic = props.state === "semantic";
+  return (
+    <span
+      role="status"
+      className={cn(
+        "flex shrink-0 items-center gap-1.5 text-og-xs",
+        failed ? "text-og-status-failed" : "text-og-fg-subtle",
+      )}
+    >
+      {failed || semantic ? (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "size-1.5 rounded-full",
+            failed ? "bg-og-status-failed" : "bg-og-status-running",
+          )}
+        />
+      ) : (
+        <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+      )}
+      {browserConnectionLabel(t, props.state)}
+    </span>
+  );
+}
+
+/** An address as people read it: no scheme, no trailing slash. */
+function displayAddress(url: string): string {
+  return url.replace(/^https?:\/\/(?:www\.)?/iu, "").replace(/\/$/u, "");
+}
+
+/** The tab row or a bare header row, with the host's actions at its end. */
+function BrowserChromeRow(props: { children?: ReactNode; end?: ReactNode; className?: string }) {
+  return (
+    <div
+      className={cn(
+        "flex h-10 shrink-0 items-center gap-1 border-b border-og-border bg-og-surface-1 pl-1.5 pr-1.5",
+        props.className,
+      )}
+    >
+      {props.children}
+      {props.end ? (
+        <div className="ml-auto flex shrink-0 items-center gap-0.5 self-center pl-2">
+          {props.end}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** The viewer's root outside the live browser: loading and empty states. */
+function BrowserFrame(props: {
+  className?: string | undefined;
+  toolbarEnd?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <TooltipProvider delayDuration={400}>
+      <div
+        className={cn(
+          "og-root flex h-full min-h-0 flex-col overflow-hidden bg-og-bg",
+          props.className,
+        )}
+      >
+        {props.toolbarEnd ? <BrowserChromeRow end={props.toolbarEnd} /> : null}
+        <div className="grid min-h-0 flex-1 place-items-center p-6">{props.children}</div>
+      </div>
+    </TooltipProvider>
+  );
+}
+
+/** One square icon button with a tooltip, the same everywhere in the viewer. */
+function ViewerIconButton({
+  label,
+  pressed,
+  className,
+  children,
+  ...button
+}: {
+  label: string;
+  pressed?: boolean;
+  className?: string | undefined;
+  children: ReactNode;
+  onClick: () => void;
+  disabled?: boolean | undefined;
+  "aria-disabled"?: boolean | undefined;
+  "aria-expanded"?: boolean | undefined;
+  "aria-controls"?: string | undefined;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          {...button}
+          className={cn(
+            "grid size-7 shrink-0 place-items-center rounded-og-sm text-og-fg-muted outline-hidden transition-colors duration-100",
+            "hover:bg-og-surface-2 hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent",
+            "disabled:pointer-events-none disabled:opacity-35",
+            pressed && "bg-og-surface-2 text-og-fg",
+            className,
+          )}
+        >
+          {children}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -2216,9 +2545,16 @@ function BrowserViewport(props: {
   focusHandoffRef: { current: string | null };
   focusScope: string;
   frame: BrowserViewportFrame | null;
+  /** The tab's last picture, shown dimmed until its live picture arrives. */
+  placeholderFrame?: BrowserViewportFrame | null;
+  /** The tab has moved on to a page the picture does not show yet. */
+  pageLoading?: boolean | undefined;
+  pageHint?: string | undefined;
   connectionState: string;
   supportsLiveFrames: boolean;
   connectionError: Error | null;
+  streamFailure?: BrowserFrameStreamFailure | null;
+  streamError?: Error | null;
   controlUnavailable: boolean;
   observation: ReturnType<typeof useBrowserSession>["observation"];
   mutating: boolean;
@@ -2294,7 +2630,10 @@ function BrowserViewport(props: {
   const queuedFrameRef = useRef<BrowserViewportFrame | null>(null);
   const currentFrameRef = useRef<BrowserViewportFrame | null>(props.frame);
   const paintedFrameRef = useRef<BrowserViewportFrame | null>(null);
+  // Re-rendered only when the painted page changes, not on every picture.
   const [paintedFrame, setPaintedFrame] = useState<BrowserViewportFrame | null>(null);
+  const [hintDismissed, setHintDismissed] = useState(false);
+  const pageLoadingRef = useRef(false);
   const decodingFrameRef = useRef(false);
   const mountedRef = useRef(true);
   actionRef.current = props.onAction;
@@ -2314,6 +2653,12 @@ function BrowserViewport(props: {
     composingRef.current = false;
     if (inputRef.current) inputRef.current.value = "";
   }, [dismissSelectPopup]);
+
+  const notePainted = useCallback((frame: BrowserViewportFrame) => {
+    const previous = paintedFrameRef.current;
+    paintedFrameRef.current = frame;
+    if (!previous || !sameBrowserTarget(previous, frame)) setPaintedFrame(frame);
+  }, []);
 
   const paintQueuedFrames = useCallback(() => {
     if (decodingFrameRef.current) return;
@@ -2341,8 +2686,7 @@ function BrowserViewport(props: {
                   sameBrowserDocument(frame, currentFrameRef.current)
                 ) {
                   paintCanvas(canvas, bitmap, frame.width, frame.height);
-                  paintedFrameRef.current = frame;
-                  setPaintedFrame(frame);
+                  notePainted(frame);
                 }
               } finally {
                 bitmap.close();
@@ -2359,8 +2703,7 @@ function BrowserViewport(props: {
               sameBrowserDocument(frame, currentFrameRef.current)
             ) {
               paintCanvas(canvas, image, frame.width, frame.height);
-              paintedFrameRef.current = frame;
-              setPaintedFrame(frame);
+              notePainted(frame);
             }
           } catch (cause) {
             if (
@@ -2378,7 +2721,7 @@ function BrowserViewport(props: {
         if (mountedRef.current && queuedFrameRef.current) paintQueuedFrames();
       }
     })();
-  }, []);
+  }, [notePainted]);
 
   useLayoutEffect(() => {
     const keyboardInput = inputRef.current;
@@ -2401,7 +2744,12 @@ function BrowserViewport(props: {
   }, [clearBufferedInput, props.focusHandoffRef, props.focusScope]);
 
   useLayoutEffect(() => {
-    if (currentFrameRef.current && !props.frame) {
+    // Input buffered against a page that is gone (the picture went away, or the
+    // tab loaded another document) must not reach the next one.
+    if (
+      currentFrameRef.current &&
+      (!props.frame || !sameBrowserDocument(currentFrameRef.current, props.frame))
+    ) {
       actionQueueEpochRef.current += 1;
       clearBufferedInput();
     }
@@ -2423,6 +2771,9 @@ function BrowserViewport(props: {
       after?: (receipt: BrowserActionReceipt) => Promise<void>,
       selectAnchor?: { x: number; y: number },
     ) => {
+      // The picture shows a page the tab has left: input for it is dropped here,
+      // as the controller's document fence would refuse it.
+      if (frame && pageLoadingRef.current) return;
       const inputSequence = ++inputSequenceRef.current;
       setSelectPopup({ observation: null, anchor: null });
       // Detach image bytes even when the caller supplied a complete painted frame.
@@ -2749,19 +3100,52 @@ function BrowserViewport(props: {
     input(event.currentTarget.value || event.data);
   };
 
+  // A live view that stopped for good explains itself and offers recovery
+  // instead of leaving a frozen picture on screen.
+  const liveViewFailed = props.streamFailure != null && !props.streamFailure.retrying;
   const showCanvas =
     !props.controlUnavailable &&
+    !liveViewFailed &&
     props.frame !== null &&
     paintedFrame !== null &&
-    sameBrowserDocument(props.frame, paintedFrame);
+    sameBrowserTarget(props.frame, paintedFrame);
+  const placeholder =
+    !showCanvas && !props.controlUnavailable && !liveViewFailed && !props.connectionError
+      ? props.placeholderFrame
+      : null;
+  const pictureShown = showCanvas || Boolean(placeholder);
+  const pageLoading = showCanvas && props.pageLoading === true;
+  pageLoadingRef.current = pageLoading;
+  // Over a picture, a short outage or a tab switch is a quiet pill; the page
+  // keeps its place instead of being replaced by a card.
+  const pictureState =
+    !pictureShown || props.connectionError
+      ? null
+      : placeholder ||
+          props.connectionState === "reconnecting" ||
+          props.connectionState === "connecting" ||
+          props.connectionState === "attaching"
+        ? props.connectionState === "reconnecting" || props.streamFailure
+          ? "reconnecting"
+          : "connecting"
+        : null;
+  const showHint =
+    Boolean(props.pageHint) && showCanvas && !hintDismissed && !pictureState && !pageLoading;
   return (
-    <div className="relative min-h-0 flex-1 overflow-hidden bg-black">
+    <div
+      className="group/page relative min-h-0 flex-1 overflow-hidden bg-og-surface-1"
+      onPointerDownCapture={() => setHintDismissed(true)}
+      onKeyDownCapture={() => setHintDismissed(true)}
+    >
       <canvas
         ref={canvasRef}
         className={cn(
-          "absolute inset-0 m-auto max-h-full max-w-full touch-none focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-og-accent",
+          "absolute inset-0 m-auto max-h-full max-w-full touch-none transition-opacity duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-og-accent",
           !showCanvas && "invisible",
+          (pictureState || pageLoading) && "opacity-60",
+          pageLoading && "pointer-events-none",
         )}
+        aria-busy={pageLoading || undefined}
         onPointerDown={pointerDown}
         onPointerUp={pointerUp}
         onPointerCancel={() => {
@@ -2771,6 +3155,7 @@ function BrowserViewport(props: {
         onWheel={wheel}
         aria-label={t("browserViewer.interactiveBrowserPage")}
       />
+      {placeholder ? <BrowserFramePlaceholder frame={placeholder} /> : null}
       <textarea
         ref={inputRef}
         disabled={props.controlUnavailable}
@@ -2790,12 +3175,32 @@ function BrowserViewport(props: {
         autoCorrect="off"
         spellCheck={false}
       />
-      {!showCanvas ? (
+      {pictureState ? (
+        <div
+          role="status"
+          className="pointer-events-none absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-og-border bg-og-bg/95 px-3 py-1 text-og-xs text-og-fg-muted shadow-og-sm"
+        >
+          <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
+          {pictureState === "reconnecting"
+            ? t("browserViewer.reconnecting")
+            : t("browserViewer.connecting")}
+        </div>
+      ) : null}
+      {showHint ? (
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3 opacity-0 transition-opacity duration-200 group-hover/page:opacity-100">
+          <span className="truncate rounded-full bg-og-fg/80 px-3 py-1 text-og-xs text-og-bg shadow-og-sm">
+            {props.pageHint}
+          </span>
+        </div>
+      ) : null}
+      {!pictureShown ? (
         <SemanticBrowserFallback
           observation={props.observation}
           connectionState={props.connectionState}
           supportsLiveFrames={props.supportsLiveFrames}
           error={props.connectionError}
+          streamFailure={props.streamFailure ?? null}
+          streamError={props.streamError ?? null}
           controlUnavailable={props.controlUnavailable}
           onAction={(action) => enqueue(action, null)}
           onReconnect={props.onReconnect}
@@ -2818,9 +3223,9 @@ function BrowserViewport(props: {
           act={props.onSelectFromObservation}
         />
       ) : null}
-      {props.mutating ? (
-        <div className="pointer-events-none absolute right-3 top-3 flex items-center gap-1.5 rounded-full border border-white/10 bg-black/65 px-2.5 py-1 text-[11px] text-white/80 backdrop-blur">
-          <LoaderCircleIcon className="size-3 animate-spin" />{" "}
+      {props.mutating && showCanvas && !pictureState ? (
+        <div className="pointer-events-none absolute right-3 top-3 flex items-center gap-1.5 rounded-full border border-og-border bg-og-bg/95 px-2.5 py-1 text-og-xs text-og-fg-muted shadow-og-sm">
+          <LoaderCircleIcon aria-hidden="true" className="size-3 animate-spin" />
           {props.activityLabel ?? t("browserViewer.acting")}
         </div>
       ) : null}
@@ -2833,6 +3238,8 @@ function SemanticBrowserFallback(props: {
   connectionState: string;
   supportsLiveFrames: boolean;
   error: Error | null;
+  streamFailure: BrowserFrameStreamFailure | null;
+  streamError: Error | null;
   controlUnavailable: boolean;
   onAction: (action: BrowserAction) => void;
   onReconnect: () => void;
@@ -2840,164 +3247,205 @@ function SemanticBrowserFallback(props: {
   reconnectMessage?: string | undefined;
 }) {
   const t = useOpenGeniText();
-  const controlFailure = interactionControlFailureFromError(props.error);
-  const elsewhere = isSourcePlacementElsewhereError(props.error, "browser_session");
-  const { controlUnavailable } = props;
+  const { controlUnavailable, streamFailure } = props;
+  const cause = props.error ?? (streamFailure ? props.streamError : null);
+  const controlFailure = interactionControlFailureFromError(cause);
+  const elsewhere = isSourcePlacementElsewhereError(cause, "browser_session");
   const generationLoss = Boolean(props.reconnectMessage);
   const nodes = semanticNodes(
     props.observation?.semantic?.kind === "snapshot" ? props.observation.semantic.roots : [],
   );
   const interactive = nodes.filter((node) => node.actions.includes("click")).slice(0, 8);
-  return (
-    <div className="absolute inset-0 grid place-items-center bg-og-bg p-6">
-      <div className="w-full max-w-md rounded-og-lg border border-og-border bg-og-surface-1 p-4 shadow-lg">
-        <div className="flex items-center gap-2">
-          {props.error ? (
-            <CircleAlertIcon className="size-4 text-og-danger" />
-          ) : props.connectionState === "semantic" ? (
-            <ZapIcon className="size-4 text-og-fg-muted" />
-          ) : (
-            <LoaderCircleIcon className="size-4 animate-spin text-og-fg-muted" />
-          )}
-          <p className="text-og-menu font-medium text-og-fg">
-            {generationLoss
-              ? t("browserViewer.chromeReconnectedOpenAFresh")
-              : controlUnavailable
-                ? t("browserViewer.browserControlsUnavailable")
-                : props.error
-                  ? props.supportsLiveFrames
-                    ? t("browserViewer.liveViewDisconnected")
-                    : t("browserViewer.browserUnavailable")
-                  : props.connectionState === "semantic"
-                    ? t("browserViewer.semanticBrowser")
-                    : browserConnectionLabel(t, props.connectionState)}
-          </p>
+  // A few quick retries read as connecting; only a longer outage gets a panel.
+  const longOutage = streamFailure?.retrying === true && streamFailure.attempts >= 3;
+  const failed = Boolean(props.error) || longOutage;
+  const semantic = props.connectionState === "semantic" && !failed;
+  const pageControls =
+    interactive.length > 0 && !controlUnavailable ? (
+      <div className="mt-4 border-t border-og-border pt-3 text-left">
+        <p className="mb-2 text-og-xs text-og-fg-subtle">
+          {props.supportsLiveFrames
+            ? t("browserViewer.pageControlsRemainAvailable")
+            : t("browserViewer.availablePageControls")}
+        </p>
+        <div className="flex flex-wrap gap-1.5">
+          {interactive.map((node) => (
+            <button
+              key={node.ref}
+              type="button"
+              onClick={() =>
+                props.onAction({
+                  type: "click",
+                  locator: { kind: "ref", ref: node.ref },
+                })
+              }
+              className="rounded-og-sm border border-og-border bg-og-bg px-2 py-1 text-og-control text-og-fg transition-colors hover:bg-og-surface-2"
+            >
+              {node.name || node.role}
+            </button>
+          ))}
         </div>
-        {props.error || props.reconnectMessage ? (
-          <p className="mt-2 text-og-control leading-5 text-og-fg-muted">
-            {props.reconnectMessage ??
-              (elsewhere
-                ? t("browserViewer.chatIsOnAnotherComputer")
-                : (controlFailure?.message ?? props.error?.message))}
+      </div>
+    ) : null;
+  if (!failed && !semantic) {
+    return (
+      <div className="absolute inset-0 grid place-items-center bg-og-surface-1 p-6">
+        <div className="w-full max-w-sm text-center">
+          <BrowserNotice
+            icon={<LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin" />}
+            text={browserConnectionLabel(t, props.connectionState)}
+          />
+          {pageControls}
+        </div>
+      </div>
+    );
+  }
+  const reference = streamFailure?.reference ?? controlFailure?.requestId ?? errorReference(cause);
+  const title = generationLoss
+    ? t("browserViewer.chromeReconnectedOpenAFresh")
+    : semantic
+      ? t("browserViewer.semanticBrowser")
+      : controlUnavailable
+        ? t("browserViewer.browserControlsUnavailable")
+        : longOutage
+          ? t("browserViewer.cantReachTheBrowser")
+          : props.supportsLiveFrames
+            ? t("browserViewer.liveViewDisconnected")
+            : t("browserViewer.browserUnavailable");
+  const detail = generationLoss
+    ? props.reconnectMessage
+    : semantic
+      ? null
+      : elsewhere
+        ? t("browserViewer.chatIsOnAnotherComputer")
+        : browserFailureText(t, cause, streamFailure);
+  // Only claim an automatic retry when one runs: the live view's own retry, or
+  // inventory polling, which stops on a non-retryable control error.
+  const retrying =
+    longOutage || (controlUnavailable && !generationLoss && !isNonRetryableInteractionError(cause));
+  return (
+    <div className="absolute inset-0 grid place-items-center overflow-y-auto bg-og-surface-1 p-6">
+      <div role={failed ? "alert" : "status"} className="w-full max-w-sm text-center">
+        <span
+          className={cn(
+            "mx-auto grid size-10 place-items-center rounded-full border border-og-border bg-og-bg",
+            failed && !retrying ? "text-og-status-failed" : "text-og-fg-muted",
+          )}
+        >
+          {semantic ? (
+            <ZapIcon aria-hidden="true" className="size-4.5" />
+          ) : retrying ? (
+            <WifiOffIcon aria-hidden="true" className="size-4.5" />
+          ) : (
+            <CircleAlertIcon aria-hidden="true" className="size-4.5" />
+          )}
+        </span>
+        <p className="mt-3 text-og-menu font-medium text-og-fg">{title}</p>
+        {detail ? (
+          <p className="mt-1 text-og-control leading-5 text-og-fg-muted">
+            {detail}
+            {retrying ? <> {t("browserViewer.retryingAutomatically")}</> : null}
           </p>
         ) : null}
-        {interactive.length > 0 && !controlUnavailable ? (
-          <div className="mt-3 border-t border-og-border pt-3">
-            <p className="mb-2 text-og-xs text-og-fg-subtle">
-              {props.supportsLiveFrames
-                ? t("browserViewer.pageControlsRemainAvailable")
-                : t("browserViewer.availablePageControls")}
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {interactive.map((node) => (
-                <button
-                  key={node.ref}
-                  type="button"
-                  onClick={() =>
-                    props.onAction({
-                      type: "click",
-                      locator: { kind: "ref", ref: node.ref },
-                    })
-                  }
-                  className="rounded-og-sm border border-og-border bg-og-surface-1 px-2 py-1 text-og-control text-og-fg transition hover:bg-og-surface-2"
-                >
-                  {node.name || node.role}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-        {props.error && (!generationLoss || props.reconnectLabel) ? (
+        {failed && (!generationLoss || props.reconnectLabel) ? (
           <button
             type="button"
             onClick={props.onReconnect}
-            className="mt-3 text-og-control font-medium og-link"
+            className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-og-sm border border-og-border bg-og-bg px-3 text-og-control font-medium text-og-fg transition-colors hover:bg-og-surface-2"
           >
+            <RotateCwIcon aria-hidden="true" className="size-3.5 text-og-fg-muted" />
             {props.reconnectLabel ??
-              (controlFailure?.retryable === false
-                ? t("browserViewer.tryAgain")
-                : t("browserViewer.reconnect"))}
+              (retrying
+                ? t("browserViewer.tryNow")
+                : controlFailure?.retryable === false || streamFailure?.kind === "refused"
+                  ? t("browserViewer.tryAgain")
+                  : t("browserViewer.reconnect"))}
           </button>
         ) : null}
+        {failed && reference ? (
+          <p className="mt-3 select-all truncate font-mono text-[10px] text-og-fg-subtle">
+            {t("browserViewer.referenceValue", { reference })}
+          </p>
+        ) : null}
+        {pageControls}
       </div>
     </div>
   );
 }
 
-function BrowserStatusBar(props: {
-  session: BrowserSession | null;
-  profile: BrowserIdentity | null;
-  showProfile: boolean;
-  target: BrowserTarget | null;
-  observation: ReturnType<typeof useBrowserSession>["observation"];
-  inputFailure: ReturnType<typeof useBrowserSession>["inputFailure"];
-  connectionState: string;
-  refreshing: boolean;
-  diagnosticsOpen: boolean;
-  onOpenComputer?: (() => void) | undefined;
-  onDiagnostics?: (() => void) | undefined;
-}) {
-  const t = useOpenGeniText();
-  const errors =
-    (props.observation?.diagnostics.consoleErrorCount ?? 0) +
-    (props.observation?.diagnostics.pageErrorCount ?? 0);
-  const failed = props.observation?.diagnostics.failedRequestCount ?? 0;
+/**
+ * What went wrong with the live view, in the viewer's own words. Server and
+ * transport messages are English diagnostics and are never shown.
+ */
+function browserFailureText(
+  t: OpenGeniText,
+  error: Error | null,
+  failure: BrowserFrameStreamFailure | null,
+): string {
+  switch (interactionControlFailureFromError(error)?.code) {
+    case "agent_offline":
+      return t("browserViewer.failureOffline");
+    case "draining":
+      return t("browserViewer.failureBusy");
+    case "timeout":
+      return t("browserViewer.failureTimeout");
+    case "consent_required":
+      return t("browserViewer.failureConsent");
+    case "unsupported":
+      return t("browserViewer.failureUnsupported");
+    case "not_found":
+      return t("browserViewer.failureNotFound");
+    case "fenced":
+      return t("browserViewer.failureChanged");
+    case undefined:
+      break;
+    default:
+      return t("browserViewer.failureMachine");
+  }
+  switch (failure?.kind) {
+    case "stalled":
+      return t("browserViewer.failureStalled");
+    case "ended":
+      return t("browserViewer.failureEnded");
+    case "lost":
+    case "invalid":
+      return t("browserViewer.failureChanged");
+    default:
+      break;
+  }
+  const status = (error as { status?: unknown } | null)?.status;
+  if (status === 401 || status === 403) return t("browserViewer.failureForbidden");
+  if (status === 404 || status === 410) return t("browserViewer.failureNotFound");
+  if (status === 409 || status === 412) return t("browserViewer.failureChanged");
+  if (typeof status === "number" && status >= 400 && status < 500)
+    return t("browserViewer.failureRefused");
+  return t("browserViewer.failureUnreachable");
+}
+
+function errorReference(error: Error | null): string | null {
+  const reference = (error as { correlationId?: unknown } | null)?.correlationId;
+  return typeof reference === "string" && reference ? reference : null;
+}
+
+/** A tab's last picture, not interactive, while its live picture connects. */
+function BrowserFramePlaceholder(props: { frame: BrowserViewportFrame }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(
+      new Blob([props.frame.data], { type: props.frame.mediaType }),
+    );
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [props.frame]);
+  if (!url) return null;
   return (
-    <div className="flex h-7 shrink-0 items-center gap-2 border-t border-og-border bg-og-surface-1 px-2 text-og-xs text-og-fg-subtle">
-      <span
-        className={cn(
-          "size-1.5 rounded-full",
-          props.connectionState === "live" || props.connectionState === "semantic"
-            ? "bg-og-status-running"
-            : "bg-og-fg-subtle",
-        )}
-      />
-      <span>
-        {props.connectionState === "live"
-          ? t("browserViewer.live")
-          : props.connectionState === "semantic"
-            ? t("browserViewer.semantic")
-            : browserConnectionLabel(t, props.connectionState)}
-      </span>
-      {props.inputFailure ? (
-        <span className="text-og-status-failed">
-          {props.inputFailure.state === "failed"
-            ? t("browserViewer.inputFailed")
-            : t("browserViewer.inputResultUnknown")}
-        </span>
-      ) : null}
-      {props.showProfile ? (
-        <span>{props.profile?.name ?? t("browserViewer.temporaryBrowser")}</span>
-      ) : null}
-      <span className="min-w-0 flex-1 truncate">{props.target?.title}</span>
-      {props.refreshing ? <LoaderCircleIcon className="size-3 animate-spin" /> : null}
-      {props.onOpenComputer ? (
-        <button
-          type="button"
-          onClick={props.onOpenComputer}
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 transition hover:bg-og-surface-2 hover:text-og-fg"
-          aria-label={t("browserViewer.openThisBrowserWindowIn")}
-        >
-          <MonitorIcon className="size-3" />
-          {t("browserViewer.desktop")}
-        </button>
-      ) : null}
-      {props.onDiagnostics ? (
-        <button
-          type="button"
-          onClick={props.onDiagnostics}
-          aria-expanded={props.diagnosticsOpen}
-          aria-controls="browser-diagnostics-drawer"
-          className={cn(
-            "flex items-center gap-1 rounded px-1.5 py-0.5 transition hover:bg-og-surface-2 hover:text-og-fg",
-            props.diagnosticsOpen && "bg-og-surface-2 text-og-fg",
-          )}
-        >
-          <BugIcon className="size-3" />
-          {errors + failed > 0 ? errors + failed : t("browserViewer.debug")}
-        </button>
-      ) : null}
-    </div>
+    <img
+      src={url}
+      alt=""
+      aria-hidden="true"
+      draggable={false}
+      className="pointer-events-none absolute inset-0 m-auto max-h-full max-w-full select-none object-contain opacity-60"
+    />
   );
 }
 
@@ -3508,18 +3956,11 @@ function formatDiagnosticTime(t: OpenGeniText, value: string): string {
     : date.toLocaleTimeString(t.locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-function BrowserNotice(props: { icon: ReactNode; text: string; className?: string }) {
+function BrowserNotice(props: { icon: ReactNode; text: string }) {
   return (
-    <div
-      className={cn(
-        "grid h-full place-items-center bg-og-bg text-og-control text-og-fg-muted",
-        props.className,
-      )}
-    >
-      <div className="flex items-center gap-2">
-        {props.icon}
-        {props.text}
-      </div>
+    <div role="status" className="flex items-center gap-2 text-og-control text-og-fg-muted">
+      {props.icon}
+      {props.text}
     </div>
   );
 }
@@ -3583,20 +4024,31 @@ function frameMatchesSelectedTarget(
   // attachment's controller generation. The separately-polled BrowserSession
   // can briefly carry the previous generation while an attachment is issued;
   // comparing against it here discarded valid frames and left the viewer on
-  // "Connecting" indefinitely.
+  // "Connecting" indefinitely. Likewise the picture shows a newly loaded page
+  // before the polled tab does; the picture is the truth of what is on screen,
+  // and input against it is fenced by its own document generation.
   return Boolean(
     frame &&
     session &&
     target &&
     frame.browserSessionId === session.id &&
     frame.targetId === target.id &&
-    frame.targetGeneration === target.targetGeneration &&
-    frame.documentGeneration === target.documentGeneration,
+    frame.targetGeneration === target.targetGeneration,
   );
 }
 
 function sameFrameFence(left: BrowserFrameInputFence, right: BrowserFrameInputFence): boolean {
   return sameBrowserDocument(left, right) && left.frameId === right.frameId;
+}
+
+/** The same tab of the same controller, whichever document it shows. */
+function sameBrowserTarget(left: BrowserFrameInputFence, right: BrowserFrameInputFence): boolean {
+  return (
+    left.browserSessionId === right.browserSessionId &&
+    left.controllerGeneration === right.controllerGeneration &&
+    left.targetId === right.targetId &&
+    left.targetGeneration === right.targetGeneration
+  );
 }
 
 function sameBrowserDocument(left: BrowserFrameInputFence, right: BrowserFrameInputFence): boolean {

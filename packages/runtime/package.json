@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/runtime",
-  "version": "6.42.1",
+  "version": "6.51.1",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -44,6 +44,10 @@
     "./bedrock": {
       "types": "./src/bedrock.ts",
       "default": "./src/bedrock.ts"
+    },
+    "./aws-ses": {
+      "types": "./src/aws-ses.ts",
+      "default": "./src/aws-ses.ts"
     },
     "./gmail-rest-mcp": {
       "types": "./src/gmail-rest-mcp.ts",
@@ -113,7 +117,7 @@
     "postal-mime": "2.7.5",
     "protobufjs": "7.6.5",
     "sharp": "0.35.5",
-    "ws": "8.21.1",
+    "ws": "8.23.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

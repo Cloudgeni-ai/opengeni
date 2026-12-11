@@ -12,6 +12,10 @@
  *
  * 2026-11-20: a layout built for Modal with Azure Blob threw because it had no
  * downloads to give, which failed every production turn with an attachment.
+ *
+ * Every box receives the file as a verified download into an ordinary
+ * directory, never as an object-storage mount: a box outlives the turn its
+ * file belongs to, and a mount is applied only when a box is created.
  */
 import { describe, expect, mock, test } from "bun:test";
 import * as realDb from "@opengeni/db";
@@ -171,23 +175,13 @@ async function startTurnWithAttachment(settings: Settings, active?: SandboxBacke
   expect(await instructions.instructions(new RunContext({}), instructions)).not.toContain(FILE_ID);
 
   const downloaded = downloads.some((download) => download.fileId === FILE_ID);
-  const entry = manifest.entries[FILE_PATH] as
-    | { type: string; mountStrategy?: unknown }
-    | undefined;
-  const bucketMount = CAPABILITY_DESCRIPTORS[runsOn].bucketMount;
+  const entry = manifest.entries[FILE_PATH] as { type: string } | undefined;
+  expect(downloaded).toBe(true);
   if (runsOn === "selfhosted") {
     // A Connected Machine gets no resource entries; the download delivers it.
     expect(entry).toBeUndefined();
-    expect(downloaded).toBe(true);
-  } else if (downloaded) {
-    expect(entry?.type).toBe("dir");
   } else {
-    // Mounted: only a box that can mount object storage, with its own strategy.
-    expect(bucketMount).not.toBe("none");
-    expect(entry?.type).toMatch(/_mount$/);
-    expect((entry!.mountStrategy as { type?: string }).type).toBe(
-      bucketMount === "native" ? "modal_cloud_bucket" : "in_container",
-    );
+    expect(entry?.type).toBe("dir");
   }
   return { downloaded, entry };
 }
@@ -211,9 +205,15 @@ describe("a turn with an attached file", () => {
     expect(result?.downloaded).toBe(true);
   });
 
+  test("delivers a Modal deployment's S3-compatible attachment as a download", async () => {
+    // Before, this shape got a Modal cloud bucket mount, which Modal applies only
+    // when it creates a box, so a file sent with a later message never appeared.
+    const result = await startTurnWithAttachment(settingsFor("modal", "s3-compatible"));
+    expect(result?.entry?.type).toBe("dir");
+  });
+
   // Runtime API contract: buildOpenGeniAgent's activeSandboxBackend can
-  // differ from settings.sandboxBackend, and file mounts must follow the
-  // active box, as its downloads do.
+  // differ from settings.sandboxBackend, and the file must reach the active box.
   for (const deploymentBackend of SANDBOX_BACKENDS.filter((backend) => backend !== "none")) {
     for (const objectStorageBackend of OBJECT_STORAGE_BACKENDS) {
       for (const active of SANDBOX_BACKENDS) {

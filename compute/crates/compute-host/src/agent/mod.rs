@@ -48,6 +48,7 @@ mod config;
 mod disk;
 mod disk_meter;
 mod fetch;
+mod grow;
 mod handle;
 mod holds;
 mod link;
@@ -202,6 +203,19 @@ pub enum HostError {
     /// out.
     #[error("the request is no longer admitted under this host's lease")]
     NotAdmitted,
+    /// A create names no image, so it starts from the host's base image,
+    /// which the host does not have yet: a new host joins its fleet before
+    /// install.sh has built it, and meanwhile creates only sandboxes of
+    /// stored images. Answered as [`ErrorCode::HostFull`], so the control
+    /// service places the create on another host, or the caller tries
+    /// again.
+    ///
+    /// [`ErrorCode::HostFull`]: crate::protocol::ErrorCode::HostFull
+    #[error(
+        "this host has no base image at {0} yet (it is built after the host joins): a create \
+         that names no image goes to another host, or is tried again"
+    )]
+    NoBaseImage(String),
 }
 
 impl From<StateError> for HostError {
@@ -333,6 +347,12 @@ enum Command {
     /// See [`crate::protocol::Request::Restart`].
     Restart {
         id: Id,
+        reply: Reply<()>,
+    },
+    /// See [`crate::protocol::Request::GrowDisk`].
+    GrowDisk {
+        id: Id,
+        disk_mib: u32,
         reply: Reply<()>,
     },
     /// See [`crate::protocol::Request::Capture`]: copies the disk of the
@@ -547,6 +567,12 @@ enum Event<V> {
         config: SandboxConfig,
         reply: Reply<()>,
         claimed: Box<ready::Claimed<V>>,
+    },
+    /// The lengthening of `id`'s disk where it is ended (see [`grow`]).
+    DiskGrown {
+        id: Id,
+        result: Result<(), HostError>,
+        reply: Reply<()>,
     },
 }
 
@@ -883,6 +909,9 @@ pub struct HostAgent<E: Engine, S: Store> {
     hand_off_unwakeable: Duration,
     /// Restarts under way, with who waits for each (see [`restart`]).
     restarting: restart::Restarts,
+    /// Sandboxes whose disk is being made longer where they are: steps
+    /// wait for that (see [`grow`]).
+    growing: HashSet<SandboxId>,
     /// Adopts that wait for an earlier ownership's copy to go.
     then_adopt: owners::Adopts,
     guest_ports: Arc<[GuestPort]>,
@@ -1028,6 +1057,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             ready: ready::Ready::new(ready),
             handing_off: HashMap::new(),
             restarting: HashMap::new(),
+            growing: HashSet::new(),
             then_adopt: HashMap::new(),
             pager: config.pager,
             core,

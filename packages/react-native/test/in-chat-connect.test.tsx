@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import {
   act,
   createElement,
@@ -102,13 +102,19 @@ mock.module("react-native", () => {
     Alert: { alert: () => {} },
     AppState: { addEventListener: () => ({ remove: () => {} }), currentState: "active" },
     FlatList: hostElement("div"),
-    Image: hostElement("img"),
+    Image: (props: { source?: { uri?: string } }) =>
+      createElement("img", { src: props.source?.uri, "data-mark": "image" }),
     Linking: { openURL: async () => {} },
     Share: { share: async () => ({}) },
     AccessibilityInfo: { isReduceMotionEnabled: async () => false },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
   };
 });
+// A connection's SVG mark, with the markup it was given.
+mock.module("react-native-svg/css", () => ({
+  SvgCss: (props: { xml: string }) => createElement("svg", { "data-xml": props.xml }),
+  SvgCssUri: (props: { uri: string }) => createElement("svg", { "data-uri": props.uri }),
+}));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
@@ -135,7 +141,8 @@ mock.module("react-native-reanimated", () => ({
   FadeOutUp: layoutAnimation,
   LinearTransition: layoutAnimation,
   interpolateColor: () => "#000",
-  useAnimatedKeyboard: () => ({ height: { value: 0 } }),
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({ state: { value: 2 }, height: { value: 0 } }),
   useAnimatedStyle: () => ({}),
   useReducedMotion: () => true,
   useSharedValue: (value: unknown) => ({ value }),
@@ -154,6 +161,11 @@ const {
   useNativeInChatConnect,
 } =
   (await import("../src/timeline/in-chat-connect")) as typeof import("../src/timeline/in-chat-connect");
+const { ConnectionMark, nativeConnectionLogos } =
+  (await import("../src/timeline/connection-mark")) as typeof import("../src/timeline/connection-mark");
+const { SERVICE_MARKS } = await import("../../react/src/service-marks");
+const { configureContentHosting } = await import("../../react/src/lib/content-hosting");
+const { forgetRemoteLogos } = await import("../src/passive-svg");
 const { ApprovalStrip } = (await import("../src/timeline/decisions")) as {
   ApprovalStrip: ComponentType<{
     approvals: PendingApproval[];
@@ -251,6 +263,269 @@ describe("native connection row", () => {
     mounted = await renderComponent(<NativeAuthNeededRow item={computer} />);
     expect(mounted.container.textContent).toContain("This app hasn't enabled computer setup here.");
     expect(buttonLabels()).toEqual([]);
+  });
+});
+
+describe("native connection logos", () => {
+  const api = {
+    catalogAssetUrl: (path: string | null) => (path ? `https://api.test/v1/${path}` : null),
+  };
+  // Remote logos are fetched once, to learn their type and draw their bytes:
+  // these all answer with the same PNG, whatever their address says.
+  const PNG_BYTES = new Uint8Array([137, 80, 78, 71]);
+  const PNG_DATA = "data:image/png;base64,iVBORw==";
+  let fetched: string[] = [];
+  const realFetch = globalThis.fetch;
+  beforeEach(() => {
+    fetched = [];
+    globalThis.fetch = (async (url: string) => {
+      fetched.push(url);
+      return new Response(PNG_BYTES, { headers: { "content-type": "image/png" } });
+    }) as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    forgetRemoteLogos();
+  });
+  const entry = (fields: Record<string, unknown>) =>
+    ({
+      kind: "mcp",
+      source: "registry",
+      logoAssetPath: null,
+      metadata: {},
+      providerDomain: null,
+      connectionRef: null,
+      ...fields,
+    }) as never;
+  const marks = () =>
+    [...mounted!.container.querySelectorAll("[data-mark], svg")].map(
+      (node) =>
+        node.getAttribute("src") ?? node.getAttribute("data-uri") ?? node.getAttribute("data-xml"),
+    );
+
+  test("each connection finds its real logo as the web does, and only loads what the app may", () => {
+    const logos = nativeConnectionLogos(
+      [
+        entry({
+          id: "mcp:integrations-sh:calendarmcp-googleapis-com-5c1f0e2a7b44",
+          mcpUrl: "https://calendarmcp.googleapis.com/mcp/v1",
+          providerDomain: "calendarmcp.googleapis.com",
+          runtime: { available: true, mcpServerId: "calendar" },
+        }),
+        entry({
+          id: "mcp:slack",
+          providerDomain: "slack.com",
+          logoAssetPath: "catalog-assets/slack.png",
+        }),
+        // Only an upstream address: without an image proxy ticket it isn't loaded.
+        entry({
+          id: "mcp:vendor",
+          providerDomain: "vendor.io",
+          metadata: { originalLogoUrl: "https://logos.vendor.io/mark.png" },
+        }),
+        entry({
+          id: "mcp:opengeni-production",
+          source: "manual",
+          endpointUrl: "https://app.opengeni.ai/v1/workspaces/ws-1/mcp",
+        }),
+      ],
+      api,
+    );
+    expect(logos.forServer("calendar")).toBe(SERVICE_MARKS["google-calendar"]);
+    expect(logos.forDomain("gmailmcp.googleapis.com")).toBe(SERVICE_MARKS.gmail);
+    expect(logos.forServer("mcp:slack")).toBe("https://api.test/v1/catalog-assets/slack.png");
+    expect(logos.forServer("mcp:vendor")).toBeNull();
+    expect(logos.forServer("mcp:opengeni-production")).toBeNull();
+  });
+
+  test("with the image proxy, a workspace's own MCP shows its site icon on its connect card", async () => {
+    configureContentHosting({
+      imageProxy: {
+        url: "https://api.test/v1/image-proxy",
+        directOrigins: ["https://api.test"],
+        ticket: "t.sig",
+      },
+    });
+    try {
+      const client = {
+        ...api,
+        getClientConfig: async () => ({ chatConnections: true }),
+        getAccessContext: async () => ({ workspaceGrants: [] }),
+        listCapabilities: async () => ({
+          items: [
+            entry({
+              id: "mcp:opengeni-production",
+              name: "Opengeni Production",
+              source: "manual",
+              endpointUrl: "https://app.opengeni.ai/v1/workspaces/ws-1/mcp",
+            }),
+          ],
+        }),
+      };
+      const request = authItem({
+        source: "capability",
+        reason: "missing_connection",
+        providerDomain: "app.opengeni.ai",
+        capability: {
+          id: "mcp:opengeni-production",
+          name: "Opengeni Production",
+          kind: "mcp",
+          source: "manual",
+          action: "connect",
+          rationale: "To read production.",
+          requiredVariables: [],
+        },
+      } as Partial<AuthNeededItem>);
+      mounted = await renderComponent(<ConnectHarness client={client} item={request} />);
+      await flush();
+      await flush();
+      // Fetched once through the proxy, and drawn from those bytes.
+      expect(fetched).toEqual([
+        "https://api.test/v1/image-proxy?url=https%3A%2F%2Fopengeni.ai%2Ffavicon.ico&ticket=t.sig",
+      ]);
+      expect(marks()).toEqual([PNG_DATA]);
+    } finally {
+      configureContentHosting({});
+    }
+  });
+
+  test("a mark draws the logo it is given, and its letters only without one", async () => {
+    mounted = await renderComponent(
+      <>
+        <ConnectionMark name="Google Calendar" logo={SERVICE_MARKS["google-calendar"]} />
+        <ConnectionMark name="Gmail" logo={SERVICE_MARKS.gmail} />
+        <ConnectionMark name="Opengeni Production" logo={null} />
+      </>,
+    );
+    expect(marks()).toEqual([
+      decodeURIComponent(SERVICE_MARKS["google-calendar"].slice("data:image/svg+xml,".length)),
+      SERVICE_MARKS.gmail,
+    ]);
+    expect(mounted.container.textContent).toBe("OP");
+  });
+
+  test("a remote logo is drawn by the type in its bytes, and an active SVG never", async () => {
+    const passive = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>';
+    const bodies: Record<string, Response> = {
+      "https://api.test/logo/svg": new Response(passive, {
+        headers: { "content-type": "image/svg+xml" },
+      }),
+      // A legacy icon address that serves an SVG.
+      "https://api.test/logo/icon.png": new Response(passive, {
+        headers: { "content-type": "image/svg+xml" },
+      }),
+      "https://api.test/logo/png": new Response(PNG_BYTES, {
+        headers: { "content-type": "image/png" },
+      }),
+      "https://api.test/logo/active.svg": new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://tracker.example/p.png"/></svg>',
+        { headers: { "content-type": "image/svg+xml" } },
+      ),
+    };
+    globalThis.fetch = (async (url: string) => bodies[url]!) as unknown as typeof fetch;
+    mounted = await renderComponent(
+      <>
+        <ConnectionMark name="Extensionless" logo="https://api.test/logo/svg" />
+        <ConnectionMark name="Legacy icon" logo="https://api.test/logo/icon.png" />
+        <ConnectionMark name="Raster" logo="https://api.test/logo/png" />
+        <ConnectionMark name="Tracker" logo="https://api.test/logo/active.svg" />
+      </>,
+    );
+    await flush();
+    await flush();
+    expect(marks()).toEqual([passive, passive, PNG_DATA]);
+    expect(mounted.container.textContent).toBe("TR");
+  });
+
+  test("a prepared setup for a new server shows its site icon through the proxy", async () => {
+    configureContentHosting({
+      imageProxy: {
+        url: "https://api.test/v1/image-proxy",
+        directOrigins: ["https://api.test"],
+        ticket: "t.sig",
+      },
+    });
+    try {
+      const client = {
+        ...api,
+        getClientConfig: async () => ({ chatConnections: true }),
+        getAccessContext: async () => ({ workspaceGrants: [] }),
+        listCapabilities: async () => ({ items: [] }),
+      };
+      const mcpSetup = {
+        name: "Records MCP",
+        endpointUrl: "https://mcp.records.io/mcp",
+        headers: [{ name: "X-API-Key", secret: "key" }],
+        secretFields: [{ id: "key", label: "API key" }],
+      };
+      const request = authItem({
+        source: "capability",
+        reason: "missing_connection",
+        providerDomain: "mcp.records.io",
+        setupRequest: {
+          kind: "mcp",
+          name: mcpSetup.name,
+          endpointUrl: mcpSetup.endpointUrl,
+          rationale: "Find records.",
+          ownership: "personal",
+          mcpSetup,
+        },
+      } as Partial<AuthNeededItem>);
+      mounted = await renderComponent(<ConnectHarness client={client} item={request} />);
+      await flush();
+      await flush();
+      // Fetched once through the proxy, and drawn from those bytes.
+      expect(fetched).toEqual([
+        "https://api.test/v1/image-proxy?url=https%3A%2F%2Frecords.io%2Ffavicon.ico&ticket=t.sig",
+      ]);
+      expect(marks()).toEqual([PNG_DATA]);
+    } finally {
+      configureContentHosting({});
+    }
+  });
+
+  test("a sign-in row shows its service's mark, never its letters", async () => {
+    mounted = await renderComponent(
+      <NativeAuthNeededRow item={authItem({ providerDomain: "gmailmcp.googleapis.com" })} />,
+    );
+    expect(marks()).toEqual([SERVICE_MARKS.gmail]);
+  });
+
+  test("a connect request finds its connector's logo in the catalog it reads", async () => {
+    const client = {
+      ...api,
+      getClientConfig: async () => ({ chatConnections: true }),
+      getAccessContext: async () => ({ workspaceGrants: [] }),
+      listCapabilities: async () => ({
+        items: [
+          entry({
+            id: "mcp:slack",
+            name: "Slack",
+            providerDomain: "slack.com",
+            logoAssetPath: "catalog-assets/slack.png",
+          }),
+        ],
+      }),
+    };
+    const request = authItem({
+      source: "capability",
+      reason: "missing_connection",
+      providerDomain: "slack.com",
+      capability: {
+        id: "mcp:slack",
+        name: "Slack",
+        kind: "mcp",
+        source: "registry",
+        action: "connect",
+        rationale: "To read the channel.",
+        requiredVariables: [],
+      },
+    } as Partial<AuthNeededItem>);
+    mounted = await renderComponent(<ConnectHarness client={client} item={request} />);
+    await flush();
+    await flush();
+    expect(fetched).toEqual(["https://api.test/v1/catalog-assets/slack.png"]);
+    expect(marks()).toEqual([PNG_DATA]);
   });
 });
 
@@ -1095,5 +1370,66 @@ describe("native MCP card with your own login", () => {
     expect(buttonNamed("Continue to Example Calendar")).toBeDefined();
     expect(enabled).toEqual([]);
     expect(signIns).toEqual([]);
+  });
+
+  test("a card whose first check fails offers Retry, never Connect, and Retry settles it", async () => {
+    let failures = 2;
+    const client = new Proxy(
+      {
+        listCapabilities: async () => ({
+          items: [
+            {
+              id: "mcp:example-calendar",
+              kind: "mcp",
+              source: "library",
+              stale: false,
+              authKind: "oauth2",
+              metadata: {},
+              name: "Example Calendar",
+              description: "Read and plan your calendar.",
+              providerDomain: "calendar.example.com",
+              mcpUrl: "https://calendar.example.com/mcp",
+              enabled: true,
+              connectionRef: SUBJECT_BINDING,
+              tools: [],
+            },
+          ],
+        }),
+        listOwnConnectionAccounts: async () => {
+          if (failures > 0) {
+            failures -= 1;
+            throw new Error("Network request failed");
+          }
+          return [ownLogin({ turnedOnHere: true, turnedOnHereGrantId: "grant-standing" })];
+        },
+        getSession: async () => ({ toolPolicy: { mode: "explicit", selectedIds: [] }, tools: [] }),
+        connectTransport: () => fakeTransport({}).transport,
+      },
+      { get: (target, key) => (key in target ? Reflect.get(target, key) : async () => ({})) },
+    );
+    mounted = await renderComponent(
+      <NativeMcpCapabilityCard
+        client={client as never}
+        workspaceId="workspace-retry"
+        sessionId="session-retry"
+        capabilityId="mcp:example-calendar"
+        name="Example Calendar"
+        rationale="To read your calendar."
+        personalOnly={false}
+        options={{
+          browser: { openAuthSession: async () => undefined },
+          returnUrl: "https://console.example/return",
+        }}
+      />,
+    );
+    await settle();
+    const actions = () =>
+      buttonLabels().filter((label) => /^(Connect|Reconnect)/.test(label ?? ""));
+    expect(buttonNamed("Retry")).toBeDefined();
+    expect(actions()).toEqual([]);
+    await act(async () => buttonNamed("Retry")!.click());
+    await settle();
+    expect(buttonNamed("Retry")).toBeUndefined();
+    expect(actions()).toEqual([]);
   });
 });

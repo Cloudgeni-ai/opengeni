@@ -38,10 +38,10 @@ const INSTRUCTION_AUTHORING_TOOLS = [
  * a rendering input, never authority.
  *
  * The turn's frozen learning modes are a rendering input too: with a category
- * Off, its authoring clauses are omitted as if those tools were absent. The
- * tools themselves stay in the catalog and still answer with the refusal, so
- * nothing executable changes. Learning settings change rarely, so the prefix
- * stays stable between turns.
+ * Off, its authoring clauses are omitted as if those tools were absent (for
+ * Skills, `skillSaveRefused`). The tools themselves stay in the catalog and
+ * still answer with the refusal, so nothing executable changes. Learning
+ * settings change rarely, so the prefix stays stable between turns.
  *
  * Sessions without an agent configuration keep the legacy composition, which
  * does not read availability; they receive undefined so nothing changes.
@@ -67,9 +67,13 @@ export function promptToolAvailabilityForTurn(input: {
     ...(input.learning?.knowledge === "off" ? KNOWLEDGE_AUTHORING_TOOLS : []),
     ...(input.learning?.instructions === "off" ? INSTRUCTION_AUTHORING_TOOLS : []),
   ];
-  if (refused.length === 0) return availability;
+  const skillSaveRefused = input.learning?.skills === "off";
+  const instructionSaveRefused = input.learning?.instructions === "off";
+  if (refused.length === 0 && !skillSaveRefused) return availability;
   return {
     ...availability,
     unavailable: [...new Set([...availability.unavailable, ...refused])].sort(),
+    ...(skillSaveRefused ? { skillSaveRefused: true as const } : {}),
+    ...(instructionSaveRefused ? { instructionSaveRefused: true as const } : {}),
   };
 }

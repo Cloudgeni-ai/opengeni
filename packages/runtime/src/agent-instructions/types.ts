@@ -29,7 +29,10 @@ export type RigInstructionsContext = {
  * tools); `app` is the workspace Opengeni GitHub App bot.
  */
 export type AgentPromptRepositoryIdentity = {
-  /** Mount path relative to the workspace, e.g. repos/github.com/acme/web. */
+  /**
+   * Mount path relative to the workspace, e.g. repos/github.com/acme/web; on
+   * a Connected Machine the https remote, e.g. https://github.com/acme/web.
+   */
   path: string;
   identity: "personal" | "app";
   /** The person's GitHub login, when known (personal only). */
@@ -108,8 +111,6 @@ export type AgentPromptContext = {
 
 /** Opt-in prompt variants for A/B evaluation, set from deployment settings. */
 export type AgentPromptExperiments = {
-  /** OPENGENI_EXPERIMENT_KNOWLEDGE_RETRIEVAL_GUIDANCE */
-  knowledgeRetrievalGuidance?: boolean | undefined;
   /** OPENGENI_EXPERIMENT_APPLY_PATCH_THEN: the tool offers `then`, so the prompt suggests it. */
   applyPatchThenGuidance?: boolean | undefined;
 };
@@ -139,6 +140,17 @@ export type AgentPromptToolAvailability = {
    * omitted. Omitted keeps that guidance.
    */
   readonly toolSearchAbsent?: true;
+  /**
+   * The turn's frozen Skills learning mode is Off, so skill_save is refused
+   * and guidance that offers it is omitted. Omitted keeps that guidance.
+   */
+  readonly skillSaveRefused?: true;
+  /**
+   * The turn's frozen Instructions learning mode is Off, so a personal
+   * standing preference cannot be saved and is reported as not saved (never
+   * turned into a Skill). Omitted keeps that guidance.
+   */
+  readonly instructionSaveRefused?: true;
 };
 
 /** False only when the attempt proved it has no tool search router. */

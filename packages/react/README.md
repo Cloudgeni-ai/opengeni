@@ -188,6 +188,12 @@ separately. Pass `conversationProps` for message rendering and tool renderers,
 `createSession` to create chats through your own endpoint, or `sessionId` /
 `onSessionChange` to control the selection (for example from the URL).
 
+Sending returns a scrolled-up reader to the latest message by default. To
+keep their reading position, set `followOwnSend={false}` on `SessionConversation`,
+`SessionConversationView`, `SessionApp`, or `MessageTimeline`. With `OpenGeniChat`,
+pass `conversationProps={{ followOwnSend: false }}`. This leaves live following at
+the bottom and the **Jump to latest** button unchanged.
+
 Live voice is opt-in, because a call spends your credits and asks the browser
 for the microphone. Turn it on with `realtimeVoice={true}` (via `OpenGeniChat`'s
 `conversationProps` too).
@@ -196,8 +202,13 @@ voice model (for example hosted GPT Live with credits): the user talks, the
 voice model answers and hands work to the agent in the same chat, and the
 transcript lands in the timeline. It stays hidden when no model is available
 or when you pass `realtimeVoice={false}`. The voice code loads lazily on first display.
-The voice button never names the voice model (the model menu does, when
-shown), and neither does the React Native call screen. To name the action
+To let users change the voice language (when supported) and manage calls
+without showing model or provider names, pass
+`realtimeVoiceProps={{ modelMenu: "settings-only" }}`. This also keeps names
+out of the voice button's accessibility text, error messages, and menu
+diagnostics. `modelMenu: "none"` removes the menu entirely.
+`modelMenu: "context"` drops the caret beside the voice button and opens the
+same settings on right-click or long-press, upward from the button. To name the action
 after your assistant, set its text through `messages`: on the web,
 `"realtime.realtimeControl.startVoice": "Talk to Ava"`, with
 `"realtime.realtimeControl.tryVoiceAgain"` and
@@ -221,10 +232,11 @@ someone else's product with zero styling:
   cards are opaque mixes of the host background, so a navy app gets navy cards.
   Host-customized `--og-color-*` tokens are kept; `surface="theme"` uses the
   token surfaces as they are.
-- **Run control is Stop, not Pause**: a Stop control appears only while a
-  response runs, and the next message continues a stopped conversation. Opt
-  into the console's workstream Pause with `composerProps={{ runControl: "pause" }}`
-  (`"none"` hides both).
+- **Run control is Stop, not Pause**: while the agent works (including
+  sub-chats and queued work, when the client has a workstream control) and
+  the box is empty, Send turns into Stop, and Escape stops too. The next
+  message continues a stopped conversation. Opt into the console's workstream
+  Pause with `composerProps={{ runControl: "pause" }}` (`"none"` hides both).
 - **No model picker by default**: end users rarely choose models. Pass
   `modelPicker`, or report `modelSelection: true` from the proxy
   (`createSessionProxyHandler({ modelSelection: true })`); `modelSelection: false`
@@ -895,17 +907,10 @@ workspace's value; a language the person picks in the voice menu overrides both.
 The reference consumer is `demo/realtime.html`. Run `bun run demo` from
 `packages/react`, then open `http://localhost:3100/realtime.html?mode=mock` for
 deterministic selection/start/mute/stop/reconnect/error testing. Use
-`?mode=live&workspaceId=…&sessionId=…` against the web server's same-origin
-`/demo-api` proxy for a real local Opengeni environment. Configure
-`OPENGENI_DEMO_API_URL` and, only on the server, optional demo API/access
-credentials; the browser receives neither credential. Prefer the deployment's
-normal browser authentication. If the proxy needs a server credential, create a
-dedicated tenant-scoped, least-privilege key for the reference demo and never
-reuse a deployment-wide runtime secret. Helm deployments can mount a Secret
-containing only `api-key` and/or `access-key` with
-`web.demoApiCredentialsSecret`; those values are mounted read-only rather than
-exposed as container environment variables. Local non-Kubernetes servers may
-instead use `OPENGENI_DEMO_API_KEY` and/or `OPENGENI_DEMO_ACCESS_KEY`.
+`?mode=live&workspaceId=…&sessionId=…` against the demo server's same-origin
+`/demo-api` proxy for a real local Opengeni environment. The demo's Vite dev
+server provides that proxy; point it at a non-default API with
+`OPENGENI_REACT_DEMO_API_TARGET`.
 
 The container-responsive reference is `demo/composer-responsive.html`. It keeps
 the browser viewport wide while resizing one child composer through 280, 320,
@@ -1367,6 +1372,22 @@ per-tool renderers, and the rendering primitives (`ActivityDisclosure`,
 `ScreenshotFigure`, `TermBlock`, `LightboxProvider`, …) compose custom rows with
 the same semantics.
 
+To keep tool-call rows from opening at all, pass `toolRows="static"` to
+`OpenGeniProvider`. Every tool-call row, stock or custom, then stays a single
+line with no chevron. A row that shows a failure (failed status, red icon or a
+bad chip such as a non-zero exit) still opens, because its body is where the
+error is; a failed custom row passed `expandable={false}` has no such body and
+stays a line. A row its renderer opens by default (`defaultOpen`) also stays as it
+is, because its body is the result: a generated image, or a published file and
+its download. Reasoning and other non-tool rows, and the turn's collapsed work
+summary, still open. The default, `"expandable"`, is unchanged.
+
+```tsx
+<OpenGeniProvider client={client} workspaceId={workspaceId} toolRows="static">
+  <SessionConversation sessionId={sessionId} />
+</OpenGeniProvider>
+```
+
 Collapsed turn summaries can also be customized per `MessageTimeline` instance.
 Omit `turnSummary` to keep the built-in facets unchanged, use `add`/`remove` for
 small modifications, or `replace` for a complete ordered summary:
@@ -1765,6 +1786,14 @@ Use `allowModelOptions={false}` for policies that save only a model identity,
 such as a fallback order. This hides effort and speed controls without changing
 the catalog, payment-source labels, or model eligibility.
 
+Settings that can inherit a model pass `inheritOption` (type
+`ModelPolicyPickerInheritOption`): a first choice such as "Workspace default",
+named with the model it resolves to. While it is `selected`, the trigger shows
+its label and no model is checked; `model` and `effort` still describe what it
+resolves to, so the thinking controls apply to that model. Choosing any model,
+even the inherited one, calls `onModelChange`; choosing the inheriting row calls
+its `onSelect`.
+
 The trigger renders immediately; the searchable popover loads when opened. Hosts
 can translate its search, current-selection, empty-result, attachment-warning, and
 thinking labels through `messages`, and override payment descriptions through
@@ -1855,6 +1884,12 @@ works too. A tap never turns it on. The first time someone lands on such a level
 the control says "Hold for Ultrafast" once, and its usage cost shows when it
 turns on.
 
+`ultrafast: "always"` instead runs a level at Ultrafast whenever its model can,
+and at standard speed when it can't. Such a level looks like any plain level:
+no hold, hint, cost or Ultrafast mark. Picking it (and a new chat that starts on
+it) sets Ultrafast, and a chat on its model and effort shows as that level at
+either speed.
+
 Omit `levels`, or pass an empty list, to show the full picker; that is the
 switch for people who should keep every model. Levels whose model the workspace
 cannot run are left out, and with none left the full picker is shown. A new
@@ -1901,6 +1936,30 @@ A host may also return its own `ToolActionReview` (a plain title and consequence
 for a tool whose arguments are only identifiers), or `null` to keep the standard
 card for that approval. The React Native `ApprovalStrip` and
 `NativeSessionScreen` take the same `loadReview`.
+
+The card reads top to bottom: a quiet status line, the action as its heading
+(`title`), up to three named records it acts on (`samples`, with "and N more"
+from `selectionCount`), one calm consequence line (`consequence`), then the
+details as label over value (`fields`). Decline and Approve sit side by side,
+Approve on the trailing side; long text shows six lines with "Show all". The
+records sit together in one quiet box, each led by a small icon tile. A
+host's own review may name the records itself (`samples` with
+`provenance: "host"`) and say which warning icon the consequence takes
+(`consequenceKind: "irreversible"` or `"external"`; without it the line takes
+a plain note icon). Each sample's icon follows `selectionKind` (mail for
+`messages`, a conversation for `threads`, a record otherwise).
+
+Several waiting actions read as one stack: "N waiting" with a ‹ 1 of N › pager
+in the status line, two card edges peeking out above it, and Decline all /
+Approve all under it. Approve all is left out while any waiting action has a
+`consequenceKind` (it can't be undone or it reaches outside), so each such
+action is approved on its own card. Pass `allowApproveAll={false}` to leave
+Approve all out of a stack always; it can only hide it, never bring it back.
+Decline all stays.
+While a review loads, the card shows what the call itself says and holds
+Approve; approving shows a spinner in the button, and a send that fails says
+so on the card with Try again.
+
 Keep
 `selectedApprovalId` and `onSelectedApprovalChange` in the host if a full-page
 detail route unmounts the surface, so returning cannot silently select a different

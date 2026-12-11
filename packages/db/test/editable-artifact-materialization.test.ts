@@ -310,6 +310,55 @@ describe("PostgresEditableArtifactMaterializationRepository", () => {
     ).rejects.toMatchObject({ code: "database_contract_violation" });
   });
 
+  test("claims document and presentation jobs, whose sources carry no CRDT versions", async () => {
+    for (const [modality, format] of [
+      ["document", "docx"],
+      ["presentation", "pptx"],
+    ] as const) {
+      const row = {
+        ...claimRow(),
+        modality,
+        format,
+        model_schema_version: 1,
+        operation_protocol_version: null,
+        snapshot_protocol_version: null,
+      };
+      const [job] = await new PostgresEditableArtifactMaterializationRepository(
+        new ScriptedDatabase([row]).db,
+      ).claim({ owner: "materializer-01", leaseDurationMs: 1_000, limit: 1 });
+      expect(job).toMatchObject({
+        modality,
+        format,
+        modelSchemaVersion: 1,
+        operationProtocolVersion: null,
+        snapshotProtocolVersion: null,
+      });
+    }
+
+    // A spreadsheet must carry both; other types must carry neither. A job this
+    // code can't read is left out of the batch (its lease expires for a worker
+    // that can), and the rest of the batch still runs.
+    for (const row of [
+      { ...claimRow(), operation_protocol_version: null },
+      { ...claimRow(), modality: "document", format: "docx", snapshot_protocol_version: null },
+    ]) {
+      const unreadable: unknown[] = [];
+      const readable = { ...claimRow(), job_id: "f".repeat(32) };
+      const jobs = await new PostgresEditableArtifactMaterializationRepository(
+        new ScriptedDatabase([row, readable]).db,
+      ).claim({
+        owner: "materializer-01",
+        leaseDurationMs: 1_000,
+        limit: 2,
+        onUnreadableJob: (error) => unreadable.push(error),
+      });
+      expect(jobs.map((job) => job.jobId)).toEqual(["f".repeat(32)]);
+      expect(unreadable).toEqual([
+        expect.objectContaining({ code: "database_contract_violation" }),
+      ]);
+    }
+  });
+
   test("satisfies the public repository contract at compile time", () => {
     const database = new ScriptedDatabase();
     const implementation: EditableArtifactMaterializationRepository =

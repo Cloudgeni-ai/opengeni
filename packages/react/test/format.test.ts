@@ -223,12 +223,27 @@ describe("formatClockTime", () => {
 describe("formatRelativeTime", () => {
   const now = new Date("2026-06-12T12:00:00Z");
 
-  test("scales from now to days", () => {
+  test("scales from now to days on the shared rule, then shows the date", () => {
     expect(formatRelativeTime(englishText, "2026-06-12T11:59:55Z", now)).toBe("now");
-    expect(formatRelativeTime(englishText, "2026-06-12T11:59:20Z", now)).toBe("40s");
+    // Under a minute is "now", never seconds.
+    expect(formatRelativeTime(englishText, "2026-06-12T11:59:01Z", now)).toBe("now");
+    expect(formatRelativeTime(englishText, "2026-06-12T11:59:00Z", now)).toBe("1m");
     expect(formatRelativeTime(englishText, "2026-06-12T11:53:00Z", now)).toBe("7m");
+    expect(formatRelativeTime(englishText, "2026-06-12T11:00:01Z", now)).toBe("59m");
     expect(formatRelativeTime(englishText, "2026-06-12T09:00:00Z", now)).toBe("3h");
+    expect(formatRelativeTime(englishText, "2026-06-11T12:00:01Z", now)).toBe("23h");
     expect(formatRelativeTime(englishText, "2026-06-10T12:00:00Z", now)).toBe("2d");
+    // Local noon six and seven calendar days back.
+    const localNoon = new Date(2026, 5, 12, 12, 0);
+    expect(formatRelativeTime(englishText, new Date(2026, 5, 6, 9).toISOString(), localNoon)).toBe(
+      "6d",
+    );
+    expect(formatRelativeTime(englishText, new Date(2026, 5, 5, 20).toISOString(), localNoon)).toBe(
+      "5\u00a0Jun",
+    );
+    expect(formatRelativeTime(englishText, new Date(2025, 10, 3, 9).toISOString(), localNoon)).toBe(
+      "3\u00a0Nov 2025",
+    );
   });
 
   test("handles invalid and future timestamps gracefully", () => {
@@ -676,13 +691,13 @@ describe("composerSubmissionErrorMessage", () => {
         ),
       ),
     ).toBe("Private conversations are unavailable. Ask an administrator to enable them.");
-    // Uncertain outcomes keep the neutral copy that goes with Retry.
+    // Uncertain outcomes keep the plain copy that goes with Retry.
     expect(
       newConversationErrorMessage(
         englishText,
         host(400, "the chosen speed is not available", { outcomeUnknown: true }),
       ),
-    ).toBe("The request could not be confirmed. Check its status before retrying.");
+    ).toBe("Couldn't confirm it was sent.");
     expect(newConversationErrorMessage(englishText, new TypeError("Failed to fetch"))).toBe(
       "The request could not be completed.",
     );
@@ -706,6 +721,10 @@ describe("composerSubmissionErrorMessage", () => {
     );
     expect(composerSubmissionErrorMessage(englishText, error)).toContain(
       "Reference: uncertain-model.",
+    );
+    // A new chat says it in the same plain words as a message in a chat.
+    expect(newConversationErrorMessage(englishText, error)).toBe(
+      "Couldn't confirm it was sent. Reference: uncertain-model.",
     );
     expect(composerSubmissionErrorMessage(englishText, error)).not.toContain(
       "Choose another model",

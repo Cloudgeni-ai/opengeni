@@ -136,7 +136,9 @@ describe("Available here", () => {
 
   test("a list that fails says so above everything that did load", async () => {
     const { container } = await render({ canOpenModels: true, rigsFail: true });
-    expect(container.textContent).toContain("Couldn't load rigs. Everything else is below.");
+    expect(container.textContent).toContain(
+      "Couldn't load sandbox environments. Everything else is below.",
+    );
     expect(container.textContent).toContain("Gmail");
     expect(container.textContent).not.toContain("Web app");
   });

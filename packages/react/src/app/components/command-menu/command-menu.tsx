@@ -15,6 +15,10 @@
  * recently join Recent chats, pinned ones count as the person's own, and a
  * search lists a few matching ones in a group of their own, after the chats.
  * Each says which chat it belongs to.
+ *
+ * From three characters, Messages lists a few messages that contain the text,
+ * one per chat, from the person's most recently active chats in this
+ * workspace; "Search messages for …" searches all history.
  */
 import {
   useCallback,
@@ -38,6 +42,7 @@ import {
   LockIcon,
   MessageCircleQuestionIcon,
   MessageSquareIcon,
+  MessageSquareTextIcon,
   PanelsTopLeftIcon,
   PinIcon,
   SearchIcon,
@@ -45,6 +50,15 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { SessionListRow } from "../../../session-list-model";
+import {
+  hasRealChatMatch,
+  OTHER_WORKSPACES_SEARCHED,
+  pickChatSearchResults,
+  scoreChatSearch,
+  useServerChatSearch,
+  type ChatSearchMatch,
+  type ChatSearchPageLoader,
+} from "../../../chat-search";
 import { useAppContext } from "../../app-context";
 import {
   chatParentTitle,
@@ -97,6 +111,7 @@ import { ModalLayer } from "../../../lib/modal-layer";
 import { formatRelativeTime } from "../../../ui/relative-time";
 import { Keycaps } from "./keycaps";
 import { ChatTitleInParent } from "./chat-title";
+import { plainMessageSnippet } from "./message-snippet";
 import { WorkspaceTag } from "./workspace-tag";
 import { ChatAvatar } from "../session/chat-avatar";
 import { ChatStatusMarks, useChatStatusRefresh } from "./chat-status";
@@ -111,6 +126,8 @@ type Item = {
   title: string;
   /** Text to mark as matched in the title. */
   highlight?: string | undefined;
+  /** A found message: its text around the match, shown instead of the title. */
+  snippet?: { text: string; matchStart: number; matchEnd: number } | undefined;
   /** Quiet text on the right (when, "Archived"). */
   meta?: string | undefined;
   /** The workspace a chat lives in, when it is not the one on screen. */
@@ -129,10 +146,6 @@ type Group = { label: string; items: Item[]; best: number };
 
 const RECENT_LIMIT = 6;
 const CHAT_RESULT_LIMIT = 8;
-/** Sub-agent chats a search lists, below the chats, so they never crowd them out. */
-const SUBAGENT_RESULT_LIMIT = 3;
-/** The server's matches among every chat in this workspace, sub-agent chats included. */
-const SERVER_SUBAGENT_LIMIT = 10;
 const ACTION_RESULT_LIMIT = 6;
 const WORKSPACE_RESULT_LIMIT = 4;
 const SITE_RESULT_LIMIT = 5;
@@ -154,10 +167,25 @@ const SERVER_MEETING_LIMIT = 8;
 const MIN_SERVER_MEETING_QUERY = 2;
 const NO_MEETINGS: readonly FoundMeeting[] = [];
 const SERVER_DEBOUNCE_MS = 120;
-/** Other workspaces whose titles the server searches too, most used first. */
-const OTHER_WORKSPACES_SEARCHED = 9;
-/** A chat in another workspace ranks just below an equal match here. */
-const ELSEWHERE_PENALTY = 10;
+/** Messages listed as you type, one per chat. */
+const MESSAGE_RESULT_LIMIT = 5;
+/** Shorter queries list no messages: they match nearly every chat. */
+const MIN_SERVER_MESSAGE_QUERY = 3;
+/** Messages are found in this many of the most recently active chats. */
+const RECENT_MESSAGE_CHATS = 500;
+/** A page the server ended early is continued at most this many times over. */
+const MESSAGE_SEARCH_PAGES = 3;
+/** The longest query the message search accepts. */
+const MAX_SERVER_MESSAGE_QUERY = 200;
+type FoundMessage = {
+  sessionId: string;
+  sessionTitle: string | null;
+  eventId: string;
+  sequence: number;
+  messageMatchOffset: number;
+  snippet: { text: string; matchStart: number; matchEnd: number };
+};
+const NO_MESSAGES: readonly FoundMessage[] = [];
 
 function relativeMeta(record: ChatRecord, now: number): string | undefined {
   if (record.archived) return "Archived";
@@ -239,12 +267,22 @@ function Highlighted(props: { text: string; query: string | undefined }) {
   return <>{parts}</>;
 }
 
+/** A found message's plain snippet (see plainMessageSnippet), the match marked. */
+function SnippetText(props: { snippet: NonNullable<Item["snippet"]> }) {
+  const { text, matchStart, matchEnd } = props.snippet;
+  return (
+    <>
+      {text.slice(0, matchStart)}
+      <mark className="bg-transparent font-medium text-fg">{text.slice(matchStart, matchEnd)}</mark>
+      {text.slice(matchEnd)}
+    </>
+  );
+}
+
 /**
- * The server's title search: this workspace, and the person's other workspaces
- * they use most, side by side. Each workspace's matches join the list as they
- * arrive. Those searches cover top-level chats, so a workspace full of
- * sub-agent chats cannot push them out of the page; one more small search of
- * this workspace finds the sub-agent chats that match.
+ * The shared server chat search (top-level chats here and in the person's
+ * other workspaces, plus every chat here for sub-agent ones), with each page's
+ * chats remembered so the menu can show them next time.
  */
 function useServerTitleSearch(
   workspaceIds: readonly string[],
@@ -253,82 +291,27 @@ function useServerTitleSearch(
   open: boolean,
 ) {
   const { client } = useAppContext();
-  const [state, setState] = useState<{ query: string; rows: SessionListRow[]; loading: boolean }>({
-    query: "",
-    rows: [],
-    loading: false,
+  // The menu needs list rows, not each session's full tool/configuration payload.
+  // Older embedded clients may not expose the optional summary method yet.
+  const loadPage = useCallback<ChatSearchPageLoader<SessionListRow>>(
+    (id, options) =>
+      (client.listSessionSummaryPage ?? client.listSessionPage).call(client, id, options),
+    [client],
+  );
+  return useServerChatSearch(loadPage, workspaceIds, query, {
+    enabled: open,
+    onPage: (rows) => rememberChats(subjectId, rows),
   });
-  const searchKey = workspaceIds.join(",");
-  useEffect(() => {
-    const trimmed = query.trim();
-    if (!open || !trimmed || !searchKey) {
-      setState({ query: "", rows: [], loading: false });
-      return;
-    }
-    setState((current) => ({ ...current, loading: true }));
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      const targets = searchKey.split(",").map((workspaceId, index) => ({
-        workspaceId,
-        // This workspace first and fullest; a few from each of the others.
-        limit: index === 0 ? 20 : 6,
-        topLevel: true,
-      }));
-      targets.splice(1, 0, {
-        workspaceId: targets[0]!.workspaceId,
-        limit: SERVER_SUBAGENT_LIMIT,
-        topLevel: false,
-      });
-      let pending = targets.length;
-      let first = true;
-      const settle = (rows: SessionListRow[]) => {
-        if (controller.signal.aborted) return;
-        pending -= 1;
-        const replace = first;
-        first = false;
-        setState((current) => ({
-          query: trimmed,
-          rows: replace || current.query !== trimmed ? rows : [...current.rows, ...rows],
-          loading: pending > 0,
-        }));
-      };
-      for (const target of targets) {
-        // The menu needs list rows, not each session's full tool/configuration payload.
-        // Older embedded clients may not expose the optional summary method yet.
-        const listPage = client.listSessionSummaryPage ?? client.listSessionPage;
-        listPage
-          .call(client, target.workspaceId, {
-            search: trimmed,
-            archiveStatus: "all",
-            limit: target.limit,
-            ...(target.topLevel ? { parentSessionId: null } : {}),
-            signal: controller.signal,
-          })
-          .then((page) => {
-            if (controller.signal.aborted) return;
-            const rows = [...(page.pinned ?? []), ...page.sessions];
-            rememberChats(subjectId, rows);
-            settle(rows);
-          })
-          .catch(() => {
-            // Local results still show; the server search is an addition.
-            settle([]);
-          });
-      }
-    }, SERVER_DEBOUNCE_MS);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [client, searchKey, subjectId, query, open]);
-  return state;
+}
+
+function errorStatus(error: unknown): unknown {
+  return error && typeof error === "object" && "status" in error
+    ? (error as { status: unknown }).status
+    : null;
 }
 
 function isAccessFailure(error: unknown): boolean {
-  const status =
-    error && typeof error === "object" && "status" in error
-      ? (error as { status: unknown }).status
-      : null;
+  const status = errorStatus(error);
   return status === 401 || status === 403;
 }
 
@@ -420,6 +403,121 @@ function useServerSiteSearch(workspaceId: string, query: string, open: boolean) 
     // their title alone), so a Site does not blink out on every keystroke.
     previous: !current && state.workspaceId === workspaceId ? state.sites : NO_SITES,
     loading: state.loading,
+  };
+}
+
+/**
+ * Messages containing the query in the person's most recently active chats
+ * here, one per chat, newest first. A failure (or a server that does not know
+ * the search yet) just lists no messages; a workspace that refuses access, or
+ * whose server rejects the request, is not asked again until the menu opens
+ * next. `query` is the text the listed messages were found for. A page that
+ * ends early (the server's time budget) is continued, up to
+ * MESSAGE_SEARCH_PAGES requests, until enough messages are found.
+ */
+function useServerMessageSearch(workspaceId: string, query: string, open: boolean) {
+  const { client } = useAppContext();
+  const [state, setState] = useState<{
+    key: string;
+    workspaceId: string;
+    query: string;
+    messages: readonly FoundMessage[];
+    loading: boolean;
+  }>({ key: "", workspaceId: "", query: "", messages: NO_MESSAGES, loading: false });
+  const denied = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open) denied.current = null;
+  }, [open]);
+  const trimmed = query.trim();
+  const key = JSON.stringify([workspaceId, trimmed]);
+  const enabled =
+    open &&
+    trimmed.length >= MIN_SERVER_MESSAGE_QUERY &&
+    trimmed.length <= MAX_SERVER_MESSAGE_QUERY &&
+    Boolean(workspaceId) &&
+    typeof client.searchSessionMessages === "function";
+  useEffect(() => {
+    if (!enabled || denied.current === workspaceId) {
+      setState((current) =>
+        current.loading || current.messages.length > 0
+          ? { key: "", workspaceId: "", query: "", messages: NO_MESSAGES, loading: false }
+          : current,
+      );
+      return;
+    }
+    setState((current) => ({ ...current, loading: true }));
+    const controller = new AbortController();
+    const show = (messages: readonly FoundMessage[], loading: boolean) =>
+      setState({ key, workspaceId, query: trimmed, messages, loading });
+    // One row per chat: a chat that changed while the search paged can come
+    // back on a later page.
+    const search = async () => {
+      const found: FoundMessage[] = [];
+      const chats = new Set<string>();
+      let cursor: string | undefined;
+      for (let page = 0; page < MESSAGE_SEARCH_PAGES; page++) {
+        let result: Awaited<ReturnType<typeof client.searchSessionMessages>>;
+        try {
+          result = await client.searchSessionMessages(
+            workspaceId,
+            {
+              query: trimmed,
+              groupBy: "session",
+              order: "newest",
+              recentSessions: RECENT_MESSAGE_CHATS,
+              limit: MESSAGE_RESULT_LIMIT - found.length,
+              ...(cursor ? { cursor } : {}),
+            },
+            { signal: controller.signal },
+          );
+        } catch (error) {
+          // A later page failing keeps what the earlier ones found, unless
+          // access was refused (401/403: not asked again until reopened) or
+          // the found rows may no longer be authorized: a rejected cursor
+          // (400, e.g. the list scope changed) or a denial (404) lists none,
+          // and the next query starts fresh.
+          if (page === 0 || isAccessFailure(error)) throw error;
+          const status = errorStatus(error);
+          if (status === 400 || status === 404) return [];
+          break;
+        }
+        for (const match of result.matches)
+          if (!chats.has(match.sessionId)) {
+            chats.add(match.sessionId);
+            found.push(match);
+          }
+        if (found.length >= MESSAGE_RESULT_LIMIT || !result.hasMore || !result.nextCursor) break;
+        cursor = result.nextCursor;
+        // Show what is found so far while the search goes on.
+        if (found.length > 0 && !controller.signal.aborted) show([...found], true);
+      }
+      return found;
+    };
+    const timer = window.setTimeout(() => {
+      search()
+        .then((messages) => {
+          if (controller.signal.aborted) return;
+          show(messages, false);
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          // A 400 here is a server that does not know this search yet.
+          if (isAccessFailure(error) || errorStatus(error) === 400) denied.current = workspaceId;
+          show(NO_MESSAGES, false);
+        });
+    }, SERVER_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [client, workspaceId, trimmed, key, enabled]);
+  return {
+    // While the next answer loads, the last one's messages stay, so the list
+    // does not jump on every keystroke; they open with the query they were
+    // found for. Never another workspace's.
+    messages: enabled && state.workspaceId === workspaceId ? state.messages : NO_MESSAGES,
+    query: state.query,
+    loading: enabled && state.loading,
   };
 }
 
@@ -617,6 +715,11 @@ function CommandMenuDialog(props: {
     focusChat || pickingWorkspace ? "" : query,
     props.open,
   );
+  const serverMessages = useServerMessageSearch(
+    workspaceId,
+    focusChat || pickingWorkspace ? "" : query,
+    props.open,
+  );
 
   // Every open starts fresh.
   useEffect(() => {
@@ -656,6 +759,19 @@ function CommandMenuDialog(props: {
       env.openChat(record.id, record.workspaceId);
     },
     [close, env, surface],
+  );
+
+  const openMessage = useCallback(
+    (match: FoundMessage, text: string, newTab: boolean) => {
+      ranAction.current = true;
+      close();
+      const tab = newTab && surface === "web";
+      if (env.openMessage) env.openMessage(match, text, { newTab: tab });
+      else if (tab)
+        window.open(env.ops.linkTo({ id: match.sessionId, workspaceId }), "_blank", "noopener");
+      else env.openChat(match.sessionId, workspaceId);
+    },
+    [close, env, surface, workspaceId],
   );
 
   const openSite = useCallback(
@@ -975,22 +1091,27 @@ function CommandMenuDialog(props: {
     // Chats: everything the app knows, ranked by title, plus the server's
     // matches. Sub-agent chats rank the same way but list on their own.
     const recentIndex = new Map(directory.recent.map((id, index) => [id, index]));
-    const serverIds = new Set(server.query === trimmed ? server.rows.map((row) => row.id) : []);
-    const scored: Array<{ record: ChatRecord; rank: number; loose: boolean }> = [];
-    const subagentScored: Array<{ record: ChatRecord; rank: number; loose: boolean }> = [];
+    const serverIds = new Set(
+      server.query === trimmed ? server.matches.map((match) => match.row.id) : [],
+    );
+    const chatMatches: ChatSearchMatch<ChatRecord>[] = [];
     for (const record of directory.rows.values()) {
       if (!reachable(record.workspaceId)) continue;
-      let rank = rankLabel(record.title, trimmed);
-      const loose = rank !== null && rank < LOOSE_MATCH_BELOW;
-      // The server matched every word in the title or first message.
-      if (rank === null && serverIds.has(record.id)) rank = 50;
-      if (rank === null) continue;
-      const visited = recentIndex.get(record.id);
-      if (visited !== undefined) rank += Math.max(0, 20 - visited);
-      if (record.pinned) rank += 5;
-      if (record.archived) rank -= 300;
-      if (record.workspaceId !== workspaceId) rank -= ELSEWHERE_PENALTY;
-      (listsAsTopLevel(record) ? scored : subagentScored).push({ record, rank, loose });
+      const match = scoreChatSearch(
+        record,
+        {
+          title: record.title,
+          parentId: record.parentId,
+          pinned: record.pinned,
+          archived: record.archived,
+          updatedAt: record.updatedAt,
+          elsewhere: record.workspaceId !== workspaceId,
+          serverMatched: serverIds.has(record.id),
+          recentVisit: recentIndex.get(record.id),
+        },
+        trimmed,
+      );
+      if (match) chatMatches.push(match);
     }
 
     const actionScores: Array<{ item: Item; rank: number; loose: boolean }> = [];
@@ -1041,20 +1162,15 @@ function CommandMenuDialog(props: {
     // Letters-in-order guesses only help when nothing really matches; next to
     // real matches they are noise ("pin" → "Postgres … investigation").
     const hasRealMatch =
-      scored.some((entry) => !entry.loose) ||
+      hasRealChatMatch(chatMatches) ||
       siteScores.some((entry) => !entry.loose) ||
       meetingScores.some((entry) => !entry.loose) ||
       actionScores.some((entry) => !entry.loose) ||
       workspaceScores.some((entry) => !entry.loose);
-    const chats = scored
-      .filter((entry) => !hasRealMatch || !entry.loose)
-      .sort((a, b) => b.rank - a.rank || b.record.updatedAt - a.record.updatedAt)
-      .slice(0, CHAT_RESULT_LIMIT);
-    // Only real matches: a letters-in-order guess among that many chats is noise.
-    const subagentChats = subagentScored
-      .filter((entry) => !entry.loose)
-      .sort((a, b) => b.rank - a.rank || b.record.updatedAt - a.record.updatedAt)
-      .slice(0, SUBAGENT_RESULT_LIMIT);
+    const { chats, subagentChats } = pickChatSearchResults(chatMatches, {
+      realMatch: hasRealMatch,
+      limit: CHAT_RESULT_LIMIT,
+    });
     const sitesFound = siteScores
       .filter((entry) => !hasRealMatch || !entry.loose)
       .slice(0, SITE_RESULT_LIMIT);
@@ -1074,7 +1190,7 @@ function CommandMenuDialog(props: {
     if (chats.length > 0) {
       result.push({
         label: "Chats",
-        items: chats.map((entry) => chatItem(entry.record, "Chats", trimmed)),
+        items: chats.map((entry) => chatItem(entry.item, "Chats", trimmed)),
         best: chats[0]!.rank,
       });
     }
@@ -1110,7 +1226,7 @@ function CommandMenuDialog(props: {
     if (subagentChats.length > 0) {
       const subagentGroup: Group = {
         label: "Sub-agent chats",
-        items: subagentChats.map((entry) => chatItem(entry.record, "Sub-agent chats", trimmed)),
+        items: subagentChats.map((entry) => chatItem(entry.item, "Sub-agent chats", trimmed)),
         best: subagentChats[0]!.rank,
       };
       // Right below the chats; with no chats, after anything that matches as well.
@@ -1156,6 +1272,20 @@ function CommandMenuDialog(props: {
       label: "Messages",
       best: -Infinity,
       items: [
+        ...serverMessages.messages.map((match): Item => {
+          const snippet = plainMessageSnippet(match.snippet);
+          return {
+            key: `message:${match.eventId}`,
+            group: "Messages",
+            icon: MessageSquareTextIcon,
+            title: snippet.text,
+            snippet,
+            parentTitle: match.sessionTitle?.trim() || "Untitled chat",
+            // Find uses the text these messages were found for, which can
+            // trail what is typed while the next answer loads.
+            run: ({ newTab }) => openMessage(match, serverMessages.query, newTab),
+          };
+        }),
         {
           key: "search-messages",
           group: "Messages",
@@ -1180,15 +1310,18 @@ function CommandMenuDialog(props: {
     meetingPages,
     openChat,
     openMeeting,
+    openMessage,
     openSite,
     openWorkspace,
     pickingWorkspace,
     query,
     reachable,
     server.query,
-    server.rows,
+    server.matches,
     serverMeetings.found,
     serverMeetings.previous,
+    serverMessages.messages,
+    serverMessages.query,
     serverSites.sites,
     serverSites.previous,
     siteDirectoryVersion,
@@ -1211,7 +1344,7 @@ function CommandMenuDialog(props: {
     Boolean(query.trim()) &&
     !focusChat &&
     !pickingWorkspace &&
-    (server.loading || serverSites.loading || serverMeetings.loading);
+    (server.loading || serverSites.loading || serverMeetings.loading || serverMessages.loading);
 
   // Typing starts at the best match; the workspace list starts at the current workspace's neighbour.
   useEffect(() => {
@@ -1521,7 +1654,22 @@ function CommandMenuDialog(props: {
                                 )}
                               />
                             )}
-                            {item.parentTitle ? (
+                            {item.snippet ? (
+                              // A long message would squeeze the chat's title
+                              // away; the title keeps up to two fifths (under
+                              // a third on a phone, so the match stays shown).
+                              <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                                <span className="min-w-0 flex-1 truncate">
+                                  <SnippetText snippet={item.snippet} />
+                                </span>
+                                <span
+                                  data-chat-parent=""
+                                  className="max-w-[30%] shrink-0 truncate text-xs text-fg-muted sm:max-w-[40%]"
+                                >
+                                  in {item.parentTitle}
+                                </span>
+                              </span>
+                            ) : item.parentTitle ? (
                               <ChatTitleInParent
                                 title={<Highlighted text={item.title} query={item.highlight} />}
                                 parentTitle={item.parentTitle}

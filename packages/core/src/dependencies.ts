@@ -9,6 +9,7 @@ import type {
   ScheduledTaskTriggerType,
   SessionAuthorizationPort,
   TurnInitiator,
+  VerificationSecrets,
 } from "@opengeni/contracts";
 import type { Database, SessionWorkflowWakeDeliveryResult } from "@opengeni/db";
 import type { VaultConnectionCredentialsPort } from "@opengeni/vaults";
@@ -76,8 +77,10 @@ export type SessionWorkflowClient = {
      * Compensate under the same per-schedule writer lock. Return the error to
      * throw only after this transaction commits; lock/commit failures bypass
      * that receipt. A failing compensation must roll back its own savepoint.
+     * Return null when the failure was settled durably and the saved write
+     * stands (for example, reconciliation queued while Temporal is unreachable).
      */
-    onFailure?: (tx: Database, error: unknown) => Promise<Error>;
+    onFailure?: (tx: Database, error: unknown) => Promise<Error | null>;
   }) => Promise<void>;
   deleteScheduledTaskSchedule: (input: { temporalScheduleId: string }) => Promise<void>;
   triggerScheduledTask: (input: {
@@ -163,6 +166,19 @@ export type SessionWorkflowClient = {
     ownerSubjectId: string;
   }) => Promise<void>;
   /**
+   * Start the built-in summary of an imported meeting's transcript version,
+   * as a recorded meeting's transcript starts it when it is ready. One
+   * workflow per version: starting it again does nothing. Optional: without
+   * it an imported meeting gets no automatic notes.
+   */
+  startImportedRecordingSummary?: (input: {
+    accountId: string;
+    workspaceId: string;
+    recordingId: string;
+    versionId: string;
+    ownerSubjectId: string;
+  }) => Promise<void>;
+  /**
    * Record an agent's browser recording whose frame bundle is uploaded and
    * make its video. Starting it again for the same recording while it runs,
    * or after it finished, does nothing.
@@ -224,6 +240,15 @@ export type ManagedEmailTransport = {
   readonly idempotency: {
     readonly scope: string;
     readonly retentionSeconds: number;
+    /**
+     * True for a provider that delivers but keeps no idempotency key at all
+     * (plain SMTP). `retentionSeconds` is then 0: an `outcome_unknown` send is
+     * never repeated by the server, while a `failed` one, which the provider
+     * definitely did not accept, stays retryable. A transport that sends
+     * nothing (no provider, delivery disabled) also declares 0 but leaves
+     * this unset, so ledgers can tell "cannot deduplicate" from "cannot send".
+     */
+    readonly unkeyed?: boolean;
   };
   send(message: ManagedEmailMessage): Promise<ManagedEmailDeliveryResult>;
 };
@@ -281,7 +306,8 @@ export type AppDependencies = {
    */
   userPresence?: UserPresenceRecorder | null;
   readinessChecks?: Partial<Record<"db" | "nats" | "temporal", () => Promise<void> | void>>;
-  githubStateSecret?: string;
+  /** The browser-state signing secret, or a ring whose first entry signs. */
+  githubStateSecret?: VerificationSecrets;
   /**
    * Optional host-provided GitHub App API seam. Embedded hosts can authorize
    * users, inspect installations, and list repositories with their own GitHub
@@ -396,7 +422,7 @@ export type ApiRouteDeps = AppDependencies & {
   resolveCatalogSettings: () => Promise<ResolvedCatalogSettings>;
   managedEmailTransport: ManagedEmailTransport;
   objectStorage: ObjectStorageDependency;
-  githubStateSecret: string;
+  githubStateSecret: VerificationSecrets;
   documentIndexer: DocumentIndexClient;
   getDocumentServices: () => DocumentServices;
   // Resolved by createApp from settings: routes always get a concrete

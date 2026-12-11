@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Optimizations</title>
+    <link rel="stylesheet" href="/__opengeni/ui.css" />
+    <script src="/__opengeni/charts.js"></script>
+    <style>
+      .tabs {
+        display: flex;
+        gap: 4px;
+        flex-wrap: wrap;
+        border-bottom: 1px solid var(--og-border);
+      }
+      .tab {
+        background: none;
+        border: 0;
+        padding: 8px 12px;
+        font: inherit;
+        color: var(--og-fg-subtle);
+        cursor: pointer;
+        border-bottom: 2px solid transparent;
+        margin-bottom: -1px;
+      }
+      .tab[aria-selected="true"] {
+        color: var(--og-fg);
+        border-bottom-color: var(--og-fg);
+        font-weight: 600;
+      }
+      .tab:focus-visible {
+        outline: 2px solid var(--og-focus);
+        outline-offset: 2px;
+      }
+      .count {
+        color: var(--og-fg-subtle);
+        font-variant-numeric: tabular-nums;
+        margin-left: 4px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+        gap: 16px;
+      }
+      .card {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding: 18px 20px;
+        border: 1px solid var(--og-border);
+        border-radius: var(--og-radius-card);
+        min-width: 0;
+      }
+      .card.pending {
+        border-style: dashed;
+      }
+      .head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 12px;
+      }
+      .head h3 {
+        margin: 0;
+        font-size: 1rem;
+        font-weight: 600;
+        line-height: 1.4;
+      }
+      .head .og-badge {
+        flex: none;
+      }
+      .m {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .m .label {
+        font-size: 0.875rem;
+        color: var(--og-fg-subtle);
+      }
+      .m .vals {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 6px 10px;
+        font-variant-numeric: tabular-nums;
+      }
+      .m .before {
+        color: var(--og-fg-subtle);
+        text-decoration: line-through;
+        text-decoration-thickness: 1px;
+      }
+      .m .arrow {
+        color: var(--og-fg-subtle);
+      }
+      .m .after {
+        font-size: 1.5rem;
+        font-weight: 700;
+        line-height: 1.2;
+      }
+      .m .gain {
+        font-weight: 600;
+        color: var(--og-success, #1a7f4b);
+      }
+      .card.pending .gain {
+        color: var(--og-fg-subtle);
+      }
+    </style>
+  </head>
+  <body class="og-app">
+    <main class="og-page og-page-wide og-stack" style="gap: 28px">
+      <header>
+        <h1 class="og-title">Optimizations</h1>
+        <p class="og-muted">Speed and cost improvements to Opengeni.</p>
+      </header>
+      <div id="kpis"></div>
+      <section class="og-stack" style="gap: 16px">
+        <div class="tabs" role="tablist" id="tabs"></div>
+        <div class="grid" id="list"><p class="og-muted">Loading…</p></div>
+      </section>
+    </main>
+    <!-- Modelled on a published agent-built app, with made-up data; this stand-in for the host client gives it data. -->
+    <script>
+      window.createOpenGeniSiteClient = () => ({
+        data: {
+          collection: (name) => ({
+            list: async () => ({
+              nextCursor: null,
+              records: (name === "metrics"
+                ? [
+                    { label: "Page open", before: 1800, after: 600, format: "ms", better: "lower" },
+                    {
+                      label: "Worker CPU",
+                      before: 12.5,
+                      after: 7.5,
+                      format: "pct",
+                      better: "lower",
+                    },
+                    {
+                      label: "Cloud cost per month",
+                      before: 12000,
+                      after: 11400,
+                      format: "money",
+                      better: "lower",
+                    },
+                  ]
+                : [
+                    {
+                      title: "Page open reads each resource once",
+                      area: "speed",
+                      status: "live",
+                      date: "2026-03-12",
+                      monthlySavingUsd: 0,
+                      metrics: [
+                        { label: "Requests on page open", before: 40, after: 32 },
+                        { label: "Time to first paint", before: 1800, after: 600, unit: "ms" },
+                      ],
+                    },
+                    {
+                      title: "Example cluster 6→5 nodes through a lower scale-down threshold",
+                      area: "cost",
+                      status: "live",
+                      date: "2026-03-11",
+                      monthlySavingUsd: 200,
+                      metrics: [
+                        { label: "Nodes", before: 6, after: 5 },
+                        { label: "Cost", before: 1200, after: 1000, unit: "$" },
+                      ],
+                    },
+                    {
+                      title: "Nightly report reads 8M→2k rows",
+                      area: "speed",
+                      status: "live",
+                      date: "2026-03-12",
+                      monthlySavingUsd: 0,
+                      metrics: [{ label: "Rows read at 02:00", before: 8000000, after: 2000 }],
+                    },
+                    {
+                      title: "Preview environments 4→3 hosts",
+                      area: "cost",
+                      status: "live",
+                      date: "2026-03-10",
+                      monthlySavingUsd: 300,
+                      metrics: [{ label: "Hosts", before: 4, after: 3 }],
+                    },
+                    {
+                      title: "Unused storage accounts deleted",
+                      area: "cost",
+                      status: "live",
+                      date: "2026-03-09",
+                      monthlySavingUsd: 100,
+                      metrics: [{ label: "Cost", before: 100, after: 0, unit: "$" }],
+                    },
+                    {
+                      title: "Idle demo resources stopped after the notice period",
+                      area: "cost",
+                      status: "planned",
+                      date: "2026-04-01",
+                      monthlySavingUsd: 1000,
+                      metrics: [{ label: "Cost per month", before: 1000, after: 0, unit: "$" }],
+                    },
+                    {
+                      title: "Database one size smaller, then drop the read copy",
+                      area: "cost",
+                      status: "blocked",
+                      date: "2026-03-08",
+                      monthlySavingUsd: 800,
+                      metrics: [{ label: "vCPU", before: 8, after: 4 }],
+                    },
+                    {
+                      title: "Archived items move to cold storage",
+                      area: "speed",
+                      status: "merged",
+                      date: "2026-03-13",
+                      monthlySavingUsd: 0,
+                      metrics: [{ label: "Stuck jobs", value: "none" }],
+                    },
+                  ]
+              ).map((data) => ({ data })),
+            }),
+          }),
+        },
+      });
+    </script>
+    <script>
+      (function () {
+        const STATUS = {
+          live: { label: "Live", cls: "og-badge og-badge-success" },
+          merged: { label: "Not live yet", cls: "og-badge" },
+          planned: { label: "Planned", cls: "og-badge" },
+          blocked: { label: "On hold", cls: "og-badge og-badge-warning" },
+        };
+        let items = [];
+        let tab = "all";
+        let watching = false;
+        const el = (tag, cls, text) => {
+          const n = document.createElement(tag);
+          if (cls) n.className = cls;
+          if (text != null) n.textContent = text;
+          return n;
+        };
+        const num = (v) => {
+          if (Math.abs(v) >= 1e6)
+            return (v / 1e6).toLocaleString("en-US", { maximumFractionDigits: 1 }) + "M";
+          return v.toLocaleString("en-US", { maximumFractionDigits: v < 10 ? 1 : 0 });
+        };
+        const withUnit = (v, unit) =>
+          unit === "$"
+            ? "$" + num(v)
+            : num(v) + (unit ? (unit.startsWith("/") || unit === "%" ? "" : " ") + unit : "");
+        function gain(m) {
+          if (m.gain) return m.gain;
+          if (m.before == null || m.after == null) return "";
+          if (m.after === 0) return "gone";
+          const ratio = m.before / m.after;
+          if (ratio >= 10)
+            return (
+              Math.round(ratio).toLocaleString("en-US") +
+              "× " +
+              (m.unit === "ms" ? "faster" : "less")
+            );
+          return "−" + Math.round((1 - m.after / m.before) * 100) + "%";
+        }
+
+        function renderKpis(metrics) {
+          const saved = items
+            .filter((i) => i.status === "live")
+            .reduce((s, i) => s + (Number(i.monthlySavingUsd) || 0), 0);
+          const queued = items
+            .filter((i) => i.status !== "live")
+            .reduce((s, i) => s + (Number(i.monthlySavingUsd) || 0), 0);
+          const fmt = (f, v) => (og.fmt && og.fmt[f] ? og.fmt[f](v) : String(v));
+          const k = [
+            { label: "Saved per month", value: saved, format: "money", note: "live now" },
+            {
+              label: "More savings queued",
+              value: queued || null,
+              format: "money",
+              note: queued ? "per month" : "none queued",
+            },
+          ];
+          for (const m of metrics)
+            k.push({
+              label: m.label,
+              value: m.after,
+              format: m.format || "num",
+              delta: m.before ? ((m.after - m.before) / m.before) * 100 : undefined,
+              better: m.better || "lower",
+              deltaLabel: m.before != null ? "from " + fmt(m.format || "num", m.before) : undefined,
+            });
+          og.kpis("#kpis", k.slice(0, 6));
+        }
+
+        function renderTabs() {
+          const box = document.getElementById("tabs");
+          box.replaceChildren();
+          for (const [id, label] of [
+            ["all", "All"],
+            ["speed", "Speed"],
+            ["cost", "Cost"],
+          ]) {
+            const n = id === "all" ? items.length : items.filter((i) => i.area === id).length;
+            const b = el("button", "tab", label);
+            b.setAttribute("role", "tab");
+            b.setAttribute("aria-selected", String(tab === id));
+            b.append(el("span", "count", String(n)));
+            b.onclick = () => {
+              tab = id;
+              renderTabs();
+              renderList();
+            };
+            box.append(b);
+          }
+        }
+
+        function metricBlock(m) {
+          const box = el("div", "m");
+          if (m.label) box.append(el("span", "label", m.label));
+          const vals = el("div", "vals");
+          if (m.value != null) {
+            vals.append(el("span", "after", String(m.value)));
+          } else {
+            vals.append(
+              el("span", "before", withUnit(m.before, m.unit)),
+              el("span", "arrow", "→"),
+              el("span", "after", withUnit(m.after, m.unit)),
+            );
+            const g = gain(m);
+            if (g) vals.append(el("span", "gain", g));
+          }
+          box.append(vals);
+          return box;
+        }
+
+        function renderList() {
+          const box = document.getElementById("list");
+          box.replaceChildren();
+          const shown = items.filter((i) => tab === "all" || i.area === tab);
+          if (!shown.length) {
+            box.append(el("p", "og-muted", "No improvements recorded yet."));
+            return;
+          }
+          for (const i of shown) {
+            const card = el("article", "card" + (i.status === "live" ? "" : " pending"));
+            const head = el("div", "head");
+            head.append(el("h3", null, i.title || "Untitled"));
+            const st = STATUS[i.status];
+            if (st) head.append(el("span", st.cls, st.label));
+            card.append(head);
+            const ms = Array.isArray(i.metrics) ? i.metrics : [];
+            for (const m of ms.slice(0, 2)) card.append(metricBlock(m));
+            box.append(card);
+          }
+        }
+
+        async function load() {
+          try {
+            const site = createOpenGeniSiteClient();
+            const all = [];
+            let cursor;
+            do {
+              const page = await site.data
+                .collection("optimizations")
+                .list({ sort: [{ field: "date", direction: "desc" }], limit: 200, cursor });
+              all.push(...page.records.map((r) => r.data));
+              cursor = page.nextCursor;
+            } while (cursor && all.length < 1000);
+            const m = await site.data
+              .collection("metrics")
+              .list({ sort: [{ field: "order", direction: "asc" }], limit: 20 });
+            const rank = { live: 0, merged: 1, blocked: 2, planned: 2 };
+            items = all.sort(
+              (a, b) =>
+                (rank[a.status] ?? 0) - (rank[b.status] ?? 0) ||
+                String(b.date || "").localeCompare(String(a.date || "")),
+            );
+            renderKpis(m.records.map((r) => r.data));
+            renderTabs();
+            renderList();
+            if (!watching && site.data.onChange) {
+              watching = true;
+              site.data.onChange(() => load());
+            }
+          } catch (e) {
+            document
+              .getElementById("list")
+              .replaceChildren(
+                el("p", "og-muted", "Couldn't load the improvements. Reload to try again."),
+              );
+          }
+        }
+        load();
+      })();
+    </script>
+  </body>
+</html>

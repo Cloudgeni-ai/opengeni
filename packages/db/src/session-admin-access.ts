@@ -1,4 +1,5 @@
 import { MAX_SESSION_ADMIN_ACCESS_HOURS, Permission } from "@opengeni/contracts";
+import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
 import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
 
 import { nestedPostgresSqlState } from "./persistence-errors";
@@ -83,9 +84,7 @@ async function assertOrganizationAdministrator(
   subjectId: string,
 ): Promise<void> {
   await setSubjectRlsContext(scopedDb, subjectId);
-  await scopedDb.execute(sql`
-    select get_organization_administration_overview(${organizationId}::uuid, ${subjectId})
-  `);
+  await assertOrganizationAdministrationAuthority(scopedDb, organizationId, subjectId);
 }
 
 /**

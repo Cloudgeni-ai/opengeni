@@ -45,6 +45,7 @@ mod cli;
 mod codemode;
 mod compute;
 mod config;
+mod control_signature;
 mod credential_renewal;
 mod dispatch;
 mod embedded_runtime;
@@ -61,6 +62,7 @@ mod log_file;
 mod metrics;
 mod ops;
 mod overrides;
+mod restart;
 mod rpc_replay;
 mod service;
 mod shell_tools;
@@ -168,6 +170,10 @@ fn main() -> std::process::ExitCode {
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
+            if e.downcast_ref::<restart::NotRunning>().is_some() {
+                println!("opengeni-agent is not running.");
+                return std::process::ExitCode::from(restart::NOT_RUNNING_EXIT_CODE);
+            }
             if let Some(error) = e.downcast_ref::<codemode::CodemodeError>() {
                 eprintln!("{}", error.receipt());
             } else {
@@ -305,6 +311,11 @@ fn init_native_host_tracing(config_dir: Option<&Path>) {
 
 /// Routes a parsed CLI to its handler.
 async fn dispatch_command(cli: Cli) -> anyhow_lite::Result {
+    // `uninstall` only narrows its deployments to a `--api-url` typed on the
+    // command line; `$OPENGENI_API_URL` never changes where it sends anything.
+    let explicit_api_url = cli::api_url_on_command_line(std::env::args_os())
+        .then(|| cli.api_url.clone())
+        .flatten();
     let api_url = cli
         .api_url
         .clone()
@@ -349,7 +360,10 @@ async fn dispatch_command(cli: Cli) -> anyhow_lite::Result {
                 .map_err(string_err)
         }
         Command::Codemode(args) => codemode::run(args).await.map_err(to_boxed),
-        Command::Uninstall(args) => uninstall::run(&args).map_err(string_err),
+        Command::Restart => restart::run().await,
+        Command::Uninstall(args) => uninstall::run(&args, explicit_api_url.as_deref())
+            .await
+            .map_err(string_err),
         Command::BrowserNativeHost(_) => tokio::task::spawn_blocking(|| {
             browser_bridge::run_native_host(browser_bridge::native_host_config_dir())
         })
@@ -497,7 +511,8 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
     // (dropped when `run` returns), and by the OS when the process exits, so a
     // crashed holder self-heals. Covers BOTH explicit `run` and run-by-default,
     // since both land here; `enroll`/`service`/`update`/`uninstall` do NOT lock.
-    let instance_lock_guard: Option<instance_lock::InstanceLock> = match instance_lock::acquire() {
+    let mut instance_lock_guard: Option<instance_lock::InstanceLock> = match instance_lock::acquire(
+    ) {
         Ok(lock) => Some(lock),
         Err(instance_lock::LockError::Contended { holder_pid }) => {
             let pid = holder_pid.map_or_else(|| "unknown".to_owned(), |p| p.to_string());
@@ -666,6 +681,21 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
     let shutdown = supervisor.shutdown_handle();
     let shutdown_status = shutdown.clone();
 
+    // `opengeni-agent restart` (run by install.sh after it replaced the binary)
+    // asks a hand-started agent to replace its process image with the
+    // installed binary, as a verified self-update does. A desktop app restarts
+    // its own helper, so its agent does not offer this.
+    // Its lock file says so instead, so `restart` and `uninstall` leave it to
+    // the app, which would start it again.
+    #[cfg(unix)]
+    if let Some(lock) = instance_lock_guard.as_mut() {
+        if hosted_by_desktop_app() {
+            lock.record_app_host();
+        } else if spawn_restart_handler(shutdown.clone()) {
+            lock.advertise_restart();
+        }
+    }
+
     // Wire SIGINT/SIGTERM to a clean shutdown so the lease flips offline
     // immediately (§23.0) rather than waiting on heartbeat dead-detect.
     spawn_signal_handler(shutdown);
@@ -714,7 +744,8 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
         sidecars.shutdown().await;
     }
     supervisor_result.map_err(to_boxed)?;
-    if shutdown_status.is_update() {
+    // A restart asked for by hand that a stop has not overtaken is final here.
+    if shutdown_status.seal_update() {
         // The running path has already been atomically replaced and health-gated.
         // Release the single-process lock before replacing/spawning the successor.
         drop(instance_lock_guard);
@@ -1103,7 +1134,7 @@ type CarriedHandover = Option<()>;
 fn restart_after_verified_update(handover: &CarriedHandover) -> anyhow_lite::Result {
     let executable = update::installed_executable().map_err(string_err)?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    info!(path = %executable.display(), "starting verified self-update successor");
+    info!(path = %executable.display(), "starting the installed binary in this process");
     #[cfg(unix)]
     {
         use std::ffi::{CString, OsStr, OsString};
@@ -1684,7 +1715,42 @@ fn spawn_signal_handler(shutdown: supervisor::ShutdownSignal) {
         wait_for_shutdown_signal().await;
         info!("received stop signal; shutting down cleanly");
         shutdown.request();
+        if shutdown.is_update() {
+            warn!("stop ignored: restart already under way");
+        }
     });
+}
+
+/// How long a restart request waits for a stop sent together with it.
+#[cfg(unix)]
+const RESTART_STOP_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Wires [`instance_lock::RESTART_SIGNAL`] to replacing this process image
+/// with the installed binary. Without a handler the signal would end the
+/// process, so the lock advertises it only when this returns `true`.
+#[cfg(unix)]
+fn spawn_restart_handler(shutdown: supervisor::ShutdownSignal) -> bool {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut restart = match signal(SignalKind::from_raw(instance_lock::RESTART_SIGNAL as i32)) {
+        Ok(restart) => restart,
+        Err(error) => {
+            warn!(%error, "could not handle the restart signal; `opengeni-agent restart` cannot restart this agent");
+            return false;
+        }
+    };
+    tokio::spawn(async move {
+        while restart.recv().await.is_some() {
+            // A stop sent with it is delivered after it (lower signal numbers
+            // come first): give that stop a moment to win.
+            tokio::time::sleep(RESTART_STOP_GRACE).await;
+            if shutdown.request_restart() {
+                info!("asked to restart; starting the installed binary in this process");
+                return;
+            }
+            info!("asked to restart while already stopping; stopping instead");
+        }
+    });
+    true
 }
 
 /// Resolves once an OS stop signal arrives (Ctrl-C everywhere; SIGTERM on unix;

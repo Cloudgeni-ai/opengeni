@@ -109,6 +109,9 @@ mock.module("../lib/navigation", () => ({
   useStringifySearch: () => () => "",
   // The window bar's module imports these; its title never calls them.
   usePage: () => ({ opensBeside: false, origin: () => "https://console.example" }),
+  // A chat beside the app gets its own view of the page.
+  pageBesideAt: (page: object) => page,
+  ScopedPage: ({ children }: { children?: ReactNode }) => children,
   useRouter: () => ({ state: { location: { pathname: "/", state: routerLocationState } } }),
   useRouterState: () => undefined,
   Link: ({
@@ -328,6 +331,7 @@ mock.module("../../ui/dropdown-menu", () => ({
     </MenuClosed.Provider>
   ),
   DropdownMenuItem: MockMenuItem,
+  DropdownMenuGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuLabel: ({ children }: { children: ReactNode }) => <p>{children}</p>,
   DropdownMenuSeparator: () => <hr />,
 }));
@@ -567,6 +571,42 @@ test("a link to another app's conversation, a sub-agent or an archived one falls
     act(() => root?.unmount());
   }
   expect(sessionReads).toEqual([id(5), id(6), id(8)]);
+});
+
+test("in the workbench any chat can sit beside the app, but only the app's own get its context and live edits", async () => {
+  const { WorkbenchProvider } = await import("../lib/workbench");
+  conversations = [conversation(1, "Time filters across all graphs", 2)];
+  fullSessions = { [id(5)]: conversation(5, "Another app's chat", 10, otherSiteId) };
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  const draw = async (selected: string) => {
+    await act(async () => {
+      root!.render(
+        <WorkbenchProvider subjectId="me">
+          <module.SiteViewRoute
+            workspaceId={workspaceId}
+            siteId={siteId}
+            conversation={selected}
+            startNew={false}
+            publishing={false}
+          />
+        </WorkbenchProvider>,
+      );
+    });
+    await settle();
+  };
+  await draw(id(5));
+  // Another chat opens beside the app instead of falling back.
+  expect(navigations).toEqual([]);
+  expect(openConversation(container)).toBe(id(5));
+  expect(conversationProps.at(-1)!.onEvent).toBeUndefined();
+  expect(conversationProps.at(-1)!.messageContext).toBeUndefined();
+  // The app's own chat still follows its edits and carries its context.
+  await draw(id(1));
+  expect(openConversation(container)).toBe(id(1));
+  expect(typeof conversationProps.at(-1)!.onEvent).toBe("function");
+  expect(typeof conversationProps.at(-1)!.messageContext).toBe("function");
 });
 
 test("a link to a conversation that no longer exists falls back to the app", async () => {
@@ -1223,6 +1263,32 @@ test("in the macOS app the publish form names the window bar, and the app takes 
   expect(container.querySelector("[data-publish-page]")).toBeNull();
   expect(bar()).toBe("Opengeni usage");
   expect(header()?.closest("[data-window-bar-controls]")).not.toBeNull();
+});
+
+test("in the macOS app, opened from Apps, the bar's crumb is the one way back", async () => {
+  conversations = [];
+  permissions = ["sessions:create"];
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <windowBar.WindowBarPageTitle enabled>
+        <module.SiteViewRoute
+          workspaceId={workspaceId}
+          siteId={siteId}
+          artifactsReturn={{ browse: true, kind: "site", q: "usage" }}
+        />
+      </windowBar.WindowBarPageTitle>,
+    );
+  });
+  await settle();
+  const crumbs = [
+    ...container.querySelectorAll("[data-window-bar-title] nav[aria-label='Location'] a"),
+  ];
+  expect(crumbs.map((crumb) => crumb.textContent)).toEqual(["Apps"]);
+  // The toolbar drops its own back link while the bar shows it.
+  expect(document.querySelector("a[aria-label='Back to Apps']")).toBeNull();
 });
 
 test("a published app's settings open the same form; its back link returns to the app", async () => {

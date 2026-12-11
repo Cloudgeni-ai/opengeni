@@ -8,12 +8,20 @@ import { join } from "node:path";
 // archive in the worker's memory: a 578 MB workspace once grew a worker to
 // 16 GB. The archive streams between the box and a private disk spool in
 // small chunks, so the worker's peak memory must not grow with its size.
+// The fake box's output reaches the worker the way Modal's exec transport
+// delivered it in production: as fast as the box writes it, whether or not
+// the worker has taken the earlier bytes. A capture once grew a worker by
+// 2.5x a 1.2 GB archive that way.
 //
 // The workspace is mostly one sparse file: cheap on disk, but its zeros are
 // real bytes in the tar, so the archive is the full size.
 const SPARSE_FILE_BYTES = 384 * 1024 * 1024;
 const RANDOM_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_PEAK_GROWTH_BYTES = 96 * 1024 * 1024;
+// The capture holds a few pacing windows of the archive, plus chunks the
+// runtime has dropped but not yet collected: a constant, where an unpaced
+// capture grows by more than the whole archive.
+const MAX_SAVE_PEAK_GROWTH_SHARE = 0.75;
 
 const fixture = join(import.meta.dir, "fixtures/workspace-archive-stream-memory.ts");
 
@@ -51,7 +59,7 @@ test.skipIf(process.platform !== "linux")(
       const saved = await phase("save", scratch);
       console.info(`archive ${saved.archiveBytes} bytes: save peak +${saved.peakGrowthBytes}`);
       expect(saved.archiveBytes).toBeGreaterThan(SPARSE_FILE_BYTES + RANDOM_FILE_BYTES);
-      expect(saved.peakGrowthBytes).toBeLessThan(MAX_PEAK_GROWTH_BYTES);
+      expect(saved.peakGrowthBytes).toBeLessThan(saved.archiveBytes! * MAX_SAVE_PEAK_GROWTH_SHARE);
       expect(saved.streamed).toBe(true);
 
       const restored = await phase("restore", scratch);

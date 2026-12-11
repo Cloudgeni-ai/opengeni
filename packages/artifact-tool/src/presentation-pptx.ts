@@ -1,3 +1,4 @@
+import { zipCrc32 } from "./bounded-zip";
 import { FileBlob } from "./file-blob";
 import {
   presentationColorValue,
@@ -23,6 +24,31 @@ import { presentationLossState } from "./presentation-pptx-state";
 export { importPresentationPptx } from "./presentation-pptx-import";
 
 const colorValue = presentationColorValue;
+
+/**
+ * PptxGenJS writes some option values (font faces, language tags) into XML
+ * attributes without escaping them; callers pass them through this first.
+ */
+export function pptxAttributeValue(value: string): string {
+  return value
+    .replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "")
+    .replace(/&/gu, "&amp;")
+    .replace(/</gu, "&lt;")
+    .replace(/>/gu, "&gt;")
+    .replace(/"/gu, "&quot;")
+    .replace(/'/gu, "&apos;");
+}
+
+/**
+ * PptxGenJS escapes chart series names everywhere except a bubble chart's
+ * embedded workbook table, so there the XML-special characters become their
+ * full-width forms rather than markup.
+ */
+export function pptxBubbleSeriesName(name: string): string {
+  return name.replace(/[&<>"]/gu, (character) =>
+    String.fromCodePoint(character.codePointAt(0)! + 0xfee0),
+  );
+}
 
 export async function exportPresentationPptx(
   presentation: Presentation,
@@ -110,9 +136,22 @@ export async function exportPresentationPptx(
   });
 }
 
-async function canonicalizeGeneratedPptx(bytes: Uint8Array): Promise<Uint8Array> {
+/**
+ * Deterministic package bytes: stable part order, ids and timestamps. A
+ * caller with native raw DEFLATE (`deflateRaw`, for example `node:zlib`'s
+ * `deflateRawSync`) gets the package written with it, which is far faster
+ * than the pure-JS compressor on large decks.
+ */
+export async function canonicalizeGeneratedPptx(
+  bytes: Uint8Array,
+  options: Readonly<{
+    repairParagraphProperties?: boolean;
+    deflateRaw?: (data: Uint8Array) => Uint8Array;
+  }> = {},
+): Promise<Uint8Array> {
   const { default: JSZip } = await import("jszip");
   const source = await JSZip.loadAsync(bytes);
+  if (options.repairParagraphProperties) await repairParagraphProperties(source);
   const chartIds = Object.keys(source.files)
     .map((name) => /^ppt\/charts\/chart(\d+)\.xml$/.exec(name)?.[1])
     .filter((value): value is string => value !== undefined)
@@ -129,23 +168,47 @@ async function canonicalizeGeneratedPptx(bytes: Uint8Array): Promise<Uint8Array>
         const replacement = chartIdMap.get(Number(raw));
         return replacement === undefined ? match : `Microsoft_Excel_Worksheet${replacement}.xlsx`;
       });
-  return await canonicalizeGeneratedZip(source, rename, true);
+  return await canonicalizeGeneratedZip(source, rename, true, options.deflateRaw);
 }
+
+/**
+ * PptxGenJS writes paragraph properties before every run of a multi-run
+ * paragraph. DrawingML allows them only first in a paragraph, so the extra
+ * copies (identical to the first) are removed to keep the package valid.
+ */
+async function repairParagraphProperties(source: GeneratedZip & EditableZip): Promise<void> {
+  for (const entry of Object.values(source.files)) {
+    if (entry.dir || !/^ppt\/slides\/slide\d+\.xml$/u.test(entry.name)) continue;
+    const xml = new TextDecoder().decode(await entry.async("uint8array"));
+    source.file(
+      entry.name,
+      xml.replace(/(<\/a:r>|<a:br\/>|<\/a:fld>)<a:pPr\b[^>]*?(?:\/>|>[\s\S]*?<\/a:pPr>)/gu, "$1"),
+    );
+  }
+}
+
+type EditableZip = { file(name: string, data: string): unknown };
 
 async function canonicalizeGeneratedZip(
   source: GeneratedZip,
   rename: (value: string) => string,
   canonicalizeNestedWorkbooks: boolean,
+  deflateRaw?: (data: Uint8Array) => Uint8Array,
 ): Promise<Uint8Array> {
   const { default: JSZip } = await import("jszip");
-  const output = new JSZip();
   const entries = Object.values(source.files)
     .filter((entry) => !entry.dir)
     .sort((left, right) => rename(left.name).localeCompare(rename(right.name)));
+  const parts: Array<readonly [string, Uint8Array]> = [];
   for (const entry of entries) {
     let data = await entry.async("uint8array");
     if (canonicalizeNestedWorkbooks && /^ppt\/embeddings\/[^/]+\.xlsx$/i.test(entry.name)) {
-      data = await canonicalizeGeneratedZip(await JSZip.loadAsync(data), (value) => value, false);
+      data = await canonicalizeGeneratedZip(
+        await JSZip.loadAsync(data),
+        (value) => value,
+        false,
+        deflateRaw,
+      );
     } else if (/(?:\.xml|\.rels)$/i.test(entry.name) || entry.name === "[Content_Types].xml") {
       const xml = new TextDecoder().decode(data);
       data = new TextEncoder().encode(
@@ -155,7 +218,12 @@ async function canonicalizeGeneratedZip(
         ),
       );
     }
-    output.file(rename(entry.name), data, {
+    parts.push([rename(entry.name), data]);
+  }
+  if (deflateRaw) return writeDeterministicZip(parts, deflateRaw);
+  const output = new JSZip();
+  for (const [name, data] of parts) {
+    output.file(name, data, {
       binary: true,
       createFolders: false,
       date: DETERMINISTIC_ZIP_DATE,
@@ -167,6 +235,77 @@ async function canonicalizeGeneratedZip(
     compressionOptions: { level: 9 },
     platform: "DOS",
   });
+}
+
+/**
+ * A plain ZIP (no ZIP64, no extra fields) with every part DEFLATE-compressed
+ * and the same fixed DOS timestamp JSZip writes for `DETERMINISTIC_ZIP_DATE`.
+ */
+function writeDeterministicZip(
+  parts: ReadonlyArray<readonly [string, Uint8Array]>,
+  deflateRaw: (data: Uint8Array) => Uint8Array,
+): Uint8Array {
+  const DOS_TIME = 0;
+  const DOS_DATE = (0 << 9) | (1 << 5) | 1; // 1980-01-01
+  const encoder = new TextEncoder();
+  const locals: Uint8Array[] = [];
+  const centrals: Uint8Array[] = [];
+  let offset = 0;
+  for (const [name, data] of parts) {
+    const nameBytes = encoder.encode(name);
+    const compressed = deflateRaw(data);
+    const crc = zipCrc32(data);
+    const utf8 = /[^\x20-\x7e]/u.test(name) ? 0x0800 : 0;
+    const local = new Uint8Array(30 + nameBytes.byteLength);
+    const localView = new DataView(local.buffer);
+    localView.setUint32(0, 0x04034b50, true);
+    localView.setUint16(4, 20, true);
+    localView.setUint16(6, utf8, true);
+    localView.setUint16(8, 8, true);
+    localView.setUint16(10, DOS_TIME, true);
+    localView.setUint16(12, DOS_DATE, true);
+    localView.setUint32(14, crc, true);
+    localView.setUint32(18, compressed.byteLength, true);
+    localView.setUint32(22, data.byteLength, true);
+    localView.setUint16(26, nameBytes.byteLength, true);
+    local.set(nameBytes, 30);
+    const central = new Uint8Array(46 + nameBytes.byteLength);
+    const centralView = new DataView(central.buffer);
+    centralView.setUint32(0, 0x02014b50, true);
+    centralView.setUint16(4, 20, true);
+    centralView.setUint16(6, 20, true);
+    centralView.setUint16(8, utf8, true);
+    centralView.setUint16(10, 8, true);
+    centralView.setUint16(12, DOS_TIME, true);
+    centralView.setUint16(14, DOS_DATE, true);
+    centralView.setUint32(16, crc, true);
+    centralView.setUint32(20, compressed.byteLength, true);
+    centralView.setUint32(24, data.byteLength, true);
+    centralView.setUint16(28, nameBytes.byteLength, true);
+    centralView.setUint32(42, offset, true);
+    central.set(nameBytes, 46);
+    locals.push(local, compressed);
+    centrals.push(central);
+    offset += local.byteLength + compressed.byteLength;
+  }
+  const centralSize = centrals.reduce((total, central) => total + central.byteLength, 0);
+  if (parts.length > 0xffff || offset + centralSize > 0xffffffff) {
+    throw new RangeError("PPTX package is too large for a plain ZIP");
+  }
+  const end = new Uint8Array(22);
+  const endView = new DataView(end.buffer);
+  endView.setUint32(0, 0x06054b50, true);
+  endView.setUint16(8, parts.length, true);
+  endView.setUint16(10, parts.length, true);
+  endView.setUint32(12, centralSize, true);
+  endView.setUint32(16, offset, true);
+  const output = new Uint8Array(offset + centralSize + end.byteLength);
+  let cursor = 0;
+  for (const chunk of [...locals, ...centrals, end]) {
+    output.set(chunk, cursor);
+    cursor += chunk.byteLength;
+  }
+  return output;
 }
 
 type GeneratedZip = {
@@ -229,7 +368,7 @@ function exportShapeToPptx(
       ...box,
       margin: 0,
       breakLine: false,
-      fontFace: style.fontFamily ?? "Aptos",
+      fontFace: pptxAttributeValue(style.fontFamily ?? "Aptos"),
       fontSize: (style.fontSize ?? 18) * 0.75,
       bold: style.bold ?? false,
       italic: style.italic ?? false,
@@ -259,7 +398,9 @@ function exportTableToPptx(
         options: {
           fill: pptxFill(cell.fill),
           color: pptxColor(cell.text.style.color ?? table.textStyle.color ?? "slate-950"),
-          fontFace: cell.text.style.fontFamily ?? table.textStyle.fontFamily ?? "Aptos",
+          fontFace: pptxAttributeValue(
+            cell.text.style.fontFamily ?? table.textStyle.fontFamily ?? "Aptos",
+          ),
           fontSize: (cell.text.style.fontSize ?? table.textStyle.fontSize ?? 16) * 0.75,
           bold: cell.text.style.bold ?? table.textStyle.bold ?? false,
           italic: cell.text.style.italic ?? table.textStyle.italic ?? false,
@@ -320,7 +461,7 @@ function exportChartToPptx(
             values: chart.series.items[0]?.xValues ?? [],
           },
           ...chart.series.items.map((series) => ({
-            name: series.name,
+            name: chart.type === "bubble" ? pptxBubbleSeriesName(series.name) : series.name,
             values: series.values,
             sizes: series.bubbleSizes.length > 0 ? series.bubbleSizes : undefined,
           })),

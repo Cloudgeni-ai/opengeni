@@ -89,7 +89,7 @@ describe("schedule cadence", () => {
   test("describes stored specs in words, including 30-day intervals and on-demand", () => {
     expect(scheduleWords(task().schedule, NOW).short).toBe("Every day at 08:00 · Oslo");
     expect(scheduleWords({ type: "interval", everySeconds: 2_592_000 }, NOW).short).toBe(
-      "Every 30 days",
+      "Every 30\u00a0days",
     );
     expect(scheduleWords({ type: "manual" }, NOW).short).toBe("Only when you run it");
     expect(cadenceOfSchedule({ type: "manual" })).toBeNull();
@@ -192,6 +192,20 @@ describe("schedule templates", () => {
         daysOfWeek: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
       }),
     );
+    expect(request).not.toHaveProperty("runAs");
+    // Runs as: The workspace reaches the request only when chosen.
+    expect(
+      createRequestFromDraft(
+        { ...draft, runAs: "workspace" },
+        { now: NOW, learningScope: "workspace" },
+      ),
+    ).toMatchObject({ runAs: "workspace" });
+    expect(
+      createRequestFromDraft(
+        { ...draft, runAs: "creator" },
+        { now: NOW, learningScope: "workspace" },
+      ),
+    ).not.toHaveProperty("runAs");
   });
 });
 

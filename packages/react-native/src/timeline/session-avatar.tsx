@@ -134,7 +134,8 @@ export interface NativeSessionIdentity {
  * in navigation options.
  */
 export function useNativeSessionIdentity(
-  session: Session | null | undefined,
+  // A chat's summary is enough: its instructions, skills and tools are not read.
+  session: Omit<Session, "effectiveTools" | "instructions" | "skills"> | null | undefined,
   client: SessionIdentityClient | null | undefined,
 ): NativeSessionIdentity {
   const workspaceId = session?.workspaceId ?? "";

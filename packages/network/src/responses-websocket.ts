@@ -41,6 +41,28 @@ export type ModelSocketTiming = {
 };
 
 /**
+ * Record-only WebSocket ping/pong evidence for one request, so a stalled
+ * response can be told apart as a dead network path (pongs stopped) or a
+ * provider stall behind a live socket (pongs kept coming). Nothing reads it to
+ * decide anything: a ping never closes, retires or retries a connection, and a
+ * pong never counts as response progress.
+ */
+export type ModelSocketLiveness = {
+  /** Protocol pings this request sent: one as it starts, then one per interval while it streams. */
+  pingsSent: number;
+  /** Pongs that arrived while this request was in flight. */
+  pongsReceived: number;
+  /** Wall clock (ms since epoch) of the socket's latest pong, from any request; absent before its first. */
+  lastPongAt?: number;
+  /** Milliseconds from {@link lastPongAt} to the receipt that carries this snapshot. */
+  msSinceLastPong?: number;
+  /** How long the socket had been open when this request started. */
+  socketAgeMs: number;
+  /** How long the socket sat idle between its previous request and this one; absent for its first. */
+  idleBeforeMs?: number;
+};
+
+/**
  * How one Responses request was carried. A WebSocket request either
  * opened its connection or reused a warm one, and sent either its full input
  * or only the items after the previous response on that connection (see
@@ -60,6 +82,8 @@ export type ModelRequestTransport =
       handshakeMs?: number;
       /** Populated as events arrive; request receipts snapshot these diagnostics. */
       timing?: ModelSocketTiming;
+      /** Ping/pong evidence, when the socket implementation supports pings. */
+      liveness?: ModelSocketLiveness;
     }
   | {
       kind: "http";
@@ -123,6 +147,20 @@ export function parseModelRequestTransport(
   return null;
 }
 
+/**
+ * A receipt copy of a request's transport. Later frames never mutate it, and
+ * its liveness says how long ago the socket last answered a ping.
+ */
+export function snapshotModelRequestTransport(
+  transport: ModelRequestTransport,
+  at = Date.now(),
+): ModelRequestTransport {
+  const snapshot = structuredClone(transport);
+  if (snapshot.kind === "websocket" && snapshot.liveness?.lastPongAt !== undefined)
+    snapshot.liveness.msSinceLastPong = Math.max(0, at - snapshot.liveness.lastPongAt);
+  return snapshot;
+}
+
 /** The same response, labelled with how it was carried. */
 function withTransport(response: Response, transport: ModelRequestTransport): Response {
   const value = formatModelRequestTransport(transport);
@@ -147,6 +185,10 @@ export type ModelWebSocketLike = {
   readonly handshakeStatus?: number;
   send(data: string): void;
   close(code?: number, reason?: string): void;
+  /** Sends a protocol ping, where the implementation can (the `ws` package can). */
+  ping?(): void;
+  /** Subscribes to protocol events; only `pong` is used, and only to record it. */
+  on?(event: "pong", listener: () => void): unknown;
   onopen: ((event: unknown) => void) | null;
   onmessage: ((event: { data: unknown }) => void) | null;
   onerror: ((event: unknown) => void) | null;
@@ -166,6 +208,8 @@ export type ResponsesTransportOptions = {
   /** Never start a request on a connection older than this. */
   maxAgeMs?: number;
   connectTimeoutMs?: number;
+  /** Record-only ping interval while a request streams. */
+  pingIntervalMs?: number;
   now?: () => number;
   /** Provider framing and endpoint identity; lifecycle policy is shared. */
   endpoint: ResponsesWebSocketEndpoint;
@@ -176,6 +220,7 @@ const DEFAULT_IDLE_MS = 5 * 60_000;
 // on one that could be closed underneath it.
 const DEFAULT_MAX_AGE_MS = 45 * 60_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+const DEFAULT_PING_INTERVAL_MS = 30_000;
 
 // Per-request headers stay off the shared handshake: they would split every
 // request onto its own connection, and the WebSocket protocol has no
@@ -263,6 +308,27 @@ export function hasResponsesTurn(): boolean {
 }
 const continuationAdmission = new AsyncLocalStorage<(signal: AbortSignal) => Promise<void>>();
 const dispatchObservation = new AsyncLocalStorage<(transport: ModelRequestTransport) => void>();
+const warmupOnly = new AsyncLocalStorage<true>();
+
+/**
+ * Run `fn` so that a Responses request it makes only opens (warms) the current
+ * conversation's connection with that request's exact URL and headers, and
+ * resolves to an empty 204 response. Nothing is sent to the provider, over a
+ * socket or HTTP: the provider client builds the headers exactly as for a real
+ * request, so the first real request finds this connection.
+ */
+export function withResponsesWarmup<T>(fn: () => T): T {
+  return warmupOnly.run(true, fn);
+}
+
+export function isResponsesWarmup(): boolean {
+  return warmupOnly.getStore() === true;
+}
+
+/** The response a warm-up request resolves to; never a provider response. */
+export function responsesWarmupResponse(): Response {
+  return new Response(null, { status: 204 });
+}
 
 export function withModelTransportObservation<T>(
   observe: (transport: ModelRequestTransport) => void,
@@ -564,6 +630,13 @@ type Connection = {
   onEvent: ((event: Record<string, unknown>) => void) | null;
   /** Receives the close of the socket while a request is in flight. */
   onClose: ((reason: Error) => void) | null;
+  /** Wall clock of the socket's latest pong. */
+  lastPongAt: number | null;
+  /** When the socket last finished carrying a request. */
+  idleSince: number | null;
+  /** The in-flight request's ping/pong record; null while idle. */
+  liveness: ModelSocketLiveness | null;
+  pingTimer: ReturnType<typeof setInterval> | null;
 };
 
 export function nodeWebSocketFactory(): ModelWebSocketFactory {
@@ -650,9 +723,11 @@ export function responsesTransport(
     options.createSocket === undefined ? nodeWebSocketFactory() : options.createSocket;
   if (!createSocket) {
     return Object.assign(
-      (input: string | URL | Request, init?: RequestInit) => {
+      async (input: string | URL | Request, init?: RequestInit) => {
+        // No socket to open: a warm-up has nothing to do and sends nothing.
+        if (isResponsesWarmup()) return responsesWarmupResponse();
         dispatchObservation.getStore()?.({ kind: "http", reason: "unavailable" });
-        return http(input, init);
+        return await http(input, init);
       },
       {
         warm: () => undefined,
@@ -662,6 +737,7 @@ export function responsesTransport(
   const idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
   const maxAgeMs = options.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
   const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
   const now = options.now ?? Date.now;
   const endpoint = options.endpoint;
   const pool = new Map<string, Connection>();
@@ -669,9 +745,52 @@ export function responsesTransport(
   // Every opener joins the same handshake, including simultaneous cold calls.
   const warming = new Map<string, Promise<Connection>>();
 
+  // Pings are measurement only. A failed ping is ignored, a missing pong is
+  // only recorded, and neither reaches the request's events or timers.
+  const ping = (connection: Connection) => {
+    const liveness = connection.liveness;
+    if (!liveness || connection.closed) return;
+    try {
+      connection.socket.ping?.();
+      liveness.pingsSent += 1;
+    } catch {
+      // Not open any more; the close event settles the request.
+    }
+  };
+
+  const stopPinging = (connection: Connection) => {
+    if (connection.pingTimer) clearInterval(connection.pingTimer);
+    connection.pingTimer = null;
+    connection.liveness = null;
+  };
+
+  /** Record pings for the request starting on this connection, when the socket can ping. */
+  const startPinging = (connection: Connection): ModelSocketLiveness | undefined => {
+    stopPinging(connection);
+    if (typeof connection.socket.ping !== "function") return undefined;
+    const at = now();
+    const liveness: ModelSocketLiveness = {
+      pingsSent: 0,
+      pongsReceived: 0,
+      ...(connection.lastPongAt === null ? {} : { lastPongAt: connection.lastPongAt }),
+      socketAgeMs: Math.max(0, at - connection.openedAt),
+      ...(connection.idleSince === null
+        ? {}
+        : { idleBeforeMs: Math.max(0, at - connection.idleSince) }),
+    };
+    connection.liveness = liveness;
+    ping(connection);
+    connection.pingTimer = inConnectionScope(() =>
+      setInterval(() => ping(connection), pingIntervalMs),
+    );
+    (connection.pingTimer as { unref?: () => void }).unref?.();
+    return liveness;
+  };
+
   const retire = (connection: Connection) => {
     if (connection.idleTimer) clearTimeout(connection.idleTimer);
     connection.idleTimer = null;
+    stopPinging(connection);
     connection.chain = null;
     connection.onEvent = null;
     connection.onClose = null;
@@ -693,6 +812,10 @@ export function responsesTransport(
     connection.busy = false;
     connection.onEvent = null;
     connection.onClose = null;
+    stopPinging(connection);
+    // A fresh connection is released once after its handshake; only a request
+    // starts the idle gap the next request reports.
+    if (connection.requests > 0) connection.idleSince = now();
     if (connection.closed) return;
     if (connection.idleTimer) clearTimeout(connection.idleTimer);
     connection.idleTimer = inConnectionScope(() => setTimeout(() => retire(connection), idleMs));
@@ -728,7 +851,23 @@ export function responsesTransport(
             idleTimer: null,
             onEvent: null,
             onClose: null,
+            lastPongAt: null,
+            idleSince: null,
+            liveness: null,
+            pingTimer: null,
           };
+          try {
+            socket.on?.("pong", () => {
+              const at = Date.now();
+              connection.lastPongAt = at;
+              if (connection.liveness) {
+                connection.liveness.pongsReceived += 1;
+                connection.liveness.lastPongAt = at;
+              }
+            });
+          } catch {
+            // Pongs are only recorded; a socket without them still carries requests.
+          }
           let opened = false;
           const timer = setTimeout(() => {
             if (opened) return;
@@ -765,6 +904,7 @@ export function responsesTransport(
               if (slots.get(slot) === key) slots.delete(slot);
             }
             if (connection.idleTimer) clearTimeout(connection.idleTimer);
+            stopPinging(connection);
             if (!opened) {
               reject(
                 new ModelSocketTransportError(
@@ -911,6 +1051,10 @@ export function responsesTransport(
     const url = requestUrl(input);
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body;
+    if (isResponsesWarmup()) {
+      if (url && method === "POST") warm(url, init?.headers ?? {});
+      return responsesWarmupResponse();
+    }
     if (!url || method !== "POST" || !endpoint.url.test(url)) {
       dispatchObservation.getStore()?.({ kind: "http", reason: "not_eligible" });
       return await http(input, init);
@@ -1074,6 +1218,8 @@ export function responsesTransport(
     active.busy = true;
     if (active.idleTimer) clearTimeout(active.idleTimer);
     active.idleTimer = null;
+    const liveness = startPinging(active);
+    if (liveness) transport.liveness = liveness;
     if (handshakeMs !== undefined)
       observe({ phase: "handshake", transport, durationMs: handshakeMs });
 

@@ -68,8 +68,10 @@ export const ReadyMadeSetup = /* @__PURE__ */ defineSchema(() =>
     .object({
       connections: z.array(SetupConnection).max(8).default([]),
       /**
-       * Whether its triggers need a repository: "required" when its work is
-       * always on one codebase. Null: it doesn't ask for one.
+       * Whether it works in repositories of its own (the agent's
+       * Repositories): "required" when its work is always on code, so it
+       * needs at least one; "optional" when it can use some. Null: it
+       * doesn't ask for any.
        */
       repository: z.enum(["required", "optional"]).nullable().default(null),
       /** One other ready-made agent that complements it. Display only; never a step. */

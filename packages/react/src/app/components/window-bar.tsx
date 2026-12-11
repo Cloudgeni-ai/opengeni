@@ -278,8 +278,31 @@ function WindowBarCrumbLink({ crumb }: { crumb: WindowBarCrumb }) {
   const className =
     "min-w-0 truncate rounded-[6px] px-1 -mx-1 text-[15px] leading-6 font-medium tracking-[-0.01em] text-fg-muted outline-hidden transition-colors duration-[120ms] hover:text-fg focus-visible:ring-2 focus-visible:ring-brand/55 [-webkit-app-region:no-drag] [app-region:no-drag]";
   if (crumb.href) {
+    const go = crumb.onClick;
     return (
-      <a href={crumb.href} onClick={crumb.onClick} className={className}>
+      <a
+        href={crumb.href}
+        onClick={
+          go
+            ? (event) => {
+                // A plain click is the app's to navigate (a page load would
+                // lose the tab's state); a modified click opens the link.
+                if (
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                go();
+              }
+            : undefined
+        }
+        className={className}
+      >
         {crumb.label}
       </a>
     );
@@ -294,7 +317,12 @@ function WindowBarCrumbLink({ crumb }: { crumb: WindowBarCrumb }) {
   return <span className={cn(className, "hover:text-fg-muted")}>{crumb.label}</span>;
 }
 
-/** The trail before a title: the section, then the page's list, skipping repeats. */
+/**
+ * The trail before a title: the section, then the page's list, skipping
+ * repeats. When the page's list is named like its section ("Knowledge" for an
+ * entry), the section's crumb goes where the page's own back link does, so it
+ * returns to the list as it was left.
+ */
 export function windowBarTrail(
   title: string | null | undefined,
   section: WindowBarCrumb | null | undefined,
@@ -303,7 +331,15 @@ export function windowBarTrail(
   const trail: WindowBarCrumb[] = [];
   const same = (a: string, b: string | null | undefined) =>
     a.trim().toLowerCase() === (b ?? "").trim().toLowerCase();
-  if (section && !same(section.label, title)) trail.push(section);
+  const first =
+    section &&
+    parent &&
+    section !== parent &&
+    same(section.label, parent.label) &&
+    (parent.onClick !== undefined || parent.href !== undefined)
+      ? { ...section, href: parent.href, onClick: parent.onClick }
+      : section;
+  if (first && !same(first.label, title)) trail.push(first);
   if (
     parent &&
     !same(parent.label, title) &&
@@ -323,8 +359,9 @@ export function windowBarTrail(
 export function useWindowBarRow(
   canvasRef: RefObject<HTMLElement | null>,
   active: boolean,
+  options?: Parameters<typeof useWindowBarRowLeft>[2],
 ): { "data-window-bar-row"?: "" } {
-  useWindowBarRowLeft(canvasRef, active);
+  useWindowBarRowLeft(canvasRef, active, options);
   return active ? { "data-window-bar-row": "" } : {};
 }
 

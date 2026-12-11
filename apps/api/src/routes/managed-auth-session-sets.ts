@@ -6,6 +6,7 @@ import {
   getManagedSession,
   withManagedAuthSessionLookup,
 } from "@opengeni/core";
+import { resolveBetterAuthVerificationSecrets } from "@opengeni/config";
 import { randomUUID } from "node:crypto";
 import {
   BeginManagedAuthLoginTransactionRequest,
@@ -82,6 +83,7 @@ import { trustedRequestSourceRateLimitKey } from "../http/request-source";
 import { ManagedAuthEmailThrottleError } from "../auth/managed-auth-rate-limits";
 import { managedAuthRefusal } from "../auth/managed-passkeys";
 import { MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE } from "@opengeni/contracts";
+import { ENTRA_SSO_REQUIRED_CODE } from "../auth/entra-sso-sign-in";
 import { z } from "zod";
 
 const ManagedAuthSocialStartReceipt = z
@@ -675,7 +677,7 @@ export function registerManagedAuthSessionSetRoutes(app: Hono, deps: ApiRouteDep
         request: context.req.raw,
         allowedOrigins: trustedBrowserOrigins(deps.settings),
         authority,
-        signingSecret: requireSigningSecret(deps),
+        signingSecret: requireVerificationSecrets(deps),
         expectedGeneration: snapshot.projection.generation,
       });
     } catch (error) {
@@ -712,6 +714,10 @@ export function validatedManagedAuthSocialAuthorizationUrl(input: {
     google: { origin: "https://accounts.google.com", pathname: "/o/oauth2/v2/auth" },
     github: { origin: "https://github.com", pathname: "/login/oauth/authorize" },
     apple: { origin: "https://appleid.apple.com", pathname: "/auth/authorize" },
+    microsoft: {
+      origin: "https://login.microsoftonline.com",
+      pathname: "/common/oauth2/v2.0/authorize",
+    },
   }[input.provider];
   const exactlyOne = (name: string, expected?: string): boolean => {
     const values = url.searchParams.getAll(name);
@@ -755,7 +761,7 @@ export function requireManagedAuthProviderRouteAllowed(method: string, pathname:
       (pathname === "/v1/auth/verify-email" ||
         pathname === "/v1/auth/error" ||
         pathname === "/v1/auth/ok" ||
-        /^\/v1\/auth\/callback\/(?:google|github|apple)$/.test(pathname) ||
+        /^\/v1\/auth\/callback\/(?:google|github|apple|microsoft)$/.test(pathname) ||
         /^\/v1\/auth\/reset-password\/[^/]+$/.test(pathname)));
   if (!allowed) throw managedAuthApiError(409, "provider_route_blocked");
 }
@@ -1009,6 +1015,12 @@ function requireSigningSecret(deps: ApiRouteDeps): string {
   return secret;
 }
 
+/** The signing secret first, then the one being retired during a rotation. */
+function requireVerificationSecrets(deps: ApiRouteDeps): readonly string[] {
+  requireSigningSecret(deps);
+  return resolveBetterAuthVerificationSecrets(deps.settings);
+}
+
 async function bodyAs<S extends z.ZodType>(context: Context, schema: S): Promise<z.infer<S>> {
   const parsed = schema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) invalid();
@@ -1038,7 +1050,7 @@ async function requireMutation(
       request: context.req.raw,
       allowedOrigins: trustedBrowserOrigins(deps.settings),
       authority,
-      signingSecret: requireSigningSecret(deps),
+      signingSecret: requireVerificationSecrets(deps),
       expectedGeneration,
     });
   } catch (error) {
@@ -1209,6 +1221,8 @@ function emailPasswordSignInRefusal(error: unknown): ApiHttpError | null {
       return managedAuthApiError(403, "email_not_verified", { cause: error });
     case MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE:
       return managedAuthApiError(403, "sign_in_email_not_allowed", { cause: error });
+    case ENTRA_SSO_REQUIRED_CODE:
+      return managedAuthApiError(403, "sso_required", { cause: error });
     default:
       return managedAuthApiError(403, "sign_in_refused", { cause: error });
   }

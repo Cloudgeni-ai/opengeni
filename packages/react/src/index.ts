@@ -52,6 +52,7 @@ export type {
 } from "./client";
 export { OpenGeniProvider } from "./provider";
 export type { OpenGeniProviderProps, ErrorMessageFormatter } from "./provider";
+export type { ToolRows } from "./timeline/tool-details";
 export {
   createOpenGeniText,
   OpenGeniMessagesProvider,
@@ -715,6 +716,7 @@ export type {
   ModelPolicyPickerMessages,
   ModelPolicyPickerProps,
   ModelPolicyPickerGroupPresentation,
+  ModelPolicyPickerInheritOption,
 } from "./components/model-policy-picker";
 export {
   advancedSourceSummary,

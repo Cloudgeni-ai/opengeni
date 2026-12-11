@@ -5,6 +5,7 @@ import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { invalidateModelSettingsQueries } from "@opengeni/react/app/lib/shared-query";
+import { formatDate } from "@opengeni/react/time-format";
 let createRoot: typeof import("react-dom/client").createRoot;
 let useClaude: typeof import("./use-claude-subscriptions").useClaudeSubscriptions;
 let ClaudeAccountPage: typeof import("./claude-subscription-models").ClaudeAccountPage;
@@ -151,7 +152,8 @@ test("shows how old the sign-in is and asks for a new one before Claude stops ac
   }
   await act(async () => root.render(createElement(Harness)));
   const text = () => container.textContent ?? "";
-  expect(text()).toContain("Signed in 26 days ago");
+  // Past six days the sign-in shows its date; the warning still counts the days.
+  expect(text()).toContain(`Signed in ${formatDate(signedInAt)}`);
   expect(text()).toContain("Sign in to Claude again soon");
   expect(text()).toContain("this one is 26 days old");
   const signIn = [...container.querySelectorAll("button")].find(
@@ -166,7 +168,7 @@ test("shows how old the sign-in is and asks for a new one before Claude stops ac
     invalidateModelSettingsQueries(client);
     await pool.refresh();
   });
-  expect(text()).toContain("Signed in 3 days ago");
+  expect(text()).toContain("Signed in 3\u00a0days ago");
   expect(text()).not.toContain("Sign in to Claude again soon");
 });
 for (const [organization, poll] of [

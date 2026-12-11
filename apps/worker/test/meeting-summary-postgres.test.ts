@@ -12,6 +12,7 @@ import {
   claimSessionWorkForAttempt,
   claimRecordingTranscriptVersion,
   completeRecordingTranscriptVersion,
+  connectSubscriptionCoreCodexConnection,
   createDb,
   createEventSource,
   createScheduledTask,
@@ -22,17 +23,24 @@ import {
   ensureManagedAccessForUser,
   finalizeRecording,
   freezeAgentLearningPolicy,
+  importRecordingTranscript,
   markRecordingDeleting,
+  getRecording,
   getSessionForSubject,
+  listRecordingNotes,
   markRecordingChunksUploaded,
+  meetingSummaryStatus,
   reserveRecordingChunks,
   saveRecordingNote,
   setScheduledTaskEvents,
   updateWorkspaceSettings,
+  withSessionRlsActorContext,
+  issueSelfUserResourceGrant,
   withBillingOriginOverride,
   type DbClient,
   type SessionCreateInput,
 } from "@opengeni/db";
+import { createObservability } from "@opengeni/observability";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -133,7 +141,7 @@ async function freezeFirstTurnLearning(
   return { human: turn!.human, policy };
 }
 
-async function workspace(options: { subscription: boolean }) {
+async function workspace(options: { subscription: boolean; personal?: boolean }) {
   const userId = `meeting-summary-${crypto.randomUUID()}`;
   await shared!.admin`
     insert into auth_users (id, name, email, email_verified)
@@ -143,10 +151,16 @@ async function workspace(options: { subscription: boolean }) {
     email: `${userId}@example.test`,
     name: "Ingrid Solberg",
   });
-  const { accountId, workspaceId } = access.workspaceGrants.find(
+  const { accountId } = access.workspaceGrants.find(
     (grant) => grant.workspaceId === access.defaultWorkspaceId,
   )!;
   const owner = `user:${userId}`;
+  const [membership] = await shared!.admin<{ id: string; personal: string }[]>`
+    select id::text as id, personal_workspace_id::text as personal from organization_memberships
+    where account_id = ${accountId}::uuid and subject_id = ${owner}
+      and status = 'active' and revoked_at is null`;
+  // The organization's default workspace, or the owner's own Personal one.
+  const workspaceId = options.personal ? membership!.personal : access.defaultWorkspaceId;
   if (options.subscription) {
     const tokens = encryptEnvironmentValue(
       encryptionKey,
@@ -164,14 +178,21 @@ async function workspace(options: { subscription: boolean }) {
   }
   const actor = { workspaceId, subjectId: owner };
 
-  /** A meeting whose transcript just became ready; returns the summary input. */
-  async function meeting(visibility: "private" | "workspace" = "private") {
+  /**
+   * A meeting whose transcript just became ready; returns the summary input.
+   * A silent one is unnamed and its transcript has no lines, as when the
+   * microphone sent nothing.
+   */
+  async function meeting(
+    visibility: "private" | "workspace" = "private",
+    shape: { silent?: boolean } = {},
+  ) {
     const recordingId = crypto.randomUUID();
     await createRecording(client.db, {
       ...actor,
       accountId,
       recordingId,
-      title: "Roof planning",
+      ...(shape.silent ? {} : { title: "Roof planning" }),
       visibility,
       tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
     });
@@ -218,15 +239,17 @@ async function workspace(options: { subscription: boolean }) {
       diarized: true,
       diarization: "provider",
       audioMilliseconds: 60_000,
-      segments: [
-        {
-          startMilliseconds: 0,
-          endMilliseconds: 4_000,
-          trackNumber: 0,
-          speakerLabel: "speaker_0",
-          text: "Tomas will order the roof tiles by Friday.",
-        },
-      ],
+      segments: shape.silent
+        ? []
+        : [
+            {
+              startMilliseconds: 0,
+              endMilliseconds: 4_000,
+              trackNumber: 0,
+              speakerLabel: "speaker_0",
+              text: "Tomas will order the roof tiles by Friday.",
+            },
+          ],
     });
     return { accountId, workspaceId, recordingId, versionId, ownerSubjectId: owner };
   }
@@ -286,12 +309,83 @@ async function workspace(options: { subscription: boolean }) {
     return { accountId, workspaceId, recordingId, versionId, ownerSubjectId: owner };
   }
   const grant = access.workspaceGrants.find((each) => each.workspaceId === workspaceId)!;
+  /** A person connects their own Codex subscription in their Personal workspace. */
+  async function connectCodexOf(subjectId: string, personalWorkspaceId: string) {
+    await shared!.admin`
+      update subscription_settings set personal_connections_allowed = true
+      where account_id = ${accountId}::uuid and workspace_id is null`;
+    const connected = await withSessionRlsActorContext({ subjectId }, () =>
+      connectSubscriptionCoreCodexConnection(client.db, {
+        accountId,
+        workspaceId: personalWorkspaceId,
+        subjectId,
+        personal: true,
+        credentialEncrypted: encryptEnvironmentValue(
+          encryptionKey,
+          JSON.stringify({
+            access_token: "a",
+            refresh_token: "r",
+            id_token: "i",
+          }),
+        ),
+        providerAccountId: `chatgpt-own-${crypto.randomUUID()}`,
+        providerSubjectId: `own-${crypto.randomUUID()}`,
+        planType: "pro",
+        isFedramp: false,
+        expiresAt: new Date(Date.now() + 86_400_000),
+        lastRefreshAt: new Date(),
+        accountEmail: null,
+        label: "Mine",
+      }),
+    );
+    if (connected.kind !== "connected") throw new Error(`refused: ${connected.reason}`);
+    return connected.id;
+  }
+  /** The owner connects their own Codex subscription. */
+  async function connectOwnCodex() {
+    const connectionId = await connectCodexOf(owner, membership!.personal);
+    return { connectionId, membershipId: membership!.id };
+  }
+  /** The owner turns on one of their own accounts for their turns here. */
+  async function turnOnOwn(connectionId: string) {
+    const [connection] = await shared!.admin<{ authority_id: string }[]>`
+      select authority_id::text from subscription_connections where id = ${connectionId}::uuid`;
+    await withSessionRlsActorContext({ subjectId: owner }, () =>
+      issueSelfUserResourceGrant(client.db, {
+        accountId,
+        workspaceId,
+        subjectId: owner,
+        authorityId: connection!.authority_id,
+        resourceKind: "subscription_connection",
+        mode: "always",
+        context: "workspace_shared",
+        workspaceSharedAcknowledged: true,
+      }),
+    );
+  }
+  /** A colleague in the same organization and workspace connects their own. */
+  async function connectColleagueCodex() {
+    const colleague = `user:colleague-${crypto.randomUUID()}`;
+    const [personal] = await shared!.admin<{ id: string }[]>`
+      insert into workspaces (account_id, name)
+      values (${accountId}::uuid, 'Colleague Personal') returning id::text as id`;
+    await shared!.admin`
+      insert into organization_memberships (account_id, subject_id, role, status, personal_workspace_id)
+      values (${accountId}::uuid, ${colleague}, 'member', 'active', ${personal!.id}::uuid)`;
+    await shared!.admin`
+      insert into workspace_memberships (account_id, workspace_id, subject_id, role)
+      values (${accountId}::uuid, ${workspaceId}::uuid, ${colleague}, 'member')`;
+    return await connectCodexOf(colleague, personal!.id);
+  }
   return {
     accountId,
     workspaceId,
     owner,
     actor,
     grant,
+    connectOwnCodex,
+    turnOnOwn,
+    connectColleagueCodex,
     meeting,
     rerun,
     someoneElsesMeeting,
@@ -385,6 +479,41 @@ describe("built-in meeting summary", () => {
     expect(run.policy).toMatchObject({ defaultScope: "personal", subjectId: scope.owner });
   }, 180_000);
 
+  test("the meeting page reads the summary chat's progress", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    const input = await scope.meeting("private");
+    const status = () =>
+      meetingSummaryStatus(client.db, { ...scope.actor, recordingId: input.recordingId });
+    // Before the transcript's summary starts: automatic, no chat yet.
+    expect(await status()).toEqual({ automatic: true, chat: null });
+    const started = await startMeetingSummary(services(), input);
+    if (!started.started) throw new Error(started.reason);
+    const writing = await status();
+    expect(writing.chat).toMatchObject({ sessionId: started.sessionId, state: "writing" });
+    expect(Number.isNaN(Date.parse(writing.chat!.startedAt))).toBe(false);
+    for (const [sessionStatus, state] of [
+      ["running", "writing"],
+      ["waiting_capacity", "writing"],
+      ["idle", "finished"],
+      ["requires_action", "finished"],
+      ["failed", "failed"],
+      ["cancelled", "failed"],
+    ] as const) {
+      await shared!
+        .admin`update sessions set status = ${sessionStatus} where id = ${started.sessionId}::uuid`;
+      expect((await status()).chat?.state).toBe(state);
+    }
+    // An archived chat is no longer reported; the setting turned off is.
+    await shared!
+      .admin`update sessions set archived_at = now() where id = ${started.sessionId}::uuid`;
+    await updateWorkspaceSettings(client.db, scope.workspaceId, {
+      recordings: { autoSummary: false },
+    });
+    expect(await status()).toEqual({ automatic: false, chat: null });
+  }, 180_000);
+
   test("a shared meeting gets a workspace chat", async () => {
     if (!realDb) return;
     serveCodex();
@@ -454,6 +583,29 @@ describe("built-in meeting summary", () => {
       { id: first.sessionId, archived: true, by: scope.owner, open: 0 },
       { id: second.sessionId, archived: false, by: null, open: 1 },
     ]);
+  }, 180_000);
+
+  test("a transcript with nothing said starts no notes and leaves the meeting unnamed", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    const input = await scope.meeting("private", { silent: true });
+    expect(await startMeetingSummary(services(), input)).toEqual({
+      started: false,
+      reason: "no_speech",
+    });
+    expect(await scope.sessionsFor(input.recordingId)).toEqual([]);
+    expect(
+      await getRecording(client.db, { ...scope.actor, recordingId: input.recordingId }),
+    ).toMatchObject({ titleSource: "default" });
+    expect(
+      await listRecordingNotes(client.db, { ...scope.actor, recordingId: input.recordingId }),
+    ).toEqual([]);
+    // Recorded again with speech, the same meeting gets its notes as usual.
+    const spoken = await scope.rerun(input.recordingId);
+    const started = await startMeetingSummary(services(), spoken);
+    if (!started.started) throw new Error(JSON.stringify(started));
+    expect(await scope.sessionsFor(input.recordingId)).toEqual([{ id: started.sessionId }]);
   }, 180_000);
 
   test("nothing starts when the setting is off or notes exist; the owner's automations don't stop it", async () => {
@@ -632,6 +784,135 @@ describe("built-in meeting summary", () => {
       { started: false, reason: "no_subscription" },
     );
     expect(await scope.sessionsFor(input.recordingId)).toEqual([]);
+  }, 180_000);
+
+  /** The first turn's frozen human and personal subscription authority. */
+  async function firstTurnAuthority(sessionId: string) {
+    const [turn] = await shared!.admin<{ human: string | null; authority: string }[]>`
+      select initiating_human_subject_id as human, subscription_authority::text as authority
+      from session_turns where session_id = ${sessionId}::uuid`;
+    const authority = JSON.parse(turn!.authority) as {
+      version: number;
+      personal: Array<{ provider: string; ownerMembershipId: string }>;
+    };
+    return { human: turn!.human, authority };
+  }
+
+  test("an Only me meeting in the owner's Personal workspace gets notes on their own subscription", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: false, personal: true });
+    const own = await scope.connectOwnCodex();
+    const input = await scope.meeting("private");
+    const started = await startMeetingSummary(services(), input);
+    if (!started.started) throw new Error(started.reason);
+    expect(started.model.startsWith("codex/")).toBe(true);
+    // Its turn runs for the owner and may use exactly the owner's own
+    // accounts, as their own message in that chat would.
+    const { human, authority } = await firstTurnAuthority(started.sessionId);
+    expect(human).toBe(scope.owner);
+    expect(authority).toEqual({
+      version: 2,
+      personal: [
+        expect.objectContaining({
+          provider: "codex",
+          ownerMembershipId: own.membershipId,
+        }),
+      ],
+    });
+  }, 180_000);
+
+  test("in a shared workspace an Only me meeting's notes freeze the owner entry, as the owner's own message would", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    const own = await scope.connectOwnCodex();
+    const input = await scope.meeting("private");
+    const started = await startMeetingSummary(services(), input);
+    if (!started.started) throw new Error(started.reason);
+    // The owner turned no account on here, so the entry serves only an
+    // explicit choice of their own account in this chat (D-53), exactly as
+    // for the owner's own message; the next test turns one on.
+    const { human, authority } = await firstTurnAuthority(started.sessionId);
+    expect(human).toBe(scope.owner);
+    expect(authority).toEqual({
+      version: 2,
+      personal: [
+        expect.objectContaining({
+          provider: "codex",
+          ownerMembershipId: own.membershipId,
+        }),
+      ],
+    });
+  }, 180_000);
+
+  test("a shared meeting's notes never use one person's own subscription", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    await scope.connectOwnCodex();
+    const input = await scope.meeting("workspace");
+    const started = await startMeetingSummary(services(), input);
+    if (!started.started) throw new Error(started.reason);
+    const { human, authority } = await firstTurnAuthority(started.sessionId);
+    expect(human).toBeNull();
+    expect(authority).toEqual({ version: 2, personal: [] });
+  }, 180_000);
+
+  test("SUB-ELIG-05: in a shared workspace an Only me meeting's notes use only the account the owner turned on there", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    await scope.connectOwnCodex();
+    const turnedOn = await scope.connectOwnCodex();
+    await scope.turnOnOwn(turnedOn.connectionId);
+    const input = await scope.meeting("private");
+    const started = await startMeetingSummary(services(), input);
+    if (!started.started) throw new Error(started.reason);
+    // Exactly the owner's own message in that chat: the one account they
+    // turned on for their own turns in this workspace, never their others.
+    const { human, authority } = await firstTurnAuthority(started.sessionId);
+    expect(human).toBe(scope.owner);
+    expect(authority).toEqual({
+      version: 2,
+      personal: [
+        {
+          provider: "codex",
+          ownerMembershipId: turnedOn.membershipId,
+          authorityGeneration: expect.any(Number),
+          sharedSessionChoice: {
+            sessionId: started.sessionId,
+            connectionId: turnedOn.connectionId,
+          },
+        },
+      ],
+    });
+  }, 180_000);
+
+  test("a shared meeting's notes never use the account its owner turned on either", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    const own = await scope.connectOwnCodex();
+    await scope.turnOnOwn(own.connectionId);
+    const input = await scope.meeting("workspace");
+    const started = await startMeetingSummary(services(), input);
+    if (!started.started) throw new Error(started.reason);
+    const { human, authority } = await firstTurnAuthority(started.sessionId);
+    expect(human).toBeNull();
+    expect(authority).toEqual({ version: 2, personal: [] });
+  }, 180_000);
+
+  test("someone else's subscription never serves a person's Only me meeting notes", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    await scope.connectColleagueCodex();
+    const input = await scope.meeting("private");
+    const started = await startMeetingSummary(services(), input);
+    if (!started.started) throw new Error(started.reason);
+    const { authority } = await firstTurnAuthority(started.sessionId);
+    expect(authority).toEqual({ version: 2, personal: [] });
   }, 180_000);
 
   test("in an EU-only workspace nothing starts on a subscription model outside the EU", async () => {
@@ -884,6 +1165,44 @@ describe("built-in meeting summary", () => {
     expect(await insertCopy({ resources: [{ kind: "repository", url: "https://x.test/r" }] })).toBe(
       "42501",
     );
+  }, 180_000);
+
+  test("a meeting imported as text gets the same one notes chat, however often its summary starts", async () => {
+    if (!realDb) return;
+    serveCodex();
+    const scope = await workspace({ subscription: true });
+    const { recording, version } = await importRecordingTranscript(client.db, {
+      ...scope.actor,
+      accountId: scope.accountId,
+      recordingId: crypto.randomUUID(),
+      versionId: crypto.randomUUID(),
+      title: "Roof planning",
+      visibility: "private",
+      language: "en",
+      segments: [
+        {
+          startMilliseconds: 0,
+          endMilliseconds: 4_000,
+          speaker: "Tomas",
+          text: "I will order the roof tiles by Friday.",
+        },
+      ],
+    });
+    const input = {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      recordingId: recording.id,
+      versionId: version.id,
+      ownerSubjectId: scope.owner,
+    };
+    const recordings = createRecordingActivities(async () => ({
+      ...services(),
+      observability: createObservability(settings, { component: "worker-control" }),
+    }));
+    // A retried activity or a repeated import runs it again.
+    await recordings.summarizeImportedRecording(input);
+    await recordings.summarizeImportedRecording(input);
+    expect(await scope.sessionsFor(recording.id)).toHaveLength(1);
   }, 180_000);
 });
 

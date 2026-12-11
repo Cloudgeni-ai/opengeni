@@ -21,14 +21,19 @@ export {
   TermBlock,
   withAlpha,
 } from "./primitives";
-export { Icon } from "./icon";
+export { Icon, useTextScale } from "./icon";
 export type { NativeIconName } from "./icon";
+export { MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP, touchTargetSlop } from "./touch-target";
+export { LabelText } from "./label-text";
+export { WholeWordText } from "./whole-word-text";
 export {
+  ACCESSIBILITY_FONT_SCALE,
   BAR_MAX_FONT_SCALE,
   createNativeTimelineTheme,
   fontStyle,
   HEADING_MAX_FONT_SCALE,
   NativeTimelineThemeProvider,
+  useLabelLines,
   useNativeTimelineTheme,
 } from "./theme";
 export type {
@@ -46,10 +51,21 @@ export {
   useNativeTimelineMessages,
 } from "./messages";
 export type { NativeTimelineMessages } from "./messages";
-export { ComposerPill, SessionComposer } from "./composer";
+export {
+  ComposerPill,
+  composerRestingBottom,
+  SessionComposer,
+  ToolbarButton as ComposerToolbarButton,
+} from "./composer";
 export { ModelPickerSheet } from "./model-picker";
 export { ModelLevelControl } from "./model-level-control";
-export { BottomSheet } from "./sheet";
+export { BottomSheet, BottomSheetScrollView } from "./sheet";
+export {
+  KeyboardLiftColumn,
+  NativeKeyboardFrameProvider,
+  useNativeKeyboardFrame,
+  type NativeKeyboardFrame,
+} from "./keyboard-frame";
 export { AnnotationsChip, AnnotationsSheet } from "./annotations";
 export type { AnnotationReveal, NativeAnnotationLike } from "./annotations";
 export { SessionActionsButton } from "./session-actions";
@@ -57,7 +73,12 @@ export type { SessionAction, SessionActionsClient, SessionActionsProps } from ".
 export type { ModelPickerSheetProps } from "./model-picker";
 export type { ModelLevel, ModelLevelControlProps, ModelLevelFeedback } from "./model-level-control";
 export type { ComposerCall, SessionComposerProps } from "./composer";
-export { ApprovalStrip, defaultApprovalStripMessages, HumanInputCard } from "./decisions";
+export {
+  ApprovalStrip,
+  defaultApprovalStripMessages,
+  HumanInputCard,
+  useApprovalStripCollapse,
+} from "./decisions";
 export type { ApprovalStripMessages, ApprovalStripProps, HumanInputCardProps } from "./decisions";
 export type { ApprovalReviewLoader } from "./approval-reviews";
 export { Button, IconButton } from "./controls";
@@ -81,6 +102,7 @@ export {
   type NativeInboxClient,
   type NativeInboxListProps,
 } from "./inbox";
+export { nativeInboxHasUpdates } from "./inbox-state";
 export type { ButtonVariant } from "./controls";
 export { NativeMessageAttachments } from "./message-attachments";
 export { NativeImageViewer } from "./image-viewer";

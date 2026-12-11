@@ -745,6 +745,60 @@ describe("readable per-turn grouping", () => {
     },
   );
 
+  const approvalNotices = (groups: TimelineGroup[]) =>
+    groups.filter(
+      (group) => group.kind === "item" && group.item.kind === "notice" && group.item.approval,
+    );
+
+  test.each([
+    ["right after the person's message", []],
+    ["after the turn starts", ["turn.started"]],
+    ["after an empty message delta", ["empty-delta"]],
+  ] as const)(
+    "a turn that asks for approval before its first step carries the wait in its header (%s)",
+    (_name, before) => {
+      sequence = 0;
+      const approval = {
+        id: "send",
+        name: "mail__send",
+        arguments: {},
+        rawItem: { callId: "send" },
+        display: { toolName: "send", title: "Send it" },
+      };
+      const waiting = [
+        event("user.message", { text: "Send it" }, { turnId: null }),
+        ...before.map((kind) =>
+          kind === "turn.started"
+            ? event("turn.started", {})
+            : event("agent.message.delta", { text: "", messageId: "m0" }),
+        ),
+        event("session.requiresAction", { approvals: [approval] }),
+        event("session.status.changed", { status: "requires_action" }),
+      ];
+      const live = fold(waiting);
+      // No banner above the host's approval surface: the open turn reads
+      // "Waiting for you" instead, as a turn with work before its ask does.
+      expect(approvalNotices(live)).toHaveLength(0);
+      expect(
+        live.some((group) => group.kind === "item" && group.item.kind === "session-status"),
+      ).toBe(false);
+      expect(workRows(live)).toHaveLength(1);
+      expect(workRows(live)[0]).toMatchObject({
+        work: { waiting: { label: "Waiting for you", waitingOn: "you" } },
+      });
+
+      // Once decided it returns as the quiet recorded line.
+      const decided = fold([
+        ...waiting,
+        event("user.approvalDecision", { approvalId: "send", decision: "approve" }),
+        event("session.status.changed", { status: "running" }),
+      ]);
+      const notices = approvalNotices(decided);
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({ item: { resolvedAt: expect.any(String) } });
+    },
+  );
+
   test("unscoped lifecycle receipts resolve only the active turn's historical approval", () => {
     sequence = 0;
     const groups = fold([

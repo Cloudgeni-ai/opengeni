@@ -10,10 +10,24 @@ import {
   parseOpenSandboxLoadArgs,
   percentile,
 } from "./opensandbox-load-profile";
+import { parseAllDocuments } from "yaml";
 import {
   forbiddenEnvironmentNames,
+  metadataEgressPolicyGaps,
+  namespaceLabels,
+  networkPolicyTypes,
   parseOpenSandboxClusterVerificationArgs,
+  sandboxIngressPolicyGaps,
+  selectorMatchesLabels,
+  selectorSelectsEverything,
+  verifyOpenSandboxCluster,
 } from "./verify-opensandbox-cluster";
+
+async function shippedPolicies(file: string): Promise<Record<string, unknown>[]> {
+  return parseAllDocuments(
+    await readFile(resolve(import.meta.dir, `../../deploy/stacks/${file}`), "utf8"),
+  ).map((document) => document.toJS());
+}
 
 const IMAGE = `registry.example.test/sandbox@sha256:${"a".repeat(64)}`;
 
@@ -115,12 +129,329 @@ describe("OpenSandbox operator harnesses", () => {
     });
   });
 
+  test("reads whether the sandbox namespace's policy objects deny the metadata endpoints", async () => {
+    const shipped = parseAllDocuments(
+      await readFile(
+        resolve(
+          import.meta.dir,
+          "../../deploy/stacks/opensandbox-sandbox-egress-networkpolicy.yaml",
+        ),
+        "utf8",
+      ),
+    ).map((document) => document.toJS());
+    expect(metadataEgressPolicyGaps({ items: shipped })).toEqual([]);
+
+    expect(metadataEgressPolicyGaps({ items: [] })).toEqual([
+      "no egress NetworkPolicy selects every Pod in the namespace",
+    ]);
+
+    // Allows add up: a second, permissive policy reopens what the first denies.
+    const permissive = {
+      metadata: { name: "allow-all-egress" },
+      spec: { podSelector: {}, policyTypes: ["Egress"], egress: [{}] },
+    };
+    expect(metadataEgressPolicyGaps({ items: [...shipped, permissive] })).toEqual([
+      "allow-all-egress has an egress rule with no destination, which allows every address",
+    ]);
+
+    const linkLocal = {
+      metadata: { name: "link-local" },
+      spec: {
+        podSelector: { matchLabels: { app: "one" } },
+        policyTypes: ["Egress"],
+        egress: [{ to: [{ ipBlock: { cidr: "169.254.0.0/16", except: ["169.254.169.254/32"] } }] }],
+      },
+    };
+    expect(metadataEgressPolicyGaps({ items: [...shipped, linkLocal] })).toEqual([
+      "link-local allows 169.254.169.252 through ipBlock 169.254.0.0/16",
+    ]);
+
+    // A wider exception covers the address; an ingress-only policy isolates nothing.
+    const strict = {
+      metadata: { name: "strict" },
+      spec: {
+        podSelector: {},
+        policyTypes: ["Egress"],
+        egress: [
+          {
+            to: [
+              {
+                ipBlock: {
+                  cidr: "0.0.0.0/0",
+                  except: ["169.254.0.0/16", "168.63.129.16/32", "100.64.0.0/10"],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    };
+    expect(metadataEgressPolicyGaps({ items: [strict] })).toEqual([]);
+
+    // An IPv6 block is a gap the check cannot judge: on an IPv4-only Cilium
+    // cluster `::/0` also allows external IPv4, metadata included.
+    const ipv6 = {
+      metadata: { name: "ipv6-egress" },
+      spec: {
+        podSelector: {},
+        policyTypes: ["Egress"],
+        egress: [{ to: [{ ipBlock: { cidr: "::/0" } }] }],
+      },
+    };
+    expect(metadataEgressPolicyGaps({ items: [ipv6] })).toEqual([
+      "ipv6-egress has an IPv6 ipBlock ::/0, which this check cannot judge",
+    ]);
+    expect(metadataEgressPolicyGaps({ items: [...shipped, ipv6] })).toEqual([
+      "ipv6-egress has an IPv6 ipBlock ::/0, which this check cannot judge",
+    ]);
+    expect(
+      metadataEgressPolicyGaps({
+        items: [{ metadata: { name: "in" }, spec: { podSelector: {}, policyTypes: ["Ingress"] } }],
+      }),
+    ).toEqual(["no egress NetworkPolicy selects every Pod in the namespace"]);
+
+    expect(
+      parseOpenSandboxClusterVerificationArgs(["--expect-metadata-egress-denied"]),
+    ).toMatchObject({ expectMetadataEgressDenied: true, expectZero: false });
+    expect(parseOpenSandboxClusterVerificationArgs([])).toMatchObject({
+      expectMetadataEgressDenied: false,
+    });
+  });
+
+  test("an egress rule counts without policyTypes, and every empty selector selects every Pod", async () => {
+    const shipped = await shippedPolicies("opensandbox-sandbox-egress-networkpolicy.yaml");
+
+    // policyTypes left out: egress rules make it an egress policy.
+    const implicit = {
+      metadata: { name: "implicit-egress" },
+      spec: { podSelector: { matchLabels: { app: "one" } }, egress: [{}] },
+    };
+    expect(networkPolicyTypes(implicit)).toEqual(["Ingress", "Egress"]);
+    expect(networkPolicyTypes({ spec: { podSelector: {} } })).toEqual(["Ingress"]);
+    expect(networkPolicyTypes({ spec: { podSelector: {}, egress: [] } })).toEqual(["Ingress"]);
+    expect(metadataEgressPolicyGaps({ items: [...shipped, implicit] })).toEqual([
+      "implicit-egress has an egress rule with no destination, which allows every address",
+    ]);
+
+    for (const podSelector of [
+      {},
+      { matchLabels: {} },
+      { matchExpressions: [] },
+      { matchLabels: {}, matchExpressions: [] },
+    ]) {
+      expect(selectorSelectsEverything(podSelector)).toBe(true);
+      const spec = { ...(shipped[0]?.spec as Record<string, unknown>), podSelector };
+      expect(metadataEgressPolicyGaps({ items: [{ ...shipped[0], spec }] })).toEqual([]);
+    }
+    for (const podSelector of [
+      { matchLabels: { app: "one" } },
+      { matchExpressions: [{ key: "app", operator: "Exists" }] },
+    ]) {
+      expect(selectorSelectsEverything(podSelector)).toBe(false);
+      const spec = { ...(shipped[0]?.spec as Record<string, unknown>), podSelector };
+      expect(metadataEgressPolicyGaps({ items: [{ ...shipped[0], spec }] })).toEqual([
+        "no egress NetworkPolicy selects every Pod in the namespace",
+      ]);
+    }
+  });
+
+  test("evaluates label selectors the way Kubernetes does", () => {
+    const labels = { "kubernetes.io/metadata.name": "opensandbox", tier: "sandbox" };
+    expect(selectorMatchesLabels({ matchLabels: { tier: "sandbox" } }, labels)).toBe(true);
+    expect(selectorMatchesLabels({ matchLabels: { tier: "system" } }, labels)).toBe(false);
+    const expression = (operator: string, values?: string[]) =>
+      selectorMatchesLabels(
+        { matchExpressions: [{ key: "tier", operator, ...(values ? { values } : {}) }] },
+        labels,
+      );
+    expect(expression("In", ["sandbox", "x"])).toBe(true);
+    expect(expression("In", ["x"])).toBe(false);
+    expect(expression("NotIn", ["sandbox"])).toBe(false);
+    expect(expression("NotIn", ["x"])).toBe(true);
+    expect(expression("Exists")).toBe(true);
+    expect(expression("DoesNotExist")).toBe(false);
+    // Unreadable: the caller treats it as a match.
+    expect(expression("Gt", ["1"])).toBeNull();
+
+    expect(namespaceLabels({ metadata: { labels: { team: "a" } } }, "opensandbox")).toEqual({
+      team: "a",
+      "kubernetes.io/metadata.name": "opensandbox",
+    });
+  });
+
+  test("reads whether the sandbox namespace's policy objects keep sandboxes from reaching each other", async () => {
+    const ingress = await shippedPolicies("opensandbox-sandbox-ingress-networkpolicy.yaml");
+    const egress = await shippedPolicies("opensandbox-sandbox-egress-networkpolicy.yaml");
+    const labels = namespaceLabels({}, "opensandbox");
+    const gaps = (...items: unknown[]) => sandboxIngressPolicyGaps({ items }, labels);
+
+    expect(gaps(...ingress, ...egress)).toEqual([]);
+    expect(gaps()).toEqual(["no ingress NetworkPolicy selects every Pod in the namespace"]);
+    // An egress-only policy isolates no Pod for ingress.
+    expect(gaps(...egress)).toEqual([
+      "no ingress NetworkPolicy selects every Pod in the namespace",
+    ]);
+
+    const allowing = (name: string, from: unknown[] | undefined, extra = {}) => ({
+      metadata: { name },
+      spec: { podSelector: {}, ingress: [from === undefined ? {} : { from }], ...extra },
+    });
+    // No policyTypes: still an ingress policy, and a rule without sources allows everyone.
+    expect(gaps(...ingress, allowing("allow-all", undefined))).toEqual([
+      "allow-all has an ingress rule with no source, which allows every Pod and address",
+    ]);
+    expect(
+      gaps(...ingress, allowing("same-ns", [{ podSelector: { matchLabels: { a: "b" } } }])),
+    ).toEqual(["same-ns allows Pods in the sandbox namespace"]);
+    expect(gaps(...ingress, allowing("all-ns", [{ namespaceSelector: {} }]))).toEqual([
+      "all-ns allows Pods in namespaces that include the sandbox namespace",
+    ]);
+    expect(
+      gaps(
+        ...ingress,
+        allowing("own-ns", [
+          {
+            namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "opensandbox" } },
+            podSelector: { matchLabels: { app: "browser" } },
+          },
+        ]),
+      ),
+    ).toEqual(["own-ns allows Pods in namespaces that include the sandbox namespace"]);
+    expect(gaps(...ingress, allowing("cidr", [{ ipBlock: { cidr: "10.0.0.0/8" } }]))).toEqual([
+      "cidr allows ipBlock 10.0.0.0/8, which may include sandbox Pod addresses",
+    ]);
+    // Another namespace, by name or by excluding the sandbox namespace, is fine.
+    expect(
+      gaps(
+        ...ingress,
+        allowing("monitoring", [
+          { namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "monitoring" } } },
+          {
+            namespaceSelector: {
+              matchExpressions: [
+                { key: "kubernetes.io/metadata.name", operator: "NotIn", values: ["opensandbox"] },
+              ],
+            },
+          },
+        ]),
+      ),
+    ).toEqual([]);
+    // A policy that selects only some Pods does not isolate the rest.
+    expect(
+      gaps({
+        ...ingress[0],
+        spec: {
+          ...(ingress[0]?.spec as Record<string, unknown>),
+          podSelector: { matchLabels: { a: "b" } },
+        },
+      }),
+    ).toEqual(["no ingress NetworkPolicy selects every Pod in the namespace"]);
+
+    expect(
+      parseOpenSandboxClusterVerificationArgs(["--expect-sandbox-ingress-isolated"]),
+    ).toMatchObject({ expectSandboxIngressIsolated: true, expectMetadataEgressDenied: false });
+    expect(parseOpenSandboxClusterVerificationArgs([])).toMatchObject({
+      expectSandboxIngressIsolated: false,
+    });
+  });
+
+  test("reads NetworkPolicies and the sandbox Namespace only when a flag asks for them", async () => {
+    const egress = await shippedPolicies("opensandbox-sandbox-egress-networkpolicy.yaml");
+    const ingress = await shippedPolicies("opensandbox-sandbox-ingress-networkpolicy.yaml");
+    const reads: string[] = [];
+    // A credential limited to the two OpenSandbox namespaces: it cannot list
+    // NetworkPolicies unless granted, and never reads a cluster-scoped object.
+    const restricted = (allowPolicies: boolean) => (args: string[]) => {
+      const call = args.join(" ");
+      reads.push(call);
+      if (call === "get namespace opensandbox -o json") throw new Error("forbidden: namespaces");
+      if (call.includes("networkpolicies")) {
+        if (!allowPolicies) throw new Error("forbidden: networkpolicies");
+        return { items: [...egress, ...ingress] };
+      }
+      if (call.includes("svc")) return { spec: { type: "ClusterIP" } };
+      if (call.includes("deployment")) {
+        return {
+          spec: {
+            template: {
+              spec: {
+                containers: [
+                  {
+                    env: [
+                      {
+                        name: "OPENSANDBOX_SERVER_API_KEY",
+                        valueFrom: {
+                          secretKeyRef: { name: "opensandbox-api-key", key: "api-key" },
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        };
+      }
+      return { items: [] };
+    };
+
+    const plain = verifyOpenSandboxCluster(
+      parseOpenSandboxClusterVerificationArgs([]),
+      restricted(false),
+    );
+    expect(plain.passed).toBe(true);
+    expect(plain.checks.metadataEgressDeniedByPolicyObjects).toBeNull();
+    expect(plain.checks.sandboxIngressIsolatedByPolicyObjects).toBeNull();
+    expect(plain.metadataEgressPolicyGaps).toBeNull();
+    expect(
+      reads.some((call) => call.includes("networkpolicies") || call.startsWith("get namespace")),
+    ).toBe(false);
+
+    reads.length = 0;
+    const egressOnly = verifyOpenSandboxCluster(
+      parseOpenSandboxClusterVerificationArgs(["--expect-metadata-egress-denied"]),
+      restricted(true),
+    );
+    expect(egressOnly.passed).toBe(true);
+    expect(egressOnly.checks.metadataEgressDeniedByPolicyObjects).toBe(true);
+    expect(egressOnly.checks.sandboxIngressIsolatedByPolicyObjects).toBeNull();
+    expect(reads.some((call) => call.startsWith("get namespace"))).toBe(false);
+
+    // The ingress check needs the Namespace's labels and fails loudly without them.
+    expect(() =>
+      verifyOpenSandboxCluster(
+        parseOpenSandboxClusterVerificationArgs(["--expect-sandbox-ingress-isolated"]),
+        restricted(true),
+      ),
+    ).toThrow("forbidden: namespaces");
+  });
+
   test("chart preparation reserves stdout for the packaged chart path", async () => {
     const script = await readFile(resolve(import.meta.dir, "prepare-opensandbox-chart.sh"), "utf8");
 
     expect(script.match(/sha256sum -c - >&2/g)).toHaveLength(5);
     expect(script).toContain('helm lint "$chart_dir" >&2');
+    expect(script).toContain('helm package "$chart_dir" --destination "$out_dir" >&2');
     expect(script.trimEnd()).toEndWith("printf '%s\\n' \"$chart_archive\"");
+  });
+
+  test("chart preparation pins chart file contents, not tar/gzip bytes", async () => {
+    const script = await readFile(resolve(import.meta.dir, "prepare-opensandbox-chart.sh"), "utf8");
+    const lock = await readFile(
+      resolve(import.meta.dir, "../../deploy/stacks/opensandbox-source.lock"),
+      "utf8",
+    );
+    // Archive bytes and modes vary with the local tar, gzip and umask, so a
+    // packaged-archive hash did not reproduce on other machines.
+    expect(script).not.toContain("OPENSANDBOX_PACKAGED_CHART_SHA256");
+    expect(lock).not.toContain("OPENSANDBOX_PACKAGED_CHART_SHA256");
+    expect(lock).toMatch(/^OPENSANDBOX_CHART_FILES_SHA256=[0-9a-f]{64}$/m);
+    expect(script).toContain(
+      'printf \'%s  %s\\n\' "$OPENSANDBOX_CHART_FILES_SHA256" "$chart_manifest" | sha256sum -c - >&2',
+    );
+    expect(script).toContain(
+      "find opensandbox -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum",
+    );
   });
 
   test("post-renderer pins the ingress digest alongside controller and server", async () => {

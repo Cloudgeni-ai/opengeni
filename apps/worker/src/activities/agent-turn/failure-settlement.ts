@@ -1,4 +1,5 @@
 import { FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE } from "./provider-recovery-policy";
+import { attributedTurnRecoveryCause } from "./failure-attribution";
 import {
   findJsonStringifyRefusal,
   unsupportedProtocolValueFailure,
@@ -17,15 +18,18 @@ import {
   SANDBOX_SETUP_RECOVERY_LIMIT,
   SubscriptionCoreCodexAccessLostError,
   SubscriptionCoreCodexSourceDisconnectedError,
+  SubscriptionCoreCodexSourceUnavailableError,
   SubscriptionCoreCodexRequestOutcomeUnknownError,
   isSubscriptionCoreCodexSourceDisconnected,
   SubscriptionCoreCodexLeaseLostError,
   readSessionTurnToolProgressRecoveryState,
   isSessionCompactionRequested,
+  getSession,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import {
   maxTurnsExceededRunState,
+  isCustomerMcpServerFailure,
   isModalTaskExecStartPreDispatchUnavailableError,
   isModalCommandStartOutcomeUnknownError,
   isProviderCommandObservationUnavailableError,
@@ -49,6 +53,7 @@ import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import { deliverFailedChildTurnToParent } from "../parent-wake";
 import type {
   TurnActivityServices as ActivityServices,
+  PreClaimFailureDetail,
   RunAgentTurnInput,
   RunAgentTurnResult,
 } from "../types";
@@ -78,6 +83,7 @@ import {
   postClaimDatabaseRecoveryFailure,
   providerRecoveryResult,
   providerRecoveryCode,
+  isProviderUnreachableFailure,
   providerRecoveryLimit,
   PROVIDER_OVERLOAD_RECOVERY_CODE,
   modelSocketFallbackRecoveryLimit,
@@ -97,6 +103,7 @@ import {
   compactionFailureReason,
   compactionFailureReasonFromError,
 } from "./errors";
+import { workerConnectivity } from "./worker-connectivity";
 import { selectRejectedProviderArtifactHistoryIds } from "./history";
 import { waitForTurnFinalizerStep, turnFinalizerCancellationSignal } from "./quiescence";
 import {
@@ -129,6 +136,8 @@ import {
   turnRecoveryCauseForCode,
 } from "./provider-recovery-metrics";
 import { errorMessage } from "@opengeni/contracts/values";
+import { API_KEY_CAPACITY_WAIT_BINDING } from "../subscription-core-codex-waits";
+import { parkProviderCapacityTurn } from "./subscription-core-capacity";
 
 export type TurnFailureDeps = {
   error: unknown;
@@ -236,6 +245,9 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // A turn whose own box replacement cannot be saved stops instead of
   // waiting (see sandboxBoxNotSavedStop).
   const error = await sandboxBoxNotSavedStop(deps);
+  // Attribution only: a required tool server the customer attached failed
+  // setup. Read by the terminal turn metric; never changes this settlement.
+  control.customerToolServerFailure = isCustomerMcpServerFailure(error);
   // A refused socket applies to the entire logical turn, including recovery
   // caused later by a lease, tool, or worker interruption rather than a model.
   const requestTurnRecovery: typeof persistSessionTurnRecovery = (
@@ -946,11 +958,19 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
           coreCodex.identity,
           coreCodex.connectionId,
         )));
-    if (disconnected) {
-      const settled = await failOverCoreCodexTurn(deps, coreCodex, "source_disconnected");
+    // A health quarantine of the leased source (any turn's refusal) met at
+    // the pre-dispatch fence leaves this turn's authority intact: re-place.
+    const quarantined =
+      !disconnected && hasErrorInCauseChain(error, SubscriptionCoreCodexSourceUnavailableError);
+    if (disconnected || quarantined) {
+      const settled = await failOverCoreCodexTurn(
+        deps,
+        coreCodex,
+        disconnected ? "source_disconnected" : "source_unavailable",
+      );
       if (settled) return settled;
     }
-    if (refusal && !disconnected) {
+    if (refusal && !disconnected && !quarantined) {
       const recorded = await recordCoreCodexRefusal({
         db,
         core: coreCodex,
@@ -965,7 +985,9 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       }
     }
     coreAccountRefusal =
-      disconnected || hasErrorInCauseChain(error, SubscriptionCoreCodexAccessLostError)
+      disconnected ||
+      quarantined ||
+      hasErrorInCauseChain(error, SubscriptionCoreCodexAccessLostError)
         ? subscriptionCoreAccountRefusedFailure("access_lost")
         : refusal?.kind === "auth" || hasErrorInCauseChain(error, CodexReloginRequired)
           ? subscriptionCoreAccountRefusedFailure("sign_in")
@@ -1108,6 +1130,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   ) {
     await flushRuntimeBatcher();
     await historySink.reconcileConversationTruth();
+    // An automatic goal continuation pauses its goal when this failure needs
+    // a person (no `recoveryHint`, such as the plan block); failures that can
+    // recover by themselves carry `recoveryHint: "automatic"` and keep the
+    // goal's paced continuation (see `turnFailureRecoveryHint`).
     if (
       !(await eventing.settle!({
         events: [
@@ -1445,6 +1471,41 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // of who serves it.
   const placedCore = coreClaude ?? coreCodex ?? coreXai;
   if (
+    !placedCore &&
+    !billingState.isCodexTurn &&
+    !billingState.isClaudeTurn &&
+    !billingState.isXaiTurn &&
+    !coreRequestOutcomeUnknown &&
+    failure.code === "provider_quota_exhausted" &&
+    failure.quotaScope === "credits" &&
+    attempt.turnId &&
+    eventing.publish &&
+    eventing.settle &&
+    eventing.turnStartedPublished &&
+    attempt.triggerType !== "session.context.compaction.requested"
+  ) {
+    // A definitive refusal did not run this model step. Save the already
+    // completed prefix; the capacity waiter retries the same accepted turn,
+    // never a new turn synthesized from the pending inbox.
+    await flushRuntimeBatcher();
+    await historySink.reconcileConversationTruth({ requireDurable: true });
+    const session = await getSession(db, input.workspaceId, input.sessionId);
+    if (session) {
+      const parked = await parkProviderCapacityTurn(
+        {
+          ...deps,
+          eventing: { settle: eventing.settle },
+          session,
+          signalCodexCapacityWorkflow: deps.signalCodexCapacityWorkflow,
+        },
+        { reason: "api_key_credits_exhausted", earliestResetAt: null, healthRetryAt: null },
+        API_KEY_CAPACITY_WAIT_BINDING,
+        failure,
+      );
+      return parked.exit;
+    }
+  }
+  if (
     placedCore &&
     attempt.turnId &&
     !coreRequestOutcomeUnknown &&
@@ -1469,7 +1530,11 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
     (earlyRecoverableSetup ||
       (failure.retryable && eventing.publish && eventing.turnStartedPublished))
   ) {
-    const recoveryCode = providerRecoveryCode(error, failure);
+    // Only an unreachable endpoint asks whether this machine is offline.
+    const workerOffline = isProviderUnreachableFailure(error, failure)
+      ? (await workerConnectivity()) === "offline"
+      : false;
+    const recoveryCode = providerRecoveryCode(error, failure, { workerOffline });
     const internalMcpWait = recoveryCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE;
     // A recovery that interrupts a running tool is followed by a successful
     // model response before the tool runs again, which resets the in-memory
@@ -1584,7 +1649,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         acknowledgeRecoveryQuiescence();
         await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, recovery.events);
         control.turnMetricOutcome = "recovering";
-        control.turnRecoveryCause = turnRecoveryCauseForCode(recoveryCode);
+        control.turnRecoveryCause = attributedTurnRecoveryCause(
+          turnRecoveryCauseForCode(recoveryCode),
+          control,
+        );
         control.activityStatus = "recovering";
         control.activityError = error;
         const recoveryCause = providerRecoveryCause(recoveryCode);
@@ -1644,7 +1712,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       if (escaped) {
         control.activityStatus = "recovering";
         control.turnMetricOutcome = "recovering";
-        control.turnRecoveryCause = "tool";
+        control.turnRecoveryCause = attributedTurnRecoveryCause("tool", control);
         control.activityError = error;
         throw escaped;
       }
@@ -1686,7 +1754,24 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   control.activityStatus = "failed";
   control.activityError = error;
   if (!attempt.turnId) {
-    throw preClaimAdmissionFailure(error);
+    const admissionFailure = preClaimAdmissionFailure(error);
+    // The wire detail carries only safe classified facts; log the same facts
+    // so the cause survives even where activity spans are not exported.
+    const detail = admissionFailure.details?.[0] as PreClaimFailureDetail | undefined;
+    const attributes = {
+      "opengeni.session_id": input.sessionId,
+      "opengeni.attempt_id": input.attemptId,
+      "opengeni.admission.disposition": detail?.disposition ?? "unknown",
+      "opengeni.admission.code": detail?.code ?? "unknown",
+      ...(detail?.errorClass ? { "opengeni.admission.error_class": detail.errorClass } : {}),
+      ...(detail?.sqlState ? { "opengeni.admission.sql_state": detail.sqlState } : {}),
+    };
+    if (detail?.disposition === "permanent") {
+      observability.error("turn admission failed before attempt claim", attributes);
+    } else {
+      observability.warn("turn admission failed before attempt claim", attributes);
+    }
+    throw admissionFailure;
   }
   if (!eventing.publish || !eventing.turnStartedPublished) {
     throw error;
@@ -1846,6 +1931,7 @@ const CORE_DISPATCH_AUTHORITY_LOST_CODES = new Set([
   "subscription_core_lease_lost",
   "subscription_core_access_lost",
   "subscription_core_source_disconnected",
+  "subscription_core_source_unavailable",
 ]);
 
 /**

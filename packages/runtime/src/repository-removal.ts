@@ -10,6 +10,8 @@ import {
 import { createHash } from "node:crypto";
 import { posix as posixPath } from "node:path";
 
+import { platformCredentialSelectionLine } from "./sandbox/platform-credentials";
+
 type RepositoryResource = Extract<ResourceRef, { kind: "repository" }>;
 
 const SANDBOX_WORKSPACE_ROOT = "/workspace";
@@ -151,6 +153,9 @@ export function repositoryRemovalCommand(plan: RepositoryRemovalPlan): string {
     "set +x",
     "set -eu",
     'export HOME="${HOME:-/workspace}"',
+    // The token files are outside the workspace, also on a box whose
+    // environment still names the old paths (sandbox/platform-credentials.ts).
+    platformCredentialSelectionLine(),
     'credential_dir="${OPENGENI_GIT_CREDENTIALS_DIR:-$HOME/.opengeni/git-credentials}"',
     "revoke_github_app_token() {",
     '  token_file="$1"',

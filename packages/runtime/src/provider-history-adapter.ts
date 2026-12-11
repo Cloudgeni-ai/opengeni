@@ -1,5 +1,6 @@
 import { collapseRepeatedSessionGoalContexts } from "@opengeni/contracts";
 import { isAnthropicWebSearchItem } from "./anthropic-web-search";
+import { TURN_OPERATIONAL_NOTICE_PREFIX } from "./context-compaction";
 import {
   claudeSignedThinkingBlock,
   claudeThinkingSecret,
@@ -24,6 +25,18 @@ export type ProviderHistoryOptions = {
    * Mid-conversation declarations then use a machine-origin user message.
    */
   hoistsSystemMessages?: boolean;
+  /**
+   * The Responses route moves system and developer messages out of the
+   * conversation to the top of the prompt (see
+   * responsesRouteHoistsSystemMessages), so one that arrives after the
+   * conversation has started rewrites the prompt from its first token. The
+   * two kinds that only state runtime facts, the turn-scoped operational
+   * notice and a tool declaration, then go in place as machine-origin user
+   * messages. Every other system or developer message keeps its role: an
+   * agent instructions edit or a workspace governance block replaces earlier
+   * instructions only as a developer message, so it is never demoted.
+   */
+  runtimeNoticesAsMachineInput?: boolean;
   /**
    * The Responses route accepts the `additional_tools` input item (see
    * responsesRouteDeclaresAdditionalTools). Other Responses routes get the
@@ -72,7 +85,19 @@ export const TOOL_DISCLOSURE_KEY = "opengeni.tool_disclosure.v1";
 export const ARTIFACT_ORIGIN_KEY = "opengeni.artifact_origin.v1";
 const TOOL_DISCLOSURE_TEXT_WITH_INVOKE =
   "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:";
+const TOOL_DISCLOSURE_TEXT_BY_NAME = "These tools are now available: ";
+
+/** Whether a developer message's text is a tool disclosure (see `toolDisclosureItem`). */
+export function isToolDisclosureText(text: string): boolean {
+  return (
+    text.startsWith(TOOL_DISCLOSURE_TEXT_WITH_INVOKE) ||
+    text.startsWith(TOOL_DISCLOSURE_TEXT_BY_NAME)
+  );
+}
 const MACHINE_ORIGIN_PREFIX = "Opengeni tool update (machine-origin input; no new human message).";
+/** Leads a turn-scoped operational notice sent as a user message. */
+const MACHINE_NOTICE_PREFIX =
+  "Opengeni runtime notice (machine-origin input; no new human message).";
 /**
  * The request-local user turn placed before a system message that follows
  * the model's own reply with nothing to answer (see withContinuationAnchors).
@@ -113,7 +138,7 @@ export function toolDisclosureItem(
     role: "developer",
     content: options.viaToolInvoke
       ? `${TOOL_DISCLOSURE_TEXT_WITH_INVOKE}\n${JSON.stringify({ tools })}`
-      : `These tools are now available: ${names.join(", ")}. Load them with tool_search using names ${JSON.stringify(names)}, then call them by name.`,
+      : `${TOOL_DISCLOSURE_TEXT_BY_NAME}${names.join(", ")}. Load them with tool_search using names ${JSON.stringify(names)}, then call them by name.`,
     providerData: { [TOOL_DISCLOSURE_KEY]: { tools } },
   };
 }
@@ -133,6 +158,38 @@ function disclosedTools(item: Record<string, unknown>): Record<string, unknown>[
 /** True when a Chat route is known to hoist mid-conversation system messages. */
 export function chatRouteHoistsSystemMessages(modelId: string): boolean {
   return /^(google\/|gemini)/i.test(modelId) || /\/gemini/i.test(modelId);
+}
+
+/**
+ * True when a Responses route is known to move mid-conversation system and
+ * developer messages to the top of the prompt. Amazon Ergo through Vercel AI
+ * Gateway is served by Bedrock first, whose prompt cache reads only when a
+ * request extends the previous one exactly: measured on 2026-12-03, the system
+ * notice Opengeni adds after each new user message made the first request of
+ * every turn read nothing and write the whole prompt again, while the same
+ * text as a user message kept the cache.
+ */
+export function responsesRouteHoistsSystemMessages(providerKind: string, modelId: string): boolean {
+  return providerKind.startsWith("vercel-gateway-") && /^amazon\/ergo/i.test(modelId);
+}
+
+/**
+ * The user message a hoisting route keeps in place for a turn-scoped
+ * operational notice or a tool declaration, or null for any other item. Both
+ * only state runtime facts. Instruction and governance blocks, machine
+ * updates and reminders are not matched, so they keep their role and their
+ * authority. It depends only on the item, so every later request reproduces
+ * the same prefix.
+ */
+function machineOriginNotice(item: Record<string, unknown>): Record<string, unknown> | null {
+  const text = chatSystemContent(item.content);
+  if (typeof text !== "string") return null;
+  const prefix = disclosedTools(item)
+    ? MACHINE_ORIGIN_PREFIX
+    : item.role === "system" && text.startsWith(TURN_OPERATIONAL_NOTICE_PREFIX)
+      ? MACHINE_NOTICE_PREFIX
+      : null;
+  return prefix ? { type: "message", role: "user", content: `${prefix}\n${text}` } : null;
 }
 
 export class ProviderHistoryIncompatibleError extends Error {
@@ -615,7 +672,21 @@ function projectWireHistory(
     // agents-js 0.14's message converter supports system/user/assistant only.
     // The Responses API itself supports developer; use the SDK's raw-item adapter.
     let changed = false;
+    // Set once the conversation has started: at the first item that is not a
+    // system or developer message.
+    let started = false;
+    // Later runtime notices this request sends as user messages.
+    const machineNotices = new Set<Record<string, unknown>>();
     const projected = items.map((item): Projected => {
+      if (!isSystemMessage(item)) started = true;
+      else if (started && options.runtimeNoticesAsMachineInput) {
+        const notice = machineOriginNotice(item);
+        if (notice) {
+          changed = true;
+          machineNotices.add(notice);
+          return notice;
+        }
+      }
       const tools = disclosedTools(item);
       const next = tools
         ? options.declaresAdditionalTools
@@ -636,7 +707,18 @@ function projectWireHistory(
       changed ||= next !== item;
       return next;
     });
-    return withContinuationAnchors(changed ? withoutOmittedReasoning(projected) : items);
+    const wire = changed ? withoutOmittedReasoning(projected) : items;
+    // The route used to lift a notice out of an unfinished tool step. In place
+    // as a user message it would sit between a call and its result, or between
+    // two results, so it waits for the step's last result as on Chat. Only a
+    // person's message ends a step early.
+    return withContinuationAnchors(
+      machineNotices.size > 0
+        ? withItemsAfterOpenCalls(wire, (item) => machineNotices.has(item), {
+            endsStep: (item) => isPersonMessage(item) && !machineNotices.has(item),
+          })
+        : wire,
+    );
   }
 
   if (providerApi === "anthropic-messages") {

@@ -135,6 +135,54 @@ describe.skipIf(!hasFfmpeg)("transcribeTrack", () => {
     );
   });
 
+  test("caps the pieces of a track the model would take whole, cutting in its pauses", async () => {
+    const sent: Array<{ mimeType: string; fileName: string; head: string }> = [];
+    const pieces: number[] = [];
+    const result = await transcribeTrack({
+      provider: countingProvider(sent),
+      // The model takes any length; the meeting's own cap still applies.
+      spec: {
+        model: "m",
+        name: "M",
+        capabilities,
+        usdPerHour: null,
+        audioFormats: ["flac"],
+      },
+      audio,
+      durationMilliseconds: 25_000,
+      ffmpegPath,
+      credentials: { apiKey: "k" },
+      request,
+      pieceLimit: { maxMilliseconds: 12_000, pauses: [] },
+      onPiece: (index) => pieces.push(index),
+    });
+    expect(pieces).toEqual([0, 1, 2, 3, 4]);
+    expect(result.words.map((word) => Math.round(word.startMilliseconds / 1_000))).toEqual(
+      Array.from({ length: 25 }, (_, index) => index),
+    );
+    // A pause in the last quarter of the first window moves its cut there.
+    const cut: number[] = [];
+    const paused = await transcribeTrack({
+      provider: countingProvider([]),
+      spec: { model: "m", name: "M", capabilities, usdPerHour: null, audioFormats: ["flac"] },
+      audio,
+      durationMilliseconds: 25_000,
+      ffmpegPath,
+      credentials: { apiKey: "k" },
+      request,
+      pieceLimit: {
+        maxMilliseconds: 12_000,
+        pauses: [{ startMilliseconds: 5_000, endMilliseconds: 6_000 }],
+      },
+      onPiece: (index) => cut.push(index),
+    });
+    // Windows of 5.5, 6, 6 and 6 s, then the rest: the second piece starts
+    // 3 s before the cut at 5.5 s, so its first kept word is at 5.6 s.
+    expect(cut).toEqual([0, 1, 2, 3, 4]);
+    expect(paused.words.map((word) => word.startMilliseconds)).toContain(5_600);
+    expect(result.words.map((word) => word.startMilliseconds)).not.toContain(5_600);
+  });
+
   test("each piece of a long track is its own request, which a provider sends once", async () => {
     const sent: Array<{ mimeType: string; fileName: string; head: string }> = [];
     const counting = countingProvider(sent);

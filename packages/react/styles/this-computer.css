@@ -962,12 +962,55 @@
 .og-tc-card-foot > .og-tc-spinner {
   flex-shrink: 0;
 }
+/* Getting the app, one step at a time: why on its own line, then the step's
+   number above its text and its one button. */
+.og-tc-card-foot > p.og-tc-card-why {
+  flex-basis: 100%;
+}
+.og-tc-card-foot > p.og-tc-card-step {
+  flex-basis: 100%;
+  margin-bottom: -6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--og-color-fg-muted);
+}
+.og-tc-card-foot > a ~ a {
+  background: var(--og-color-surface-1);
+  border-color: var(--og-color-border);
+  color: var(--og-color-fg);
+}
+/* Back and the note for a colleague: quiet text actions under the step. */
+.og-tc-card-step-nav {
+  justify-content: flex-start;
+  gap: 6px 16px;
+  margin-top: -4px;
+}
+.og-tc-card-step-nav > p {
+  flex-basis: 100%;
+  color: var(--og-color-fg-muted);
+}
 @media (pointer: coarse) {
   .og-tc-button,
   .og-tc-card-foot > :is(button, a),
   .og-tc-card .og-tc-card-foot > :is(button, a) {
     min-height: 44px;
   }
+}
+.og-tc-card .og-tc-card-step-nav > button {
+  width: auto;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--og-color-fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.og-tc-card .og-tc-card-step-nav > button:hover {
+  color: var(--og-color-fg);
 }
 @media (max-width: 420px) {
   .og-tc-body {

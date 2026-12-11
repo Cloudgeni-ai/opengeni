@@ -1,13 +1,14 @@
 import type { OpenGeniText } from "@opengeni/react/messages";
+import { withAlpha } from "./colors";
 
 /** What the composer's single trailing control does right now. */
-export type ComposerTrailingMode = "send" | "pause" | "resume" | "call" | "idle";
+export type ComposerTrailingMode = "send" | "stop" | "pause" | "resume" | "call" | "idle";
 
 /**
  * Send wins whenever there is something to send (a message to a running agent
- * joins the queue); otherwise resume a paused workstream or pause a running
- * one; an otherwise empty composer offers a call when the host has one, and
- * else shows a quiet, disabled send.
+ * joins the queue); otherwise resume a workstream paused elsewhere or stop a
+ * running one (Pause for a host without Stop); an otherwise empty composer
+ * offers a call when the host has one, and else shows a quiet, disabled send.
  */
 export function composerTrailingMode(input: {
   value: string;
@@ -16,10 +17,12 @@ export function composerTrailingMode(input: {
   running?: boolean | undefined;
   canResume: boolean;
   canPause: boolean;
+  canStop?: boolean | undefined;
   canCall: boolean;
 }): ComposerTrailingMode {
   if (input.value.trim().length > 0 || input.canSend) return "send";
   if (input.paused && input.canResume) return "resume";
+  if (input.running && input.canStop) return "stop";
   if (input.running && input.canPause) return "pause";
   return input.canCall ? "call" : "idle";
 }
@@ -52,18 +55,21 @@ export function nativeLoadingPhrases(
 }
 
 /**
- * Selection colors for a text field. Android paints `selectionColor` as the
- * highlight itself, behind the text, so it takes the translucent
- * `text-selection` token while the caret and handles keep the solid accent.
- * iOS derives the caret and highlight from one tint, and a translucent tint
- * would fade the caret, so iOS uses the app's tint (system blue by default),
- * which is always visible.
+ * Caret and selection colors for a text field, from the theme's
+ * `text-selection` token (override it for a branded selection).
+ *
+ * Android paints `selectionColor` as the highlight itself, behind the text,
+ * so it takes the translucent token while the caret and handles keep the
+ * solid accent. iOS makes `selectionColor` the field's tint: the caret and
+ * handles draw it as given and the highlight is UIKit's own translucent wash
+ * of it. iOS therefore gets the token's color made opaque, so the caret stays
+ * solid and the highlight keeps the selection hue, never the grey accent.
  */
 export function textFieldSelectionColors(
   colors: { accent: string; "text-selection": string },
   os: string,
 ): { selectionColor?: string; cursorColor?: string; selectionHandleColor?: string } {
-  if (os !== "android") return {};
+  if (os !== "android") return { selectionColor: withAlpha(colors["text-selection"], 1) };
   return {
     selectionColor: colors["text-selection"],
     cursorColor: colors.accent,

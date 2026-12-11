@@ -24,6 +24,7 @@ describe("modelLevelsView", () => {
     const other = modelLevelsView(t, { ...base, model: "codex/small", effort: "medium" })!;
     expect(other.index).toBe(-1);
     expect(other.customLabel).toBe("Small · Medium");
+    expect(other.customParts).toEqual(["Small", "Medium"]);
     const effort = modelLevelsView(t, { ...base, model: "codex/everyday", effort: "low" })!;
     expect(effort.index).toBe(-1);
     expect(effort.customLabel).toBe("Everyday · Low");
@@ -97,5 +98,56 @@ describe("modelLevelChoice", () => {
       latencyMode: "ultrafast",
     });
     expect(modelLevelChoice(view, 5, false)).toBeNull();
+  });
+});
+
+describe('an "always" Ultrafast level', () => {
+  const always = [LEVELS[0]!, { ...LEVELS[1]!, ultrafast: "always" as const }];
+
+  test("looks like a plain level and matches at either speed", () => {
+    for (const latencyMode of ["standard", "ultrafast"] as const) {
+      const view = modelLevelsView(t, {
+        ...base,
+        levels: always,
+        model: "codex/deep",
+        effort: "high",
+        latencyMode,
+      })!;
+      expect(view.index).toBe(1);
+      expect(view.levels[1]!.ultrafastAvailable).toBe(false);
+      expect(view.levels[1]!.latencyMode).toBe("ultrafast");
+      expect(view.ultrafast).toBe(false);
+      expect(view.ultrafastCost).toBeNull();
+    }
+  });
+
+  test("choosing it runs Ultrafast, with or without the gesture", () => {
+    const view = modelLevelsView(t, {
+      ...base,
+      levels: always,
+      model: "codex/everyday",
+      effort: "high",
+    })!;
+    expect(modelLevelChoice(view, 1, false)).toEqual({
+      model: "codex/deep",
+      effort: "high",
+      latencyMode: "ultrafast",
+    });
+    expect(modelLevelChoice(view, 1, true)?.latencyMode).toBe("ultrafast");
+    expect(modelLevelChoice(view, 0, false)?.latencyMode).toBe("standard");
+  });
+
+  test("runs at standard speed when its model can't run Ultrafast", () => {
+    const view = modelLevelsView(t, {
+      ...base,
+      levels: [{ ...LEVELS[0]!, ultrafast: "always" }],
+      model: "codex/everyday",
+      effort: "high",
+      latencyMode: "ultrafast",
+    })!;
+    expect(view.index).toBe(0);
+    expect(view.levels[0]!.latencyMode).toBe("standard");
+    expect(view.levels[0]!.ultrafastAvailable).toBe(false);
+    expect(modelLevelChoice(view, 0, false)?.latencyMode).toBe("standard");
   });
 });

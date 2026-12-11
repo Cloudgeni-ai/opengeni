@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { applyClaudeCodeIdentity } from "./claude-code-identity";
 import { AnthropicRequestError } from "./anthropic-request-error";
 import { bedrockFetch } from "./bedrock";
-import { isCompactionSummary } from "./context-compaction";
+import { isCompactionSummary, isSessionContextSnapshot } from "./context-compaction";
 import {
   ANTHROPIC_IMAGE_MAX_ENCODED_BYTES,
   ANTHROPIC_REQUEST_MAX_BYTES,
@@ -67,6 +67,22 @@ export const ANTHROPIC_PAUSE_TURN_MAX_REQUESTS = 8;
 
 export class AnthropicProtocolError extends Error {
   readonly code = "anthropic_protocol_error";
+  /** What the response held (stop reason, block types), never its content. */
+  readonly detail: string | undefined;
+  readonly requestId: string | undefined;
+  constructor(message: string, diagnostic: { detail?: string; requestId?: string } = {}) {
+    super(message);
+    this.detail = diagnostic.detail;
+    this.requestId = diagnostic.requestId;
+  }
+}
+
+/** A completed response's shape for a failure detail: its stop reason and block types. */
+function anthropicResponseShape(message: Json): string {
+  const blocks = Array.isArray(message.content)
+    ? (message.content as Json[]).map((block) => String(block?.type))
+    : [];
+  return `stop_reason ${String(message.stop_reason)}; blocks ${blocks.join(", ") || "none"}`;
 }
 
 /**
@@ -153,7 +169,10 @@ export function isAnthropicApiKeyCreditRefusal(error: unknown): boolean {
 export const ANTHROPIC_API_KEYS_OUT_OF_CREDITS = "anthropic_api_keys_out_of_credits";
 
 type AnthropicApiKeyRefusalReporter = (providerId: string, keyId: string) => void;
-const apiKeyRefusalReporters = new AsyncLocalStorage<AnthropicApiKeyRefusalReporter>();
+const apiKeyObservers = new AsyncLocalStorage<{
+  refused: AnthropicApiKeyRefusalReporter;
+  accepted?: AnthropicApiKeyRefusalReporter;
+}>();
 
 /**
  * Runs `run` with `report` told of each pooled Anthropic API key that runs
@@ -162,8 +181,9 @@ const apiKeyRefusalReporters = new AsyncLocalStorage<AnthropicApiKeyRefusalRepor
 export function withAnthropicApiKeyRefusals<T>(
   report: AnthropicApiKeyRefusalReporter,
   run: () => Promise<T>,
+  accepted?: AnthropicApiKeyRefusalReporter,
 ): Promise<T> {
-  return apiKeyRefusalReporters.run(report, run);
+  return apiKeyObservers.run({ refused: report, ...(accepted ? { accepted } : {}) }, run);
 }
 
 /** Preserve documented spend proof, without retaining an arbitrary error body. */
@@ -211,63 +231,142 @@ const REASONING_REPLAY_REJECTION =
  * names. Tools are left out: loading a tool changes them between requests of
  * one turn. Earlier messages change only through compaction, which resets the
  * prefix explicitly. Any other refusal is caught by the one retry. A digest
- * keeps credentials and prompt text out of stored history.
+ * keeps credentials and prompt text out of stored history. A prefix-bound
+ * model's binding keeps the system prompt as its own last part, so a later
+ * request can tell a block issued under another system prompt of the same
+ * model and account (which Claude's `drop_block` covers) from one issued
+ * under another model or account (which Claude refuses).
  */
 export function claudeReplayScope(
   request: Pick<ModelRequest, "systemInstructions">,
   model: string,
   provider: ClaudeRequestProvider,
 ): string {
-  const binding = createHash("sha256")
-    .update(provider.baseUrl ?? "https://api.anthropic.com/v1")
-    .update("\0")
-    .update(anthropicSearchAccountScope(provider) ?? `provider:${provider.id}`);
-  if (claudeNativeModelProfile(model)?.prefixBoundThinking)
-    binding.update("\0").update(request.systemInstructions ?? "");
-  return `claude:${model}:${binding.digest("base64url").slice(0, 22)}`;
+  const account = claudeAccountScope(model, provider);
+  return claudeNativeModelProfile(model)?.prefixBoundThinking
+    ? `${account}:${digest22(createHash("sha256").update(request.systemInstructions ?? ""))}`
+    : account;
+}
+
+/** The model, platform and account part of `claudeReplayScope`. */
+function claudeAccountScope(model: string, provider: ClaudeRequestProvider): string {
+  return `claude:${model}:${digest22(accountBinding(provider))}`;
 }
 
 /**
- * Signed thinking in earlier turns goes back natively only under the binding
- * it was issued with (`claudeReplayScope`); elsewhere it is left out of the
- * request, which is what Claude itself does with a block whose binding no
- * longer matches (`drop_block`). It is never resent as readable text: Claude's
- * own reasoning shown back to it as assistant text in a later turn can trip
- * Claude's safety systems, which refuse the whole request and every retry of
- * it (a turn "blocked by Claude's safety systems"). The turn
- * boundary is the one Claude sees: the last user message that is not only
- * tool results (a machine-origin continuation has its own). The reply in
- * progress keeps its thinking native whatever binding it records: the system
- * prompt can legitimately differ between requests of one turn (a one-shot
- * directive on its first request), Claude accepts that, and text in place of
- * leaving out the turn's thinking would turn thinking off for the rest of the
- * turn. A refusal is still caught by the retry. (That Claude accepts the reply in
- * progress under a changed system prompt is inferred from production, not
- * documented; if it is wrong, the cost is one refusal and retry.) Claude binds
- * every block to the prefix before it, so once a block of an earlier turn
- * is left out, the later blocks of that turn are too.
+ * The single-digest binding recorded before the system prompt became its own
+ * part, still matched so blocks recorded under it keep rendering as before.
  */
-function omitEarlierThinkingUnderOtherBinding(
+function legacyClaudeReplayScope(
+  request: Pick<ModelRequest, "systemInstructions">,
+  model: string,
+  provider: ClaudeRequestProvider,
+): string | undefined {
+  if (!claudeNativeModelProfile(model)?.prefixBoundThinking) return undefined;
+  const binding = accountBinding(provider)
+    .update("\0")
+    .update(request.systemInstructions ?? "");
+  return `claude:${model}:${digest22(binding)}`;
+}
+
+function accountBinding(provider: ClaudeRequestProvider) {
+  return createHash("sha256")
+    .update(provider.baseUrl ?? "https://api.anthropic.com/v1")
+    .update("\0")
+    .update(anthropicSearchAccountScope(provider) ?? `provider:${provider.id}`);
+}
+
+function digest22(hash: ReturnType<typeof createHash>): string {
+  return hash.digest("base64url").slice(0, 22);
+}
+
+/**
+ * Whether Claude itself receives `drop_block` as sent: Claude's own API does
+ * (production reports the blocks it drops); a gateway may strip it, and
+ * Bedrock may refuse its beta, so neither is counted on.
+ */
+function honorsDropBlock(provider: ClaudeRequestProvider): boolean {
+  if (provider.bedrock) return false;
+  try {
+    return new URL(provider.baseUrl ?? "https://api.anthropic.com/v1").host === "api.anthropic.com";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a request carries Claude's `drop_block` (see `prepare`): a
+ * prefix-bound model's request that thinks, or that holds a reset prefix
+ * without forcing a tool.
+ */
+function claudeDropsStaleThinking(
+  model: string,
+  request: { thinking: boolean; resetsPrefix: boolean; forcesTool: boolean },
+): boolean {
+  return (
+    claudeNativeModelProfile(model)?.prefixBoundThinking === true &&
+    (request.thinking || (request.resetsPrefix && !request.forcesTool))
+  );
+}
+
+/** A request whose history a compaction checkpoint replaced. */
+function resetsThinkingPrefix(request: Pick<ModelRequest, "input" | "modelSettings">): boolean {
+  return (
+    request.modelSettings.providerData?.opengeni_portable_compaction === true ||
+    (Array.isArray(request.input) && request.input.some(isCompactionSummary))
+  );
+}
+
+/**
+ * Which signed thinking goes back natively. The rule is append-stable: whether
+ * a block is sent depends only on the block, the messages before it and
+ * request-wide settings that reset the cached prefix anyway (model, account,
+ * system prompt, thinking mode, a compaction summary), never on messages after
+ * it. So appending a message (a new user turn, a machine continuation, a
+ * checkpoint's prompt) never changes how an earlier request's history renders.
+ *
+ * A block goes back natively when it was issued under this request's binding
+ * (`claudeReplayScope`), or under another system prompt of the same model and
+ * account while the request carries Claude's `drop_block`: Claude itself then
+ * leaves out a block whose prefix no longer matches, keeps it when it does,
+ * and the prefix stays what the earlier request sent. Otherwise (another model
+ * or account, which Claude refuses, or another system prompt without
+ * `drop_block`) the block is left out, wherever it sits. Claude binds every
+ * block to the prefix before it, so once a block of a turn is left out, the
+ * later blocks of that turn are too; a user message that is not only tool
+ * results starts the next turn. A refusal is still caught by the retry.
+ *
+ * Thinking is never resent as readable text: Claude's own reasoning shown
+ * back to it as assistant text can trip Claude's safety systems, which refuse
+ * the whole request and every retry of it (a turn "blocked by Claude's safety
+ * systems"). Native blocks do not: Claude reads or drops them itself.
+ */
+function omitThinkingUnderOtherBinding(
   messages: Message[],
   origins: ReadonlyMap<string, string>,
-  scope: string,
+  binding: {
+    scope: string;
+    legacyScope: string | undefined;
+    /** Set when the request carries `drop_block`: this model and account's scope. */
+    dropsStaleBlocksFor: string | undefined;
+  },
 ): void {
   if (!origins.size) return;
-  let turnStart = -1;
-  const opensTurn = (message: Message) =>
-    message.role === "user" && message.content.some((block) => block.type !== "tool_result");
-  messages.forEach((message, index) => {
-    if (opensTurn(message)) turnStart = index;
-  });
+  const native = (origin: string | undefined) =>
+    origin === undefined ||
+    origin === binding.scope ||
+    origin === binding.legacyScope ||
+    (binding.dropsStaleBlocksFor !== undefined &&
+      origin.startsWith(`${binding.dropsStaleBlocksFor}:`));
   let omitted = false;
-  for (const message of messages.slice(0, Math.max(turnStart, 0))) {
-    if (opensTurn(message)) omitted = false;
+  for (const message of messages) {
+    if (message.role === "user" && message.content.some((block) => block.type !== "tool_result"))
+      omitted = false;
     if (message.role !== "assistant") continue;
     message.content = message.content.filter((block) => {
       const fingerprint = claudeThinkingFingerprint(block);
       if (!fingerprint) return true;
-      const origin = origins.get(fingerprint);
-      if (!omitted && (origin === undefined || origin === scope)) return true;
+      if (!omitted && native(origins.get(fingerprint))) return true;
       omitted = true;
       return false;
     });
@@ -392,6 +491,18 @@ function withReplayTransformations(message: Json, response: Response): Json {
   };
 }
 
+/**
+ * Amazon Bedrock refuses a model the AWS account has no access to (or that
+ * the deployment's AWS identity may not invoke) with HTTP 403. AWS
+ * credentials it does not accept come back as 401, or as a 403 whose error is
+ * an authentication error (expired token, unrecognized client, bad
+ * signature).
+ */
+const BEDROCK_PERMISSION_DENIED =
+  "Amazon Bedrock denied this request (HTTP 403). Check that the AWS account has access to this model in Amazon Bedrock and that the deployment's AWS identity may invoke it.";
+const BEDROCK_UNAUTHENTICATED =
+  "Amazon Bedrock rejected the deployment's AWS credentials. Renew or replace the credentials the API and worker run with.";
+
 /** Closed provider rejections carry authored copy, never arbitrary response text. */
 export class AnthropicProviderRejection extends Error {
   readonly name = "AnthropicProviderRejection";
@@ -406,15 +517,24 @@ export class AnthropicProviderRejection extends Error {
     readonly headers: Record<string, string> = {},
     /** A subscription HTTP permission error, before any stream, with no recognized narrower scope. */
     readonly subscriptionHttpPermissionRefusal = false,
+    /**
+     * Amazon Bedrock answered: there is no connected Claude account to check.
+     * `credentials` when it refused the AWS credentials rather than the model.
+     */
+    bedrock: false | "denied" | "credentials" = false,
   ) {
     super(
-      code === "anthropic_model_access_suspended"
-        ? suspendedUntil
-          ? `Claude suspended access to this model for the connected account until ${suspendedUntil.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}. Try again after that time.`
-          : "Claude suspended access to this model for the connected account. Signing in again will not lift this restriction."
-        : code === "content_policy_violation"
-          ? "Claude blocked this request through its safety systems. Automatic retries stopped."
-          : "Claude denied this request (HTTP 403). Check the connected account's permissions.",
+      bedrock && code === "anthropic_permission_denied"
+        ? bedrock === "credentials"
+          ? BEDROCK_UNAUTHENTICATED
+          : BEDROCK_PERMISSION_DENIED
+        : code === "anthropic_model_access_suspended"
+          ? suspendedUntil
+            ? `Claude suspended access to this model for the connected account until ${suspendedUntil.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}. Try again after that time.`
+            : "Claude suspended access to this model for the connected account. Signing in again will not lift this restriction."
+          : code === "content_policy_violation"
+            ? "Claude blocked this request through its safety systems. Automatic retries stopped."
+            : "Claude denied this request (HTTP 403). Check the connected account's permissions.",
     );
   }
 }
@@ -439,6 +559,7 @@ function providerRejection(
   detail: unknown,
   responseHeaders: Headers,
   subscriptionHttpResponse = false,
+  bedrock = false,
 ): AnthropicProviderRejection | undefined {
   if (status !== 403) return undefined;
   const requestId = responseHeaders.get("request-id") ?? undefined;
@@ -462,6 +583,7 @@ function providerRejection(
     undefined,
     headers,
     subscriptionHttpResponse && error.type === "permission_error",
+    bedrock ? (error.type === "authentication_error" ? "credentials" : "denied") : false,
   );
 }
 
@@ -599,7 +721,7 @@ function contentBlocks(
     // History recorded while progress updates became assistant messages keeps
     // Claude's own signed thinking block on the message. It goes back exactly
     // as received, never as the summary text it was shown as.
-    // One this provider refused is left out (see omitEarlierThinkingUnderOtherBinding).
+    // One this provider refused is left out (see omitThinkingUnderOtherBinding).
     const signed = options.assistant ? block.providerData?.anthropic?.block : undefined;
     if (signed?.type === "thinking") {
       if (!options.isRefusedThinking?.(claudeThinkingFingerprint(signed)))
@@ -753,7 +875,7 @@ export function anthropicMessages(
         const block = item.providerData?.anthropic?.block;
         if (block) {
           // Claude's own thinking this provider refused is left out, never
-          // resent as readable text (see omitEarlierThinkingUnderOtherBinding).
+          // resent as readable text (see omitThinkingUnderOtherBinding).
           if (!options.isRefusedThinking?.(claudeThinkingFingerprint(object(block))))
             append("assistant", [structuredClone(object(block))]);
         } else if (item.content?.length) append("assistant", contentBlocks(item.content));
@@ -918,15 +1040,23 @@ function withoutUncontinuableSearches(messages: Message[]): void {
 }
 
 /**
- * Compaction retains user/system inputs but removes their intervening assistant
- * replies. Anthropic's system beta requires a system message after a user and
- * before an assistant (or at the end), not user -> system -> user. Coalesce each
- * user phase and its system blocks at that boundary, retaining their own roles,
- * exact content and relative order. A machine-only continuation after an
- * assistant needs a request-local input anchor; it is not a new human message.
- * Never move a system across an assistant.
+ * Leads system blocks a model without mid-conversation system messages
+ * receives inside the user turn instead.
  */
-function placeConversationSystems(messages: Message[]): Message[] {
+export const FOLDED_SYSTEM_TEXT =
+  "Opengeni system message (machine-origin input; no new human message).";
+
+/**
+ * Compaction retains user/system inputs but removes their intervening assistant
+ * replies. Anthropic's mid-conversation system messages must follow a user and
+ * precede an assistant (or end the request), not user -> system -> user.
+ * Coalesce each user phase and its system blocks at that boundary, retaining
+ * their own roles, exact content and relative order. A machine-only
+ * continuation after an assistant needs a request-local input anchor; it is
+ * not a new human message. Never move a system across an assistant.
+ */
+function placeConversationSystems(messages: Message[], systemRole: boolean): Message[] {
+  if (!systemRole) return foldConversationSystems(messages);
   const result: Message[] = [];
   let systems: Json[] = [];
   const flush = () => {
@@ -953,8 +1083,45 @@ function placeConversationSystems(messages: Message[]): Message[] {
   return result;
 }
 
+/**
+ * A model without mid-conversation system messages (Claude 4.x before Opus
+ * 4.8, Sonnet 5, and any model Opengeni has no profile for) refuses the whole
+ * request with HTTP 400 on every platform. There each system message becomes
+ * user content where it arrived, after a fixed lead-in; tool results still
+ * open their user turn, so an update from inside a tool step follows that
+ * step's results. It depends only on the messages, so the next request
+ * extends the same prefix and keeps the prompt cache.
+ */
+function foldConversationSystems(messages: Message[]): Message[] {
+  const result: Message[] = [];
+  const add = (role: Message["role"], content: Json[]) => {
+    if (!content.length) return;
+    const previous = result.at(-1);
+    if (previous?.role === role) previous.content.push(...content);
+    else result.push({ role, content });
+  };
+  let systems: Json[] = [];
+  const folded = () => {
+    const content = systems.length ? [{ type: "text", text: FOLDED_SYSTEM_TEXT }, ...systems] : [];
+    systems = [];
+    return content;
+  };
+  for (const message of messages) {
+    if (message.role === "system") systems.push(...message.content);
+    else if (message.role === "user" && message.content.some((b) => b.type === "tool_result")) {
+      add("user", message.content);
+      add("user", folded());
+    } else {
+      add("user", folded());
+      add(message.role, message.content);
+    }
+  }
+  add("user", folded());
+  return result;
+}
+
 type ClaudeRequestProvider = Pick<ResolvedModelProvider, "anthropic"> &
-  Partial<Pick<ResolvedModelProvider, "kind" | "apiKey" | "id" | "baseUrl">>;
+  Partial<Pick<ResolvedModelProvider, "kind" | "apiKey" | "id" | "baseUrl" | "bedrock">>;
 
 export function buildAnthropicRequest(
   request: ModelRequest,
@@ -992,6 +1159,17 @@ export function buildAnthropicRequest(
       );
     return matches[0]![0];
   };
+  const requestedEffort = settings.reasoning?.effort;
+  // Preserve actual native levels; do not silently turn Extra into High.
+  const effort = requestedEffort === "minimal" ? "low" : requestedEffort;
+  const supportsThinking = profile ? profile.efforts.length > 0 : !managed;
+  // Anthropic forbids forced tool selection together with thinking.
+  const forcedTool =
+    Boolean(settings.toolChoice) &&
+    request.tools.length + request.handoffs.length > 0 &&
+    settings.toolChoice !== "auto" &&
+    settings.toolChoice !== "none";
+  const thinks = supportsThinking && Boolean(effort) && effort !== "none" && !forcedTool;
   // Signed thinking goes back natively only under the binding it was issued
   // with, and never once this provider refused it (opaque-reasoning-replay).
   const remembered = provider.id ? refusedOpaqueReasoning(provider.id) : undefined;
@@ -1014,16 +1192,35 @@ export function buildAnthropicRequest(
             isRefused?.(opaqueReasoningFingerprint(item)) === true,
         }) as ModelRequest["input"]);
   const webSearch = request.tools.some(isHostedWebSearchTool);
-  let messages = anthropicMessages(input, {
+  // The session context channels a chat starts with (Skill index, governance,
+  // personal instructions, workspace layout, agent instruction edits) belong
+  // in the top-level system field. Only those: any other leading system
+  // input, such as update batches a compaction kept, stays in the
+  // conversation where it was before the compaction, so the system field
+  // depends on the channels alone and a compaction that keeps them keeps the
+  // system field byte for byte.
+  const history = typeof input === "string" ? undefined : input;
+  const firstNonChannel = history
+    ? history.findIndex((item) => !isSessionContextSnapshot(item as Record<string, unknown>))
+    : 0;
+  const leadingChannels = history && firstNonChannel === -1 ? history.length : firstNonChannel;
+  const messageOptions = {
     // Plain history replays earlier searches as readable facts, never as
     // provider-encrypted results or citations into them.
     webSearch: webSearch && plainHistory !== true,
     accountScope: anthropicSearchAccountScope(provider),
     ...(isRefused ? { isRefusedThinking: isRefused } : {}),
-  });
+  };
+  const channels = history
+    ? anthropicMessages(history.slice(0, leadingChannels), messageOptions)
+    : [];
+  let messages = anthropicMessages(
+    history ? history.slice(leadingChannels) : input,
+    messageOptions,
+  );
   if (!messages.length) throw new AnthropicProtocolError("Claude requires at least one message");
   // A recorded session-independent prefix becomes its own block so it can
-  // carry a cache breakpoint (OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT).
+  // carry a cache breakpoint.
   const split =
     request.systemInstructions && provider.anthropic?.cacheTtl !== "off"
       ? splitStableSystemPromptPrefix(request.systemInstructions)
@@ -1037,16 +1234,24 @@ export function buildAnthropicRequest(
       ? ([{ type: "text", text: request.systemInstructions }] as Json[])
       : [];
   const stableSystem = split ? system[0] : undefined;
-  // Initial system/developer instructions belong in the top-level field. Later
-  // systems keep their authority within the same assistant-delimited phase.
-  while (messages[0]?.role === "system") system.push(...messages.shift()!.content);
-  if (!messages.length) throw new AnthropicProtocolError("Claude requires a conversation message");
-  messages = placeConversationSystems(messages);
-  omitEarlierThinkingUnderOtherBinding(
-    messages,
-    recordedThinkingOrigins(request.input),
-    claudeReplayScope(request, model, provider),
-  );
+  for (const channel of channels) system.push(...channel.content);
+  if (!messages.some((message) => message.role !== "system"))
+    throw new AnthropicProtocolError("Claude requires a conversation message");
+  // Later systems keep their authority within the same assistant-delimited phase.
+  messages = placeConversationSystems(messages, profile?.conversationSystemMessages === true);
+  omitThinkingUnderOtherBinding(messages, recordedThinkingOrigins(request.input), {
+    scope: claudeReplayScope(request, model, provider),
+    legacyScope: legacyClaudeReplayScope(request, model, provider),
+    dropsStaleBlocksFor:
+      honorsDropBlock(provider) &&
+      claudeDropsStaleThinking(model, {
+        thinking: thinks,
+        resetsPrefix: resetsThinkingPrefix(request),
+        forcesTool: forcedTool,
+      })
+        ? claudeAccountScope(model, provider)
+        : undefined,
+  });
   // Plain history carries no thinking block of any kind, signed or not.
   if (plainHistory === true)
     for (const message of messages)
@@ -1132,13 +1337,7 @@ export function buildAnthropicRequest(
       ...(body.tool_choice ?? { type: "auto" }),
       disable_parallel_tool_use: true,
     };
-  const requestedEffort = settings.reasoning?.effort;
-  // Preserve actual native levels; do not silently turn Extra into High.
-  const effort = requestedEffort === "minimal" ? "low" : requestedEffort;
-  const supportsThinking = profile ? profile.efforts.length > 0 : !managed;
-  // Anthropic forbids forced tool selection together with thinking.
-  const forcedTool = body.tool_choice?.type === "any" || body.tool_choice?.type === "tool";
-  if (supportsThinking && effort && effort !== "none" && !forcedTool) {
+  if (thinks && effort) {
     if (profile && !profile.efforts.includes(effort))
       throw new AnthropicProtocolError(
         "The selected Claude model does not support this reasoning effort",
@@ -1381,8 +1580,17 @@ export function anthropicResponse(
         if (callIds.has(block.id))
           throw new AnthropicProtocolError("Duplicate Claude response tool call ID");
         callIds.add(text(block.id, "tool ID"));
-        if (message.stop_reason !== "tool_use")
-          throw new AnthropicProtocolError("Claude tool call did not finish with tool_use");
+        // Claude's stop reason does not always agree with its content: a
+        // complete tool call can come with end_turn. The completed call
+        // decides, as it does for Claude's own clients; its result must follow
+        // in the next request either way. Only an output-limit stop (its input
+        // may be cut short) or a pause (which never leaves a client call
+        // waiting) refuses a call.
+        if (message.stop_reason === "max_tokens" || message.stop_reason === "pause_turn")
+          throw new AnthropicProtocolError("Claude tool call did not finish with tool_use", {
+            detail: anthropicResponseShape(message),
+            ...(requestId ? { requestId } : {}),
+          });
         output.push({
           type: "function_call",
           id,
@@ -1439,8 +1647,9 @@ export function anthropicResponse(
         throw new AnthropicProtocolError(`Unsupported Claude response block: ${block.type}`);
     }
   }
-  if (message.stop_reason === "tool_use" && callIds.size === 0)
-    throw new AnthropicProtocolError("Claude tool_use stop has no tool calls");
+  // The opposite disagreement (tool_use with no call) is an ordinary reply;
+  // with nothing in it, the contentless-response guard handles it.
+  const stopReasonMismatch = (message.stop_reason === "tool_use") !== callIds.size > 0;
   const droppedThinking = thinkingDropCounts(message.input_transformations);
   const webSearchRequests = message.usage?.server_tool_use?.web_search_requests;
   return {
@@ -1451,6 +1660,7 @@ export function anthropicResponse(
     providerData: {
       anthropic: {
         stopReason: message.stop_reason,
+        ...(stopReasonMismatch ? { stopReasonMismatch: true } : {}),
         usage: message.usage,
         ...(droppedThinking ? { thinkingBlocksDropped: droppedThinking } : {}),
         ...(typeof webSearchRequests === "number" && webSearchRequests > 0
@@ -1529,8 +1739,13 @@ export class AnthropicMessagesModel implements Model {
   private refusedForCredits(apiKeyId: string | undefined, error: unknown): boolean {
     if (apiKeyId === undefined || !isAnthropicApiKeyCreditRefusal(error)) return false;
     this.refusedApiKeys.add(apiKeyId);
-    apiKeyRefusalReporters.getStore()?.(this.provider.id, apiKeyId);
+    apiKeyObservers.getStore()?.refused(this.provider.id, apiKeyId);
     return true;
+  }
+
+  private acceptedApiKey(response: Response): void {
+    const keyId = this.responseApiKeys.get(response);
+    if (keyId !== undefined) apiKeyObservers.getStore()?.accepted?.(this.provider.id, keyId);
   }
 
   /** Project inline images only; never fetch arbitrary URLs or edit stored history. */
@@ -1635,14 +1850,12 @@ export class AnthropicMessagesModel implements Model {
     // Where drop_block is unavailable (a gateway that strips it) or does not
     // apply (another model, account or platform), our own replay policy still
     // keeps every request valid (opaque-reasoning-replay).
-    const resetsPrefix =
-      projection.resized ||
-      request.modelSettings.providerData?.opengeni_portable_compaction === true ||
-      (Array.isArray(request.input) && request.input.some(isCompactionSummary));
-    const forcesTool = body.tool_choice?.type === "any" || body.tool_choice?.type === "tool";
     if (
-      claudeNativeModelProfile(this.model)?.prefixBoundThinking &&
-      (Boolean(body.thinking) || (resetsPrefix && !forcesTool))
+      claudeDropsStaleThinking(this.model, {
+        thinking: Boolean(body.thinking),
+        resetsPrefix: projection.resized || resetsThinkingPrefix(request),
+        forcesTool: body.tool_choice?.type === "any" || body.tool_choice?.type === "tool",
+      })
     ) {
       body.thinking = {
         type: "adaptive",
@@ -1825,6 +2038,7 @@ export class AnthropicMessagesModel implements Model {
         providerError,
         response.headers,
         this.provider.anthropic?.auth === "oauth",
+        Boolean(this.provider.bedrock),
       );
       if (rejection) throw rejection;
       // An organization admin can switch Claude's web search off; the request
@@ -1837,7 +2051,9 @@ export class AnthropicMessagesModel implements Model {
       const message = contextExceeded
         ? "Claude context window exceeded"
         : response.status === 401
-          ? "Claude credentials expired or were revoked. Replace the key or setup token in Models."
+          ? this.provider.bedrock
+            ? BEDROCK_UNAUTHENTICATED
+            : "Claude credentials expired or were revoked. Replace the key or setup token in Models."
           : webSearchDisabled
             ? "Web search is turned off for this Claude organization. An admin can turn it on in the Claude Console, or web search can be turned off in the workspace's model settings."
             : "Claude request failed (HTTP " + response.status + ")";
@@ -1887,6 +2103,7 @@ export class AnthropicMessagesModel implements Model {
       const message = withReplayTransformations(object(await response.json()), response);
       if (message.stop_reason === "refusal")
         throw new AnthropicProviderRejection("content_policy_violation", 200, requestId);
+      this.acceptedApiKey(response);
       merged = mergePausedMessage(merged, message);
       if (message.stop_reason !== "pause_turn") break;
       assertPauseContinuationAllowed(continuation);
@@ -2055,7 +2272,13 @@ export class AnthropicMessagesModel implements Model {
           typeof kind === "string" && Object.hasOwn(statuses, kind) ? statuses[kind] : undefined;
         const rejection =
           status !== undefined
-            ? providerRejection(status, event.error, response.headers)
+            ? providerRejection(
+                status,
+                event.error,
+                response.headers,
+                false,
+                Boolean(this.provider.bedrock),
+              )
             : undefined;
         if (rejection) throw rejection;
         const spendCode =
@@ -2207,6 +2430,7 @@ export class AnthropicMessagesModel implements Model {
           message.content = [...blocks.entries()]
             .sort(([a], [b]) => a - b)
             .map(([, state]) => state.block);
+          this.acceptedApiKey(response);
           return {
             message: withReplayTransformations(message, response),
             requestId: response.headers.get("request-id") ?? undefined,

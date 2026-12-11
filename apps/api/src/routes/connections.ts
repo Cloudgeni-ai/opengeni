@@ -4,6 +4,8 @@ import {
 } from "../integrations/oauth-browser-binding";
 import { createHash, createHmac } from "node:crypto";
 import {
+  assertCompatibleModelBaseUrlAllowed,
+  assertCompatibleModelCredentialAllowed,
   authorizationHoldsOrganizationAdministration,
   discoverCompatibleModelReasoning,
   verifyDirectModelAccess,
@@ -29,6 +31,8 @@ import {
   type WorkspaceProviderApiKeyConnectionKind,
   getConnectionCreationResult,
   ConnectionCreateIdempotencyError,
+  ownConnectionOAuthClient,
+  storedOAuthClientValues,
 } from "@opengeni/db";
 import { sql } from "drizzle-orm";
 import { assertOrganizationIntegrationAllowed } from "@opengeni/contracts";
@@ -64,6 +68,7 @@ import {
 import {
   API_INTEGRATION_OAUTH_CREDENTIAL_ROLE,
   ApiIntegrationOAuthStartRequest,
+  COMPATIBLE_MODEL_NO_API_KEY,
   DirectModelProviderMetadata,
   directModelBaseUrl,
   ConnectionResponse,
@@ -141,7 +146,7 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { ConnectionMetadata as ConnectionMetadataRecord } from "@opengeni/contracts";
 import { KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE } from "@opengeni/contracts/knowledge-source-sync-retirement";
-import { pinnedFetch } from "@opengeni/network";
+import { modelEndpointFetch } from "@opengeni/network";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import {
@@ -187,6 +192,10 @@ import {
 } from "@opengeni/contracts";
 import { readSignedState } from "@opengeni/github";
 import { oauthStateTtlMs, requireIntegrationsStateSecret } from "../integrations/oauth-client";
+import {
+  isOAuthStateReferenceFor,
+  resolveOAuthStateReference,
+} from "../integrations/oauth-state-reference";
 import { withAccountIdentityState } from "../integrations/oauth-account-identity";
 import { parseRequestBody, parseRequestJson, requestValidationError } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
@@ -314,6 +323,23 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     ) {
       const config = DirectModelProviderMetadata.safeParse(payload.metadata?.directModelProvider);
       const domain = config.success ? new URL(directModelBaseUrl(config.data)).hostname : null;
+      // The no-key marker is reserved: a person can't enter it as an endpoint's key.
+      if (
+        config.success &&
+        config.data.provider === "openai_compatible" &&
+        typeof payload.credential.apiKey === "string" &&
+        payload.credential.apiKey.trim() === COMPATIBLE_MODEL_NO_API_KEY
+      )
+        throw new HTTPException(422, { message: "Enter the key your endpoint gave you" });
+      // An OpenAI-compatible endpoint can need no key (a local model server):
+      // it then stores the no-key marker and its requests carry no Authorization.
+      if (
+        config.success &&
+        config.data.provider === "openai_compatible" &&
+        (payload.credential.apiKey === undefined ||
+          (typeof payload.credential.apiKey === "string" && !payload.credential.apiKey.trim()))
+      )
+        payload.credential = { ...payload.credential, apiKey: COMPATIBLE_MODEL_NO_API_KEY };
       if (
         !config.success ||
         payload.subjectId !== null ||
@@ -327,22 +353,24 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       ) {
         throw new HTTPException(422, {
           message:
-            "Invalid model connection: provide a key, a model, and the provider’s endpoint (an official OpenAI or Azure OpenAI endpoint, or a public HTTPS base URL for an OpenAI-compatible API)",
+            "Invalid model connection: provide a model, the provider’s endpoint (an official OpenAI or Azure OpenAI endpoint, or the base URL of an OpenAI-compatible API) and its key (optional for an OpenAI-compatible API)",
         });
       }
-      payload.metadata = { ...payload.metadata, directModelProvider: config.data };
       // A direct model key is always workspace-owned: refuse before calling the provider.
       requireWorkspaceIntegrationAdministration(grant);
+      if (config.data.provider === "openai_compatible") {
+        assertCompatibleModelBaseUrlAllowed(directModelBaseUrl(config.data), settings);
+        // Vertex AI signs in as a Google service account; nothing else does.
+        assertCompatibleModelCredentialAllowed(
+          directModelBaseUrl(config.data),
+          payload.credential.apiKey as string,
+        );
+      }
+      payload.metadata = { ...payload.metadata, directModelProvider: config.data };
       if (payload.verifyModelAccess) {
         const modelFetch =
           deps.directModelFetch ??
-          (config.data.provider === "openai_compatible"
-            ? (((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-                pinnedFetch(input as string | URL | Request, init, settings, {
-                  label: "Model endpoint",
-                  requireHttpsOutsideLocalTest: true,
-                })) as typeof fetch)
-            : undefined);
+          (config.data.provider === "openai_compatible" ? modelEndpointFetch(settings) : undefined);
         const { reportedModel } = await verifyDirectModelAccess(
           config.data,
           payload.credential.apiKey as string,
@@ -488,6 +516,15 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             expiresAt: payload.expiresAt ? new Date(payload.expiresAt) : null,
             metadata: payload.metadata,
             ...(label ? { label } : {}),
+            // A credential saved here is the connection's own client: it never
+            // refreshes with a configured client (connection-oauth-client.ts).
+            ...(payload.kind === "oauth2"
+              ? {
+                  oauthClient: ownConnectionOAuthClient(
+                    storedOAuthClientValues(payload.credential, payload.metadata ?? {}),
+                  ),
+                }
+              : {}),
             createdBySubjectId: grant.subjectId,
             ...(directModelKey && detectedListPrice
               ? {
@@ -592,8 +629,11 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     let exactReturnUrl: string | undefined;
     let operation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
     let stage: SlackBotInstallCallbackFailureStage = "permission_check";
+    // What `state` stands for; Slack itself only ever sees the query's own.
+    let fullState = c.req.query("state");
     try {
-      state = readOpenGeniSlackInstallState(c.req.query("state"), settings);
+      fullState = await resolveOAuthStateReference(db, settings, c.req.query("state"));
+      state = readOpenGeniSlackInstallState(fullState, settings);
       if (state.connectAttemptId) {
         const stored = await getConnectAttempt(db, state, state.connectAttemptId);
         if (stored.attempt.providerId !== "slack-bot" || stored.attempt.ownership !== "workspace")
@@ -784,7 +824,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       // A provider refusal can arrive without state; report the refusal.
       const failure = state
         ? null
-        : oauthStateFailureReturn(settings, c.req.query("state"), {
+        : oauthStateFailureReturn(settings, fullState, {
             providerError: c.req.query("error"),
           });
       const reason = failure?.reason.startsWith("provider_")
@@ -927,7 +967,8 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       siblings.delete(connection.id);
     }
     const [projected] = projectConnectionsForBackends([connection, ...siblings.values()], backends);
-    return c.json(ConnectionResponse.parse({ connection: projected ?? connection }));
+    const [listed] = withAccountIdentityState([projected ?? connection]);
+    return c.json(ConnectionResponse.parse({ connection: listed }));
   });
 
   app.patch("/v1/workspaces/:workspaceId/connections/:connectionId", async (c) => {
@@ -1120,6 +1161,24 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
           if (existing && isPersonalGitHubConnection(existing)) {
             throw new HTTPException(422, {
               message: "use the dedicated personal GitHub reconnect flow to update this connection",
+            });
+          }
+          // Rows written by a verified connect flow change only through that
+          // flow (renames go above), as the incoming metadata checks require
+          // for new values.
+          if (existing && hasReservedPersonalGitHubMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the dedicated personal GitHub reconnect flow to update this connection",
+            });
+          }
+          if (existing && hasReservedFikenMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the verified Fiken connect flow to update this connection",
+            });
+          }
+          if (existing?.metadata.credentialRole === ONEPASSWORD_CREDENTIAL_ROLE) {
+            throw new HTTPException(422, {
+              message: "use the verified 1Password install flow to update this connection",
             });
           }
           if (existing) {
@@ -1338,7 +1397,19 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             ...(payload.kind !== undefined ? { kind: payload.kind } : {}),
             ...(payload.status !== undefined ? { status: payload.status } : {}),
             ...(payload.credential !== undefined && key
-              ? { credentialEncrypted: encryptCredentialBundle(key, payload.credential) }
+              ? {
+                  credentialEncrypted: encryptCredentialBundle(key, payload.credential),
+                  // A replaced credential is the connection's own client.
+                  oauthClient:
+                    (payload.kind ?? existing?.kind) === "oauth2"
+                      ? ownConnectionOAuthClient(
+                          storedOAuthClientValues(
+                            payload.credential,
+                            payload.metadata ?? existing?.metadata ?? {},
+                          ),
+                        )
+                      : null,
+                }
               : {}),
             ...(payload.grantedScopes !== undefined
               ? { grantedScopes: payload.grantedScopes }
@@ -1564,18 +1635,24 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       browser: await oauthCallbackBrowser(c, deps),
       requestUrl: c.req.url,
     };
-    const result = isApiIntegrationProviderOAuthState(input.state, deps.settings)
-      ? await completeApiIntegrationProviderOAuth(deps, input)
-      : await completeMcpOAuthCallback(
-          {
-            db,
-            settings,
-            observability,
-            oauthCallbackDeadlineMs: deps.oauthCallbackDeadlineMs,
-            mcpServerLogoStorage: deps.objectStorage,
-          },
-          input,
-        );
+    // Both flows return here. A reference names its flow, so this routes
+    // without reading the state back; the chosen flow resolves it inside its
+    // own deadline and failure handling. A full state from before references
+    // is told apart by its own signature and kind.
+    const result =
+      isOAuthStateReferenceFor(input.state, settings, "provider") ||
+      isApiIntegrationProviderOAuthState(input.state, settings)
+        ? await completeApiIntegrationProviderOAuth(deps, input)
+        : await completeMcpOAuthCallback(
+            {
+              db,
+              settings,
+              observability,
+              oauthCallbackDeadlineMs: deps.oauthCallbackDeadlineMs,
+              mcpServerLogoStorage: deps.objectStorage,
+            },
+            input,
+          );
     if ("exactReturn" in result && result.exactReturn)
       return new Response(null, { status: 302, headers: { Location: result.redirectTo } });
     const redirectTo = settings.webBaseUrl

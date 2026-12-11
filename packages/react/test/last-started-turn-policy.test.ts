@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   isLastStartedTurnPolicyEvent,
+  loadLastStartedTurnPolicy,
   withServingModel,
   type LastStartedTurnPolicy,
 } from "../src/hooks/use-last-started-turn-policy";
@@ -47,5 +48,49 @@ describe("SUB-FAIL-06 lease-backed header policy", () => {
     expect(withServingModel(preferred, undefined)).toBe(preferred);
     expect(withServingModel(preferred, null)).toBe(preferred);
     expect(withServingModel(null, serving)).toBeNull();
+  });
+
+  test("a cancelled read never issues or returns the model-account read", async () => {
+    const turn = {
+      id: "turn-2",
+      model: "codex/preferred",
+      reasoningEffort: "high",
+      latencyMode: "standard",
+    };
+    let accountReads = 0;
+    let releaseAccount: () => void = () => {};
+    const client = {
+      listTurns: async () => [turn],
+      getSessionModelAccount: async () => {
+        accountReads += 1;
+        await new Promise<void>((resolve) => {
+          releaseAccount = resolve;
+        });
+        return { serving } as never;
+      },
+    } as unknown as Parameters<typeof loadLastStartedTurnPolicy>[0];
+
+    // Cancelled before the model-account read: it is never sent.
+    const before = new AbortController();
+    before.abort();
+    await expect(
+      loadLastStartedTurnPolicy(client, "ws", "session", true, before.signal),
+    ).rejects.toThrow();
+    expect(accountReads).toBe(0);
+
+    // Cancelled while it is in flight: its answer is not returned.
+    const during = new AbortController();
+    const pending = loadLastStartedTurnPolicy(client, "ws", "session", true, during.signal);
+    await Bun.sleep(0);
+    expect(accountReads).toBe(1);
+    during.abort();
+    releaseAccount();
+    await expect(pending).rejects.toThrow();
+
+    // An uncancelled read projects the serving model.
+    const live = loadLastStartedTurnPolicy(client, "ws", "session", true);
+    await Bun.sleep(0);
+    releaseAccount();
+    expect((await live)?.model).toBe(serving.modelId);
   });
 });

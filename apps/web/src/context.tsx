@@ -1,5 +1,6 @@
 import { SiteToolConsentProvider } from "@opengeni/react/app/lib/site-tool-consent";
 import { AppContext } from "@opengeni/react/app/app-context";
+import { setImageProxyAvailable } from "@opengeni/react/app/lib/content-hosting";
 import {
   createSlackLinkPrepareController,
   useAppState,
@@ -20,12 +21,15 @@ import {
   rememberConsoleSignInStarted,
 } from "@/lib/console-sign-in";
 import { EXCEL_ADDIN_PATH } from "@/lib/excel-addin";
-import { leaveOnboardingPathWithoutPage } from "@/lib/onboarding-return";
+import {
+  leaveOnboardingPathWithoutPage,
+  useLeaveSignInPathWithoutPage,
+} from "@/lib/onboarding-return";
 import type { OnboardingDestination } from "@/components/onboarding/developer-setup-step";
 import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
 import { CheckIcon, LockIcon } from "lucide-react";
-import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import {
@@ -82,6 +86,7 @@ export {
 } from "@opengeni/react/app/app-state";
 import { desktopCapability } from "@opengeni/react/app/lib/desktop";
 import { passkeysNeedBrowser } from "@/lib/passkeys";
+import { AppearanceAccountSync } from "@/lib/appearance-account-sync";
 
 const AnalyticsManager = lazy(() =>
   import("@/components/analytics-consent").then((module) => ({
@@ -301,11 +306,32 @@ export function RootRouteComponent() {
     setCreditRequired,
     mutationBusy,
   } = useAppState(webAppStateHost, { bootstrapSuspended: isPublicDevHarness });
+  const managedSetupCodeRequired =
+    clientConfig?.auth.mode === "managedSession" && clientConfig.auth.setupCodeRequired === true;
+  const managedSignUpMicrosoftOnly =
+    clientConfig?.auth.mode === "managedSession" && clientConfig.auth.signUpMicrosoftOnly === true;
   // Keys the meeting recorder on the browser-accounts actor (see below).
   const [browserActorGeneration, handleRecordedBrowserActorTransition] = useBrowserActorGeneration(
     handleBrowserActorTransition,
   );
+  // Where the deployment turned server-side image fetching off, images from
+  // other sites are not requested at all: not through the image proxy, and on
+  // a page without one (the Vite dev server) not directly either. The API's
+  // own origin (files, logos) still loads.
+  const remoteImageFetch = clientConfig ? clientConfig.remoteImageFetch !== false : null;
+  useEffect(() => {
+    if (remoteImageFetch === null) return;
+    const apiOrigin = new URL(apiBaseUrl || window.location.origin, window.location.href).origin;
+    setImageProxyAvailable(remoteImageFetch, [apiOrigin]);
+  }, [remoteImageFetch]);
   const router = useRouter();
+  // Sign-in shows on whatever path a signed-out visitor opened. Once signed
+  // in, leave a path that has no page (a `/sign-in` link would otherwise end
+  // on Page not found); deep links and sign-in handoffs have pages and stay.
+  useLeaveSignInPathWithoutPage(router, {
+    signedOut: managedAuthRequired && !isPublicAuthRoute && authSession === null,
+    signedIn: managedAuthRequired && !isPublicAuthRoute && Boolean(authSession),
+  });
   // Onboarding shows on whatever path a signed-out visitor opened. Without a
   // destination of its own it finishes in place, so leave a path that has no
   // page first (a `/sign-in` link would otherwise end on Page not found).
@@ -375,8 +401,12 @@ export function RootRouteComponent() {
               search={window.location.search}
               invitation={organizationInvitationContinuation}
               emptySetRegistrationPanel={
-                clientConfig?.managedAuthSessionSetMode === "broker" ||
-                clientConfig?.managedAuthSessionSetMode === "dual" ? (
+                (clientConfig?.managedAuthSessionSetMode === "broker" ||
+                  clientConfig?.managedAuthSessionSetMode === "dual") &&
+                // With Microsoft-only sign-up, new accounts come from the
+                // sign-in window's Microsoft button; the email form here is
+                // only for the first account, made with the setup code.
+                (!managedSignUpMicrosoftOnly || managedSetupCodeRequired) ? (
                   <ManagedAuthPanel
                     initialMode="signup"
                     allowedModes={["signup"]}
@@ -384,6 +414,8 @@ export function RootRouteComponent() {
                     onSubmit={async (_mode, input) => await handleManagedSessionSetSignup(input)}
                     emailVerificationRequired={managedEmailVerificationRequired}
                     newSignupsEnabled={managedNewSignupsEnabled}
+                    setupCodeRequired={managedSetupCodeRequired}
+                    signUpMicrosoftOnly={managedSignUpMicrosoftOnly}
                     heedeo={
                       clientConfig?.auth.mode === "managedSession"
                         ? clientConfig.auth.heedeo
@@ -412,6 +444,8 @@ export function RootRouteComponent() {
                   onSubmit={handleManagedAuth}
                   emailVerificationRequired={managedEmailVerificationRequired}
                   newSignupsEnabled={managedNewSignupsEnabled}
+                  setupCodeRequired={managedSetupCodeRequired}
+                  signUpMicrosoftOnly={managedSignUpMicrosoftOnly}
                   heedeo={
                     clientConfig?.auth.mode === "managedSession"
                       ? clientConfig.auth.heedeo
@@ -446,6 +480,8 @@ export function RootRouteComponent() {
               onSubmit={handleManagedAuth}
               emailVerificationRequired={managedEmailVerificationRequired}
               newSignupsEnabled={managedNewSignupsEnabled}
+              setupCodeRequired={managedSetupCodeRequired}
+              signUpMicrosoftOnly={managedSignUpMicrosoftOnly}
               heedeo={
                 clientConfig?.auth.mode === "managedSession" ? clientConfig.auth.heedeo : undefined
               }
@@ -605,6 +641,14 @@ export function RootRouteComponent() {
       <SiteToolConsentProvider>
         <Outlet />
       </SiteToolConsentProvider>
+      {/* A signed-in person's appearance follows them to every device. */}
+      {managedAuthRequired && authSession ? (
+        <AppearanceAccountSync
+          key={authSession.user.id}
+          accountId={authSession.user.id}
+          client={client}
+        />
+      ) : null}
       {/* The dictation shortcut works in every app, so it records here, above
       the workspace pages: switching workspace never stops a dictation. */}
       {desktopCapability("dictation") ? (

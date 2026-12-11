@@ -18,10 +18,24 @@ import {
 } from "@opengeni/contracts/editable-artifacts";
 import {
   COMMITTED_TRANSACTION_PROTOCOL_VERSION,
+  EDITABLE_ARTIFACT_MATERIALIZATION_SOURCE_VERSIONS,
   SPREADSHEET_ARTIFACT_MODEL_SCHEMA_VERSION,
   SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION,
+  type EditableArtifactMaterializationSourceVersions,
 } from "@opengeni/contracts/editable-artifact-versions";
 
+import {
+  DocumentMaterializationError,
+  docxSemanticHash,
+  exportProjectedDocumentDocx,
+  projectNativeDocument,
+} from "./materializer-document";
+import {
+  PresentationMaterializationError,
+  exportProjectedPresentationPptx,
+  pptxSemanticHash,
+  projectNativePresentation,
+} from "./materializer-presentation";
 import { NativeSpreadsheetSession } from "./native";
 import { SpreadsheetXlsxCodec } from "./spreadsheet-xlsx-codec";
 import { Workbook, type SerializedWorkbook } from "./spreadsheet";
@@ -42,21 +56,63 @@ const MAX_OUTPUT_BYTES = 512 * 1024 * 1024;
 const MAX_PROJECTED_RECTANGLE_CELLS = 1_000_000;
 const VIEWPORT_EDGE = 128;
 const XLSX_CODEC_ID = "opengeni.xlsx";
+const DOCX_CODEC_ID = "opengeni.docx";
+const PPTX_CODEC_ID = "opengeni.pptx";
 const EMPTY_FONT_REGISTRY_HASH = sha256(bytes("opengeni:no-font-registry:v1"));
 const POLICY_HASH = sha256(bytes("opengeni:materializer:xlsx-native-projection:v2:dimensions"));
+
+export type EditableArtifactMaterializerModality = "spreadsheet" | "document" | "presentation";
+export type EditableArtifactMaterializerFormat = "xlsx" | "docx" | "pptx";
+export type EditableArtifactMaterializerCodecId =
+  | typeof XLSX_CODEC_ID
+  | typeof DOCX_CODEC_ID
+  | typeof PPTX_CODEC_ID;
+
+/**
+ * The one export codec per artifact type. The API derives the formats it
+ * offers from this table and the verified runtime's codec versions.
+ */
+export const EDITABLE_ARTIFACT_MATERIALIZER_CODECS = Object.freeze({
+  spreadsheet: Object.freeze({ format: "xlsx", codecId: XLSX_CODEC_ID }),
+  document: Object.freeze({ format: "docx", codecId: DOCX_CODEC_ID }),
+  presentation: Object.freeze({ format: "pptx", codecId: PPTX_CODEC_ID }),
+} as const satisfies Record<
+  EditableArtifactMaterializerModality,
+  Readonly<{
+    format: EditableArtifactMaterializerFormat;
+    codecId: EditableArtifactMaterializerCodecId;
+  }>
+>);
+
+export type EditableArtifactMaterializerModalityVersions =
+  EditableArtifactMaterializationSourceVersions;
+
+/** Current durable versions each modality's materialization input must carry. */
+export const EDITABLE_ARTIFACT_MATERIALIZER_MODALITY_VERSIONS =
+  EDITABLE_ARTIFACT_MATERIALIZATION_SOURCE_VERSIONS;
 
 export type EditableArtifactNativeMaterializerCapabilities = Readonly<{
   protocol: "OGAMC001";
   runtimeKind: "native";
   runtimeTarget: string;
   kernelVersion: string;
-  codecVersions: Readonly<Record<typeof XLSX_CODEC_ID, string>>;
+  codecVersions: Readonly<Partial<Record<EditableArtifactMaterializerCodecId, string>>>;
   fontRegistryHash: string;
   policyHash: string;
   maxOutputBytes: number;
   supportedModelSchemaVersions: readonly [typeof SPREADSHEET_ARTIFACT_MODEL_SCHEMA_VERSION];
   supportedOperationProtocolVersions: readonly [typeof COMMITTED_TRANSACTION_PROTOCOL_VERSION];
   supportedSnapshotProtocolVersions: readonly [typeof SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION];
+  /**
+   * Additive per-modality versions. The three spreadsheet-only lists above
+   * stay for older readers; a modality is materializable only when it is
+   * listed here and its codec is in codecVersions.
+   */
+  modalityVersions: Readonly<
+    Partial<
+      Record<EditableArtifactMaterializerModality, EditableArtifactMaterializerModalityVersions>
+    >
+  >;
 }>;
 
 type MaterializationManifest = Readonly<{
@@ -71,8 +127,9 @@ type MaterializationManifest = Readonly<{
   sourceByteSize: number;
   sourceContentHash: string;
   modelSchemaVersion: number;
-  operationProtocolVersion: number;
-  snapshotProtocolVersion: number;
+  /** Null for documents and presentations, which have no CRDT protocol versions. */
+  operationProtocolVersion: number | null;
+  snapshotProtocolVersion: number | null;
   format: "xlsx" | "pptx" | "docx" | "pdf" | "png" | "webp";
   codecId: string;
   normalizedOptions: Readonly<Record<string, never>>;
@@ -181,19 +238,8 @@ async function materialize(
     loaded.location.artifactTool.packageVersion,
   );
   assertManifestCompatibility(manifest, capabilities);
-  if (manifest.modality !== "spreadsheet" || manifest.format !== "xlsx") throw unsupported();
 
-  const projected = projectSpreadsheet(loaded.runtime, source, manifest);
-  const outputBlob = await SpreadsheetXlsxCodec.exportXlsx(projected.workbook, {
-    unsupportedContent: "error",
-    fileName: "workbook.xlsx",
-  });
-  const output = new Uint8Array(await outputBlob.arrayBuffer());
-  if (output.byteLength <= 0 || output.byteLength > MAX_OUTPUT_BYTES) throw unsupported();
-  // Export/import equivalence is checked here for early failure and again by a
-  // distinct verifier process after immutable object publication.
-  const imported = await SpreadsheetXlsxCodec.importXlsx(output, { unsupportedContent: "error" });
-  if (semanticHashForWorkbook(imported) !== projected.semanticHash) throw unsupported();
+  const { output, semanticHash } = await exportForManifest(loaded.runtime, source, manifest);
 
   const metadata = canonicalBytes({
     byteSize: output.byteLength,
@@ -204,10 +250,10 @@ async function materialize(
     format: manifest.format,
     headSequence: manifest.targetHeadSequence,
     kernelVersion: manifest.kernelVersion,
-    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    mimeType: MIME_TYPES[manifest.format as EditableArtifactMaterializerFormat],
     policyHash: manifest.policyHash,
     protocol: "OGAMR001",
-    semanticHash: projected.semanticHash,
+    semanticHash,
     stateHash: manifest.stateHash,
   });
   await writeFrame(OUTPUT_MAGIC, metadata, output);
@@ -232,17 +278,19 @@ async function verifyMaterialization(
   const output = await reader.readExactly(outputLength);
   await reader.assertEof();
   const loaded = await loadCapabilities(environment);
+  const codec = Object.values(EDITABLE_ARTIFACT_MATERIALIZER_CODECS).find(
+    (candidate) => candidate.format === metadata.format,
+  );
   if (
-    metadata.format !== "xlsx" ||
-    metadata.codecId !== XLSX_CODEC_ID ||
-    loaded.codecVersions[XLSX_CODEC_ID] !== metadata.codecVersion
+    !codec ||
+    metadata.codecId !== codec.codecId ||
+    loaded.codecVersions[codec.codecId] !== metadata.codecVersion
   ) {
     throw unsupported();
   }
   let semanticHash: string;
   try {
-    const imported = await SpreadsheetXlsxCodec.importXlsx(output, { unsupportedContent: "error" });
-    semanticHash = semanticHashForWorkbook(imported);
+    semanticHash = await semanticHashForOutput(codec.format, output);
   } catch {
     throw invalidOutput();
   }
@@ -252,6 +300,114 @@ async function verifyMaterialization(
     canonicalBytes({ protocol: "OGAVR001", semanticHash }),
     new Uint8Array(0),
   );
+}
+
+const MIME_TYPES: Readonly<Record<EditableArtifactMaterializerFormat, string>> = Object.freeze({
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+});
+
+/**
+ * Projects the native snapshot, writes the one codec for its modality and
+ * reads the output back. Export/import equivalence is checked here for early
+ * failure and again by a distinct verifier process after publication.
+ */
+async function exportForManifest(
+  runtime: ArtifactKernelRuntime,
+  source: Uint8Array,
+  manifest: MaterializationManifest,
+): Promise<Readonly<{ output: Uint8Array; semanticHash: string }>> {
+  let output: Uint8Array;
+  let semanticHash: string;
+  if (manifest.modality === "spreadsheet") {
+    const projected = projectSpreadsheet(runtime, source, manifest);
+    const outputBlob = await SpreadsheetXlsxCodec.exportXlsx(projected.workbook, {
+      unsupportedContent: "error",
+      fileName: "workbook.xlsx",
+    });
+    output = new Uint8Array(await outputBlob.arrayBuffer());
+    semanticHash = projected.semanticHash;
+  } else if (manifest.modality === "document") {
+    const projected = projectModality(() =>
+      projectNativeDocument(runtime, source, manifest.stateHash),
+    );
+    output = await writeModality(() => exportProjectedDocumentDocx(projected));
+    semanticHash = projected.semanticHash;
+  } else if (manifest.modality === "presentation") {
+    const projected = projectModality(() =>
+      projectNativePresentation(runtime, source, manifest.stateHash),
+    );
+    output = await writeModality(() => exportProjectedPresentationPptx(projected));
+    semanticHash = projected.semanticHash;
+  } else {
+    throw unsupported();
+  }
+  if (output.byteLength <= 0 || output.byteLength > MAX_OUTPUT_BYTES) throw unsupported();
+  let reimported: string;
+  try {
+    reimported = await semanticHashForOutput(
+      EDITABLE_ARTIFACT_MATERIALIZER_CODECS[manifest.modality].format,
+      output,
+    );
+  } catch {
+    throw unsupported();
+  }
+  if (reimported !== semanticHash) throw unsupported();
+  return Object.freeze({ output, semanticHash });
+}
+
+function projectModality<T>(project: () => T): T {
+  try {
+    return project();
+  } catch (error) {
+    throw classifyModalityError(error);
+  }
+}
+
+/**
+ * A writer library that throws a type error on content it was handed cannot
+ * carry that content: the export fails as unsupported, not as a crash that
+ * would be retried. Other errors (such as running out of memory) keep their
+ * meaning.
+ */
+async function writeModality(write: () => Promise<Uint8Array>): Promise<Uint8Array> {
+  try {
+    return await write();
+  } catch (error) {
+    if (error instanceof TypeError) {
+      // stderr keeps why, so a bug in our own writer code stays diagnosable.
+      process.stderr.write(`${JSON.stringify({ writerFailure: error.message.slice(0, 1_024) })}\n`);
+      throw unsupported();
+    }
+    throw classifyModalityError(error);
+  }
+}
+
+function classifyModalityError(error: unknown): unknown {
+  if (
+    error instanceof DocumentMaterializationError ||
+    error instanceof PresentationMaterializationError
+  ) {
+    return error.code === "unsupported_semantics" ? unsupported() : invalidSource(error.code);
+  }
+  return error;
+}
+
+async function semanticHashForOutput(
+  format: EditableArtifactMaterializerFormat,
+  output: Uint8Array,
+): Promise<string> {
+  switch (format) {
+    case "xlsx":
+      return semanticHashForWorkbook(
+        await SpreadsheetXlsxCodec.importXlsx(output, { unsupportedContent: "error" }),
+      );
+    case "docx":
+      return await docxSemanticHash(output);
+    case "pptx":
+      return await pptxSemanticHash(output);
+  }
 }
 
 const EMPTY_WORKBOOK_SHEET_NAME = "Sheet1";
@@ -536,7 +692,12 @@ export function editableArtifactMaterializerCapabilitiesForRuntime(
     runtimeKind: "native",
     runtimeTarget: runtime.target,
     kernelVersion: runtime.buildIdentity,
-    codecVersions: Object.freeze({ [XLSX_CODEC_ID]: codecVersion(packageVersion) }),
+    // Sorted by codec id: the worker accepts only a canonical registry.
+    codecVersions: Object.freeze({
+      [DOCX_CODEC_ID]: codecVersion("docx", packageVersion),
+      [PPTX_CODEC_ID]: codecVersion("pptx", packageVersion),
+      [XLSX_CODEC_ID]: codecVersion("xlsx", packageVersion),
+    }),
     fontRegistryHash: EMPTY_FONT_REGISTRY_HASH,
     policyHash: POLICY_HASH,
     maxOutputBytes: MAX_OUTPUT_BYTES,
@@ -549,6 +710,7 @@ export function editableArtifactMaterializerCapabilitiesForRuntime(
     supportedSnapshotProtocolVersions: Object.freeze([
       SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION,
     ] as const),
+    modalityVersions: EDITABLE_ARTIFACT_MATERIALIZER_MODALITY_VERSIONS,
   });
 }
 
@@ -556,10 +718,31 @@ function assertManifestCompatibility(
   manifest: MaterializationManifest,
   capabilities: EditableArtifactNativeMaterializerCapabilities,
 ): void {
+  const versions = (
+    capabilities.modalityVersions as Readonly<
+      Record<string, EditableArtifactMaterializerModalityVersions | undefined>
+    >
+  )[manifest.modality];
+  const codec = (
+    EDITABLE_ARTIFACT_MATERIALIZER_CODECS as Readonly<
+      Record<
+        string,
+        Readonly<{ format: string; codecId: EditableArtifactMaterializerCodecId }> | undefined
+      >
+    >
+  )[manifest.modality];
   if (
-    manifest.modelSchemaVersion !== SPREADSHEET_ARTIFACT_MODEL_SCHEMA_VERSION ||
-    manifest.operationProtocolVersion !== COMMITTED_TRANSACTION_PROTOCOL_VERSION ||
-    manifest.snapshotProtocolVersion !== SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION ||
+    !versions ||
+    !codec ||
+    codec.format !== manifest.format ||
+    codec.codecId !== manifest.codecId
+  ) {
+    throw unsupported();
+  }
+  if (
+    manifest.modelSchemaVersion !== versions.modelSchemaVersion ||
+    manifest.operationProtocolVersion !== versions.operationProtocolVersion ||
+    manifest.snapshotProtocolVersion !== versions.snapshotProtocolVersion ||
     manifest.kernelVersion !== capabilities.kernelVersion ||
     manifest.codecVersion !==
       (capabilities.codecVersions as Readonly<Record<string, string>>)[manifest.codecId] ||
@@ -725,8 +908,8 @@ class InputReader {
   }
 }
 
-function codecVersion(packageVersion: string): string {
-  return `xlsx-v1@${packageVersion}`;
+function codecVersion(format: EditableArtifactMaterializerFormat, packageVersion: string): string {
+  return `${format}-v1@${packageVersion}`;
 }
 
 function canonicalBytes(value: unknown): Uint8Array {
@@ -821,7 +1004,12 @@ async function loadRuntime(
 ): Promise<Awaited<ReturnType<typeof loadConfiguredArtifactKernelRuntime>>> {
   try {
     return await loadConfiguredArtifactKernelRuntime(environment);
-  } catch {
+  } catch (cause) {
+    // The typed result stays kernel_incompatible; stderr keeps why, so a
+    // runtime that cannot load (for example an unmappable kernel) is diagnosable.
+    process.stderr.write(
+      `${JSON.stringify({ runtimeLoadFailure: String(cause instanceof Error ? cause.message : cause).slice(0, 1_024) })}\n`,
+    );
     throw incompatible();
   }
 }

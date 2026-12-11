@@ -21,7 +21,12 @@ import { connectionStatusForState } from "../types/machines";
 import { MachineHealthPill } from "./machine-health-pill";
 import { MachineMetrics } from "./machine-metrics";
 import { AgentStatusIcon } from "./machines/agent-status-icon";
-import { describeAgentRuntime, runnerConflict, STATUS_TONE_TEXT } from "./machines/machine-status";
+import {
+  describeAgentRuntime,
+  reportAge,
+  runnerConflict,
+  STATUS_TONE_TEXT,
+} from "./machines/machine-status";
 import { MetricSparkline } from "./machines/metric-sparkline";
 import { useOpenGeniText } from "../messages/runtime";
 
@@ -74,9 +79,7 @@ export function MachineCard({
   const attachable = !machine.active && !offline && Boolean(onAttach);
   const shared = machine.sharedSessionCount > 1;
   const clockNow = now ?? Date.now();
-  const sampledAgo = machine.metrics
-    ? formatRelativeTime(msg, machine.metrics.sampledAt, new Date(clockNow))
-    : null;
+  const sampled = machine.metrics ? reportAge(msg, machine.metrics.sampledAt, clockNow) : null;
   const cpuPts = (series ?? []).map((s) => ({ t: new Date(s.sampledAt).getTime(), v: s.cpuPct }));
   const openable = Boolean(onOpenDetail);
   const runtime = machine.runtime;
@@ -251,18 +254,18 @@ export function MachineCard({
 
       <div className="mt-1 flex items-center justify-between gap-3 text-og-xs text-og-fg-subtle">
         <span className="inline-flex items-center gap-1.5">
-          {sampledAgo ? (
+          {sampled ? (
             <>
               <span
                 className={cn(
                   "size-1.5 rounded-full",
-                  sampledAgo === "now" ? "bg-og-status-idle" : "bg-og-fg-subtle",
+                  sampled.live ? "bg-og-status-idle" : "bg-og-fg-subtle",
                 )}
                 aria-hidden
               />
-              {sampledAgo === "now"
+              {sampled.live
                 ? msg("machineCard.live")
-                : msg("machineCard.updatedSampledagoAgo", { sampledAgo })}
+                : msg("machineCard.updatedWhen", { when: sampled.when })}
             </>
           ) : machine.lastSeenAt ? (
             <>

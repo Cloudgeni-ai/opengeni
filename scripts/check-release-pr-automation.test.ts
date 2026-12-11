@@ -10,7 +10,9 @@ import {
   sealReleaseHeadEvidence,
   validateVersionPrCiAdmission,
   validateVersionPrDispatch,
+  admitReleaseCandidateSource,
   verifyApprovedMerge,
+  verifyCandidateSourceReadiness,
   automationCiReportBinding,
 } from "./check-release-pr-automation.mjs";
 
@@ -1118,10 +1120,14 @@ function recoverySealFixture(
     releaseLookupStatus?: number;
     sourceTreeSha?: string;
     hotfix?: boolean;
+    // GitHub's check-run listing lags its own create: a POSTed check is
+    // missing from the next name-filtered listing.
+    checkListingLag?: boolean;
   } = {},
 ) {
   const requests: RequestRecord[] = [];
   const checks: Array<Record<string, any>> = [];
+  const unlisted = new Set<number>();
   checks.push(...(options.existingRecoveryChecks ?? []));
   const prefix = `/repos/${RELEASE_AUTOMATION_CONTRACT.repository}`;
   const releaseTag = `${RELEASE_AUTOMATION_CONTRACT.releaseHeadTagPrefix}${headSha}`;
@@ -1189,6 +1195,7 @@ function recoverySealFixture(
         app: RELEASE_AUTOMATION_CONTRACT.githubActionsApp,
       };
       checks.push(check);
+      if (options.checkListingLag) unlisted.add(check.id);
       return response(check, 201);
     }
     const checkMatch = url.pathname.match(new RegExp(`^${prefix}/check-runs/(\\d+)$`));
@@ -1322,10 +1329,12 @@ function recoverySealFixture(
       const originalSourceAdmissions =
         options.originalSourceAdmissions ??
         (options.existingSourceAdmission ? [sourceAdmission] : []);
+      const listed = checks.filter((check) => !unlisted.has(check.id));
+      unlisted.clear();
       return response({
         check_runs: checkName
-          ? checks.filter((check) => check.name === checkName)
-          : [...originalSourceAdmissions, ...checks],
+          ? listed.filter((check) => check.name === checkName)
+          : [...originalSourceAdmissions, ...listed],
       });
     }
     if (url.pathname === `${prefix}/git/ref/tags/${releaseTag}`) {
@@ -1466,6 +1475,31 @@ describe("release head retention recovery", () => {
     expect(fixture.checks.filter((check) => check.external_id === legacyExternalId)).toHaveLength(
       2,
     );
+  });
+
+  test("creates each recovery check once when the check-run listing lags its own create", async () => {
+    const fixture = recoverySealFixture({ checkListingLag: true });
+
+    const result = await recoverReleaseHeadEvidence({
+      env: recoverySealEnv(),
+      fetchImpl: fixture.fetchImpl,
+      logger: { log() {} },
+      now: () => new Date("2026-07-27T09:30:00Z"),
+    });
+
+    expect(result.sourceAdmission).toEqual({
+      name: RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
+      appSlug: RELEASE_AUTOMATION_CONTRACT.githubActionsApp.slug,
+      appId: RELEASE_AUTOMATION_CONTRACT.githubActionsApp.id,
+    });
+    for (const name of [
+      RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
+      RELEASE_AUTOMATION_CONTRACT.checks.releaseHeadRetention,
+    ]) {
+      expect(fixture.checks.filter((check) => check.name === name)).toEqual([
+        expect.objectContaining({ status: "completed", conclusion: "success" }),
+      ]);
+    }
   });
 
   test("moves one prior v2 recovery check to the current seal run without duplicating it", async () => {
@@ -2381,6 +2415,7 @@ function approvalFixture(
     mergeEventTimestamp?: string;
     movingMainOverlap?: boolean;
     movingMainSourceExtra?: boolean;
+    movingMainEmptyLanding?: boolean;
     movingMainTreeTruncated?: "parent" | "source";
     movingMainParentRetainsBase?: boolean;
     patchComparisonWrongHead?: boolean;
@@ -2660,7 +2695,7 @@ function approvalFixture(
             path: "package.json",
             mode: "100644",
             type: "blob",
-            sha: "2".repeat(40),
+            sha: options.movingMainEmptyLanding ? "1".repeat(40) : "2".repeat(40),
           },
           {
             path: "main.txt",
@@ -2920,6 +2955,58 @@ describe("release approval provenance", () => {
       user,
     });
     const reviewer = { login: "second-pair", id: 7002, type: "User" };
+
+    test("admits a hotfix whose production push CI skipped the workload image builds", async () => {
+      // CI bakes images only on main and batch pushes; the hotfix candidate builds its own.
+      const imageJob = "Workload image builds";
+      const skipped = { status: "completed", conclusion: "skipped" };
+      const fixture = hotfixFixture({
+        sourceChecks: RELEASE_AUTOMATION_CONTRACT.checks.requiredSource.map((name, index) =>
+          sourceCiCheck(name, index, name === imageJob ? skipped : {}),
+        ),
+        sourceAttemptJobs: RELEASE_AUTOMATION_CONTRACT.checks.requiredSource.map((name, index) =>
+          sourceCiJob(name, index, name === imageJob ? skipped : {}),
+        ),
+      });
+      const result = await verifyApprovedMerge({
+        env: hotfixEnv(),
+        fetchImpl: fixture.fetchImpl,
+        logger: { log() {} },
+      });
+      expect(result.requiredSourceChecks.map((check: { name: string }) => check.name)).toEqual(
+        RELEASE_AUTOMATION_CONTRACT.checks.hotfixRequiredSource,
+      );
+
+      const failedTests = hotfixFixture({
+        sourceAttemptJobs: RELEASE_AUTOMATION_CONTRACT.checks.requiredSource.map((name, index) =>
+          sourceCiJob(name, index, index === 0 ? { conclusion: "failure" } : {}),
+        ),
+      });
+      await expect(
+        verifyApprovedMerge({
+          env: hotfixEnv(),
+          fetchImpl: failedTests.fetchImpl,
+          logger: { log() {} },
+        }),
+      ).rejects.toThrow("did not complete successfully");
+    });
+
+    test("hotfix admission runs no lane=release candidate readiness check", async () => {
+      const fixture = hotfixFixture({ releaseHeadRefSha: null, release: null });
+      const admitted = await admitReleaseCandidateSource({
+        env: hotfixEnv(),
+        fetchImpl: fixture.fetchImpl,
+        logger: { log() {} },
+      });
+      expect(admitted.readiness).toBeNull();
+      expect(admitted.provenance).toEqual(
+        await verifyApprovedMerge({
+          env: hotfixEnv(),
+          fetchImpl: hotfixFixture({ releaseHeadRefSha: null, release: null }).fetchImpl,
+          logger: { log() {} },
+        }),
+      );
+    });
 
     test("admits an approved hotfix/* PR merged into production without a Version or release-head tag", async () => {
       const fixture = hotfixFixture({ releaseHeadRefSha: null, release: null });
@@ -3329,6 +3416,74 @@ describe("release approval provenance", () => {
     ).rejects.toThrow("not running from the retained controller ref");
   });
 
+  // Runs 45666899348 and 45667018106 were dispatched from main.
+  test("a dispatch from main says which ref to dispatch from instead", async () => {
+    const fixture = approvalFixture();
+    const tag = `${RELEASE_AUTOMATION_CONTRACT.releaseHeadTagPrefix}${controllerSha}`;
+    await expect(
+      verifyApprovedMerge({
+        env: approvalEnv({ GITHUB_REF: "refs/heads/main" }),
+        fetchImpl: fixture.fetchImpl,
+      }),
+    ).rejects.toThrow(
+      `not running from the retained controller ref; this run is refs/heads/main at ${controllerSha}. ` +
+        `Dispatch release workflows with --ref ${tag}`,
+    );
+  });
+
+  // A hotfix source is a production commit that main need not contain.
+  test("a hotfix dispatch hint asks only for retained main code as the controller", async () => {
+    const attempt = verifyApprovedMerge({
+      env: approvalEnv({ GITHUB_REF: "refs/heads/main", RELEASE_LANE: "hotfix" }),
+      fetchImpl: approvalFixture().fetchImpl,
+    });
+    await expect(attempt).rejects.toThrow(
+      "controller_sha set to that same commit: a main commit retained by " +
+        "retain-release-controller.yml (run retain-release-controller.yml on main first",
+    );
+    await expect(
+      verifyApprovedMerge({
+        env: approvalEnv({ GITHUB_REF: "refs/heads/main" }),
+        fetchImpl: approvalFixture().fetchImpl,
+      }),
+    ).rejects.toThrow(
+      "a main commit that already contains source_sha, retained by " +
+        "retain-release-controller.yml",
+    );
+  });
+
+  test("a dispatch from main also says which ref for another main tip", async () => {
+    const fixture = approvalFixture();
+    const tag = `${RELEASE_AUTOMATION_CONTRACT.releaseHeadTagPrefix}${controllerSha}`;
+    await expect(
+      verifyApprovedMerge({
+        env: approvalEnv({ GITHUB_REF: "refs/heads/main", GITHUB_SHA: currentMainSha }),
+        fetchImpl: fixture.fetchImpl,
+      }),
+    ).rejects.toThrow(
+      `dispatch ref differs from release controller SHA; this run is refs/heads/main at ${currentMainSha}. ` +
+        `Dispatch release workflows with --ref ${tag}`,
+    );
+    expect(fixture.requests).toHaveLength(0);
+  });
+
+  // Run 45072907707: a pushed controller tag that retain-release-controller.yml
+  // never retained failed with a bare HTTP 404.
+  test("an unretained controller tag is refused with the retention step to run", async () => {
+    const fixture = approvalFixture({ controllerRelease: null });
+    await expect(
+      verifyApprovedMerge({
+        env: approvalEnv(),
+        fetchImpl: fixture.fetchImpl,
+        logger: { log() {} },
+      }),
+    ).rejects.toThrow(
+      `release controller ${controllerSha} has no immutable release for ` +
+        `${RELEASE_AUTOMATION_CONTRACT.releaseHeadTagPrefix}${controllerSha}, so ` +
+        "retain-release-controller.yml never retained it",
+    );
+  });
+
   test("accepts a retained controller after the source on protected main ancestry", async () => {
     const retainedControllerSha = "4".repeat(40);
     const initialMainSha = "5".repeat(40);
@@ -3383,6 +3538,21 @@ describe("release approval provenance", () => {
         }).fetchImpl,
       }),
     ).rejects.toThrow("release controller is not ahead of the admitted source");
+    // Run 45206621410 used the Version PR head as the controller.
+    await expect(
+      verifyApprovedMerge({
+        env,
+        fetchImpl: approvalFixture({
+          controllerSha: retainedControllerSha,
+          initialMainSha,
+          sourceAncestorMainShas: [initialMainSha],
+        }).fetchImpl,
+      }),
+    ).rejects.toThrow(
+      "release controller is not ahead of the admitted source. Dispatch release workflows with " +
+        `--ref ${RELEASE_AUTOMATION_CONTRACT.releaseHeadTagPrefix}${retainedControllerSha} and ` +
+        "controller_sha set to that same commit: a main commit that already contains source_sha",
+    );
 
     await expect(
       verifyApprovedMerge({
@@ -3636,6 +3806,27 @@ describe("release approval provenance", () => {
     ).rejects.toThrow();
   });
 
+  // Runs 46433887990 and 47119224003: a hotfix PR re-landed a patch production
+  // already had, so its merge changed nothing. Still refused, now with why.
+  test.each(["moving-main-merge", "moving-main-squash"] as const)(
+    "explains a %s that landed no change because the target already had the patch",
+    async (mergeMethod) => {
+      await expect(
+        verifyApprovedMerge({
+          env: approvalEnv(),
+          fetchImpl: approvalFixture({ mergeMethod, movingMainEmptyLanding: true }).fetchImpl,
+          logger: { log() {} },
+        }),
+      ).rejects.toThrow(
+        "release source tree differs from the exact reviewed moving-main composition: source " +
+          `${mergeSha} changed nothing on its first parent ${movingMainParentSha}, because that ` +
+          "branch already contained this reviewed patch (for example from an earlier PR or a " +
+          "promotion with the same change), so it has nothing new to release. Release the change " +
+          "through the source that first carried it",
+      );
+    },
+  );
+
   test("rejects a moving-main source whose integration parent does not retain the reviewed base", async () => {
     await expect(
       verifyApprovedMerge({
@@ -3835,20 +4026,22 @@ describe("release approval provenance", () => {
     });
   });
 
-  test("rejects duplicate canonical recovered admissions", async () => {
-    const externalId = recoveredSourceAdmissionExternalId();
+  test("rejects canonical recovered admissions from different recovery runs", async () => {
     const canonical = {
       name: RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
       head_sha: headSha,
       status: "completed",
       conclusion: "success",
-      external_id: externalId,
       app: RELEASE_AUTOMATION_CONTRACT.githubActionsApp,
     };
     const fixture = approvalFixture({
       headChecks: [
-        { ...canonical, id: 201 },
-        { ...canonical, id: 202 },
+        { ...canonical, id: 201, external_id: recoveredSourceAdmissionExternalId() },
+        {
+          ...canonical,
+          id: 202,
+          external_id: recoveredSourceAdmissionExternalId(recoveryRunId + 1),
+        },
       ],
     });
 
@@ -3858,6 +4051,44 @@ describe("release approval provenance", () => {
         fetchImpl: fixture.fetchImpl,
       }),
     ).rejects.toThrow("canonical recovered source-admission check is not unique");
+  });
+
+  test("accepts one recovery run's receipt projected twice by a lagging check-run listing", async () => {
+    const canonical = {
+      name: RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
+      head_sha: headSha,
+      external_id: recoveredSourceAdmissionExternalId(),
+      app: RELEASE_AUTOMATION_CONTRACT.githubActionsApp,
+    };
+    const completed = { ...canonical, id: 202, status: "completed", conclusion: "success" };
+    const started = { ...canonical, id: 201, status: "in_progress", conclusion: null };
+    for (const headChecks of [
+      [started, completed],
+      [completed, started],
+      [completed, { ...completed, id: 203 }],
+    ]) {
+      await expect(
+        verifyApprovedMerge({
+          env: approvalEnv(),
+          fetchImpl: approvalFixture({ headChecks }).fetchImpl,
+          logger: { log() {} },
+        }),
+      ).resolves.toMatchObject({
+        sourceAdmission: { name: RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission },
+      });
+    }
+    for (const headChecks of [
+      [started, { ...started, id: 204 }],
+      [completed, { ...completed, id: 205, conclusion: "failure" }],
+    ]) {
+      await expect(
+        verifyApprovedMerge({
+          env: approvalEnv(),
+          fetchImpl: approvalFixture({ headChecks }).fetchImpl,
+          logger: { log() {} },
+        }),
+      ).rejects.toThrow(/source.admission/i);
+    }
   });
 
   test("rejects direct pushes, ambiguous associations, and reopened or unmerged PRs", async () => {
@@ -5297,6 +5528,255 @@ describe("Version-head release from its merge commit", () => {
   });
 });
 
+describe("candidate source readiness at admission", () => {
+  const prefix = `/repos/${RELEASE_AUTOMATION_CONTRACT.repository}`;
+  const sourceSha = mergeSha;
+  const productionSha = "70".repeat(20);
+  const sourceTreeSha = "71".repeat(20);
+  const changesetTreeSha = "72".repeat(20);
+  const versionHead = "73".repeat(20);
+
+  function readinessFixture(
+    options: {
+      productionSha?: string;
+      compare?: Record<string, unknown>;
+      parents?: string[];
+      changesets?: Array<Record<string, unknown>> | null;
+    } = {},
+  ) {
+    const requests: RequestRecord[] = [];
+    const production = options.productionSha ?? productionSha;
+    const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      requests.push({ method, path: url.pathname, query: url.searchParams });
+      if (method !== "GET") return response({ message: "unexpected write" }, 500);
+      if (url.pathname === `${prefix}/git/ref/heads/production`)
+        return response({
+          ref: "refs/heads/production",
+          object: { type: "commit", sha: production },
+        });
+      if (url.pathname === `${prefix}/git/commits/${sourceSha}`)
+        return response({
+          sha: sourceSha,
+          tree: { sha: sourceTreeSha },
+          parents: (options.parents ?? [movingMainParentSha, versionHead]).map((sha) => ({ sha })),
+        });
+      if (url.pathname === `${prefix}/compare/${sourceSha}...${production}`)
+        return response(
+          options.compare ?? {
+            status: "ahead",
+            base_commit: { sha: sourceSha },
+            merge_base_commit: { sha: sourceSha },
+            ahead_by: 1,
+            behind_by: 0,
+            total_commits: 1,
+          },
+        );
+      if (url.pathname === `${prefix}/git/trees/${sourceTreeSha}`)
+        return response({
+          sha: sourceTreeSha,
+          truncated: false,
+          tree: [
+            { path: "package.json", mode: "100644", type: "blob", sha: "1".repeat(40) },
+            ...(options.changesets === null
+              ? []
+              : [{ path: ".changeset", mode: "040000", type: "tree", sha: changesetTreeSha }]),
+          ],
+        });
+      if (url.pathname === `${prefix}/git/trees/${changesetTreeSha}`)
+        return response({
+          sha: changesetTreeSha,
+          truncated: false,
+          tree: [
+            { path: "README.md", mode: "100644", type: "blob", sha: "2".repeat(40) },
+            { path: "config.json", mode: "100644", type: "blob", sha: "3".repeat(40) },
+            ...(options.changesets ?? []),
+          ],
+        });
+      return response({ message: `unexpected ${url.pathname}` }, 404);
+    };
+    return { fetchImpl, requests };
+  }
+
+  const readiness = (fixture: ReturnType<typeof readinessFixture>, env = approvalEnv()) =>
+    verifyCandidateSourceReadiness({ env, fetchImpl: fixture.fetchImpl, logger: { log() {} } });
+
+  test("accepts a promoted source without pending changesets, reading only", async () => {
+    const fixture = readinessFixture();
+    await expect(readiness(fixture)).resolves.toEqual({
+      sourceSha,
+      productionSha,
+      sourceTreeSha,
+    });
+    await expect(readiness(readinessFixture({ productionSha: sourceSha }))).resolves.toEqual(
+      expect.objectContaining({ productionSha: sourceSha }),
+    );
+    await expect(readiness(readinessFixture({ changesets: null }))).resolves.toBeDefined();
+    expect(fixture.requests.every((request) => request.method === "GET")).toBe(true);
+  });
+
+  // Runs 44681572294, 44728655276, 45073266469 and 45667427192 were dispatched
+  // before the promotion merged and failed only in the candidate job.
+  test.each([
+    {
+      status: "diverged",
+      base_commit: { sha: sourceSha },
+      merge_base_commit: { sha: "6".repeat(40) },
+      ahead_by: 3,
+      behind_by: 1,
+    },
+    {
+      status: "behind",
+      base_commit: { sha: sourceSha },
+      merge_base_commit: { sha: productionSha },
+      ahead_by: 0,
+      behind_by: 2,
+    },
+    {
+      status: "ahead",
+      base_commit: { sha: sourceSha },
+      merge_base_commit: { sha: "6".repeat(40) },
+      ahead_by: 1,
+      behind_by: 0,
+    },
+  ])("refuses a source that production does not contain yet %#", async (compare) => {
+    await expect(readiness(readinessFixture({ compare }))).rejects.toThrow(
+      `release source ${sourceSha} is not in protected production ancestry yet ` +
+        `(production is at ${productionSha}), and the candidate build refuses it. ` +
+        "Promote it first: merge its main-to-production promotion PR with a merge commit",
+    );
+  });
+
+  // Runs 44640791300 and 45207119273: a Version merge that also brought in
+  // changesets merged to main after the Version base.
+  test("refuses pending changesets without guessing a Version head from parents", async () => {
+    const changesets = [
+      { path: "brave-fox.md", mode: "100644", type: "blob", sha: "4".repeat(40) },
+      { path: "calm-owl.md", mode: "100755", type: "blob", sha: "5".repeat(40) },
+    ];
+    const refusal = readiness(readinessFixture({ changesets }));
+    await expect(refusal).rejects.toThrow(
+      `release source ${sourceSha} still has 2 pending changeset(s) ` +
+        "(.changeset/brave-fox.md, .changeset/calm-owl.md), and the candidate build refuses it. " +
+        "Merge a fresh Version PR and release that Version source",
+    );
+    await expect(refusal).rejects.not.toThrow(versionHead);
+    await expect(
+      readiness(readinessFixture({ changesets, parents: [movingMainParentSha] })),
+    ).rejects.toThrow("Merge a fresh Version PR");
+  });
+
+  test("counts changeset files the candidate build counts, and no others", async () => {
+    await expect(
+      readiness(
+        readinessFixture({
+          changesets: [
+            { path: "linked.md", mode: "120000", type: "blob", sha: "4".repeat(40) },
+            { path: "notes", mode: "040000", type: "tree", sha: "5".repeat(40) },
+            { path: "notes.txt", mode: "100644", type: "blob", sha: "6".repeat(40) },
+          ],
+        }),
+      ),
+    ).resolves.toBeDefined();
+  });
+
+  test("keeps the dispatch identity checks and refuses the hotfix lane", async () => {
+    await expect(
+      readiness(readinessFixture(), approvalEnv({ GITHUB_REF: "refs/heads/main" })),
+    ).rejects.toThrow("not running from the retained controller ref");
+    await expect(
+      readiness(readinessFixture(), approvalEnv({ RELEASE_LANE: "hotfix" })),
+    ).rejects.toThrow("candidate source readiness applies only to lane=release");
+  });
+
+  // What the admission step runs: provenance first, then these refusals.
+  test("lane=release admission refuses an unpromoted source after its provenance passes", async () => {
+    const admission = (promoted: boolean) => {
+      const approved = approvalFixture();
+      const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname === `${prefix}/git/ref/heads/production`)
+          return response({
+            ref: "refs/heads/production",
+            object: { type: "commit", sha: productionSha },
+          });
+        if (url.pathname === `${prefix}/compare/${sourceSha}...${productionSha}`)
+          return response(
+            promoted
+              ? {
+                  status: "ahead",
+                  base_commit: { sha: sourceSha },
+                  merge_base_commit: { sha: sourceSha },
+                  ahead_by: 1,
+                  behind_by: 0,
+                }
+              : {
+                  status: "diverged",
+                  base_commit: { sha: sourceSha },
+                  merge_base_commit: { sha: baseSha },
+                  ahead_by: 2,
+                  behind_by: 1,
+                },
+          );
+        return approved.fetchImpl(input, init);
+      };
+      return admitReleaseCandidateSource({ env: approvalEnv(), fetchImpl, logger: { log() {} } });
+    };
+    await expect(admission(false)).rejects.toThrow(
+      `release source ${sourceSha} is not in protected production ancestry yet`,
+    );
+    const admitted = await admission(true);
+    expect(admitted.readiness).toEqual({ sourceSha, productionSha, sourceTreeSha: headTreeSha });
+    expect(admitted.provenance).toEqual(
+      await verifyApprovedMerge({
+        env: approvalEnv(),
+        fetchImpl: approvalFixture().fetchImpl,
+        logger: { log() {} },
+      }),
+    );
+  });
+
+  // Admission knows the admitted PR, so it can name the exact head to release.
+  test("lane=release admission names the admitted PR's exact head for pending changesets", async () => {
+    const admission = (mergeMethod: "merge" | "moving-main-squash") => {
+      const approved = approvalFixture({ mergeMethod });
+      const sourceTree = mergeMethod === "merge" ? headTreeSha : movingMainSourceTreeSha;
+      const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.pathname === `${prefix}/git/ref/heads/production`)
+          return response({
+            ref: "refs/heads/production",
+            object: { type: "commit", sha: sourceSha },
+          });
+        // Only the readiness check lists the source root without recursion.
+        if (url.pathname === `${prefix}/git/trees/${sourceTree}` && !url.searchParams.size)
+          return response({
+            sha: sourceTree,
+            truncated: false,
+            tree: [{ path: ".changeset", mode: "040000", type: "tree", sha: changesetTreeSha }],
+          });
+        if (url.pathname === `${prefix}/git/trees/${changesetTreeSha}`)
+          return response({
+            sha: changesetTreeSha,
+            truncated: false,
+            tree: [{ path: "late.md", mode: "100644", type: "blob", sha: "4".repeat(40) }],
+          });
+        return approved.fetchImpl(input, init);
+      };
+      return admitReleaseCandidateSource({ env: approvalEnv(), fetchImpl, logger: { log() {} } });
+    };
+    await expect(admission("merge")).rejects.toThrow(
+      `If PR #${pullNumber} is a Version PR whose merge also brought in changesets merged to ` +
+        `main after its Version base, dispatch source_sha=${headSha} (its exact head, the ` +
+        "Version-head lane) instead; otherwise merge a fresh Version PR",
+    );
+    await expect(admission("moving-main-squash")).rejects.toThrow(
+      "(.changeset/late.md), and the candidate build refuses it. Merge a fresh Version PR",
+    );
+  });
+});
+
 describe("workflow contracts", () => {
   const releaseText = readFileSync(releaseWorkflowPath, "utf8");
   const ciText = readFileSync(ciWorkflowPath, "utf8");
@@ -5310,6 +5790,25 @@ describe("workflow contracts", () => {
   const ci = inlineReusableJobs(Bun.YAML.parse(ciText) as any);
   const seal = Bun.YAML.parse(sealText) as any;
   const retainController = Bun.YAML.parse(retainControllerText) as any;
+
+  test("the release-source admission step also runs the candidate build's source refusals", () => {
+    expect(releaseSourceAdmissionText).toContain(
+      "run: node scripts/check-release-pr-automation.mjs verify-approved-merge",
+    );
+    expect(releaseAutomationText).toContain(
+      'if (command === "verify-approved-merge") {\n' +
+        "    const { provenance: result } = await admitReleaseCandidateSource({ env });",
+    );
+    // Admission mirrors these two candidate-job git rules through the API.
+    const candidateText = readFileSync(
+      join(root, ".github/workflows/release-candidate.yml"),
+      "utf8",
+    );
+    expect(candidateText).toContain('git merge-base --is-ancestor "$SOURCE_SHA" origin/production');
+    expect(candidateText).toContain(
+      "find .changeset -maxdepth 1 -type f -name '*.md' ! -name README.md",
+    );
+  });
 
   test("substantive CI work remains selectable through skipped dependencies but stops on cancellation", () => {
     const reports = new Set(["test", "images", "automation-report"]);
@@ -5333,6 +5832,7 @@ describe("workflow contracts", () => {
       "batch-receipt": { result: "skipped" },
       "artifact-runtime": { result: "success" },
       "release-image-validation": { result: "success" },
+      "api-agent-bake": { result: "success" },
     };
     for (const [name, job] of Object.entries(ci.jobs) as [string, { if: string }][]) {
       if (
@@ -5345,6 +5845,13 @@ describe("workflow contracts", () => {
           "full-green",
           // Batch-only by design; asserted with the release-image gate below.
           "batch-api-image",
+          // Main-push publication only; asserted in speaker-models-workflow-contract.test.ts.
+          "speaker-models",
+          // Exact-main-push-only by design; asserted with the release-image
+          // gate below.
+          "api-agent-bake",
+          // Main-push provenance only; asserted in release-image-workflow-contract.test.ts.
+          "canary-image-provenance",
         ].includes(name)
       )
         continue;
@@ -5430,7 +5937,14 @@ describe("workflow contracts", () => {
       "plan",
       "artifact-runtime",
       "release-image-validation",
+      "api-agent-bake",
     ]);
+    // The canary agent compiles before approval, beside the lanes it does not
+    // wait for, and never depends on an image.
+    const bake = ci.jobs["api-agent-bake"];
+    expect(bake.needs).toEqual(["automation-admission", "plan"]);
+    expect(bake.environment).toBeUndefined();
+    expect(dependsOnImage("api-agent-bake")).toBe(false);
     // Only the API image has a protected environment, and the protected
     // public-release lane is exactly the main push.
     expect(api.environment).toBe(
@@ -5480,17 +5994,27 @@ describe("workflow contracts", () => {
       result: "success",
       outputs: { bake_images: "true", mode: "full" },
     };
-    const needsWith = (event: string, gateResult: string) => ({
+    const needsWith = (event: string, gateResult: string, bakeResult = "success") => ({
       plan,
       "automation-admission": { result: event === "workflow_dispatch" ? "success" : "skipped" },
       "artifact-runtime": { result: "success" },
       "release-image-validation": { result: gateResult },
+      "api-agent-bake": { result: bakeResult },
     });
     const mainPush = { event_name: "push", ref: "refs/heads/main" };
     expect(evaluate(api.if, mainPush, needsWith("push", "success"))).toBe(true);
     for (const gateResult of ["failure", "cancelled", "skipped"]) {
       expect(evaluate(api.if, mainPush, needsWith("push", gateResult)), gateResult).toBe(false);
     }
+    // A main push never requests approval without both unsigned bakes.
+    for (const bakeResult of ["failure", "cancelled", "skipped"]) {
+      expect(evaluate(api.if, mainPush, needsWith("push", "success", bakeResult)), bakeResult).toBe(
+        false,
+      );
+    }
+    const bakeNeeds = { plan, "automation-admission": { result: "skipped" } };
+    expect(evaluate(bake.if, mainPush, bakeNeeds)).toBe(true);
+    expect(evaluate(bake.if, mainPush, bakeNeeds, true)).toBe(false);
     expect(evaluate(api.if, mainPush, needsWith("push", "success"), true)).toBe(false);
     // Credential-free builds keep building after validation settles, so their
     // run still reports image build health exactly as before.
@@ -5500,9 +6024,19 @@ describe("workflow contracts", () => {
       { event_name: "schedule", ref: "refs/heads/main" },
       { event_name: "workflow_dispatch", ref: "refs/heads/main" },
     ]) {
+      // They never bake or sign an agent.
+      expect(
+        evaluate(bake.if, github, {
+          plan,
+          "automation-admission": {
+            result: github.event_name === "workflow_dispatch" ? "success" : "skipped",
+          },
+        }),
+        `${github.event_name}/${github.ref}/bake`,
+      ).toBe(false);
       for (const gateResult of ["success", "failure", "skipped"]) {
         expect(
-          evaluate(api.if, github, needsWith(github.event_name, gateResult)),
+          evaluate(api.if, github, needsWith(github.event_name, gateResult, "skipped")),
           `${github.event_name}/${github.ref}/${gateResult}`,
         ).toBe(true);
       }
@@ -5515,6 +6049,9 @@ describe("workflow contracts", () => {
     const batchPush = { event_name: "push", ref: "refs/heads/batch/0123456789ab" };
     expect(
       evaluate(gate.if, batchPush, { plan, "automation-admission": { result: "skipped" } }),
+    ).toBe(false);
+    expect(
+      evaluate(bake.if, batchPush, { plan, "automation-admission": { result: "skipped" } }),
     ).toBe(false);
     expect(evaluate(api.if, batchPush, needsWith("push", "skipped"))).toBe(false);
     expect(api.environment).not.toContain("batch/");
@@ -5644,6 +6181,7 @@ describe("workflow contracts", () => {
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
     ];
@@ -5651,6 +6189,7 @@ describe("workflow contracts", () => {
       "worker-image",
       "web-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
     ]) {
       expect(ci.jobs[jobName].if).toBe(ci.jobs.images.if.replace("always()", "!cancelled()"));
@@ -5674,6 +6213,7 @@ describe("workflow contracts", () => {
       "Build web image",
       "Build artifact materializer image",
       "Build artifact outbox dispatcher image",
+      "Build app runtime image",
       "Build relay image",
       "Build headless sandbox image",
     ]);
@@ -5702,6 +6242,7 @@ describe("workflow contracts", () => {
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
       "images",
@@ -5723,6 +6264,7 @@ describe("workflow contracts", () => {
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
       "images",

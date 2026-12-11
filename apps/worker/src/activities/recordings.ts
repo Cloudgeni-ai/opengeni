@@ -50,11 +50,14 @@ import {
 } from "@opengeni/core/transcription-service";
 import {
   beginRecordingAudioExpiry,
+  endAbandonedRecordingCapture,
   withCreditDebitAttribution,
   claimRecordingTranscriptVersion,
   completeRecordingAudioExpiry,
   completeRecordingTranscriptVersion,
   failRecordingTranscriptVersion,
+  recordingTranscriptVersionLeaseHeld,
+  beginRecordingTranscriptFinish,
   fillRecordingUnrecordedStretches,
   getRecordingTrackPreparedObject,
   getRecording,
@@ -143,10 +146,16 @@ import { startMeetingSummary } from "./meeting-summary";
 import {
   createLocalAligner,
   createLocalDiarizer,
+  memoizeWhenAvailable,
   recordingAlignerConfig,
   recordingSpeakersConfig,
   RecordingSpeakersError,
 } from "./recording-speakers";
+import {
+  speakerModelsPending,
+  type SpeakerModelsWait,
+  waitForSpeakerModels,
+} from "../speaker-models/provision";
 import { errorMessage } from "@opengeni/contracts/values";
 
 /** One recording's work: a transcript version, or the recording's deletion. */
@@ -185,6 +194,13 @@ const TRANSCRIPT_LEASE_SECONDS = 3 * 60 * 60;
 const MINUTE_MILLISECONDS = 60_000;
 /** At most this many pieces of one meeting track are sent to the model at once. */
 const MEETING_PIECE_CONCURRENCY = 4;
+/**
+ * The longest piece of a meeting track sent in one request when its speakers
+ * don't come from the model, well under the hours a model may take: a long
+ * request is one long wait that, when it fails, is lost whole, while pieces
+ * this long are each back in seconds to a minute and heard a few at once.
+ */
+export const MEETING_PIECE_MAX_MILLISECONDS = 20 * MINUTE_MILLISECONDS;
 
 /**
  * How long one transcript may take from the moment it was asked for, waiting
@@ -230,6 +246,16 @@ export type RecordingActivityOptions = {
   /** Our own diarizer; defaults to the configured CPU speaker models, if any. */
   diarizer?: (settings: Settings) => RecordingDiarizer | null;
   /**
+   * This worker's speaker models fetch, which meeting work waits for;
+   * defaults to the control worker's own (../speaker-models/provision).
+   */
+  speakerModels?: {
+    pending: () => boolean;
+    wait: (signal: AbortSignal, timeoutMs: number) => Promise<SpeakerModelsWait>;
+  };
+  /** How long one attempt waits for a pending speaker models fetch; defaults to ten minutes. */
+  speakerModelsWaitMilliseconds?: number;
+  /**
    * Places a text-only model's words on the audio; defaults to the
    * configured CPU aligner when the deployment aligns words.
    */
@@ -252,9 +278,24 @@ export type RecordingActivityOptions = {
    * charged; defaults to one, two and four seconds.
    */
   saveRetryDelaysMilliseconds?: readonly number[];
+  /**
+   * How often a transcript in progress checks it still holds its version,
+   * which a newer version takes over; defaults to every 15 seconds.
+   */
+  leaseCheckMilliseconds?: number;
 };
 
 const SAVE_RETRY_DELAYS_MILLISECONDS = [1_000, 2_000, 4_000] as const;
+const LEASE_CHECK_MILLISECONDS = 15_000;
+/**
+ * A fetch takes seconds to a minute. Past this, the attempt gives the meeting
+ * back to Temporal, whose retry may land on a control worker that has them.
+ */
+const SPEAKER_MODELS_WAIT_MILLISECONDS = 10 * MINUTE_MILLISECONDS;
+/** The transcript activity's longest retry backoff (workflows/recordings.ts). */
+const SPEAKER_MODELS_RETRY_MAX_INTERVAL_MILLISECONDS = 15 * MINUTE_MILLISECONDS;
+/** How long before the budget runs out a wait for the speaker models gives up. */
+const SPEAKER_MODELS_BUDGET_MARGIN_MILLISECONDS = MINUTE_MILLISECONDS;
 
 /** The workspace's own key for the provider, else its organization's. */
 async function loadRecordingProviderApiKey(
@@ -443,15 +484,42 @@ export async function transcribeTrack(input: {
    * tracks whose speakers come from elsewhere.
    */
   sound?: ReadonlyArray<RecordingSoundRange> | null;
+  /**
+   * Pieces no longer than `maxMilliseconds`, cut in one of `pauses` near it
+   * where there is one. Only for tracks whose speakers don't come from the
+   * model, since its speakers don't carry across pieces.
+   */
+  pieceLimit?: {
+    maxMilliseconds: number;
+    pauses: ReadonlyArray<RecordingSoundRange>;
+  } | null;
   /** Adds the milliseconds of audio each piece sent to the model. */
   onSent?: (milliseconds: number) => void;
   /** Each provider request that failed, for the operator's log. */
   onFailedRequest?: (failure: RecordingTranscriptionRequestFailure) => void;
 }): Promise<RecordingTranscriptionResult> {
-  const { source, format, maxPieceMilliseconds } = pieceShape(input.spec, input.audio.extension);
+  const shape = pieceShape(input.spec, input.audio.extension);
+  const { source, format } = shape;
+  const maxPieceMilliseconds = input.pieceLimit
+    ? Math.min(
+        shape.maxPieceMilliseconds ?? Number.POSITIVE_INFINITY,
+        input.pieceLimit.maxMilliseconds,
+      )
+    : shape.maxPieceMilliseconds;
+  const pauses = input.pieceLimit?.pauses ?? [];
   const pieces = input.sound
-    ? planRecordingSoundPieces(input.durationMilliseconds, maxPieceMilliseconds, input.sound)
-    : planRecordingTranscriptionPieces(input.durationMilliseconds, maxPieceMilliseconds);
+    ? planRecordingSoundPieces(
+        input.durationMilliseconds,
+        maxPieceMilliseconds,
+        input.sound,
+        pauses,
+      )
+    : planRecordingTranscriptionPieces(
+        input.durationMilliseconds,
+        maxPieceMilliseconds,
+        undefined,
+        pauses,
+      );
   if (pieces.length === 0) {
     return {
       languages: [],
@@ -708,6 +776,11 @@ async function readTrackChunk(
   return bytes;
 }
 
+/** How many characters a transcript's lines hold, for telemetry that never carries the words. */
+export function transcriptCharacters(segments: ReadonlyArray<{ text: string }>): number {
+  return segments.reduce((total, segment) => total + segment.text.length, 0);
+}
+
 /** A meeting that sent no audio for this long is not scanned until it does. */
 export const SPEAKER_SCAN_IDLE_MILLISECONDS = 15 * 60_000;
 
@@ -720,9 +793,10 @@ export function speakerScanMilliseconds(scan: Uint8Array): number {
 
 /**
  * Whether enough new audio arrived to scan again: a minute, or a tenth of
- * what was scanned (at most five minutes) once a meeting runs long, since
- * every scan reads the track from its start. After the meeting ends, at most
- * that much is left for the final transcript to go through.
+ * what was scanned (at most five minutes) once a meeting runs long. The model
+ * only goes through the new audio, but every scan still decodes the track
+ * from its start. After the meeting ends, at most that much is left for the
+ * final transcript to go through.
  */
 export function speakerScanDue(input: {
   audioMilliseconds: number;
@@ -763,23 +837,21 @@ export function createRecordingActivities(
     }
     return defaultBilling.billing;
   };
-  let defaultDiarizer: { settings: Settings; diarizer: RecordingDiarizer | null } | null = null;
-  const diarizerFor = (settings: Settings): RecordingDiarizer | null => {
-    if (options.diarizer) return options.diarizer(settings);
-    if (defaultDiarizer?.settings !== settings) {
-      const config = recordingSpeakersConfig(settings);
-      defaultDiarizer = { settings, diarizer: config ? createLocalDiarizer(config) : null };
-    }
-    return defaultDiarizer.diarizer;
-  };
-  let defaultAligner: { settings: Settings; aligner: RecordingWordAligner | null } | null = null;
-  const alignerFor = (settings: Settings): RecordingWordAligner | null => {
-    if (options.aligner) return options.aligner(settings);
-    if (defaultAligner?.settings !== settings) {
-      const config = recordingAlignerConfig(settings);
-      defaultAligner = { settings, aligner: config ? createLocalAligner(config) : null };
-    }
-    return defaultAligner.aligner;
+  const defaultDiarizer = memoizeWhenAvailable((settings: Settings) => {
+    const config = recordingSpeakersConfig(settings);
+    return config ? createLocalDiarizer(config) : null;
+  });
+  const diarizerFor = (settings: Settings): RecordingDiarizer | null =>
+    options.diarizer ? options.diarizer(settings) : defaultDiarizer(settings);
+  const defaultAligner = memoizeWhenAvailable((settings: Settings) => {
+    const config = recordingAlignerConfig(settings);
+    return config ? createLocalAligner(config) : null;
+  });
+  const alignerFor = (settings: Settings): RecordingWordAligner | null =>
+    options.aligner ? options.aligner(settings) : defaultAligner(settings);
+  const speakerModels = options.speakerModels ?? {
+    pending: speakerModelsPending,
+    wait: waitForSpeakerModels,
   };
   let defaultDictation: {
     settings: Settings;
@@ -840,7 +912,7 @@ export function createRecordingActivities(
       return await storage
         .getObjectBytes(key)
         .then((found) => found?.bytes ?? null)
-        // Without it every window is scanned now, which is only slower.
+        // Without it the whole track is scanned now, which is only slower.
         .catch(() => null);
     };
     const leased = await claimRecordingTranscriptVersion(db, {
@@ -868,10 +940,36 @@ export function createRecordingActivities(
       () => budget.abort(new PermanentRecordingFailure("timed_out")),
       Math.max(0, Math.min(deadline - now(), 2_147_483_647)),
     );
-    /** Temporal's cancellation, or the budget running out, whichever comes first. */
+    // A newer version replaces this one by taking its lease. The work stops
+    // then, aborting its provider requests and alignment, since nothing it
+    // makes can be kept or saved any more.
+    const replaced = new AbortController();
+    const leaseHeld = () =>
+      recordingTranscriptVersionLeaseHeld(db, {
+        ...actor,
+        versionId: input.versionId,
+        processingOwner: input.processingOwner,
+      });
+    let checkingLease = false;
+    const leaseTimer = setInterval(() => {
+      if (checkingLease || replaced.signal.aborted) return;
+      checkingLease = true;
+      void leaseHeld()
+        .then((held) => {
+          if (!held) replaced.abort(new Error("A newer transcript version replaced this one"));
+        })
+        // A failed check proves nothing; the next one asks again.
+        .catch(() => undefined)
+        .finally(() => {
+          checkingLease = false;
+        });
+    }, options.leaseCheckMilliseconds ?? LEASE_CHECK_MILLISECONDS);
+    /** Temporal's cancellation, the budget running out, or a newer version, whichever comes first. */
     const jobSignal = (): AbortSignal => {
       const temporal = cancellation();
-      return temporal ? AbortSignal.any([temporal, budget.signal]) : budget.signal;
+      return AbortSignal.any(
+        temporal ? [temporal, budget.signal, replaced.signal] : [budget.signal, replaced.signal],
+      );
     };
     // A dictation is kept only long enough for its owner to take the text.
     const expiry =
@@ -893,6 +991,10 @@ export function createRecordingActivities(
         recordingId: input.recordingId,
         versionId: input.versionId,
         correlationId: input.versionId,
+        ...recordingTimingContext(
+          input.recordingId,
+          job.recording.purpose === "dictation" ? "dictation" : "meeting",
+        ),
         // Not `errorCode`, which the observability boundary reads as an
         // operational error and keeps nothing else of. The stored code is all
         // the user sees; each failed provider request logs what it said.
@@ -900,6 +1002,14 @@ export function createRecordingActivities(
         provider: job.version.providerId,
         model: job.version.model,
         ...(cause instanceof Error ? { error: cause.message.slice(0, 1_000) } : {}),
+        // Audio refused for its length says by how much; the text above
+        // doesn't cross the log boundary.
+        ...(cause instanceof RecordingAudioError && cause.length
+          ? {
+              audioMeasuredMilliseconds: cause.length.measuredMilliseconds,
+              audioDeclaredMilliseconds: cause.length.declaredMilliseconds,
+            }
+          : {}),
       });
       return { outcome: "failed", errorCode, ...expiry };
     };
@@ -931,6 +1041,8 @@ export function createRecordingActivities(
       speakers: null,
       ourDiarizerFailed: false,
       alignment: null,
+      segments: null,
+      characters: null,
     };
     /**
      * Meeting tracks' kept copies being written beside the transcript, each
@@ -969,7 +1081,19 @@ export function createRecordingActivities(
           if (budget.signal.aborted) timedOut();
           else budget.signal.addEventListener("abort", timedOut, { once: true });
         });
-        return Promise.race([work, outOfTime]);
+        // Replaced, it ends at once. A replace refuses a version marked as
+        // finishing, so work that had begun finishing only finds its lease
+        // gone and charges and saves nothing.
+        const superseded = new Promise<RecordingTranscriptOutcome>((resolve, reject) => {
+          const stop = () =>
+            (finishing ? work : Promise.resolve({ outcome: "skipped" } as const)).then(
+              resolve,
+              reject,
+            );
+          if (replaced.signal.aborted) stop();
+          else replaced.signal.addEventListener("abort", stop, { once: true });
+        });
+        return Promise.race([work, outOfTime, superseded]);
       });
       if (
         finished.outcome === "complete" &&
@@ -991,6 +1115,7 @@ export function createRecordingActivities(
       throw error;
     } finally {
       clearTimeout(budgetTimer);
+      clearInterval(leaseTimer);
       const timingOutcome =
         finished?.outcome === "skipped" ? "cancelled" : (finished?.outcome ?? "retry");
       endProcessing(timingOutcome);
@@ -1135,39 +1260,9 @@ export function createRecordingActivities(
       };
     }
 
-    /**
-     * The built-in meeting summary. A failure is only logged: the meeting
-     * keeps its transcript and shows "No notes yet", and its owner can still
-     * ask an agent to write them.
-     */
+    /** The built-in meeting summary of the version just made. */
     async function summarize(): Promise<void> {
-      try {
-        // Choosing the model can ask Codex upstream: keep the activity alive.
-        const outcome = await withHeartbeat(async () =>
-          (options.startMeetingSummary ?? startMeetingSummary)(await services(), {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            recordingId: input.recordingId,
-            versionId: input.versionId,
-            ownerSubjectId: input.ownerSubjectId,
-          }),
-        );
-        observability.info("meeting summary", {
-          workspaceId: input.workspaceId,
-          recordingId: input.recordingId,
-          versionId: input.versionId,
-          ...(outcome.started
-            ? { started: true, sessionId: outcome.sessionId, model: outcome.model }
-            : { started: false, reason: outcome.reason }),
-        });
-      } catch (error) {
-        observability.warn("meeting summary not started", {
-          workspaceId: input.workspaceId,
-          recordingId: input.recordingId,
-          versionId: input.versionId,
-          ...(error instanceof Error ? { error: error.message.slice(0, 1_000) } : {}),
-        });
-      }
+      await startSummary(input, withHeartbeat);
     }
 
     async function transcribeClaimed(): Promise<RecordingTranscriptOutcome> {
@@ -1194,11 +1289,28 @@ export function createRecordingActivities(
         ) {
           throw new PermanentRecordingFailure("model_unavailable");
         }
+        const capabilities = found.spec.capabilities;
+        const requested = job.version.options;
+        const voiceprints =
+          resolveWorkspaceRecordingSettings((await getWorkspace(db, input.workspaceId))?.settings)
+            .voiceprints === true;
+        // Only a meeting that would use our models waits for them: a
+        // text-only model's words need our aligner, and our diarizer tells
+        // the speakers apart when asked to, when the model can't, or to
+        // recognize voices. Any other meeting goes ahead at once.
+        if (
+          !capabilities.wordTimestamps ||
+          requested.diarizer === "ours" ||
+          !capabilities.diarization ||
+          voiceprints
+        ) {
+          await waitForOurSpeakerModels();
+        }
         // A meeting transcript places every word in time, to tell speakers
         // apart and to play from. A model that returns only text needs our
         // aligner to do it.
-        const aligner = found.spec.capabilities.wordTimestamps ? null : alignerFor(settings);
-        if (!found.spec.capabilities.wordTimestamps && !aligner) {
+        const aligner = capabilities.wordTimestamps ? null : alignerFor(settings);
+        if (!capabilities.wordTimestamps && !aligner) {
           throw new PermanentRecordingFailure("model_unavailable");
         }
         // EU-only: a provider without an EU route never receives the audio,
@@ -1234,8 +1346,6 @@ export function createRecordingActivities(
         }
         const charge = meetingCharge(settings, found.provider, found.spec);
         const plans = planRecordingTracks(job.recording.tracks);
-        const capabilities = found.spec.capabilities;
-        const requested = job.version.options;
         const signal = jobSignal();
         const trackWords: RecordingTrackWords[] = [];
         let providerDiarized = false;
@@ -1247,10 +1357,7 @@ export function createRecordingActivities(
         const ourDiarizer = diarizerFor(settings);
         // Recognizing voices needs every speaker's voice vector, which only
         // our diarizer gives, so it tells the speakers apart whatever the model.
-        const recognizeVoices =
-          ourDiarizer !== null &&
-          resolveWorkspaceRecordingSettings((await getWorkspace(db, input.workspaceId))?.settings)
-            .voiceprints === true;
+        const recognizeVoices = ourDiarizer !== null && voiceprints;
         const trackVoices: Array<{
           trackNumber: number;
           source: (typeof job.recording.tracks)[number]["source"];
@@ -1380,7 +1487,7 @@ export function createRecordingActivities(
             // never sent: a silent track not at all, and the rest only when the
             // speakers come from our diarizer or nowhere, since a model's own
             // speakers don't carry across the pieces.
-            const sound = await withHeartbeat(() =>
+            const detected = await withHeartbeat(() =>
               measureRecordingStage("convert", () =>
                 detectRecordingSound({
                   audio,
@@ -1400,8 +1507,19 @@ export function createRecordingActivities(
               });
               return null;
             });
+            const sound = detected?.sound ?? null;
             const silent = sound !== null && sound.length === 0;
             const sendOnly = silent || useOurs || !diarize ? sound : null;
+            // Speakers that don't come from the model don't need it to hear
+            // the track whole, so a long track goes in pieces of a bounded
+            // length, cut in its pauses.
+            const pieceLimit =
+              useOurs || !diarize
+                ? {
+                    maxMilliseconds: MEETING_PIECE_MAX_MILLISECONDS,
+                    pauses: detected?.pauses ?? [],
+                  }
+                : null;
             const runOurs = () =>
               useOurs && !silent
                 ? measureRecordingStage("diarize", async () =>
@@ -1448,6 +1566,7 @@ export function createRecordingActivities(
                   onAligned: (aligned) => addAlignment(telemetry, aligned),
                   pieces: piecesFor(plan.trackNumber),
                   sound: sendOnly,
+                  pieceLimit,
                   onSent: (milliseconds) => {
                     sentMilliseconds += milliseconds;
                   },
@@ -1543,6 +1662,8 @@ export function createRecordingActivities(
         telemetry.speakers = new Set(
           segments.flatMap((segment) => (segment.speakerLabel ? [segment.speakerLabel] : [])),
         ).size;
+        telemetry.segments = segments.length;
+        telemetry.characters = transcriptCharacters(segments);
         telemetry.providerCostUsd = costUsdMicros === null ? null : costUsdMicros / 1_000_000;
         // A microphone beside computer or tab audio is the person recording's.
         const recorderLabels = plans.flatMap((plan) =>
@@ -1566,11 +1687,19 @@ export function createRecordingActivities(
             trackSpeakers.push({ label, memberSubjectId: input.ownerSubjectId, displayName });
           }
         }
-        const stage = await measureRecordingStage("finish", async () => {
-          // Past the budget the version has failed: work that kept going
-          // regardless is neither charged nor saved.
-          budget.signal.throwIfAborted();
+        /** Charges and saves the version, unless a newer one has taken its lease. */
+        const finish = async (): Promise<{ outcome: "complete" | "skipped" }> => {
+          // From here the budget waits for this to end rather than failing
+          // the version under a charge.
           finishing = true;
+          // Marked as finishing, it is never replaced, so once charged it is
+          // also saved; a newer version that came first has taken the lease.
+          const marked = await beginRecordingTranscriptFinish(db, {
+            ...actor,
+            versionId: input.versionId,
+            processingOwner: input.processingOwner,
+          });
+          if (!marked) return { outcome: "skipped" };
           const creditCostMicros = charge
             ? await settleMeetingCredits({
                 billing: billingFor(settings, db),
@@ -1603,7 +1732,14 @@ export function createRecordingActivities(
             voices,
           });
           telemetry.credits = creditCostMicros === null ? null : creditCostMicros / 1_000_000;
-          return completed ? ({ outcome: "complete" } as const) : ({ outcome: "skipped" } as const);
+          return completed ? { outcome: "complete" } : { outcome: "skipped" };
+        };
+        const stage = await measureRecordingStage("finish", async () => {
+          // Past the budget the version has failed: work that kept going
+          // regardless is neither charged nor saved.
+          budget.signal.throwIfAborted();
+          if (replaced.signal.aborted) return { outcome: "skipped" } as const;
+          return await finish();
         });
         if (stage.outcome === "complete") {
           // The scan made while recording has served its purpose; kept, it
@@ -1626,6 +1762,8 @@ export function createRecordingActivities(
         return stage;
       } catch (error) {
         if (error instanceof RecordingNotFoundError) return { outcome: "skipped" };
+        // A newer version replaced this one; whatever the abort broke is moot.
+        if (replaced.signal.aborted && !finishing) return { outcome: "skipped" };
         // Out of time: whatever the abort broke, the reason is the budget.
         // Once it is being charged and saved it is never failed for time.
         // The save is retried here, so only a database that stays down past
@@ -1654,7 +1792,14 @@ export function createRecordingActivities(
           return await fail(error.code, error);
         }
         if (error instanceof RecordingTranscriptionError) {
-          if (!error.retryable) return await fail(`provider_${error.code}`, error);
+          // A request that times out has already been sent again on its
+          // provider's own schedule (sendRecordingTranscriptionRequest), and
+          // the same audio times out the same way, so retrying the whole job
+          // later only takes hours to reach the same answer. Other transient
+          // failures (no connection, server errors, rate limits) are retried.
+          if (!error.retryable || error.code === "timeout") {
+            return await fail(`provider_${error.code}`, error);
+          }
           throw ApplicationFailure.retryable(error.message, `provider_${error.code}`);
         }
         // A dictation's voice input refused to bill it: nothing was sent, and
@@ -1872,6 +2017,8 @@ export function createRecordingActivities(
       }
       telemetry.audioSeconds = audioMilliseconds / 1_000;
       telemetry.providerCostUsd = listCostMicros === null ? null : listCostMicros / 1_000_000;
+      telemetry.segments = segments.length;
+      telemetry.characters = transcriptCharacters(segments);
       telemetry.credits = charged ? creditCostMicros / 1_000_000 : null;
       const completed = await measureRecordingStage("finish", () =>
         completeRecordingTranscriptVersion(db, {
@@ -1945,6 +2092,56 @@ export function createRecordingActivities(
       } finally {
         clearInterval(timer);
       }
+    }
+
+    /**
+     * A control worker started without a baked copy of the speaker models
+     * fetches them first. A meeting that arrives meanwhile waits for them:
+     * without them its speakers would come only from the model, and a
+     * text-only model's words could not be placed at all. Past the wait the
+     * attempt is retried, perhaps on a worker that has them. When too little
+     * of the transcript's time budget is left for another wait and retry, it
+     * fails as speaker_models_unavailable, which is what the person sees,
+     * rather than as timed_out.
+     */
+    async function waitForOurSpeakerModels(): Promise<void> {
+      if (!speakerModels.pending()) return;
+      const waitMilliseconds =
+        options.speakerModelsWaitMilliseconds ?? SPEAKER_MODELS_WAIT_MILLISECONDS;
+      // Ends before the budget does, so the failure names its cause.
+      const left = () => deadline - now() - SPEAKER_MODELS_BUDGET_MARGIN_MILLISECONDS;
+      // Too little budget left for Temporal's next retry to begin in time.
+      const lastWait = () => left() < SPEAKER_MODELS_RETRY_MAX_INTERVAL_MILLISECONDS;
+      const waitStartedAt = Date.now();
+      const ids = {
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        versionId: input.versionId,
+      };
+      observability.info("waiting for this worker's speaker models before transcribing", ids);
+      const waited =
+        left() > 0
+          ? await withHeartbeat(() =>
+              speakerModels.wait(jobSignal(), Math.min(waitMilliseconds, left())),
+            )
+          : "timeout";
+      observability.info("finished waiting for this worker's speaker models", {
+        ...ids,
+        outcome: waited,
+        waitedMs: Date.now() - waitStartedAt,
+      });
+      if (waited === "ready") return;
+      if (waited === "stopped") {
+        throw new RecordingSpeakersError(
+          "the worker stopped before its speaker models arrived",
+          true,
+        );
+      }
+      if (lastWait()) throw new PermanentRecordingFailure("speaker_models_unavailable");
+      throw ApplicationFailure.retryable(
+        "This worker is still fetching its speaker models",
+        "speaker_models_unavailable",
+      );
     }
 
     /**
@@ -2189,15 +2386,18 @@ export function createRecordingActivities(
   /**
    * Tell the speakers apart in a meeting's audio while it is still being
    * recorded, so after it ends only the last minutes are left to go through.
-   * Each audio track's windows so far are kept beside its audio, and the
-   * next scan and the final transcript reuse them. `again` is false once
+   * Each audio track's scan so far (the model's state and what it found)
+   * is kept beside its audio, and the next scan and the final transcript
+   * carry on from it. `again` is false once
    * there is nothing more to do: the meeting ended, it never uses our
-   * diarizer, or no audio has arrived for a long while.
+   * diarizer, or no audio has arrived for a long while. While this worker
+   * is still fetching the speaker models it scans nothing but asks again.
    */
   async function scanRecordingSpeakers(input: RecordingWorkInput): Promise<{ again: boolean }> {
     const { db, objectStorage, settings, observability } = await services();
     const diarizer = diarizerFor(settings);
-    if (!objectStorage || !diarizer?.scan) return { again: false };
+    const fetching = !diarizer && speakerModels.pending();
+    if (!objectStorage || (!diarizer?.scan && !fetching)) return { again: false };
     const actor = { workspaceId: input.workspaceId, subjectId: input.ownerSubjectId };
     const recording = await getRecording(db, { ...actor, recordingId: input.recordingId }).catch(
       (error: unknown) => {
@@ -2226,7 +2426,8 @@ export function createRecordingActivities(
       for (const chunk of chunks) {
         lastArrival = Math.max(lastArrival, (chunk.uploadedAt ?? chunk.createdAt).getTime());
       }
-      if (contiguous.length === 0) continue;
+      // Still fetching the models: only note when audio last arrived.
+      if (contiguous.length === 0 || !diarizer?.scan) continue;
       const first = contiguous[0]!;
       const last = contiguous[contiguous.length - 1]!;
       const audioMilliseconds =
@@ -2349,6 +2550,64 @@ export function createRecordingActivities(
   }
 
   /**
+   * Start the built-in meeting summary for one ready transcript version. A
+   * failure is only logged: the meeting keeps its transcript and shows "No
+   * notes yet", and its owner can still ask an agent to write them.
+   * `keepAlive` heartbeats while it works, since choosing the model can ask
+   * Codex upstream.
+   */
+  async function startSummary(
+    input: RecordingWorkInput & { versionId: string },
+    keepAlive: <T>(work: () => Promise<T>) => Promise<T>,
+  ): Promise<void> {
+    const { observability } = await services();
+    try {
+      const outcome = await keepAlive(async () =>
+        (options.startMeetingSummary ?? startMeetingSummary)(await services(), {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+          versionId: input.versionId,
+          ownerSubjectId: input.ownerSubjectId,
+        }),
+      );
+      observability.info("meeting summary", {
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        versionId: input.versionId,
+        ...(outcome.started
+          ? { started: true, sessionId: outcome.sessionId, model: outcome.model }
+          : { started: false, reason: outcome.reason }),
+      });
+    } catch (error) {
+      observability.warn("meeting summary not started", {
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        versionId: input.versionId,
+        ...(error instanceof Error ? { error: error.message.slice(0, 1_000) } : {}),
+      });
+    }
+  }
+
+  /**
+   * The built-in summary of a meeting imported as text, whose transcript was
+   * ready the moment it was made: the same summary, under the same settings
+   * and conditions, as a recorded meeting gets once its transcript is ready.
+   */
+  async function summarizeImportedRecording(
+    input: RecordingWorkInput & { versionId: string },
+  ): Promise<void> {
+    await startSummary(input, async (work) => {
+      const timer = setInterval(() => heartbeat({ phase: "summarizing" }), 30_000);
+      try {
+        return await work();
+      } finally {
+        clearInterval(timer);
+      }
+    });
+  }
+
+  /**
    * A dictation's day is up: delete it as its owner would, unless it is
    * already gone. Only dictations; anything else is left alone.
    */
@@ -2468,13 +2727,17 @@ export function createRecordingActivities(
   /**
    * Apply each workspace's recording retention: delete the audio of meetings
    * past their audio period (the transcript stays), and delete meetings past
-   * their transcript period, as their owner would. Then bring meetings kept
-   * the earlier way to one compact file per track, for a bounded time.
+   * their transcript period, as their owner would. Captures whose device
+   * never came back end too: a dictation is deleted, a meeting keeps the audio
+   * that arrived for its owner to transcribe. Then bring meetings kept the
+   * earlier way to one compact file per track, for a bounded time.
    */
   async function applyRecordingRetention(): Promise<{
     found: number;
     audioDeleted: number;
     recordingsDeleted: number;
+    /** Meetings ended because the device recording them never came back. */
+    capturesEnded: number;
     failed: number;
     /** Earlier meetings brought to one compact file per track. */
     compaction: Awaited<ReturnType<typeof compactKeptRecordingAudio>>;
@@ -2483,10 +2746,32 @@ export function createRecordingActivities(
     const due = await listDueRecordingRetention(db, 50);
     let audioDeleted = 0;
     let recordingsDeleted = 0;
+    let capturesEnded = 0;
     let failed = 0;
     for (const item of due) {
       const actor = { workspaceId: item.workspaceId, subjectId: item.ownerSubjectId };
       try {
+        if (item.kind === "abandoned_capture") {
+          const ended = await endAbandonedRecordingCapture(db, {
+            ...actor,
+            recordingId: item.recordingId,
+          });
+          if (ended === null) continue;
+          const prefix = `workspaces/${item.workspaceId}/recordings/${item.recordingId}/`;
+          if (ended.objectKeys.length > 0 && !objectStorage) {
+            // The pieces are no longer listed; they stay stored until the recording is deleted.
+            observability.warn("abandoned capture pieces were not deleted", {
+              workspaceId: item.workspaceId,
+              recordingId: item.recordingId,
+              count: ended.objectKeys.length,
+            });
+          }
+          for (const key of ended.objectKeys) {
+            if (objectStorage && key.startsWith(prefix)) await objectStorage.deleteObject(key);
+          }
+          capturesEnded += 1;
+          continue;
+        }
         if (item.kind === "recording") {
           await markRecordingDeleting(db, { ...actor, recordingId: item.recordingId });
           // The recovery sweep starts it later if this start fails.
@@ -2534,6 +2819,7 @@ export function createRecordingActivities(
       found: due.length,
       audioDeleted,
       recordingsDeleted,
+      capturesEnded,
       failed,
       compaction,
     };
@@ -2632,6 +2918,7 @@ export function createRecordingActivities(
     transcribeRecordingVersion,
     scanRecordingSpeakers,
     failRecordingTranscript,
+    summarizeImportedRecording,
     archiveDeletedMeetingSummaries,
     deleteRecordingMedia,
     expireDictation,

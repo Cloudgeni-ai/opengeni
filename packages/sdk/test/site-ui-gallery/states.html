@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Deployments</title>
+    <link rel="stylesheet" href="/__opengeni/ui.css" />
+    <script src="/__opengeni/charts.js"></script>
+  </head>
+  <body class="og-app">
+    <main class="og-page og-stack" style="gap: 24px">
+      <header>
+        <h1 class="og-title">Deployments</h1>
+        <p class="og-muted">Loading the latest runs…</p>
+      </header>
+      <div id="kpis"></div>
+      <section class="og-stack">
+        <h2 class="og-heading">Recent deploys</h2>
+        <p class="og-muted">Loading…</p>
+      </section>
+      <section>
+        <h2 class="og-heading">Deploy duration</h2>
+        <div id="duration"></div>
+      </section>
+      <section>
+        <h2 class="og-heading">Slowest steps</h2>
+        <div id="steps"></div>
+      </section>
+      <section>
+        <h2 class="og-heading">Environments</h2>
+        <div id="envs"></div>
+      </section>
+      <section class="og-stack">
+        <h2 class="og-heading">Needs a person</h2>
+        <div class="og-empty">Nothing needs a person right now.</div>
+      </section>
+      <div class="og-row">
+        <span class="og-badge">staging</span><span class="og-badge og-badge-success">healthy</span
+        ><span class="og-badge og-badge-warning">3 behind main</span
+        ><span class="og-badge og-badge-danger">failed</span>
+        <span class="og-subtle">Updated 4 minutes ago</span>
+        <span class="og-mono">sha 12dc1ce</span>
+        <a class="og-link" href="#runs">All runs</a>
+      </div>
+    </main>
+    <script>
+      og.kpis("#kpis", [
+        { label: "Production", value: null, note: "Waiting for data" },
+        { label: "Staging", value: null, note: "Waiting for data" },
+        { label: "Behind main", value: null },
+      ]);
+      og.line("#duration", { data: [], x: "at", y: "minutes" });
+      og.bars("#steps", {
+        data: [],
+        label: "step",
+        value: "minutes",
+        empty: "No runs in the last 7 days",
+      });
+      og.table("#envs", {
+        rows: [],
+        columns: [
+          { key: "env", label: "Environment" },
+          { key: "version", label: "Version" },
+        ],
+      });
+    </script>
+  </body>
+</html>

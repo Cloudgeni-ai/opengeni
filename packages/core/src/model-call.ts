@@ -1,4 +1,9 @@
-import type { AccessGrant, ModelDecisionRequest, ModelDecisionResponse } from "@opengeni/contracts";
+import type {
+  AccessGrant,
+  ModelDecisionRequest,
+  ModelDecisionResponse,
+  ModelEmbeddingRequest,
+} from "@opengeni/contracts";
 import type { SingleModelCallRequest, SingleModelCallResult } from "@opengeni/runtime";
 
 /**
@@ -44,12 +49,35 @@ export type ModelCallModel = {
   id: string;
   label: string;
   providerLabel: string;
+  /** What a call may send this model: `image` admits image parts. */
+  inputModalities: Array<"text" | "image" | "audio">;
+  /** Whether `json_schema` output is accepted. */
+  structuredOutput: boolean;
+};
+
+export type EmbeddingCallInput = ModelCallCaller & {
+  request: ModelEmbeddingRequest;
+  /** Server-generated identity; the settlement idempotency key derives from it. */
+  requestId: string;
+  signal?: AbortSignal;
+};
+
+export type EmbeddingCallOutput = {
+  /** Canonical product model id that served the call. */
+  model: string;
+  /** The provider's response body, byte for byte as it sent it. */
+  body: Uint8Array<ArrayBuffer>;
 };
 
 export interface ModelCallService {
   /** Models the caller may use for a single call, in catalog order. */
   listModels(caller: ModelCallCaller): Promise<ModelCallModel[]>;
   call(input: ModelCallInput): Promise<ModelCallOutput>;
+  /**
+   * One embeddings request to an organization OpenAI or Azure OpenAI
+   * embedding model, admitted and settled like {@link call}.
+   */
+  embed(input: EmbeddingCallInput): Promise<EmbeddingCallOutput>;
 }
 
 export type DecisionCallInput = ModelCallCaller & {
@@ -80,12 +108,15 @@ export class ModelCallError extends Error {
   readonly type: ModelCallErrorType;
   readonly code: string | null;
   readonly param: string | null;
+  /** Response headers to pass on, such as a provider's `retry-after`. */
+  readonly headers: Readonly<Record<string, string>>;
   constructor(input: {
     status: number;
     type: ModelCallErrorType;
     message: string;
     code?: string | null;
     param?: string | null;
+    headers?: Record<string, string>;
   }) {
     super(input.message);
     this.name = "ModelCallError";
@@ -93,5 +124,6 @@ export class ModelCallError extends Error {
     this.type = input.type;
     this.code = input.code ?? null;
     this.param = input.param ?? null;
+    this.headers = input.headers ?? {};
   }
 }

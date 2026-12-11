@@ -10,7 +10,8 @@ import {
 } from "../src";
 import type { MemoryItem, TurnStepsItem } from "../src/timeline";
 import { formatElapsed } from "../src/timeline/turn-summary";
-import { flush, registerDom, renderComponent } from "./render-hook";
+import { TimelineStoppingProvider, useStoppingLatch } from "../src/timeline/stopping";
+import { flush, registerDom, renderComponent, renderHook } from "./render-hook";
 import { createOpenGeniText } from "../src/messages/runtime";
 
 const englishText = createOpenGeniText();
@@ -131,7 +132,7 @@ describe("TurnSummary facets", () => {
       </TurnSummary>,
     );
 
-    expect(summaryText(rendered.container)).toBe("1 memory saved · 5s");
+    expect(summaryText(rendered.container)).toBe("1\u00a0memory saved · 5s");
     await rendered.unmount();
   });
 
@@ -146,7 +147,7 @@ describe("TurnSummary facets", () => {
       </TurnSummary>,
     );
 
-    expect(summaryText(rendered.container)).toBe("1 memory saved · 2 records");
+    expect(summaryText(rendered.container)).toBe("1\u00a0memory saved · 2 records");
     await rendered.unmount();
   });
 
@@ -281,7 +282,7 @@ describe("TurnSummary facets", () => {
     );
     await flush();
 
-    expect(summaryText(rendered.container)).toBe("1 memory saved");
+    expect(summaryText(rendered.container)).toBe("1\u00a0memory saved");
     await rendered.unmount();
   });
 
@@ -402,7 +403,7 @@ describe("TurnSummary status line", () => {
         details
       </TurnSummary>,
     );
-    expect(summaryText(r.container)).toBe("1 memory saved");
+    expect(summaryText(r.container)).toBe("1\u00a0memory saved");
     await r.unmount();
   });
 
@@ -425,6 +426,43 @@ describe("TurnSummary status line", () => {
     );
     expect(r.container.querySelector("[data-og-exchange-note]")).toBeNull();
     await r.unmount();
+  });
+
+  test("the moment Stop is pressed, the live row reads Stopping instead of Working", async () => {
+    const r = await renderComponent(
+      <TimelineStoppingProvider value>
+        <TurnSummary
+          items={[toolCall("1", "exec_command", "running")]}
+          status={{ kind: "working", since: new Date(Date.now() - 4_000).toISOString() }}
+        >
+          details
+        </TurnSummary>
+      </TimelineStoppingProvider>,
+    );
+    expect(summaryText(r.container)).toMatch(/^Stopping · [3-5]s$/);
+    await r.unmount();
+  });
+
+  test("Stopping holds from the press until the run ends, and clears at once if Stop fails", async () => {
+    type Props = { stopping: boolean; running: boolean; failed: boolean };
+    const latch = await renderHook(
+      (props: Props) => useStoppingLatch(props.stopping, props.running, props.failed),
+      { stopping: false, running: true, failed: false },
+    );
+    expect(latch.result.current).toBe(false);
+    await latch.rerender({ stopping: true, running: true, failed: false });
+    expect(latch.result.current).toBe(true);
+    // The request returned; the run hasn't ended yet: still Stopping.
+    await latch.rerender({ stopping: false, running: true, failed: false });
+    expect(latch.result.current).toBe(true);
+    await latch.rerender({ stopping: false, running: false, failed: false });
+    expect(latch.result.current).toBe(false);
+    // A refused Stop goes back to Working.
+    await latch.rerender({ stopping: true, running: true, failed: false });
+    expect(latch.result.current).toBe(true);
+    await latch.rerender({ stopping: false, running: true, failed: true });
+    expect(latch.result.current).toBe(false);
+    await latch.unmount();
   });
 });
 

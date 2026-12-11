@@ -122,6 +122,11 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 reply,
             } => self.sleep(id, generation, level, reply),
             Command::Restart { id, reply } => self.restart(id, reply),
+            Command::GrowDisk {
+                id,
+                disk_mib,
+                reply,
+            } => self.grow_disk(id, disk_mib, reply),
             Command::Capture {
                 id,
                 generation,
@@ -548,6 +553,17 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         })
     }
 
+    /// The refusal of a new sandbox of `config` that starts from the base
+    /// image while the host has none yet (see [`HostError::NoBaseImage`]).
+    /// An empty file is none: it is what a reset can leave of one.
+    fn without_base_image(&self, config: &SandboxConfig) -> Option<HostError> {
+        let present = |path: &std::path::Path| {
+            std::fs::metadata(path).is_ok_and(|found| found.is_file() && found.len() > 0)
+        };
+        (config.image.is_none() && !present(&self.base_image))
+            .then(|| HostError::NoBaseImage(self.base_image.display().to_string()))
+    }
+
     /// Refuses a new sandbox `id` of `config` that cannot be created here,
     /// or not woken at once as `size`; adopted with `remote`, its first
     /// wake fetches it. Otherwise says whether it fits now or only the
@@ -720,6 +736,12 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             let _ = reply.send(answer);
             return;
         }
+        // Before any room is booked: the create belongs on a host that has
+        // its image.
+        if let Some(refused) = self.without_base_image(&config) {
+            let _ = reply.send(Err(refused));
+            return;
+        }
         let room = match self.can_create(id, &config, self.size(&config, None), false) {
             Ok((room, _)) => room,
             Err(error) => {
@@ -886,7 +908,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             | AfterReading::Claimed(..)
             | AfterReading::Fetch(..)
             | AfterReading::Sleep(..)
-            | AfterReading::HandOff(..) => None,
+            | AfterReading::HandOff(..)
+            | AfterReading::Grow(..) => None,
         });
         fetching
             .chain(reading)

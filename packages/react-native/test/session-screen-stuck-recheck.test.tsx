@@ -64,7 +64,11 @@ mock.module("react-native", () => {
     Linking: { openURL: async () => {} },
     Share: { share: async () => ({}) },
     TextInput: host("input"),
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false },
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => false,
+      isReduceTransparencyEnabled: async () => false,
+      addEventListener: () => ({ remove: () => {} }),
+    },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
     Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -73,6 +77,8 @@ mock.module("react-native", () => {
 mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+// Connection marks draw SVG logos through react-native-svg's CSS-aware renderer.
+mock.module("react-native-svg/css", () => ({ SvgCss: () => null, SvgCssUri: () => null }));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
@@ -99,7 +105,8 @@ mock.module("react-native-reanimated", () => ({
   FadeOutUp: layoutAnimation,
   LinearTransition: layoutAnimation,
   interpolateColor: () => "#000",
-  useAnimatedKeyboard: () => ({ height: { value: 0 } }),
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({ state: { value: 2 }, height: { value: 0 } }),
   useAnimatedStyle: () => ({}),
   useReducedMotion: () => true,
   useSharedValue: (value: unknown) => ({ value }),
@@ -128,7 +135,7 @@ mock.module(annotationsPath, () => ({
 }));
 
 const composerPath = new URL("../src/timeline/composer.tsx", import.meta.url).pathname;
-mock.module(composerPath, () => ({ SessionComposer: () => null }));
+mock.module(composerPath, () => ({ SessionComposer: () => null, composerRestingBottom: () => 0 }));
 const attachmentsPath = new URL("../src/timeline/message-attachments.tsx", import.meta.url)
   .pathname;
 mock.module(attachmentsPath, () => ({ NativeMessageAttachments: () => null }));

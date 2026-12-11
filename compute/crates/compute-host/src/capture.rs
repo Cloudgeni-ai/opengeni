@@ -164,7 +164,7 @@ impl Captures {
         tokio::spawn(async move {
             let path = this.path(&key);
             let started = Instant::now();
-            let stood = match this.keeps.keep(&path).await {
+            let stood = match this.keeps.keep(&path, None).await {
                 Ok(Some(image)) => {
                     tracing::info!(
                         %key,
@@ -229,6 +229,7 @@ mod tests {
         fn keep<'a>(
             &'a self,
             path: &'a Path,
+            _over: Option<ImageId>,
         ) -> BoxFuture<'a, Result<Option<ImageId>, EngineError>> {
             Box::pin(async move {
                 self.stores.fetch_add(1, Ordering::SeqCst);

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { signDelegatedAccessToken } from "@opengeni/contracts";
+import { GOAL_SESSION_FAILED_RATIONALE, signDelegatedAccessToken } from "@opengeni/contracts";
 import {
   UNATTENDED_REQUEST_GOAL,
   type ApiRouteDeps,
@@ -190,5 +190,46 @@ describe("automatic goal for an unattended single request (real PostgreSQL)", ()
       agent: { capabilities: { from: "all", goals: false } },
     });
     expect(await goalOf(target.workspaceId, goalsOff)).toBeNull();
+  }, 60_000);
+
+  test("an active goal in a chat a failure stopped reads as paused, and Resume says to send a message", async () => {
+    if (!shared) return;
+    const target = await workspaceAuth();
+    const id = await create(target, { unattended: true });
+    await shared!.admin`update sessions set status = 'failed' where id = ${id}`;
+    const read = await app.request(`/v1/workspaces/${target.workspaceId}/sessions/${id}/goal`, {
+      headers: { authorization: target.auth },
+    });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({
+      status: "paused",
+      pausedReason: "continuation_failed",
+      rationale: GOAL_SESSION_FAILED_RATIONALE,
+    });
+    const resume = await app.request(`/v1/workspaces/${target.workspaceId}/sessions/${id}/goal`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", authorization: target.auth },
+      body: JSON.stringify({ status: "active" }),
+    });
+    expect(resume.status).toBe(409);
+    expect(await resume.text()).toContain(GOAL_SESSION_FAILED_RATIONALE);
+    // The stored goal is untouched: the next message revives the chat.
+    expect((await goalOf(target.workspaceId, id))?.status).toBe("active");
+    // A goal its failed continuation paused in that chat answers the same.
+    await shared!.admin`
+      update session_goals
+      set status = 'paused', paused_reason = 'continuation_failed', rationale = 'x'
+      where session_id = ${id}`;
+    const resumePaused = await app.request(
+      `/v1/workspaces/${target.workspaceId}/sessions/${id}/goal`,
+      {
+        method: "PATCH",
+        headers: { "content-type": "application/json", authorization: target.auth },
+        body: JSON.stringify({ status: "active" }),
+      },
+    );
+    expect(resumePaused.status).toBe(409);
+    expect(await resumePaused.text()).toContain(GOAL_SESSION_FAILED_RATIONALE);
+    expect((await goalOf(target.workspaceId, id))?.status).toBe("paused");
   }, 60_000);
 });

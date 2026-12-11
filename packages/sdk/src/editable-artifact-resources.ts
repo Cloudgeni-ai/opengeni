@@ -18,6 +18,11 @@ export type EditableArtifactResource = Readonly<{
   visibility?: "private" | "workspace";
   /** The signed-in viewer owns it, so they can share or limit it. */
   ownedByViewer?: boolean;
+  /**
+   * Formats a download can produce on this server. Empty when it can't be
+   * downloaded; absent from older servers (only spreadsheets as XLSX worked there).
+   */
+  exportFormats?: EditableArtifactMaterializationFormat[];
 }>;
 
 export type EditableArtifactListResource = Readonly<{

@@ -188,6 +188,52 @@ describe("decideScheduledTaskBlocker", () => {
     expect(decision.message).toContain("The last 3 scheduled runs were skipped");
   });
 
+  test("a previous run's paused chat tells the owner at once, in that chat, and only once", () => {
+    const previousChat = "55555555-5555-4555-8555-555555555555";
+    const newChatEachRun = {
+      task: {
+        runMode: "new_session_per_run" as const,
+        reusableSessionId: null,
+        schedule: { type: "interval", everySeconds: 300 },
+      },
+    };
+    const previous = run("succeeded", { sessionId: previousChat });
+    const first = run("skipped", { error: "scheduled_previous_run_paused" });
+    // A frequent schedule does not wait for a streak: a Pause never clears by itself.
+    const decision = decideScheduledTaskBlocker(facts([previous, first], newChatEachRun));
+    expect(decision).toMatchObject({
+      kind: "block",
+      state: "notified",
+      reason: "scheduled_previous_run_paused",
+      blockedRunId: first.id,
+      reviewedRunId: first.id,
+      notice: {
+        sessionId: previousChat,
+        key: `schedule-${taskId}`,
+        payload: { title: "Schedule needs attention" },
+      },
+    });
+    if (decision.kind !== "block") throw new Error("expected a block");
+    expect(decision.message).toContain("previous run's chat is paused with that run unfinished");
+    expect(decision.message).toContain("Resume that chat or stop its run");
+    // Later fires skip the same way and stay quiet: the owner was told once.
+    const notified = { ...newChatEachRun, review: review("notified", first.id) };
+    const later: ScheduledTaskBlockerRun[] = [];
+    for (let fire = 0; fire < 3; fire += 1) {
+      later.push(run("skipped", { error: "scheduled_previous_run_paused" }));
+      expect(decideScheduledTaskBlocker(facts([previous, first, ...later], notified))).toEqual({
+        kind: "none",
+        reviewedRunId: later.at(-1)!.id,
+      });
+    }
+    // The chat was resumed and finished: the next run starts and the notice goes.
+    const ok = run("succeeded", { sessionId: "66666666-6666-4666-8666-666666666666" });
+    expect(decideScheduledTaskBlocker(facts([previous, first, ...later, ok], notified))).toEqual({
+      kind: "clear",
+      reviewedRunId: ok.id,
+    });
+  });
+
   test("runs skipped while the chat waits for a model account name the fix", () => {
     const waiting = Array.from({ length: SCHEDULED_TASK_BLOCKER_STREAK }, (_, index) =>
       run("skipped", {
@@ -296,18 +342,28 @@ describe("decideScheduledTaskBlocker", () => {
       return decision.message;
     };
     expect(message(manual, { once: true, completed: true })).toBe(
-      "The last scheduled run failed or was skipped. Open the latest run to see why. It has no more runs scheduled.",
+      "The last run failed or was skipped. Open the latest run to see why. It has no more runs scheduled.",
     );
     expect(message(daily, { once: true, completed: true })).toContain(
       "It has no more runs scheduled.",
     );
     expect(message(manual, { once: false, completed: false })).toContain(
-      "The schedule keeps trying.",
+      "It runs again when the next event arrives.",
+    );
+    expect(message(manual, { once: false, completed: false })).toBe(
+      "The last run failed or was skipped. Open the latest run to see why. It runs again when the next event arrives.",
     );
     expect(message(spent, { once: false, completed: false })).toContain(
-      "The schedule keeps trying.",
+      "It runs again when the next event arrives.",
     );
     expect(message(spent, null)).toContain("It has no more runs scheduled.");
+    // A schedule that runs again alongside repeating events keeps both, and its schedule.
+    expect(message(daily, { once: false, completed: false })).toBe(
+      "The last run failed or was skipped. Open the latest run to see why. It runs again at its next scheduled time or event.",
+    );
+    expect(message(daily, null)).toBe(
+      "The last scheduled run failed or was skipped. Open the latest run to see why. The schedule keeps trying.",
+    );
     // Repeating triggers keep a frequent schedule's tolerance for a short streak.
     expect(scheduledTaskBlockerCadence(hourly, failed, { once: false, completed: false })).toEqual({
       streak: SCHEDULED_TASK_BLOCKER_STREAK,

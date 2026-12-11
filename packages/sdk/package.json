@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/sdk",
-  "version": "6.42.1",
+  "version": "6.51.1",
   "description": "Framework-agnostic TypeScript SDK for the Opengeni API: typed client, session lifecycle, SSE event streaming with reconnect + replay-by-sequence, and proxy re-streaming helpers.",
   "license": "Apache-2.0",
   "repository": {
@@ -46,6 +46,10 @@
       "types": "./src/desktop-bridge.ts",
       "default": "./src/desktop-bridge.ts"
     },
+    "./inbox-attention": {
+      "types": "./src/inbox-attention.ts",
+      "default": "./src/inbox-attention.ts"
+    },
     "./office": {
       "types": "./src/office/index.ts",
       "default": "./src/office/index.ts"
@@ -69,6 +73,14 @@
     "./site-ui": {
       "types": "./src/site-ui.ts",
       "default": "./src/site-ui.ts"
+    },
+    "./site-ui-qa": {
+      "types": "./src/site-ui-qa.ts",
+      "default": "./src/site-ui-qa.ts"
+    },
+    "./site-preview": {
+      "types": "./src/site-preview.ts",
+      "default": "./src/site-preview.ts"
     },
     "./site": {
       "types": "./src/site.ts",
@@ -149,6 +161,10 @@
     "./recordings": {
       "types": "./src/recordings.ts",
       "default": "./src/recordings.ts"
+    },
+    "./recording-silence": {
+      "types": "./src/recording-silence.ts",
+      "default": "./src/recording-silence.ts"
     },
     "./editable-artifacts": {
       "types": "./src/editable-artifacts.ts",

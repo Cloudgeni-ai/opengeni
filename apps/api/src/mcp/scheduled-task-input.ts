@@ -10,7 +10,7 @@ import {
   UpdateScheduledTaskRequest,
 } from "@opengeni/contracts";
 import { z } from "zod/v4";
-import { ToolArgumentError } from "./tool-argument-error";
+import { ToolArgumentError } from "./tool-refusal";
 
 const SCHEDULE_TIME_ZONE_DESCRIPTION =
   "IANA time zone the schedule's clock times are in, for example Europe/Oslo. Omit it to use the time zone of the message that asked for the schedule (an edited schedule keeps its current zone); UTC when there is none.";
@@ -116,6 +116,12 @@ export function scheduledTaskEventsToolInput() {
       ),
       maxRunsPerHour: ScheduledTaskEventsInput.shape.maxRunsPerHour.describe(
         "Event runs allowed in a rolling hour (default 30). Further events wait and arrive together in the next run.",
+      ),
+      runPerSubject: ScheduledTaskEventsInput.shape.runPerSubject.describe(
+        "One run per subject (a pull request, issue or thread): different subjects start separate runs, and a subject's next run waits while its previous run's chat is still working. Use it for a reviewer that should review each pull request again after new commits.",
+      ),
+      quietSeconds: ScheduledTaskEventsInput.shape.quietSeconds.describe(
+        "Wait until no new event about the run arrived for this many seconds (0-900; at most three times this after the first), so a burst becomes one run. Null or omitted: a few seconds after the first event.",
       ),
     })
     .strict()
@@ -295,6 +301,8 @@ export function scheduledTaskCreateToolInput(options: { events: boolean } = { ev
         creatorLocked: true,
         pinnedAccounts: true,
         pinnedAccountsRequired: true,
+        // Runs as: The workspace is a signed-in person's choice.
+        runAs: true,
         ...(options.events ? {} : { events: true as const }),
       })
       .strict()

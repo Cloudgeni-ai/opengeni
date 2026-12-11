@@ -109,6 +109,11 @@ export type ArtifactSandboxProps = {
    * screen controls. Full screen always shows it, for its Back button.
    */
   showToolbar?: boolean | undefined;
+  /**
+   * Offer the frame's own Full screen; default true. A host that already
+   * fills the window (a phone's in-app viewer) turns it off.
+   */
+  showFullScreen?: boolean | undefined;
   /** Reload the Site whenever this changes, from a host-drawn reload control. */
   reloadToken?: number | undefined;
   /**
@@ -175,6 +180,20 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
   const reload = () => {
     setReloadKey((value) => value + 1);
   };
+  // A failed page shows Retry in its body as the one action.
+  const [pageFailed, setPageFailed] = useState(false);
+  // Without its reload and full-screen buttons the bar may have nothing left.
+  const toolbarEmpty =
+    pageFailed &&
+    !focused &&
+    !props.toolbarStart &&
+    !props.headerControls &&
+    !props.versionLabel &&
+    !props.connectedToolCount &&
+    !props.sourceFileCount &&
+    props.showTitle === false &&
+    props.showLiveStatus === false;
+  const toolbarHidden = (props.showToolbar === false && !focused) || toolbarEmpty;
   const frameKey = `${reloadKey}:${props.reloadToken ?? 0}:${props.frameKey ?? ""}`;
   // New HTML is a new page: count it, rather than keying on the HTML itself.
   const pageRef = useRef({ html: props.html, page: 0 });
@@ -189,7 +208,13 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
       html={props.html}
       autoHeight={Boolean(props.autoHeight && !focused)}
       {...(props.maxAutoHeight ? { maxAutoHeight: props.maxAutoHeight } : {})}
-      {...(gate ? { onPainted: gate.onPainted, onFailed: gate.onFailed } : {})}
+      {...(gate
+        ? {
+            onPainted: gate.onPainted,
+            onFailed: gate.onFailed,
+            onContentFailed: gate.onContentFailed,
+          }
+        : {})}
       {...(props.theme ? { theme: props.theme } : {})}
       {...(!focused && props.height ? { style: { height: props.height } } : {})}
       {...(props.toolBridge ? { toolBridge: props.toolBridge } : {})}
@@ -227,10 +252,10 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
       <div
         data-artifact-toolbar
         data-window-drag={focused || undefined}
-        hidden={props.showToolbar === false && !focused}
+        hidden={toolbarHidden}
         className={cn(
           "flex min-h-12 shrink-0 items-center justify-between gap-3 border-b border-border/80 bg-surface/95 px-3 sm:px-4",
-          props.showToolbar === false && !focused && "hidden",
+          toolbarHidden && "hidden",
         )}
       >
         <div className="flex min-w-0 items-center gap-2.5">
@@ -323,16 +348,18 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
           {props.showLiveStatus !== false && props.liveStatus === undefined && (
             <LiveLabel status={props.liveState} labels={labels} />
           )}
-          <ArtifactButton
-            variant="ghost"
-            size="icon"
-            className="size-8 rounded-md text-fg-muted hover:text-fg"
-            aria-label={labels.reloadSite}
-            onClick={reload}
-          >
-            <RefreshCwIcon className="size-3.5" />
-          </ArtifactButton>
-          {!focused ? (
+          {pageFailed ? null : (
+            <ArtifactButton
+              variant="ghost"
+              size="icon"
+              className="size-8 rounded-md text-fg-muted hover:text-fg"
+              aria-label={labels.reloadSite}
+              onClick={reload}
+            >
+              <RefreshCwIcon className="size-3.5" />
+            </ArtifactButton>
+          )}
+          {!focused && !pageFailed && props.showFullScreen !== false ? (
             <ArtifactButton
               variant="ghost"
               size="icon"
@@ -352,6 +379,7 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
           className={cn((props.fill || focused) && "flex min-h-0 flex-1 flex-col")}
           theme={props.theme}
           onRetry={reload}
+          onFailedChange={setPageFailed}
         >
           {frame}
         </LoadingFrameSlot>
@@ -362,7 +390,11 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
   );
 }
 
-type FrameGate = { onPainted: () => void; onFailed: () => void };
+type FrameGate = {
+  onPainted: () => void;
+  onFailed: () => void;
+  onContentFailed: (failed: boolean) => void;
+};
 
 /**
  * Past this, the frame is shown whatever it has drawn: a resource that never
@@ -371,21 +403,36 @@ type FrameGate = { onPainted: () => void; onFailed: () => void };
  */
 export const FRAME_PAINT_TIMEOUT_MS = 15_000;
 
-/** One page in the frame: loading until it paints, or an error with Retry. */
+/**
+ * One page in the frame: loading until it paints, or an error with Retry
+ * when the frame cannot be delivered or its document failed and shows
+ * nothing.
+ */
 function LoadingFrameSlot({
   className,
   theme,
   onRetry,
+  onFailedChange,
   children,
 }: {
   className?: string | undefined;
   theme?: "light" | "dark" | undefined;
   onRetry: () => void;
+  onFailedChange: (failed: boolean) => void;
   children: (gate: FrameGate) => ReactNode;
 }) {
   const labels = useArtifactLabels();
   const [state, setState] = useState<"loading" | "revealed" | "painted" | "failed">("loading");
+  // The document's own report that it failed and is blank; it may recover.
+  // While the page is still loading the loading surface stays (a slow CDN may
+  // still arrive); a page that errors has reported its height, so painted.
+  const [contentFailed, setContentFailed] = useState(false);
+  const failed = state === "failed" || (contentFailed && state !== "loading");
   const loading = state === "loading";
+  useEffect(() => {
+    onFailedChange(failed);
+    return () => onFailedChange(false);
+  }, [failed, onFailedChange]);
   useEffect(() => {
     if (!loading) return;
     const timer = setTimeout(() => setState("revealed"), FRAME_PAINT_TIMEOUT_MS);
@@ -396,15 +443,21 @@ function LoadingFrameSlot({
   const [announce, setAnnounce] = useState(false);
   useEffect(() => setAnnounce(true), []);
   const gate = useRef<FrameGate>({
-    onPainted: () =>
-      setState((current) =>
-        current === "loading" || current === "revealed" ? "painted" : current,
-      ),
-    onFailed: () =>
-      setState((current) => (current === "loading" || current === "revealed" ? "failed" : current)),
+    // A page that loads also clears a failure to deliver it (a re-created
+    // frame whose frame host answered late).
+    onPainted: () => setState("painted"),
+    // Also after it painted: the browser re-created the frame (moved in the
+    // DOM) and the frame host no longer answers.
+    onFailed: () => setState("failed"),
+    onContentFailed: setContentFailed,
   }).current;
   return (
-    <div data-artifact-frame-slot="" aria-busy={loading} className={cn("relative", className)}>
+    <div
+      data-artifact-frame-slot=""
+      aria-busy={loading}
+      // A failed page reports almost no height: keep room for its message.
+      className={cn("relative", failed && "min-h-32", className)}
+    >
       {children(gate)}
       <span role="status" className="sr-only">
         {loading && announce ? labels.preparingPreview : ""}
@@ -414,13 +467,13 @@ function LoadingFrameSlot({
           <PreviewLoading fill />
         </div>
       ) : null}
-      {state === "failed" ? (
+      {failed ? (
         <div
           role="alert"
           className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface p-4 text-center text-sm text-fg-muted"
         >
           {labels.previewLoadFailed}
-          <ArtifactButton size="sm" onClick={onRetry}>
+          <ArtifactButton variant="outline" size="sm" onClick={onRetry}>
             {labels.retry}
           </ArtifactButton>
         </div>

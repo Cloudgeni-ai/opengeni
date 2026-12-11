@@ -54,6 +54,22 @@ The new-chat and follow-up composers follow the web composer:
 - **New-chat options** in the same menu: visibility, a GitHub repository and a
   self-hosted machine when the workspace has them, with the rest on the web.
 - **Model and reasoning** from the workspace's model catalog.
+- **Sending without a connection.** A follow-up sent while the phone is
+  offline stays in the chat with "Waiting for connection" and goes out on its
+  own when the connection is back, also after the app restarts or if the chat
+  is closed. Messages go out once each (every message keeps its own client
+  event ID, which the API uses as its idempotency key) and in the order they
+  were written: one behind another waiting shows "Waiting to send" and can
+  be removed (the first one was already tried and may have arrived, so it
+  stays). They go the moment the system reports the connection is back. A
+  message the API refuses shows its error with Edit or Retry and
+  Remove, and holds the ones behind it until one of those is chosen; an edit
+  goes out in its place. If that happens with the chat closed, a local
+  notification says so. The queue lives in the
+  account's on-device storage, so another account never sees it, and signing
+  out clears it. Only the account in use sends: another signed-in account's
+  waiting messages go when you switch back to it. A new chat is not queued: its
+  first message stays in the box until it can be created.
 
 The home header names the current workspace and organization; tapping it opens
 the workspace switcher.
@@ -64,8 +80,17 @@ A rounded bar at the bottom (the content ends above it) moves between **Chats** 
 **Meetings** and **Inbox** (with a count of the questions and approvals
 waiting on you). Home stays at the bottom of the stack and
 the other places swap in place above it, so switching never grows the stack.
-The chats menu opens from the header's menu button or, on iOS, with a swipe
-right from the left edge of any of these places.
+The chats menu is a side drawer over the whole app. It opens from the header's
+menu button or, on iOS, with a swipe right from the left edge of any of these
+places, and the drawer follows the finger. A swipe left on the drawer or on the
+dimmed page beside it closes it the same way. Release settles it open or closed
+by position and speed.
+
+On iOS the keyboard's live frame comes from react-native-keyboard-controller,
+so the chat's composer and conversation follow the keyboard frame by frame,
+including while a swipe down the conversation drags it away. A waiting approval
+above the composer folds into a one-line bar when you scroll the conversation
+or tap its chevron, and unfolds with a tap.
 
 The chats menu also shows the workspace's sidebar links, as the web rail does
 above the chats: groups as headings, app links (opened in the app viewer at
@@ -77,16 +102,22 @@ see [Sidebar layout](../../docs/sidebar-layout.md#clients).
 
 **Artifacts** lists the workspace's Sites, documents, presentations,
 spreadsheets, images and files, newest change first, as large cards with a
-still (a Site's page drawn without scripts, an image's own pixels, the type
-glyph otherwise). Search and type chips filter it; pull down to refresh.
+preview: a Site's page drawn once per version at a desktop width with its own
+scripts (in an incognito web view with no bridge that can't call for data),
+captured and cached on the device; a picture of a document's, spreadsheet's or presentation's first
+page, sheet or slide; an image's own pixels; the type glyph otherwise, and for a
+page that draws nothing. Search and type chips filter it; pull down to refresh.
 
 Tapping a card opens the viewer. Sites and editors show in the web app's
 chromeless pages (`/native-view/…`), signed in from the device session through
 `POST /v1/native-app/web-session`, so a Site's data and the editors work as on
-the web. Images open zoomable on iOS. On iOS, PDFs, text and media draw in
+the web. A presentation shows one slide at a time, fitted to the screen in
+either orientation, with a swipe between slides and a slide counter under them
+(read-only; it is edited on the web). Images open zoomable on iOS. On iOS, PDFs, text and media draw in
 place (without scripts); other files open outside the app. The header has Share and the
-web library's menu: Open chat, Pin, Duplicate (Sites), Copy link, Download in
-the original format (HTML, the file itself, XLSX), and Delete… for documents,
+web library's menu: Open chat, Pin, Duplicate (Sites), Copy link, Download (a
+Site as HTML, a file as itself, a spreadsheet as XLSX when the server can
+export; documents and presentations once it exports DOCX and PPTX), and Delete… for documents,
 spreadsheets and presentations. An artifact linked on its own line in a chat
 is a card that opens the same viewer.
 
@@ -125,10 +156,19 @@ session access and approval boundaries still apply. Calls never delete sessions.
 ## Notifications
 
 When a session the person started asks a question or needs an approval, a turn
-fails, a reply is ready (off by default) or the agent calls `notify_user`, the
-server pushes to every device that person signed in with, per their rules in
-Settings. Tapping a notification opens the session in the right account and
-workspace.
+fails, a reply is ready or the agent calls `notify_user`, the server pushes to
+every device that person signed in with, per their rules in Settings. "Turn on
+notifications" turns all four on; a phone that saved its rules before keeps
+them. Tapping a notification opens the session in the right account and
+workspace, at the moment it is about; a reply's opens at the answer, also
+when the tap starts the app.
+
+The server alone decides when to push, so the web, desktop and phone apps
+never alert twice. A finished turn sends one reply push, after a 10-second
+wait: if the person read that answer on any device in the meantime (the web
+and phone apps mark a chat read while it is on screen), nothing is sent. The
+phone also shows nothing for the chat it has open, and opening a chat clears
+its reply and failure notifications.
 
 A question that asks for a secret (a password, code or API key) is answered
 only in the session's secure field, which offers the system password manager

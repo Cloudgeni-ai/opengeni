@@ -9,6 +9,25 @@ const STDIN_WRITE_BYTES = 4 * 1024 * 1024;
 const STDERR_TAIL_BYTES = 8 * 1024;
 /** Two zero blocks: the SDK's archive when the whole root is ephemeral. */
 const EMPTY_TAR_BYTES = 1024;
+/** The box's tar writes its archive in records of this many blocks. */
+const TAR_BLOCKING_FACTOR = 20;
+/** Records between two of the box tar's checkpoints. */
+const PACING_CHECKPOINT_RECORDS = 800;
+/** Line the box tar's checkpoint writes to stderr before it waits for credit. */
+const PACING_CHECKPOINT_LINE = "opengeni-workspace-tar-checkpoint";
+
+/**
+ * How far the box's tar may run ahead of the worker during a capture. The tar
+ * stops at every checkpoint (one window of archive bytes) until the worker
+ * has granted it that window, and the worker grants a window only while it
+ * has received all but `windowsAhead` of the windows before it. So the bytes
+ * on their way to the worker never exceed `windowsAhead + 1` windows, however
+ * the exec transport buffers them.
+ */
+export const MODAL_WORKSPACE_TAR_PACING = {
+  windowBytes: PACING_CHECKPOINT_RECORDS * TAR_BLOCKING_FACTOR * 512,
+  windowsAhead: 2,
+} as const;
 
 type ModalStreamProcess = {
   stdin: WritableStream<Uint8Array>;
@@ -87,6 +106,14 @@ async function persistModalWorkspaceTar(
       // writes hardlink members, which the archive check refuses, so such a
       // workspace could never be saved.
       "--hard-dereference",
+      // Pacing (see `MODAL_WORKSPACE_TAR_PACING`): at every checkpoint the
+      // tar announces itself on stderr and waits for one credit line on
+      // stdin. A credit the worker sent ahead is already waiting, so a tar
+      // that is not ahead of the worker never stops. Its exit status is the
+      // tar's own; a checkpoint whose stdin has closed returns at once.
+      `--blocking-factor=${TAR_BLOCKING_FACTOR}`,
+      `--checkpoint=${PACING_CHECKPOINT_RECORDS}`,
+      shellQuoteTarArg(`--checkpoint-action=exec=echo ${PACING_CHECKPOINT_LINE} >&2; read -r _`),
       "-C",
       shellQuoteTarArg(root),
       "-cf",
@@ -101,17 +128,52 @@ async function persistModalWorkspaceTar(
     stdout: "pipe",
     stderr: "pipe",
   });
-  const stderr = streamTail(process.stderr);
+  const stdout = process.stdout.getReader();
+  let reading = true;
+  let pacingStopped = false;
+  const pacer = new ModalTarCapturePacer(process.stdin.getWriter(), (error) => {
+    // The tar waits for a credit that never came: stop reading, or the
+    // capture would wait for it forever.
+    if (!reading) return;
+    pacingStopped = true;
+    void stdout.cancel(error).catch(() => undefined);
+  });
+  const stderr = streamTail(process.stderr, PACING_CHECKPOINT_LINE, () => pacer.checkpoint());
   let sinkFailure: { error: unknown } | undefined;
-  for await (const chunk of process.stdout) {
-    // After a failed write keep reading: the capture ends only when the tar
-    // in the box has exited, so a retry never runs next to it.
-    if (sinkFailure) continue;
-    try {
-      await sink(chunk);
-    } catch (error) {
-      sinkFailure = { error };
+  try {
+    for (;;) {
+      const next = await stdout.read();
+      if (next.done) break;
+      const chunk = next.value;
+      pacer.received(chunk.byteLength);
+      // After a failed write keep reading (and granting): the capture ends
+      // only when the tar in the box has exited, so a retry never runs next
+      // to it.
+      if (sinkFailure) continue;
+      try {
+        await sink(chunk);
+      } catch (error) {
+        sinkFailure = { error };
+      }
     }
+  } finally {
+    reading = false;
+    stdout.releaseLock();
+    pacer.release();
+  }
+  const creditFailure = pacer.failure;
+  if (pacingStopped && creditFailure) {
+    throw Object.assign(
+      new SandboxArchiveError(`${PROVIDER_NAME} failed to pace a workspace tar archive.`, {
+        provider: PROVIDER_NAME,
+        root,
+        cause:
+          creditFailure.error instanceof Error
+            ? creditFailure.error.message
+            : String(creditFailure.error),
+      }),
+      { cause: creditFailure.error },
+    );
   }
   const exitCode = await process.wait();
   const stderrTail = await stderr;
@@ -274,16 +336,98 @@ async function modalTarContext(
   return { sandbox: sandbox as ModalStreamSandbox, root, protectedPaths };
 }
 
-/** Reads a stream to its end, keeping only its last few KiB as text. */
-async function streamTail(stream: ReadableStream<Uint8Array>): Promise<string> {
+/**
+ * The worker's side of a paced capture. Exec transports do not all hold a
+ * stream's bytes back while the reader is busy: some accept everything the
+ * box sends and buffer it in the worker, so without pacing a box faster than
+ * the worker's disk would move most of a large archive into memory at once.
+ *
+ * Credits are written only while the tar is stopped at a checkpoint waiting
+ * for one (it has asked for more than it was granted), so every write reaches
+ * a running process; credits for the next windows ride along with it.
+ */
+class ModalTarCapturePacer {
+  private receivedBytes = 0;
+  private requested = 0;
+  private granted = 0;
+  failure: { error: unknown } | undefined;
+
+  constructor(
+    private readonly credits: WritableStreamDefaultWriter<Uint8Array>,
+    private readonly onFailure: (error: unknown) => void,
+  ) {}
+
+  received(bytes: number): void {
+    this.receivedBytes += bytes;
+    this.grant();
+  }
+
+  checkpoint(): void {
+    this.requested += 1;
+    this.grant();
+  }
+
+  /** Leaves stdin open: the tar may already have exited, and nothing more is
+   * sent to it. */
+  release(): void {
+    try {
+      this.credits.releaseLock();
+    } catch {
+      // A pending credit write keeps its own outcome.
+    }
+  }
+
+  private grant(): void {
+    if (this.failure || this.requested <= this.granted) return;
+    const allowed =
+      MODAL_WORKSPACE_TAR_PACING.windowsAhead +
+      Math.floor(this.receivedBytes / MODAL_WORKSPACE_TAR_PACING.windowBytes);
+    if (allowed <= this.granted) return;
+    const lines = new Uint8Array(allowed - this.granted).fill(0x0a);
+    this.granted = allowed;
+    this.credits.write(lines).catch((error: unknown) => {
+      if (this.failure) return;
+      this.failure = { error };
+      this.onFailure(error);
+    });
+  }
+}
+
+/** Reads a stream to its end, keeping only its last few KiB as text. Lines
+ * equal to `signalLine` are not kept; each one calls `onSignal`. */
+async function streamTail(
+  stream: ReadableStream<Uint8Array>,
+  signalLine?: string,
+  onSignal?: () => void,
+): Promise<string> {
   let tail = Buffer.alloc(0);
+  let line = "";
+  const decoder = new TextDecoder();
   try {
     for await (const chunk of stream) {
-      tail = Buffer.concat([tail, chunk]);
+      if (signalLine === undefined) {
+        tail = Buffer.concat([tail, chunk]);
+      } else {
+        line += decoder.decode(chunk, { stream: true });
+        let kept = "";
+        for (let end = line.indexOf("\n"); end !== -1; end = line.indexOf("\n")) {
+          const current = line.slice(0, end);
+          line = line.slice(end + 1);
+          if (current === signalLine) onSignal?.();
+          else kept += `${current}\n`;
+        }
+        // A long line without a newline is diagnostic text, never a signal.
+        if (line.length > STDERR_TAIL_BYTES) {
+          kept += line;
+          line = "";
+        }
+        if (kept) tail = Buffer.concat([tail, Buffer.from(kept)]);
+      }
       if (tail.byteLength > STDERR_TAIL_BYTES) tail = tail.subarray(-STDERR_TAIL_BYTES);
     }
   } catch {
     // stderr is diagnostic only; the exit code decides.
   }
+  if (line) tail = Buffer.concat([tail, Buffer.from(line)]).subarray(-STDERR_TAIL_BYTES);
   return tail.toString("utf8");
 }

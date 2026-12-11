@@ -1,5 +1,339 @@
 # @opengeni/documents
 
+## 6.51.1
+
+### Patch Changes
+
+- Updated dependencies [0509f23]
+  - @opengeni/db@6.51.1
+  - @opengeni/config@6.51.1
+  - @opengeni/contracts@6.51.1
+  - @opengeni/network@6.51.1
+  - @opengeni/storage@6.51.1
+
+## 6.51.0
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/db@6.51.0
+  - @opengeni/config@6.51.0
+  - @opengeni/storage@6.51.0
+  - @opengeni/network@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/db@6.50.0
+  - @opengeni/storage@6.50.0
+  - @opengeni/network@6.50.0
+
+## 6.49.0
+
+### Patch Changes
+
+- Updated dependencies [3d9c709]
+- Updated dependencies [af6bda6]
+- Updated dependencies [b628998]
+- Updated dependencies [5591d7f]
+- Updated dependencies [2e865cf]
+- Updated dependencies [996731f]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [290c776]
+- Updated dependencies [953fc78]
+- Updated dependencies [90ac6e1]
+- Updated dependencies [0f58430]
+- Updated dependencies [7b47ff1]
+- Updated dependencies [30c013a]
+- Updated dependencies [9333683]
+  - @opengeni/db@6.49.0
+  - @opengeni/storage@6.49.0
+  - @opengeni/config@6.49.0
+  - @opengeni/network@6.49.0
+  - @opengeni/contracts@6.49.0
+
+## 6.48.0
+
+### Patch Changes
+
+- ddbba18: A self-hosted deployment without `OPENGENI_PUBLIC_BASE_URL` no longer hands out Connected Machine commands that point at the hosted Opengeni service. The install scripts it serves (`/install.sh`, `/install.ps1`) default to the address the request reached, and the `connected_machine_enroll_token` and `sandbox_provision` tools refuse with a message naming the setting instead of returning a command for `app.opengeni.ai`. Deployments that set the public base URL behave as before. The control worker also says once which endpoint Knowledge text is embedded by, and its warning for a missing embedding credential now names the settings to set. With Azure OpenAI as the built-in chat provider signed in without a key (managed, workload or deployment identity) and no embedding settings, document embeddings are now unavailable instead of sending text that Azure could only refuse.
+- Updated dependencies [0c0b9a0]
+- Updated dependencies [dd30ab6]
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [548c7ae]
+- Updated dependencies [f26c15a]
+- Updated dependencies [4fda5d2]
+- Updated dependencies [424ac05]
+- Updated dependencies [c5a00a6]
+- Updated dependencies [de9c5ad]
+- Updated dependencies [5a0d37d]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [d715ccd]
+- Updated dependencies [f9a27de]
+- Updated dependencies [a69cd98]
+- Updated dependencies [9ffd844]
+- Updated dependencies [f19ce96]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [b0080ef]
+- Updated dependencies [594b996]
+- Updated dependencies [a766240]
+- Updated dependencies [92930e6]
+- Updated dependencies [b0c8da1]
+- Updated dependencies [66a28db]
+- Updated dependencies [87623c4]
+- Updated dependencies [5d37061]
+- Updated dependencies [d7731b7]
+- Updated dependencies [17e669e]
+- Updated dependencies [4ca4974]
+- Updated dependencies [5dedc89]
+- Updated dependencies [845d1f0]
+- Updated dependencies [26600c1]
+- Updated dependencies [57b4c48]
+- Updated dependencies [0b2aac1]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [d950066]
+- Updated dependencies [01ca9c3]
+- Updated dependencies [a7f4851]
+- Updated dependencies [b5244bb]
+- Updated dependencies [91630b3]
+- Updated dependencies [967a523]
+- Updated dependencies [9c839d3]
+- Updated dependencies [a5b202d]
+- Updated dependencies [fa0866b]
+- Updated dependencies [56e03d6]
+- Updated dependencies [749d0ed]
+- Updated dependencies [580f8b7]
+- Updated dependencies [5d2c26a]
+- Updated dependencies [096b167]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [6aa4a07]
+- Updated dependencies [9737669]
+- Updated dependencies [e3095ae]
+- Updated dependencies [e9e310a]
+- Updated dependencies [21d4bbf]
+- Updated dependencies [8397eb4]
+- Updated dependencies [ab0d8c2]
+- Updated dependencies [23de966]
+- Updated dependencies [3b66823]
+- Updated dependencies [d28199f]
+- Updated dependencies [b68265e]
+- Updated dependencies [a5df33a]
+- Updated dependencies [e700b61]
+- Updated dependencies [2882ee9]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [b623a30]
+- Updated dependencies [3d4986c]
+- Updated dependencies [062843d]
+  - @opengeni/config@6.48.0
+  - @opengeni/contracts@6.48.0
+  - @opengeni/db@6.48.0
+  - @opengeni/network@6.48.0
+  - @opengeni/storage@6.48.0
+
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [13920cb]
+- Updated dependencies [bb9580e]
+  - @opengeni/db@6.47.0
+  - @opengeni/contracts@6.47.0
+  - @opengeni/config@6.47.0
+  - @opengeni/storage@6.47.0
+  - @opengeni/network@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+- Updated dependencies [cbfb8a7]
+- Updated dependencies [60be8ac]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/db@6.46.1
+  - @opengeni/config@6.46.1
+  - @opengeni/storage@6.46.1
+  - @opengeni/network@6.46.1
+
+## 6.46.0
+
+### Patch Changes
+
+- Updated dependencies [6e8b232]
+- Updated dependencies [9b610ba]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [aa863a7]
+- Updated dependencies [86538af]
+- Updated dependencies [d303f4a]
+- Updated dependencies [ee74e44]
+- Updated dependencies [bff72c2]
+- Updated dependencies [b88d6a7]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [de1f115]
+- Updated dependencies [9c959f6]
+- Updated dependencies [fef25c2]
+- Updated dependencies [d3122ae]
+- Updated dependencies [239e9ea]
+- Updated dependencies [b88d6a7]
+- Updated dependencies [163a701]
+- Updated dependencies [738ece6]
+- Updated dependencies [6429a6e]
+- Updated dependencies [06336cd]
+- Updated dependencies [03f8484]
+- Updated dependencies [1ebd49e]
+- Updated dependencies [0e6be14]
+- Updated dependencies [ab466be]
+- Updated dependencies [b47ff02]
+- Updated dependencies [9265b7c]
+- Updated dependencies [12bfd00]
+- Updated dependencies [bf249dd]
+- Updated dependencies [641c896]
+- Updated dependencies [8c7904f]
+- Updated dependencies [8493e60]
+- Updated dependencies [8f56247]
+- Updated dependencies [92a123a]
+- Updated dependencies [133c183]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [140d90c]
+- Updated dependencies [8d971d0]
+- Updated dependencies [1cb7489]
+- Updated dependencies [0d50654]
+- Updated dependencies [d6727ef]
+- Updated dependencies [8ba3032]
+- Updated dependencies [a4cfed2]
+- Updated dependencies [ff2aa51]
+- Updated dependencies [1091e7b]
+- Updated dependencies [fdbcdb4]
+- Updated dependencies [11788d3]
+- Updated dependencies [2f3e3c3]
+- Updated dependencies [e18c080]
+- Updated dependencies [94bba5b]
+- Updated dependencies [9b610ba]
+- Updated dependencies [9c77979]
+  - @opengeni/contracts@6.46.0
+  - @opengeni/db@6.46.0
+  - @opengeni/config@6.46.0
+  - @opengeni/storage@6.46.0
+  - @opengeni/network@6.46.0
+
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+- Updated dependencies [33058b9]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/config@6.45.1
+  - @opengeni/db@6.45.1
+  - @opengeni/storage@6.45.1
+  - @opengeni/network@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- Updated dependencies [e98213e]
+- Updated dependencies [d57265a]
+- Updated dependencies [b507368]
+- Updated dependencies [88756d7]
+- Updated dependencies [1aa2a72]
+- Updated dependencies [1809c7c]
+- Updated dependencies [f62bc67]
+- Updated dependencies [465f69d]
+- Updated dependencies [37cfd0b]
+  - @opengeni/config@6.45.0
+  - @opengeni/db@6.45.0
+  - @opengeni/network@6.45.0
+  - @opengeni/contracts@6.45.0
+  - @opengeni/storage@6.45.0
+
+## 6.44.0
+
+### Patch Changes
+
+- Updated dependencies [639ec54]
+- Updated dependencies [65a7088]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [14ae944]
+- Updated dependencies [c033fa6]
+- Updated dependencies [bf58405]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [16258de]
+- Updated dependencies [da4e39d]
+- Updated dependencies [e4ddb8a]
+- Updated dependencies [0a255a8]
+- Updated dependencies [e2ede0b]
+- Updated dependencies [e54635a]
+- Updated dependencies [7b12b21]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [5fb2505]
+- Updated dependencies [ec3a005]
+- Updated dependencies [93ab3bf]
+- Updated dependencies [e2ede0b]
+- Updated dependencies [d76584c]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/db@6.44.0
+  - @opengeni/network@6.44.0
+  - @opengeni/config@6.44.0
+  - @opengeni/storage@6.44.0
+
+## 6.43.0
+
+### Patch Changes
+
+- Updated dependencies [bc56bf0]
+- Updated dependencies [73be2cb]
+- Updated dependencies [240a57e]
+- Updated dependencies [e4b5533]
+- Updated dependencies [2d054b6]
+- Updated dependencies [70c6343]
+- Updated dependencies [f4898c1]
+- Updated dependencies [8ba958c]
+- Updated dependencies [982f99b]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [5a33515]
+- Updated dependencies [78df5ae]
+- Updated dependencies [8765f03]
+- Updated dependencies [3499020]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [31d82e7]
+- Updated dependencies [9224269]
+- Updated dependencies [62bc6f0]
+- Updated dependencies [5932b7c]
+- Updated dependencies [bbb0e01]
+- Updated dependencies [047fd2a]
+- Updated dependencies [8382613]
+  - @opengeni/contracts@6.43.0
+  - @opengeni/db@6.43.0
+  - @opengeni/network@6.43.0
+  - @opengeni/config@6.43.0
+  - @opengeni/storage@6.43.0
+
 ## 6.42.1
 
 ### Patch Changes

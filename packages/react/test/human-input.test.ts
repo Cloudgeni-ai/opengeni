@@ -369,7 +369,7 @@ describe("HumanInputForm async host boundary", () => {
     const heading = () => form!.querySelector("h2")?.textContent;
     const step = (id: string) =>
       mounted!.container.querySelector<HTMLElement>(`[data-human-input-question="${id}"]`)!;
-    expect(mounted.container.textContent).toContain("Question 1 of 2");
+    expect(mounted.container.textContent).toContain("Question 1\u00a0of 2");
     expect(heading()).toBe("First?");
     expect(submitButton()?.textContent).toBe("Next");
     // Every step stays mounted so drafts and secrets survive; only the current one shows.
@@ -397,7 +397,7 @@ describe("HumanInputForm async host boundary", () => {
       await Promise.resolve();
       await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
     });
-    expect(mounted.container.textContent).toContain("Question 2 of 2");
+    expect(mounted.container.textContent).toContain("Question 2\u00a0of 2");
     expect(heading()).toBe("Second?");
     expect(step("q1").hidden).toBe(true);
     expect(step("q2").hidden).toBe(false);
@@ -926,6 +926,29 @@ describe("HumanInputForm yes/no decisions", () => {
     );
     expect(mounted.container.querySelector("[data-human-input-choice]")).toBeNull();
     expect(mounted.container.textContent).toContain("Other");
+  });
+
+  test("a labelled decision shows its help text once, in the header paragraph", async () => {
+    const request = decision(["Cancel", "Approve"]);
+    const withHelp = {
+      ...request,
+      questions: [{ ...request.questions[0]!, helpText: "Only your profile changes." }],
+    };
+    mounted = await renderComponent(
+      createElement(HumanInputForm, {
+        request: withHelp,
+        decisionButtons: true,
+        onSubmit: () => undefined,
+        autoFocus: false,
+      }),
+    );
+    const text = mounted.container.textContent ?? "";
+    expect(text.split("Only your profile changes.")).toHaveLength(2);
+    expect(mounted.container.querySelector("header")?.textContent).toContain(
+      "Only your profile changes.",
+    );
+    // Option descriptions still show in the body.
+    expect(text).toContain("first");
   });
 
   test("the console keeps the full form unless decision buttons are requested", async () => {

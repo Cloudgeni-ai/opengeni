@@ -339,7 +339,9 @@ Canonical: `packages/events/src/index.ts`, `apps/api/src/http/sse.ts`,
 
 Settled one-shot and bounded interval schedules retire to `paused` when they
 cannot fire again. The existing 24-hour Temporal catch-up window and pending
-occurrences remain authoritative. Retirement atomically enqueues external
+occurrences remain authoritative; fires it replays after downtime merge into
+one catch-up run ([`scheduled-task-access.md`](scheduled-task-access.md),
+"Missed and repeated fires"). Retirement atomically enqueues external
 schedule reconciliation; its per-schedule lock rereads the latest saved task,
 so a concurrent future reschedule is preserved.
 
@@ -427,6 +429,11 @@ Replay: [notices/catalogs](run-lifecycle.md),
 shares prepared prefixes with both Responses compaction modes; Chat retains
 its transcript adapter. Both modes retain recent system-role input batches
 within existing budgets, preserving chronological accepted goal snapshots.
+Each live history and model of a session sends one stored system prompt and
+tool text set, its [prompt epoch](prompt-epochs.md) (`session_prompt_epochs`,
+applied in `packages/runtime/src/prompt-epoch.ts`); changes in between arrive
+as appended history items, and compaction or a model switch starts the next
+epoch.
 At a worker compaction boundary, the SDK finishes through model-step handover
 so queued tool events drain before the original compaction signal is raised.
 Tool outputs and receipts are published before compaction can retire their history.
@@ -493,10 +500,14 @@ audit only. Replaceable fanout follows commit. Separate conversation history
 uses sequence cursors; `packages/db/src/session-event-slices.ts` transfers bounded
 message-scalar slices, never whole histories. Exact tool-name/call-ID filters use
 trigger-maintained metadata to avoid detoasting skipped arguments and outputs.
-A session's inline Skill folders are its largest value, so the `sessions` row
-model omits them: whole-row reads, `.returning()` and event-write locks never
-detoast them. Only readers that return a complete `Session` select them, through
-`schema.sessionSkillSets` in the same statement, and responses that never carry
+A session's Skill folders are its largest value. They are stored once per
+workspace in `session_skill_sets` and named by `sessions.skill_set_digest`, so
+children and repeated chats with the same folders share one row (see
+[session Skill sets](session-storage-lifecycle.md#session-skill-sets)). The
+`sessions` row model omits them: whole-row reads, `.returning()` and
+event-write locks never read them. Only readers that return a complete
+`Session` select them, through `schema.sessionSkillColumns` and
+`sessionSkillsColumn` in the same statement, and responses that never carry
 them (the compact chat projection) read with `skills: "omit"`. See
 [the measurements](benchmarks/session-skills-row-model.md).
 Exact tool-name pages merge two disjoint ordered index branches in one statement:
@@ -629,10 +640,10 @@ at the database boundary, including SQL lifecycle writers. Nonterminal approval,
 recovery and capacity waits retain them; later turns use paired canonical history,
 not a terminal turn's control snapshots.
 
-The wake reaper repairs already-pending authentic terminal results for idle
-goalless parents through bounded identity-only discovery and scoped, fenced
-queue/wake registration. It never replays child work; see
-[durable inputs](durable-agent-inputs.md).
+One session-work reconciler repairs lost wakes for every session that has work
+by one definition (`sessionHasWork`), through bounded identity-only discovery
+and scoped, fenced wake registration. It never replays child work; see
+[run lifecycle](run-lifecycle.md).
 
 [Archived imports](../packages/core/src/application/archived-session-imports.ts)
 use server-only `@opengeni/sdk/session-history-import` for idempotent
@@ -665,14 +676,9 @@ unique exact-text anchors; full replacement requires explicit intent. Active-hea
 CAS and budgets apply. Retired writers remain audit/compatibility evidence. See
 [`knowledge.md`](knowledge.md).
 
-Organization identity has a separate organization-owner autonomy policy: Off rejects
-agent-authored changes before proposal creation, Review first (`suggest`) binds human
-confirmation, and Automatic activates eligible proposals without another
-prompt. Every mode requires an exact live turn from the active organization
-owner and the company-profile compare-and-swap lifecycle; workspace Learning
-mode and admin authority cannot widen this scope. The web app shows it as an
-owner-only row on Settings > Agent learning, in the same Off / Review first /
-Automatic words as the workspace modes, while each store stays separate.
+The organization identity (company profile) is retired: it never reaches a
+prompt, and its agent tools are no longer offered (see
+[`company-profile.md`](company-profile.md)).
 
 Accepted conversation and tool content stays intact at its canonical boundary;
 Opengeni does not rewrite arbitrary credential-like text. Configured secrets
@@ -1528,7 +1534,7 @@ flowchart LR
 Send and Steer create durable turn intent. A normal human Send is promoted to
 Steer-equivalent replacement only when the active, unpaused, admissible branch
 is waiting with no live attempt: in `requires_action`, or in
-`waiting_capacity` on a parked subscription turn (`sendTakesOverActiveWait`);
+`waiting_capacity` on a parked provider turn (`sendTakesOverActiveWait`);
 checked-out queue edits, paused sessions, and other active lifecycle states
 keep ordinary Send ordering. Human prompts are the reorderable
 queue surface; machine-origin inputs remain typed records and join a turn only
@@ -1539,6 +1545,11 @@ input whose durable pending-event sequence was inside the resume attempt's
 frozen start boundary. Pause blocks
 admission without pretending that physical execution has already stopped.
 Cancel fences a session subtree and is terminal for the affected sessions.
+
+A definitive API-key credit refusal parks the accepted turn on the same durable
+capacity waiter as an unusable subscription account. Ordinary machine inputs
+remain pending and do not advance the provider recheck timer. See
+[Run lifecycle](run-lifecycle.md) for the exact-turn resume and notification rules.
 
 Steer inserts ahead of every queued Send and replaces the current direction.
 An ownerless current turn (approval, human input, recovery or capacity wait) is
@@ -1729,6 +1740,43 @@ chats retain that intent; an accepted occurrence retains its exact catalog.
 Ordinary `notify_user` notifications reach the calling turn's initiating human,
 not the destination chat's creator. A turn with no human has no default recipient.
 
+A schedule's notes to that person form one thread (`schedule:<task id>`,
+migrations 1954-1957): the thread is the posting turn's timed, manual or first
+run, or else the run the scheduler started the chat for, while no later run of
+the schedule exists. Event-triggered runs never thread; each event is its own
+alert. When a note from another run opens, it resolves the thread's open notes
+from earlier runs with `superseded_by_item_id` set, so one current note stays
+open, counts and alerts; a repeat keeps the snooze of the note it repeats
+unless it is time-sensitive. A note from an older run that lands after a newer
+run's note (overlapping runs) is listed under the newer note and alerts
+nothing, unless it is time-sensitive; a time-sensitive one that takes over
+keeps the newer run's place, so a run between the two can't bury it. A note
+from before 1957 is ordered by its chat's run. The replaced notes stay in their chats
+and the inbox lists the newest 20 on the current note as `thread.earlier`,
+with `thread.earlierCount` kept on the note. One run's own notes, connection
+cards, notes to other members and notes posted without a turn never supersede
+each other. A note that repeats the title and message of an unread note it
+replaced alerts no phone unless it is time-sensitive; any other carries the thread as its push
+collapse key and its place in the thread (`threadOrder`), so an iPhone keeps one
+notification per schedule, and on Android, where each alert keeps its own
+identifier so a dismissal names exactly one, the app clears a thread's older
+alerts on its next inbox read; a push for the thread still waiting to be sent or
+retried is dropped once a newer one for the same phone is queued (in the order
+they were queued under the thread lock, from a sequence), and only one of a
+thread's pushes to a phone is sent at a time (a send ends before its claim's
+lease does), so a late retry never replaces the current alert. Every inbox change hints only its recipient's open
+apps (`workspace.inbox.changed` on the workspace live stream, and again after a
+lost connection), and `GET /v1/inbox` returns `attention: {needsYou, updates}`
+over its items and notices; billing notices are not counted. The web rail, the
+desktop Dock and the phone derive their badges from the same `inboxAttention`
+rule, and every badge number counts only what waits on the person
+(`inboxBadgeCount`: questions, approvals, paused goals and connection cards,
+read or not, so opening the Inbox never lowers it; on the web rail also the
+active organization's billing notices that need them). Unread updates (notes,
+replies, notices, and on the rail other unread billing notices) show as a dot
+on the Inbox, with no number, on the web rail and the phone's tab bar; the
+Dock and the phone's app icon show the number only.
+
 Conversational schedules default to the signed calling session. Existing-session
 messages inherit the destination's execution settings at admission, while account
 choices retain the schedule's own captured authority. Separate-agent modes are
@@ -1859,7 +1907,9 @@ data-handling facts) follow the session's frozen first-request tools revision
 it keep both in every request; newer sessions find them through tool search by
 exact name whenever the turn has the search router for other tools, and keep
 them in the request when it does not, so they never bring the router on their
-own. Authorized first-party harness control
+own. From revision 2, `tool_result_read` (the reader of tool results too large
+to show whole) is in every request instead of behind search; earlier sessions
+keep it deferred. Authorized first-party harness control
 tools (`opengeni__goal_*` lifecycle, `opengeni__command_read`/`command_wait`,
 `opengeni__wait_for_input`) are also always visible; the `opengeni` server then
 joins the first-request barrier. Other non-MCP functions/non-eager MCP schemas require search.
@@ -1987,8 +2037,7 @@ Library, Instructions and Review tabs on the Knowledge page (`/state`).
 `apps/web/src/components/knowledge/knowledge-page.tsx` owns that page's
 navigation, including old Files, Skills, Memory and Documents links (a Documents
 `?authority=` link keeps its scope as the Library filter). Agent learning has one
-home per scope in the web app: workspace and private-chat defaults (plus the
-owner-only organization identity row) on Settings > Agent learning (also opened
+home per scope in the web app: workspace and private-chat defaults on Settings > Agent learning (also opened
 from Knowledge's ⋯ menu), and one
 chat's override in the session dock's Settings tab beside its identity and
 capabilities (`packages/react/src/app/components/session/agent-configuration-panel.tsx`);
@@ -2198,7 +2247,7 @@ Manifests and `.changeset/config.json` own publication; this map describes respo
 | `apps/web` | `opengeni-web` | Stock React/Vite operator console consuming the public SDK and React packages, including Opengeni Console under `/console` ([`opengeni-console.md`](opengeni-console.md)) |
 | `apps/desktop` | `@opengeni/desktop-app` | Opengeni desktop app for macOS, Windows and Linux, built on `@opengeni/desktop` |
 | `apps/browser-extension` | `@opengeni/browser-extension` | Browser attachment extension; a leaf client, not session authority ([README](../apps/browser-extension/README.md), [privacy](../apps/browser-extension/PRIVACY.md)) |
-| `apps/site-gateway` | `@opengeni/site-gateway` | Cloudflare Worker serving published Sites on `<label>.<sites domain>`: host lookup, viewer sign-in cookies, signed forwarding to `/v1/site-runtime`, short generation-keyed HTML caching and edge headers; no authorization of its own ([README](../apps/site-gateway/README.md)) |
+| `apps/site-gateway` | `@opengeni/site-gateway` | Cloudflare Worker serving published Sites on `<label>.<sites domain>`: host lookup, viewer sign-in cookies, signed forwarding to `/v1/site-runtime`, short generation-keyed HTML caching and edge headers; no authorization of its own ([README](../apps/site-gateway/README.md)). Self-hosted, the same code runs on workerd from the Helm chart ([`self-hosted-app-runtime.md`](self-hosted-app-runtime.md)) |
 | `apps/mobile` | Standalone Expo app `opengeni-mobile` (own `bun.lock`) | iOS and Android client: web sign-in for its own app credential, accounts, workspace switching, settings, and push; a leaf client ([README](../apps/mobile/README.md)) |
 
 The standalone `apps/api` entrypoint installs a one-shot fatal process
@@ -2609,14 +2658,20 @@ Canonical: `packages/core/src/domain/github-action-policies.ts`,
 `apps/web/src/components/capabilities/use-github-integration.tsx`.
 
 Repositories mounted as the person (Your GitHub) reach GitHub through the API:
-Git through the personal smart-HTTP broker, and `gh` in managed sandboxes
-through the personal GitHub gateway, which adds the person's token per request
-and maps each REST or GraphQL request (and each push that deletes or rewrites a
-ref) to the same `github_personal` action policy, recording asks in
-`connector_action_requests`. Canonical: `apps/api/src/routes/personal-github-git-broker.ts`,
+Git through the personal smart-HTTP broker, and `gh` through the personal
+GitHub gateway, which adds the person's token per request and maps each REST or
+GraphQL request (and each push that deletes or rewrites a ref) to the same
+`github_personal` action policy, recording asks in `connector_action_requests`.
+In managed sandboxes `gh` reaches the gateway through a wrapper; on Connected
+Machines whose agent advertises `github_gateway_proxy`, through a proxy the
+agent runs for each command (`ExecRequest.github_gateway`), with the
+per-command pass the worker and `run_on` mint. Canonical:
+`apps/api/src/routes/personal-github-git-broker.ts`,
 `apps/api/src/routes/personal-github-gateway.ts`,
-`apps/api/src/integrations/github-gateway-requests.ts`, and the `gh` wrapper in
-`packages/runtime/src/index.ts`; see [`personal-github.md`](personal-github.md).
+`apps/api/src/integrations/github-gateway-requests.ts`, the `gh` wrapper in
+`packages/runtime/src/index.ts`, `packages/core/src/git-credentials/` and
+`agent/crates/opengeni-agent-platform/src/github_gateway.rs`; see
+[`personal-github.md`](personal-github.md).
 
 Canonical: [`capabilities.md`](capabilities.md),
 [`integrations-design.md`](integrations-design.md),
@@ -2754,13 +2809,18 @@ ungranted input, clipboard, power and display changes. Default frame/action
 convergence does not complete the legacy desktop-seat and producer migration.
 
 Connected Machine canaries [embed matching helpers](../scripts/bake-agent.sh).
-The install API refuses partial baked targets. Embedded helpers precede adjacent
-downloads. See [distribution](deployment.md#agent-binary-distribution).
+Only the agent is baked; the install API refuses partial baked targets and
+answers 404 for a baked target's standalone helpers. Embedded helpers precede
+adjacent downloads. See [distribution](deployment.md#agent-binary-distribution).
 
 Managed download tools use the existing explicit workspace-save API; bytes stay controller-private until saved.
 
 Linux managed-browser cleanup and recovery share exact profile/executable and
 process-birth checks in [`linux-process-identity.ts`](../packages/browserd/src/linux-process-identity.ts).
+Every process browserd leaves running beyond a single call (a managed browser,
+desktop helpers, Lightpanda) carries a controller-renewed lease and a guard in
+its own process scope that stops it once no controller holds or adopts it
+([`process-lease.ts`](../packages/browserd/src/process-lease.ts)).
 
 On a person's Linux machine, managed Chromium runs in its own network namespace
 bridged to the host by pasta ([`browser-network-isolation.ts`](../packages/browserd/src/browser-network-isolation.ts)),
@@ -2775,6 +2835,18 @@ one; Chrome then starts once the namespace's IPv6 addresses have settled.
 Where pasta fails that probe, or pasta or user namespaces are unavailable, it
 launches on the shared network and `browser_open` says so in one line. Managed
 sandbox VMs turn it off (`OPENGENI_BROWSERD_NETWORK_ISOLATION=off`).
+
+Stock pasta fails that probe, and most machines have none, so the Linux agent
+ships its own: a static build of a pinned passt release plus the patches in
+[`agent/vendor/pasta`](../agent/vendor/pasta/README.md), which forward each
+port only on the host's families, keep an idle instance at about 4 MB, and
+scan for host listeners with sock_diag rather than `/proc/net/tcp`.
+[`build-static-pasta.sh`](../scripts/build-static-pasta.sh) rebuilds it
+byte for byte. The agent embeds it with the interaction runtime for x86_64 and
+aarch64 Linux, writes it out beside browserd and passes it as
+`OPENGENI_BROWSERD_PASTA_BINARY`; browserd prefers it over a system pasta.
+The sandbox and desktop images don't carry it: a sandbox VM's network already
+belongs to its own browsers.
 
 Explicit managed Chromium working-directory recovery uses the internal
 [`working-runtime-journal.ts`](../packages/browserd/src/working-runtime-journal.ts)
@@ -2950,7 +3022,9 @@ jurisdiction (older databases move there on first use), reached only by the API
 through a signed internal gateway route. Postgres keeps the definitions
 (settings, migrations and named queries) so the database can be rebuilt; Site
 pages run only named queries with `:viewer` bound by the API. See
-[`site-data.md`](site-data.md#site-sql-optional-cloudflare-storage).
+[`site-data.md`](site-data.md#site-sql-optional-cloudflare-storage). Self-hosted,
+the gateway runs on workerd in the cluster with the databases on its volume
+([`self-hosted-app-runtime.md`](self-hosted-app-runtime.md)).
 
 App packages export an app's current version and data definitions (no data
 unless the author includes demo data) as one file and install it into another
@@ -3673,6 +3747,11 @@ Workspace-authorized `GET /v1/workspaces/:workspaceId/skills/search?q=...` uses 
 unauthenticated skills.sh adapter: no Vercel account, linking or key required.
 The undocumented upstream compatibility endpoint's failures remain visible and
 retryable, never empty results.
+A deployment that set `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` never
+contacts skills.sh or GitHub for Skills: the gate is in the two source clients
+(`packages/core/src/domain/public-skill-sources.ts`), so the routes, Plugin
+Skill components, the agent Skill tools and `skills_sync` all refuse with the
+same reason. See [Outbound lookups](deployment.md#outbound-lookups).
 
 Embeds use `OpenGeniClient.searchPublicSkills`, `SkillDiscovery` from
 `@opengeni/react/connect`, and `@opengeni/react/connect.css`. Hosts supply queries
@@ -3681,8 +3760,9 @@ auto-installs, and reuses source preview/pinned installation. Popular/trending
 feeds are excluded.
 
 Existing library installations remain manageable; uninstalled legacy entries
-are unadvertised. `bundled_default_skills` includes document parsing independently
-of editable-artifact tools.
+are unadvertised. `bundled_default_skills` includes document parsing and the
+`code-review` guide (adapted from OpenAI Codex's Apache-2.0 review rubric, see its
+`SOURCES.md`) independently of editable-artifact tools.
 
 Plugin marketplace discovery uses `scripts/refresh-plugin-catalog.ts` →
 `data/catalog/plugins-snapshot.json` → the workspace-authorized capabilities

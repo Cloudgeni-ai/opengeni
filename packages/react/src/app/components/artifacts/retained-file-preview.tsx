@@ -37,14 +37,23 @@ import {
   retainedImageScope,
 } from "./retained-image-cache";
 const RetainedTextPreview = lazy(() => import("./retained-text-preview"));
+const RetainedHtmlPreview = lazy(() => import("./retained-html-preview"));
+
+/** A chat's inline HTML page: the frame, below its toolbar, within the chat slot. */
+const INLINE_HTML_PREVIEW_HEIGHT = 300;
+
+function mediaTypeEssence(contentType: string): string {
+  return (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
+}
 
 export function retainedPreviewKind(contentType: string, filename?: string) {
   // Older sandbox publications predate media MIME classification. Use only the
   // saved filename, never chat labels, and leave the integrity receipt unchanged.
-  if (contentType === "application/octet-stream" && filename) {
+  if (mediaTypeEssence(contentType) === "application/octet-stream" && filename) {
     const extension = filename.split(".").pop()?.toLowerCase();
     if (["mp4", "webm", "ogv"].includes(extension ?? "")) return "video";
     if (["mp3", "m4a", "ogg", "wav", "flac"].includes(extension ?? "")) return "audio";
+    if (["html", "htm"].includes(extension ?? "")) return "html";
   }
   if (isRetainedImageContentType(contentType)) return "image";
   if (["video/mp4", "video/webm", "video/ogg"].includes(contentType)) return "video";
@@ -55,6 +64,8 @@ export function retainedPreviewKind(contentType: string, filename?: string) {
   )
     return "audio";
   if (contentType === "application/pdf") return "pdf";
+  // A page renders in the same sandboxed frame as an app (RetainedHtmlPreview).
+  if (mediaTypeEssence(contentType) === "text/html") return "html";
   return null;
 }
 
@@ -68,11 +79,30 @@ type PreviewProps = {
   workbenchTextPreview?: boolean | undefined;
   /** Let artifact pages size images and video to the window instead of the chat slot. */
   fullSize?: boolean | undefined;
+  /** Fill the parent's height with a page (a whole-window viewer). */
+  fill?: boolean | undefined;
 };
 
 export function RetainedFilePreview(props: PreviewProps) {
   const { accessKeyVersion } = useAppContext();
   if (!props.artifact.available) return <p role="status">Artifact unavailable.</p>;
+  if (
+    props.artifact.kind === "file" &&
+    retainedPreviewKind(props.artifact.contentType, props.filename) === "html"
+  )
+    return (
+      <Suspense fallback={<p role="status">Loading preview…</p>}>
+        <RetainedHtmlPreview
+          key={JSON.stringify([props.workspaceId, accessKeyVersion, props.artifact])}
+          workspaceId={props.workspaceId}
+          artifact={props.artifact}
+          title={props.title}
+          filename={props.filename}
+          height={props.fullSize || props.fill ? undefined : INLINE_HTML_PREVIEW_HEIGHT}
+          fill={props.fill}
+        />
+      </Suspense>
+    );
   if (
     props.workbenchTextPreview &&
     props.artifact.kind === "file" &&
@@ -106,7 +136,9 @@ function RetainedFilePreviewBody({
   // The parent remounts on receipt changes, not object allocation on a rerender.
   const [artifact] = useState(initialArtifact);
   const { client, accessKeyVersion } = useAppContext();
-  const kind = retainedPreviewKind(artifact.contentType, filename);
+  // Pages render only for files (RetainedFilePreview); other kinds download.
+  const previewKind = retainedPreviewKind(artifact.contentType, filename);
+  const kind = previewKind === "html" ? null : previewKind;
   const [retry, setRetry] = useState(0);
   const [failed, setFailed] = useState(false);
   const [source, setSource] = useState<{
@@ -359,9 +391,12 @@ function InlineArtifactBody({
           return;
         }
         // Legacy binary publications need their authorized saved filename, not
-        // model-authored alt text, to share the panel's media classification.
+        // model-authored alt text, to share the panel's media classification;
+        // a page needs it to name itself in full screen.
+        const essence = mediaTypeEssence(artifact.contentType);
         const file =
-          artifact.kind === "file" && artifact.contentType === "application/octet-stream"
+          artifact.kind === "file" &&
+          (essence === "application/octet-stream" || essence === "text/html")
             ? await client.getFile(workspaceId, artifactId).catch(() => null)
             : null;
         if (active)

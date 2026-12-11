@@ -21,6 +21,11 @@
  *    `parent` origin, writes the HTML as its document, and posts `loaded`
  *    once that document has loaded.
  *
+ * The browser loads the frame host again in a new window whenever the
+ * embedder moves the iframe in its DOM; the embedder answers that new
+ * loader's `ready` too, but never a second `ready` from a window it already
+ * sent the HTML to (a page the HTML navigated to).
+ *
  * Keep this module dependency-free: the Sites gateway Worker, the web server
  * and the React components share it.
  */
@@ -46,13 +51,26 @@ export const HTML_FRAME_HOST_VERSION = 1;
 /**
  * `interactive` runs the HTML as is. `still` renders a picture of it: the
  * written document starts with a policy that blocks every script and network
- * request (the gallery card of a Site).
+ * request. (A Site's gallery card renders `interactive`, with the stricter
+ * preview document of `@opengeni/sdk/site-preview`.)
  */
 export type HtmlFrameRenderMode = "interactive" | "still";
 
 /** The policy a `still` render writes first into its document. */
 export const HTML_FRAME_STILL_POLICY =
   "default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data:; style-src 'unsafe-inline'";
+
+/**
+ * The policy an artifact card's live preview of a Site writes first into its
+ * document (`@opengeni/sdk/site-preview`). The page's own scripts, styles,
+ * fonts and images may load from public hosts, so apps drawn by script and
+ * styled from a CDN look as they do when opened, but the page may not call
+ * for data (`connect-src 'none'`: no fetch, XHR, WebSocket or beacon), frame
+ * other pages or submit forms. It runs with no Site bridge, so it reaches
+ * neither the workspace nor the viewer's credentials.
+ */
+export const HTML_FRAME_PREVIEW_POLICY =
+  "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https: data: blob:; style-src 'unsafe-inline' https: data:; img-src https: data: blob:; font-src https: data:; media-src https: data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; form-action 'none'";
 
 /**
  * Sandbox flags for the frame host. Never `allow-same-origin`: the HTML runs
@@ -154,5 +172,10 @@ const LOADER_SCRIPT = [
   `})();`,
 ].join("\n");
 
-/** The frame host page: an empty document whose only script is the loader. */
-export const HTML_FRAME_HOST_DOCUMENT = `<!doctype html><html><head><meta charset="utf-8"><meta name="robots" content="noindex"></head><body><script>${LOADER_SCRIPT}</script></body></html>`;
+/**
+ * The frame host page: an empty document whose only script is the loader.
+ * It takes either color scheme, so until the HTML arrives the frame shows the
+ * embedder's own background (a frame whose document has another scheme than
+ * the iframe element is painted an opaque white or black instead).
+ */
+export const HTML_FRAME_HOST_DOCUMENT = `<!doctype html><html><head><meta charset="utf-8"><meta name="robots" content="noindex"><meta name="color-scheme" content="light dark"></head><body><script>${LOADER_SCRIPT}</script></body></html>`;

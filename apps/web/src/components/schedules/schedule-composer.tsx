@@ -5,7 +5,7 @@
  * turn on or off) and the model with who pays for it. The textarea takes the
  * enclosing Field's label, hint and error.
  */
-import { useId, useMemo, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, type ReactNode } from "react";
 import {
   BookOpenIcon,
   ChevronDownIcon,
@@ -13,7 +13,6 @@ import {
   FolderOpenIcon,
   GitBranchIcon,
   PlugIcon,
-  RotateCcwIcon,
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
@@ -306,13 +305,16 @@ export interface ComposerFieldProps {
   update: (patch: Partial<ScheduleDraft>) => void;
   disabled?: boolean;
   modelRows: PickerModelRow[];
-  defaultModelSelection: DefaultModelSelection | null;
+  /** What a default-following automation runs on: its agent's model, or the workspace's. */
+  defaultModelSelection: Pick<DefaultModelSelection, "model" | "reasoningEffort"> | null;
   modelsLoading: boolean;
   modelsError: string | null;
   /** The existing tools and attachments stay with the chat a run posts into. */
   existingChat: boolean;
   /** A materialized reusable chat also owns its execution settings. */
   inheritsChatSettings: boolean;
+  /** Runs as the workspace: nobody's own Sandbox Environments. */
+  workspaceRun?: boolean | undefined;
 }
 
 export function ComposerField({
@@ -326,6 +328,7 @@ export function ComposerField({
   modelsError,
   existingChat,
   inheritsChatSettings,
+  workspaceRun,
 }: ComposerFieldProps) {
   const context = useAppContext();
   const { simplified } = useSimplifiedInterface();
@@ -366,7 +369,26 @@ export function ComposerField({
     update({ resources: draft.resources.filter((candidate) => candidate !== resource) });
 
   /* ----- environment */
-  const liveRigs = rigs.rigs.filter((rig) => rig.status === "active");
+  const liveRigs = rigs.rigs.filter(
+    (rig) => rig.status === "active" && !(workspaceRun && rig.scope === "user"),
+  );
+  // A personal Sandbox Environment can't come along to The workspace.
+  const personalRigSelected =
+    workspaceRun === true &&
+    Boolean(draft.rigId) &&
+    rigs.rigs.some((rig) => rig.id === draft.rigId && rig.scope === "user");
+  // Kept so going back to You restores it, as the audience is.
+  const clearedPersonalRig = useRef<string | null>(null);
+  useEffect(() => {
+    if (personalRigSelected) {
+      clearedPersonalRig.current = draft.rigId ?? null;
+      update({ rigId: null });
+    } else if (!workspaceRun && clearedPersonalRig.current) {
+      const restored = clearedPersonalRig.current;
+      clearedPersonalRig.current = null;
+      if (!draft.rigId) update({ rigId: restored });
+    }
+  }, [personalRigSelected, workspaceRun, draft.rigId, update]);
   const selectedRigKnown = liveRigs.some((rig) => rig.id === draft.rigId);
   const rigOptions: SelectOption[] = [
     ...liveRigs.map((rig) => ({
@@ -444,7 +466,8 @@ export function ComposerField({
   const followed = draft.modelFollowsDefault ? defaultModelSelection : null;
   const selectedRow = modelRows.find((row) => row.id === (followed?.model ?? draft.model));
   const payer = selectedRow ? modelPayerHint(selectedRow) : null;
-  const modelMeta = draft.modelFollowsDefault ? (payer ? `Default · ${payer}` : null) : payer;
+  // Following the default, the trigger says so; the menu names its model.
+  const modelMeta = draft.modelFollowsDefault ? null : payer;
 
   const showRigChip =
     !inheritsChatSettings && canUseRigs && (rigOptions.length > 0 || rigs.loading);
@@ -534,40 +557,11 @@ export function ComposerField({
         {/* The simplified interface has one model policy, so a schedule has no model to pick. */}
         {!inheritsChatSettings && !simplified ? (
           <div className="ml-auto flex min-w-0 items-center gap-1">
-            {!draft.modelFollowsDefault ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label="Use the workspace default model"
-                    disabled={disabled}
-                    onClick={() =>
-                      update({
-                        modelFollowsDefault: true,
-                        ...(defaultModelSelection
-                          ? {
-                              model: defaultModelSelection.model,
-                              reasoningEffort: defaultModelSelection.reasoningEffort,
-                            }
-                          : {}),
-                      })
-                    }
-                    className={cn(
-                      "grid size-7 shrink-0 place-items-center rounded-full text-fg-subtle transition-colors duration-[120ms] hover:bg-surface-2 hover:text-fg",
-                      TOUCH_TARGET,
-                    )}
-                  >
-                    <RotateCcwIcon aria-hidden="true" className="size-3.5" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>Use the workspace default</TooltipContent>
-              </Tooltip>
-            ) : null}
             <ModelPicker
               rows={modelRows}
               // Following a default the client can't resolve to a runnable model:
               // name the policy instead of printing a raw model id.
-              model={draft.modelFollowsDefault && !selectedRow ? "Workspace default" : draft.model}
+              model={followed?.model ?? draft.model}
               effort={draft.reasoningEffort}
               latencyMode="standard"
               allowLatencyMode={false}
@@ -577,6 +571,21 @@ export function ComposerField({
               messages={{ label: "Model and reasoning" }}
               triggerStyle="field"
               triggerMeta={modelMeta}
+              inheritOption={{
+                label: "Workspace default",
+                model: defaultModelSelection?.model ?? null,
+                selected: draft.modelFollowsDefault === true,
+                onSelect: () =>
+                  update({
+                    modelFollowsDefault: true,
+                    ...(defaultModelSelection
+                      ? {
+                          model: defaultModelSelection.model,
+                          reasoningEffort: defaultModelSelection.reasoningEffort,
+                        }
+                      : {}),
+                  }),
+              }}
               className={cn(
                 "inline-flex h-7 max-w-full min-w-0 shrink items-center gap-1.5 rounded-full border border-border bg-surface pr-2 pl-2.5 text-xs text-fg transition-colors duration-[120ms] hover:border-border-strong pointer-coarse:h-8",
                 TOUCH_TARGET,

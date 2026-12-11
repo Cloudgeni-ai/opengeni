@@ -2,6 +2,7 @@ import { beginAnalyticsRequest as observeRequest } from "@opengeni/react/app/lib
 import { noteSuccessfulLogin } from "@opengeni/react/app/lib/analytics-login";
 import { observeSessionTurnEvents } from "@opengeni/react/app/lib/analytics-observer";
 import { resetSignupAttributionForTests, retainSignupAttribution } from "./signup-attribution";
+import { reportCaughtExceptionToAnalytics } from "./caught-exception-analytics";
 import { describe, expect, mock, test } from "bun:test";
 
 import {
@@ -288,12 +289,118 @@ describe("analytics providers", () => {
     }
   });
 
+  /** A consented browser that records the third-party scripts it loads. */
+  function trackedBrowser() {
+    const scripts: string[] = [];
+    const reoInits: unknown[] = [];
+    const fakeWindow: Record<string, unknown> & { localStorage: Storage } = {
+      localStorage: { getItem: () => "granted", setItem: () => undefined } as unknown as Storage,
+      location: { origin: "https://app.opengeni.ai", pathname: "/" },
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    };
+    Object.defineProperty(globalThis, "window", { configurable: true, value: fakeWindow });
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: {
+        getElementById: () => null,
+        createElement: () => {
+          const listeners = new Map<string, () => void>();
+          return {
+            id: "",
+            async: false,
+            src: "",
+            listeners,
+            addEventListener: (type: string, listener: () => void) => listeners.set(type, listener),
+            remove: () => undefined,
+          };
+        },
+        head: {
+          append: (script: { src: string; listeners: Map<string, () => void> }) => {
+            scripts.push(script.src);
+            if (script.src.includes("reo.dev")) {
+              fakeWindow.Reo = {
+                init: (config: unknown) => reoInits.push(config),
+                unload: () => undefined,
+              };
+              queueMicrotask(() => script.listeners.get("load")?.());
+            }
+          },
+        },
+      },
+    });
+    const config = {
+      consentRequired: true,
+      providers: {
+        ga4: { measurementId: "G-TEST123" },
+        reo: { clientId: "reo_client-1" },
+      },
+    };
+    const visit = async (path: string) => {
+      syncAnalytics(config, path);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    const thirdParty = () => ({
+      scripts: scripts.filter(
+        (src) => src.includes("reo.dev") || src.includes("googletagmanager.com"),
+      ),
+      reoInits: reoInits.length,
+      gtag: fakeWindow.gtag !== undefined,
+    });
+    const close = () => {
+      persistAnalyticsConsent("denied", fakeWindow.localStorage);
+      applyAnalyticsConsent("denied");
+    };
+    return { visit, thirdParty, close };
+  }
+
+  test("a tab entered from the iOS app loads neither Reo nor GA4 on any later page, while a browser does", async () => {
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+    // The marker the app stamps on its entry (`client=ios`), read once at boot
+    // and kept for the tab, exactly as purchase prompts read it.
+    mock.module("./ios-app-context-boot", () => ({ iosAppContext: true }));
+    try {
+      const tab = trackedBrowser();
+      // Queryless pages after the marked entry: an app's Site and a document
+      // in the app's viewer, then a same-origin page it navigated to.
+      await tab.visit("/native-view/workspaces/w-1/sites/s-1");
+      await tab.visit("/native-view/workspaces/w-1/artifacts/editable/a-1");
+      await tab.visit("/workspaces/w-1");
+      expect(tab.thirdParty()).toEqual({ scripts: [], reoInits: 0, gtag: false });
+      tab.close();
+    } finally {
+      mock.module("./ios-app-context-boot", () => ({ iosAppContext: false }));
+      restoreGlobal("window", originalWindow);
+      restoreGlobal("document", originalDocument);
+    }
+
+    try {
+      const browser = trackedBrowser();
+      // The phone apps' own pages never load them, even without the marker.
+      await browser.visit("/native-sign-in");
+      await browser.visit("/native-view/workspaces/w-1/sites/s-1");
+      await browser.visit("/native-view/workspaces/w-1/artifacts/editable/a-1");
+      expect(browser.thirdParty()).toEqual({ scripts: [], reoInits: 0, gtag: false });
+      // An ordinary browser page still loads both, as before.
+      await browser.visit("/workspaces/w-1");
+      const loaded = browser.thirdParty();
+      expect(loaded.reoInits).toBe(1);
+      expect(loaded.scripts.some((src) => src.includes("googletagmanager.com"))).toBe(true);
+      browser.close();
+    } finally {
+      restoreGlobal("window", originalWindow);
+      restoreGlobal("document", originalDocument);
+    }
+  });
+
   test("identifies only by internal IDs and delivers lifecycle events after PostHog loads", async () => {
     const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
     const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
     const calls: Array<[string, ...unknown[]]> = [];
     const posthog = {
       capture: (...args: unknown[]) => calls.push(["capture", ...args]),
+      captureException: (...args: unknown[]) => calls.push(["captureException", ...args]),
       group: (...args: unknown[]) => calls.push(["group", ...args]),
       identify: (...args: unknown[]) => calls.push(["identify", ...args]),
       init: (...args: unknown[]) => calls.push(["init", ...args]),
@@ -304,6 +411,7 @@ describe("analytics providers", () => {
       resetGroups: () => calls.push(["resetGroups"]),
     };
     mock.module("posthog-js", () => ({ default: posthog }));
+    mock.module("posthog-js/dist/exception-autocapture", () => ({}));
     const fakeWindow = {
       localStorage: {
         getItem: () => "granted",
@@ -437,6 +545,103 @@ describe("analytics providers", () => {
       });
       expect(JSON.stringify(sharePage)).not.toContain("Zq3secretShareKey");
       expect(sharePage?.properties.page).toBe("other");
+      // The SDK sends person properties beside `properties` for identified
+      // users; their initial landing URLs are projected too.
+      const withPersonProperties = (
+        beforeSend as unknown as (event: Record<string, unknown>) => Record<string, unknown> | null
+      )({
+        uuid: "3b",
+        event: "$exception",
+        properties: { $exception_list: [{ type: "TypeError", value: "x" }] },
+        $set: { $current_url: "https://app.opengeni.ai/?draft=sensitive", plan: "team" },
+        $set_once: {
+          $initial_current_url: "https://app.opengeni.ai/?code=sensitive",
+          $initial_pathname: "/share/sensitive",
+          $initial_referrer: "https://private.example/?q=sensitive",
+          $initial_referring_domain: "www.producthunt.com",
+        },
+      });
+      expect(JSON.stringify(withPersonProperties)).not.toMatch(/sensitive|private/);
+      expect(withPersonProperties).toMatchObject({
+        $set: { plan: "team" },
+        $set_once: { $initial_referring_domain: "www.producthunt.com" },
+      });
+      expect(withPersonProperties?.$set_once).not.toHaveProperty("$geoip_disable");
+      // Exceptions are autocaptured and leave the browser without message
+      // text, source lines or page addresses.
+      expect(initCall?.[2]).toMatchObject({
+        capture_exceptions: {
+          capture_unhandled_errors: true,
+          capture_unhandled_rejections: true,
+          capture_console_errors: false,
+        },
+        error_tracking: { exception_steps: { enabled: false } },
+      });
+      const exception = beforeSend?.({
+        uuid: "4",
+        event: "$exception",
+        properties: {
+          $current_url: "https://app.opengeni.ai/workspaces?draft=sensitive",
+          $exception_message: "sensitive draft text",
+          $exception_list: [
+            {
+              type: "TypeError",
+              value: "sensitive draft text",
+              mechanism: { handled: false, type: "onerror" },
+              stacktrace: {
+                type: "raw",
+                frames: [
+                  {
+                    platform: "web:javascript",
+                    filename: "https://app.opengeni.ai/assets/index-1.js?sensitive=1",
+                    function: "render",
+                    lineno: 1,
+                    colno: 2,
+                    context_line: "sensitive source line",
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      });
+      expect(JSON.stringify(exception)).not.toContain("sensitive");
+      expect(exception?.properties).toMatchObject({
+        $exception_types: ["TypeError"],
+        page: "other",
+        $exception_list: [
+          {
+            type: "TypeError",
+            value: "[redacted]",
+            stacktrace: {
+              frames: [{ filename: "https://app.opengeni.ai/assets/index-1.js", lineno: 1 }],
+            },
+          },
+        ],
+      });
+      // A failed lazy-module load is counted by the first-party beacon only.
+      expect(
+        beforeSend?.({
+          uuid: "5",
+          event: "$exception",
+          properties: {
+            $exception_list: [
+              { type: "TypeError", value: "Failed to fetch dynamically imported module: x" },
+            ],
+          },
+        }),
+      ).toBeNull();
+      // Errors React boundaries catch are reported through the SDK, bounded.
+      const caught = new TypeError("render failed");
+      for (let index = 0; index < 12; index += 1)
+        reportCaughtExceptionToAnalytics(caught, "react_boundary");
+      const caughtReports = calls.filter(([method]) => method === "captureException");
+      expect(caughtReports).toHaveLength(10);
+      expect(caughtReports[0]).toEqual([
+        "captureException",
+        caught,
+        { exception_source: "react_boundary" },
+      ]);
       expect(projected?.properties.token).toBe("project-key");
       // Consented campaign tokens and referring domains survive the projection.
       expect(projected?.properties).toMatchObject({

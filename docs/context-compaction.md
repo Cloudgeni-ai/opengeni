@@ -452,6 +452,26 @@ can summarize the history, so it never reads the warm cache.
 of one session must not be in the system prompt, because changing it rewrites
 the start of every later request:
 
+- Whatever is still rendered into the system prompt and tool descriptions is
+  fixed per prompt epoch ([prompt epochs](prompt-epochs.md)): the first
+  request of a live history on a model stores what it rendered, and every
+  later request of that history and model sends the stored bytes. A release
+  that rewords the prompt or a tool, or a setting a prompt clause follows,
+  reaches a session at its next compaction or model switch. Compaction starts
+  the next epoch, which renders afresh.
+- The session's own instructions are part of the epoch's system prompt. An
+  edit during the session appends one `<opengeni_session_instructions>`
+  developer item before the turn that first sees it, a line diff against the
+  epoch's instructions (or the full text when that is not larger). Compaction
+  drops these items, and the next epoch's system prompt carries the current
+  text.
+- A Skill whose files changed while its index entry did not is named in one
+  `<opengeni_skill_updates>` developer item before the turn that first sees
+  the new version (`opengeniSkillUpdatesHistoryId` freezes it for retries).
+  Compaction drops these items; the earlier reads go with the history.
+- A Skill save appends an `<opengeni_skill_catalog_update>` item with only the
+  entries added, changed or removed, not another full index. Compaction
+  re-adds one full index with the updates folded in.
 - Workspace governance (instruction policies, learning settings, organization
   profile) differs by who starts a turn and changes when an administrator edits
   a policy. It is a durable developer history item, written before the turn
@@ -510,13 +530,15 @@ Codex prompt-cache affinity is keyed by the session's scope subject, not by
 the human who started the turn, so turns started by different people in one
 session share one cache.
 
-Known remaining system-prompt changes are deliberate and rare: a machine swap
-or SDK filesystem manifest change (`workspace_root_changed_this_turn`) changes
-the system prompt or tools, and the next request is a full write.
+Known remaining prefix changes are deliberate and rare: inside an epoch, only
+a change of the tool set or of a tool's parameter shape (for example attaching
+or detaching compute, or a workspace turning agent questions off) changes the
+request's start, and the earlier tools keep their bytes and order.
 
 **Diagnostics.** The worker fingerprints every provider request after dispatch
 (tools, system without billing metadata, and chained history digests at item
-counts 1, 2, 4, … and the full count). `model_call_facts.prompt_cache_diagnostics`
+counts 1, 2, 4, … and the full count, plus a digest of the latest compaction
+summary in the history when there is one). `model_call_facts.prompt_cache_diagnostics`
 stores that fingerprint, Claude's dropped signed-thinking counts by reason,
 and, when a call reads much less cache than the previous call of the same model
 in the session, a warm-miss class: `idle_gap`, `context_replaced`,
@@ -526,12 +548,15 @@ the first diverging checkpoint), `thinking_dropped`, `account_changed`,
 first: more than 5 minutes after the previous call (the cache lifetime Opengeni
 requests by default) the prefix may have expired anyway, so no request change
 is blamed. `context_replaced` needs the prompt to fall below 60% of the
-previous one in tokens or in items, or the history's first item to change:
+previous one in tokens or in items, the history's first item to change, or a
+compaction summary to appear or change:
 compaction keeps the tools, the system prompt and a summary, so a large fixed
 prefix can hold the token count up while the item count collapses, and a
 compacted history starts anew, while every in-place change keeps its first
 item. The first-item test also covers a call whose baseline was the compaction
-request itself, which is shorter than the history built from it. On Claude a
+request itself, which is shorter than the history built from it. A compaction
+that keeps the context items the session restores ahead of its summary, and
+most of the length, shows only through the summary digest. On Claude a
 compacted history's leading system items join the system prompt, so the system
 digest changes with it; that costs nothing beyond the replaced history and is
 not `system_changed`. Each fingerprint records the deployment revision that built the
@@ -896,7 +921,7 @@ does not consume those updates, but a successful checkpoint supplies newer
 finished-turn truth so the existing pending batch can run next. Every reader
 of runnable work applies the same hold: work peek, claim, pre-claim failure,
 goal materialization, final idle settlement, the workflow-wake delivery ACK and
-the child-result wake repair. Held-only input therefore neither keeps a wake
+the session-work reconciler. Held-only input therefore neither keeps a wake
 revision open (the dispatcher would otherwise re-signal a closed workflow
 forever) nor wakes a session, while a sender's new message after the failure
 always wakes it. A further compaction failure starts a new hold at its own

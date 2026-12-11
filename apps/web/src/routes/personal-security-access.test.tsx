@@ -115,7 +115,7 @@ for (const crossOrigin of [false, true]) {
         expect(calls).toEqual([]);
         return;
       }
-      expect(host.textContent).toContain("Security");
+      expect(host.textContent).toContain("Account");
       expect(host.textContent).toContain("Change password");
       expect(host.textContent).toContain("Analytics preferences");
       expect(host.textContent).toContain("Manage");

@@ -3,30 +3,38 @@ import {
   fontStyle,
   Icon,
   nativeInboxAttentionCount,
+  nativeInboxHasUpdates,
+  useNativeKeyboardFrame,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
 import * as Haptics from "expo-haptics";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { GestureDetector } from "react-native-gesture-handler";
+import Animated, { useAnimatedReaction, useAnimatedStyle } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { scheduleOnRN } from "react-native-worklets";
 import {
   EDGE_SWIPE_WIDTH,
-  edgeSwipeOpensDrawer,
   TAB_BAR_HEIGHT,
   TAB_BAR_GAP,
   TAB_BAR_SIDE,
   tabBarBottomGap,
   tabBarHeight,
+  tabBarInLayout,
+  tabBarOpacity,
+  tabBarStepAsideHeight,
   tabBadge,
   tabNavigation,
   visibleAppTabs,
   type AppTab,
 } from "@/app-tabs";
 import { useAppInbox } from "@/inbox-store";
+import { useKeyboardShown } from "@/keyboard-frame";
 import { isCapturing, useMeetingRecorder } from "@/meetings";
 import { dismissToHome } from "@/navigation";
+import { drawerEdgeSwipe, openSessionsDrawer } from "@/sessions-drawer";
 import { useSidebarHiddenEntries } from "@/use-sidebar-layout";
 
 /** Go to one of the bar's places from `from` (null: from the side menu or a chat). */
@@ -50,36 +58,18 @@ export function openTab(from: AppTab | null, to: AppTab): void {
   }
 }
 
-const openChatsMenu = () => router.push("/sessions");
+const openChatsMenu = () => openSessionsDrawer();
 
 /**
  * One of the bar's places: its content, the pill bar under it, and a swipe
- * right from the left edge that opens the chats menu. The content is laid out
+ * right from the left edge that drags the chats menu open. The content is laid out
  * above the bar, so nothing scrolls or sits under it.
  */
 export function TabScreen({ tab, children }: { tab: AppTab; children: ReactNode }) {
   // The pan may only start at the left edge and must move sideways first, so
-  // taps and vertical scrolls everywhere else go to the screen as before.
-  const edgeSwipe = Gesture.Pan()
-    // iOS only: on Android the system's back gesture owns the left edge.
-    .enabled(Platform.OS === "ios")
-    .runOnJS(true)
-    .hitSlop({ left: 0, width: EDGE_SWIPE_WIDTH })
-    .activeOffsetX(12)
-    .failOffsetY([-16, 16])
-    .onEnd((event) => {
-      if (
-        edgeSwipeOpensDrawer({
-          startX: event.absoluteX - event.translationX,
-          dx: event.translationX,
-          dy: event.translationY,
-          vx: event.velocityX,
-        })
-      ) {
-        void Haptics.selectionAsync();
-        openChatsMenu();
-      }
-    });
+  // taps and vertical scrolls everywhere else go to the screen as before. The
+  // chats menu comes out under the finger and settles where it is let go.
+  const edgeSwipe = useMemo(() => drawerEdgeSwipe(EDGE_SWIPE_WIDTH), []);
   return (
     <GestureDetector gesture={edgeSwipe}>
       <View style={{ flex: 1 }} collapsable={false}>
@@ -91,15 +81,51 @@ export function TabScreen({ tab, children }: { tab: AppTab; children: ReactNode 
 }
 
 /**
+ * Whether the bar has stepped aside for the keyboard: a keyboard tall enough
+ * to cover half of it is up. The bar and the screens above it (Home's
+ * composer) share this one rule, so they never disagree.
+ */
+export function useTabBarSteppedAside(): boolean {
+  return useKeyboardShown(tabBarStepAsideHeight(useSafeAreaInsets().bottom));
+}
+
+/**
  * The bar: a solid rounded pill just above the home indicator, as in Claude,
  * on plain page background (the content ends above it, nothing shows behind
  * it), with the place in use filled. Meetings shows a red dot while a
- * recording runs; Inbox counts what waits on the person.
+ * recording runs; Inbox counts what waits on the person, or shows a dot for
+ * unread updates.
+ *
+ * While the keyboard is up the bar steps aside, so a composer can sit right on
+ * the keyboard. On iOS it keeps its room (the keyboard covers it, so nothing
+ * jumps) and fades as the keyboard rises over it, frame by frame, coming back
+ * as a swipe drags the keyboard away; it takes no taps meanwhile. Android
+ * leaves it out until the keyboard is gone.
  */
 export function AppTabBar({ current }: { current: AppTab }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const insets = useSafeAreaInsets();
+  const keyboardFrame = useNativeKeyboardFrame();
+  const keyboardShown = useTabBarSteppedAside();
+  const barHeight = tabBarHeight(insets.bottom);
+  const stepAsideHeight = tabBarStepAsideHeight(insets.bottom);
+  const stepAside = useAnimatedStyle(() => {
+    if (!keyboardFrame) return { opacity: keyboardShown ? 0 : 1 };
+    return { opacity: tabBarOpacity(keyboardFrame.height.value, barHeight) };
+  });
+  // On iOS the bar takes taps exactly while it shows: the same live keyboard
+  // height as its fade decides, so it is never visible but dead as the
+  // keyboard rises or a swipe drags it away.
+  const [faded, setFaded] = useState(false);
+  useAnimatedReaction(
+    () => (keyboardFrame ? keyboardFrame.height.value >= stepAsideHeight : false),
+    (now, before) => {
+      if (now !== before) scheduleOnRN(setFaded, now);
+    },
+    [keyboardFrame, stepAsideHeight],
+  );
+  const ignoresTaps = keyboardFrame ? faded : keyboardShown;
   const recording = isCapturing(useMeetingRecorder());
   const inbox = useAppInbox();
   const refreshInbox = inbox.refresh;
@@ -109,22 +135,30 @@ export function AppTabBar({ current }: { current: AppTab }) {
     }, [refreshInbox]),
   );
   const badge = tabBadge(nativeInboxAttentionCount(inbox.data));
+  const updates = badge === null && nativeInboxHasUpdates(inbox.data);
   const tabs = visibleAppTabs(useSidebarHiddenEntries(), {
     current,
     recording,
-    inboxWaiting: badge !== null,
+    // A hidden Inbox comes back for its number or its dot: it is the phone's
+    // only way to show either.
+    inboxWaiting: badge !== null || updates,
   });
   const android = Platform.OS === "android";
+  if (!tabBarInLayout({ android, keyboardShown })) return null;
   return (
-    <View
-      style={{
-        height: tabBarHeight(insets.bottom),
-        paddingTop: TAB_BAR_GAP,
-        paddingBottom: tabBarBottomGap(insets.bottom),
-        paddingHorizontal: TAB_BAR_SIDE,
-        backgroundColor: c.bg,
-        alignItems: "center",
-      }}
+    <Animated.View
+      pointerEvents={ignoresTaps ? "none" : "auto"}
+      style={[
+        {
+          height: barHeight,
+          paddingTop: TAB_BAR_GAP,
+          paddingBottom: tabBarBottomGap(insets.bottom),
+          paddingHorizontal: TAB_BAR_SIDE,
+          backgroundColor: c.bg,
+          alignItems: "center",
+        },
+        stepAside,
+      ]}
     >
       <View
         accessibilityRole="tablist"
@@ -144,11 +178,14 @@ export function AppTabBar({ current }: { current: AppTab }) {
           const selected = entry.tab === current;
           const live = entry.tab === "meetings" && recording;
           const count = entry.tab === "inbox" ? badge : null;
+          const dot = entry.tab === "inbox" && updates;
           const label = live
             ? `${entry.label}, recording now`
             : count
               ? `${entry.label}, ${count} waiting`
-              : entry.label;
+              : dot
+                ? `${entry.label}, new changes`
+                : entry.label;
           return (
             <Pressable
               key={entry.tab}
@@ -176,7 +213,7 @@ export function AppTabBar({ current }: { current: AppTab }) {
             >
               <View>
                 <Icon name={entry.icon} size={22} color={selected ? c.fg : c["fg-muted"]} />
-                {live ? (
+                {live || dot ? (
                   <View
                     style={{
                       position: "absolute",
@@ -185,7 +222,7 @@ export function AppTabBar({ current }: { current: AppTab }) {
                       width: 8,
                       height: 8,
                       borderRadius: 4,
-                      backgroundColor: c.danger,
+                      backgroundColor: live ? c.danger : c["status-waiting"],
                     }}
                   />
                 ) : null}
@@ -234,7 +271,7 @@ export function AppTabBar({ current }: { current: AppTab }) {
           );
         })}
       </View>
-    </View>
+    </Animated.View>
   );
 }
 

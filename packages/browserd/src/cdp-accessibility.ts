@@ -688,8 +688,9 @@ function safeValue(
   // Chromium exposes a password field's value as one mask character per
   // character typed. Report it as redacted rather than as dots. Other form
   // field values are shown, as on screen: the agent needs them to read drafts
-  // and prefilled forms and to check what it typed. Secret values the
-  // controller typed are redacted from the whole observation by the driver.
+  // and prefilled forms and to check what it typed, including values it typed
+  // from a secret reference. Only fields that standard markup marks private
+  // (see page-protection.ts) are withheld.
   if (EDITABLE_VALUE_ROLES.has(role) && /^[\u2022\u25CF*]+$/u.test(value)) {
     return { value: { redacted: true, reason: "password" } };
   }
@@ -799,13 +800,22 @@ function propertyStates(properties: unknown, numericValue: unknown = undefined):
       String(value) === numericText(numericValue)
     )
       continue;
-    if (value === true || value === "true") states.push(property.name.slice(0, 128));
+    if (value === true || value === "true") states.push(boundedState(property.name));
     else if (value !== false && value !== undefined && value !== null && value !== "false") {
-      states.push(`${property.name}=${String(value)}`.slice(0, 128));
+      states.push(boundedState(`${property.name}=${String(value)}`));
     }
     if (states.length === 64) break;
   }
   return states;
+}
+
+/** The longest state entry InteractionSemanticNode accepts. */
+const STATE_MAX_CHARS = 128;
+
+/** A state within STATE_MAX_CHARS. One cut to fit ends in "…", so a long
+ * value (a link's or page's url) never reads as the complete value. */
+function boundedState(state: string): string {
+  return state.length <= STATE_MAX_CHARS ? state : `${state.slice(0, STATE_MAX_CHARS - 1)}…`;
 }
 
 function nameSourceTokens(sources: unknown): string[] {

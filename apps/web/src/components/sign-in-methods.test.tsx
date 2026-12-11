@@ -101,6 +101,16 @@ test("Apple uses the existing Security connection action", async () => {
   expect(providers).toEqual(["apple"]);
 });
 
+test("Microsoft uses the same Security connection action", async () => {
+  const providers: string[] = [];
+  await mount({
+    methods: [{ ...base.methods[1]!, provider: "microsoft", reconnectRequired: false }],
+    onConnect: (provider) => providers.push(provider),
+  });
+  await click("Connect Microsoft");
+  expect(providers).toEqual(["microsoft"]);
+});
+
 test("fresh authentication locks sensitive actions and never automatically resubmits them", async () => {
   let reauth = 0;
   let changes = 0;

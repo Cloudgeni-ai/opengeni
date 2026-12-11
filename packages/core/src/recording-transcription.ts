@@ -6,6 +6,7 @@ import type {
   RecordingTranscriptionFunding,
 } from "@opengeni/contracts";
 import type { VoiceInputPricing, VoiceInputUsage } from "@opengeni/config";
+import { longProviderRequest } from "./provider-request";
 
 /**
  * Speech to text: one interface for every provider any transcription uses
@@ -264,7 +265,7 @@ export type RecordingDiarizer = {
       maxSpeakers?: number | undefined;
       /** Exactly this many speakers, when known. */
       speakers?: number | undefined;
-      /** Windows `scan` already went through, reused rather than scanned again. */
+      /** What `scan` already went through, reused rather than gone through again. */
       cache?: Uint8Array | null | undefined;
       /** How long the audio is, for setting aside the memory it takes. */
       durationMilliseconds?: number | undefined;
@@ -412,11 +413,17 @@ export const RECORDING_PIECE_OVERLAP_MILLISECONDS = 10_000;
  * Split a track a model can't take whole into overlapping pieces. Each word
  * is kept from the one piece whose keep window it starts in, and that piece
  * holds the whole word because the pieces overlap past their windows.
+ *
+ * With `pauses`, each cut between two keep windows falls in the middle of
+ * the longest pause in the last quarter of the longest window, so it lands
+ * where nobody is speaking rather than inside a word. Without a pause
+ * there, the window is as long as it may be, as without `pauses`.
  */
 export function planRecordingTranscriptionPieces(
   durationMilliseconds: number,
   maxPieceMilliseconds: number | null,
   overlapMilliseconds = RECORDING_PIECE_OVERLAP_MILLISECONDS,
+  pauses: ReadonlyArray<RecordingSoundRange> = [],
 ): RecordingTranscriptionPiece[] {
   const duration = Math.max(0, Math.ceil(durationMilliseconds));
   if (maxPieceMilliseconds === null || duration <= maxPieceMilliseconds) {
@@ -431,12 +438,29 @@ export function planRecordingTranscriptionPieces(
   }
   const overlap = Math.min(overlapMilliseconds, Math.floor(maxPieceMilliseconds / 4));
   const stride = maxPieceMilliseconds - 2 * overlap;
-  const count = Math.ceil(duration / stride);
+  // Each keep window ends at a cut; the last runs to the end.
+  const cuts: number[] = [];
+  for (let from = 0; duration - from > stride;) {
+    const earliest = from + Math.ceil(stride * 0.75);
+    const latest = from + stride;
+    let cut = latest;
+    let longest = 0;
+    for (const pause of pauses) {
+      const start = Math.max(pause.startMilliseconds, earliest);
+      const end = Math.min(pause.endMilliseconds, latest);
+      if (end - start > longest) {
+        longest = end - start;
+        cut = Math.round((start + end) / 2);
+      }
+    }
+    cuts.push(cut);
+    from = cut;
+  }
   const pieces: RecordingTranscriptionPiece[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const keepFrom = index * stride;
-    const last = index === count - 1;
-    const keepUntil = last ? Number.POSITIVE_INFINITY : (index + 1) * stride;
+  for (let index = 0; index <= cuts.length; index += 1) {
+    const keepFrom = index === 0 ? 0 : cuts[index - 1]!;
+    const last = index === cuts.length;
+    const keepUntil = last ? Number.POSITIVE_INFINITY : cuts[index]!;
     pieces.push({
       startMilliseconds: Math.max(0, keepFrom - overlap),
       endMilliseconds: last ? duration : Math.min(duration, keepUntil + overlap),
@@ -454,13 +478,14 @@ export type RecordingSoundRange = { startMilliseconds: number; endMilliseconds: 
  * Plan the pieces of a track over only its stretches with sound, so long
  * quiet stretches (a microphone while its person listens, the computer's
  * audio in a room meeting) are never sent or billed. Each stretch is split
- * like a whole track when it is longer than the model takes. No stretches
- * means nothing to send.
+ * like a whole track when it is longer than the model takes, in its pauses
+ * where it has them. No stretches means nothing to send.
  */
 export function planRecordingSoundPieces(
   durationMilliseconds: number,
   maxPieceMilliseconds: number | null,
   sound: ReadonlyArray<RecordingSoundRange>,
+  pauses: ReadonlyArray<RecordingSoundRange> = [],
 ): RecordingTranscriptionPiece[] {
   const duration = Math.max(0, Math.ceil(durationMilliseconds));
   const ranges = sound
@@ -474,6 +499,17 @@ export function planRecordingSoundPieces(
     return planRecordingTranscriptionPieces(
       range.endMilliseconds - range.startMilliseconds,
       maxPieceMilliseconds,
+      RECORDING_PIECE_OVERLAP_MILLISECONDS,
+      pauses
+        .filter(
+          (pause) =>
+            pause.endMilliseconds > range.startMilliseconds &&
+            pause.startMilliseconds < range.endMilliseconds,
+        )
+        .map((pause) => ({
+          startMilliseconds: pause.startMilliseconds - range.startMilliseconds,
+          endMilliseconds: pause.endMilliseconds - range.startMilliseconds,
+        })),
     ).map((piece) => ({
       startMilliseconds: range.startMilliseconds + piece.startMilliseconds,
       endMilliseconds: range.startMilliseconds + piece.endMilliseconds,
@@ -1232,12 +1268,15 @@ export function createElevenLabsRecordingTranscriptionProvider(
       const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
       let response: Response;
       try {
-        response = await request(options.url ?? ELEVENLABS_SPEECH_TO_TEXT_URL, {
-          method: "POST",
-          headers: { "xi-api-key": elevenLabsApiKey(credentials) },
-          body: form,
-          signal,
-        });
+        response = await request(
+          options.url ?? ELEVENLABS_SPEECH_TO_TEXT_URL,
+          longProviderRequest({
+            method: "POST",
+            headers: { "xi-api-key": elevenLabsApiKey(credentials) },
+            body: form,
+            signal,
+          }),
+        );
       } catch (error) {
         if (timeout.aborted) {
           throw new RecordingTranscriptionError("ElevenLabs took too long", "timeout", true);

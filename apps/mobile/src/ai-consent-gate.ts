@@ -3,7 +3,7 @@ import {
   AI_PROCESSING_CONSENT_VERSION_MISMATCH,
   type AiProcessingConsentResponse,
   type AiProcessingDisclosure,
-} from "@opengeni/contracts";
+} from "@opengeni/contracts/ai-processing-consent";
 import { OpenGeniApiError } from "@opengeni/sdk";
 
 /*

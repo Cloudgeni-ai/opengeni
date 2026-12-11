@@ -17,6 +17,8 @@ import {
 import type { Settings } from "@opengeni/config";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { waitFor } from "@opengeni/testing/process";
+import { parseSseBlock } from "@opengeni/testing/sse";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp, type AppDependencies } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
@@ -29,7 +31,8 @@ beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("site-data");
   if (!acquired) throw new Error("Site Data tests require real PostgreSQL");
   shared = acquired;
-  db = createDb(shared.appUrl);
+  // The handle's own LISTEN source, as the API's live streams use it.
+  db = createDb(shared.appUrl, { notificationDatabaseUrl: shared.appUrl });
 }, 180_000);
 afterAll(async () => {
   await db?.close();
@@ -2920,3 +2923,162 @@ test("managers share a per-Site write window counted before any work", async () 
     ).toBe(200);
   });
 });
+
+/** A person's workspace live stream, as the web app holds it open. */
+async function liveStream(f: Fixture, who: Who) {
+  const abort = new AbortController();
+  const response = await f.app.request(`/v1/workspaces/${f.workspace.id}/live-events/stream`, {
+    headers: who.headers,
+    signal: abort.signal,
+  });
+  expect(response.status).toBe(200);
+  const events: Array<{ type?: string }> = [];
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  void (async () => {
+    let buffer = "";
+    for (;;) {
+      const next = await reader.read().catch(() => ({ done: true, value: undefined }));
+      if (next.done) return;
+      buffer += decoder.decode(next.value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() ?? "";
+      for (const part of parts) {
+        const data = parseSseBlock(part)?.data;
+        if (data && !data.startsWith(":")) events.push(JSON.parse(data));
+      }
+    }
+  })();
+  await waitFor(() => events.some((event) => event.type === "workspace.sessions.changed"));
+  return {
+    badgeHints: () =>
+      events.filter((event) => event.type === "workspace.apps.badges.changed").length,
+    stop: () => abort.abort(),
+  };
+}
+
+test("app badges end to end: an agent's writes reach the sidebar live, opening clears the dot, mute hides it, counts stay within reach", async () => {
+  const f = await fixture();
+  const app = await f.publish("Agent work", "workspace");
+  const other = await f.publish("Unbadged", "workspace");
+  const s = f.site(app.id);
+  const { callTool } = await agentTools(f);
+  const badgeOf = async (who: Who) => {
+    const response = await f.app.request(`/v1/workspaces/${f.workspace.id}/app-badges`, {
+      headers: who.headers,
+    });
+    expect(response.status, await response.clone().text()).toBe(200);
+    const { badges } = (await response.json()) as {
+      badges: Array<{ appId: string; count: number; dot: boolean; muted: boolean }>;
+    };
+    expect(badges.some((badge) => badge.appId === other.id)).toBe(false);
+    return badges.find((badge) => badge.appId === app.id);
+  };
+
+  // The agent sets the rules with its ordinary tool.
+  for (const [name, accessMode, badge] of [
+    ["decisions", "shared", { count: { where: [{ field: "status", op: "eq", value: "open" }] } }],
+    [
+      "work",
+      "shared",
+      {
+        count: {
+          where: [
+            { field: "request", op: "exists", value: true },
+            { field: "handledAt", op: "exists", value: false },
+          ],
+        },
+        dot: true,
+      },
+    ],
+    ["notes", "per_viewer", { count: {} }],
+  ] as const) {
+    const defined = await callTool("app_data_define_collection", {
+      siteId: app.id,
+      name,
+      accessMode,
+      badge,
+    });
+    expect(defined.isError, JSON.stringify(defined.value)).toBe(false);
+  }
+  // The tool publishes a compact badge schema but still validates the full rule.
+  const rejected = await callTool("app_data_define_collection", {
+    siteId: app.id,
+    name: "notes",
+    accessMode: "per_viewer",
+    badge: { count: { where: [{ field: "status", op: "like", value: "open" }] } },
+  });
+  expect(rejected.isError).toBe(true);
+  const badgeRule = await callTool("app_data_describe", { siteId: app.id });
+  expect(JSON.stringify(badgeRule.value)).toContain('"handledAt"');
+  expect(await badgeOf(f.member)).toEqual({ appId: app.id, count: 0, dot: false, muted: false });
+
+  const memberLive = await liveStream(f, f.member);
+  const thirdLive = await liveStream(f, f.third);
+  try {
+    // The app is closed; an agent writes.
+    const wrote = await callTool("app_data_write", {
+      siteId: app.id,
+      operations: [
+        { op: "put", collection: "decisions", key: "d1", data: { status: "open" } },
+        { op: "put", collection: "decisions", key: "d2", data: { status: "open" } },
+        { op: "put", collection: "decisions", key: "d3", data: { status: "done" } },
+        { op: "put", collection: "work", key: "w1", data: { request: { q: "?" } } },
+        {
+          op: "put",
+          collection: "work",
+          key: "w2",
+          data: { request: { q: "?" }, handledAt: "2026-12-04" },
+        },
+        { op: "put", collection: "work", key: "w3", data: { title: "no request" } },
+        // The agent's own notes belong to the person it works for.
+        { op: "insert", collection: "notes", data: { text: "owner's" } },
+      ],
+    });
+    expect(wrote.isError, JSON.stringify(wrote.value)).toBe(false);
+    await waitFor(() => memberLive.badgeHints() >= 1 && thirdLive.badgeHints() >= 1);
+    expect(await badgeOf(f.member)).toEqual({ appId: app.id, count: 3, dot: true, muted: false });
+    // Per-viewer records count only for their owner.
+    expect(await badgeOf(f.owner)).toMatchObject({ count: 4, dot: true });
+
+    // The person acts: the count goes down for everyone who reads it.
+    const acted = await s.write(f.member, [
+      { op: "patch", collection: "decisions", key: "d1", data: { status: "done" } },
+      { op: "insert", collection: "notes", data: { text: "mine" } },
+    ]);
+    expect(acted.status, JSON.stringify(acted.json)).toBe(200);
+    expect(await badgeOf(f.member)).toMatchObject({ count: 3, dot: true });
+    expect(await badgeOf(f.third)).toMatchObject({ count: 2, dot: true });
+
+    // Opening the app clears only that person's dot.
+    expect((await s.request(f.member, "POST", "/opened")).status).toBe(200);
+    expect(await badgeOf(f.member)).toMatchObject({ count: 3, dot: false });
+    expect(await badgeOf(f.third)).toMatchObject({ dot: true });
+    // Their own change brings no dot back; someone else's does.
+    await s.write(f.member, [{ op: "patch", collection: "work", key: "w1", data: { seen: 1 } }]);
+    expect(await badgeOf(f.member)).toMatchObject({ dot: false });
+    const before = memberLive.badgeHints();
+    const thirdBefore = thirdLive.badgeHints();
+    await callTool("app_data_write", {
+      siteId: app.id,
+      operations: [{ op: "patch", collection: "work", key: "w3", data: { title: "edited" } }],
+    });
+    // Each viewer gets at most one hint every 5 seconds; wait for both.
+    await waitFor(() => memberLive.badgeHints() > before && thirdLive.badgeHints() > thirdBefore);
+    expect(await badgeOf(f.member)).toMatchObject({ dot: true });
+
+    // Mute is the person's own: it reaches their streams and no one else's badge.
+    const hintsBeforeMute = thirdLive.badgeHints();
+    const muted = await s.request(f.member, "PUT", "/sidebar", { badgeMuted: true });
+    expect(muted.status, JSON.stringify(muted.json)).toBe(200);
+    expect(muted.json).toMatchObject({ badgeMuted: true, pinned: false, archived: false });
+    expect(await badgeOf(f.member)).toMatchObject({ muted: true });
+    expect(await badgeOf(f.third)).toMatchObject({ muted: false });
+    // Past the per-viewer interval, so a hint wrongly sent would have arrived.
+    await Bun.sleep(6_500);
+    expect(thirdLive.badgeHints()).toBe(hintsBeforeMute);
+  } finally {
+    memberLive.stop();
+    thirdLive.stop();
+  }
+}, 120_000);

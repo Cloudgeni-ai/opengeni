@@ -68,7 +68,11 @@ mock.module("react-native", () => {
     Linking: { openURL: async () => {} },
     Share: { share: async () => ({}) },
     TextInput: host("input"),
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false },
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => false,
+      isReduceTransparencyEnabled: async () => false,
+      addEventListener: () => ({ remove: () => {} }),
+    },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
     Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -77,6 +81,8 @@ mock.module("react-native", () => {
 mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+// Connection marks draw SVG logos through react-native-svg's CSS-aware renderer.
+mock.module("react-native-svg/css", () => ({ SvgCss: () => null, SvgCssUri: () => null }));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
@@ -103,7 +109,8 @@ mock.module("react-native-reanimated", () => ({
   FadeOutUp: layoutAnimation,
   LinearTransition: layoutAnimation,
   interpolateColor: () => "#000",
-  useAnimatedKeyboard: () => ({ height: { value: 0 } }),
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({ state: { value: 2 }, height: { value: 0 } }),
   useAnimatedStyle: () => ({}),
   useReducedMotion: () => true,
   useSharedValue: (value: unknown) => ({ value }),
@@ -117,9 +124,18 @@ const timelinePath = new URL("../src/timeline/message-timeline.tsx", import.meta
 // What the screen hands the timeline, for the turn-detail switch.
 const timelineSignals: unknown[] = [];
 mock.module(timelinePath, () => ({
-  MessageTimeline: (props: { trailing?: ReactNode; agentSignals?: unknown }) => {
+  MessageTimeline: (props: {
+    trailing?: ReactNode;
+    agentSignals?: unknown;
+    floatingLeading?: ReactNode;
+  }) => {
     timelineSignals.push(props.agentSignals);
-    return createElement("div", { "data-testid": "timeline" }, props.trailing);
+    return createElement(
+      "div",
+      { "data-testid": "timeline" },
+      props.trailing,
+      createElement("div", { "data-testid": "floating-lane" }, props.floatingLeading),
+    );
   },
 }));
 const annotationsPath = new URL("../src/timeline/annotations.tsx", import.meta.url).pathname;
@@ -265,8 +281,8 @@ test("by default the screen shows the goal, agents and commands chips", async ()
   const view = await renderComponent(createElement(Screen));
   await flush();
   expect(chip(view.container, "Goal")).not.toBeNull();
-  expect(chip(view.container, "1 agent")).not.toBeNull();
-  expect(chip(view.container, "1 command")).not.toBeNull();
+  expect(chip(view.container, "1\u00a0agent")).not.toBeNull();
+  expect(chip(view.container, "1\u00a0command")).not.toBeNull();
   await view.unmount();
 });
 
@@ -274,10 +290,10 @@ test("agentSignals={false} hides the chips but keeps the queue, approvals and th
   const view = await renderComponent(createElement(Screen, { agentSignals: false }));
   await flush();
   expect(chip(view.container, "Goal")).toBeNull();
-  expect(chip(view.container, "1 agent")).toBeNull();
-  expect(chip(view.container, "1 command")).toBeNull();
+  expect(chip(view.container, "1\u00a0agent")).toBeNull();
+  expect(chip(view.container, "1\u00a0command")).toBeNull();
   const text = view.container.textContent ?? "";
-  expect(text).toContain("1 queued");
+  expect(text).toContain("1\u00a0queued");
   expect(text).toContain("Approval needed");
   expect(text).toContain("Which colour should the kitchen wall be?");
   await view.unmount();
@@ -287,9 +303,9 @@ test("{ goal: false } hides only the goal chip: queue, agents and commands stay"
   const view = await renderComponent(createElement(Screen, { agentSignals: { goal: false } }));
   await flush();
   expect(chip(view.container, "Goal")).toBeNull();
-  expect(chip(view.container, "1 agent")).not.toBeNull();
-  expect(chip(view.container, "1 command")).not.toBeNull();
-  expect(view.container.textContent).toContain("1 queued");
+  expect(chip(view.container, "1\u00a0agent")).not.toBeNull();
+  expect(chip(view.container, "1\u00a0command")).not.toBeNull();
+  expect(view.container.textContent).toContain("1\u00a0queued");
   await view.unmount();
 });
 
@@ -299,16 +315,16 @@ test("{ agents: false } and { commands: false } each hide only their chip", asyn
   );
   await flush();
   expect(chip(noAgents.container, "Goal")).not.toBeNull();
-  expect(chip(noAgents.container, "1 agent")).toBeNull();
-  expect(chip(noAgents.container, "1 command")).not.toBeNull();
+  expect(chip(noAgents.container, "1\u00a0agent")).toBeNull();
+  expect(chip(noAgents.container, "1\u00a0command")).not.toBeNull();
   await noAgents.unmount();
   const noCommands = await renderComponent(
     createElement(Screen, { agentSignals: { commands: false } }),
   );
   await flush();
   expect(chip(noCommands.container, "Goal")).not.toBeNull();
-  expect(chip(noCommands.container, "1 agent")).not.toBeNull();
-  expect(chip(noCommands.container, "1 command")).toBeNull();
+  expect(chip(noCommands.container, "1\u00a0agent")).not.toBeNull();
+  expect(chip(noCommands.container, "1\u00a0command")).toBeNull();
   await noCommands.unmount();
 });
 
@@ -322,12 +338,17 @@ test("the turn-detail switch reaches the timeline unchanged", async () => {
   }
 });
 
-test("the chips share the composer's own block with the queue", async () => {
+test("the chips float over the conversation; the queue stays with the composer", async () => {
   const view = await renderComponent(createElement(Screen, { agentSignals: { goal: false } }));
   await flush();
   const above = view.container.querySelector('[data-testid="above-composer"]');
-  expect(above?.contains(chip(view.container, "1 agent"))).toBe(true);
-  expect(above?.textContent).toContain("1 queued");
+  const lane = view.container.querySelector('[data-testid="floating-lane"]');
+  // Over the timeline's bottom edge, not a row in the composer's block.
+  expect(lane?.contains(chip(view.container, "1\u00a0agent"))).toBe(true);
+  expect(above?.contains(chip(view.container, "1\u00a0agent"))).toBe(false);
+  expect(above?.textContent).toContain("1\u00a0queued");
+  // The chips keep their names beside a queue (no icon-only compact form).
+  expect(lane?.textContent).toContain("1\u00a0agent");
   await view.unmount();
 });
 

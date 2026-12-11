@@ -57,6 +57,32 @@ export async function workspaceContentFlowEnd(
   }
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Whether a workspace named from outside (a calling-workspace proof) belongs
+ * to another Opengeni deployment: neither the workspace nor its organization
+ * exists here. A deleted workspace of an organization that still exists here
+ * is this deployment's, not another's. A whole organization deleted while one
+ * of its agents still runs reads as another's: its agent then reaches only
+ * what its credential still reaches, as any outside client. A failed read
+ * throws.
+ */
+export async function isWorkspaceOfAnotherDeployment(
+  db: Database,
+  end: WorkspaceContentFlowEnd,
+): Promise<boolean> {
+  if (!UUID.test(end.workspaceId) || !UUID.test(end.accountId)) return true;
+  const [row] = await rawRows<{ here: boolean }>(
+    db,
+    sql`select exists (select 1 from workspaces where id = ${end.workspaceId.toLowerCase()}::uuid)
+        or exists (select 1 from managed_accounts where id = ${end.accountId.toLowerCase()}::uuid)
+        as here`,
+  );
+  if (!row) throw new WorkspaceInferenceResidencyUnknownError();
+  return row.here !== true;
+}
+
 /** Refuse when content from `source` would reach `target` and only `source` is EU-only. */
 export async function assertWorkspaceContentFlowAllowed(
   db: Database,

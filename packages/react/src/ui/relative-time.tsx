@@ -22,7 +22,9 @@ import {
    "3 days ago" with the exact local time in a real tooltip (hover, focus and
    tap), and one absolute format everywhere:
    - relative: "Just now", "48 min ago", "2 hours ago", "Yesterday",
-     "3 days ago", "2 weeks ago", "1 month ago"; future "In 5 days".
+     "3 days ago" (calendar days, up to 6), then the date: "14 Aug",
+     "3 Jan 2027". Future "In 5 min", "Tomorrow", "In 5 days". Never weeks,
+     months or years.
      Mid-sentence (after a prefix, or `inSentence`) the leading word is
      lowercased: "Updated yesterday", "Expires in 5 days".
    - absolute: "Mon 28 Sep, 08:00", "Today, 14:00", "Tue 30 Mar 2027, 09:00".
@@ -38,10 +40,13 @@ import {
 
 export {
   type RelativeTimeFormat,
+  type RelativeTimeSpan,
   type DateInput,
   type TimeFormatOptions,
+  RELATIVE_DAYS_LIMIT,
   toDate,
   timeZoneLabel,
+  relativeTimeSpan,
   formatRelativeTime,
   formatAbsoluteTime,
   inSentence,

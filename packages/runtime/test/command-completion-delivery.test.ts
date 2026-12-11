@@ -1,3 +1,4 @@
+import { agentToolViewResolver } from "../src/agent-tool-view";
 import { describe, expect, test } from "bun:test";
 import {
   Agent,
@@ -16,7 +17,6 @@ import {
   CommandCompletionDelivery,
   commandCompletionDeliveringTool,
   commandCompletionModelCallFilter,
-  commandCompletionToolResolver,
   installCommandCompletionDelivery,
   renderCommandCompletionNotice,
   WAIT_AFTER_UNREAD_COMMAND_RESULTS,
@@ -337,10 +337,10 @@ describe("finished commands follow the next tool result", () => {
     results.settle(finished("b"));
     const [cloned] = await clone.getAllTools({ context: {} } as never);
     expect(String(await invoke(cloned!))).toContain("Command ID: b");
-    const resolver = commandCompletionToolResolver(agent, async () => textTool("late"));
+    const resolver = agentToolViewResolver(agent, async () => textTool("late"));
     results.settle(finished("c"));
     expect(String(await invoke((await resolver!({} as never))!))).toContain("Command ID: c");
-    expect(commandCompletionToolResolver(new Agent({ name: "b" }), undefined)).toBeUndefined();
+    expect(agentToolViewResolver(new Agent({ name: "b" }), undefined)).toBeUndefined();
     const filter = commandCompletionModelCallFilter(agent)!;
     const modelData = { input: [], instructions: "" };
     expect(await filter({ modelData, agent, context: {} } as never)).toBe(modelData);

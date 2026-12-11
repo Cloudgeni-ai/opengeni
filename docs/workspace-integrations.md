@@ -422,11 +422,13 @@ secret and a subset of:
 | `session.status.changed` | The session status changes |
 | `session.requiresAction` | The agent waits for a tool approval |
 | `session.humanInput.requested` | The agent asks the user a structured question |
+| `session.notification.posted` / `session.notification.withdrawn` | An agent notified a person, or withdrew a notification; see [Notifications](#notifications) |
 | `usage.threshold_reached` / `usage.exhausted` / `usage.period_reset` | Allowance lifecycle signals; see [usage allowances](usage-allowances.md#errors-and-event-handling) |
-| `recording.started` / `recording.finished` | A meeting recording began, or stopped with all its audio uploaded; see [recordings](recordings.md#events) |
-| `recording.transcript.ready` / `recording.transcript.failed` | A transcript version finished or failed, including re-runs |
+| `recording.started` / `recording.finished` | A meeting recording began, or stopped with all its audio uploaded (or, with `interrupted: true`, was ended because its device never came back); see [recordings](recordings.md#events) |
+| `recording.transcript.ready` / `recording.transcript.failed` | A transcript version finished or failed, including re-runs; `errorCode: "superseded"` means a newer version replaced it |
 | `recording.transcript.current_changed` / `recording.speakers.updated` | Someone switched the shown transcript version, or named, moved or edited speakers and text |
 | `recording.notes.updated` | Someone, or an agent, saved a meeting's written-up notes |
+| `recording.images.updated` | An image was added to or removed from a meeting; `data` has `imageId`, `imageChange` (`added` or `removed`) and `imageCount` |
 | `recording.deleted` | A recording and its audio, transcripts and speaker matches were deleted |
 | `app.record.added` / `app.record.changed` / `app.record.removed` | A record was added to, changed in or removed from an App's collection (one event per record). `data` has `appId`, `collection`, `change`, `recordId`, `recordKey`, `version` and, when everyone who can open the App may read it and it is at most 4 KB, `record`; otherwise `recordWithheld` or `recordTruncated` is set. Bulk imports send none; putting the same data again sends none |
 | `app.sql.changed` | Rows were written to an App's SQL database: `data` has `appId`, `rowsWritten` and the saved `query` that wrote, if one did. Sent after the App's database commits, best effort |
@@ -459,6 +461,42 @@ The body is a thin event; read details through the API:
 
 Turn events also carry what the turn cost in `data.usage`; see
 [What a turn cost](#what-a-turn-cost).
+
+### Notifications
+
+`session.notification.posted` carries the notification (`key`, `title`,
+`subtitle`, `body`, `facts`, `link`, `urgency`, `replaced`) and who it is for:
+
+- `data.recipientSubjectId`: the person it is for. A notification to the
+  person the session works for names the same person the Opengeni inbox
+  does: for a notification from a turn, the person who started that turn
+  (never the chat's owner in their place); outside a turn, the session's
+  owner, else its creator, else its scheduled task's owner. A notification
+  to another member names that member.
+- `data.sender`: `{ subjectId, label }`, the person the session works for,
+  on whose behalf the agent sent it. `label` is their workspace member label,
+  else their account name or email, else `"A teammate"`; it is display text
+  only.
+- `data.undeliveredReason: "no_human_recipient"`: the session works for no
+  person (a key or service started it), so Opengeni notified nobody; there is
+  no recipient or sender, and the receiver may deliver it itself.
+
+A notification is identified by workspace, session, recipient and `key`. A
+post with the same four updates the earlier one in place (`replaced: true`);
+the same `key` may be used for different recipients in one session, each its
+own notification. `session.notification.withdrawn` has `key` and, when it
+withdraws one person's copy, `recipientSubjectId`; without a recipient it
+withdraws every copy of that key in that session, whoever it was for.
+
+Subject ids are Opengeni subjects (`user:…`, `external_user:…`), not your
+product's user ids. A relay that delivers notifications maps them with its own
+tenant-scoped user mapping (for `external_user:` subjects, the external
+identity you provisioned), scoped by `workspace`. The notification's own
+fields may be delivered to its recipient as they are, also to a member who
+cannot open the chat it came from (a notification to another member is sent
+on purpose, to someone who allowed it). Check that the recipient may read the
+chat only before showing a link to it or anything you read from it.
+Deliveries queued before this field existed may lack it.
 
 Delivery is at least once. Dedupe on `id`, also sent as `OpenGeni-Event-Id`.
 Deliveries are sent concurrently and may arrive out of order; use `sequence`

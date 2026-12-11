@@ -44,7 +44,22 @@ A stopping command (Stop, Pause or Cancel) is still claimed, because that
 claim delivers the cancellation to the agent. A Stop of one command also
 sends the cancellation from the API at once, so the process ends without
 waiting for the next maintenance pass; the claim delivers it when that
-attempt fails.
+attempt fails. The claim may wake the sandbox for it during the first 15
+minutes after the stop was requested (`CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS`),
+aged by the database's clock, and never after that, even while the sandbox
+has a holder: a held sandbox may still nap. A working agent answers the first waking
+delivery, and a few retries cover a wake refused while its host is full or the
+sandbox moves. Otherwise the claim sends the cancellation without waking
+(`Opengeni-No-Wake`), with its usual back-off: a running sandbox's agent
+receives it, and the host answers it unanswered at once for a sleeping one,
+without queueing it. When the host reports the sandbox awake again, for any
+reason, `recordComputeSandboxPower` makes the stops pending on its agent
+connection due at once, so the next pass (within the reaper period) delivers
+them while it runs; the back-off retry is only a safety net. So a stop whose
+agent is gone or hung (one killed and never started again, say, which the
+host's session outlives while the sandbox sleeps) leaves the sandbox asleep
+instead of waking it every few minutes for good. The command stays stopping
+meanwhile; it does not run while its sandbox sleeps.
 
 A finished command's output, foreground or background, is released where it
 is stored, while the agent is live from the command: one `OpRelease` for the
@@ -66,14 +81,18 @@ the sandbox's enrollment is revoked or another agent process holds its
 connection, because that agent retains nothing.
 
 Every request Opengeni sends on its own behalf (the release itself, the
-collection of output an inventory answer kept, and the reconciler's recovery
-query) is a no-wake request (`Opengeni-No-Wake: 1`). The host delivers it only
+collection of output an inventory answer kept, the reconciler's recovery
+query, and its delivery of a stop past the wake window above) is a no-wake
+request (`Opengeni-No-Wake: 1`). The host
+delivers it only
 while the sandbox runs and its agent holds the link, and otherwise answers
 `Opengeni-Agent-Unanswered` itself, so housekeeping never wakes a sandbox. An
 unanswered release or collection records nothing and is left to the agent's
 next inventory; an unanswered recovery query defers its command
 (`provider_unanswered`) until the agent reports again, so nothing contacts the
-sandbox or its host again on a timer. The transport never depends on what the
+sandbox or its host again on a timer. Only a stop the agent has not answered is
+retried on its back-off (at most every five minutes), as a no-wake request the
+host answers at once while the sandbox sleeps. The transport never depends on what the
 database says about the runner, so a failed read cannot turn a recovery query
 into a waking one. The gateway logs such a request to a
 sandbox it last saw asleep at debug, never as a wake.
@@ -191,6 +210,39 @@ skips sandbox enrollments, and machine routes list machines only.
   the provider snapshots nothing names any more, and the chats are told as
   above. 1404 withheld the inventory from the runtime for one release, as new
   definers are, and 1502 grants it.
+- **Checkpoints this deployment cannot delete**: the checkpoint GC deletes a
+  Modal snapshot only through a credential whose workspace and environment
+  match the binding the checkpoint was made under; otherwise it refuses
+  (`ModalCheckpointBindingFencedError`), because another deployment's
+  credential may own the object. On the fifth such refusal in a row (any
+  other failure resets the count, `delete_fence_refusals`), the checkpoint
+  becomes `delete_fenced` (migration 1934): GC stops claiming
+  it, the refusal stays in `last_delete_error`, and the
+  `OpenGeniSandboxCheckpointDeletionFailed` alert, which watches
+  `delete_failed`, resolves; the info-level
+  `OpenGeniSandboxCheckpointDeletionFenced` shows for an hour after the
+  first ones appear or more become fenced. This happens after a credential
+  or environment move, such as staging's move off the shared Modal
+  environment `main`. Only the owner's routines move a fenced checkpoint;
+  re-registering its provider object is refused until then. The migration
+  owner lists them, with their binding key, object and workspace, through
+  `opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(after_id,
+  limit)` (paged by id; call it from a read-write session, since it opens a
+  maintenance claim), and resolves them with
+  `opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(binding_key,
+  resolution, note, artifact_ids, reservation)`; only the owner can run either:
+  `'requeue'` hands them back to GC once this deployment's credential owns
+  the binding again. To delete the objects instead, with the credential that
+  owns them: `'reserve'` the named checkpoints first (state
+  `delete_reserved`, which nothing else moves and nothing hands back, so none
+  can become live again), delete the objects, then record `'deleted'` for
+  those ids so the ledger prunes them like other deleted checkpoints. Reserve
+  only what the job deletes; deleting an object that is already gone
+  succeeds, so a job that failed part way is finished by running its delete
+  again. Reserve and deleted require the ids and a reservation id the job
+  picks (a fresh uuid); deleted records only checkpoints reserved under it,
+  and repeating a call, even while the first still runs, succeeds without
+  changing anything again. Never delete them with another credential.
 - **Stale enrollments**: an enrollment whose sandbox is already gone (a delete
   whose revoke failed, a create that never made a sandbox) is in no listing from the control service
   listing, so the same maintenance also revokes, from Opengeni's own records,
@@ -384,6 +436,42 @@ its traffic keeps it awake (the agent counts streams with recent traffic as
 in use). A future preview-port feature would add a gateway route, not a
 change to compute.
 
+## Docker
+
+Both sandbox images ship Docker Engine with Compose and Buildx: the headless
+image (`docker/sandbox.Dockerfile`) and the desktop image
+(`docker/desktop.Dockerfile`), which a deployment with the desktop on boots
+for every compute chat. A sandbox has no service manager, and a daemon an agent
+starts with `dockerd &` ends with that command, so `docker/opengeni-docker`
+(installed as `/usr/local/bin/docker`, ahead of the CLI) starts the engine on
+the first docker command that needs it, in a session of its own with a clean
+environment, and later commands reuse it. `docker-compose` goes through the
+same wrapper. Commands that need no engine (`docker version`, help) and
+commands aimed at another engine (`DOCKER_HOST`, `-H`, `--context` or a
+current context other than `default`) leave the local engine alone. Its log is
+`/var/log/opengeni-dockerd.log`. Libraries that talk to the socket directly
+(testcontainers, dockerode, the Python Docker SDK) do not start the engine;
+run any docker command, such as `docker info`, first. Images and volumes live
+on the sandbox's own disk (`OPENGENI_COMPUTE_DISK_MIB`). Nothing starts the
+engine at boot. Where the desktop image runs outside compute, on Modal's
+gVisor sandboxes, the engine cannot start (no overlay mounts, no iptables
+NAT); a docker command that needs it fails within seconds with the engine's
+own last log lines, and commands that need no engine still work.
+
+x11vnc (5900) listens on loopback only. noVNC (6080) and ttyd (7681) listen
+on every IPv4 interface for the provider tunnels that reach them, so before
+the wrapper starts the engine it refuses connections from Docker's IPv4
+bridges (`docker0`, `br-*`) to 5900, 6080 and 7681, plus any other valid
+port the image's `OPENGENI_DESKTOP_STREAM_PORT` or
+`OPENGENI_TERMINAL_STREAM_PORT` names. They are closed to IPv6 only because they listen
+on IPv4 only; the wrapper's ip6tables rules do not apply on compute, whose
+kernel has no IPv6 filter table. Not fenced: containers on the host's
+network (`--network host`, Compose `network_mode: host`) and an engine
+started without the wrapper (`dockerd &`). Every other port on the box stays
+reachable from containers. Image pulls from Docker Hub are anonymous and
+share the hosts' public addresses, so they can hit Docker Hub's pull rate
+limits; `docker login` lifts that.
+
 ## Configuration
 
 | Setting | Meaning |
@@ -393,6 +481,10 @@ change to compute.
 | `OPENGENI_COMPUTE_IMAGE`, `OPENGENI_COMPUTE_DESKTOP_IMAGE` | Headless and desktop image refs (control service default when unset) |
 | `OPENGENI_COMPUTE_VCPUS`, `OPENGENI_COMPUTE_MEMORY_MIB` | Shape; optional `..._MEMORY_REQUEST_MIB` (all of the memory when unset) and `..._CPU_REQUEST_MILLIS` (a tenth of each vCPU when unset), what each sandbox is guaranteed while awake |
 | `OPENGENI_COMPUTE_DISK_MIB` | How long each new sandbox's disk is (its image's length when unset). Its host books the whole length while the sandbox runs; at rest the disk holds only what its files use. Sandboxes made before a change keep their length |
+| `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` | Offers the large size (below) with this much memory. Unset: no large size, and nothing else changes |
+| `OPENGENI_COMPUTE_LARGE_VCPUS`, `..._LARGE_MEMORY_REQUEST_MIB`, `..._LARGE_CPU_REQUEST_MILLIS`, `..._LARGE_DISK_MIB` | The rest of the large shape: unset processors and disk keep their standard values, unset requests scale with the box |
+| `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` | How many new large boxes one organization can start while it runs that many (default 3; 0 for none). Wakes are not capped; the plan's running-box limit bounds them, where a large box counts as its factor (2 for twice the memory) |
+| `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` | The longest a running sandbox's disk grows to on demand (default `32768`; `0` turns growth off). See "Disks grow on demand" below |
 | `OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS` | How long create and wake wait for the agent |
 
 Defaults are unchanged. Boot fails with a list of the missing settings only
@@ -401,6 +493,95 @@ the same way when a session selects compute. When the API and link URLs are
 set but something else is missing, the gateway logs
 `compute_gateway_misconfigured` and stays off. Compute also needs the relay
 and NATS like Connected Machines.
+
+## Sandbox sizes
+
+Every compute sandbox has the standard shape above unless its session asked
+for the large one. A session asks with `sandboxSize: "large"` on create (the
+REST API, the SDK and the `session_create` tool), for heavy work such as a
+full typecheck of a large repository or database-backed test suites. The
+standard shape stays the default for everyone; only sessions that ask get the
+large one and pay for it.
+
+- **Offered.** Only where `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` is set, and only
+  for compute. The `session_create` tool advertises `sandboxSize` only then.
+  An invalid large size (not bigger than the standard one, or a request above
+  its own ceiling) is not offered and is logged as a warning; the deployment
+  and every standard box are unaffected. A Free
+  or unpaid organization's sessions are created standard (its receipt says
+  the plan is why), and its boxes are always standard.
+- **Shape.** `OPENGENI_COMPUTE_LARGE_VCPUS` and `..._LARGE_DISK_MIB` unset keep
+  the standard values. `..._LARGE_MEMORY_REQUEST_MIB` and
+  `..._LARGE_CPU_REQUEST_MILLIS` unset scale the standard requests by the
+  memory and processor ratios, so a large box books on its host what it uses
+  (4 GiB of 8 standard becomes 8 GiB of 16 large).
+- **Cap.** `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` (default 3; 0 for
+  none) bounds how many new large boxes one organization starts while it runs
+  that many, so one organization cannot fill the fleet. A new box's admission
+  counts the organization's running large boxes (starting, warm or draining;
+  like the running-box limits, not a sleeping one no turn holds) under the
+  same organization lock as the running-box limits, for turns and for opening
+  a desktop, terminal or file editor alike. A box past the cap, or one whose
+  count cannot be read, is made at the standard size. The cap limits new
+  large boxes only. A sleeping large box holds no slot, and it wakes at its
+  own size even when the organization is at the cap (resizing would end the
+  programs it keeps in memory), so an organization can briefly run more large
+  boxes than the cap until some sleep again. Wakes are bounded by the plan's
+  running-box limit instead, where a large box counts as its factor (below).
+  The count runs
+  workspace by workspace until the organization-wide count (migration 1982,
+  created without runtime EXECUTE) is granted by a later migration.
+- **Never refused.** A session asking where the large size is not offered is
+  created at the standard size; the `session_create` receipt says so. A large
+  create the control service refuses (`invalid`) or cannot place
+  (`no_capacity`, after its retries), or one past the cap, is made at the
+  standard shape (keeping a longer large disk, so a workspace saved from a
+  large box fits), and the chat is told once per sandbox that it has the
+  standard size, never while it works on a Connected Machine. Because
+  sandboxes are created lazily, a chat whose sandbox fell back during a turn
+  is told on its next turn.
+- **Starts cold.** A child that asks for the large size while its creator's
+  sandbox is standard gets a box of its own: it does not share its creator's
+  files, running programs or warm caches, and its first command waits for it
+  to boot. A child of a large sandbox shares it as usual.
+- **Shared sandboxes.** A size belongs to a sandbox for its whole life, and
+  every session sharing one carries its size (`sessions.sandbox_size`, null for
+  standard). A child that omits `sandbox` shares its creator's sandbox and its
+  size, unless it asks for a size that sandbox does not have, which gives it
+  its own sandbox. A child naming `sandbox` (`shared` or `{groupId}`) joins and
+  keeps that sandbox's size. `sandbox: "new"` without a size is standard. A
+  fork gets its own sandbox at the standard size.
+- **Billing and limits.** A large box counts as the larger of its processor
+  and memory ratios to the standard shape (16 GiB and 8 processors against
+  8 GiB and 4 count as 2), taken from the shape it was created with, so it
+  keeps its factor if the large settings change while it runs. Admission
+  freezes the backend's standard warm rate as always; when the spawner
+  publishes a large box warm it prices that snapshot at the rate times the
+  factor, and the box's `sandbox.warm_seconds` are metered as that many
+  standard-box seconds (`initiator_context` carries `sandboxSize`,
+  `boxFactor` and the `wallSeconds` they were weighted from). Every limit and
+  report that sums them (the daily box-time budgets, the card-trial budget,
+  the workspace monthly warm cap and Insights warm time, captioned as
+  standard-sandbox hours where the large size is offered) therefore weighs
+  a large box by its factor. So does the organization's running-box limit
+  (`runningBoxesPerOrganization`) where the large size is offered: a large
+  box counts as its factor in standard boxes (2 for twice the memory), so
+  waking sleeping large boxes cannot take an organization past its plan's
+  limit. A wake that would pass it waits (a turn) or is refused (a viewer or
+  other holder), as at that limit before, and a new large box that would pass
+  it is made standard. A count that cannot be read counts each box once, as
+  before. The per-person and young-organization limits still count boxes. A
+  large request that fell back is metered and billed as standard. Nothing
+  changes for sessions that do not ask.
+- **Known limits.** A large box that slept and was evicted wakes at its own
+  shape; when no host has room for it, the wake waits or fails like any wake
+  at capacity, without falling back to standard.
+- **Rollout.** The column is nullable and additive (migration 1952, which also
+  lets agent-created children carry it). Every part tolerates the others
+  being older: an older API stores no size, an older worker or API creates
+  standard sandboxes and leaves the warm price as admitted, and the control
+  service already accepts any shape within its limits. Set the large settings
+  on the API and the workers together.
 
 ## Switching new chats between backends
 
@@ -435,9 +616,28 @@ every request of a transactional upload too: each one, the begin included, is
 checked against the admission it is sent with. See "Run as another
 local user" in `docs/connected-machines.md`.
 
-## Not yet supported
+## Disks grow on demand
 
-- A disk size in the create request.
+A new sandbox starts with the disk above. When its agent's heartbeat
+reports less than 2 GiB free on the workspace file system, the API asks
+compute for a disk 8 GiB longer than that file system
+(`POST /v1/sandboxes/{id}/grow-disk`, compute ADR 49), up to
+`OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB`. ext4 reports a few percent less
+than its disk, so the first step adds a little under 8 GiB of disk; the
+API remembers the length compute gave and adds 8 GiB to it after that.
+The sandbox's host books and lengthens the disk where it runs and the
+guest grows its file system live; nothing is moved or restarted. The ask
+never delays heartbeat ingestion. Heartbeats are spread across API
+replicas, and each replica keeps its own waits and remembered lengths
+(asks are idempotent, so replicas asking alike only repeat each other): a
+replica asks for a sandbox at most once at a time, then leaves it alone
+for 1 minute after a growth, 15 seconds after `busy`, 5 minutes after
+`no_capacity` or `unavailable`, 2 minutes while its file system has not
+yet grown to the length compute gave it (`unchanged`), and 30 minutes at
+the cap or for an unknown sandbox. Every outcome is logged and counted in
+`opengeni_compute_disk_growth_total{outcome}`. A grown disk keeps its
+length for the sandbox's life; the host books it while the sandbox is
+awake and its archive holds only what was written.
 
 Canonical code: `packages/runtime/src/sandbox/compute/`,
 `packages/runtime/src/sandbox/providers/compute.ts`,

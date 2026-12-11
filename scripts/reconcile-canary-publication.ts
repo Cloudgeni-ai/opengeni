@@ -48,10 +48,37 @@ import {
 import { npmTarballStem } from "./publishable-workspaces";
 
 export type Controller = { source: string; runId: string; attempt: string };
+
+/**
+ * A producer file changed only in ways that publish exactly as before: a
+ * source carrying the `source` blob is reconciled while the controller still
+ * carries the `controller` blob it was judged against. Blob IDs are git's.
+ */
+export type CompatibleProducer = { source: string; controller: string };
+export const COMPATIBLE_HISTORICAL_PRODUCERS: Readonly<
+  Record<string, readonly CompatibleProducer[]>
+> = {
+  // Its GitHub reads started retrying a 5xx or dropped connection; admission
+  // decisions are unchanged.
+  "scripts/canary-source-admission.ts": [
+    {
+      source: "e37c312f870fb65e6b3504dd570026e6c42a3bec",
+      controller: "993a5d3927d8f6ab7b0f81642ef33c4f77b61ba5",
+    },
+  ],
+};
 export type FileReference = { file: string; bytes: number; sha256: string };
 const REGISTRY = "https://registry.npmjs.org";
 const API = `https://api.github.com/repos/${REPOSITORY}`;
 const CONFIRM_JOB = "Confirm canary.N registry receipts";
+// Needs the publish job, so a failed publish leaves it skipped.
+const SPEAKER_MODELS_JOB = "Publish speaker models artifact";
+/** Every job the publisher workflow defines, by name; the recovery admits only these. */
+export const PUBLISHER_JOB_NAMES = Object.freeze([
+  "Publish canary.N",
+  CONFIRM_JOB,
+  SPEAKER_MODELS_JOB,
+]);
 export const RECOVERY_LIMITS = Object.freeze({
   deadlineMs: 900_000,
   requestMs: 30_000,
@@ -129,6 +156,7 @@ export function admitFailedPublisher(
   const named = (name: string) => rows.map(object).filter((row) => row.name === name);
   const [job, ...extraPublishJobs] = named("Publish canary.N");
   const [confirmation, ...extraConfirmJobs] = named(CONFIRM_JOB);
+  const [speakerModels, ...extraSpeakerModelsJobs] = named(SPEAKER_MODELS_JOB);
   requireThat(
     !(job?.conclusion === "success" && confirmation?.conclusion === "failure"),
     `This publisher attempt's writes all succeeded and only "${CONFIRM_JOB}" failed; ` +
@@ -139,8 +167,10 @@ export function admitFailedPublisher(
       job !== undefined &&
       extraPublishJobs.length === 0 &&
       extraConfirmJobs.length === 0 &&
-      rows.length === (confirmation ? 2 : 1) &&
-      (!confirmation || confirmation.conclusion === "skipped"),
+      extraSpeakerModelsJobs.length === 0 &&
+      rows.length === 1 + (confirmation ? 1 : 0) + (speakerModels ? 1 : 0) &&
+      (!confirmation || confirmation.conclusion === "skipped") &&
+      (!speakerModels || speakerModels.conclusion === "skipped"),
     "Publisher job inventory differs",
   );
   requireThat(
@@ -559,6 +589,9 @@ export function historicalCohort(
   root: string,
   source: string,
   controller: string,
+  compatibleProducers: Readonly<
+    Record<string, readonly CompatibleProducer[]>
+  > = COMPATIBLE_HISTORICAL_PRODUCERS,
 ): {
   tree: string;
   packages: SourcePackage[];
@@ -578,8 +611,22 @@ export function historicalCohort(
     "scripts/canary-source-admission.ts",
     "scripts/canary-source-provenance.ts",
   ]) {
+    const sourceBytes = git(root, ["show", `${source}:${path}`]);
+    const compatible = compatibleProducers[path] ?? [];
+    if (compatible.length > 0) {
+      const blob = (commit: string) =>
+        git(root, ["rev-parse", `${commit}:${path}`])
+          .toString()
+          .trim();
+      const [sourceBlob, controllerBlob] = [blob(source), blob(controller)];
+      if (
+        compatible.some((pair) => pair.source === sourceBlob && pair.controller === controllerBlob)
+      ) {
+        continue;
+      }
+    }
     equal(
-      git(root, ["show", `${source}:${path}`]),
+      sourceBytes,
       git(root, ["show", `${controller}:${path}`]),
       "Historical publisher protocol unsupported",
     );

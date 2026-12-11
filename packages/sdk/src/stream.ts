@@ -1,3 +1,4 @@
+import { domException } from "./dom-compat";
 import { isAbortError, isRetryableStreamError, OpenGeniStreamError } from "./errors";
 import { parseSseStream } from "./sse";
 import type { SessionEvent } from "./types";
@@ -200,7 +201,7 @@ export async function runBeforeLive(
       timeoutMs,
     );
     if (signal) {
-      abortListener = () => reject(new DOMException("Aborted", "AbortError"));
+      abortListener = () => reject(domException("Aborted", "AbortError"));
       signal.addEventListener("abort", abortListener, { once: true });
     }
   });
@@ -221,10 +222,10 @@ async function runBeforeReconnect(
   signal: AbortSignal | undefined,
 ): Promise<number | void> {
   if (!signal) return await beforeReconnect(cursor);
-  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+  if (signal.aborted) throw domException("Aborted", "AbortError");
   let abortListener: (() => void) | undefined;
   const aborted = new Promise<never>((_resolve, reject) => {
-    abortListener = () => reject(new DOMException("Aborted", "AbortError"));
+    abortListener = () => reject(domException("Aborted", "AbortError"));
     signal.addEventListener("abort", abortListener, { once: true });
   });
   try {
@@ -263,7 +264,7 @@ export function withStreamInactivityTimeout(
               timeoutMs,
             );
             if (signal) {
-              abortListener = () => reject(new DOMException("Aborted", "AbortError"));
+              abortListener = () => reject(domException("Aborted", "AbortError"));
               signal.addEventListener("abort", abortListener, { once: true });
             }
           }),

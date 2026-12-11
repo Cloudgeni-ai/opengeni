@@ -371,11 +371,12 @@ describe("workspace developer settings", () => {
     }
   });
 
-  test("read-only viewers get no add or connect actions", async () => {
+  test("read-only viewers get no add or connect actions, but can read the Workspace ID", async () => {
     const { container } = await developerPage({}, { canManage: false });
     expect(container.textContent).not.toContain("Add webhook");
     expect(container.textContent).not.toContain("Connect provider");
-    expect(container.textContent).not.toContain("Workspace ID");
+    // The ID lives only here (General no longer repeats it), and it is no secret.
+    expect(container.textContent).toContain("Workspace ID");
   });
 
   test("a missing permission reads as unavailable, not as an error", async () => {
@@ -461,12 +462,18 @@ describe("organization credential provider", () => {
     let stored = initial;
     const writes: Array<Record<string, unknown>> = [];
     const requestJson = mock(async (method: string, url: string, body?: unknown) => {
-      if (method === "GET" && url === `/v1/organizations/${organizationId}/overview`)
+      // The picker pages through every shared workspace without rosters.
+      if (
+        method === "GET" &&
+        url === `/v1/organizations/${organizationId}/overview?limit=200&memberLimit=0`
+      )
         return {
+          workspaceCount: 2,
           workspaces: [
             { id: design, name: "Design" },
             { id: sales, name: "Sales" },
           ],
+          nextCursor: null,
         };
       if (url !== path) throw new Error(`unexpected ${method} ${url}`);
       if (method === "GET") return { provider: stored };

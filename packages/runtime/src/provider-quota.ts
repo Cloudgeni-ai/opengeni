@@ -508,6 +508,12 @@ const CUSTOMER_VERIFICATION_REQUIRED_TYPE = "customer_verification_required";
 // or budget limit the customer set on it (HTTP 403, for example "Key limit
 // exceeded (total limit)" or "Budget limit exceeded (monthly limit)").
 const KEY_LIMIT_EXCEEDED_TEXT = /\b(?:key|budget) limit exceeded\b/;
+// Claude's refusals of a customer account with no credits left, or at the
+// spend limit the customer set on it. Claude sends them as HTTP 400
+// `invalid_request_error`, so only this exact wording tells them from a
+// malformed request (other 400s stay unclassified).
+const CREDITS_EXHAUSTED_400_TEXT =
+  /\byour credit balance is too low\b|\byou have reached your specified (?:workspace )?api usage limits\b/;
 
 /** How long attribution waits for a refused response body before counting the call unclassified. */
 export const PROVIDER_ACCOUNT_REFUSAL_READ_DEADLINE_MS = 5_000;
@@ -546,6 +552,9 @@ export function classifyProviderAccountRefusal(evidence: {
   if (status === 403 && fields.some((value) => KEY_LIMIT_EXCEEDED_TEXT.test(value))) {
     return "key_limit_exceeded";
   }
+  if (status === 400 && fields.some((value) => CREDITS_EXHAUSTED_400_TEXT.test(value))) {
+    return "credits_exhausted";
+  }
   return null;
 }
 
@@ -579,13 +588,13 @@ export function classifyProviderAccountRefusalError(error: unknown): ProviderAcc
 
 /**
  * Classify a raw provider HTTP response from a bounded clone; the original
- * body stays unread. Only 403 and 404 can carry an account refusal.
+ * body stays unread. Only 400, 403 and 404 can carry an account refusal.
  */
 export async function classifyProviderAccountRefusalResponse(
   response: Response,
   deadlineMs: number = PROVIDER_ACCOUNT_REFUSAL_READ_DEADLINE_MS,
 ): Promise<ProviderAccountRefusal | null> {
-  if (response.status !== 403 && response.status !== 404) return null;
+  if (response.status !== 400 && response.status !== 403 && response.status !== 404) return null;
   const text = await boundedCloneText(response, MAX_RESPONSE_BODY_BYTES, deadlineMs);
   if (text === null) return null;
   let json: unknown;

@@ -1,4 +1,5 @@
 import type {
+  DecisionAssets,
   DecisionInstructions,
   DecisionPredicateQuestion,
   DecisionQuestion,
@@ -6,6 +7,8 @@ import type {
   DecisionResult,
 } from "@opengeni/contracts";
 export type {
+  DecisionAssets,
+  DecisionImageAsset,
   DecisionInstructions,
   DecisionPredicateQuestion,
   DecisionChoiceQuestion,
@@ -24,6 +27,11 @@ export type {
 export type DecisionOptions = {
   signal?: AbortSignal;
   tag?: string;
+  /**
+   * Named images the input or questions refer to. Pass them only to a model
+   * whose `acceptsImages` is true; other models ignore them.
+   */
+  assets?: DecisionAssets;
   /** Called even when a received answer is invalid. Never reconstructed on history replay. */
   onUsage?: (usage: DecisionUsage) => void | Promise<void>;
 };
@@ -33,6 +41,8 @@ export interface DecisionModel {
     questions: Q,
     options?: DecisionOptions,
   ): Promise<DecisionResult<Q>>;
+  /** True when `decide` sends `options.assets` to the provider. */
+  readonly acceptsImages?: boolean;
   /** Optional provider preparation; existing code-search behavior, not required by callers. */
   warmUp?(connections: number): void;
 }

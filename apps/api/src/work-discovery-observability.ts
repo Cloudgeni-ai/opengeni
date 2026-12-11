@@ -3,7 +3,7 @@ import type { Observability } from "@opengeni/observability";
 
 export type WorkDiscoverySurface = "first_party_mcp" | "agent_topology";
 export type WorkDiscoveryMode = "browse" | "query" | "subject";
-export type WorkDiscoveryOutcome = "ok" | "empty" | "disabled" | "error";
+export type WorkDiscoveryOutcome = "ok" | "empty" | "error";
 export type WorkDiscoveryAuthorizationScope = "workspace" | "scoped";
 
 export type WorkDiscoveryObservation = {

@@ -1,4 +1,4 @@
-import type { Settings } from "@opengeni/config";
+import type { SandboxCreateAdmission, Settings } from "@opengeni/config";
 import { parseWorkspaceArchiveObjectRef } from "@opengeni/contracts";
 import {
   adoptLegacyModalCheckpointArtifact,
@@ -19,6 +19,7 @@ import {
   workspaceArchiveObjectRestoresFromSpool,
   describeLegacyNativeSnapshotArchive,
   establishSandboxSessionFromEnvelope,
+  establishedSandboxSizeBilling,
   isProviderSandboxNotFoundError,
   modalSessionMatchesCheckpointProviderBinding,
   parseWorkspaceArchiveDescriptor,
@@ -131,6 +132,8 @@ export async function establishApiSandboxSpawner(input: {
   environment: Record<string, string>;
   expectedEpoch: number;
   acquiredLease: LeaseSnapshot;
+  /** The spawner's permission to create the box (AcquireLeaseResult). */
+  createAdmission: SandboxCreateAdmission;
   fallbackEnvelope: Record<string, unknown> | null;
   dataPlaneUrl: string | null;
   objectStorage?: ObjectStorage | null;
@@ -243,11 +246,7 @@ export async function establishApiSandboxSpawner(input: {
     established = await establishSandboxSessionFromEnvelope(input.settings, hydrateEnvelope, {
       sessionId: input.sessionId,
       recovery: "create-or-restore",
-      createIdentity: {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sandboxGroupId: input.sandboxGroupId,
-      },
+      admission: input.createAdmission,
       ...(input.objectStorage
         ? {
             loadHostWorkspaceArchive: async (ref) => {
@@ -412,6 +411,8 @@ export async function establishApiSandboxSpawner(input: {
       dataPlaneUrl: input.dataPlaneUrl,
       resumeBackendId: established.backendId,
       resumeState,
+      // Prices the box's warm time for the size it actually has.
+      sandboxSize: establishedSandboxSizeBilling(input.settings, established),
       ...(freshWorkspaceRecoveryId
         ? { freshWorkspace: { operationId: freshWorkspaceRecoveryId } }
         : established.providerContinuity

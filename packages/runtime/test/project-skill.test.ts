@@ -17,6 +17,7 @@ test("Projects guidance is a canonical packaged artifact, not sandbox materializ
     videoGeneration: false,
   });
   expect(artifacts.map((artifact) => artifact.name)).toEqual([
+    "code-review",
     "document-parsing",
     "opengeni-client",
     "opengeni-help",
@@ -30,12 +31,14 @@ test("Projects guidance is a canonical packaged artifact, not sandbox materializ
   expect(composition.nativeToolNames).not.toContain("projects");
   expect(composition.configuredNames).toEqual([]);
   expect(composition.selections.map((selection) => selection.name)).toEqual([
+    "code-review",
     "document-parsing",
     "opengeni-client",
     "opengeni-help",
     "visualize",
   ]);
   expect(composition.index.map((entry) => entry.name)).toEqual([
+    "code-review",
     "document-parsing",
     "opengeni-client",
     "opengeni-help",
@@ -70,7 +73,7 @@ test("every compute backend inspects only selected Project descriptors with no e
         },
       );
       const inspection = persistentAgentInstructionInspectionFor(agent);
-      expect(inspection.composed.includes("projects")).toBe(selected);
+      expect(inspection.composed.includes('"name":"projects"')).toBe(selected);
       expect(inspection.layers.some((layer) => layer.id === "builtin_skills")).toBe(false);
       expect(inspection.layers.find((layer) => layer.id === "skill_catalog")?.content).toContain(
         "skill_read",

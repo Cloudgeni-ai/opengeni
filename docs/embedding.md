@@ -188,6 +188,7 @@ A preset decides which features show and single keys switch them:
 | `starters`: Opengeni's suggested first tasks under the new-chat composer | on | on | off |
 | `shareLinks`: Share in the chat header, a read-only link anyone holding it can open | on | on | off |
 | `addCredits`: the new-chat page's "Add credits" button for people who manage billing (card billing only); the credits notice still shows when a model's credits run out | on | off | on |
+| `workbench`: the calm chat header (Share, panel and "…"; model, machine and Find in "…"; no status), the panel opening one tool at a time from a short list (with the chat's Details), and chats side by side on wide screens | on | on | off |
 
 Everything else (model and effort, capabilities, repositories, runs on,
 secrets, usage limit, approvals and questions, goals, attachments, voice, find
@@ -580,7 +581,8 @@ workspace's `settings.sessionAgentDefaults`, a scheduled task's
 `agentConfig.agent`, or a parent's configuration) freeze one resolved
 `sessions.agent_config`: `capabilities` (`"all"`, `"none"`, or a starting point
 plus toggles over fourteen capabilities, including `secrets`), `identity`, `renderer`, and the
-instructions alias. Workers gate every tool family and compose a modular prompt
+instructions alias. Workspace defaults contribute capabilities and renderer
+only; their `identity` is deprecated and ignored. Workers gate every tool family and compose a modular prompt
 (identity, base behavior, runtime mechanics, then only the modules of enabled
 capabilities and attached resources) from it; `session.agent` and
 `session.effectiveTools` report the result, and `PUT
@@ -640,7 +642,7 @@ template → workspace persona → per-session instructions**, with the
 non-bypassable CORE (goal-loop ownership) always
 substituted in. Exact-message application context does not enter this prefix.
 
-- **Workspace `agentInstructions`** (`Workspace.agentInstructions`, set at workspace create/update) — the white-label persona for _every_ session in a workspace. Use it for stable, tenant-wide branding/behavior. It may embed the `{{core}}` marker to place the non-bypassable CORE; if it omits the marker, CORE is appended.
+- **Workspace `agentInstructions`** (`Workspace.agentInstructions`, set at workspace create/update) — the earlier form of workspace instructions: a white-label persona for every session in a workspace while no workspace instructions are active (activating any workspace instruction, including through Agent learning, turns it off for every session). For a persona that must always apply, set a per-session `agent.identity` or use Agents. It may embed the `{{core}}` marker to place the non-bypassable CORE; if it omits the marker, CORE is appended.
 - **Per-session `instructions`** (`CreateSessionRequest.instructions`) — an optional, per-_session_ refinement layered after the workspace persona. Use it to deliver a **per-agent-type prompt** (reviewer vs. planner vs. fixer) when many personas share one workspace, without minting a workspace per persona. It is org-visible metadata (returned on the session record, exposed like `title`/`goal`), never a timeline event, carries system-level authority, and is capped at 65536 characters.
 - **Per-message `modelContext`** (`CreateSessionRequest.modelContext`,
   `SendMessageInput.modelContext`, and supported realtime inbound entries) —
@@ -658,8 +660,9 @@ substituted in. Exact-message application context does not enter this prefix.
   discard or block the provider message.
 - **Preallocated session identity** (`CreateSessionRequest.requestedSessionId`) — an optional UUID an embedding host may persist in its own projection before calling Opengeni. Opengeni creates that exact session and rejects collisions with `409`, so the initial worker claim cannot outrun the host link. Pair retries with the same workspace-scoped `idempotencyKey`; a replay that changes the UUID is rejected. A create answered with a `4xx` keeps neither the session nor its key, so a corrected request may reuse both (for a keyed create, from the release that grants migration 1501's discard). The UUID is identity/correlation only and grants no access.
 
-Use workspace `agentInstructions` for stable tenant-wide behavior and session
-`instructions` for a durable session persona. Use `modelContext` for concise
+Use workspace instructions (or, while none are active, workspace
+`agentInstructions`) for stable tenant-wide behavior and session `agent.identity`
+or `instructions` for a durable session persona. Use `modelContext` for concise
 submit-time route, selection, viewport, or entity context that belongs to the
 user's current message but should not clutter the ordinary chat presentation.
 Do not put secrets in it: authorized full event/audit surfaces may return the
@@ -1116,7 +1119,9 @@ setup.
 
 The worker never writes token values into the sandbox manifest or attach-time
 environment delta. The runtime stores each token at
-`OPENGENI_GIT_CREDENTIALS_DIR/<sha256(binding-id)>-token`, installs a Git
+`OPENGENI_GIT_CREDENTIALS_DIR/<sha256(binding-id)>-token` (on a managed sandbox
+in `/tmp/opengeni-credentials`, outside the saved workspace; see
+[`credentials.md`](credentials.md#platform-credential-files-in-sandboxes)), installs a Git
 credential helper that selects by protocol + host + path with
 `credential.useHttpPath`, and resets broader helpers so an unbound remote cannot
 fall through to a sibling credential. Because that setup rewrites the executing
@@ -1498,6 +1503,13 @@ through `opengeni_host_export.host_export_claim_analytics_sidecars(kind,
 consumer, lease)` in the same transaction as the claim, and `createHostExportPump`
 sinks receive them on each `HostEventExport` / `HostUsageExport`. The fields are
 optional on the wire; rows enqueued before the migration export them as null.
+Migration `1748_turn_failure_analytics_sidecars.sql` adds
+`opengeni_host_export.host_export_claim_failure_sidecars(kind, consumer, lease)`
+on the same pattern: one row per leased cursor with `failure_code`,
+`failure_origin` and `failure_recovery`, non-null only on `turn.failed` rows and
+only when the payload's `code`, `failureOrigin` and `recoveryHint` match their
+fixed formats (see [`goals.md`](goals.md)). Pump sinks already receive these
+fields in the `turn.failed` payload.
 
 
 An embedded host can project Opengeni's bounded durable session events and exact usage facts into
@@ -1568,6 +1580,15 @@ maintenance disposition, while installations with no suspect population can appl
 the bounded rolling path. Child lifecycle remains child lifecycle—the root id is attribution
 context, not permission to settle a root run.
 Execution IDs on usage rows are validated soft references: deletion never rewrites the frozen fact.
+A model call can still settle after its chat was deleted (a fenced attempt, or one that outlived its
+stopped turn). Deleting a chat records the sessions it removed, with their root and audience (owner
+and Site viewer) but no content, in `deleted_sessions`, and their turns, with the funding origin and
+initiating person each was admitted with, in `deleted_session_turns`. Such usage still names its
+session: the usage trigger accepts a session the workspace deleted and a turn recorded with it, keeps
+the attempt id as given, and refuses any other unknown session or turn as before. Its charge is billed
+under the recorded turn's origin and initiator, those rows stay visible to the deleted chat's
+audience, and host export takes the root recorded at deletion. A deleted session's id is retired:
+creating a session with that id is refused like an id in use.
 The usage trigger locks the workspace before the session, turn, and attempt, matching lifecycle
 writers. Rolling migration 0541 repairs this ordering without changing validation or retained facts.
 Usage field limits are enforced only when the optional usage export is enabled; an unrepresentable

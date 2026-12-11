@@ -2,6 +2,7 @@ import {
   azureOpenAIDeploymentIdentityAvailable,
   claudeProviderId,
   connectedModelPriceBasisFromReportedModel,
+  connectedAzureDeploymentPriceKnown,
   connectedModelPriceBasisModelIds,
   opperCredentialProblem,
   organizationConnectedModelListPrice,
@@ -20,6 +21,7 @@ import {
   RevokeOrganizationModelProviderConnectionRequest,
   SetOrganizationCustomModelListPriceRequest,
   UpsertOrganizationModelProviderConnectionRequest,
+  type ConnectedModelAzureDeployment,
   type ConnectedModelListPrice,
 } from "@opengeni/contracts";
 import {
@@ -121,13 +123,15 @@ export function isListPricedModelKind(kind: string): kind is ListPricedModelKind
 
 /**
  * The price an administrator asked for, checked: a base model must have a
- * known list rate, or the model would silently stay unpriced.
+ * known list rate, or the model would silently stay unpriced, and only an
+ * Azure OpenAI deployment has a deployment type.
  */
 export function acceptedListPrice(
   settings: Settings,
   price: ConnectedModelListPrice | null,
+  route: { azure: boolean },
 ):
-  | { basis: "model"; modelId: string }
+  | { basis: "model"; modelId: string; azureDeployment?: ConnectedModelAzureDeployment | undefined }
   | { basis: "custom"; pricing: ConnectedModelListPricing }
   | null {
   if (
@@ -136,6 +140,19 @@ export function acceptedListPrice(
   )
     throw new HTTPException(422, {
       message: "Choose a base model with a known price, or enter the price yourself.",
+    });
+  if (price?.basis === "model" && price.azureDeployment !== undefined && !route.azure)
+    throw new HTTPException(422, {
+      message: "Only an Azure OpenAI deployment has a deployment type.",
+    });
+  if (
+    price?.basis === "model" &&
+    price.azureDeployment !== undefined &&
+    !connectedAzureDeploymentPriceKnown(settings, price.modelId, price.azureDeployment)
+  )
+    throw new HTTPException(422, {
+      message:
+        "Azure's price for this base model on that deployment type isn't known. Enter the price yourself.",
     });
   return price;
 }
@@ -156,6 +173,8 @@ export function modelJson(
     label: string | null;
     listPricingModelId?: string | null;
     listPricing?: ConnectedModelListPricing | null;
+    listPricingAzureDeployment?: ConnectedModelAzureDeployment | null;
+    kind?: "chat" | "embedding";
     version: number;
     createdAt: Date;
     updatedAt: Date;
@@ -411,6 +430,11 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
         "invalid organization custom model",
       );
       const kind = modelProviderKind(c.req.param("providerKind"));
+      const modelKind = payload.kind ?? "chat";
+      if (modelKind === "embedding" && kind !== "openai" && kind !== "azure_openai")
+        throw new HTTPException(422, {
+          message: "Only OpenAI and Azure OpenAI models can be added as embedding models.",
+        });
       let listPrice: ReturnType<typeof detectedListPrice>;
       if (
         (kind === "anthropic" || kind === "claude_subscription") &&
@@ -421,7 +445,8 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
         // The upstream id is the exact OpenAI model or Azure deployment name.
         // Check that the organization's own key (and Azure endpoint) can call
         // it before saving, with the same short Responses request as workspace
-        // direct setup and the same model-name rule.
+        // direct setup (a one-word embeddings request for an embedding model)
+        // and the same model-name rule.
         const title = kind === "openai" ? "OpenAI" : "Azure OpenAI";
         if (!DirectModelName.safeParse(payload.upstreamModelId).success)
           throw new HTTPException(422, {
@@ -456,6 +481,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
               )
             : credential.apiKey,
           deps.directModelFetch,
+          modelKind,
         );
         listPrice = detectedListPrice(deps.settings, reportedModel);
       }
@@ -467,6 +493,7 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
           operationId: payload.operationId,
           upstreamModelId: payload.upstreamModelId,
           ...(payload.label === undefined ? {} : { label: payload.label }),
+          ...(modelKind === "embedding" ? { kind: modelKind } : {}),
           ...(listPrice ? { listPrice } : {}),
         });
         return c.json(modelJson(model, { settings: deps.settings, kind }), 201);
@@ -531,7 +558,9 @@ export function registerOrganizationModelProviderRoutes(app: Hono, deps: ApiRout
       if (!customModelId.success) {
         throw new HTTPException(422, { message: "invalid organization custom model id" });
       }
-      const price = acceptedListPrice(deps.settings, payload.listPrice);
+      const price = acceptedListPrice(deps.settings, payload.listPrice, {
+        azure: kind === "azure_openai",
+      });
       try {
         const model = await setOrganizationModelProviderCustomModelListPrice(deps.db, {
           organizationId,

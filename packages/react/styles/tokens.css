@@ -61,6 +61,10 @@
   --og-radius-md: 10px;
   --og-radius-lg: 14px;
   --og-radius-xl: 20px;
+  /* The composer: round like a pill, still holding several lines of text. */
+  --og-radius-composer: 24px;
+  /* How many lines the message box grows to before it scrolls (fewer on a phone, below). */
+  --og-composer-max-lines: 9;
   --og-radius-full: 9999px;
 
   /* Motion — communicates state; never decorates ---------------------------- */
@@ -213,6 +217,13 @@
   --og-session-chrome-ease: var(--og-ease-out);
   --og-session-chrome-row-hover: var(--og-color-surface-3);
 
+  /* One-colour logos take the theme's ink (session-capability.css): a black
+     mark turns white on dark surfaces, a white one stays. Its plate turns with
+     it (connect.css). */
+  --og-logo-dark-ink-filter: invert(1);
+  --og-logo-light-ink-filter: none;
+  --og-logo-ink-plate: var(--og-color-surface-2);
+
   color-scheme: dark;
 }
 
@@ -343,6 +354,10 @@
   --og-session-chrome-shadow-open: 0 8px 22px -12px oklch(0 0 0 / 0.18);
   --og-session-chrome-row-hover: var(--og-color-surface-3);
 
+  --og-logo-dark-ink-filter: none;
+  --og-logo-light-ink-filter: invert(1);
+  --og-logo-ink-plate: var(--og-color-surface-1);
+
   color-scheme: light;
 }
 
@@ -359,5 +374,12 @@
     --og-session-chrome-border: color-mix(in oklch, var(--og-color-border) 90%, transparent);
     --og-session-chrome-highlight-ring: color-mix(in oklch, var(--og-color-fg) 12%, transparent);
     --og-session-chrome-row-hover: color-mix(in oklch, var(--og-color-surface-3) 70%, transparent);
+  }
+}
+
+/* A phone keeps the message box short: the keyboard already takes most of the screen. */
+@media (max-width: 639px) {
+  :root {
+    --og-composer-max-lines: 5;
   }
 }

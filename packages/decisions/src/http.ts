@@ -3,6 +3,7 @@ import {
   DecisionUnavailableError,
   isRecord,
   validateDecisionAnswers,
+  type DecisionAssets,
   type DecisionModel,
   type DecisionQuestion,
   type DecisionUsage,
@@ -35,14 +36,38 @@ const text = (value: unknown) => (typeof value === "string" ? value : JSON.strin
 const count = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 
+/**
+ * OpenAI reads images as message parts. Each image follows a text part
+ * holding its asset name, so the input and questions can refer to it.
+ */
+function openAiInput(input: unknown, assets?: DecisionAssets) {
+  if (!assets || !Object.keys(assets).length) return text(input);
+  return [
+    {
+      role: "user",
+      content: [
+        { type: "input_text", text: text(input) },
+        ...Object.entries(assets).flatMap(([name, asset]) => [
+          { type: "input_text", text: name },
+          {
+            type: "input_image",
+            image_url: `data:image/${asset.format};base64,${asset.dataBase64}`,
+          },
+        ]),
+      ],
+    },
+  ];
+}
+
 export function openAiDecisionRequest(
   model: string,
   input: unknown,
   questions: Record<string, DecisionQuestion>,
+  assets?: DecisionAssets,
 ) {
   return {
     model,
-    input: text(input),
+    input: openAiInput(input, assets),
     questions: Object.entries(questions).map(([name, question]) => {
       if (question.type === "predicate")
         return {
@@ -78,6 +103,7 @@ export function openRouterDecisionRequest(
   model: string,
   input: unknown,
   questions: Record<string, DecisionQuestion>,
+  assets?: DecisionAssets,
 ) {
   return {
     model,
@@ -88,6 +114,17 @@ export function openRouterDecisionRequest(
         { ...question, type: question.type === "predicate" ? "noul" : question.type },
       ]),
     ),
+    // The provider resolves each name where the state or a question writes it.
+    ...(assets && Object.keys(assets).length
+      ? {
+          assets: Object.fromEntries(
+            Object.entries(assets).map(([name, asset]) => [
+              name,
+              { type: "image", format: asset.format, data_base64: asset.dataBase64 },
+            ]),
+          ),
+        }
+      : {}),
   };
 }
 
@@ -139,14 +176,15 @@ export function createHttpDecisionModel(config: HttpDecisionModelOptions): Decis
     config.endpoint ??
     (config.provider === "openai" ? OPENAI_DECISIONS_ENDPOINT : OPENROUTER_DECISIONS_ENDPOINT);
   return {
+    acceptsImages: true,
     async decide(input, questions, options = {}) {
       options.signal?.throwIfAborted();
       if (!Object.keys(questions).length)
         throw new DecisionRequestError("A decision request needs named questions");
       const request =
         config.provider === "openai"
-          ? openAiDecisionRequest(config.model, input, questions)
-          : openRouterDecisionRequest(config.model, input, questions);
+          ? openAiDecisionRequest(config.model, input, questions, options.assets)
+          : openRouterDecisionRequest(config.model, input, questions, options.assets);
       let credential: string;
       try {
         credential = typeof config.apiKey === "string" ? config.apiKey : await config.apiKey();
@@ -191,7 +229,8 @@ export function createHttpDecisionModel(config: HttpDecisionModelOptions): Decis
       if (!isRecord(result))
         throw new DecisionUnavailableError("Decision provider returned an invalid response");
       const rawUsage = isRecord(result.usage) ? result.usage : {};
-      const inputTokens = count(rawUsage.input_tokens);
+      // Some hosts of the same API report chat-style prompt/completion names.
+      const inputTokens = count(rawUsage.input_tokens) ?? count(rawUsage.prompt_tokens);
       const reportedCost =
         typeof rawUsage.cost === "number" && Number.isFinite(rawUsage.cost) && rawUsage.cost >= 0
           ? rawUsage.cost
@@ -206,7 +245,7 @@ export function createHttpDecisionModel(config: HttpDecisionModelOptions): Decis
         ...(typeof result.id === "string" ? { requestId: result.id } : {}),
         requests: 1,
         inputTokens,
-        outputTokens: count(rawUsage.output_tokens),
+        outputTokens: count(rawUsage.output_tokens) ?? count(rawUsage.completion_tokens),
         costUsd: reportedCost ?? estimatedCost,
         costSource:
           reportedCost !== null

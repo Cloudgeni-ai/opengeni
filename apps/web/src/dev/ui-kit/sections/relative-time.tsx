@@ -28,9 +28,13 @@ const RELATIVE: Example[] = [
   { label: "Hours", where: "API key last used", props: { date: ago(2 * 60 * MINUTE) } },
   { label: "Yesterday", where: "Schedule last run", props: { date: schedules[1]!.lastRun.at! } },
   { label: "Days", where: "Variable set updated", props: { date: variableSets[0]!.updatedAt } },
-  { label: "Weeks", where: "Knowledge entry updated", props: { date: variableSets[2]!.updatedAt } },
   {
-    label: "Months",
+    label: "A week or more",
+    where: "Knowledge entry updated",
+    props: { date: variableSets[2]!.updatedAt },
+  },
+  {
+    label: "Another month",
     where: "Organization set updated",
     props: { date: variableSets[4]!.updatedAt },
   },

@@ -11,10 +11,8 @@ import {
   hasOverrides,
   newToolServerConfig,
   orgAgentConfigHash,
-  orgAgentYaml,
   orgAgentsApi,
   overrideEntries,
-  parseOrgAgentYaml,
   sameDefinition,
   shortConfigHash,
   toolRows,
@@ -24,6 +22,7 @@ import {
   withToolOn,
   listWorkspaceOrgAgents,
 } from "./organization-agents";
+import { orgAgentYaml, parseOrgAgentYaml } from "./organization-agent-files";
 
 const organizationId = "33333333-3333-4333-8333-333333333333";
 

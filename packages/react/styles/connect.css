@@ -107,7 +107,12 @@
 .og-connection-installed h2 { font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: -0.2px; margin: 0 0 8px; }
 .og-connection-installed h2 span { margin-left: 4px; opacity: .55; font-weight: 400; }
 .og-connection-installed > .og-connection-catalog { gap: 0; }
+.og-connection-installed-action { flex-shrink: 0; padding-inline-end: 16px; }
 .og-capability-catalog-status-line { color: var(--og-color-fg-muted, inherit); }
+/* An account that tells same-named rows apart is cut short first: the status after it always shows. */
+.og-capability-catalog-copy > .og-capability-catalog-status-line[data-detail] { display:flex; align-items:baseline; gap:4px; min-width:0; white-space:nowrap; }
+.og-capability-catalog-status-detail { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.og-capability-catalog-status-text { flex-shrink:0; }
 .og-capability-catalog-row[data-row-status="added"] .og-capability-catalog-status-line { color: var(--og-color-status-idle, var(--og-color-fg-muted, inherit)); }
 .og-capability-catalog-row[data-row-status="attention"] .og-capability-catalog-status-line { color: var(--og-color-status-waiting, var(--og-color-fg-muted, inherit)); }
 .og-capability-catalog-row[data-status-tone="description"] .og-capability-catalog-status-line { color: var(--og-color-fg-muted, inherit); }
@@ -156,11 +161,21 @@
 /* One tile, three states, the same as the app's LogoTile: a missing logo is a calm monogram or glyph on surface-2. */
 .og-connection-logo { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; box-sizing:border-box; padding:0; overflow:hidden; border:1px solid var(--og-color-border,#e5e7eb); border-radius:var(--og-connection-icon-radius, 9px); background:var(--og-connection-icon-background, var(--og-color-surface-2,#f1f3f5)); color:var(--og-connection-icon-color, var(--og-color-fg-muted,#545b66)); font-size:14px; font-weight:600; }
 .og-connection-logo img { display:block; box-sizing:border-box; width:100%; height:100%; object-fit:contain; padding:0; border:0; background:transparent; }
-/* A catalog grid is one bordered surface card; rows keep their own 12px
-   padding inside its 8px inset, so titles sit 20px in, like settings cards.
-   Every catalog row has the same corners, in a grid or not. */
-.og-connection-catalog[data-columns="2"] { padding:8px; border:1px solid var(--og-color-border,#e4e4e4); border-radius:var(--og-radius-lg,14px); background:var(--og-color-surface-1,#fff); }
-@media (min-width: 720px) { .og-connection-catalog[data-columns="2"] { grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:8px; align-items:start; } }
+/* A catalog grid sits on the page like every other list, with no card around
+   it: rows keep their own 12px padding and the grid bleeds 12px out, so titles
+   line up with the heading and the row hover reaches past them. Every catalog
+   row has the same corners, in a grid or not. */
+.og-connection-catalog[data-columns="2"] { margin-inline:-12px; }
+@media (min-width: 720px) { .og-connection-catalog[data-columns="2"] { grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:24px; align-items:start; } }
+/* One row that scrolls sideways (the Apps page's Ready-made): a phone shows one
+   tile and the edge of the next, a wider page three and an edge. One-line descriptions. */
+.og-connection-catalog[data-layout="row"] { position:relative; display:flex; gap:8px; overflow-x:auto; overscroll-behavior-x:contain; scroll-snap-type:x mandatory; scroll-padding-inline:8px; scrollbar-width:none; }
+.og-connection-catalog[data-layout="row"]::-webkit-scrollbar { display:none; }
+/* Tiles grow into spare room, so one or two fill the row instead of leaving a lone small tile. */
+.og-connection-catalog[data-layout="row"] > * { flex:1 0 85%; scroll-snap-align:start; }
+.og-connection-catalog[data-layout="row"] .og-capability-catalog-copy > span { -webkit-line-clamp:1; }
+@media (min-width: 720px) { .og-connection-catalog[data-layout="row"] > * { flex-basis:calc((100% - 24px) / 3.25); } }
+@media (prefers-reduced-motion: no-preference) { .og-connection-catalog[data-layout="row"] { scroll-behavior:smooth; } }
 .og-connection-details-action { display:grid; place-items:center; flex-shrink:0; width:36px; height:36px; padding:0; border:0; border-radius:8px; background:transparent; color:inherit; font-size:20px; cursor:pointer; }
 .og-connection-details-action:hover { background:var(--og-color-surface-2,#eef0f2); }
 .og-connection-details-action:focus-visible { outline:2px solid var(--og-color-accent,currentColor); outline-offset:2px; }
@@ -178,6 +193,11 @@
 .og-connection-logo[data-fit="contain"] { background:var(--og-connection-mark-plate, var(--og-color-surface,#ffffff)); }
 .og-connection-logo[data-fit="contain"] img { padding:20%; }
 :where(.dark, [data-og-theme="dark"]) .og-connection-logo { --og-connection-mark-plate:var(--og-color-fg,#fafafa); }
+/* A one-colour mark (data-ink, see logo-fit) needs no light plate: it takes the theme's ink on the tile itself. With the theme tokens, its plate comes from the same theme as its ink (also the default dark theme, with no theme marker); without them, the plate and the ink change under the same theme selectors, so the mark stays visible either way. */
+.og-connection-logo[data-ink] { --og-connection-mark-plate:var(--og-logo-ink-plate); }
+:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink] { --og-connection-mark-plate:var(--og-connection-icon-background, var(--og-color-surface-2,#232323)); }
+:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img { filter:var(--og-logo-dark-ink-filter, invert(1)); }
+:where([data-og-theme="light"]) .og-connection-logo[data-ink="light"] img { filter:var(--og-logo-light-ink-filter, invert(1)); }
 :where([data-og-theme="light"]) .og-connection-logo { --og-connection-mark-plate:var(--og-color-surface,#ffffff); }
 .og-connection-logo[data-fit="pending"] img { opacity:0; }
 

@@ -35,7 +35,7 @@
 //! up on until one succeeds. A host outside any group has only its own
 //! deadline, the guard and the watchdog to stop it (ADR 18).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,10 +45,10 @@ use compute_protocol::fleet::Boot as MachineBoot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::group::{Fenced, GcpGroup, Member, Started};
+use crate::group::{Fenced, GcpGroup, Made, Member, Started, template_name};
 use crate::metrics::{GaveUp, GroupSeen, Metrics};
 use crate::service::{Drained, Service};
-use crate::shrink::{Look as GroupLook, Shrinker, Shrinking, Step};
+use crate::shrink::{Aged, Look as GroupLook, Shrinker, Shrinking, Step};
 use crate::store::{self, Counted, Gone, Store};
 use crate::view::{GroupHost, View};
 
@@ -63,6 +63,14 @@ const FENCE_AGAIN: Duration = Duration::from_secs(5);
 /// How often the leader asks the cloud about the instance of a silent host
 /// it waits for.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
+/// How often the leader reads again when each instance of its group was
+/// made, for rotation: an instance the group recreates keeps its name.
+const AGE_AGAIN: Duration = Duration::from_secs(3600);
+/// How long after a failed read of when an instance was made the leader
+/// reads it again.
+const AGE_RETRY: Duration = Duration::from_secs(60);
+/// How many of those reads go at once.
+const AGE_READS: usize = 4;
 
 /// How the leader sizes a host group.
 #[derive(Debug)]
@@ -180,6 +188,7 @@ pub async fn lead<S: Store>(
             boots: Boots::default(),
             shrinker: Shrinker::default(),
             shrinking: None,
+            ages: Ages::default(),
         };
         led(
             &store,
@@ -731,6 +740,7 @@ fn bring(seen: &mut GroupView, host: &GroupHost, policy: &ScalePolicy) {
     } else {
         seen.hosts += 1;
         seen.memory_mib += host.memory_mib;
+        seen.most_memory_mib = seen.most_memory_mib.max(host.memory_mib);
         seen.free_memory_mib += host.free_memory_mib;
         seen.memory_rooms = seen
             .memory_rooms
@@ -738,6 +748,9 @@ fn bring(seen: &mut GroupView, host: &GroupHost, policy: &ScalePolicy) {
         seen.cpu_millis += host.cpu_millis;
         seen.free_cpu_millis += host.free_cpu_millis;
         seen.most_cpu_millis = seen.most_cpu_millis.max(host.cpu_millis);
+        seen.most_rooms = seen
+            .most_rooms
+            .max(policy.rooms(host.memory_mib, Some(host.cpu_millis)));
         seen.host_cpu_millis = seen.host_cpu_millis.max(host.registered_cpu_millis);
         seen.rooms = seen
             .rooms
@@ -787,6 +800,8 @@ pub(crate) struct Sizing<S> {
     /// The drain or removal under way for the host on its way out: one at
     /// a time, beside the leader's loop, which it never holds up.
     shrinking: Option<tokio::task::JoinHandle<Shrunk>>,
+    /// When each member's instance was made, for rotation.
+    ages: Ages,
 }
 
 impl<S> Drop for Sizing<S> {
@@ -830,18 +845,33 @@ impl<S: Store> Sizing<S> {
     /// Does `step` for the group of `scaling`: a drain or removal starts
     /// beside the loop unless one is under way, which the next due step
     /// asks again for. A take-back waits for the one under way to finish,
-    /// so that no removal it started deletes a host taken back. Answers
-    /// whether a host was taken back.
-    async fn act(&mut self, scaling: &Scaling, step: Step) -> bool {
+    /// so that no removal it started deletes a host taken back. A
+    /// replacement grows the group of `target_size` by one, at most to one
+    /// past its maximum. Answers whether a host was taken back.
+    async fn act(&mut self, scaling: &Scaling, target_size: u32, step: Step) -> bool {
         let busy = self.shrinking.is_some();
         match step {
-            Step::TakeBack(name) if !busy => {
-                let taken = self
-                    .service
-                    .undrain(&name)
+            Step::Replace(name) => {
+                let to = target_size.saturating_add(1);
+                if to > scaling.policy.max_hosts.saturating_add(1) {
+                    self.shrinker
+                        .already_replaced(&name, scaling.policy.max_hosts);
+                    return false;
+                }
+                let grown = scaling
+                    .group
+                    .resize(to)
                     .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string());
+                    .map_err(|error| format!("{error:#}"));
+                self.shrinker.replaced(&name, grown);
+            }
+            Step::TakeBack(name) if !busy => {
+                let taken = if self.shrinker.slow(&name) {
+                    self.service.take_back_slow(&name).await
+                } else {
+                    self.service.undrain(&name).await
+                };
+                let taken = taken.map(|_| ()).map_err(|error| error.to_string());
                 let held = taken.is_ok();
                 self.shrinker.taken_back(&name, taken);
                 return held;
@@ -883,6 +913,281 @@ impl<S: Store> Sizing<S> {
         }
         false
     }
+
+    /// The members of the group whose instance is older than
+    /// [`Shrinking::rotate_after`] or made from another template than
+    /// `template`, the group's own, oldest first, with whether the hosts
+    /// the group lists keep what its policy asks for without each, and the
+    /// members whose age is not read yet: none without rotation.
+    async fn aged(
+        &mut self,
+        scaling: &Scaling,
+        rules: &Shrinking,
+        template: Option<&str>,
+        members: &[Member],
+        hosts: &HashMap<String, GroupHost>,
+    ) -> (Vec<Aged>, Vec<String>) {
+        let Some(after) = rules.rotate_after else {
+            return (Vec::new(), Vec::new());
+        };
+        self.ages.refresh(&scaling.group, members).await;
+        let unread = members
+            .iter()
+            .filter(|member| !member.leaving && self.ages.made(member).is_none())
+            .map(|member| member.name.clone())
+            .collect();
+        let aged = aged(
+            &self.ages,
+            crate::service::now_ms(),
+            after,
+            template,
+            members,
+            hosts,
+            &scaling.policy,
+        );
+        (aged, unread)
+    }
+}
+
+/// What reading when each of some instances was made came to, by name.
+type AgesRead = Vec<(String, anyhow::Result<Option<Made>>)>;
+
+/// When each member of the group was made, and from which template, as
+/// the cloud last said, and when that was read; the reads go beside the
+/// leader's loop, which never waits for them.
+#[derive(Debug, Default)]
+struct Ages {
+    /// What the cloud said of each member's instance, by name, and when.
+    known: HashMap<String, (Made, Instant)>,
+    /// The members whose last read failed, by name, and when: not read
+    /// again before [`AGE_RETRY`].
+    failed: HashMap<String, Instant>,
+    /// The reads under way, if any.
+    reading: Option<tokio::task::JoinHandle<AgesRead>>,
+}
+
+impl Drop for Ages {
+    fn drop(&mut self) {
+        if let Some(task) = self.reading.take() {
+            task.abort();
+        }
+    }
+}
+
+impl Ages {
+    /// Takes in the reads that finished, forgets what no longer holds for
+    /// `members` ([`Ages::forget`]), and starts reading those
+    /// [`Ages::due`], unless reads are under way: at most [`AGE_READS`] at
+    /// once, in a task of their own, so that a slow cloud holds up nothing
+    /// the leader watches.
+    async fn refresh(&mut self, group: &Arc<GcpGroup>, members: &[Member]) {
+        if self
+            .reading
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+            && let Some(task) = self.reading.take()
+        {
+            match task.await {
+                Ok(read) => self.take_in(read, Instant::now()),
+                Err(error) => {
+                    tracing::warn!(%error, "reading when hosts' instances were made stopped");
+                }
+            }
+        }
+        self.forget(members);
+        if self.reading.is_some() {
+            return;
+        }
+        let due = self.due(members, Instant::now());
+        if due.is_empty() {
+            return;
+        }
+        let group = Arc::clone(group);
+        self.reading = Some(tokio::spawn(async move {
+            use futures::StreamExt as _;
+            futures::stream::iter(due)
+                .map(|name| {
+                    let group = Arc::clone(&group);
+                    async move {
+                        let made = group.made(&name).await;
+                        (name, made)
+                    }
+                })
+                .buffer_unordered(AGE_READS)
+                .collect()
+                .await
+        }));
+    }
+
+    /// Takes in what reads came to at `now`: one that failed, or found no
+    /// instance, is read again only after [`AGE_RETRY`], keeping what was
+    /// read before, if anything.
+    fn take_in(&mut self, read: AgesRead, now: Instant) {
+        for (name, made) in read {
+            match made {
+                Ok(Some(made)) => {
+                    self.failed.remove(&name);
+                    self.known.insert(name, (made, now));
+                }
+                Ok(None) => {
+                    self.failed.insert(name, now);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, %name, "reading when a host's instance was made failed");
+                    self.failed.insert(name, now);
+                }
+            }
+        }
+    }
+
+    /// Forgets what was read of each instance that is no longer one of
+    /// `members`, that the group is removing or doing something to (such
+    /// as recreating it), or that the group lists under another id: an
+    /// instance the group makes again keeps its name, not its age.
+    fn forget(&mut self, members: &[Member]) {
+        self.known.retain(|name, (made, _)| {
+            members
+                .iter()
+                .any(|member| member.name == *name && member.idle && same(member, made))
+        });
+        self.failed.retain(|name, _| {
+            members
+                .iter()
+                .any(|member| member.name == *name && !member.leaving)
+        });
+    }
+
+    /// The members due to be read at `now`: those the group is doing
+    /// nothing to, not read within [`AGE_AGAIN`], nor failed within
+    /// [`AGE_RETRY`].
+    fn due(&self, members: &[Member], now: Instant) -> Vec<String> {
+        members
+            .iter()
+            .filter(|member| member.idle && !member.leaving)
+            .filter(|member| {
+                self.known
+                    .get(&member.name)
+                    .is_none_or(|(_, read)| now.duration_since(*read) >= AGE_AGAIN)
+            })
+            .filter(|member| {
+                self.failed
+                    .get(&member.name)
+                    .is_none_or(|failed| now.duration_since(*failed) >= AGE_RETRY)
+            })
+            .map(|member| member.name.clone())
+            .collect()
+    }
+
+    /// What was read of `member`'s instance, if it is the instance listed.
+    fn made(&self, member: &Member) -> Option<&Made> {
+        self.known
+            .get(&member.name)
+            .map(|(made, _)| made)
+            .filter(|made| same(member, made))
+    }
+}
+
+/// Whether `made` was read of the instance `member` lists, as far as
+/// their ids tell.
+fn same(member: &Member, made: &Made) -> bool {
+    member.id.is_none() || made.id.is_none() || member.id == made.id
+}
+
+/// The members of the group with a registered host whose instance, by
+/// `ages`, is at least `after` old at `now_ms`, or was made from another
+/// template than `template` (the group's, when it names one, as after a
+/// new bundle or boot image), oldest first (then by name), each with
+/// whether the group keeps what `policy` asks for without it: what
+/// [`without`] it leaves of the hosts the group lists would not grow the
+/// group, were the group free to grow past its maximum (a group at its
+/// maximum that would be short without the host cannot spare it). Only
+/// listed hosts count: a registration the listing does not name may be a
+/// host the group has let go, so it never makes a host look spare. A
+/// draining host is listed too, so that a drain a leader before began goes
+/// on as a rotation. Those of an older template come first.
+fn aged(
+    ages: &Ages,
+    now_ms: u64,
+    after: Duration,
+    template: Option<&str>,
+    members: &[Member],
+    hosts: &HashMap<String, GroupHost>,
+    policy: &ScalePolicy,
+) -> Vec<Aged> {
+    let seen = listed(members, hosts, policy);
+    // Whether the group would be short, however far past its maximum.
+    let uncapped = ScalePolicy {
+        max_hosts: u32::MAX,
+        ..*policy
+    };
+    let mut listed: Vec<Aged> = members
+        .iter()
+        .filter(|member| !member.leaving)
+        .filter_map(|member| {
+            let host = hosts.get(&member.name)?;
+            let made = ages.made(member)?;
+            let age = Duration::from_millis(now_ms.saturating_sub(made.at_ms));
+            let stale = template
+                .zip(made.template.as_deref())
+                .is_some_and(|(group, made)| template_name(group) != template_name(made));
+            (age >= after || stale).then(|| Aged {
+                name: member.name.clone(),
+                age,
+                stale,
+                spare_without: host.draining
+                    || !matches!(
+                        uncapped.decide(&without(&seen, host, policy)),
+                        ScaleDecision::Grow { .. }
+                    ),
+            })
+        })
+        .collect();
+    listed.sort_by(|a, b| {
+        b.stale
+            .cmp(&a.stale)
+            .then_with(|| b.age.cmp(&a.age))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    listed
+}
+
+/// What the hosts the group lists, `members` not leaving, bring of
+/// `hosts`: live or draining; one not registered yet brings nothing.
+fn listed(
+    members: &[Member],
+    hosts: &HashMap<String, GroupHost>,
+    policy: &ScalePolicy,
+) -> GroupView {
+    let mut seen = GroupView::default();
+    for host in members
+        .iter()
+        .filter(|member| !member.leaving)
+        .filter_map(|member| hosts.get(&member.name))
+    {
+        bring(&mut seen, host, policy);
+    }
+    seen
+}
+
+/// What the group `seen` has without live host `host`, as if it drained:
+/// the host's place is draining, and all of its memory and processor time
+/// is gone from what the others have free, as if every sandbox it holds
+/// moved to them, so a rotation counts its cost in full.
+fn without(seen: &GroupView, host: &GroupHost, policy: &ScalePolicy) -> GroupView {
+    let mut less = *seen;
+    less.hosts = less.hosts.saturating_sub(1);
+    less.draining = less.draining.saturating_add(1);
+    less.memory_mib = less.memory_mib.saturating_sub(host.memory_mib);
+    less.free_memory_mib = less.free_memory_mib.saturating_sub(host.memory_mib);
+    less.memory_rooms = less
+        .memory_rooms
+        .saturating_sub(policy.rooms(host.memory_mib, None));
+    less.cpu_millis = less.cpu_millis.saturating_sub(host.cpu_millis);
+    less.free_cpu_millis = less.free_cpu_millis.saturating_sub(host.cpu_millis);
+    less.rooms = less
+        .rooms
+        .saturating_sub(policy.rooms(host.memory_mib, Some(host.cpu_millis)));
+    less
 }
 
 /// Sizes the group once: grows it if its spare memory would run short,
@@ -911,6 +1216,15 @@ async fn scale<S: Store>(
     let mut decision = scaling.policy.decide(&seen);
     if let Some(shrinking) = &scaling.shrinking {
         sizing.collect().await;
+        let (aged, unread) = sizing
+            .aged(
+                scaling,
+                shrinking,
+                described.instance_template.as_deref(),
+                &members,
+                &hosts,
+            )
+            .await;
         let step = sizing.shrinker.plan(
             shrinking,
             &GroupLook {
@@ -920,9 +1234,12 @@ async fn scale<S: Store>(
                 members: &members,
                 hosts: &hosts,
                 min_hosts: scaling.policy.min_hosts,
+                aged: &aged,
+                unread: &unread,
+                coming: seen.booting.saturating_add(seen.stalled),
             },
         );
-        if sizing.act(scaling, step).await {
+        if sizing.act(scaling, described.target_size, step).await {
             // The host taken back counts again at the next look, which
             // grows the group if that is still short.
             decision = ScaleDecision::Hold;
@@ -969,8 +1286,26 @@ async fn scale<S: Store>(
             .shrinking
             .is_some()
             .then(|| sizing.shrinker.seen(Instant::now())),
+        leaving: leaving(&members, &hosts),
+        every: scaling.every,
     };
     Ok((prefix, seen))
+}
+
+/// The names of the group's registered `hosts` whose instance `members`
+/// lists as being deleted or abandoned, or does not list at all: hosts on
+/// their way out of the group, whose renewals stopping is no sign of a
+/// host cut off once they are drained and own no sandbox.
+fn leaving(members: &[Member], hosts: &HashMap<String, GroupHost>) -> BTreeSet<String> {
+    hosts
+        .keys()
+        .filter(|name| {
+            !members
+                .iter()
+                .any(|member| member.name == **name && !member.leaving)
+        })
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

@@ -1462,9 +1462,11 @@ export async function listOrgAgentSessions(
           tx,
           sql`select s.id::text as id, s.workspace_id::text as workspace_id, s.title, s.status,
               s.agent_version, s.agent_overrides, s.owner_subject_id, s.created_by_subject_id,
-              s.created_at, s.updated_at,
-              (extract(epoch from s.updated_at) * 1000000)::bigint::text as updated_us
+              s.created_at, c.activity_at as updated_at,
+              (extract(epoch from c.activity_at) * 1000000)::bigint::text as updated_us
             from sessions s
+            -- The session's activity lives on its event cursor row (1878).
+            join session_event_cursors c on c.workspace_id = s.workspace_id and c.session_id = s.id
             where s.account_id = ${input.accountId}::uuid and s.workspace_id = ${workspaceId}::uuid
               and s.agent_id = ${input.agentId}::uuid and s.agent_version is not null
               and s.parent_session_id is null
@@ -1472,10 +1474,10 @@ export async function listOrgAgentSessions(
               ${input.version !== undefined ? sql`and s.agent_version = ${input.version}` : sql``}
               ${
                 cursor
-                  ? sql`and (s.updated_at, s.id) < (timestamptz 'epoch' + (${cursor.updatedUs} || ' microseconds')::interval, ${cursor.id}::uuid)`
+                  ? sql`and (c.activity_at, c.session_id) < (timestamptz 'epoch' + (${cursor.updatedUs} || ' microseconds')::interval, ${cursor.id}::uuid)`
                   : sql``
               }
-            order by s.updated_at desc, s.id desc
+            order by c.activity_at desc, c.session_id desc
             limit ${input.limit + 1}`,
         )),
       );

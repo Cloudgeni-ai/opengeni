@@ -421,4 +421,63 @@ describe("passkey sign-in and passkey-only accounts", () => {
       code: "SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED",
     });
   });
+
+  test("an account holds at most 25 passkeys, refused before the browser makes another", async () => {
+    const rt = runtime();
+    const person = await passwordFixture();
+    const cookie = await legacyCookie(rt, person.token);
+    const { passkey, response } = await addPasskey(rt, cookie);
+    expect(response.status).toBe(200);
+    // The first passkey ends every session; sign in again with it.
+    const fresh = sessionCookie((await signIn(rt, passkey)).response);
+    const store = async (count: number) => {
+      for (let index = 0; index < count; index++) {
+        const id = crypto.randomUUID().replaceAll("-", "");
+        await admin`insert into auth_passkeys(user_id,credential_id,public_key,device_type,name,rp_id)
+          values(${person.userId},${`credential${id}`},${`publickey${id}`},'singleDevice','Stored','opengeni.test')`;
+      }
+    };
+    // 24 stored: a 25th may still be added, and the database refuses a 26th
+    // that started before the limit was reached.
+    await store(23);
+    const started = await post(
+      rt,
+      "/v1/auth/sign-in-methods/passkey/options",
+      {},
+      { cookie: fresh },
+    );
+    expect(started.status).toBe(200);
+    const ceremony = (await started.json()) as {
+      challengeId: string;
+      options: Record<string, unknown>;
+    };
+    await store(1);
+    const account = await methods(rt, fresh);
+    expect(account.passkeys).toHaveLength(25);
+    const saved = await post(
+      rt,
+      "/v1/auth/sign-in-methods/passkey",
+      {
+        operationId: crypto.randomUUID(),
+        expectedIdentityId: account.identityId,
+        expectedIdentityRevision: account.identityRevision,
+        challengeId: ceremony.challengeId,
+        response: softwarePasskeyRegistration(createSoftwarePasskey(), ceremony.options, {
+          origin: ORIGIN,
+        }),
+      },
+      { cookie: fresh },
+    );
+    expect(saved.status).toBe(403);
+    expect(await saved.json()).toMatchObject({ code: "SIGN_IN_METHOD_PASSKEY_LIMIT" });
+
+    const refused = await post(
+      rt,
+      "/v1/auth/sign-in-methods/passkey/options",
+      {},
+      { cookie: fresh },
+    );
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: "SIGN_IN_METHOD_PASSKEY_LIMIT" });
+  });
 });

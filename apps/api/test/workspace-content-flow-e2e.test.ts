@@ -395,8 +395,25 @@ describe("EU-only content between workspaces, end to end", () => {
       expect(await refused.json()).toMatchObject({ error: { code: "region_restricted" } });
       // An EU-only workspace does.
       expect((await toolsList(path, euKey, fromResearch)).status, path).toBe(200);
-      // A proof Opengeni didn't sign is refused.
-      expect((await toolsList(path, euKey, "ogcw_forged.signature")).status, path).toBe(403);
+      // A proof this deployment didn't sign, or one naming a workspace it
+      // doesn't have (another Opengeni deployment, such as staging calling
+      // production), is an outside client: the key decides, as with no header.
+      expect((await toolsList(path, euKey, "ogcw_forged.signature")).status, path).toBe(200);
+      const otherDeployment = await from(crypto.randomUUID(), crypto.randomUUID());
+      expect((await toolsList(path, euKey, otherDeployment)).status, path).toBe(200);
+      // A workspace gone from an organization still here is this deployment's
+      // own: fails closed, and says what couldn't be checked.
+      const deleted = await toolsList(path, euKey, await from(otherOrg, crypto.randomUUID()));
+      expect(deleted.status, path).toBe(503);
+      expect(await deleted.json()).toMatchObject({
+        error: {
+          code: "upstream_unavailable",
+          message:
+            "Nothing was shown: it couldn't be confirmed that content may go to the calling workspace. Retry.",
+          retryable: true,
+          details: { code: "content_flow_unchecked" },
+        },
+      });
     }
     // Content that isn't EU-only may go to an EU-only workspace.
     expect((await toolsList("/v1/mcp", otherKey, await from(euOrg, home))).status).toBe(200);

@@ -1,9 +1,39 @@
 import type { ScheduledTask } from "@opengeni/contracts";
-import { getScheduledTaskIncludingDeleted, type Database } from "@opengeni/db";
+import { ScheduledTaskScheduleUnavailableError } from "@opengeni/core";
+import {
+  getScheduledTaskIncludingDeleted,
+  markScheduledTaskTemporalSpecSynced,
+  nestedErrorRecords,
+  type Database,
+} from "@opengeni/db";
+import { isGrpcServiceError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
 
 const LOCK_TIMEOUT = "5s";
 const WRITE_TIMEOUT_MS = 5_000;
+
+// gRPC statuses that say Temporal did not (or could not) handle the request
+// right now, rather than that it refused it: unreachable frontend, request
+// deadline, server overload, and aborted transactions.
+const UNAVAILABLE_GRPC_STATUS_CODES = new Set([
+  4, // DEADLINE_EXCEEDED
+  8, // RESOURCE_EXHAUSTED
+  10, // ABORTED
+  14, // UNAVAILABLE
+]);
+
+/**
+ * True when a Temporal call failed because the service was unreachable or did
+ * not answer in time. The SDK wraps such statuses in a ServiceError whose
+ * message names only the RPC (for example "Failed to describe schedule"), so
+ * the gRPC status is read from the cause chain.
+ */
+export function isTemporalUnavailableError(error: unknown): boolean {
+  for (const record of nestedErrorRecords(error)) {
+    if (isGrpcServiceError(record)) return UNAVAILABLE_GRPC_STATUS_CODES.has(record.code);
+  }
+  return false;
+}
 
 type TemporalScheduleSyncDependencies = {
   db: Database;
@@ -24,6 +54,8 @@ type TemporalScheduleSyncDependencies = {
  * Deadlines bound both lock admission and network occupancy. A thrown network
  * error retains its unknown-outcome semantics; this is not durable recovery
  * for a process crash or a lost Temporal acknowledgement.
+ * An unreachable Temporal is reported as ScheduledTaskScheduleUnavailableError
+ * so callers can keep their saved write and queue reconciliation instead.
  */
 export function createTemporalScheduleSynchronizer(deps: TemporalScheduleSyncDependencies) {
   const write = async <T>(
@@ -41,7 +73,7 @@ export function createTemporalScheduleSynchronizer(deps: TemporalScheduleSyncDep
   return {
     async sync(
       task: Pick<ScheduledTask, "id" | "workspaceId" | "temporalScheduleId">,
-      onFailure?: (tx: Database, error: unknown) => Promise<Error>,
+      onFailure?: (tx: Database, error: unknown) => Promise<Error | null>,
     ) {
       const result = await write(task.temporalScheduleId, async (tx) => {
         try {
@@ -55,15 +87,31 @@ export function createTemporalScheduleSynchronizer(deps: TemporalScheduleSyncDep
             }
             const { deletedAt: _deletedAt, ...latest } = current;
             await deps.upsert(latest);
+            // Fires of this task read when its spec was written: a spec from
+            // a release without spring-forward fires, or a year old, is
+            // written again (docs/scheduled-task-access.md). Temporal already
+            // has the spec, so failing to record it only means a later fire
+            // asks for it again; it never undoes the write (own savepoint).
+            await markScheduledTaskTemporalSpecSynced(tx, {
+              workspaceId: latest.workspaceId,
+              taskId: latest.id,
+            }).catch(() => undefined);
           });
           return { ok: true as const };
         } catch (error) {
-          return { ok: false as const, error: onFailure ? await onFailure(tx, error) : error };
+          const failure = isTemporalUnavailableError(error)
+            ? new ScheduledTaskScheduleUnavailableError(error)
+            : error;
+          return {
+            ok: false as const,
+            error: onFailure ? await onFailure(tx, failure) : failure,
+          };
         }
       });
       // Throw after commit: throwing inside the transaction would also undo a
       // successful compensation. A failed commit cannot claim that receipt.
-      if (!result.ok) throw result.error;
+      // A null receipt means the failure was settled durably and the write stands.
+      if (!result.ok && result.error !== null) throw result.error;
     },
     async remove(temporalScheduleId: string) {
       await write(temporalScheduleId, async () =>

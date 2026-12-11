@@ -1,0 +1,605 @@
+import { useServerChatSearch } from "@opengeni/react/chat-search";
+import { groupSessionsByProject, sessionDisplayTitle } from "@opengeni/react/session-list-model";
+import type {
+  Channel,
+  ChatSession as Session,
+  SessionListPageOptions,
+  Workspace,
+} from "@opengeni/sdk";
+import {
+  fontStyle,
+  Icon,
+  SessionAvatar,
+  SessionRowList,
+  type SessionAvatarClient,
+  useNativeTimelineTheme,
+} from "@opengeni/react-native/timeline";
+import { router } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+  type TextInput as TextInputHandle,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useAccount } from "@/account";
+import { appSessionPath } from "@/app-links";
+import { viewerPath } from "@/artifacts";
+import { chatParentTitle, rankChatSearch, workspacesToSearch } from "@/chat-search";
+import { useChatParentTitles } from "@/use-chat-parent-titles";
+import { cachedLists, rememberLists, subscribeLists } from "@/session-list-cache";
+import { EMPTY_SESSION_LISTS, useSessionPinToggle, type SessionLists } from "@/session-pins";
+import {
+  cachedSidebarLayout,
+  refreshSidebarLayout,
+  sidebarLayoutKey,
+  sidebarHiddenEntries,
+  loadAppBadges,
+  sidebarMenuSections,
+  subscribeSidebarLayout,
+} from "@/sidebar-layout";
+import { SidebarLayoutSection } from "@/sidebar-layout-section";
+import { openOnWeb, webPaths } from "@/web-links";
+import { WorkspaceSwitcherBlock } from "@/workspace-switcher";
+
+/* The chats menu: the web rail's session list at phone width: search, the workspace's
+   sidebar links (docs/sidebar-layout.md), the person's pinned chats, then
+   the workspace's projects in their server order (running
+   sessions first in each), then Default for unfiled sessions (shared grouping
+   rules). A long press on a row pins or unpins it, as on the web. Typing
+   searches chat titles in all of the person's workspaces, as ⌘K does on the
+   web: matching workspaces to switch to, then the chats, this workspace's
+   first and the others labelled with their workspace, then this workspace's
+   matching sub-agent chats, each saying which chat it is in. */
+export interface SessionsMenuProps {
+  /** Changes when the menu is shown again: the lists refresh quietly. */
+  refreshSignal: number;
+  /** Changes when the menu should open ready to type (Home's search). */
+  focusSearchSignal: number;
+  /** Called before the menu opens somewhere else, so a drawer can close first. */
+  onLeave?: (() => void) | undefined;
+  /** Drawn above the list, inside its scroll (the drawer's title row). */
+  header?: ReactNode;
+  /** Room above the list (the drawer reaches under the status bar). */
+  topInset?: number | undefined;
+}
+
+export function SessionsMenu(props: SessionsMenuProps) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const insets = useSafeAreaInsets();
+  const {
+    client,
+    account,
+    models,
+    workspaceId,
+    workspaces,
+    organizations,
+    setWorkspaceId,
+    reload,
+  } = useAccount();
+  // Home's search button opens the menu ready to type.
+  const searchField = useRef<TextInputHandle>(null);
+  useEffect(() => {
+    if (props.focusSearchSignal) searchField.current?.focus();
+  }, [props.focusSearchSignal]);
+  const leave = props.onLeave;
+  const go = useCallback(
+    (path: Parameters<typeof router.push>[0]) => {
+      leave?.();
+      router.push(path);
+    },
+    [leave],
+  );
+  // The last list paints at once; refreshes run quietly behind it.
+  const [lists, setLists] = useState<SessionLists>(
+    () => cachedLists(workspaceId).sessions ?? EMPTY_SESSION_LISTS,
+  );
+  const [projects, setProjects] = useState<Channel[]>(
+    () => cachedLists(workspaceId).projects ?? [],
+  );
+  const [loaded, setLoaded] = useState(() => cachedLists(workspaceId).sessions !== undefined);
+  const [pulling, setPulling] = useState(false);
+  const [query, setQuery] = useState("");
+  // The sidebar's links, per account and workspace (they include the person's own).
+  const sidebarKey = account && workspaceId ? sidebarLayoutKey(account.id, workspaceId) : null;
+  const [sidebar, setSidebar] = useState(() =>
+    sidebarKey ? cachedSidebarLayout(sidebarKey) : null,
+  );
+  useEffect(() => {
+    setSidebar(sidebarKey ? cachedSidebarLayout(sidebarKey) : null);
+    if (!sidebarKey) return;
+    return subscribeSidebarLayout(sidebarKey, setSidebar);
+  }, [sidebarKey]);
+  const sidebarSections = useMemo(() => sidebarMenuSections(sidebar?.items), [sidebar]);
+  const automationsHidden = useMemo(
+    () => sidebarHiddenEntries(sidebar).includes("automations"),
+    [sidebar],
+  );
+  // App badges are read whenever the menu opens or is pulled, like the lists.
+  const [appBadges, setAppBadges] = useState<Awaited<ReturnType<typeof loadAppBadges>>>(
+    () => new Map(),
+  );
+  const loadSidebar = useCallback(async () => {
+    if (!sidebarKey || !workspaceId) return;
+    await Promise.all([
+      refreshSidebarLayout(client, sidebarKey, workspaceId),
+      loadAppBadges(client, workspaceId).then(setAppBadges),
+    ]);
+  }, [client, sidebarKey, workspaceId]);
+
+  const load = useCallback(async () => {
+    if (!workspaceId) return;
+    try {
+      const [page, channels] = await Promise.all([
+        // Top-level conversations, as web's rail: sub-agents open from their
+        // parent. The page also carries every pin, wherever it is.
+        client.listSessionPage(workspaceId, { limit: 100, parentSessionId: null }),
+        client.listChannels(workspaceId).catch(() => [] as Channel[]),
+      ]);
+      const next = { pinned: page.pinned, sessions: page.sessions };
+      rememberLists(workspaceId, { sessions: next, projects: channels });
+      setLists(next);
+      setProjects(channels);
+    } finally {
+      setLoaded(true);
+    }
+  }, [client, workspaceId]);
+
+  useEffect(() => {
+    const cached = cachedLists(workspaceId);
+    setLists(cached.sessions ?? EMPTY_SESSION_LISTS);
+    setProjects(cached.projects ?? []);
+    setLoaded(cached.sessions !== undefined);
+    if (!workspaceId) return;
+    // A chat open above this screen keeps its row here current, so coming back
+    // shows the list already in order instead of reordering under a tap.
+    return subscribeLists(workspaceId, (next) => {
+      if (next.sessions) {
+        setLists(next.sessions);
+        setLoaded(true);
+      }
+    });
+  }, [workspaceId]);
+
+  useEffect(() => {
+    void load();
+    void loadSidebar();
+  }, [load, loadSidebar, props.refreshSignal]);
+
+  // Keep the cache in step with pin changes, so returning shows them at once.
+  useEffect(() => {
+    if (workspaceId && loaded) rememberLists(workspaceId, { sessions: lists });
+  }, [lists, loaded, workspaceId]);
+  const togglePin = useSessionPinToggle({ client, workspaceId, setLists });
+
+  const searching = query.trim().length > 0;
+  const { pinned, sections } = useMemo(
+    () =>
+      searching
+        ? { pinned: [], sections: [] }
+        : {
+            pinned: lists.pinned,
+            // As on web, projects show even when empty, so a new one is visible at once.
+            sections: groupSessionsByProject(lists.sessions, projects, { keepEmpty: true }),
+          },
+    [lists, projects, searching],
+  );
+  const searchedWorkspaces = useMemo(
+    () => workspacesToSearch(workspaceId, workspaces),
+    [workspaceId, workspaces],
+  );
+  // The web command menu's searches (sub-agent chats included) through the full session list.
+  const loadPage = useCallback(
+    (id: string, options: SessionListPageOptions) => client.listSessionPage(id, options),
+    [client],
+  );
+  const server = useServerChatSearch(loadPage, searchedWorkspaces, query);
+  const results = useMemo(
+    () =>
+      rankChatSearch({
+        query,
+        currentWorkspaceId: workspaceId,
+        local: [...lists.pinned, ...lists.sessions],
+        remote: server.query === query.trim() ? server.matches : [],
+        workspaces,
+      }),
+    [query, workspaceId, lists, server, workspaces],
+  );
+  const listedHits = useMemo(
+    () => [...results.chats, ...results.subagentChats],
+    [results.chats, results.subagentChats],
+  );
+  // Titles of every chat the menu has, so a sub-agent chat can say which chat it is in.
+  const knownTitles = useMemo(() => {
+    const titles = new Map<string, string>();
+    for (const session of [...lists.pinned, ...lists.sessions])
+      titles.set(session.id, sessionDisplayTitle(session));
+    for (const match of server.matches) titles.set(match.row.id, sessionDisplayTitle(match.row));
+    return titles;
+  }, [lists, server.matches]);
+  const readParents = useChatParentTitles(client, listedHits, knownTitles);
+  const parentTitles = useMemo(
+    () => new Map([...readParents, ...knownTitles]),
+    [readParents, knownTitles],
+  );
+  const parentTitleOf = (session: Session) => chatParentTitle(session, parentTitles);
+  const workspaceNames = useMemo(
+    () => new Map(workspaces.map((workspace) => [workspace.id, workspace.name])),
+    [workspaces],
+  );
+  const hitWorkspace = useMemo(
+    () => new Map(listedHits.map((hit) => [hit.session.id, hit.workspaceId])),
+    [listedHits],
+  );
+  const workspaceNameOf = (session: Session) => {
+    const where = hitWorkspace.get(session.id);
+    return where && where !== workspaceId ? workspaceNames.get(where) : undefined;
+  };
+  const open = (sessionId: string) => go(`/session/${sessionId}`);
+  const openResult = (sessionId: string) => {
+    const target = hitWorkspace.get(sessionId) ?? workspaceId;
+    if (!target) return open(sessionId);
+    // A chat elsewhere opens in its own workspace, which becomes the current one.
+    if (target !== workspaceId) setWorkspaceId(target);
+    go(appSessionPath(sessionId, target, null));
+  };
+  const switchTo = (workspace: Workspace) => {
+    setQuery("");
+    setWorkspaceId(workspace.id);
+  };
+  const organizationOf = (workspace: Workspace) =>
+    organizations.length > 1
+      ? organizations.find((each) => each.accountId === workspace.accountId)?.label
+      : undefined;
+  const onTogglePin = (session: Session) => void togglePin(session);
+
+  return (
+    <>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: c.bg }}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
+        refreshControl={
+          <RefreshControl
+            refreshing={pulling}
+            onRefresh={() => {
+              setPulling(true);
+              // Pull to refresh covers the workspace switcher above the list too.
+              void Promise.all([load(), loadSidebar(), reload()]).finally(() => setPulling(false));
+            }}
+          />
+        }
+        contentContainerStyle={{
+          paddingHorizontal: 12,
+          paddingTop: props.topInset ?? 0,
+          paddingBottom: insets.bottom + 24,
+        }}
+      >
+        {props.header}
+        <View style={{ marginTop: 4, marginHorizontal: -4 }}>
+          <WorkspaceSwitcherBlock />
+        </View>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            minHeight: 40,
+            paddingVertical: 6,
+            paddingHorizontal: 12,
+            marginTop: 8,
+            marginBottom: 12,
+            borderRadius: theme.radius.md,
+            borderWidth: 1,
+            borderColor: c.border,
+            backgroundColor: c["surface-1"],
+          }}
+        >
+          <Icon scaleWithText name="search" size={14} color={c["fg-subtle"]} />
+          <TextInput
+            accessibilityLabel="Search chats in all workspaces"
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search chats and workspaces"
+            placeholderTextColor={c["fg-subtle"]}
+            autoCorrect={false}
+            autoCapitalize="none"
+            ref={searchField}
+            clearButtonMode="while-editing"
+            returnKeyType="search"
+            onSubmitEditing={() => {
+              const first = results.chats[0] ?? results.subagentChats[0];
+              if (first) openResult(first.session.id);
+              else if (results.workspaces[0]) switchTo(results.workspaces[0]);
+            }}
+            style={{ ...fontStyle(theme), flex: 1, fontSize: 14, color: c.fg }}
+          />
+        </View>
+        {searching || automationsHidden ? null : (
+          <RailRow icon="zap" label="Automations" onPress={() => go("/automations")} />
+        )}
+        {searching || !workspaceId ? null : (
+          <SidebarLayoutSection
+            sections={sidebarSections}
+            workspaceId={workspaceId}
+            client={client}
+            appBadges={appBadges}
+            onOpenAgent={(row) => {
+              if (account) openOnWeb(account.baseUrl, webPaths.agent(workspaceId, row.agentId));
+            }}
+            onOpenApp={(row) =>
+              go(
+                viewerPath({
+                  id: row.appId,
+                  kind: "site",
+                  workspaceId,
+                  title: row.label,
+                  page: row.path ?? undefined,
+                }),
+              )
+            }
+          />
+        )}
+        {searching ? (
+          <>
+            {results.workspaces.length > 0 ? (
+              <View style={{ marginTop: 4 }}>
+                <SectionHeader icon="folder" name="Workspaces" count={results.workspaces.length} />
+                {results.workspaces.map((workspace) => (
+                  <WorkspaceResultRow
+                    key={workspace.id}
+                    name={workspace.name}
+                    organization={organizationOf(workspace)}
+                    onPress={() => switchTo(workspace)}
+                  />
+                ))}
+              </View>
+            ) : null}
+            {results.chats.length > 0 ? (
+              <View style={{ marginTop: results.workspaces.length > 0 ? 16 : 4 }}>
+                <SectionHeader icon="message-square" name="Chats" count={results.chats.length} />
+                <SessionRowList
+                  sessions={results.chats.map((hit) => hit.session)}
+                  models={models}
+                  avatarClient={client}
+                  onOpen={openResult}
+                  workspaceNameOf={workspaceNameOf}
+                  parentTitleOf={parentTitleOf}
+                />
+              </View>
+            ) : null}
+            {results.subagentChats.length > 0 ? (
+              <View
+                style={{
+                  marginTop: results.chats.length + results.workspaces.length > 0 ? 16 : 4,
+                }}
+              >
+                <SectionHeader
+                  icon="bot"
+                  name="Sub-agent chats"
+                  count={results.subagentChats.length}
+                />
+                <SessionRowList
+                  sessions={results.subagentChats.map((hit) => hit.session)}
+                  models={models}
+                  avatarClient={client}
+                  onOpen={openResult}
+                  workspaceNameOf={workspaceNameOf}
+                  parentTitleOf={parentTitleOf}
+                />
+              </View>
+            ) : null}
+            {listedHits.length === 0 && results.workspaces.length === 0 ? (
+              server.loading || server.query !== query.trim() ? (
+                <ActivityIndicator style={{ marginTop: 32 }} color={c["fg-muted"]} />
+              ) : (
+                <Text
+                  style={{
+                    ...fontStyle(theme),
+                    fontSize: 13,
+                    color: c["fg-muted"],
+                    textAlign: "center",
+                    marginTop: 32,
+                  }}
+                >
+                  No chats or workspaces match.
+                </Text>
+              )
+            ) : null}
+          </>
+        ) : null}
+        {pinned.length > 0 ? (
+          <View style={{ marginTop: 16 }}>
+            <SectionHeader icon="pin" name="Pinned" count={pinned.length} />
+            <SessionRowList
+              sessions={pinned}
+              models={models}
+              avatarClient={client}
+              onOpen={open}
+              onTogglePin={onTogglePin}
+            />
+          </View>
+        ) : null}
+        {sections.map((section) => (
+          <View key={section.key} style={{ marginTop: 16 }}>
+            <SectionHeader
+              icon="folder"
+              name={section.name}
+              count={section.sessions.length}
+              project={projects.find((project) => project.id === section.channelId)}
+              client={client}
+            />
+            <SessionRowList
+              sessions={section.sessions}
+              models={models}
+              avatarClient={client}
+              onOpen={open}
+              onTogglePin={onTogglePin}
+            />
+          </View>
+        ))}
+        {searching ? null : !loaded ? (
+          <ActivityIndicator style={{ marginTop: 32 }} color={c["fg-muted"]} />
+        ) : sections.length === 0 && pinned.length === 0 ? (
+          <Text
+            style={{
+              ...fontStyle(theme),
+              fontSize: 13,
+              color: c["fg-muted"],
+              textAlign: "center",
+              marginTop: 32,
+            }}
+          >
+            No sessions yet.
+          </Text>
+        ) : null}
+      </ScrollView>
+    </>
+  );
+}
+
+function WorkspaceResultRow(props: {
+  name: string;
+  organization: string | undefined;
+  onPress: () => void;
+}) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Switch to ${props.name}`}
+      onPress={props.onPress}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        paddingHorizontal: 4,
+        paddingVertical: 10,
+        borderRadius: theme.radius.md,
+        backgroundColor: pressed ? c.hover : "transparent",
+      })}
+    >
+      <View
+        style={{
+          width: 22,
+          height: 22,
+          borderRadius: 6,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: c["surface-2"],
+        }}
+      >
+        <Text style={{ ...fontStyle(theme, 600), fontSize: 11, color: c["fg-muted"] }}>
+          {props.name.trim().charAt(0).toUpperCase() || "W"}
+        </Text>
+      </View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text
+          numberOfLines={1}
+          style={{ ...fontStyle(theme), fontSize: 14, lineHeight: 20, color: c.fg }}
+        >
+          {props.name}
+        </Text>
+        {props.organization ? (
+          <Text
+            numberOfLines={1}
+            style={{ ...fontStyle(theme), fontSize: 11, lineHeight: 16, color: c["fg-subtle"] }}
+          >
+            {props.organization}
+          </Text>
+        ) : null}
+      </View>
+      <Text style={{ ...fontStyle(theme), fontSize: 11, color: c["fg-subtle"] }}>Switch</Text>
+    </Pressable>
+  );
+}
+
+/** A workspace page above the chats (Automations), as on the web's rail. */
+function RailRow(props: { icon: "zap"; label: string; onPress: () => void }) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      onPress={props.onPress}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        minHeight: 40,
+        paddingVertical: 8,
+        paddingHorizontal: 8,
+        marginBottom: 4,
+        borderRadius: theme.radius.md,
+        backgroundColor: pressed ? c.hover : "transparent",
+      })}
+    >
+      <Icon scaleWithText name={props.icon} size={16} color={c["fg-muted"]} />
+      <Text style={{ ...fontStyle(theme, 500), flex: 1, fontSize: 15, color: c.fg }}>
+        {props.label}
+      </Text>
+      <Icon scaleWithText name="chevron-right" size={14} color={c["fg-subtle"]} />
+    </Pressable>
+  );
+}
+
+function SectionHeader(props: {
+  icon: "pin" | "folder" | "message-square" | "bot";
+  name: string;
+  count: number;
+  /** A project shows its avatar, as in the web sidebar; the folder without one. */
+  project?: Channel | undefined;
+  client?: SessionAvatarClient | undefined;
+}) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const project = props.project;
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 4,
+        marginBottom: 4,
+      }}
+    >
+      {project?.avatar ? (
+        <SessionAvatar
+          avatar={project.avatar}
+          name={project.name}
+          workspaceId={project.workspaceId}
+          seed={project.id}
+          size="xs"
+          client={props.client}
+        />
+      ) : (
+        <Icon scaleWithText name={props.icon} size={13} color={c["fg-subtle"]} />
+      )}
+      <Text
+        accessibilityRole="header"
+        numberOfLines={1}
+        style={{
+          ...fontStyle(theme, 600),
+          fontSize: 12,
+          lineHeight: 16,
+          color: c["fg-muted"],
+          flexShrink: 1,
+        }}
+      >
+        {props.name}
+      </Text>
+      <Text style={{ ...fontStyle(theme), fontSize: 11, color: c["fg-subtle"] }}>
+        {props.count}
+      </Text>
+    </View>
+  );
+}

@@ -56,15 +56,17 @@ function Harness({
   client,
   organizationId = "org",
   enabled = true,
+  providerKind = "openrouter",
 }: {
   client: ChatClient<OpenGeniBrowserClient>;
   organizationId?: string;
   enabled?: boolean;
+  providerKind?: "openrouter" | "azure_openai" | "openai";
 }) {
   state = useOrganizationProviderConnection({
     client,
     organizationId,
-    providerKind: "openrouter",
+    providerKind,
     enabled,
   });
   return null;
@@ -254,4 +256,46 @@ test("a refused re-read drops cached connection and custom models", async () => 
   expect(state.customModels).toEqual([]);
   expect(state.error?.message).toBe("Forbidden");
   expect(state.customModelsError?.message).toBe("Forbidden");
+});
+
+test("OpenAI and Azure models can be added as embeddings models", async () => {
+  const requests: Record<string, unknown>[] = [];
+  let models: OrganizationProviderCustomModel[] = [];
+  const client = {
+    getOrganizationModelProviderConnection: async () => connection(),
+    listOrganizationProviderCustomModels: async () => ({ models }),
+    createOrganizationProviderCustomModel: async (
+      _org: string,
+      _kind: string,
+      input: { upstreamModelId: string; kind?: string },
+    ) => {
+      requests.push(input);
+      const saved = {
+        ...model(input.upstreamModelId),
+        kind: input.kind ?? "chat",
+        listPriceKnown: true,
+        listPrice: { basis: "model", modelId: input.upstreamModelId },
+      } as OrganizationProviderCustomModel;
+      models = [...models, saved];
+      return saved;
+    },
+  } as unknown as ChatClient<OpenGeniBrowserClient>;
+  await act(async () => root.render(<Harness client={client} providerKind="azure_openai" />));
+  expect(state.modelKind?.value).toBe("chat");
+  expect(state.modelSlugPlaceholder).toBeUndefined();
+  await act(async () => state.addCustomModel("gpt-chat"));
+  await act(async () => state.modelKind?.set("embedding"));
+  expect(state.modelSlugPlaceholder).toBe("text-embedding-3-large");
+  expect(state.modelSlugHelp).toContain("embeddings deployment");
+  await act(async () => state.addCustomModel("text-embedding-3-large"));
+  expect(requests.map(({ upstreamModelId, kind }) => ({ upstreamModelId, kind }))).toEqual([
+    { upstreamModelId: "gpt-chat", kind: undefined },
+    { upstreamModelId: "text-embedding-3-large", kind: "embedding" },
+  ]);
+  expect(state.customModels.map((item) => state.customModelDetail?.(item))).toEqual([
+    "Priced like gpt-chat",
+    "Embeddings · Priced like text-embedding-3-large",
+  ]);
+  await act(async () => root.render(<Harness client={client} providerKind="openrouter" />));
+  expect(state.modelKind).toBeUndefined();
 });

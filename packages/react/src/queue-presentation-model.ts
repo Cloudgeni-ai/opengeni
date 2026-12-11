@@ -6,6 +6,7 @@
 import type { SessionQueueSnapshot, SessionTurn } from "@opengeni/sdk";
 import { QUEUE_ITEM_CONTENT_UNAVAILABLE, queueItemContent } from "./components/queue-item-content";
 import { type OpenGeniText } from "./messages/runtime";
+import { isFileOnlyPlaceholderText } from "./timeline/file-only-message";
 
 export { QUEUE_ITEM_CONTENT_UNAVAILABLE, queueItemContent };
 
@@ -440,6 +441,11 @@ export function queuedTurnPresentation(t: OpenGeniText, turn: SessionTurn): Queu
       kind: "realtime_voice_handoff",
       text: t("queuePresentationModel.remainingVoiceContext"),
     };
+  }
+  const files = (turn.resources ?? []).filter((resource) => resource.kind === "file").length;
+  if (files > 0 && isFileOnlyPlaceholderText(t, turn.prompt)) {
+    // A send with only attachments carries a stand-in for the agent; name the files.
+    return { kind: "prompt", text: t("queuePresentationModel.attachments", { count: files }) };
   }
   return { kind: "prompt", text: turn.prompt };
 }

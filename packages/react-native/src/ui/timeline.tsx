@@ -32,6 +32,7 @@ import {
 } from "./format";
 import { AgentIcon, toolIconName } from "./icons";
 import type { AgentTheme } from "./theme";
+import { LabelText } from "../timeline/label-text";
 
 export type MarkdownRenderer = (text: string, theme: AgentTheme) => ReactNode;
 
@@ -307,6 +308,7 @@ function Notice({
       }}
     >
       <AgentIcon
+        scaleWithText
         color={danger ? theme.colors.danger : theme.colors.textMuted}
         name="alert"
         size={18}
@@ -511,8 +513,7 @@ function FoldSteps(props: StepSummaryProps) {
         ) : running ? (
           <Pulse theme={theme} />
         ) : null}
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={{
             flexShrink: 1,
             color: props.waiting ? theme.colors.attention : theme.colors.textMuted,
@@ -520,8 +521,9 @@ function FoldSteps(props: StepSummaryProps) {
           }}
         >
           {label}
-        </Text>
+        </LabelText>
         <AgentIcon
+          scaleWithText
           color={theme.colors.textFaint}
           name={open ? "chevron-down" : "chevron-right"}
           size={14}
@@ -549,6 +551,7 @@ function CompactStep({ item, theme }: { item: ActivityItem; theme: AgentTheme })
     <View style={{ flexDirection: "row", gap: 10 }}>
       <View style={{ paddingTop: 2 }}>
         <AgentIcon
+          scaleWithText
           color={theme.colors.textFaint}
           name={item.kind === "tool-call" ? toolIconName(item.name) : "sparkle"}
           size={15}
@@ -627,6 +630,7 @@ function RailSteps({
             <View style={{ flex: 1, paddingBottom: last ? 0 : 14 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                 <AgentIcon
+                  scaleWithText
                   color={theme.colors.textMuted}
                   name={item.kind === "tool-call" ? toolIconName(item.name) : "sparkle"}
                   size={14}
@@ -790,15 +794,15 @@ function CardSteps(props: StepSummaryProps) {
             {headline}
           </Text>
           {sub ? (
-            <Text
-              numberOfLines={1}
+            <LabelText
               style={{ color: theme.colors.textMuted, fontSize: theme.type.small, marginTop: 2 }}
             >
               {sub}
-            </Text>
+            </LabelText>
           ) : null}
         </View>
         <AgentIcon
+          scaleWithText
           color={theme.colors.textFaint}
           name={open ? "chevron-down" : "chevron-right"}
           size={20}

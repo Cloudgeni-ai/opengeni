@@ -35,7 +35,11 @@ import {
 import { agentInitialsAvatar } from "@opengeni/contracts";
 import { AppContext } from "@opengeni/react/app/app-context";
 import { RailProvider } from "@opengeni/react/app/components/rail/rail-context";
-import { SidebarLayoutSection } from "@/components/sidebar-layout/sidebar-layout-section";
+import {
+  PrimaryNav,
+  SessionShellSlotsProvider,
+} from "@opengeni/react/app/components/rail/rail-sections";
+import { PrimaryNavExtras } from "@/components/rail/primary-nav";
 import { resetSidebarLayoutCache } from "@/components/sidebar-layout/use-sidebar-layout";
 import { SettingsShell, type SettingsRailSection } from "@/components/settings/settings-sidebar";
 import { foldAdvancedSettings } from "@/components/settings/settings-advanced";
@@ -248,6 +252,13 @@ function createFixture() {
     }),
     getWorkspaceArtifactHtml: async () =>
       `<nav><a href="/">Home</a><a href="/releases">Releases</a><a href="/roadmap">Roadmap</a><a href="#/changelog">Changelog</a></nav>`,
+    // The rail's Inbox link reads its counts.
+    listInbox: async () => ({
+      items: [],
+      needsYouCount: 0,
+      unreadCount: 0,
+      billingNotifications: [],
+    }),
   };
   return {
     context: {
@@ -255,6 +266,9 @@ function createFixture() {
       accessContext: {
         subjectId: "user:kit",
         accountId: "kit-account",
+        // No grants: the rail's review and attention marks stay off in the kit.
+        workspaceGrants: [],
+        accountGrants: [],
       },
       workspaces: [currentWorkspace],
       resetSessionView: () => undefined,
@@ -330,7 +344,7 @@ function SettingsSearchPreview() {
         groups: [
           {
             items: [
-              row("organization:people", "People", UsersIcon),
+              row("organization:people", "Members", UsersIcon),
               row("organization:billing", "Billing", KeyRoundIcon),
               row("organization:security", "Security & data", ShieldCheckIcon),
               row("organization:developer", "Developer", CodeIcon),
@@ -371,7 +385,13 @@ export default function SidebarPageSection() {
                 data-kit-rail
                 className="w-64 shrink-0 rounded-md border border-border bg-surface py-2"
               >
-                <SidebarLayoutSection />
+                {/* The rail's top as the web shell composes it: the shortcuts
+                    and the sidebar's own links in one list. */}
+                <SessionShellSlotsProvider
+                  slots={{ primaryNav: <PrimaryNavExtras />, primaryNavPlacesNewSession: true }}
+                >
+                  <PrimaryNav />
+                </SessionShellSlotsProvider>
               </div>
               <div className="min-w-0 flex-1">
                 <SidebarCustomizeRoute workspaceId={WORKSPACE_ID} />

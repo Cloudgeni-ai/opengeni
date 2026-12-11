@@ -9,6 +9,7 @@ import { HTTPException } from "hono/http-exception";
 import {
   agentAttemptStaleHttpError,
   alongsideAuthorization,
+  bedrockCallerForGrant,
   requireLiveAgentAttemptGrant,
   withAccessGrantSessionRlsContext,
 } from "../src/access-grant-rls";
@@ -512,4 +513,20 @@ describe("MCP route RLS discipline", () => {
       expect(handler).toContain("withAccessGrantSessionRlsContext(deps, grant");
     });
   }
+});
+
+describe("Amazon Bedrock caller", () => {
+  test("is the person who started the work, never a service", async () => {
+    expect(bedrockCallerForGrant(grant())).toBe("user:access-grant-rls-test");
+    expect(bedrockCallerForGrant(grant({ principalKind: "api_key" }))).toBeNull();
+    const agent = grant({ principalKind: "agent_attempt", subjectId: "agent:attempt" });
+    expect(bedrockCallerForGrant(agent)).toBeNull();
+    for (const initiatingHumanSubjectId of ["user:turn-starter", null])
+      expect(
+        await db.withCreditDebitAttribution(
+          { kind: "turn", turnId, initiatingHumanSubjectId },
+          async () => bedrockCallerForGrant(agent),
+        ),
+      ).toBe(initiatingHumanSubjectId);
+  });
 });

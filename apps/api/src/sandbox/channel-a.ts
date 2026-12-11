@@ -18,12 +18,13 @@
 // (the agent-loop-free leaf) — enforced by sandbox-access-import-guard.test.ts.
 
 import {
+  sandboxComputePolicy,
   applyGitAuthPointerEnvironment,
   hasGitCredentialRepositorySelection,
   sandboxLifecycleTransitionWaitMs,
-  sandboxFleetLimits,
-  sandboxPlanLimits,
   settingsForSandboxPlanTier,
+  settingsForSandboxSize,
+  largeSandboxRequest,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
   type Settings,
@@ -92,7 +93,7 @@ import {
   BrowserControlTransportError,
   SelfhostedControlError,
   agentErrorToControlError,
-  codemodeTokenFileFromEnvironment,
+  NO_CODEMODE_TOKEN_FILE,
   offlineAgentError,
   resolveConnectedMachineWorkspaceRoot,
   gitSessionKey,
@@ -646,9 +647,7 @@ export async function withFormerConnectedMachine<T>(
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
     runAsSupported: enrollment.agentCapabilities.runAs === true,
-    ...(settings.agentOpStreamEnabled === true &&
-    enrollment.opStream === true &&
-    bus.getOpStreamConnection
+    ...(enrollment.opStream === true && bus.getOpStreamConnection
       ? {
           opStream: {
             transport: new NatsOpStreamTransport(async () => bus.getOpStreamConnection?.() ?? null),
@@ -769,8 +768,11 @@ async function channelAMachineAuthority(
 
 /** How often a direct operation that is still running reports itself. */
 const DIRECT_OPERATION_SLOW_REPORT_MS = 60_000;
-/** How often a request that joined a box still starting reads its lease. */
-const WARMING_POLL_INTERVAL_MS = 250;
+/** How often a request that joined a box still starting reads its lease while
+ * most starts finish; after that quick window it reads every
+ * {@link WARMING_POLL_MAX_INTERVAL_MS}. */
+export const WARMING_POLL_INTERVAL_MS = 250;
+export const WARMING_POLL_MAX_INTERVAL_MS = 1_000;
 
 async function withChannelAOperation<T>(
   services: ChannelAServices,
@@ -798,7 +800,7 @@ async function withChannelAOperation<T>(
     (machineAuthorityResult ??= channelAMachineAuthority(db, ctx));
 
   // The STABLE run-environment used by both a cloud home and a machine home.
-  // It also carries the per-session Codemode pointer selected below. Constants
+  // Its Codemode pointer is replaced below by one naming no bearer. Constants
   // only: user secrets are resolved per command (W1), never seeded here.
   // `none` describes only the durable home. A session without a home sandbox
   // that attached a Connected Machine runs its turns there (the worker gives
@@ -836,11 +838,11 @@ async function withChannelAOperation<T>(
     };
     const routingSession = routed.session as RoutingSandboxSession;
     const credentialSession = withRunCredentialsSession(routingSession as object, session.id);
+    // A person's file, Git and terminal operations are no agent attempt: their
+    // commands carry no Codemode bearer, exactly like the box's terminal
+    // server. Agent bearers belong to the attempt that started a command.
     const tokenScopedSession = environment.OPENGENI_CODEMODE_TOKEN_FILE
-      ? withCodemodeTokenSession(
-          credentialSession,
-          codemodeTokenFileFromEnvironment(environment, session.id),
-        )
+      ? withCodemodeTokenSession(credentialSession, NO_CODEMODE_TOKEN_FILE)
       : credentialSession;
     const fileSystemAuthority = await routingSession.fileSystemAuthority();
     // On a managed box several chats can share, this chat's commands use its
@@ -984,9 +986,7 @@ async function withChannelAOperation<T>(
           workspaceId,
           sessionId: session.id,
         }),
-        ...(settings.agentOpStreamEnabled === true &&
-        enrollment?.opStream === true &&
-        bus.getOpStreamConnection
+        ...(enrollment?.opStream === true && bus.getOpStreamConnection
           ? {
               opStream: {
                 transport: new NatsOpStreamTransport(
@@ -1104,14 +1104,15 @@ async function withChannelAOperation<T>(
       captureWaitMs: sandboxLifecycleTransitionWaitMs(settings),
       // A direct operation that would start a new box counts against the
       // organization's running-box limit (429 at the limit).
-      sandboxPlanLimits: sandboxPlanLimits(settings),
-      subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
-      sandboxFleetLimits: sandboxFleetLimits(settings),
+      computePolicy: sandboxComputePolicy(settings),
       // The person behind the operation (an agent attempt's initiating
       // human): their other organizations count toward the per-person bounds.
       actingSubjectId: sandboxActingPerson((await machineAuthority()).subjectId),
       onComputeStandingFallback: sandboxComputeStandingFallbackObserver(services.observability),
       ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
+      // A new box is large only where offered and below the organization's
+      // large-box cap, decided under the organization lock.
+      ...largeSandboxRequest(settings, session),
     });
     // Close the commit/abort race before any provider handle is established.
     // The catch below drops an exact holder committed just before disconnect.
@@ -1316,10 +1317,15 @@ async function withChannelAOperation<T>(
         );
         const result = await establishApiSandboxSpawner({
           db,
-          // A Free or unpaid organization's box gets the unpaid ceilings.
-          settings: settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
-            paidHistory: acquired.sandboxPaidHistory,
-          }),
+          // A Free or unpaid organization's box gets the unpaid ceilings; a
+          // session that asked for the large size gets it when its admission
+          // granted it (offered, and below the organization's large-box cap).
+          settings: settingsForSandboxSize(
+            settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
+              paidHistory: acquired.sandboxPaidHistory,
+            }),
+            acquired.sandboxSize,
+          ),
           accountId,
           workspaceId,
           sandboxGroupId,
@@ -1328,6 +1334,7 @@ async function withChannelAOperation<T>(
           environment,
           expectedEpoch,
           acquiredLease: acquired.lease,
+          createAdmission: acquired.createAdmission,
           fallbackEnvelope: envelope,
           dataPlaneUrl: acquired.lease.dataPlaneUrl,
           ...(services.objectStorage !== undefined
@@ -1356,6 +1363,7 @@ async function withChannelAOperation<T>(
         live = await waitWhileLeaseWarming(db, workspaceId, sandboxGroupId, {
           timeoutMs: settings.sandboxWarmingTimeoutMs,
           pollMs: WARMING_POLL_INTERVAL_MS,
+          maxPollMs: WARMING_POLL_MAX_INTERVAL_MS,
           signal: ctx.waitSignal,
         });
         // The spawner's commit to warm raises the epoch by one: that box is

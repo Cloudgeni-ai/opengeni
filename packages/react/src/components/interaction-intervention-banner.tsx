@@ -28,7 +28,7 @@ export function InteractionInterventionBanner({
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center gap-2 border-b border-og-status-waiting/25 bg-og-status-waiting/[0.07] px-3 py-2",
+        "og-root flex shrink-0 items-center gap-2 border-b border-og-status-waiting/25 bg-og-status-waiting/[0.07] px-3 py-2",
         className,
       )}
       role="status"

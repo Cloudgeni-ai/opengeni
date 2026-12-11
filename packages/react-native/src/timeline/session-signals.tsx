@@ -15,13 +15,21 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View, type TextStyle } 
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { SessionRow } from "./session-list";
-import { BottomSheet } from "./sheet";
+import { BottomSheet, BottomSheetScrollView } from "./sheet";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import { sessionArchived } from "@opengeni/react/timeline-model";
+import { TEXT_CONTROL_SLOP } from "./touch-target";
+import { blendOver } from "./primitives";
 
 /** True where the signals share their row (beside the queue): icon chips only. */
 export const CompactSignalsContext = createContext(false);
+/**
+ * Room around the chips inside their scrolling row, so it never clips their
+ * shadows or their touch slop: a 30pt chip plus 7pt on each side is a whole
+ * 44pt target (a scroll view drops touches outside its own bounds).
+ */
+export const SIGNAL_SHADOW_ROOM_PX = 7;
 
 /* ----------------------------------------------------------------------------
    The web session chrome's goal, agents and commands segments: one row of
@@ -60,7 +68,7 @@ export function SessionSignals(props: {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: 6, alignItems: "center" }}
+        contentContainerStyle={{ gap: 6, alignItems: "center", padding: SIGNAL_SHADOW_ROOM_PX }}
         style={{ flexGrow: 0, flexShrink: 1 }}
       >
         {goal ? (
@@ -102,7 +110,7 @@ export function SessionSignals(props: {
       </BottomSheet>
       <BottomSheet open={open === "agents"} onClose={close} accessibilityLabel={m.agents}>
         <SheetTitle>{m.agents}</SheetTitle>
-        <ScrollView style={{ paddingHorizontal: 12 }}>
+        <BottomSheetScrollView style={{ paddingHorizontal: 12 }}>
           {/* Newest first, as the server lists them and the sidebar orders chats. */}
           {props.agents.map((node) => (
             <AgentNode
@@ -115,7 +123,7 @@ export function SessionSignals(props: {
               }}
             />
           ))}
-        </ScrollView>
+        </BottomSheetScrollView>
       </BottomSheet>
       <BottomSheet open={open === "commands"} onClose={close} accessibilityLabel={m.commands}>
         <SheetTitle>{m.commands}</SheetTitle>
@@ -155,7 +163,7 @@ function Chip(props: {
         props.compact ? { paddingHorizontal: 9, gap: 4 } : null,
       ]}
     >
-      <Icon name={props.icon} size={13} color={c["fg-muted"]} />
+      <Icon scaleWithText name={props.icon} size={13} color={c["fg-muted"]} />
       {props.compact ? (
         props.count !== undefined ? (
           <Text style={signalChipText(theme)}>{props.count}</Text>
@@ -206,7 +214,7 @@ function AgentNode(props: {
             accessibilityState={{ expanded }}
             accessibilityLabel={t("counts.agents", { count })}
             onPress={() => setExpanded((value) => !value)}
-            hitSlop={{ top: 6, bottom: 6 }}
+            hitSlop={TEXT_CONTROL_SLOP}
             style={({ pressed }) => ({
               flexDirection: "row",
               alignItems: "center",
@@ -221,6 +229,7 @@ function AgentNode(props: {
             })}
           >
             <Icon
+              scaleWithText
               name={expanded ? "chevron-down" : "chevron-right"}
               size={12}
               color={c["fg-subtle"]}
@@ -273,7 +282,9 @@ function GoalPanel({ goal, readOnly }: { goal: UseGoalResult; readOnly?: boolean
   const body = { ...fontStyle(theme, 400), fontSize: 15, lineHeight: 22, color: c.fg };
   const label = { ...fontStyle(theme, 600), fontSize: 12, color: c["fg-subtle"] };
   return (
-    <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 12, gap: 14 }}>
+    <BottomSheetScrollView
+      contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 12, gap: 14 }}
+    >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Text style={{ ...fontStyle(theme, 600), fontSize: 17, color: c.fg }}>{m.goal}</Text>
         <Text style={{ ...fontStyle(theme, 500), fontSize: 13, color: c["fg-muted"] }}>
@@ -329,7 +340,7 @@ function GoalPanel({ goal, readOnly }: { goal: UseGoalResult; readOnly?: boolean
       {goal.mutationError ? (
         <Text style={{ ...body, color: c["status-failed"] }}>{goal.mutationError.message}</Text>
       ) : null}
-    </ScrollView>
+    </BottomSheetScrollView>
   );
 }
 
@@ -356,7 +367,9 @@ export function SessionCommandsList({
     );
   }
   return (
-    <ScrollView contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingBottom: 12 }}>
+    <BottomSheetScrollView
+      contentContainerStyle={{ paddingHorizontal: 16, gap: 8, paddingBottom: 12 }}
+    >
       {commands.commands.map((command) => {
         const running = command.state === "running";
         return (
@@ -394,20 +407,32 @@ export function SessionCommandsList({
           </View>
         );
       })}
-    </ScrollView>
+    </BottomSheetScrollView>
   );
 }
 
-/** The compact signal chip shared by goal, agents, commands and the queue. */
+/**
+ * The compact signal chip shared by goal, agents, commands and the queue. It
+ * floats over the conversation, so it stays opaque when pressed and carries
+ * the jump buttons' quiet edge and shadow.
+ */
 export function signalChipStyle(theme: NativeTimelineTheme, pressed: boolean) {
+  const c = theme.colors;
   return {
     flexDirection: "row" as const,
     alignItems: "center" as const,
     gap: 5,
-    height: 30,
+    minHeight: 30,
     paddingHorizontal: 10,
     borderRadius: 15,
-    backgroundColor: pressed ? theme.colors.hover : theme.colors["surface-2"],
+    borderWidth: 1,
+    borderColor: pressed ? c["border-strong"] : c.border,
+    backgroundColor: pressed ? blendOver(c["surface-2"], c.fg, 0.06) : c["surface-2"],
+    shadowColor: "#000",
+    shadowOpacity: 0.1,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
   };
 }
 

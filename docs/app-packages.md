@@ -293,7 +293,7 @@ with its `packageVersion`, `archived`, `customized`, its Skills (each with
   back with 409 (`details.reason: "customized"`), for the console, the API
   and `app_upgrade` alike. Undoing the changes doesn't bring updates back:
   any change publishes a new version. A newer ready-made version shows under
-  Available again, to add as a separate app. A Skill shared by copies of one
+  Ready-made again, to add as a separate app. A Skill shared by copies of one
   package is workspace state: editing it customizes every copy.
 - **Update**: the Apps page shows **Update available**; it opens the
   ordinary upgrade with the ready-made app's package, dry run first.
@@ -313,8 +313,8 @@ with its `packageVersion`, `archived`, `customized`, its Skills (each with
 
 The rail's **Apps** page lists the apps here, with their version and
 **Customized** or **Update available**, and below them the ready-made apps not
-added yet. Header actions: **Install from file** (for people who can publish)
-and **New app**. Nothing installs on a click: choosing a ready-made app or a
+added yet. Header actions: **New app**, and a ⋯ menu with **Install from file**
+(for people who can publish). Nothing installs on a click: choosing a ready-made app or a
 file opens one page or dialog first. A ready-made app opens its Enable page
 (`/workspaces/<id>/enable?app=<key>`, docs/agents.md#enable), the one place it
 is added, also from Get started and the first-run sidebar: the app's
@@ -324,7 +324,7 @@ and **Turn on**, which installs it with `installAppPackage` under the
 ready-made key. When an active app from the same package is already here,
 the page shows it as on with **Open app** instead of adding another. A
 ready-made app keeps one tile hue, seeded from its package id, in
-Available, on Enable and once added. A host that embeds the Apps page without Enable (no
+Ready-made, on Enable and once added. A host that embeds the Apps page without Enable (no
 `onChooseReadyMade`) gets the install dialog instead. A file opens the install
 dialog: installing adds the app and its Skills for agents, names each Skill,
 lists automations (added off), offers demo data, and has one **Install**
@@ -356,14 +356,14 @@ recorded export objects.
 `listAppTemplates`) lists ready-made apps: content files in
 `packages/core/src/app-templates/*.app.json` (schema `AppTemplate`: `key`,
 `name`, `description`, `team`, a `package` and `preview` sample records). A file that isn't a valid
-package, or whose package has problems, is skipped. Five ship, in this
-order: Work summary, Issue tracker, Incident log, Feedback board and Decision
-log. Each has a fixed `packageId` and a `packageVersion`; raising the version
+package, or whose package has problems, is skipped. One ships: Work summary
+(generic issue, incident, feedback and decision logs were removed; copies
+already added stay as ordinary apps and get no more updates). Each has a fixed
+`packageId` and a `packageVersion`; raising the version
 in the file offers the update to every app installed from it. Each keeps its
-records in Site Data, so it works right after it is added (Feedback board's
-votes are a `per_viewer` collection). **Work summary** comes with a
+records in Site Data, so it works right after it is added. **Work summary** comes with a
 `work-summary` Skill (what agents add and how) and a weekday "Update the work
-summary" automation, added off. The Apps page offers them; it installs one
+summary" automation, added off. The Apps page lists them under **Ready-made**, above **Your apps** and under the search bar (which filters both); it installs one
 through the ordinary install above, keyed `ready-made:<key>`. Install keys belong to the person and the package, so the
 same person adding the same template version again gets the app they added
 (an archived one is added fresh); a teammate, or a newer template version,

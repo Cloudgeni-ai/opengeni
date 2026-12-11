@@ -6,68 +6,9 @@
  * only for an integration the query names.
  */
 
-// Common two-label public suffixes. Without a full public-suffix list this
-// keeps hosts such as api.example.co.uk on example.co.uk rather than co.uk.
-const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
-  "ac.uk",
-  "co.uk",
-  "gov.uk",
-  "org.uk",
-  "com.au",
-  "net.au",
-  "org.au",
-  "co.nz",
-  "co.jp",
-  "co.kr",
-  "co.in",
-  "co.za",
-  "com.br",
-  "com.cn",
-  "com.mx",
-  "com.sg",
-  "com.tr",
-]);
+import { registrableHostDomain, sharedHostingDomain } from "@opengeni/contracts/service-domains";
 
-/** The registrable domain of a host name (api.example.co.uk -> example.co.uk), or null. */
-export function registrableHostDomain(hostname: string): string | null {
-  const host = hostname.trim().toLowerCase().replace(/\.$/, "");
-  if (!host || host.includes(":") || /^\d+(\.\d+){3}$/.test(host)) return null;
-  const labels = host.split(".").filter(Boolean);
-  if (labels.length <= 2) return labels.join(".") || null;
-  const lastTwo = labels.slice(-2).join(".");
-  return TWO_LABEL_PUBLIC_SUFFIXES.has(lastTwo) ? labels.slice(-3).join(".") : lastTwo;
-}
-
-/**
- * Registrable domains that host many unrelated vendors' servers, so their
- * word ("vercel", "googleapis") says nothing about which vendor it is.
- */
-const SHARED_HOSTING_DOMAINS = new Set([
-  "amazonaws.com",
-  "appspot.com",
-  "awsapprunner.com",
-  "azurewebsites.net",
-  "cloudfunctions.net",
-  "deno.dev",
-  "firebaseapp.com",
-  "fly.dev",
-  "github.io",
-  "glitch.me",
-  "googleapis.com",
-  "herokuapp.com",
-  "netlify.app",
-  "ngrok.app",
-  "ngrok.io",
-  "onrender.com",
-  "pages.dev",
-  "railway.app",
-  "replit.app",
-  "run.app",
-  "supabase.co",
-  "vercel.app",
-  "web.app",
-  "workers.dev",
-]);
+export { registrableHostDomain };
 
 /** Lower-case letter-and-digit words of a text, NFKC-normalized. */
 export function integrationNameWords(text: string): string[] {
@@ -86,7 +27,12 @@ export function integrationNameWords(text: string): string[] {
  */
 export function integrationVendorWord(providerDomain: string | null | undefined): string | null {
   const registrable = providerDomain ? registrableHostDomain(providerDomain) : null;
-  if (!registrable || SHARED_HOSTING_DOMAINS.has(registrable) || PLATFORM_DOMAINS.has(registrable))
+  if (
+    !registrable ||
+    sharedHostingDomain(providerDomain!) ||
+    sharedHostingDomain(registrable) ||
+    PLATFORM_DOMAINS.has(registrable)
+  )
     return null;
   const words = integrationNameWords(registrable.split(".")[0] ?? "");
   return words.length === 1 && words[0]!.length >= 4 ? words[0]! : null;
@@ -166,6 +112,27 @@ function isSubsequence(short: readonly string[], long: readonly string[]): boole
   let index = 0;
   for (const letter of long) if (letter === short[index]) index += 1;
   return index === short.length;
+}
+
+/**
+ * Whether written words keep the breaks of the name they near-spell: every
+ * word but one is written exactly as the name spells that piece, and the
+ * misspelled word still starts with the letter its piece starts with.
+ * "whisper flow" keeps "flow" of Whisprflow whole; "full history" adds its
+ * letters at the break ("hi" before "story" of Fullstory), so it is two
+ * ordinary words rather than a misspelled name.
+ */
+function keepsNameBreaks(window: readonly string[], name: string): boolean {
+  return window.some((word, index) => {
+    const before = window.slice(0, index).join("");
+    const after = window.slice(index + 1).join("");
+    return (
+      before.length + after.length < name.length &&
+      name.startsWith(before) &&
+      name.endsWith(after) &&
+      word.startsWith(Array.from(name.slice(before.length))[0]!)
+    );
+  });
 }
 
 /**
@@ -376,6 +343,12 @@ export function integrationMentionMatcher(
     if (!domainWord && !productWord && !firstLetters.has(nameFirstLetter)) return [];
     const mentions: IntegrationMention[] = [];
     const widest = Math.min(Math.max(nameWords.length, parts.split(" ").length) + 1, 4);
+    // A near spelling is a misspelled name, so it spans as many written words
+    // as the name has words or parts ("wipsr flow" for Wispr Flow), or more
+    // only where the words keep the name's breaks ("whisper flow" for
+    // Whisprflow): two ordinary words that only join into something close to
+    // a one-word name ("full history") are not Fullstory.
+    const nearSpellingWidths = new Set([1, nameWords.length, parts.split(" ").length]);
     for (let start = 0; start < words.length; start += 1) {
       const { word: first, capitalised } = words[start]!;
       if (first === domainWord) mentions.push({ kind: "domain", capitalised });
@@ -397,7 +370,10 @@ export function integrationMentionMatcher(
           if (width === 1) mentions.push({ kind: "unspaced", capitalised });
           else if (spaced === parts && !DETERMINERS.has(words[start - 1]?.word ?? ""))
             mentions.push({ kind: "joined", capitalised });
-        } else if (isIntegrationNearSpelling(joined, compact))
+        } else if (
+          (nearSpellingWidths.has(width) || keepsNameBreaks(window, compact)) &&
+          isIntegrationNearSpelling(joined, compact)
+        )
           mentions.push({ kind: "near_spelling", capitalised });
       }
     }

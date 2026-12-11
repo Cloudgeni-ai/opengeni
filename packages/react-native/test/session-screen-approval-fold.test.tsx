@@ -1,0 +1,245 @@
+import { expect, mock, test } from "bun:test";
+import { createElement, type ReactNode } from "react";
+import { actRun, registerDom, renderComponent } from "../../react/test/render-hook";
+
+/*
+ * Bun cannot parse react-native's Flow sources, so the host components are
+ * stood in for by DOM elements. The session screen and its approval strip are
+ * the real ones; the timeline only reports the reader's scroll.
+ */
+function host(tag: string) {
+  return function Host(props: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+  }) {
+    return createElement(
+      tag,
+      { "aria-label": props.accessibilityLabel, "data-role": props.accessibilityRole },
+      props.children,
+    );
+  };
+}
+
+mock.module("react-native", () => {
+  function Pressable(props: {
+    children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+  }) {
+    return createElement(
+      "button",
+      {
+        type: "button",
+        disabled: props.disabled,
+        onClick: () => props.onPress?.(),
+        "aria-label": props.accessibilityLabel,
+        "data-role": props.accessibilityRole,
+      },
+      typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
+    );
+  }
+  return {
+    View: host("div"),
+    Text: host("span"),
+    ScrollView: host("div"),
+    ActivityIndicator: () => null,
+    Pressable,
+    Modal: host("div"),
+    KeyboardAvoidingView: host("div"),
+    Animated: {
+      View: host("div"),
+      Value: function AnimatedValue() {},
+      timing: () => ({ start: () => {} }),
+    },
+    Easing: { out: () => (value: number) => value, cubic: (value: number) => value },
+    PanResponder: { create: () => ({ panHandlers: {} }) },
+    ActionSheetIOS: { showActionSheetWithOptions: () => {} },
+    Alert: { alert: () => {} },
+    AppState: { addEventListener: () => ({ remove: () => {} }), currentState: "active" },
+    FlatList: host("div"),
+    Image: host("img"),
+    Linking: { openURL: async () => {} },
+    Share: { share: async () => ({}) },
+    TextInput: host("input"),
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => false,
+      isReduceTransparencyEnabled: async () => false,
+      addEventListener: () => ({ remove: () => {} }),
+    },
+    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
+    StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+  };
+});
+mock.module("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+// Connection marks draw SVG logos through react-native-svg's CSS-aware renderer.
+mock.module("react-native-svg/css", () => ({ SvgCss: () => null, SvgCssUri: () => null }));
+mock.module("react-native-svg", () => {
+  const nothing = () => null;
+  return {
+    default: nothing,
+    Circle: nothing,
+    Defs: nothing,
+    Line: nothing,
+    LinearGradient: nothing,
+    Path: nothing,
+    Polyline: nothing,
+    Rect: nothing,
+    Stop: nothing,
+  };
+});
+const layoutAnimation = { duration: () => layoutAnimation, delay: () => layoutAnimation };
+mock.module("react-native-reanimated", () => ({
+  default: { View: host("div"), Text: host("span"), ScrollView: host("div") },
+  cancelAnimation: () => undefined,
+  Easing: { linear: (value: number) => value, inOut: () => (value: number) => value },
+  FadeIn: layoutAnimation,
+  FadeInDown: layoutAnimation,
+  FadeOut: layoutAnimation,
+  FadeOutDown: layoutAnimation,
+  FadeOutUp: layoutAnimation,
+  LinearTransition: layoutAnimation,
+  interpolateColor: () => "#000",
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({ state: { value: 2 }, height: { value: 0 } }),
+  useAnimatedStyle: () => ({}),
+  useReducedMotion: () => true,
+  useSharedValue: (value: unknown) => ({ value }),
+  withRepeat: (value: unknown) => value,
+  withTiming: (value: unknown) => value,
+}));
+
+registerDom();
+
+/*
+ * Bendik (30 Nov 2026): a waiting approval covered the conversation he needed
+ * to read to decide it. It arrives unfolded, and scrolling the conversation
+ * folds it into its one-line bar, which stays until it is answered.
+ */
+const timelinePath = new URL("../src/timeline/message-timeline.tsx", import.meta.url).pathname;
+let readerScrollStart: (() => void) | undefined;
+mock.module(timelinePath, () => ({
+  MessageTimeline: (props: { trailing?: ReactNode; onReaderScrollStart?: () => void }) => {
+    readerScrollStart = props.onReaderScrollStart;
+    return createElement("div", { "data-testid": "timeline" }, props.trailing);
+  },
+}));
+const annotationsPath = new URL("../src/timeline/annotations.tsx", import.meta.url).pathname;
+mock.module(annotationsPath, () => ({
+  AnnotationsChip: () => null,
+  AnnotationsSheet: () => null,
+}));
+
+const composerPath = new URL("../src/timeline/composer.tsx", import.meta.url).pathname;
+mock.module(composerPath, () => ({ SessionComposer: () => null, composerRestingBottom: () => 0 }));
+const attachmentsPath = new URL("../src/timeline/message-attachments.tsx", import.meta.url)
+  .pathname;
+mock.module(attachmentsPath, () => ({ NativeMessageAttachments: () => null }));
+
+const { NativeSessionScreen } = await import("../src/timeline/session-screen");
+const { flush } = await import("../../react/test/render-hook");
+
+const session = {
+  id: "session-a",
+  workspaceId: "workspace-a",
+  status: "requires_action",
+  activeSandboxId: null,
+  effectiveControl: { state: "active", controlVersion: 4, controlEtag: "etag-4" },
+};
+const client = new Proxy({} as Record<string, unknown>, {
+  get(_target, key) {
+    if (key === "then" || typeof key !== "string") return undefined;
+    return async () => null;
+  },
+});
+const noop = async () => {};
+const approval = {
+  id: "approval-a",
+  name: "mail__send_message",
+  arguments: { to: "someone@example.test" },
+  display: { toolName: "send_message", title: "Send Message" },
+};
+
+function Screen() {
+  const controller = {
+    sessionId: "session-a",
+    workspaceId: "workspace-a",
+    client,
+    session: { session, refresh: noop, loading: false, error: null },
+    events: [],
+    timeline: [],
+    timelineGroups: [],
+    connectionState: "live",
+    sessionStatus: "requires_action",
+    initialLoading: false,
+    hasOlder: false,
+    loadingOlder: false,
+    loadOlder: async () => false,
+    queue: {
+      snapshot: null,
+      queue: [],
+      pendingInputs: [],
+      acceptedSteers: [],
+      effectiveControl: session.effectiveControl,
+      refresh: noop,
+    },
+    composer: {
+      value: "",
+      setValue: () => {},
+      send: noop,
+      canSend: false,
+      sending: false,
+      pausing: false,
+      resuming: false,
+      pause: noop,
+      resume: noop,
+      annotations: [],
+      optimisticMessages: [],
+    },
+    attachments: { pickImages: noop, addFiles: noop, attachments: [] },
+    approvals: [approval],
+    control: { approve: noop, reject: noop },
+    humanInput: { requests: [], respondingRequestId: null, respond: noop },
+    goal: { goal: null },
+    lineage: { lineage: null },
+    active: true,
+    admissionBlocked: false,
+    displayStatus: "requires_action",
+    runActive: false,
+    error: null,
+    refresh: noop,
+  };
+  return createElement(NativeSessionScreen, {
+    controller: controller as never,
+    renderComposer: (props: { above?: ReactNode }) =>
+      createElement("div", { "data-testid": "composer" }, props.above),
+  } as never);
+}
+
+test("scrolling the conversation folds a waiting approval into a bar that stays", async () => {
+  const view = await renderComponent(createElement(Screen));
+  await flush();
+  const button = (label: string) =>
+    view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  // It arrives unfolded, with its decision in reach.
+  expect(button("Hide request")).not.toBeNull();
+  expect(button("Decline")).not.toBeNull();
+  await actRun(() => readerScrollStart?.());
+  await flush();
+  expect(button("Hide request")).toBeNull();
+  expect(button("Decline")).toBeNull();
+  const bar = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((each) =>
+    each.getAttribute("aria-label")?.endsWith(", Approval needed"),
+  );
+  expect(bar).toBeDefined();
+  // A tap on the bar brings it back.
+  await actRun(() => bar!.click());
+  await flush();
+  expect(button("Decline")).not.toBeNull();
+  await view.unmount();
+});

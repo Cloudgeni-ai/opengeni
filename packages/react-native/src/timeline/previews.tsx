@@ -39,6 +39,8 @@ import { Icon } from "./icon";
 import { NativeImageViewer } from "./image-viewer";
 import type { NativeInteractiveBlock } from "./markdown";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
+import { LabelText } from "./label-text";
+import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
 
 export type NativePreviewClient = Pick<
   ChatClient<OpenGeniClient>,
@@ -213,7 +215,7 @@ function IncompletePreview({ labels }: { labels: NativePreviewLabels }) {
       }}
     >
       <View style={{ paddingTop: 2 }}>
-        <Icon name="panels-top-left" size={14} color={theme.colors["fg-subtle"]} />
+        <Icon scaleWithText name="panels-top-left" size={14} color={theme.colors["fg-subtle"]} />
       </View>
       <View style={{ flex: 1, gap: 2 }}>
         <Text style={{ ...fontStyle(theme, 500), color: theme.colors.fg, fontSize: theme.size.sm }}>
@@ -359,9 +361,8 @@ function PreviewFrame({
             borderBottomColor: theme.colors.border,
           }}
         >
-          <Icon name="panels-top-left" size={14} color={theme.colors["fg-subtle"]} />
-          <Text
-            numberOfLines={1}
+          <Icon scaleWithText name="panels-top-left" size={14} color={theme.colors["fg-subtle"]} />
+          <LabelText
             style={{
               ...fontStyle(theme, 500),
               flex: 1,
@@ -370,7 +371,7 @@ function PreviewFrame({
             }}
           >
             {title}
-          </Text>
+          </LabelText>
           {onOpen ? (
             <HeaderButton icon="external-link" label={labels.open} onPress={onOpen} theme={theme} />
           ) : null}
@@ -498,7 +499,7 @@ function FailedState({
       accessibilityRole="alert"
       style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 16 }}
     >
-      <Icon name="triangle-alert" size={18} color={theme.colors["fg-subtle"]} />
+      <Icon scaleWithText name="triangle-alert" size={18} color={theme.colors["fg-subtle"]} />
       <Text
         style={{
           ...fontStyle(theme),
@@ -511,6 +512,7 @@ function FailedState({
       </Text>
       {onRetry ? (
         <Pressable
+          hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, 32)}
           accessibilityRole="button"
           onPress={onRetry}
           style={({ pressed }) => ({
@@ -518,14 +520,14 @@ function FailedState({
             alignItems: "center",
             gap: 6,
             paddingHorizontal: 12,
-            height: 32,
+            minHeight: 32,
             borderRadius: 8,
             borderWidth: 1,
             borderColor: theme.colors.border,
             backgroundColor: pressed ? theme.colors.hover : "transparent",
           })}
         >
-          <Icon name="rotate-ccw" size={13} color={theme.colors.fg} />
+          <Icon name="rotate-ccw" size={13} color={theme.colors.fg} scaleWithText />
           <Text
             style={{ ...fontStyle(theme, 500), color: theme.colors.fg, fontSize: theme.size.sm }}
           >
@@ -566,15 +568,14 @@ function FullScreenPreview({
           style={{
             flexDirection: "row",
             alignItems: "center",
-            height: 48,
+            minHeight: 48,
             paddingLeft: 16,
             paddingRight: 6,
             borderBottomWidth: 1,
             borderBottomColor: theme.colors.border,
           }}
         >
-          <Text
-            numberOfLines={1}
+          <LabelText
             style={{
               ...fontStyle(theme, 600),
               flex: 1,
@@ -583,7 +584,7 @@ function FullScreenPreview({
             }}
           >
             {title ?? ""}
-          </Text>
+          </LabelText>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={labels.close}
@@ -813,13 +814,13 @@ function RetainedImage({
           gap: 8,
           marginVertical: 8,
           paddingHorizontal: 12,
-          height: 44,
+          minHeight: 44,
           borderRadius: 10,
           borderWidth: 1,
           borderColor: theme.colors.border,
         }}
       >
-        <Icon name="image" size={15} color={theme.colors["fg-subtle"]} />
+        <Icon scaleWithText name="image" size={15} color={theme.colors["fg-subtle"]} />
         <Text
           numberOfLines={1}
           style={{
@@ -831,7 +832,7 @@ function RetainedImage({
         >
           {labels.imageUnavailable}
         </Text>
-        <Icon name="rotate-ccw" size={14} color={theme.colors["fg-muted"]} />
+        <Icon scaleWithText name="rotate-ccw" size={14} color={theme.colors["fg-muted"]} />
       </Pressable>
     );
   }
@@ -849,14 +850,14 @@ function RetainedImage({
           gap: 8,
           marginVertical: 8,
           paddingHorizontal: 12,
-          height: 44,
+          minHeight: 44,
           borderRadius: 10,
           borderWidth: 1,
           borderColor: theme.colors.border,
           backgroundColor: pressed ? theme.colors.hover : "transparent",
         })}
       >
-        <Icon name="file-text" size={15} color={theme.colors["fg-subtle"]} />
+        <Icon scaleWithText name="file-text" size={15} color={theme.colors["fg-subtle"]} />
         <Text
           numberOfLines={1}
           style={{
@@ -869,7 +870,7 @@ function RetainedImage({
           {label}
         </Text>
         {onOpenLink ? (
-          <Icon name="external-link" size={14} color={theme.colors["fg-muted"]} />
+          <Icon scaleWithText name="external-link" size={14} color={theme.colors["fg-muted"]} />
         ) : null}
       </Pressable>
     );

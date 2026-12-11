@@ -36,6 +36,7 @@ export {
   recordRuntimeMcpLifecycleMetric,
   recordRuntimeMcpToolCallMetric,
   warmCodexResponsesWebSocket,
+  warmOpenAIResponsesWebSocket,
 } from "./model-provider-client";
 export {
   modelRequestPolicyForProvider,

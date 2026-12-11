@@ -121,7 +121,9 @@ import {
 import {
   copySubscriptionAuthorityCompatInTransaction,
   coreSubscriptionAuthorityV2ForAcceptanceInTransaction,
+  subscriptionAuthorityV2OrEmpty,
 } from "./subscription-core-acceptance-authority";
+import { insertSessionTurn } from "./session-turn-creation";
 import { assertActiveManagedHumanOrganizationMembership } from "./organization-membership-lifecycle";
 import { acceptTurnPersonalResourceAttachmentInTransaction } from "./user-resource-authority";
 
@@ -1281,6 +1283,105 @@ function draftAnnotationsFromTurn(value: unknown): DraftTimelineAnnotation[] {
     ...annotation,
     source: { ...annotation.source },
   }));
+}
+
+/**
+ * Put a person's own queued prompts back in their composer for this chat, as
+ * a Stop does: each prompt's text follows what the composer already holds,
+ * separated by a blank line, with its annotations and resources. An empty
+ * composer that receives one prompt keeps the settings it was sent with,
+ * exactly like queue Edit. The caller holds the canonical session and turn
+ * locks, runs inside the person's own RLS subject (drafts are per person),
+ * withdraws the turns and records the queue events.
+ */
+export async function restoreQueuedPromptsToDraftInTransaction(
+  db: SessionActivityDatabase,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    subjectId: string;
+    /** In queue order. */
+    turns: Array<
+      Pick<
+        QueuedTurnRow,
+        "prompt" | "annotations" | "resources" | "model" | "reasoningEffort" | "latencyMode"
+      >
+    >;
+  },
+): Promise<ComposerDraftRow | null> {
+  if (input.turns.length === 0) return null;
+  const existing = await getComposerDraftInTransaction(db as unknown as Database, {
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    subjectId: input.subjectId,
+    lock: true,
+  });
+  const existingAnnotations = existing ? DraftTimelineAnnotations.parse(existing.annotations) : [];
+  const text = [existing?.text ?? "", ...input.turns.map((turn) => turn.prompt)]
+    .filter((part) => part.trim().length > 0)
+    .join("\n\n");
+  const annotations = [
+    ...existingAnnotations,
+    ...input.turns.flatMap((turn) => draftAnnotationsFromTurn(turn.annotations)),
+  ];
+  const resources = withCanonicalResourceMountPaths([
+    ...(existing?.resources ?? []),
+    ...input.turns.flatMap((turn) => turn.resources),
+  ]);
+  const [first] = input.turns;
+  const takesPromptSettings = input.turns.length === 1 && (!existing || !draftIsNonEmpty(existing));
+  const settings =
+    existing && !takesPromptSettings
+      ? {}
+      : {
+          model: first!.model,
+          reasoningEffort: first!.reasoningEffort,
+          latencyMode: first!.latencyMode,
+          // One prompt keeps the settings it was sent with; several follow the chat.
+          policyFollowsSession: !takesPromptSettings,
+        };
+  const now = new Date();
+  const [draft] = existing
+    ? await db
+        .update(schema.composerDrafts)
+        .set({
+          revision: existing.revision + 1,
+          text,
+          annotations,
+          resources,
+          ...settings,
+          updatedAt: now,
+        })
+        .where(eq(schema.composerDrafts.id, existing.id))
+        .returning()
+    : await db
+        .insert(schema.composerDrafts)
+        .values({
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          subjectId: input.subjectId,
+          revision: 1,
+          text,
+          annotations,
+          resources,
+          tools: [],
+          toolsProvided: false,
+          model: first!.model,
+          reasoningEffort: first!.reasoningEffort,
+          latencyMode: first!.latencyMode,
+          policyFollowsSession: !takesPromptSettings,
+          updatedAt: now,
+        })
+        .returning();
+  if (!draft) throw new Error("Stop did not persist the composer draft");
+  await notifyActorDraftChanged(db as unknown as Database, {
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    sessionId: input.sessionId,
+  });
+  return draft;
 }
 
 function withCanonicalResourceMountPaths(resources: readonly unknown[]): unknown[] {
@@ -3011,22 +3112,26 @@ export async function submitHumanPromptInTransaction(
   // other actor (service, operator, API key) freezes none. NULL until the
   // account's Codex cutover is enabled. Reads the cutover row on every
   // non-edit prompt (one indexed lookup).
-  const subscriptionAuthority = inheritedSourceTurn
-    ? (inheritedSourceTurn.subscriptionAuthority ?? null)
-    : input.actor.type === "agent_attempt"
-      ? await receiverSubscriptionAuthorityV2InTransaction(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          causalHumanSubjectId: acceptedInitiatingHumanSubjectId,
-        })
-      : await coreSubscriptionAuthorityV2ForAcceptanceInTransaction(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          acceptingSubjectId:
-            input.actor.type === "human" ? acceptedInitiatingHumanSubjectId : null,
-        });
+  // A source accepted before v2 authority existed, like any acceptance that
+  // froze none, carries the empty value (shared capacity only).
+  const subscriptionAuthority = subscriptionAuthorityV2OrEmpty(
+    inheritedSourceTurn
+      ? inheritedSourceTurn.subscriptionAuthority
+      : input.actor.type === "agent_attempt"
+        ? await receiverSubscriptionAuthorityV2InTransaction(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            causalHumanSubjectId: acceptedInitiatingHumanSubjectId,
+          })
+        : await coreSubscriptionAuthorityV2ForAcceptanceInTransaction(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            acceptingSubjectId:
+              input.actor.type === "human" ? acceptedInitiatingHumanSubjectId : null,
+          }),
+  );
   await input.beforeFreshPromptCommit?.(db, {
     claudeProviderAccountAuthoritySnapshot,
     ...(inheritedSourceTurn
@@ -3122,75 +3227,91 @@ export async function submitHumanPromptInTransaction(
       occurredAt: now,
     },
   ];
-  const [turn] = await db
-    .insert(schema.sessionTurns)
-    .values(
-      withLosslessContentWriteVersion(
-        {
-          id: turnId,
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          triggerEventId: acceptedEventId,
-          temporalWorkflowId: workflowId,
-          status: "queued",
-          source: input.source,
-          // An edit resubmits the same logical message: keep where it entered.
-          surface: sessionTurnSurfaceOrNull(editedSourceTurn?.surface) ?? input.surface ?? null,
-          billingOrigin: input.billingOrigin ?? null,
-          promptRouting: routing,
-          position: effectiveDelivery === "steer" ? 0 : existingQueued.length + 1,
-          prompt: input.text,
-          annotations,
-          modelContext: effectiveModelContext,
-          resources: input.resources,
-          tools: [],
-          toolsProvided: false,
-          model: input.turnExecutionPolicy?.productModelId ?? input.model ?? session.model,
-          reasoningEffort:
-            input.turnExecutionPolicy?.reasoningEffort ??
-            input.reasoningEffort ??
-            (session.reasoningEffort as ReasoningEffort),
-          latencyMode:
-            input.turnExecutionPolicy?.latencyMode ??
-            input.latencyMode ??
-            (session.latencyMode as LatencyMode),
-          sandboxBackend: session.sandboxBackend,
-          metadata: input.turnExecutionPolicy
-            ? metadataWithTurnExecutionPolicyV1(
-                acceptedTurnMetadata ?? {},
-                input.turnExecutionPolicy,
-              )
-            : (acceptedTurnMetadata ?? {}),
-          // An edit names the exact withdrawn turn it copies, so the database
-          // resolves the same source for accepted authority (0716).
-          lineage: inheritedSourceTurn
-            ? { actor: input.actor.type, editedFromTurnId: inheritedSourceTurn.id }
-            : { actor: input.actor.type },
-          ...initiatorColumns(frozenInitiator),
-          initiatingHumanSubjectId: acceptedInitiatingHumanSubjectId,
-          personalConnectionDelegations: inheritedSourceTurn
-            ? inheritedSourceTurn.personalConnectionDelegations
-            : (input.personalConnectionDelegations ?? []),
-          mcpAccountBindings: acceptedAccounts.bindings,
-          connectionAccountIntent: inheritedSourceTurn
-            ? parseConnectionAccountIntent(inheritedSourceTurn.connectionAccountIntent)
-            : parseConnectionAccountIntent(input.connectionAccountIntent),
-          xaiProviderAccountAuthoritySnapshot,
-          claudeProviderAccountAuthoritySnapshot,
-          subscriptionAuthority,
-          createdAt: now,
-          updatedAt: now,
-        },
-        "prompt",
-        "promptCodecVersion",
-      ),
-    )
-    .returning();
-  if (!turn) throw new SessionControlInvariantError("Prompt turn was not inserted");
-  await copySubscriptionAuthorityCompatInTransaction(db, [
-    { kind: "session_turn", workspaceId: input.workspaceId, id: turn.id },
-  ]);
+  // A human/API prompt is directed input for the goal. A goal paused by its
+  // continuation ceiling (`max_auto_continuations`) or by a failed
+  // continuation (`continuation_failed`, `continuation_failure_limit`, see
+  // `autoResumeGoalPausedByCapInTransaction`) resumes in this same commit; a
+  // user/API/agent/limits pause is never touched here. It resumes before the
+  // turn insert so the insert trigger freezes the turn's goal snapshot as
+  // active, not paused; its `goal.resumed` fact is appended below at its usual
+  // place. A message waiting for the machine's owner is not input the goal can
+  // act on yet.
+  //
+  // Lock order: session row and event cursor, edited withdrawn turn, queued
+  // turns, goal row, then the new and current turns (Steer supersession).
+  // Locking the goal before the current turn is safe because every writer that
+  // locks a goal row takes this session's row or event cursor first, so none
+  // can hold the current turn while waiting on the goal row this transaction
+  // holds.
+  const goalAutoResumed = waitsForMachineOwner
+    ? null
+    : await autoResumeGoalPausedByCapInTransaction(db, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        cause: { kind: "human_prompt", turnId },
+        now,
+      });
+  const turn = await insertSessionTurn(db, {
+    turn: {
+      id: turnId,
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      triggerEventId: acceptedEventId,
+      temporalWorkflowId: workflowId,
+      status: "queued",
+      promptRouting: routing,
+      position: effectiveDelivery === "steer" ? 0 : existingQueued.length + 1,
+      prompt: input.text,
+      annotations,
+      modelContext: effectiveModelContext,
+      resources: input.resources,
+      tools: [],
+      toolsProvided: false,
+      model: input.turnExecutionPolicy?.productModelId ?? input.model ?? session.model,
+      reasoningEffort:
+        input.turnExecutionPolicy?.reasoningEffort ??
+        input.reasoningEffort ??
+        (session.reasoningEffort as ReasoningEffort),
+      latencyMode:
+        input.turnExecutionPolicy?.latencyMode ??
+        input.latencyMode ??
+        (session.latencyMode as LatencyMode),
+      sandboxBackend: session.sandboxBackend,
+      metadata: input.turnExecutionPolicy
+        ? metadataWithTurnExecutionPolicyV1(acceptedTurnMetadata ?? {}, input.turnExecutionPolicy)
+        : (acceptedTurnMetadata ?? {}),
+      // An edit names the exact withdrawn turn it copies, so the database
+      // resolves the same source for accepted authority (0716).
+      lineage: inheritedSourceTurn
+        ? { actor: input.actor.type, editedFromTurnId: inheritedSourceTurn.id }
+        : { actor: input.actor.type },
+      createdAt: now,
+      updatedAt: now,
+    },
+    origin: {
+      source: input.source,
+      // An edit resubmits the same logical message: keep where it entered.
+      surface: sessionTurnSurfaceOrNull(editedSourceTurn?.surface) ?? input.surface ?? null,
+      billingOrigin: input.billingOrigin ?? null,
+    },
+    authority: {
+      initiator: frozenInitiator,
+      initiatingHumanSubjectId: acceptedInitiatingHumanSubjectId,
+      personalConnectionDelegations: inheritedSourceTurn
+        ? inheritedSourceTurn.personalConnectionDelegations
+        : (input.personalConnectionDelegations ?? []),
+      mcpAccountBindings: acceptedAccounts.bindings,
+      connectionAccountIntent: inheritedSourceTurn
+        ? parseConnectionAccountIntent(inheritedSourceTurn.connectionAccountIntent)
+        : parseConnectionAccountIntent(input.connectionAccountIntent),
+      xaiProviderAccountAuthoritySnapshot,
+      claudeProviderAccountAuthoritySnapshot,
+      subscriptionAuthority,
+      executionContextTurnId: null,
+      scheduledTaskRunId: null,
+    },
+  });
   await input.captureTurnAuthority?.(db, turn.id);
   let committedTurn = turn;
   const personalResourceExpectedAuthorityEpoch =
@@ -3396,21 +3517,6 @@ export async function submitHumanPromptInTransaction(
     });
   }
 
-  // A human/API prompt is external input for the goal. A goal paused only by
-  // its continuation ceiling (`max_auto_continuations`, pacing rather than
-  // intent) resumes in this same commit; a user/API/agent/limits pause is never
-  // touched here. Goal row FOR UPDATE follows the session and turn locks above,
-  // the order the claim transaction uses.
-  // A message waiting for the machine's owner is not input the goal can act
-  // on yet.
-  const goalAutoResumed = waitsForMachineOwner
-    ? null
-    : await autoResumeGoalPausedByCapInTransaction(db, {
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        cause: { kind: "human_prompt", turnId },
-        now,
-      });
   if (goalAutoResumed) {
     eventValues.push({
       accountId: input.accountId,
@@ -3951,7 +4057,7 @@ export async function sendAgentMessageInTransaction(
     ? "starts_next_turn"
     : effective.state === "paused"
       ? "after_resume"
-      : session.activeTurnId !== null
+      : session.activeTurnId !== null && session.status !== "waiting_capacity"
         ? "after_current_turn"
         : "when_next_turn_starts";
   const wake = runnable

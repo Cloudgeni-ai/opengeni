@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +11,7 @@ import {
   RELEASE_IMAGE_ROLES,
   releaseImageNames,
   releaseBomImages,
+  requiredReleaseImageRoles,
   validateReleaseCandidateReceipt,
   verifyReceiptFile,
   type ReleaseCandidateReceipt,
@@ -157,6 +158,13 @@ describe("release candidate receipt", () => {
       producer,
       aliases: { migration: "api" },
     });
+    // The app runtime ships for self-hosted installs; hosted deployments
+    // never run it, so it is a BOM image but not a deployment image.
+    expect(RELEASE_IMAGE_NAMES["app-runtime"]).toBe("ghcr.io/cloudgeni-ai/opengeni-app-runtime");
+    expect(receipt.images["app-runtime"]).toEqual({
+      name: "ghcr.io/cloudgeni-ai/opengeni-app-runtime",
+      digest: imageDigests["app-runtime"],
+    });
     expect(deploymentImageDigests(receipt)).toEqual({
       api: imageDigests.api,
       migration: imageDigests.api,
@@ -193,7 +201,7 @@ describe("release candidate receipt", () => {
           role,
           { name: releaseImageNames(ociPrefix)[role], digest: imageDigests[role] },
         ]),
-      ),
+      ) as ReleaseCandidateReceipt["images"],
     );
     expect(validateReleaseCandidateReceipt(receipt, { ociPrefix })).toEqual(receipt);
     expect(() =>
@@ -234,6 +242,80 @@ describe("release candidate receipt", () => {
     prematurelyPublishedChart.chart.reference = "oci://ghcr.io/cloudgeni-ai/charts/opengeni";
     prematurelyPublishedChart.chart.manifestDigest = `sha256:${"9".repeat(64)}`;
     expect(() => validateReleaseCandidateReceipt(prematurelyPublishedChart)).toThrow("exactly");
+  });
+
+  test("a hotfix source that predates the app-runtime Dockerfile omits only that image", async () => {
+    const oldSource = await mkdtemp(join(tmpdir(), "opengeni-hotfix-source-"));
+    const newSource = await mkdtemp(join(tmpdir(), "opengeni-main-source-"));
+    const previousSourceRoot = process.env.OPENGENI_RELEASE_SOURCE_ROOT;
+    try {
+      await mkdir(join(newSource, "docker"), { recursive: true });
+      await writeFile(join(newSource, "docker/app-runtime.Dockerfile"), "FROM scratch\n");
+      const oldRoles = requiredReleaseImageRoles(oldSource);
+      expect(oldRoles).not.toContain("app-runtime");
+      expect(oldRoles).toHaveLength(RELEASE_IMAGE_ROLES.length - 1);
+      expect(requiredReleaseImageRoles(newSource)).toEqual([...RELEASE_IMAGE_ROLES]);
+
+      const { "app-runtime": _omitted, ...hotfixDigests } = imageDigests;
+      // A source with the Dockerfile must carry the image.
+      expect(() =>
+        buildReleaseCandidateReceipt({
+          sourceSha,
+          sourceTreeSha,
+          packages,
+          imageDigests: hotfixDigests,
+          chart,
+          producer,
+          requiredRoles: requiredReleaseImageRoles(newSource),
+        }),
+      ).toThrow("app-runtime digest");
+      // A deployed role is never optional.
+      const { relay: _relay, ...noRelay } = hotfixDigests;
+      expect(() =>
+        buildReleaseCandidateReceipt({
+          sourceSha,
+          sourceTreeSha,
+          packages,
+          imageDigests: noRelay,
+          chart,
+          producer,
+          requiredRoles: oldRoles,
+        }),
+      ).toThrow("relay digest");
+
+      const hotfix = buildReleaseCandidateReceipt({
+        sourceSha,
+        sourceTreeSha,
+        packages,
+        imageDigests: hotfixDigests,
+        chart,
+        producer,
+        requiredRoles: oldRoles,
+      });
+      expect(Object.keys(hotfix.images).sort()).toEqual([...oldRoles].sort());
+      expect(releaseBomImages(hotfix)).toHaveLength(RELEASE_IMAGE_ROLES.length - 1);
+      expect(deploymentImageDigests(hotfix).api).toBe(imageDigests.api);
+      expect(validateReleaseCandidateReceipt(hotfix)).toEqual(hotfix);
+      expect(() =>
+        validateReleaseCandidateReceipt(hotfix, { requiredRoles: RELEASE_IMAGE_ROLES }),
+      ).toThrow("exactly");
+
+      const path = join(oldSource, "release-candidate.json");
+      await writeFile(path, `${JSON.stringify(hotfix)}\n`, "utf8");
+      process.env.OPENGENI_RELEASE_SOURCE_ROOT = oldSource;
+      await expect(
+        verifyReceiptFile({ path, sourceSha, expectedPackages: null }),
+      ).resolves.toBeUndefined();
+      process.env.OPENGENI_RELEASE_SOURCE_ROOT = newSource;
+      await expect(verifyReceiptFile({ path, sourceSha, expectedPackages: null })).rejects.toThrow(
+        "exactly",
+      );
+    } finally {
+      if (previousSourceRoot === undefined) delete process.env.OPENGENI_RELEASE_SOURCE_ROOT;
+      else process.env.OPENGENI_RELEASE_SOURCE_ROOT = previousSourceRoot;
+      await rm(oldSource, { recursive: true, force: true });
+      await rm(newSource, { recursive: true, force: true });
+    }
   });
 
   test("binds source, package plan, release version, and migration alias", () => {

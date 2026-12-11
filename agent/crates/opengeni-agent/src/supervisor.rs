@@ -482,6 +482,17 @@ impl EpochCell {
     }
 }
 
+/// Starts replacing the process after a verified self-update was applied.
+/// A stop requested meanwhile wins; the applied update then runs at the next
+/// start.
+fn start_verified_update(shutdown: &ShutdownSignal) -> bool {
+    let started = shutdown.request_update();
+    if !started {
+        warn!("a stop was already requested; stopping instead of starting the update");
+    }
+    started
+}
+
 /// A LEVEL-triggered clean-shutdown signal shared between the signal handler and
 /// the supervise loop.
 ///
@@ -502,27 +513,106 @@ pub struct ShutdownSignal {
     notify: Arc<Notify>,
 }
 
+/// No shutdown requested.
+const SHUTDOWN_NONE: u8 = 0;
+/// A stop: the process exits.
+const SHUTDOWN_STOP: u8 = 1;
+/// A sealed process replacement (a verified self-update, or a restart past
+/// its handover decision): a later stop no longer changes it.
+const SHUTDOWN_UPDATE: u8 = 2;
+/// A restart onto the installed binary that was asked for by hand: a stop
+/// that arrives before it is sealed turns it back into a stop.
+const SHUTDOWN_RESTART: u8 = 3;
+/// A restart asked for by hand, sealed like [`SHUTDOWN_UPDATE`].
+const SHUTDOWN_RESTART_SEALED: u8 = 4;
+
 impl ShutdownSignal {
     /// Requests a clean shutdown: latch the flag FIRST (so any subsequent
     /// [`is_requested`](Self::is_requested) sees it), then wake current waiters.
+    /// It overrides a restart that is not sealed yet, never an update.
     pub fn request(&self) {
-        let _ = self
+        self.transition(&[SHUTDOWN_NONE, SHUTDOWN_RESTART], SHUTDOWN_STOP);
+        self.wake();
+    }
+
+    /// Requests a verified self-update's process replacement. A stop already
+    /// requested wins: this returns `false` and the process stops instead.
+    pub fn request_update(&self) -> bool {
+        if self.transition(&[SHUTDOWN_NONE, SHUTDOWN_RESTART], SHUTDOWN_UPDATE) {
+            self.wake();
+        }
+        self.is_update()
+    }
+
+    /// Requests a restart onto the installed binary, asked for by hand. A stop
+    /// already requested wins (`false`), and a stop requested before
+    /// [`seal_update`](Self::seal_update) still does.
+    pub fn request_restart(&self) -> bool {
+        if self
             .reason
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
-        self.requested.store(true, Ordering::Release);
-        self.notify.notify_waiters();
+            .compare_exchange(
+                SHUTDOWN_NONE,
+                SHUTDOWN_RESTART,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.wake();
+        }
+        self.is_update()
     }
 
-    /// Requests process replacement after a verified self-update.
-    pub fn request_update(&self) {
-        self.reason.store(2, Ordering::Release);
-        self.requested.store(true, Ordering::Release);
-        self.notify.notify_waiters();
+    /// Commits a pending restart, from the point where running work is handed
+    /// to the successor: a later stop no longer changes it. Returns whether
+    /// the process is being replaced.
+    pub fn seal_update(&self) -> bool {
+        let _ = self.reason.compare_exchange(
+            SHUTDOWN_RESTART,
+            SHUTDOWN_RESTART_SEALED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        self.is_update()
     }
 
+    /// Whether the replacement is a restart asked for by hand rather than a
+    /// verified self-update.
+    #[must_use]
+    pub fn is_manual_restart(&self) -> bool {
+        matches!(
+            self.reason.load(Ordering::Acquire),
+            SHUTDOWN_RESTART | SHUTDOWN_RESTART_SEALED
+        )
+    }
+
+    /// Whether the process is to be replaced rather than stopped.
     #[must_use]
     pub fn is_update(&self) -> bool {
-        self.reason.load(Ordering::Acquire) == 2
+        matches!(
+            self.reason.load(Ordering::Acquire),
+            SHUTDOWN_UPDATE | SHUTDOWN_RESTART | SHUTDOWN_RESTART_SEALED
+        )
+    }
+
+    /// Moves the reason to `to` if it is one of `from`; whether it did.
+    fn transition(&self, from: &[u8], to: u8) -> bool {
+        let mut current = self.reason.load(Ordering::Acquire);
+        while from.contains(&current) {
+            match self
+                .reason
+                .compare_exchange(current, to, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+        false
+    }
+
+    fn wake(&self) {
+        self.requested.store(true, Ordering::Release);
+        self.notify.notify_waiters();
     }
 
     /// Whether a clean shutdown has been requested (level-triggered — true forever
@@ -2101,6 +2191,36 @@ impl<P: Platform + 'static> Supervisor<P> {
         message: async_nats::Message,
         rpc_tasks: &mut JoinSet<()>,
     ) {
+        // Every control delivery, direct or replayed, must carry a valid
+        // signature once the control plane has handed this agent its keys.
+        if !crate::control_signature::request_is_authorized(
+            &link.creds.control_verification_keys,
+            message.subject.as_str(),
+            message.headers.as_ref(),
+            message.payload.as_ref(),
+        ) {
+            warn!(
+                subject = message.subject.as_str(),
+                "refused a control request without a valid signature"
+            );
+            if let Some(reply) = message.reply.clone() {
+                let request_id = ControlRequest::decode(message.payload.as_ref())
+                    .map(|request| request.request_id)
+                    .unwrap_or_default();
+                publish_response(
+                    client,
+                    reply,
+                    dispatch::protocol_error(
+                        request_id,
+                        "control request signature is missing or invalid",
+                    ),
+                    "control_signature",
+                    client.server_info().max_payload,
+                )
+                .await;
+            }
+            return;
+        }
         let prefix = format!("{}.replay.", link.rpc_subject());
         let Some(suffix) = message.subject.as_str().strip_prefix(&prefix) else {
             self.route_request(link, client, message, rpc_tasks).await;
@@ -2781,7 +2901,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                     )
                     .await;
                     let _ = client.flush().await;
-                    shutdown.request_update();
+                    start_verified_update(&shutdown);
                 }
                 Ok(Err(code)) => {
                     if let Some(backend) = browser_control.as_ref() {
@@ -3174,6 +3294,11 @@ impl<P: Platform + 'static> Supervisor<P> {
             run_as: link.platform.run_as_supported(),
             // OpRelease is served: a release is confirmed in its answer.
             op_release: true,
+            // ExecRequest.github_gateway is honored: gh in that one command
+            // reaches GitHub through a private proxy to the Opengeni gateway.
+            // Not where Unix sockets don't work (Windows before 10 1803): gh
+            // there keeps the machine's login, as with an older agent.
+            github_gateway_proxy: opengeni_agent_platform::github_gateway_proxy_supported(),
         }
     }
 
@@ -3283,14 +3408,22 @@ impl<P: Platform + 'static> Supervisor<P> {
         if link.reconfiguring.load(Ordering::Acquire) && !self.shutdown.is_requested() {
             return;
         }
-        let updating = self.shutdown.is_update();
         #[cfg(unix)]
-        if updating
-            && self
-                .handover
-                .as_ref()
-                .is_some_and(|handover| handover.is_pending())
-        {
+        let handing_over = self
+            .handover
+            .as_ref()
+            .is_some_and(|handover| handover.is_pending());
+        #[cfg(not(unix))]
+        let handing_over = false;
+        // Handing running commands over commits the replacement; otherwise a
+        // stop may still overtake a restart until the process is replaced.
+        let updating = if handing_over {
+            self.shutdown.seal_update()
+        } else {
+            self.shutdown.is_update()
+        };
+        #[cfg(unix)]
+        if updating && handing_over {
             // Running commands continue in the successor image on this same
             // connection instance: to the server this is a short reconnect,
             // not a machine going offline.
@@ -3306,7 +3439,9 @@ impl<P: Platform + 'static> Supervisor<P> {
                 } else {
                     GoingOfflineReason::UserStop as i32
                 },
-                message: if updating {
+                message: if updating && self.shutdown.is_manual_restart() {
+                    "restarting onto the installed binary".to_string()
+                } else if updating {
                     "verified self-update installed; replacing agent process".to_string()
                 } else {
                     "agent stopped (foreground run ended)".to_string()
@@ -5965,6 +6100,54 @@ mod tests {
         assert!(futures::poll!(replacement.as_mut()).is_ready());
     }
 
+    #[test]
+    fn a_stop_wins_over_a_restart_until_the_restart_is_sealed() {
+        // Stop, then restart: stays a stop.
+        let signal = ShutdownSignal::default();
+        signal.request();
+        assert!(!signal.request_restart());
+        assert!(!signal.is_update());
+        // Restart, then stop before the handover decision: a stop.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_restart());
+        assert!(signal.is_requested());
+        signal.request();
+        assert!(!signal.seal_update());
+        assert!(!signal.is_update());
+        // Restart sealed at the handover decision, then stop: still a restart.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_restart());
+        assert!(signal.is_manual_restart());
+        assert!(signal.seal_update());
+        signal.request();
+        assert!(signal.is_update());
+        assert!(signal.is_manual_restart());
+        // A verified update is sealed from the start.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_update());
+        assert!(!signal.is_manual_restart());
+        signal.request();
+        assert!(signal.is_update());
+        assert!(signal.request_restart());
+        // A verified update takes over a pending restart.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_restart());
+        assert!(signal.request_update());
+        signal.request();
+        assert!(signal.is_update());
+    }
+
+    #[test]
+    fn a_verified_update_does_not_override_a_stop() {
+        let signal = ShutdownSignal::default();
+        signal.request();
+        assert!(!start_verified_update(&signal));
+        assert!(!signal.is_update());
+        let signal = ShutdownSignal::default();
+        assert!(start_verified_update(&signal));
+        assert!(signal.is_update());
+    }
+
     #[tokio::test]
     async fn transport_loss_signal_latches_and_wakes_registered_waiters() {
         let signal = TransportLossSignal::default();
@@ -7357,7 +7540,20 @@ mod tests {
             resource_policy: None,
             op: Some(v1::control_request::Op::OpStart(v1::OpStart {
                 op: Some(v1::op_start::Op::Exec(v1::ExecRequest {
-                    command: vec!["touch renewal-started; sleep 1; printf renewed".into()],
+                    // Windows runs shell commands through cmd.exe, which has
+                    // no `;` separator: there `touch` would get the rest of
+                    // the line as file names and the marker never appear.
+                    // `printf` is not part of Windows; the cmd.exe builtin
+                    // `set /p` prints its prompt without a newline. It ends
+                    // with errorlevel 1 when its input is empty, hence the
+                    // `exit /b 0`, written right after the text so no space
+                    // joins the output.
+                    command: vec![if cfg!(windows) {
+                        "echo started> renewal-started && ping -n 2 127.0.0.1 > nul && (<nul set /p =renewed& exit /b 0)"
+                    } else {
+                        "touch renewal-started; sleep 1; printf renewed"
+                    }
+                    .into()],
                     shell: true,
                     ..Default::default()
                 })),
@@ -9116,6 +9312,7 @@ mod tests {
                 relay_url: "http://127.0.0.1:9".to_string(),
                 relay_token: String::new(),
                 update_pubkey: String::new(),
+                control_verification_keys: Vec::new(),
                 consented_whole_machine: true,
                 consented_screen_control: false,
                 update_channel: "stable".to_string(),

@@ -6,10 +6,8 @@ import {
   addSessionSystemUpdateWithSourceMutation,
   claimPendingSessionSystemUpdateOutbox,
   claimPendingSessionWorkflowWakes,
-  repairPendingChildTerminalResultWakes,
-  type ChildTerminalWakeRepairCursor,
-  repairMissingQuiescenceReceiptWakes,
-  type QuiescenceReceiptWakeRepairCursor,
+  reconcileSessionWork,
+  type SessionWorkReconcileCursor,
   childFailedTurnDedupeKey,
   childRequiresActionDedupeKey,
   getSessionSystemUpdateOutboxByDedupeKey,
@@ -26,6 +24,7 @@ import {
 } from "@opengeni/db";
 import { requireSessionEventDurableFanoutCapability, type EventBus } from "@opengeni/events";
 import type { ActivityServices, WakeSessionWorkflowSignal } from "./types";
+import { resolveWorkerShutdownTiming } from "../worker-shutdown";
 import { errorMessage } from "@opengeni/contracts/values";
 
 export type NotifyServices = {
@@ -45,12 +44,10 @@ export type ReconcileSessionWorkflowWakeOverrides = Partial<{
 }>;
 
 export type RepairSessionWorkflowWakeOverrides = Partial<{
-  repairPendingChildTerminalResultWakes: typeof repairPendingChildTerminalResultWakes;
-  repairMissingQuiescenceReceiptWakes: typeof repairMissingQuiescenceReceiptWakes;
+  reconcileSessionWork: typeof reconcileSessionWork;
 }>;
 
-const childTerminalRepairCursors = new WeakMap<Database, ChildTerminalWakeRepairCursor>();
-const quiescenceRepairCursors = new WeakMap<Database, QuiescenceReceiptWakeRepairCursor>();
+const sessionWorkCursors = new WeakMap<Database, SessionWorkReconcileCursor>();
 
 export type ReconcileAutomaticSessionTitleFanoutOverrides = Partial<{
   claimAutomaticSessionTitleFanout: typeof claimAutomaticSessionTitleFanout;
@@ -290,6 +287,8 @@ export async function reconcileAutomaticSessionTitleFanout(
   svc: NotifyServices,
   limit = 100,
   overrides: ReconcileAutomaticSessionTitleFanoutOverrides = {},
+  /** Called before each delivery; may throw to stop a cancelled attempt. */
+  progress: (stage: string) => void = () => undefined,
 ): Promise<{ claimed: number; delivered: number; failed: number }> {
   requireSessionEventDurableFanoutCapability(svc.bus);
   const claim = overrides.claimAutomaticSessionTitleFanout ?? claimAutomaticSessionTitleFanout;
@@ -305,6 +304,8 @@ export async function reconcileAutomaticSessionTitleFanout(
     for (;;) {
       const row = queue.shift();
       if (!row) return;
+      // Outside the per-row catch, so a cancelled attempt stops here.
+      progress("title-fanout");
       try {
         if (svc.bus.isConnected?.() === false) {
           throw new Error("session event bus is disconnected");
@@ -348,58 +349,43 @@ export type WorkflowWakeReconciliationResult = {
 };
 
 /**
- * Register durable wakes that a producer committed work for but never woke:
- * pending child results on an idle parent, and recovering sessions still
- * owed a physical-quiescence receipt. Registration is idempotent and lock
- * fenced, writes only when it finds a real repair, and never delivers. The
+ * Wake sessions that have work but no wake: the one session-work reconciler
+ * (`reconcileSessionWork`, over the one definition `sessionHasWork`).
+ * Registration is idempotent and lock fenced, writes only when it finds a
+ * session with work and no pending or recent wake, and never delivers. The
  * worker runs this on an independent maintenance cadence. Discovery must not
  * stand between an already committed wake and its delivery.
  */
 export async function repairMissedSessionWorkflowWakes(
-  svc: Pick<NotifyServices, "db" | "observability">,
+  svc: Pick<NotifyServices, "db" | "observability" | "settings">,
   limit = 100,
   overrides: RepairSessionWorkflowWakeOverrides = {},
 ): Promise<void> {
-  const repairChildren =
-    overrides.repairPendingChildTerminalResultWakes ?? repairPendingChildTerminalResultWakes;
-  const inventory = await repairChildren(
-    svc.db,
-    limit,
-    childTerminalRepairCursors.get(svc.db) ?? null,
-  );
-  if (inventory.cursor) childTerminalRepairCursors.set(svc.db, inventory.cursor);
-  else childTerminalRepairCursors.delete(svc.db);
-  if (inventory.failed > 0) {
-    svc.observability.error("Pending child-result wake repair failed", {
-      examined: inventory.examined,
-      registered: inventory.registered,
-      failed: inventory.failed,
-    });
-  }
-  const repairQuiescence =
-    overrides.repairMissingQuiescenceReceiptWakes ?? repairMissingQuiescenceReceiptWakes;
-  // Repair discovery must never block delivery of already-pending wakes.
+  const reconcile = overrides.reconcileSessionWork ?? reconcileSessionWork;
+  // Reconciliation must never block delivery of already-pending wakes.
   try {
-    const quiescenceInventory = await repairQuiescence(
+    const inventory = await reconcile(
       svc.db,
       limit,
-      quiescenceRepairCursors.get(svc.db) ?? null,
+      sessionWorkCursors.get(svc.db) ?? null,
+      // The same deadline the reconciliation applies to a dead worker's requests.
+      {
+        workerProcessExitDeadlineMs: resolveWorkerShutdownTiming("turn", svc.settings)
+          .processExitDeadlineMs,
+      },
     );
-    if (quiescenceInventory.cursor) {
-      quiescenceRepairCursors.set(svc.db, quiescenceInventory.cursor);
-    } else {
-      quiescenceRepairCursors.delete(svc.db);
-    }
-    if (quiescenceInventory.failed > 0) {
-      svc.observability.error("Missing quiescence-receipt wake repair failed", {
-        examined: quiescenceInventory.examined,
-        registered: quiescenceInventory.registered,
-        failed: quiescenceInventory.failed,
+    if (inventory.cursor) sessionWorkCursors.set(svc.db, inventory.cursor);
+    else sessionWorkCursors.delete(svc.db);
+    if (inventory.failed > 0) {
+      svc.observability.error("Session work reconciliation failed", {
+        examined: inventory.examined,
+        registered: inventory.registered,
+        failed: inventory.failed,
       });
       // Content-free per row: class name and SQLSTATE only, never IDs or the
       // error message, which can quote row values.
-      for (const failure of quiescenceInventory.failures) {
-        svc.observability.error("Missing quiescence-receipt wake repair row failed", {
+      for (const failure of inventory.failures) {
+        svc.observability.error("Session work reconciliation row failed", {
           errorName: failure.errorName,
           sqlState: failure.sqlState,
           sqlStateClass: failure.sqlStateClass,
@@ -407,9 +393,7 @@ export async function repairMissedSessionWorkflowWakes(
       }
     }
   } catch (error) {
-    svc.observability.error("Missing quiescence-receipt wake repair failed", {
-      error,
-    });
+    svc.observability.error("Session work reconciliation failed", { error });
   }
 }
 

@@ -61,6 +61,7 @@ const ASSERTION_STUB_SETTINGS = {
   modalAppName: "opengeni-sandbox",
   modalTimeoutSeconds: 900,
   sandboxResourceClass: "standard",
+  sandboxSize: "standard",
   modalSandboxCpuLimit: 16,
   modalSandboxMemoryLimitMiB: 32_768,
   modalUnpaidSandboxCpuLimit: 2,
@@ -88,7 +89,6 @@ const ASSERTION_STUB_SETTINGS = {
   enrollmentSigningSecret: "stub-enrollment-signing-secret-0123456789",
   sandboxSelfhostedEnabled: true,
   selfhostedNatsUrl: "nats://nats.example.test:4222",
-  agentOpStreamEnabled: true,
 } as unknown as Settings;
 
 /**

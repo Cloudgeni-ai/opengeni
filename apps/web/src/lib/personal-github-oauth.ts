@@ -1,4 +1,7 @@
-import { PERSONAL_GITHUB_SETUP_QUERY_VALUE } from "@opengeni/contracts/personal-github";
+import {
+  PERSONAL_GITHUB_ACCESS_QUERY_KEY,
+  PERSONAL_GITHUB_SETUP_QUERY_VALUE,
+} from "@opengeni/contracts/personal-github";
 
 export type PersonalGitHubOAuthReturn = {
   outcome: "success" | "error";
@@ -48,14 +51,19 @@ export function takePersonalGitHubRepositoryChooser(
 
 /**
  * The `github=personal` deep link (see `personalGitHubSetupPath`): whether it
- * is present, and the search string without it.
+ * is present, whether it offers allowing workflow changes
+ * (`personalGitHubWorkflowAccessPath`), and the search string without them.
  */
-export function personalGitHubSetupLink(search: string): { cleanedSearch: string } | null {
+export function personalGitHubSetupLink(
+  search: string,
+): { cleanedSearch: string; workflow: boolean } | null {
   const params = new URLSearchParams(search);
   if (params.get("github") !== PERSONAL_GITHUB_SETUP_QUERY_VALUE) return null;
+  const workflow = params.get(PERSONAL_GITHUB_ACCESS_QUERY_KEY) === "workflow";
   params.delete("github");
+  params.delete(PERSONAL_GITHUB_ACCESS_QUERY_KEY);
   const cleaned = params.toString();
-  return { cleanedSearch: cleaned ? `?${cleaned}` : "" };
+  return { cleanedSearch: cleaned ? `?${cleaned}` : "", workflow };
 }
 
 export function personalGitHubOAuthReturn(search: string): PersonalGitHubOAuthReturn | null {
@@ -78,6 +86,8 @@ export function personalGitHubOAuthFailureMessage(reason: string | null): string
       return "GitHub didn't approve the connection.";
     case "account_mismatch":
       return "Reconnect with the same GitHub account, or disconnect it first.";
+    case "browser_mismatch":
+      return "This GitHub sign-in was started in another browser or by another person. Start again here.";
     case "not_authorized":
       return "Your Opengeni access changed. Sign in again and retry.";
     case "client_changed":
@@ -85,7 +95,7 @@ export function personalGitHubOAuthFailureMessage(reason: string | null): string
     case "disabled":
       return "Personal GitHub sign-in is unavailable for this deployment.";
     case "scope_not_granted":
-      return "GitHub did not grant the required repository access.";
+      return "GitHub did not grant the access Opengeni asked for.";
     case "identity_failed":
     case "token_exchange_failed":
       return "GitHub could not verify this account. Try again.";

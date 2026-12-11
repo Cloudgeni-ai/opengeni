@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assertOrganizationAdministrationAuthority } from "./organization-administration-directory";
 import {
   CLAUDE_DEFAULT_CONNECTION_MODEL_IDS,
   environmentsEncryptionKeyBytes,
@@ -17,9 +18,17 @@ import {
 import { decryptEnvironmentValue } from "./environment-crypto";
 import { defaultModelRequestHash } from "./model-catalog";
 import * as schema from "./schema";
-import type { ConnectedModelListPricing, OrganizationModelProviderAuthMethod } from "./schema";
+import type {
+  ConnectedModelAzureDeployment,
+  ConnectedModelListPricing,
+  OrganizationModelProviderAuthMethod,
+} from "./schema";
 
-export type { ConnectedModelListPricing, OrganizationModelProviderAuthMethod } from "./schema";
+export type {
+  ConnectedModelAzureDeployment,
+  ConnectedModelListPricing,
+  OrganizationModelProviderAuthMethod,
+} from "./schema";
 
 /** Providers whose organization key runs models, with custom models to choose. */
 export type OrganizationModelCatalogProviderKind =
@@ -32,6 +41,8 @@ export type OrganizationModelCatalogProviderKind =
   | "azure_openai";
 /** Every organization provider key, including ElevenLabs for realtime voice. */
 export type OrganizationModelProviderKind = OrganizationModelCatalogProviderKind | "elevenlabs";
+/** What a custom model serves: chat (agents, chat completions) or embeddings. */
+export type OrganizationCustomModelKind = "chat" | "embedding";
 export type OrganizationModelProviderConnection = {
   providerKind: OrganizationModelProviderKind;
   status: "active" | "revoked";
@@ -129,6 +140,16 @@ export type OrganizationModelProviderCustomModel = {
   listPricingModelId: string | null;
   /** OpenAI and Azure OpenAI only: the administrator's own list rate. */
   listPricing: ConnectedModelListPricing | null;
+  /**
+   * Azure OpenAI deployments priced from `listPricingModelId` only: how the
+   * deployment is deployed, which sets its rate. Null means Global Standard.
+   */
+  listPricingAzureDeployment: ConnectedModelAzureDeployment | null;
+  /**
+   * `chat` for a model agents and chat completions use; `embedding` (OpenAI
+   * and Azure OpenAI only) for a model that only serves the embeddings endpoint.
+   */
+  kind: OrganizationCustomModelKind;
   version: number;
   retiredAt: Date | null;
   createdAt: Date;
@@ -140,7 +161,7 @@ export type OrganizationModelProviderCustomModel = {
  * from (an Azure deployment's base model), its own rate, or unknown (null).
  */
 export type ConnectedModelListPrice =
-  | { basis: "model"; modelId: string }
+  | { basis: "model"; modelId: string; azureDeployment?: ConnectedModelAzureDeployment | undefined }
   | { basis: "custom"; pricing: ConnectedModelListPricing }
   | null;
 
@@ -148,10 +169,12 @@ export type ConnectedModelListPrice =
 export function connectedModelListPriceColumns(price: ConnectedModelListPrice): {
   priceBasisModelId: string | null;
   listPricing: ConnectedModelListPricing | null;
+  priceBasisAzureDeployment: ConnectedModelAzureDeployment | null;
 } {
   return {
     priceBasisModelId: price?.basis === "model" ? price.modelId : null,
     listPricing: price?.basis === "custom" ? price.pricing : null,
+    priceBasisAzureDeployment: price?.basis === "model" ? (price.azureDeployment ?? null) : null,
   };
 }
 
@@ -210,11 +233,11 @@ export async function withOrganizationProviderAdministrator<T>(
     { accountId: input.organizationId, workspaceId: null },
     async (scopedDb) => {
       await setSubjectRlsContext(scopedDb, input.actorSubjectId);
-      await scopedDb.execute(sql`
-        select get_organization_administration_overview(
-          ${input.organizationId}::uuid, ${input.actorSubjectId}
-        )
-      `);
+      await assertOrganizationAdministrationAuthority(
+        scopedDb,
+        input.organizationId,
+        input.actorSubjectId,
+      );
       return await use(scopedDb);
     },
   );
@@ -284,6 +307,8 @@ export function mapOrganizationModelProviderCustomModel(
     label: row.label,
     listPricingModelId: row.priceBasisModelId,
     listPricing: row.listPricing,
+    listPricingAzureDeployment: row.priceBasisModelId ? row.priceBasisAzureDeployment : null,
+    kind: row.kind,
     version: row.version,
     retiredAt: row.retiredAt,
     createdAt: row.createdAt,
@@ -1044,6 +1069,8 @@ export async function createOrganizationModelProviderCustomModel(
     providerKind: OrganizationModelCatalogProviderKind;
     upstreamModelId: string;
     label?: string;
+    /** Defaults to `chat`; `embedding` is accepted for OpenAI and Azure OpenAI only. */
+    kind?: OrganizationCustomModelKind;
     operationId: string;
     /**
      * OpenAI and Azure OpenAI only: the price the server detected while
@@ -1060,6 +1087,8 @@ export async function createOrganizationModelProviderCustomModel(
     const requestHash = digest({
       upstreamModelId: input.upstreamModelId,
       label: input.label ?? null,
+      // Present only for embedding models, so every chat model keeps its hash.
+      ...(input.kind === "embedding" ? { kind: "embedding" } : {}),
     });
     const [replay] = await scopedDb
       .select()
@@ -1113,6 +1142,7 @@ export async function createOrganizationModelProviderCustomModel(
         providerKind: input.providerKind,
         upstreamModelId: input.upstreamModelId,
         label: input.label ?? null,
+        kind: input.kind ?? "chat",
         ...(input.listPrice !== undefined &&
         (input.providerKind === "openai" || input.providerKind === "azure_openai")
           ? connectedModelListPriceColumns(input.listPrice)
@@ -1229,6 +1259,8 @@ export async function setOrganizationCustomModelListPriceInScope(
   const columns = connectedModelListPriceColumns(input.price);
   const unchanged =
     current.priceBasisModelId === columns.priceBasisModelId &&
+    (current.priceBasisModelId ? current.priceBasisAzureDeployment : null) ===
+      columns.priceBasisAzureDeployment &&
     sameListPricing(current.listPricing, columns.listPricing);
   if (current.version === input.expectedVersion + 1 && unchanged) return current;
   if (current.version !== input.expectedVersion) throw new OrganizationModelProviderConflictError();

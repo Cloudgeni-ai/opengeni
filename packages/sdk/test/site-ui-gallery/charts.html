@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Model benchmark</title>
+    <link rel="stylesheet" href="/__opengeni/ui.css" />
+    <script src="/__opengeni/charts.js"></script>
+  </head>
+  <body class="og-app">
+    <main class="og-page og-page-wide og-stack" style="gap: 28px">
+      <header>
+        <h1 class="og-title">
+          Coding agent benchmark: score against cost per task across eleven models and three
+          harnesses
+        </h1>
+        <p class="og-muted">Example benchmark, 89 tasks · interim, 61 of 89 tasks finished</p>
+      </header>
+      <div id="kpis"></div>
+      <section>
+        <h2 class="og-heading">Agent A scores higher at a lower cost</h2>
+        <div id="scatter"></div>
+      </section>
+      <div class="og-grid">
+        <section>
+          <h2 class="og-heading">Pass rate by week</h2>
+          <div id="weekly"></div>
+        </section>
+        <section>
+          <h2 class="og-heading">Score by category, with 95% intervals</h2>
+          <div id="categories"></div>
+        </section>
+      </div>
+      <section>
+        <h2 class="og-heading">Cost per task by harness</h2>
+        <div id="multi"></div>
+      </section>
+      <section>
+        <h2 class="og-heading">Failures this week</h2>
+        <div id="failures"></div>
+      </section>
+    </main>
+    <script>
+      og.kpis("#kpis", [
+        {
+          label: "Score",
+          value: 61.8,
+          format: "pct",
+          delta: 4.2,
+          deltaUnit: "pp",
+          deltaLabel: "vs Agent B",
+          highlight: true,
+        },
+        {
+          label: "Cost per task",
+          value: 0.84,
+          format: "money",
+          delta: -18,
+          better: "lower",
+          deltaLabel: "vs Agent B",
+        },
+      ]);
+      const models = [
+        ["Agent A · large, high effort", 0.84, 61.8, "Agent A"],
+        ["Agent A · large", 0.52, 57.1, "Agent A"],
+        ["Agent A · medium", 0.31, 49.0, "Agent A"],
+        ["Agent B · large, high effort", 1.02, 57.6, "Agent B"],
+        ["Agent B · large", 0.61, 53.9, "Agent B"],
+        ["Agent B · mini", 0.12, 38.2, "Agent B"],
+        ["Agent C · large", 1.88, 59.4, "Agent C"],
+        ["Agent C · medium", 0.71, 52.3, "Agent C"],
+        ["Agent C · small", 0.2, 36.1, "Agent C"],
+        ["Other agent 1", 0.44, 41.0, "Other"],
+        ["Other agent 2", 0.39, 40.2, "Other"],
+      ].map(([name, cost, score, harness]) => ({
+        name,
+        cost,
+        score,
+        harness,
+        lo: score - 4,
+        hi: score + 4,
+      }));
+      og.scatter("#scatter", {
+        data: models,
+        x: "cost",
+        y: "score",
+        label: "name",
+        group: "harness",
+        xFormat: "money",
+        yFormat: "pct",
+        xLabel: "Cost per task",
+        yLabel: "Score",
+        better: { x: "lower", y: "higher" },
+        highlight: "Agent A",
+      });
+      og.line("#weekly", {
+        data: Array.from({ length: 26 }, (_, i) => ({
+          week:
+            "2026-" +
+            String(1 + Math.floor(i / 4)).padStart(2, "0") +
+            "-" +
+            String(1 + (i % 4) * 7).padStart(2, "0"),
+          rate: 40 + i * 0.8 + (i % 3) * 1.5,
+        })),
+        x: "week",
+        y: "rate",
+        format: "pct",
+        area: true,
+      });
+      og.bars("#categories", {
+        data: [
+          { cat: "Debugging", score: 71, lo: 63, hi: 79 },
+          { cat: "Data science", score: 64, lo: 54, hi: 74 },
+          { cat: "System administration and networking", score: 58, lo: 50, hi: 66 },
+          { cat: "Security", score: 49, lo: 37, hi: 61 },
+          { cat: "Games", score: null },
+        ],
+        label: "cat",
+        value: "score",
+        format: "pct",
+        ci: ["lo", "hi"],
+      });
+      og.bars("#multi", {
+        data: [
+          { size: "Small tasks", opengeni: 0.21, codex: 0.29, claude: 0.44 },
+          { size: "Medium tasks", opengeni: 0.66, codex: 0.81, claude: 1.2 },
+          { size: "Large tasks", opengeni: 1.9, codex: 2.4, claude: 3.9 },
+        ],
+        label: "size",
+        series: [
+          { key: "opengeni", label: "Agent A" },
+          { key: "codex", label: "Agent B" },
+          { key: "claude", label: "Agent C" },
+        ],
+        format: "money",
+      });
+      og.table("#failures", {
+        rows: [],
+        columns: [
+          { key: "task", label: "Task" },
+          { key: "reason", label: "Reason" },
+        ],
+        empty: "No failures this week",
+      });
+    </script>
+  </body>
+</html>

@@ -147,6 +147,14 @@ export type UseVoiceInputResult = {
   savedTranscript: string | null;
   /** The microphone's level from 0 to 1 while recording, when the recorder meters it. */
   level: () => number | null;
+  /**
+   * While recording: the microphone has sent no sound at all, even after the
+   * recorder opened it again (muted, switched off, or a headset whose
+   * microphone link never came up). Its name is `microphoneLabel`.
+   */
+  microphoneSilent: boolean;
+  /** The microphone being recorded, as the device names it; null when unknown. */
+  microphoneLabel: string | null;
   start: () => Promise<boolean>;
   /** Stop capture, then transcribe into the draft. */
   stop: () => void;
@@ -252,6 +260,8 @@ type Dictation = {
   text: string | null;
   /** Only for a Stop observed on this page, never a recovered recording. */
   stoppedAtMs?: number;
+  /** The microphone sent no sound at all up to Stop. */
+  noSound?: boolean;
 };
 
 async function reportDictationTimings(
@@ -300,6 +310,9 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const [recordingStartedAt, setRecordingStartedAt] = useState<number | null>(null);
   const [savedTranscript, setSavedTranscript] = useState<string | null>(null);
   const [held, setHeld] = useState(false);
+  const [microphoneSilent, setMicrophoneSilent] = useState(false);
+  const [microphoneLabel, setMicrophoneLabel] = useState<string | null>(null);
+  const microphoneSilentRef = useRef(false);
   const errorRef = useRef<string | null>(null);
   errorRef.current = error;
 
@@ -402,6 +415,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     setRecordingStartedAt(null);
     setSavedTranscript(null);
     setHeld(false);
+    microphoneSilentRef.current = false;
+    setMicrophoneSilent(false);
   }, []);
 
   /**
@@ -574,17 +589,26 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
         if (insert && text.trim()) rememberTaken(dictation.recordingId);
         return;
       }
-      if (insert && text.trim()) insertText(text);
+      const heard = text.trim().length > 0;
+      if (insert && heard) insertText(text);
       if (timing) {
         const stopToComposerMs =
-          insert && text.trim() ? performance.now() - timing.stoppedAtMs : undefined;
+          insert && heard ? performance.now() - timing.stoppedAtMs : undefined;
         void reportDictationTimings(client, workspace, dictation.recordingId, {
           transcriptWaitMs: timing.transcriptWaitMs,
           stopToTranscriptMs: timing.stopToTranscriptMs,
           stopToComposerMs,
+          ...(dictation.noSound !== undefined ? { microphoneSilent: dictation.noSound } : {}),
         });
       }
       settleIdle();
+      if (insert && !heard && dictation.stoppedAtMs !== undefined) {
+        // Said plainly rather than nothing happening: the microphone sent no
+        // sound, or it did and no words were in it.
+        setStatus("error");
+        setError(dictation.noSound ? "no_sound" : "no_speech");
+        return;
+      }
       void loadSaved(generation);
     },
     [insertText, loadSaved, settleIdle],
@@ -729,6 +753,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const finishCapture = useCallback(
     async (autoInsert: boolean) => {
       const stoppedAtMs = performance.now();
+      const silentAtStop = microphoneSilentRef.current;
       const generation = generationRef.current;
       clearStopTimer();
       const oneShot = oneShotRef.current;
@@ -782,7 +807,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       const versionId = uploader().finalized.get(id)?.transcript.id ?? null;
       if (dictation.autoInsert) setStatus("transcribing");
       else hold(dictation, "recovered");
-      await watch({ ...dictation, stoppedAtMs }, versionId, generation);
+      await watch({ ...dictation, stoppedAtMs, noSound: silentAtStop }, versionId, generation);
     },
     [finishOneShot, giveAudio, hold, settleIdle, uploader, watch],
   );
@@ -881,6 +906,18 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
           audioCopies.current.set(snapshot.recordingId, { mimeType: null, parts: [] });
         }
         setDurationSeconds(snapshot.elapsedMilliseconds / 1_000);
+        const microphone = snapshot.tracks.find((track) => track.source === "microphone");
+        const silent = snapshot.state === "recording" && Boolean(microphone?.silent);
+        if (silent !== microphoneSilentRef.current) {
+          microphoneSilentRef.current = silent;
+          setMicrophoneSilent(silent);
+        }
+        setMicrophoneLabel(microphone?.label || null);
+        // The recorder may have opened the microphone again by itself; the
+        // waveform follows the input it records from now.
+        if (snapshot.state === "recording" && statusRef.current === "recording" && microphone) {
+          setStream(recorder.inputStream?.(microphone.trackNumber) ?? null);
+        }
         // The server refused the dictation (voice input turned off, no credits).
         if (snapshot.state === "recording" && snapshot.upload?.failed) {
           const code = voiceInputCode(snapshot.upload.failed.code);
@@ -1205,6 +1242,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     hasRecoverableRecording: held && status !== "recording",
     savedTranscript,
     level,
+    microphoneSilent: status === "recording" && microphoneSilent,
+    microphoneLabel,
     start,
     stop,
     retry,

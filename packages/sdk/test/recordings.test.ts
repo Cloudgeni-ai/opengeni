@@ -37,6 +37,8 @@ function fakeServer() {
     finalized: null as FinalizeRecordingRequest | null,
     deleted: false,
     capturing: true,
+    /** The server already ended the recording without this device (it went quiet too long). */
+    endedWithoutDevice: false,
     putFailures: 0,
     dropStorageOnce: false,
     refuse: null as null | { status: number; code: string },
@@ -132,6 +134,12 @@ function fakeServer() {
       request: FinalizeRecordingRequest,
     ) {
       state.calls.push("finalize");
+      if (state.endedWithoutDevice) {
+        throw Object.assign(new Error("already finalized"), {
+          status: 409,
+          details: { code: "already_finalized" },
+        });
+      }
       for (const track of request.tracks) {
         for (let chunk = 0; chunk < track.chunkCount; chunk += 1) {
           if (!reserved.get(key(track.trackNumber, chunk))?.uploaded) {
@@ -364,6 +372,20 @@ describe("RecordingUploader", () => {
     ]);
   });
 
+  test("a device back after the server ended its recording without it lets the recording go", async () => {
+    const server = fakeServer();
+    const store = createMemoryRecordingChunkStore();
+    const { uploader } = uploaderFor(server, store);
+    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    // Every piece reached the server, but the device went away before it finalized.
+    server.state.endedWithoutDevice = true;
+    const status = await uploader.finish(RECORDING);
+    expect(status.finalized).toBe(true);
+    expect(status.failed).toBeFalsy();
+    expect(await store.listChunks(RECORDING)).toEqual([]);
+  });
+
   test("resume() leaves a recording that is still being captured alone", async () => {
     const server = fakeServer();
     const store = createMemoryRecordingChunkStore();
@@ -402,6 +424,105 @@ describe("RecordingUploader", () => {
     expect(status.finalized).toBe(false);
     expect(status.failed?.code).toBe("forbidden");
     expect((await store.listChunks(RECORDING)).length).toBe(1);
+  });
+
+  test("storage refusing every upload is retried, never dropped, and a later page finishes it once storage accepts", async () => {
+    const server = fakeServer();
+    const store = createMemoryRecordingChunkStore();
+    // Storage turns this page away: an HTTP refusal, or a cross-origin
+    // refusal that reaches fetch as a TypeError, the way a dropped connection does.
+    let attempts = 0;
+    const refusing = (async () => {
+      attempts += 1;
+      if (attempts % 2 === 0) throw new TypeError("Failed to fetch");
+      return new Response(null, { status: 403 });
+    }) as unknown as typeof fetch;
+    let retries = 0;
+    let reachedRetries: () => void = () => {};
+    const enoughRetries = new Promise<void>((done) => (reachedRetries = done));
+    const earlier = new RecordingUploader({
+      client: server.client,
+      store,
+      fetch: refusing,
+      isCaptureActive: async () => false,
+      sleep: async () => {
+        retries += 1;
+        if (retries >= 6) {
+          reachedRetries();
+          await new Promise(() => {});
+        }
+      },
+    });
+    const seen: Array<{ error: string | null; online: boolean | undefined }> = [];
+    earlier.subscribe((status) =>
+      seen.push({ error: status.retryingAfterError, online: status.retryingWhileOnline }),
+    );
+    await earlier.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await earlier.addChunk(await testChunk(0, 0, "a"));
+    await earlier.addChunk(await testChunk(0, 1, "b"));
+    const stopping = new AbortController();
+    const finishing = earlier.finish(RECORDING, { signal: stopping.signal }).catch(() => null);
+    await enoughRetries;
+    stopping.abort();
+    await finishing;
+
+    // Still retrying, never failed, and both refusals count as online.
+    const status = earlier.status(RECORDING)!;
+    expect(status.failed).toBeNull();
+    expect(status.finalized).toBe(false);
+    const retried = seen.filter((entry) => entry.error !== null);
+    expect(retried.some((entry) => entry.error?.includes("HTTP 403"))).toBe(true);
+    expect(retried.some((entry) => entry.error === "Failed to fetch")).toBe(true);
+    expect(retried.every((entry) => entry.online === true)).toBe(true);
+    // Every chunk is still here, stopped, for a later page.
+    expect((await store.listChunks(RECORDING)).length).toBe(2);
+    expect((await store.getRecording(RECORDING))?.phase).toBe("stopped");
+    expect(server.stored.size).toBe(0);
+    earlier.dispose();
+
+    // The tab is closed and opened again after storage is fixed.
+    const { uploader } = uploaderFor(server, store);
+    expect(await uploader.resume()).toEqual([RECORDING]);
+    const finished = await uploader.finish(RECORDING);
+    expect(finished.finalized).toBe(true);
+    expect(server.state.finalized?.tracks).toEqual([
+      { trackNumber: 0, chunkCount: 2 },
+      { trackNumber: 1, chunkCount: 0 },
+    ]);
+    expect(await store.listRecordings()).toEqual([]);
+  });
+
+  test("an API that can't be reached at all reads as offline, not as a refused upload", async () => {
+    const server = fakeServer();
+    const unreachable = {
+      ...server.client,
+      createRecordingUploads: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    };
+    const store = createMemoryRecordingChunkStore();
+    let reachedRetry: () => void = () => {};
+    const retrying = new Promise<void>((done) => (reachedRetry = done));
+    const uploader = new RecordingUploader({
+      client: unreachable,
+      store,
+      fetch: server.fetchImpl,
+      isCaptureActive: async () => false,
+      sleep: async () => {
+        reachedRetry();
+        await new Promise(() => {});
+      },
+    });
+    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    const stopping = new AbortController();
+    const finishing = uploader.finish(RECORDING, { signal: stopping.signal }).catch(() => null);
+    await retrying;
+    stopping.abort();
+    await finishing;
+    expect(uploader.status(RECORDING)?.retryingAfterError).toBe("Failed to fetch");
+    expect(uploader.status(RECORDING)?.retryingWhileOnline).toBe(false);
+    uploader.dispose();
   });
 
   test("retry() finishes a failed upload once its cause is fixed, from the audio kept here", async () => {

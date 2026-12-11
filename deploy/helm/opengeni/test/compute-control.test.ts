@@ -189,6 +189,110 @@ describe("computeControl", () => {
     }
   });
 
+  test("reaches Google Cloud with no key through workload identity federation when asked", async () => {
+    const audience =
+      "//iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/compute-control/providers/kubernetes";
+    const federated = {
+      ...enabled,
+      computeControl: {
+        ...enabled.computeControl,
+        gcpFederation: {
+          enabled: true,
+          audience,
+          serviceAccount: "control@example.iam.gserviceaccount.com",
+        },
+      },
+    };
+    const manifests = await render(federated);
+    const config = find(manifests, "ConfigMap", "cc-opengeni-compute-control-gcp-federation");
+    expect(JSON.parse(config.data["credentials.json"])).toEqual({
+      type: "external_account",
+      audience,
+      subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+      token_url: "https://sts.googleapis.com/v1/token",
+      service_account_impersonation_url:
+        "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/control@example.iam.gserviceaccount.com:generateAccessToken",
+      credential_source: { file: "/var/run/compute-gcp/token", format: { type: "text" } },
+    });
+    const env = {
+      name: "GOOGLE_APPLICATION_CREDENTIALS",
+      value: "/var/run/compute-gcp/credentials.json",
+    };
+    const mount = { name: "gcp-federation", mountPath: "/var/run/compute-gcp", readOnly: true };
+    const service = find(manifests, "Deployment", "cc-opengeni-compute-control").spec.template.spec;
+    const sweep = find(manifests, "CronJob", "cc-opengeni-compute-control-sweep").spec.jobTemplate
+      .spec.template.spec;
+    for (const pod of [service, sweep]) {
+      expect(pod.containers[0].env).toContainEqual(env);
+      expect(pod.containers[0].volumeMounts).toContainEqual(mount);
+      const volume = pod.volumes.find((v: { name: string }) => v.name === "gcp-federation");
+      expect(volume.projected.sources).toEqual([
+        {
+          serviceAccountToken: {
+            audience: `https:${audience}`,
+            expirationSeconds: 3600,
+            path: "token",
+          },
+        },
+        {
+          configMap: {
+            name: "cc-opengeni-compute-control-gcp-federation",
+            items: [{ key: "credentials.json", path: "credentials.json" }],
+          },
+        },
+      ]);
+    }
+    // The federated principal's own roles: no account to impersonate.
+    const direct = await render({
+      ...federated,
+      computeControl: {
+        ...federated.computeControl,
+        gcpFederation: { enabled: true, audience },
+      },
+    });
+    const credentials = JSON.parse(
+      find(direct, "ConfigMap", "cc-opengeni-compute-control-gcp-federation").data[
+        "credentials.json"
+      ],
+    );
+    expect(credentials.service_account_impersonation_url).toBeUndefined();
+    // Turning it on rolls the pods; leaving it off changes nothing.
+    const settings = (m: Manifest[]) =>
+      find(m, "Deployment", "cc-opengeni-compute-control").spec.template.metadata.annotations[
+        "opengeni.ai/compute-control-settings"
+      ];
+    const off = await render(enabled);
+    expect(settings(manifests)).not.toBe(settings(off));
+    expect(off.some((m) => m.metadata.name.endsWith("gcp-federation"))).toBe(false);
+    const offPod = find(off, "Deployment", "cc-opengeni-compute-control").spec.template.spec;
+    expect(JSON.stringify(offPod)).not.toContain("GOOGLE_APPLICATION_CREDENTIALS");
+
+    for (const [gcpFederation, message] of [
+      [{ enabled: true }, "computeControl.gcpFederation.audience must be the pool provider"],
+      [
+        { enabled: true, audience: "https://sts.googleapis.com" },
+        "computeControl.gcpFederation.audience must be the pool provider",
+      ],
+    ] as const) {
+      const refused = await helmTemplate({
+        ...enabled,
+        computeControl: { ...enabled.computeControl, gcpFederation },
+      });
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr).toContain(message);
+    }
+    // A key named as well would take its place silently.
+    const both = await helmTemplate({
+      ...federated,
+      computeControl: {
+        ...federated.computeControl,
+        extraEnv: [{ name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/etc/compute/gcp/key.json" }],
+      },
+    });
+    expect(both.exitCode).not.toBe(0);
+    expect(both.stderr).toContain("remove it from computeControl.extraEnv");
+  });
+
   test("provisions on the upgrade that first enables it, under network policy", async () => {
     // An existing release with Postgres and network policy turns compute on:
     // the Job is applied with the release's other resources, among them the
@@ -493,6 +597,7 @@ describe("computeControl", () => {
         hostIdentity: {
           gcpProject: "example",
           gcpAccount: "hosts@example.iam.gserviceaccount.com",
+          gcpZones: ["europe-west1-b", "europe-west1-c"],
         },
       },
     });
@@ -501,6 +606,8 @@ describe("computeControl", () => {
     expect(args).toContain("--host-name=10.0.0.5");
     expect(args).toContain("--gce-project=example");
     expect(args).toContain("--gce-host-account=hosts@example.iam.gserviceaccount.com");
+    expect(args).toContain("--gce-host-zone=europe-west1-b");
+    expect(args).toContain("--gce-host-zone=europe-west1-c");
     for (const hostUrl of ["", "http://compute-control.example.com:8443", "https://x/path"]) {
       const refused = await helmTemplate({
         ...enabled,
@@ -575,6 +682,91 @@ describe("computeControl", () => {
     expect(
       fixed!.spec.template.spec.containers[0].args.some((a: string) => a.startsWith("--scale-")),
     ).toBe(false);
+  });
+
+  test("passes how long the group must have plenty before it shrinks only when set", async () => {
+    const group = "projects/p/zones/z/instanceGroupManagers/hosts";
+    const args = async (scaling: Record<string, unknown>) =>
+      find(
+        await render({
+          ...enabled,
+          computeControl: {
+            ...enabled.computeControl,
+            gcpGroup: group,
+            scaling: { hostMemoryMib: 26_438, ...scaling },
+          },
+        }),
+        "Deployment",
+        "cc-opengeni-compute-control",
+      ).spec.template.spec.containers[0].args as string[];
+
+    // Unset, the service's own default holds: the arguments are as before.
+    const unset = await args({});
+    expect(unset.filter((arg) => arg.startsWith("--scale-"))).toEqual([
+      "--scale-host-memory-mib=26438",
+      "--scale-min=1",
+      "--scale-max=10",
+    ]);
+    expect(await args({ shrinkAfterSeconds: null })).toEqual(unset);
+    expect(await args({ rotateAfterSeconds: null })).toEqual(unset);
+
+    expect(await args({ shrinkAfterSeconds: 7200 })).toContain("--scale-shrink-after-s=7200");
+    expect(await args({ shrinkAfterSeconds: "900" })).toContain("--scale-shrink-after-s=900");
+    expect(await args({ shrinkAfterSeconds: 0 })).toContain("--scale-shrink-after-s=0");
+    expect(await args({ rotateAfterSeconds: 1_209_600 })).toContain(
+      "--scale-rotate-after-s=1209600",
+    );
+    expect(await args({ rotateAfterSeconds: 0 })).toContain("--scale-rotate-after-s=0");
+    expect(await args({ rotateAfterSeconds: "86400" })).toContain("--scale-rotate-after-s=86400");
+
+    for (const setting of ["shrinkAfterSeconds", "rotateAfterSeconds"]) {
+      // A leading 0 would be read as octal ("08" as 0, never), and a
+      // number past ten digits would not fit.
+      for (const wrong of [-1, 1.5, "half an hour", "08", "0120", "99999999999", 1e11, 1e30]) {
+        const refused = await helmTemplate({
+          ...enabled,
+          computeControl: {
+            ...enabled.computeControl,
+            gcpGroup: group,
+            scaling: { hostMemoryMib: 26_438, [setting]: wrong },
+          },
+        });
+        expect(refused.exitCode).not.toBe(0);
+        expect(refused.stderr).toContain(
+          `computeControl.scaling.${setting} must be a whole number of seconds`,
+        );
+      }
+    }
+  });
+
+  test("lets the group shrink to its target only when asked", async () => {
+    const group = "projects/p/zones/z/instanceGroupManagers/hosts";
+    const values = (shrinkToTarget: unknown) => ({
+      ...enabled,
+      computeControl: {
+        ...enabled.computeControl,
+        gcpGroup: group,
+        scaling: { hostMemoryMib: 26_438, shrinkToTarget },
+      },
+    });
+    const args = async (shrinkToTarget: unknown) =>
+      find(await render(values(shrinkToTarget)), "Deployment", "cc-opengeni-compute-control").spec
+        .template.spec.containers[0].args as string[];
+
+    // Off by default: the arguments are as before.
+    const off = await args(false);
+    expect(off).not.toContain("--scale-shrink-to-target");
+    expect(await args(null)).toEqual(off);
+    const on = await args(true);
+    expect(on.filter((arg) => arg !== "--scale-shrink-to-target")).toEqual(off);
+    expect(on.filter((arg) => arg === "--scale-shrink-to-target")).toHaveLength(1);
+    for (const wrong of ["true", 1, "yes"]) {
+      const refused = await helmTemplate(values(wrong));
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr).toContain(
+        "computeControl.scaling.shrinkToTarget must be true or false",
+      );
+    }
   });
 
   test("serves its metrics to the scraper only, and passes its hosts' on when asked", async () => {

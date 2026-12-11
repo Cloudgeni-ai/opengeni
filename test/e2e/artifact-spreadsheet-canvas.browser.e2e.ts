@@ -66,9 +66,14 @@ describe("artifact spreadsheet retained canvas", () => {
       ],
       {
         cwd: `${repoRoot}/packages/react`,
+        // Probe the page the tests load, not "/": the demo index pulls in the
+        // whole demo app, and its newly found dependencies made Vite re-run its
+        // optimizer while the first test was importing the fixture ("Failed to
+        // fetch dynamically imported module"). The config now scans the index
+        // too; probing only what the tests use keeps the start light.
         ready: async () =>
           (
-            await fetch(baseUrl, {
+            await fetch(`${baseUrl}/artifact-spreadsheet-test.html`, {
               signal: AbortSignal.timeout(2_000),
             }).catch(() => null)
           )?.ok === true,

@@ -243,7 +243,7 @@ describe("browser e2e", () => {
       });
       expect(firstSendFailures).toEqual([]);
       await timeline.getByText("E2E HOLD ACTIVE", { exact: false }).waitFor({ timeout: 20_000 });
-      await page.getByRole("button", { name: "Pause this workstream" }).waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
 
       // Click at the first actionable frame of the optimistic→authoritative
       // queue-row handoff. The button must not lose the pointer gesture while
@@ -251,7 +251,7 @@ describe("browser e2e", () => {
       await submitSessionPrompt(page, composer, "E2E HOLD EARLIEST STEER", {
         waitForResponse: false,
       });
-      await queueChip.getByText(/^1 queued(?: prompt)?$/).waitFor();
+      await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
       await queueChip.click();
       const earliestSteerResponse = page.waitForResponse(
         (candidateResponse) =>
@@ -268,10 +268,10 @@ describe("browser e2e", () => {
       );
 
       await submitSessionPrompt(page, composer, "E2E QUEUED FIRST");
-      await queueChip.getByText(/^1 queued(?: prompt)?$/).waitFor();
+      await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
       expect(await timeline.getByText("E2E QUEUED FIRST", { exact: true }).count()).toBe(0);
       await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND");
-      await queueChip.getByText(/^2 queued(?: prompts)?$/).waitFor();
+      await queueChip.getByText(/^2\squeued(?: prompts)?$/).waitFor();
       if ((await queueChip.getAttribute("aria-expanded")) !== "true") await queueChip.click();
       const queue = page.getByRole("list", { name: "Queued prompts" });
       const rows = queue.getByRole("listitem");
@@ -286,9 +286,9 @@ describe("browser e2e", () => {
 
       await page.getByRole("button", { name: "Edit queued prompt 2" }).click();
       await waitFor(async () => (await composer.inputValue()) === "E2E HOLD QUEUED SECOND");
-      await queueChip.getByText(/^1 queued(?: prompt)?$/).waitFor();
+      await queueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
       await submitSessionPrompt(page, composer, "E2E HOLD QUEUED SECOND EDITED");
-      await queueChip.getByText(/^2 queued(?: prompts)?$/).waitFor();
+      await queueChip.getByText(/^2\squeued(?: prompts)?$/).waitFor();
       await waitForQueuePrompts(page, apiPort, coordinates, [
         "E2E QUEUED FIRST",
         "E2E HOLD QUEUED SECOND EDITED",
@@ -299,7 +299,7 @@ describe("browser e2e", () => {
       expect(await page.getByRole("textbox", { name: "Message the agent" }).inputValue()).toBe("");
       await page
         .getByTestId("session-chrome-queue")
-        .getByText(/^2 queued(?: prompts)?$/)
+        .getByText(/^2\squeued(?: prompts)?$/)
         .waitFor();
       await waitForQueuePrompts(page, apiPort, coordinates, [
         "E2E QUEUED FIRST",
@@ -310,7 +310,7 @@ describe("browser e2e", () => {
         await reloadedQueueChip.click();
       }
       await page.getByRole("button", { name: "Remove queued prompt 1" }).click();
-      await reloadedQueueChip.getByText(/^1 queued(?: prompt)?$/).waitFor();
+      await reloadedQueueChip.getByText(/^1\squeued(?: prompt)?$/).waitFor();
       await waitForQueuePrompts(page, apiPort, coordinates, ["E2E HOLD QUEUED SECOND EDITED"]);
       expect(await page.getByTestId("session-timeline").getByText("E2E QUEUED FIRST").count()).toBe(
         0,
@@ -378,29 +378,29 @@ describe("browser e2e", () => {
         .waitFor({ timeout: 30_000 });
       await waitForSessionStatus(page, apiPort, coordinates, "idle");
 
-      // A committed Pause whose HTTP response is lost must still reconcile as
-      // Paused, without leaving the button spinning or surfacing a false error.
-      const controlPath = `/v1/workspaces/${coordinates.workspaceId}/sessions/${coordinates.sessionId}/control`;
-      let pauseCommitStatus: number | null = null;
-      await page.route(`**${controlPath}`, async (route) => {
-        if (route.request().method() !== "POST" || pauseCommitStatus !== null) {
-          return await route.continue();
-        }
-        const committed = await route.fetch();
-        pauseCommitStatus = committed.status();
-        await route.abort("connectionfailed");
-      });
-      await page.getByRole("button", { name: "Pause this workstream" }).click();
+      // The composer has no Pause button (Stop is the send button and
+      // cancels), so pause through the API; a paused chat's composer offers
+      // Resume.
+      const pauseStatus = await page.evaluate(
+        async ({ port, workspaceId, sessionId }) => {
+          const controlResponse = await fetch(
+            `http://127.0.0.1:${port}/v1/workspaces/${workspaceId}/sessions/${sessionId}/control`,
+            {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ action: "pause", clientEventId: crypto.randomUUID() }),
+              signal: AbortSignal.timeout(10_000),
+            },
+          );
+          return controlResponse.status;
+        },
+        { port: apiPort, workspaceId: coordinates.workspaceId, sessionId: coordinates.sessionId },
+      );
+      expect(pauseStatus).toBe(200);
+      await page.reload();
       await page.getByRole("button", { name: "Resume this workstream" }).waitFor({
         timeout: 20_000,
       });
-      await waitFor(() => pauseCommitStatus !== null, {
-        timeoutMs: 20_000,
-        describe: () => "the committed Pause response did not settle",
-      });
-      expect(pauseCommitStatus).toBe(200);
-      expect(await page.getByText("Pause requested", { exact: true }).count()).toBe(0);
-      await page.unroute(`**${controlPath}`);
 
       // A queued Send whose committed response is lost must appear once in the
       // durable queue, remain outside chat, and keep the durable draft empty.
@@ -418,7 +418,7 @@ describe("browser e2e", () => {
       });
       await page
         .getByTestId("session-chrome-queue")
-        .getByText(/^1 queued(?: prompt)?$/)
+        .getByText(/^1\squeued(?: prompt)?$/)
         .waitFor({ timeout: 20_000 });
       await waitFor(() => submitCommitStatus !== null, {
         timeoutMs: 20_000,
@@ -446,15 +446,18 @@ describe("browser e2e", () => {
       await secondPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
       await secondPage
         .getByTestId("session-chrome-queue")
-        .getByText(/^1 queued(?: prompt)?$/)
+        .getByText(/^1\squeued(?: prompt)?$/)
         .waitFor();
       const completedBeforeResume = await page
         .getByTestId("session-timeline")
         .getByText("E2E FAST COMPLETE", { exact: true })
         .count();
       await page.getByRole("button", { name: "Resume this workstream" }).click();
-      await page.getByRole("button", { name: "Pause this workstream" }).waitFor();
-      await secondPage.getByRole("button", { name: "Pause this workstream" }).waitFor({
+      await page.getByRole("button", { name: "Resume this workstream" }).waitFor({
+        state: "detached",
+      });
+      await secondPage.getByRole("button", { name: "Resume this workstream" }).waitFor({
+        state: "detached",
         timeout: 15_000,
       });
       for (const client of [page, secondPage]) {

@@ -192,7 +192,7 @@ describe("queue chip while Opengeni is updating", () => {
   test("a transient queue read failure does not ask for attention until it lasts", async () => {
     mounted = await renderComponent(<SessionChrome queue={queue({ error: unavailable() })} />);
     await flush(10);
-    expect(mounted.container.textContent).toContain("1 queued");
+    expect(mounted.container.textContent).toContain("1\u00a0queued");
     expect(mounted.container.textContent).not.toContain("needs attention");
     await flush(SERVICE_UPDATING_CALM_WINDOW_MS);
     expect(mounted.container.textContent).toContain("needs attention");
@@ -204,7 +204,7 @@ describe("queue chip while Opengeni is updating", () => {
     });
     mounted = await renderComponent(<SessionChrome queue={queue({ error })} />);
     await flush(30 * 60_000);
-    expect(mounted.container.textContent).toContain("1 queued");
+    expect(mounted.container.textContent).toContain("1\u00a0queued");
     expect(mounted.container.textContent).not.toContain("needs attention");
   });
 

@@ -444,6 +444,48 @@ function intervention(overrides: Partial<InteractionIntervention> = {}): Interac
   };
 }
 
+let controlFailureCount = 0;
+
+/** A connected machine's control-channel failure, as the API reports it. */
+function controlFailure(
+  status: number,
+  controlFailureCode: "timeout" | "stream",
+  retryable: boolean,
+): OpenGeniApiError {
+  controlFailureCount += 1;
+  return new OpenGeniApiError(
+    status,
+    JSON.stringify({
+      error: {
+        status,
+        code: "upstream_unavailable",
+        message: "The connected machine could not open the browser live view stream.",
+        retryable,
+        requestId: `browser-request-${controlFailureCount}`,
+        details: {
+          interactionLayer: "connected_machine",
+          interactionSurface: "browser",
+          controlFailureCode,
+          controlRequestId: `control-request-${controlFailureCount}`,
+        },
+      },
+    }),
+    { mutation: true },
+  );
+}
+
+/** The SDK's error for a request whose response never arrived. */
+function unconfirmedTransportFailure(): OpenGeniApiError {
+  return new OpenGeniApiError(0, "", {
+    code: "network_error",
+    retryable: true,
+    correlationId: "transport-request",
+    outcomeUnknown: true,
+    mutation: true,
+    displayMessage: "The request could not be confirmed — reconcile before retrying.",
+  });
+}
+
 function relayAttachment(targetId: string): BrowserSessionAttachment {
   return {
     browserSessionId: BROWSER_SESSION_ID,
@@ -3019,24 +3061,173 @@ describe("BrowserSession frame stream", () => {
       await flush(5);
       expect(hook.result.current.state).toBe("live");
 
-      // New streams that never send a frame end in a plain failure, not a
-      // frozen picture labelled live.
+      // New streams that never send a frame are never labelled live; the hook
+      // keeps opening new ones, each after a longer wait.
       for (const index of [1, 2]) {
         await pendingStall();
         await flush(1_200);
         expect(sockets).toHaveLength(index + 2);
         await dispatch(sockets[index + 1]!, "open");
-        expect(hook.result.current.state).not.toBe("error");
+        expect(hook.result.current.state).toBe("reconnecting");
       }
       await pendingStall();
-      expect(hook.result.current.state).toBe("error");
-      expect(hook.result.current.error?.message).toContain("stopped sending its picture");
+      expect(hook.result.current.state).toBe("reconnecting");
+      expect(hook.result.current.failure).toMatchObject({
+        kind: "stalled",
+        attempts: 3,
+        retrying: true,
+      });
       await flush(1_500);
-      expect(sockets).toHaveLength(4);
+      expect(sockets).toHaveLength(5);
     } finally {
       await hook.unmount();
       globalThis.setTimeout = originalSetTimeout;
       globalThis.clearTimeout = originalClearTimeout;
+    }
+  });
+
+  test("keeps retrying through a short outage of the browser's machine and recovers", async () => {
+    // What a struggling connected machine returns while its control channel
+    // is down: gateway timeouts, a stream the machine calls final, and
+    // transport failures whose outcome the client cannot confirm.
+    const outage = [
+      controlFailure(504, "timeout", true),
+      controlFailure(502, "stream", false),
+      controlFailure(504, "timeout", true),
+      unconfirmedTransportFailure(),
+      controlFailure(502, "stream", false),
+      unconfirmedTransportFailure(),
+    ];
+    const sockets: FakeBrowserSocket[] = [];
+    let attaches = 0;
+    const client = fakeClient({
+      attachBrowserSession: async (_workspaceId, _browserSessionId, request) => {
+        const failure = outage[attaches++];
+        if (failure) throw failure;
+        return attachment(request.targetId);
+      },
+    });
+    const hook = await renderHook(
+      () =>
+        useBrowserFrameStream({
+          client,
+          workspaceId: WORKSPACE_ID,
+          browserSessionId: BROWSER_SESSION_ID,
+          targetId: "target-1",
+          webSocketFactory: (url, protocols) => {
+            const socket = new FakeBrowserSocket(url, protocols);
+            sockets.push(socket);
+            return socket as unknown as BrowserFrameWebSocket;
+          },
+        }),
+      undefined,
+    );
+    try {
+      await flush(10);
+      expect(attaches).toBe(1);
+      expect(hook.result.current.state).toBe("reconnecting");
+      // Each wait is longer than the one before, and none gives up.
+      await flush(20_000);
+      expect(attaches).toBe(7);
+      // The failure stays until a picture proves the view is back.
+      expect(hook.result.current.failure).toMatchObject({
+        kind: "unreachable",
+        attempts: 6,
+        retrying: true,
+        reference: "transport-request",
+      });
+      expect(sockets).toHaveLength(1);
+      await dispatch(sockets[0]!, "open");
+      await dispatch(sockets[0]!, "message", { data: frameMessage("target-1", 1).buffer });
+      await flush(5);
+      expect(hook.result.current.state).toBe("live");
+      expect(hook.result.current.failure).toBeNull();
+      expect(hook.result.current.error).toBeNull();
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("tries again at once when the device comes back online", async () => {
+    let attaches = 0;
+    const client = fakeClient({
+      attachBrowserSession: async () => {
+        attaches += 1;
+        throw unconfirmedTransportFailure();
+      },
+    });
+    const hook = await renderHook(
+      () =>
+        useBrowserFrameStream({
+          client,
+          workspaceId: WORKSPACE_ID,
+          browserSessionId: BROWSER_SESSION_ID,
+          targetId: "target-1",
+          webSocketFactory: (url, protocols) =>
+            new FakeBrowserSocket(url, protocols) as unknown as BrowserFrameWebSocket,
+        }),
+      undefined,
+    );
+    try {
+      await flush(2_000);
+      const before = attaches;
+      expect(hook.result.current.failure?.retrying).toBe(true);
+      await actRun(() => {
+        window.dispatchEvent(new Event("online"));
+      });
+      expect(attaches).toBe(before + 1);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("stops retrying when the live view is refused", async () => {
+    let attaches = 0;
+    const client = fakeClient({
+      attachBrowserSession: async () => {
+        attaches += 1;
+        throw new OpenGeniApiError(
+          403,
+          JSON.stringify({
+            error: {
+              status: 403,
+              code: "forbidden",
+              message: "missing permission: browser:control",
+              retryable: false,
+              requestId: "refused-request",
+            },
+          }),
+          { mutation: true },
+        );
+      },
+    });
+    const hook = await renderHook(
+      () =>
+        useBrowserFrameStream({
+          client,
+          workspaceId: WORKSPACE_ID,
+          browserSessionId: BROWSER_SESSION_ID,
+          targetId: "target-1",
+          webSocketFactory: (url, protocols) =>
+            new FakeBrowserSocket(url, protocols) as unknown as BrowserFrameWebSocket,
+        }),
+      undefined,
+    );
+    try {
+      await flush(20_000);
+      expect(attaches).toBe(1);
+      expect(hook.result.current.state).toBe("error");
+      expect(hook.result.current.failure).toMatchObject({
+        kind: "refused",
+        retrying: false,
+        reference: "refused-request",
+      });
+      // A person can still ask again.
+      await actRun(() => hook.result.current.reconnect());
+      await flush(10);
+      expect(attaches).toBe(2);
+    } finally {
+      await hook.unmount();
     }
   });
 
@@ -3077,9 +3268,12 @@ describe("BrowserSession frame stream", () => {
     // Native frame hashing/decoding is real asynchronous work, not a logical timer.
     jest.useRealTimers();
     let socket: FakeBrowserSocket | null = null;
+    let attaches = 0;
     const client = fakeClient({
-      attachBrowserSession: async (_workspaceId, _browserSessionId, request) =>
-        relayAttachment(request.targetId),
+      attachBrowserSession: async (_workspaceId, _browserSessionId, request) => {
+        attaches += 1;
+        return relayAttachment(request.targetId);
+      },
     });
     const hook = await renderHook(
       () =>
@@ -3154,12 +3348,18 @@ describe("BrowserSession frame stream", () => {
     await flush(5);
     expect(hook.result.current.state).toBe("live");
     expect(hook.result.current.frame?.sequence).toBe(2);
-    // A producer that cannot continue must not leave the last picture marked live.
-    await dispatch(socket!, "message", { data: relayMessage(4, new Uint8Array()) });
+    // A producer that cannot continue must not leave the last picture marked
+    // live. A new attachment opens a new producer.
+    const ended = socket!;
+    await dispatch(ended, "message", { data: relayMessage(4, new Uint8Array()) });
     await flush(5);
-    expect(hook.result.current.state).toBe("error");
-    expect(hook.result.current.error?.message).toBe("Browser frame source ended.");
-    expect(socket!.closed).toBe(true);
+    expect(hook.result.current.state).toBe("reconnecting");
+    expect(hook.result.current.failure).toMatchObject({ kind: "ended", retrying: true });
+    expect(ended.closed).toBe(true);
+    expect(attaches).toBe(1);
+    await flush(400);
+    expect(attaches).toBe(2);
+    expect(socket).not.toBe(ended);
     await hook.unmount();
   });
 
@@ -3307,9 +3507,12 @@ describe("BrowserViewer", () => {
       const address = fixture.rendered.container.querySelector<HTMLInputElement>(
         "input[aria-label='Address']",
       )!;
+      // Unfocused, the address reads without its scheme; focused, it is the full URL.
+      expect(address.value).toBe("example.test/start");
+      await actRun(() => address.focus());
       const draft = address.value;
+      expect(draft).toBe("https://example.test/start");
       await actRun(() => {
-        address.focus();
         fixture.rendered.container
           .querySelector<HTMLButtonElement>("button[aria-label='Back']")!
           .click();
@@ -3443,7 +3646,8 @@ describe("BrowserViewer", () => {
     { controllerGeneration: "another-controller" },
     { browserSessionId: PEER_BROWSER_SESSION_ID },
     { targetGeneration: "another-target-generation" },
-    { documentGeneration: "another-document" },
+    // A picture of another document of the same tab is still that tab: its own
+    // document generation fences the action (see "keeps the last picture ...").
   ])("refuses history without a matching frame or observation: %j", async (mismatch) => {
     const canvas = mockBrowserCanvas();
     const fixture = await renderViewerInputFixture(undefined, false, false, async () => {
@@ -3548,7 +3752,10 @@ describe("BrowserViewer", () => {
         expect(fixture.rendered.container.textContent).toContain(
           state === "failed" ? "Browser input failed" : "Input result unknown",
         );
-        expect(fixture.rendered.container.textContent).toContain("Synthetic history failure");
+        expect(fixture.rendered.container.textContent).toContain(
+          "Inspect the page before continuing.",
+        );
+        expect(fixture.rendered.container.textContent).not.toContain("Synthetic history failure");
         expect(
           fixture.rendered.container
             .querySelector<HTMLButtonElement>("button[aria-label='Back']")!
@@ -3595,7 +3802,8 @@ describe("BrowserViewer", () => {
       );
       try {
         await flush(30);
-        expect(rendered.container.textContent).toContain("Browser target discovery timed out");
+        expect(rendered.container.textContent).toContain("The connection to the browser dropped.");
+        expect(rendered.container.textContent).not.toContain("Browser target discovery timed out");
         expect(rendered.container.textContent).not.toContain("Semantic browser");
         const retry = [...rendered.container.querySelectorAll("button")].find(
           (button) => button.textContent === "Reconnect",
@@ -3609,7 +3817,7 @@ describe("BrowserViewer", () => {
         expect(rendered.container.textContent).not.toContain("Browser target discovery timed out");
         expect(
           rendered.container.querySelector<HTMLInputElement>('input[aria-label="Address"]')?.value,
-        ).toBe(currentTarget.url);
+        ).toBe("opengeni.ai");
       } finally {
         await rendered.unmount();
       }
@@ -3824,6 +4032,32 @@ describe("BrowserViewer", () => {
     },
   );
 
+  test("a host's own empty screen keeps the host's toolbar actions", async () => {
+    const client = fakeClient({
+      listBrowserSessions: async () => ({ revision: 1, sessions: [] }),
+    });
+    const rendered = await renderComponent(
+      <BrowserViewer
+        client={client}
+        workspaceId={WORKSPACE_ID}
+        sessionId={SESSION_ID}
+        renderEmpty={() => <p>Custom empty viewer</p>}
+        toolbarEnd={<button type="button">Hide the browser</button>}
+      />,
+    );
+    try {
+      await flush(60);
+      expect(rendered.container.textContent).toContain("Custom empty viewer");
+      expect(
+        [...rendered.container.querySelectorAll("button")].some(
+          (button) => button.textContent === "Hide the browser",
+        ),
+      ).toBe(true);
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
   test("does not show a peer's loss or a loss older than the task's closed browser", async () => {
     const own = { ...browserSession(), lifecycle: "ended" as const };
     const old = {
@@ -3919,9 +4153,12 @@ describe("BrowserViewer", () => {
     );
   });
 
-  test("renders a typed connected-machine startup failure instead of a generic spinner", async () => {
+  test("keeps a struggling connected machine's live view calm, localized and retrying", async () => {
     const current = browserSession();
     const currentTarget = target();
+    let machineAnswers = false;
+    let attaches = 0;
+    const sockets: FakeBrowserSocket[] = [];
     const client = fakeClient({
       listBrowserSessions: async () => ({ revision: 1, sessions: [current] }),
       getBrowserSession: async () => current,
@@ -3931,7 +4168,10 @@ describe("BrowserViewer", () => {
         targets: [currentTarget],
       }),
       observeBrowserTarget: async () => observation(current.id, currentTarget),
-      attachBrowserSession: async () => {
+      heartbeatBrowserSession: async () => undefined as never,
+      attachBrowserSession: async (_workspaceId, _browserSessionId, request) => {
+        attaches += 1;
+        if (machineAnswers) return attachment(request.targetId);
         throw new OpenGeniApiError(
           502,
           JSON.stringify({
@@ -3954,16 +4194,48 @@ describe("BrowserViewer", () => {
       },
     });
     const rendered = await renderComponent(
-      <BrowserViewer client={client} workspaceId={WORKSPACE_ID} sessionId={SESSION_ID} />,
+      <BrowserViewer
+        client={client}
+        workspaceId={WORKSPACE_ID}
+        sessionId={SESSION_ID}
+        webSocketFactory={(url, protocols) => {
+          const socket = new FakeBrowserSocket(url, protocols);
+          sockets.push(socket);
+          return socket as unknown as BrowserFrameWebSocket;
+        }}
+      />,
     );
-    await flush(40);
+    try {
+      await flush(40);
+      // A first failure reads as reconnecting, not as an error.
+      expect(rendered.container.textContent).toContain("Reconnecting…");
+      expect(rendered.container.textContent).not.toContain("Live view disconnected");
 
-    expect(rendered.container.textContent).toContain("Live view disconnected");
-    expect(rendered.container.textContent).toContain(
-      "The connected machine could not open the browser live view stream.",
-    );
-    expect(rendered.container.textContent).toContain("Try again");
-    await rendered.unmount();
+      await flush(3_000);
+      const text = rendered.container.textContent ?? "";
+      expect(attaches).toBeGreaterThanOrEqual(4);
+      expect(text).toContain("Can't reach the browser");
+      expect(text).toContain("The computer running the browser couldn't open the live view.");
+      expect(text).toContain("Trying again automatically.");
+      expect(text).toContain("Reference outer-browser-request");
+      // Server and transport sentences are diagnostics, never shown.
+      expect(text).not.toContain("could not open the browser live view stream");
+      expect(text).not.toContain("API 502");
+
+      // The machine answers again: "Try now" connects without waiting.
+      machineAnswers = true;
+      const tryNow = [...rendered.container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Try now",
+      );
+      expect(tryNow).toBeDefined();
+      const before = attaches;
+      await actRun(() => tryNow!.click());
+      await flush(20);
+      expect(attaches).toBe(before + 1);
+      expect(sockets).toHaveLength(1);
+    } finally {
+      await rendered.unmount();
+    }
   });
 
   for (const placement of [
@@ -4619,8 +4891,11 @@ describe("BrowserViewer", () => {
       await actRun(() => form!.requestSubmit());
       await flush(5);
       expect(actions).toHaveLength(2);
-      expect(rendered.container.querySelector("canvas")?.className).toContain("invisible");
-      expect(rendered.container.textContent).toContain("Connecting");
+      // The page it left stays on screen, dimmed and busy, until the new page paints.
+      const left = rendered.container.querySelector("canvas")!;
+      expect(left.className).not.toContain("invisible");
+      expect(left.getAttribute("aria-busy")).toBe("true");
+      expect(left.className).toContain("pointer-events-none");
     } finally {
       canvasMock.restore();
       await rendered.unmount();
@@ -4667,8 +4942,19 @@ describe("BrowserViewer", () => {
       );
       await flush();
       await canvasMock.finishDecode(1);
-      expect(canvasMock.painted).toEqual([0]);
-      expect(fixture.canvas.className).toContain("invisible");
+      // The page being left may still paint, but it takes no more input.
+      expect(fixture.canvas.getAttribute("aria-busy")).toBe("true");
+      await actRun(() => {
+        for (const type of ["pointerdown", "pointerup"]) {
+          fixture.canvas.dispatchEvent(
+            new MouseEvent(type, { bubbles: true, button: 0, clientX: 25, clientY: 25 }),
+          );
+        }
+      });
+      await flush();
+      expect(fixture.actions.filter((request) => request.action.type === "pointer")).toHaveLength(
+        1,
+      );
     } finally {
       await fixture.rendered.unmount();
       canvasMock.restore();
@@ -4734,7 +5020,8 @@ describe("BrowserViewer", () => {
       )!;
       await actRun(() => reload.click());
       await flush();
-      expect(fixture.keyboard).not.toBe(initialKeyboard);
+      // A new page in the same tab keeps the viewport, so its keyboard keeps focus.
+      expect(fixture.keyboard).toBe(initialKeyboard);
       expect(document.activeElement === fixture.keyboard).toBe(true);
 
       const address = fixture.rendered.container.querySelector<HTMLInputElement>(
@@ -4862,7 +5149,77 @@ describe("BrowserViewer", () => {
         "Page controls remain available",
       );
       expect(fixture.keyboard.disabled).toBe(true);
-      expect(fixture.rendered.container.textContent).toContain("Browser control unavailable");
+      // The server's own sentence is a diagnostic; people read the viewer's words.
+      expect(fixture.rendered.container.textContent).not.toContain("Browser control unavailable");
+      expect(fixture.rendered.container.textContent).toContain("Trying again automatically.");
+    } finally {
+      await fixture.rendered.unmount();
+      canvasMock.restore();
+    }
+  });
+
+  test("a control error that stops retrying does not promise an automatic retry", async () => {
+    jest.useRealTimers();
+    const canvasMock = mockBrowserCanvas();
+    const fixture = await renderViewerInputFixture(async () => {
+      throw new OpenGeniApiError(
+        503,
+        JSON.stringify({
+          error: {
+            status: 503,
+            code: "upstream_unavailable",
+            message: "Browser control unavailable",
+            retryable: false,
+            requestId: "control-request",
+          },
+        }),
+      );
+    });
+    try {
+      await fixture.frame(1);
+      await actRun(() => {
+        fixture.keyboard.value = "a";
+        fixture.keyboard.dispatchEvent(new InputEvent("input", { bubbles: true, data: "a" }));
+      });
+      await flush(50);
+      await fixture.frame(2);
+      const text = fixture.rendered.container.textContent ?? "";
+      expect(text).toContain("Browser controls unavailable");
+      expect(text).not.toContain("Trying again automatically.");
+      expect(text).not.toContain("Browser control unavailable");
+    } finally {
+      await fixture.rendered.unmount();
+      canvasMock.restore();
+    }
+  });
+
+  test("a refused live view replaces the frozen picture with its reason and a retry", async () => {
+    jest.useRealTimers();
+    const canvasMock = mockBrowserCanvas();
+    let refuse = false;
+    const fixture = await renderViewerInputFixture(undefined, false, false, undefined, {
+      refuseAttach: () => refuse,
+    });
+    try {
+      await fixture.frame(1);
+      expect(fixture.canvas.className).not.toContain("invisible");
+      // The attachment goes stale and the server now refuses the live view for good.
+      refuse = true;
+      await fixture.frame(2, { controllerGeneration: "controller-stale" });
+      // The first automatic retry waits about 250 ms before it attaches again.
+      await actRun(() => new Promise((resolve) => setTimeout(resolve, 600)));
+      await flush(20);
+      const text = fixture.rendered.container.textContent ?? "";
+      expect(fixture.canvas.className).toContain("invisible");
+      expect(text).toContain("You don't have access to this browser's live view.");
+      expect(text).toContain("Reference refused-request");
+      expect(text).not.toContain("Trying again automatically.");
+      expect(text).not.toContain("missing permission");
+      expect(
+        [...fixture.rendered.container.querySelectorAll("button")].some((button) =>
+          /Try again|Reconnect/u.test(button.textContent ?? ""),
+        ),
+      ).toBe(true);
     } finally {
       await fixture.rendered.unmount();
       canvasMock.restore();
@@ -5469,7 +5826,7 @@ describe("BrowserViewer", () => {
       advanceDefault: true,
     });
     expect(rendered.container.textContent).toMatch(/Work\s*·\s*v1/u);
-    expect(notifications).toContain("Work version 1 saved for future browsers.");
+    expect(notifications).toContain("Work version 1\u00a0saved for future browsers.");
     await rendered.unmount();
   });
 
@@ -5612,7 +5969,8 @@ describe("BrowserViewer", () => {
     const launchMenu = launchSummary!.closest("details");
     const work = [...(launchMenu?.querySelectorAll("button") ?? [])].find(
       (button) =>
-        button.textContent?.includes("Work") && button.textContent?.includes("1 saved version"),
+        button.textContent?.includes("Work") &&
+        button.textContent?.includes("1\u00a0saved version"),
     );
     expect(work).toBeDefined();
     await actRun(() => work!.click());
@@ -5792,7 +6150,7 @@ describe("BrowserViewer", () => {
       "Saved browser data can be copied; a website may still expire or re-verify its own session.",
     );
     const chooseDefault = rendered.container.querySelector<HTMLButtonElement>(
-      "button[aria-label='Use Work version 2 by default']",
+      "button[aria-label='Use Work version 2\u00a0by default']",
     );
     expect(chooseDefault).not.toBeNull();
     await actRun(() => chooseDefault!.click());
@@ -5804,7 +6162,7 @@ describe("BrowserViewer", () => {
       defaultRevisionId: secondRevisionId,
     });
     expect(current.baseRevisionId).toBe(secondRevisionId);
-    expect(notifications).toContain("Work version 2 will open by default in future browsers.");
+    expect(notifications).toContain("Work version 2\u00a0will open by default in future browsers.");
 
     const archive = [...rendered.container.querySelectorAll("button")].find(
       (button) => button.textContent?.trim() === "Hide from new browsers",
@@ -5887,10 +6245,10 @@ describe("BrowserViewer", () => {
       linkedComputerSessionId: COMPUTER_SESSION_ID,
       placement: created.placement,
     });
-    const openComputer = [...rendered.container.querySelectorAll("button")].find(
-      (button) => button.textContent?.trim() === "Desktop",
+    const openComputer = rendered.container.querySelector<HTMLButtonElement>(
+      "button[aria-label='Open this browser window in Desktop']",
     );
-    expect(openComputer).toBeDefined();
+    expect(openComputer).not.toBeNull();
     await actRun(() => openComputer!.click());
     expect(opened).toEqual([COMPUTER_SESSION_ID]);
     await rendered.unmount();
@@ -6210,6 +6568,8 @@ async function renderViewerInputFixture(
     initialTarget?: BrowserTarget;
     noTargets?: boolean;
     selectTarget?: () => Promise<void>;
+    /** Later attaches are refused with a 403 while this returns true. */
+    refuseAttach?: () => boolean;
   } = {},
 ) {
   const current = browserSession();
@@ -6234,11 +6594,27 @@ async function renderViewerInputFixture(
       observeInput
         ? await observeInput(observation(BROWSER_SESSION_ID, currentTarget))
         : observation(BROWSER_SESSION_ID, currentTarget),
-    attachBrowserSession: async () => ({
-      ...attachment(currentTarget.id),
-      ...(fencedInputBatches ? { fencedInputBatches: true as const } : {}),
-      ...(focusedInputObservations ? { focusedInputObservations: true as const } : {}),
-    }),
+    attachBrowserSession: async () => {
+      if (options.refuseAttach?.())
+        throw new OpenGeniApiError(
+          403,
+          JSON.stringify({
+            error: {
+              status: 403,
+              code: "forbidden",
+              message: "missing permission: browser:control",
+              retryable: false,
+              requestId: "refused-request",
+            },
+          }),
+          { mutation: true },
+        );
+      return {
+        ...attachment(currentTarget.id),
+        ...(fencedInputBatches ? { fencedInputBatches: true as const } : {}),
+        ...(focusedInputObservations ? { focusedInputObservations: true as const } : {}),
+      };
+    },
     selectBrowserTarget: async () => {
       await options.selectTarget?.();
       currentTarget = { ...secondTarget, selected: true };
@@ -6270,6 +6646,7 @@ async function renderViewerInputFixture(
   await dispatch(socket, "open");
   return {
     rendered,
+    socket,
     actions,
     get canvas() {
       const canvas = rendered.container.querySelector<HTMLCanvasElement>(

@@ -8,6 +8,7 @@ import {
   createDb,
   createEventSource,
   createScheduledTask,
+  createSession,
   eventOccurrenceProducerKey,
   listScheduledTaskRuns,
   markEventOccurrenceStarted,
@@ -86,8 +87,9 @@ type Grant = Awaited<ReturnType<typeof workspace>>;
 /** A shared automation of the owner's: "When a meeting's transcript is ready", on their "This workspace". */
 async function transcriptWatcher(
   grant: Grant,
-  runMode: "new_session_per_run" | "reusable_session" = "new_session_per_run",
+  runMode: "new_session_per_run" | "reusable_session" | "existing_session" = "new_session_per_run",
   visibility: "private" | "workspace" = "workspace",
+  targetSessionId?: string,
 ) {
   const { source } = await createEventSource(client.db, {
     accountId: grant.accountId,
@@ -109,6 +111,7 @@ async function transcriptWatcher(
     schedule: { type: "manual" },
     temporalScheduleId: `owner-only-${crypto.randomUUID()}`,
     runMode,
+    ...(targetSessionId ? { targetSessionId } : {}),
     overlapPolicy: "buffer_one",
     agentConfig: { prompt: "Summarize the meeting", resources: [], tools: [], metadata: {} },
     metadata: {},
@@ -128,6 +131,27 @@ async function transcriptWatcher(
     ],
   });
   return { source, task };
+}
+
+/** A chat of the owner's that an automation continues. */
+async function ownersChat(grant: Grant, visibility: "user_private" | "workspace_shared") {
+  const session = await createSession(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    visibility,
+    createdBy: { kind: "subject", subjectId: grant.subjectId },
+    subjectId: grant.subjectId,
+    initialMessage: "",
+    resources: [],
+    tools: [],
+    metadata: {},
+    model: testSettings().openaiModel,
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  expect((await chatOf(session.id)).visibility).toBe(visibility);
+  return session;
 }
 
 function transcriptReady(title: string, visibility: "private" | "workspace"): StoredEventInput {
@@ -231,6 +255,8 @@ describe("an event only the automation's owner may see", () => {
     await deliver(grant, source.id, transcriptReady("Budget review", "private"));
     const withheld = await claimEventTriggerDispatch(client.db, grant.workspaceId, task.id);
     expect(withheld.start).toHaveLength(0);
+    // No chat exists yet for a notice to live on.
+    expect(withheld.ownerOnlyNotice).toBeNull();
     const runs = await listScheduledTaskRuns(client.db, grant.workspaceId, task.id, 10);
     // One receipt for the streak, naming no meeting.
     expect(runs).toHaveLength(1);
@@ -249,6 +275,80 @@ describe("an event only the automation's owner may see", () => {
     );
     expect(result).toMatchObject({ action: "start" });
     expect((await chatOf(run.sessionId!)).visibility).toBe("workspace_shared");
+
+    // A later private meeting starts a new streak: one more receipt, and a
+    // notice to the owner on the automation's chat.
+    await deliver(grant, source.id, transcriptReady("Offer letter", "private"));
+    const later = await claimEventTriggerDispatch(client.db, grant.workspaceId, task.id);
+    expect(later.start).toHaveLength(0);
+    expect(later.ownerOnlyNotice).toEqual({
+      taskId: task.id,
+      taskName: "Summarize meetings",
+      sessionId: run.sessionId!,
+      withheldEvents: 1,
+    });
+    expect(
+      (await listScheduledTaskRuns(client.db, grant.workspaceId, task.id, 10)).filter(
+        (entry) => entry.error === "owner_only_event",
+      ),
+    ).toHaveLength(2);
+  });
+
+  test("an automation that continues a shared chat tells its owner once per streak", async () => {
+    if (!available) return;
+    const grant = await workspace();
+    const chat = await ownersChat(grant, "workspace_shared");
+    const { source, task } = await transcriptWatcher(
+      grant,
+      "existing_session",
+      "workspace",
+      chat.id,
+    );
+    await deliver(grant, source.id, transcriptReady("Salary talk", "private"));
+    await deliver(grant, source.id, transcriptReady("Budget review", "private"));
+    const first = await claimEventTriggerDispatch(client.db, grant.workspaceId, task.id);
+    expect(first.start).toHaveLength(0);
+    expect(first.ownerOnlyNotice).toEqual({
+      taskId: task.id,
+      taskName: "Summarize meetings",
+      sessionId: chat.id,
+      withheldEvents: 2,
+    });
+    // The same streak: the event is still left out and recorded as skipped,
+    // without another receipt or notice.
+    await deliver(grant, source.id, transcriptReady("One to one", "private"));
+    const again = await claimEventTriggerDispatch(client.db, grant.workspaceId, task.id);
+    expect(again.start).toHaveLength(0);
+    expect(again.ownerOnlyNotice).toBeNull();
+    const runs = await listScheduledTaskRuns(client.db, grant.workspaceId, task.id, 10);
+    expect(runs.map((entry) => entry.error)).toEqual(["owner_only_event"]);
+    const [inbox] = await shared!.admin<{ skipped: number }[]>`
+      select count(*)::int as skipped from scheduled_task_event_inbox
+      where task_id = ${task.id} and status = 'skipped'`;
+    expect(inbox!.skipped).toBe(3);
+  });
+
+  test("a shared automation that continues its owner's Only me chat runs on the private meeting there", async () => {
+    if (!available) return;
+    const grant = await workspace();
+    const chat = await ownersChat(grant, "user_private");
+    const { source, task } = await transcriptWatcher(
+      grant,
+      "existing_session",
+      "workspace",
+      chat.id,
+    );
+    const { result, run } = await fire(
+      grant,
+      source.id,
+      task.id,
+      transcriptReady("Salary talk", "private"),
+    );
+    // Continued in the owner's Only me chat, not skipped.
+    expect(result).toMatchObject({ action: "signal", sessionId: chat.id });
+    expect(run.error).toBeNull();
+    expect(run.sessionId).toBe(chat.id);
+    expect((await chatOf(chat.id)).visibility).toBe("user_private");
   });
 
   test("an Only me automation that keeps one Only me chat runs on the private meeting", async () => {

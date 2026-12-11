@@ -37,7 +37,7 @@ export function AgentsRoute({ workspaceId }: { workspaceId: string }) {
     openingMessage: agentChatOpeningMessage,
   });
   return (
-    <ContentPage width="standard" className={PAGE_FRAME}>
+    <ContentPage width="standard" className="pt-6">
       <AgentsPage
         workspaceId={workspaceId}
         onCreateWithChat={chat.open}

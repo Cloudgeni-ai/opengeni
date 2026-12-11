@@ -154,6 +154,7 @@ fn the_local_network_is_blocked_but_for_the_ports_a_host_lists() {
         let blocked = config.blocked();
         for always in [
             "169.254.0.0/16",
+            "168.63.129.16/32",
             "127.0.0.0/8",
             "198.18.0.0/15",
             "224.0.0.0/4",
@@ -187,6 +188,20 @@ fn the_local_network_is_blocked_but_for_the_ports_a_host_lists() {
         "iifname \"tap0\" ip saddr 169.254.0.21 ip daddr 169.254.0.22 tcp dport 53 accept"
     ));
     assert!(rules.contains("oifname \"tap0\" ip saddr 169.254.0.22 ct state established accept"));
+    // IPv4 TCP with IP options (CVE-2026-98432) is dropped before anything
+    // in either chain accepts it, the name server's own port included.
+    for chain in ["chain input {", "chain forward {"] {
+        let body = &rules[rules.find(chain).expect(chain)..];
+        let body = &body[..body.find('}').unwrap()];
+        let dropped = body
+            .find("ip protocol tcp ip hdrlength != 5 drop")
+            .unwrap_or_else(|| panic!("{chain} keeps TCP with IP options:\n{body}"));
+        assert!(
+            body.find("accept")
+                .is_none_or(|accepted| dropped < accepted),
+            "{chain} accepts before it drops TCP with IP options:\n{body}"
+        );
+    }
     let host = plain.host_rules(&none);
     assert!(host.contains("iifname \"ogc*\" oifname \"ogc*\" drop"));
     // The host refuses its sandboxes at once rather than letting their
@@ -575,4 +590,102 @@ fn a_retried_removal_finishes_while_the_namespace_lives_on() {
 fn paired(link: &Link) -> bool {
     let uplink = in_namespace(&link.namespace_path(), || veth_ends(UPLINK)).unwrap();
     matches!((veth_ends(&link.host).unwrap(), uplink), (Some(host), Some(uplink)) if host.paired_with(uplink))
+}
+
+/// A namespace drops IPv4 TCP that carries IP options (CVE-2026-98432)
+/// before anything in it answers: a SYN with options to a closed port gets
+/// no reset, where a plain one is refused at once. A closed port, so no
+/// such SYN ever reaches a listening socket, the bug's trigger, should the
+/// rule be missing. Needs root and a lab host.
+#[test]
+fn a_namespace_drops_tcp_that_carries_ip_options() {
+    const ORDINAL: u32 = 4006;
+    let Some((_lab, config, networks)) = lab() else {
+        return;
+    };
+    let id = Id(SandboxId(0x00c0_ffee_4000));
+    let link = Link::new(
+        id,
+        ORDINAL,
+        config.addresses(ORDINAL).unwrap(),
+        1_000_000,
+        1_000_000,
+    );
+    networks.ensure(&link).unwrap();
+    let path = link.namespace_path();
+    let refused = |options: &'static [u8]| in_namespace(&path, || Ok(refused_at_once(options)));
+    assert!(refused(&[]).unwrap(), "a plain SYN to a closed port");
+    // Record route: type 7, length 7, pointer 4, one empty slot, then the
+    // end of the options.
+    assert!(
+        !refused(&[7, 7, 4, 0, 0, 0, 0, 0]).unwrap(),
+        "a SYN with IP options was answered"
+    );
+    networks.remove(id, Some(ORDINAL)).unwrap();
+}
+
+/// Whether a TCP connection to a closed port on the loopback, its SYN
+/// carrying IP `options` (none when empty), is refused within a second.
+fn refused_at_once(options: &[u8]) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    fn set<T>(fd: &OwnedFd, level: i32, name: i32, value: &T, len: usize) {
+        // SAFETY: `value` is `len` readable bytes, and `fd` a socket this
+        // test owns.
+        let set = unsafe {
+            libc::setsockopt(
+                fd.as_raw_fd(),
+                level,
+                name,
+                std::ptr::from_ref(value).cast(),
+                libc::socklen_t::try_from(len).unwrap(),
+            )
+        };
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    }
+
+    // SAFETY: a plain socket call; the descriptor is owned at once.
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    assert!(fd >= 0, "{}", io::Error::last_os_error());
+    // SAFETY: `fd` was just opened, and nothing else owns it.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    if !options.is_empty() {
+        set(
+            &fd,
+            libc::IPPROTO_IP,
+            libc::IP_OPTIONS,
+            &options[0],
+            options.len(),
+        );
+    }
+    // A connect gives up after the send timeout.
+    let timeout = libc::timeval {
+        tv_sec: 1,
+        tv_usec: 0,
+    };
+    set(
+        &fd,
+        libc::SOL_SOCKET,
+        libc::SO_SNDTIMEO,
+        &timeout,
+        std::mem::size_of::<libc::timeval>(),
+    );
+    let address = libc::sockaddr_in {
+        sin_family: libc::sa_family_t::try_from(libc::AF_INET).unwrap(),
+        // The discard port, which nothing in a namespace listens on.
+        sin_port: 9u16.to_be(),
+        sin_addr: libc::in_addr {
+            s_addr: u32::from(Ipv4Addr::LOCALHOST).to_be(),
+        },
+        sin_zero: [0; 8],
+    };
+    // SAFETY: `address` is a whole `sockaddr_in` of the length given.
+    let connected = unsafe {
+        libc::connect(
+            fd.as_raw_fd(),
+            std::ptr::from_ref(&address).cast(),
+            libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr_in>()).unwrap(),
+        )
+    };
+    connected != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECONNREFUSED)
 }

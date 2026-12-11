@@ -11,7 +11,7 @@ const sourceBase = dockerfile
   .split("FROM oven/bun:${BUN_VERSION} AS source-base\n")[1]!
   .split("\nFROM ")[0]!;
 const sourceLines = sourceBase.split("\n");
-const runIndex = sourceLines.findIndex((line) => line.startsWith("RUN "));
+const runIndex = sourceLines.findIndex((line) => line.startsWith("RUN bun install "));
 if (runIndex < 0) throw new Error("source-base install instruction is missing");
 const runLines = [sourceLines[runIndex]!.slice(4)];
 for (let index = runIndex; sourceLines[index]!.endsWith("\\"); index += 1) {

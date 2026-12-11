@@ -21,7 +21,6 @@ import {
   STREAM_ROLE_CLIENT,
 } from "../lib/relay-wire";
 import { usePageLiveActivity } from "./internal";
-import { useOpenGeniText } from "../messages/runtime";
 import { errorMessage } from "@opengeni/contracts/values";
 
 export type BrowserFrameConnectionState =
@@ -46,7 +45,8 @@ const RELAY_TAG_OPEN = 1;
 const RELAY_TAG_OPEN_ACK = 2;
 const RELAY_TAG_FRAME = 3;
 const RELAY_TAG_CLOSE = 4;
-const MAX_AUTOMATIC_RECONNECTS_WITHOUT_A_FRAME = 2;
+/** Waits before each automatic attempt in a row, then the last one repeats. */
+const RECONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000] as const;
 /** An open stream sends frames continuously (about ten a second, also while
  * the page is still), so one that has sent none for this long has stopped. */
 export const BROWSER_FRAME_STALL_MS = 15_000;
@@ -57,6 +57,36 @@ export type UseBrowserFrameStreamOptions = EmbeddedBrowserInteractionClientOverr
   enabled?: boolean | undefined;
   stream?: BrowserFrameStreamOptions | undefined;
   webSocketFactory?: BrowserFrameWebSocketFactory | undefined;
+};
+
+/**
+ * Why the picture stopped, in terms a viewer can word for people. Never carries
+ * server or transport text; `error` keeps the original for diagnostics.
+ *
+ * - `unreachable`: the live view could not be opened or its connection dropped
+ *   (offline, a gateway or machine timeout, a server failure).
+ * - `stalled`: the stream stayed open but stopped sending pictures.
+ * - `ended`: the browser closed its side of the stream.
+ * - `refused`: the server refused the live view (a 4xx); trying again cannot help.
+ * - `lost`: the browser's controller or placement changed; it needs a new attachment.
+ * - `invalid`: a picture did not belong to the attached browser.
+ */
+export type BrowserFrameStreamFailureKind =
+  | "unreachable"
+  | "stalled"
+  | "ended"
+  | "refused"
+  | "lost"
+  | "invalid";
+
+export type BrowserFrameStreamFailure = {
+  kind: BrowserFrameStreamFailureKind;
+  /** Failed attempts in a row since the last picture. */
+  attempts: number;
+  /** True while the stream will try again by itself. */
+  retrying: boolean;
+  /** The failed request's support reference, when it had one. */
+  reference: string | null;
 };
 
 export type UseBrowserFrameStreamResult = {
@@ -72,11 +102,28 @@ export type UseBrowserFrameStreamResult = {
     | "focusedInputObservations"
   > | null;
   error: Error | null;
+  /** Set from the first failure until a picture arrives again. */
+  failure: BrowserFrameStreamFailure | null;
+  /** Try again now and start the waits between automatic attempts over. */
   reconnect: () => void;
 };
 
+/** Wait before automatic attempt `failedAttempts + 1`, with up to 20% jitter. */
+export function browserFrameReconnectDelayMs(
+  failedAttempts: number,
+  random: () => number = Math.random,
+): number {
+  const base =
+    RECONNECT_DELAYS_MS[Math.min(Math.max(0, failedAttempts), RECONNECT_DELAYS_MS.length - 1)]!;
+  return Math.round(base * (1 + 0.2 * random()));
+}
+
 /**
- * Reconnecting, latest-only BrowserSession media attachment. Direct placement
+ * Reconnecting, latest-only BrowserSession media attachment. A live view keeps
+ * trying while it is enabled, waiting longer after each failure in a row (up to
+ * fifteen seconds), so a short outage of the browser's machine or its control
+ * channel recovers by itself. It stops only when trying again cannot help: the
+ * server refused the attachment, or the browser's controller changed. Direct placement
  * grants travel as a WebSocket subprotocol; connected-machine grants stay in the
  * relay's first authenticated binary message. Neither transport puts a grant in
  * a URL, event, log, or separately exposed React state.
@@ -84,7 +131,6 @@ export type UseBrowserFrameStreamResult = {
 export function useBrowserFrameStream(
   options: UseBrowserFrameStreamOptions,
 ): UseBrowserFrameStreamResult {
-  const t = useOpenGeniText();
   const { client, workspaceId } = useEmbeddedBrowserInteraction(options);
   const pageLive = usePageLiveActivity();
   const enabled = (options.enabled ?? true) && pageLive;
@@ -94,6 +140,7 @@ export function useBrowserFrameStream(
     frame: null,
     attachment: null,
     error: null,
+    failure: null,
   });
   const latestRef = useRef<{ key: string; sequence: number }>({
     key: "",
@@ -110,7 +157,7 @@ export function useBrowserFrameStream(
     const browserSessionId = options.browserSessionId;
     const targetId = options.targetId;
     if (!enabled || !browserSessionId || !targetId || typeof window === "undefined") {
-      setResult({ state: "idle", frame: null, attachment: null, error: null });
+      setResult({ state: "idle", frame: null, attachment: null, error: null, failure: null });
       return;
     }
 
@@ -122,6 +169,7 @@ export function useBrowserFrameStream(
       frame: null,
       attachment: null,
       error: null,
+      failure: null,
     });
 
     let disposed = false;
@@ -186,40 +234,47 @@ export function useBrowserFrameStream(
       pendingFrame = null;
     };
 
+    const retryNow = () => {
+      if (disposed || !reconnectTimer) return;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      connectSocket();
+    };
+
     const scheduleReconnect = () => {
       if (disposed || reconnectTimer) return;
-      if (failures >= MAX_AUTOMATIC_RECONNECTS_WITHOUT_A_FRAME) return;
-      const delay = Math.min(5_000, 250 * 2 ** Math.min(failures, 5));
+      const delay = browserFrameReconnectDelayMs(failures);
       failures += 1;
-      setResult((current) => ({ ...current, state: "reconnecting" }));
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
         connectSocket();
       }, delay);
     };
 
-    const fail = (cause: unknown, reconnectAutomatically = true) => {
+    const fail = (cause: unknown, kind: BrowserFrameStreamFailureKind) => {
       if (disposed) return;
       const error = cause instanceof Error ? cause : new Error(String(cause));
-      setResult((current) => ({ ...current, state: "error", error }));
-      clearSocket();
-      if (reconnectAutomatically) scheduleReconnect();
+      const retrying = kind !== "refused" && kind !== "lost";
+      clearSocket(kind === "stalled");
+      const attempts = failures + 1;
+      if (retrying) scheduleReconnect();
+      else failures += 1;
+      setResult((current) => ({
+        ...current,
+        state: retrying ? "reconnecting" : "error",
+        error,
+        failure: { kind, attempts, retrying, reference: failureReference(cause) },
+      }));
     };
 
     // A socket that stays open but stops sending frames would otherwise leave
-    // the last picture on screen as if it were live. Open a new stream; after
-    // the automatic attempts, say the picture stopped.
+    // the last picture on screen as if it were live. Open a new stream.
     const watchForFrames = (source: BrowserFrameWebSocket) => {
       clearStallTimer();
       stallTimer = setTimeout(() => {
         stallTimer = null;
         if (disposed || source !== socket) return;
-        if (failures >= MAX_AUTOMATIC_RECONNECTS_WITHOUT_A_FRAME) {
-          fail(new Error(t("hooks.useBrowserFrameStream.browserPictureStopped")), false);
-          return;
-        }
-        clearSocket(true);
-        scheduleReconnect();
+        fail(new Error("browser frame stream stopped sending frames"), "stalled");
       }, BROWSER_FRAME_STALL_MS);
     };
 
@@ -240,11 +295,14 @@ export function useBrowserFrameStream(
         try {
           source.send(relayDatagram(RELAY_TAG_OPEN, body));
         } catch (error) {
-          fail(error);
+          fail(error, "unreachable");
         }
         return;
       }
-      setResult((current) => ({ ...current, state: "live", error: null }));
+      // While retrying, the failure stays until a picture proves the view is back.
+      setResult((current) =>
+        current.failure ? current : { ...current, state: "live", error: null },
+      );
     };
 
     const drainLatestFrame = async () => {
@@ -259,10 +317,10 @@ export function useBrowserFrameStream(
           const frame = decodeBrowserFrameMessage(bytes);
           if (disposed || source !== socket) continue;
           if (frame.browserSessionId !== browserSessionId || frame.targetId !== targetId) {
-            throw new Error("browser frame belongs to another resource");
+            throw new InvalidBrowserFrameError("browser frame belongs to another resource");
           }
           if (!controllerGeneration || frame.controllerGeneration !== controllerGeneration) {
-            throw new Error("browser frame belongs to a stale controller");
+            throw new InvalidBrowserFrameError("browser frame belongs to a stale controller");
           }
           watchForFrames(source);
           const key = `${browserSessionId}:${targetId}:${frame.controllerGeneration}:${frame.targetGeneration}:${frame.documentGeneration}`;
@@ -275,10 +333,14 @@ export function useBrowserFrameStream(
             state: "live",
             frame,
             error: null,
+            failure: null,
           }));
         }
       } catch (cause) {
-        fail(cause);
+        // A picture of another resource or controller means this attachment is
+        // stale: drop it so the next attempt asks for a fresh one.
+        if (cause instanceof InvalidBrowserFrameError) forgetAttachment();
+        fail(cause, cause instanceof InvalidBrowserFrameError ? "invalid" : "unreachable");
       } finally {
         decodingFrame = false;
         if (!disposed && pendingFrame) void drainLatestFrame();
@@ -298,21 +360,21 @@ export function useBrowserFrameStream(
             if (tag === RELAY_TAG_OPEN_ACK) {
               const ack = decodeStreamOpenAck(body);
               if (!ack.accepted) {
-                activeAttachment = null;
-                activeStream = null;
-                attachmentExpiresAt = 0;
-                throw new Error(ack.error?.message ?? "browser stream was rejected by the relay");
+                // The grant may have expired or the producer moved; a fresh
+                // attachment carries a new one.
+                forgetAttachment();
+                fail(new Error("browser stream was rejected by the relay"), "unreachable");
+                return;
               }
               relayAccepted = true;
               return;
             }
             if (tag === RELAY_TAG_CLOSE) {
-              activeAttachment = null;
-              activeStream = null;
-              attachmentExpiresAt = 0;
-              lastRelaySequence = null;
-              relayAccepted = false;
-              fail(new Error("Browser frame source ended."), false);
+              // The producer closed its side (its machine restarted it, or the
+              // browser is going away). A new attachment opens a new producer;
+              // a browser that really ended stops the stream from its lifecycle.
+              forgetAttachment();
+              fail(new Error("browser frame source ended"), "ended");
               return;
             }
             if (tag !== RELAY_TAG_FRAME || !relayAccepted) return;
@@ -323,20 +385,27 @@ export function useBrowserFrameStream(
           pendingFrame = { bytes: frameBytes, source };
           void drainLatestFrame();
         } catch (cause) {
-          fail(cause);
+          fail(cause, "unreachable");
         }
       })();
     };
 
     const onError = (source: BrowserFrameWebSocket) => {
       if (source !== socket) return;
-      fail(new Error(t("hooks.useBrowserFrameStream.browserViewLostConnection")));
+      fail(new Error("browser frame socket failed"), "unreachable");
     };
 
     const onClose = (source: BrowserFrameWebSocket) => {
       if (disposed || source !== socket) return;
-      clearSocket();
-      scheduleReconnect();
+      fail(new Error("browser frame socket closed"), "unreachable");
+    };
+
+    const forgetAttachment = () => {
+      activeAttachment = null;
+      activeStream = null;
+      attachmentExpiresAt = 0;
+      lastRelaySequence = null;
+      relayAccepted = false;
     };
 
     const connectSocket = () => {
@@ -347,11 +416,9 @@ export function useBrowserFrameStream(
         return;
       }
       relayAccepted = false;
-      setResult((current) => ({
-        ...current,
-        state: "connecting",
-        error: null,
-      }));
+      setResult((current) =>
+        current.failure ? current : { ...current, state: "connecting", error: null },
+      );
       const createSocket =
         factoryRef.current ?? ((url: string, protocols: string[]) => new WebSocket(url, protocols));
       const openedSocket = createSocket(
@@ -382,11 +449,17 @@ export function useBrowserFrameStream(
       if (disposed) return;
       clearSocket();
       if (expiryTimer) clearTimeout(expiryTimer);
-      setResult((current) => ({
-        ...current,
-        state: current.attachment ? "reconnecting" : "attaching",
-        error: null,
-      }));
+      // While retrying, keep the failure visible until a picture proves the
+      // view is back, so the state does not flicker on every attempt.
+      setResult((current) =>
+        current.failure
+          ? current
+          : {
+              ...current,
+              state: current.attachment ? "reconnecting" : "attaching",
+              error: null,
+            },
+      );
       try {
         const attachment = await client.attachBrowserSession(
           workspaceId,
@@ -410,7 +483,7 @@ export function useBrowserFrameStream(
         relayAccepted = false;
         setResult((current) => ({
           ...current,
-          state: "connecting",
+          state: current.failure ? current.state : "connecting",
           attachment: {
             browserSessionId: attachment.browserSessionId,
             controllerGeneration: attachment.controllerGeneration,
@@ -423,7 +496,6 @@ export function useBrowserFrameStream(
               ? { focusedInputObservations: true as const }
               : {}),
           },
-          error: null,
         }));
         const refreshIn = Number.isFinite(attachmentExpiresAt)
           ? Math.max(1_000, attachmentExpiresAt - Date.now() - 5_000)
@@ -431,27 +503,29 @@ export function useBrowserFrameStream(
         expiryTimer = setTimeout(() => {
           if (disposed) return;
           clearSocket(true);
-          activeAttachment = null;
-          activeStream = null;
-          attachmentExpiresAt = 0;
+          forgetAttachment();
           void attach();
         }, refreshIn);
         connectSocket();
       } catch (cause) {
         if (attachmentAbort.signal.aborted || disposed) return;
-        fail(cause, !isPlacementGenerationLossError(cause));
+        fail(cause, attachFailureKind(cause));
       }
     };
 
+    // Coming back online is the moment a waiting attempt can succeed.
+    const online = () => retryNow();
+    window.addEventListener("online", online);
     void attach();
     return () => {
       disposed = true;
+      window.removeEventListener("online", online);
       attachmentAbort.abort();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (expiryTimer) clearTimeout(expiryTimer);
       clearSocket(true);
     };
-  }, [client, enabled, nonce, options.browserSessionId, options.targetId, workspaceId, t]);
+  }, [client, enabled, nonce, options.browserSessionId, options.targetId, workspaceId]);
 
   return { ...result, reconnect };
 }
@@ -472,6 +546,29 @@ async function messageBytes(value: unknown): Promise<Uint8Array> {
     return new Uint8Array(await value.arrayBuffer());
   }
   throw new Error("browser frame stream returned a non-binary message");
+}
+
+class InvalidBrowserFrameError extends Error {}
+
+/** A refusal (a 4xx other than a timeout or rate limit) will be refused again. */
+function attachFailureKind(cause: unknown): BrowserFrameStreamFailureKind {
+  if (isPlacementGenerationLossError(cause)) return "lost";
+  const status = (cause as { status?: unknown } | null)?.status;
+  if (
+    typeof status === "number" &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429
+  ) {
+    return "refused";
+  }
+  return "unreachable";
+}
+
+function failureReference(cause: unknown): string | null {
+  const reference = (cause as { correlationId?: unknown } | null)?.correlationId;
+  return typeof reference === "string" && reference ? reference : null;
 }
 
 function isPlacementGenerationLossError(cause: unknown): boolean {

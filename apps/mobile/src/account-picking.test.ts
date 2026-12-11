@@ -82,8 +82,17 @@ mock.module("expo-router", () => ({
   },
   usePathname: () => pathname,
 }));
+// What the device keeps for the accounts, by key.
+const deviceKeys = new Set<string>();
 mock.module("@react-native-async-storage/async-storage", () => ({
-  default: { getItem: async () => null, setItem: async () => undefined },
+  default: {
+    getItem: async () => null,
+    setItem: async () => undefined,
+    getAllKeys: async () => [...deviceKeys],
+    multiRemove: async (keys: readonly string[]) => {
+      for (const key of keys) deviceKeys.delete(key);
+    },
+  },
 }));
 mock.module("react-native", () => ({
   AppState: { addEventListener: () => ({ remove: () => undefined }) },
@@ -107,14 +116,31 @@ mock.module("@opengeni/sdk", () => ({
     withSessionResponse = () => this;
   },
 }));
-mock.module("@opengeni/react-native", () => ({ createHydratedPersistenceAdapter: () => ({}) }));
+// Each account's storage, by namespace, and the ones signing out stopped.
+const invalidated: string[] = [];
+// Stopping an account's storage fails (for example AsyncStorage is locked).
+let invalidateFails = false;
+mock.module("@opengeni/react-native", () => ({
+  createHydratedPersistenceAdapter: (_storage: unknown, namespace: string) => ({
+    invalidate: async () => {
+      invalidated.push(namespace);
+      if (invalidateFails) throw new Error("storage locked");
+    },
+  }),
+  useNativeImageProxy: () => undefined,
+}));
 mock.module("@opengeni/react-native/expo", () => ({
-  createExpoOpenGeniAdapters: () => ({}),
+  createExpoOpenGeniAdapters: (adapters: object) => ({ ...adapters }),
   expoStreamingFetch: fetch,
 }));
+mock.module("@/network", () => ({ expoNetworkAdapter: { subscribe: () => () => undefined } }));
 mock.module("@/app-link-registry", () => ({ openLinkFromApp: () => undefined }));
 mock.module("@/feedback/recent-errors", () => ({ recordingRequests: (each: unknown) => each }));
 mock.module("@/voice-commands", () => ({ forgetVoiceCommands: async () => undefined }));
+let artifactPreviewsForgotten = 0;
+mock.module("@/site-preview-store", () => ({
+  forgetArtifactPreviews: () => void (artifactPreviewsForgotten += 1),
+}));
 mock.module("@/web-sign-in", () => ({ signInThroughWeb: async () => webSignIn }));
 // What the person answers about recordings still uploading, and what was removed.
 let recordingsChoice: "none" | "wait" | "discard" = "none";
@@ -152,6 +178,10 @@ async function mount(
   signedInSubject = "user:work";
   recordingsChoice = "none";
   recordingSteps.length = 0;
+  invalidated.length = 0;
+  invalidateFails = false;
+  artifactPreviewsForgotten = 0;
+  deviceKeys.clear();
   const probe = {} as Probe;
   function Read() {
     probe.state = useAccount();
@@ -710,6 +740,35 @@ test("signing out asks about recordings still uploading: waiting keeps the accou
     expect(recordingSteps).toEqual(["prepare:work:discard", "forget:work"]);
     expect(tokenWrites).toEqual(["forget:work"]);
     expect(probe.state.accounts.map((each) => each.id)).toEqual(["personal"]);
+    // The signed-out account's storage stopped writing before its unsent
+    // messages were deleted.
+    expect(invalidated).toEqual(["opengeni:native:work"]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("signing out still deletes unsent messages and app pictures when the storage fails to stop", async () => {
+  const { probe, view } = await mount(
+    { accounts: [work, personal], activeId: "work" },
+    { work: "ogapp_work", personal: "ogapp_personal" },
+  );
+  try {
+    invalidateFails = true;
+    deviceKeys.add("opengeni:native:work:opengeni.optimistic-sends.v1:w%00s");
+    deviceKeys.add("opengeni:native:personal:opengeni.optimistic-sends.v1:w%00s");
+    let result: boolean | undefined;
+    await act(async () => {
+      result = await probe.state.signOut("work");
+      await flush();
+    });
+    expect(result).toBe(true);
+    expect(invalidated).toEqual(["opengeni:native:work"]);
+    expect(probe.state.accounts.map((each) => each.id)).toEqual(["personal"]);
+    expect([...deviceKeys]).toEqual([
+      "opengeni:native:personal:opengeni.optimistic-sends.v1:w%00s",
+    ]);
+    expect(artifactPreviewsForgotten).toBe(1);
   } finally {
     await view.unmount();
   }

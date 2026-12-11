@@ -21,8 +21,10 @@ import {
   initializeSessionStartAtomically,
   mutateSessionControlInTransaction,
   peekSessionWork,
+  SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS,
   reconcileSessionAttemptQuiescence,
   recoverSessionDispatch,
+  reconcileSessionWork,
   requestSessionTurnRecovery,
   settleSessionAttemptInterruptions,
   steerQueuedTurnInTransaction,
@@ -393,17 +395,15 @@ describe("a request left by a turn worker that went away", () => {
     expect(await crashed.reconcile(false)).toEqual({ action: "pending", events: [] });
     expect(await admission(crashed.requestId)).toEqual({ provider_outcome: null, settled: false });
 
-    // A worker-death closure takes no receipt: the reconciliation is `stale`,
-    // and only the wake brings the closing workflow run back to the session.
-    expect(await crashed.reconcile(true)).toEqual({ action: "stale", events: [] });
+    // With its request settled the worker-death attempt quiesces like a
+    // worker-shutdown one, and the wake brings the closing workflow run back.
+    expect((await crashed.reconcile(true)).action).toBe("quiesced");
     expect(await admission(crashed.requestId)).toEqual({
       provider_outcome: "rejected",
       settled: true,
     });
-    expect(await wakeReason(crashed.sessionId)).toEqual({
-      reason: "exited_worker_admissions_settled",
-      pending: true,
-    });
+    expect(await quiesced(crashed.attemptId)).toBe(true);
+    expect((await wakeReason(crashed.sessionId))?.pending).toBe(true);
     expect(
       (await peekSessionWork(client.db, crashed.grant.workspaceId, crashed.sessionId)).kind,
     ).toBe("runnable");
@@ -444,6 +444,106 @@ describe("a request left by a turn worker that went away", () => {
     await shared.admin`delete from session_workflow_wake_outbox where session_id = ${crashed.sessionId}`;
     expect((await crashed.reconcile(true)).action).toBe("quiesced");
     expect(await wakeReason(crashed.sessionId)).toBeNull();
+  });
+});
+
+/** The worker died with the request open, and the reconciliation right after
+ * the heartbeat timeout could not settle it yet (inside the exit deadline);
+ * the closing workflow run is gone and every wake was delivered. Now the
+ * closure is old enough for the reaper. */
+async function strandedWorkerDeath(options: { paused?: boolean } = {}) {
+  const crashed = await closedAttempt({
+    closure: "worker_death",
+    operation: "execCommand",
+    closedAgoMs: 5_000,
+  });
+  expect(await crashed.reconcile(true)).toEqual({
+    action: "pending",
+    events: [],
+  });
+  if (options.paused) await controlSession(crashed.grant, crashed.sessionId, "pause");
+  await shared.admin`update session_turn_attempts
+    set closed_at = now() - make_interval(secs => ${SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS + 60})
+    where id = ${crashed.attemptId}`;
+  await ageWakes(crashed.sessionId);
+  return crashed;
+}
+
+async function ageWakes(sessionId: string) {
+  await shared.admin`update session_workflow_wake_outbox
+    set delivered_revision = wake_revision, updated_at = now() - interval '20 minutes'
+    where session_id = ${sessionId}`;
+}
+
+async function repairWakes() {
+  let cursor = null;
+  do {
+    const lap = await reconcileSessionWork(client.db, 100, cursor);
+    expect(lap.failed).toBe(0);
+    cursor = lap.cursor;
+  } while (cursor);
+}
+
+async function statusOf(sessionId: string) {
+  const [row] = await shared.admin<{ session: string; turn: string }[]>`
+    select session.status as session, turn.status as turn
+    from sessions session join session_turns turn on turn.id = session.active_turn_id
+    where session.id = ${sessionId}`;
+  return row!;
+}
+
+describe("a worker death whose request outlived its first reconciliation", () => {
+  test("is woken again by the repair, settles its request and resumes the turn", async () => {
+    const crashed = await strandedWorkerDeath();
+    // It used to stay `recovering` with nothing left to wake it.
+    expect(await statusOf(crashed.sessionId)).toEqual({
+      session: "recovering",
+      turn: "recovering",
+    });
+    await repairWakes();
+    expect((await wakeReason(crashed.sessionId))?.pending).toBe(true);
+    expect(await peekSessionWork(client.db, crashed.grant.workspaceId, crashed.sessionId)).toEqual({
+      kind: "cancellation-wait",
+      attemptId: crashed.attemptId,
+    });
+    expect((await crashed.reconcile(true)).action).toBe("quiesced");
+    expect(await admission(crashed.requestId)).toEqual({
+      provider_outcome: "rejected",
+      settled: true,
+    });
+    const next = await claimNext(crashed);
+    expect(next.action).toBe("claimed");
+    if (next.action !== "claimed") return;
+    expect(next.turn.id).toBe(crashed.turnId);
+  });
+
+  test("under Pause it is parked idle once settled, and left for Resume", async () => {
+    const crashed = await strandedWorkerDeath({ paused: true });
+    expect(await statusOf(crashed.sessionId)).toEqual({
+      session: "recovering",
+      turn: "recovering",
+    });
+    await repairWakes();
+    expect((await wakeReason(crashed.sessionId))?.pending).toBe(true);
+    expect(await peekSessionWork(client.db, crashed.grant.workspaceId, crashed.sessionId)).toEqual({
+      kind: "cancellation-wait",
+      attemptId: crashed.attemptId,
+    });
+    expect((await crashed.reconcile(true)).action).toBe("quiesced");
+    // The chat shows its real state: paused and idle, its turn kept for Resume.
+    expect(await statusOf(crashed.sessionId)).toEqual({
+      session: "idle",
+      turn: "recovering",
+    });
+    const [parked] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_events
+      where session_id = ${crashed.sessionId} and type = 'session.status.changed'
+        and payload ->> 'reason' = 'paused_recovery_settled'`;
+    expect(parked!.count).toBe(1);
+    // Nothing wakes it again until Resume.
+    await ageWakes(crashed.sessionId);
+    await repairWakes();
+    expect((await wakeReason(crashed.sessionId))?.pending).toBe(false);
   });
 });
 
@@ -526,4 +626,140 @@ describe("owned-box setup left by a crashed worker", () => {
       await expectPending(await closedAttempt({ closure, operation: "execCommand" }));
     });
   }
+});
+
+// Regression for the orphan decision: a request is orphaned when
+// nothing can settle it any more, decided by the database from the write that
+// finishes its turn (or loses its attempt's worker), not by a list of attempt
+// outcomes. The closures below run through the real writers under the
+// application role's row security.
+describe("requests nothing can settle are marked by the closing write", () => {
+  async function marked(id: string) {
+    const [row] = await shared.admin<{ marked: boolean }[]>`
+      select orphaned_at is not null as marked
+      from sandbox_workspace_mutation_admissions where id = ${id}`;
+    return row!.marked;
+  }
+
+  async function turnStatus(turnId: string) {
+    const [row] = await shared.admin<{ status: string }[]>`
+      select status from session_turns where id = ${turnId}`;
+    return row!.status;
+  }
+
+  async function orphanForContainment(fixture: Awaited<ReturnType<typeof closedAttempt>>) {
+    const [row] = await withWorkspaceRls(client.db, fixture.grant.workspaceId, (db) =>
+      db.execute<{ orphan: boolean }>(sql`
+        select ${crashedWorkerOrphanAdmissionSql(sql`admission`)} as orphan
+        from sandbox_workspace_mutation_admissions admission
+        where admission.id = ${fixture.requestId}`),
+    );
+    return row!.orphan;
+  }
+
+  for (const [closure, status] of [
+    ["cancel", "cancelled"],
+    ["steer", "superseded"],
+    ["worker_death_exhausted", "failed"],
+  ] as const) {
+    test(`a turn finished by ${closure} marks its open request in the same write`, async () => {
+      const fixture = await closedAttempt({ closure });
+      expect(await turnStatus(fixture.turnId)).toBe(status);
+      expect(await marked(fixture.requestId)).toBe(true);
+      // Holder gone, no retained process, unknown outcome: drains and
+      // containment may now work around it. Before, only lease-lost, failed
+      // and completed attempts qualified, so a stopped or steered turn's
+      // request pinned its box until the provider deadline.
+      expect(await orphanForContainment(fixture)).toBe(true);
+      expect(await admission(fixture.requestId)).toEqual({
+        provider_outcome: null,
+        settled: false,
+      });
+    });
+  }
+
+  test("an attempt that lost its worker marks its request while the turn goes on", async () => {
+    const fixture = await closedAttempt({ closure: "worker_death" });
+    expect(await turnStatus(fixture.turnId)).toBe("recovering");
+    expect(await marked(fixture.requestId)).toBe(true);
+    expect(await orphanForContainment(fixture)).toBe(true);
+  });
+
+  for (const closure of ["pause", "worker_shutdown", "deadline_rotation"] as const) {
+    test(`a ${closure} closure leaves the request unmarked while its turn can resume`, async () => {
+      const fixture = await closedAttempt({ closure });
+      expect(await turnStatus(fixture.turnId)).not.toBeOneOf([
+        "completed",
+        "failed",
+        "cancelled",
+        "superseded",
+        "withdrawn_for_edit",
+      ]);
+      expect(await marked(fixture.requestId)).toBe(false);
+      expect(await orphanForContainment(fixture)).toBe(false);
+    });
+  }
+
+  test("a paused turn that is later stopped marks the request it left", async () => {
+    const fixture = await closedAttempt({ closure: "pause" });
+    expect(await marked(fixture.requestId)).toBe(false);
+    // The person stops the paused chat: the turn finishes without resuming.
+    await controlSession(fixture.grant, fixture.sessionId, "cancel");
+    expect(await turnStatus(fixture.turnId)).toBe("cancelled");
+    expect(await marked(fixture.requestId)).toBe(true);
+    expect(await orphanForContainment(fixture)).toBe(true);
+  });
+
+  test("the database refuses an open, unmarked request of a finished turn", async () => {
+    const fixture = await closedAttempt({ closure: "cancel" });
+    let refused: unknown = null;
+    try {
+      await shared.admin`update sandbox_workspace_mutation_admissions
+        set orphaned_at = null where id = ${fixture.requestId}`;
+    } catch (error) {
+      refused = error;
+    }
+    expect((refused as { code?: string } | null)?.code).toBe("23514");
+    expect(await marked(fixture.requestId)).toBe(true);
+    // Settling it in the same transaction is fine: the check runs at commit.
+    await shared.admin.begin(async (tx) => {
+      await tx`update sandbox_workspace_mutation_admissions
+        set orphaned_at = null where id = ${fixture.requestId}`;
+      await tx`update sandbox_workspace_mutation_admissions
+        set provider_outcome = 'rejected', settled_at = now() where id = ${fixture.requestId}`;
+    });
+    expect(await admission(fixture.requestId)).toEqual({
+      provider_outcome: "rejected",
+      settled: true,
+    });
+  });
+
+  test("every turn status is either final (marks requests) or resumable", async () => {
+    // A new turn status must be classified here; otherwise a request of a
+    // turn ending that way would be left neither marked nor settleable.
+    const resumable = ["queued", "running", "requires_action", "recovering", "waiting_capacity"];
+    const [constraint] = await shared.admin<{ definition: string }[]>`
+      select pg_get_constraintdef(oid) as definition from pg_constraint
+      where conname = 'session_turns_status_check'`;
+    const statuses = [...constraint!.definition.matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]!);
+    expect(statuses.length).toBeGreaterThan(0);
+    const finalLists = await shared.admin<{ name: string; definition: string }[]>`
+      select tgname as name, pg_get_triggerdef(oid) as definition from pg_trigger
+      where tgname in ('session_turns_orphan_unsettled_requests', 'session_turns_refuse_unmarked_requests')
+      order by tgname`;
+    expect(finalLists.map((row) => row.name)).toEqual([
+      "session_turns_orphan_unsettled_requests",
+      "session_turns_refuse_unmarked_requests",
+    ]);
+    const finals = finalLists.map((row) =>
+      [...row.definition.matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]!).sort(),
+    );
+    expect(finals[0]).toEqual(finals[1]!);
+    for (const status of statuses) {
+      expect([status, resumable.includes(status) !== finals[0]!.includes(status)]).toEqual([
+        status,
+        true,
+      ]);
+    }
+  });
 });

@@ -79,37 +79,67 @@ export function isSandboxAgentLivenessFailure(error: unknown): boolean {
   return false;
 }
 
-type SharedRigSetupCoordinator = (input: {
-  specHash: string;
-  timeoutMs: number;
-  execute: () => Promise<void>;
-}) => Promise<"executed" | "reused">;
-
 /**
  * Tracks whether one setup run stayed replay safe. Every setup hook is
  * idempotent except the rig setup script, which runs user-defined commands:
- * once it has started without finishing, a liveness failure leaves the setup
- * failed rather than retrying it.
+ * once the command that runs it has been sent without an answer, a liveness
+ * failure leaves the setup failed rather than retrying it. The rig's
+ * read-only marker probe and the staging of its script are idempotent like
+ * every other step, so a liveness failure there (as when the box's agent is
+ * replaced while setup checks whether the rig is already set up) is retried.
  */
 export function createSandboxSetupReplayGuard() {
   let rigScriptUnfinished = false;
   return {
-    /** Wrap the shared rig setup coordinator so the guard sees its script run. */
-    trackRigSetup(coordinator: SharedRigSetupCoordinator): SharedRigSetupCoordinator {
-      return async (input) =>
-        await coordinator({
-          ...input,
-          execute: async () => {
-            rigScriptUnfinished = true;
-            await input.execute();
-            rigScriptUnfinished = false;
-          },
-        });
+    /** Runs the command that runs the rig's setup script, so the guard sees
+     * it start and finish (`runOwnedSandboxSetup`'s `runRigSetupScript`). A
+     * failure that proves the script never ran (the command reached no agent,
+     * or the machine could not start it) leaves it replay safe. */
+    runRigSetupScript: async <T>(run: () => Promise<T>): Promise<T> => {
+      rigScriptUnfinished = true;
+      let result: T;
+      try {
+        result = await run();
+      } catch (error) {
+        if (provesNeverSent(error) || isSandboxProcessStartFailure(error)) {
+          rigScriptUnfinished = false;
+        }
+        throw error;
+      }
+      rigScriptUnfinished = false;
+      return result;
     },
     replaySafe(): boolean {
       return !rigScriptUnfinished;
     },
   };
+}
+
+/** Whether every agent error in the failure's cause graph says its request
+ * reached no agent (`neverSent`), and there is at least one. Anything else,
+ * or an unreadable graph, may have started the command. */
+function provesNeverSent(error: unknown): boolean {
+  const queue: unknown[] = [error];
+  const seen = new Set<object>();
+  let neverSent = false;
+  try {
+    for (let index = 0; index < queue.length; index += 1) {
+      if (seen.size >= 64) return false;
+      const node = queue[index];
+      if (!node || typeof node !== "object" || seen.has(node)) continue;
+      seen.add(node);
+      if (node instanceof SelfhostedControlError) {
+        if (!node.neverSent) return false;
+        neverSent = true;
+      }
+      const record = node as { cause?: unknown; error?: unknown; errors?: unknown };
+      queue.push(record.cause, record.error);
+      if (Array.isArray(record.errors)) queue.push(...record.errors);
+    }
+  } catch {
+    return false;
+  }
+  return neverSent;
 }
 
 export type SandboxSetupReplayGuard = ReturnType<typeof createSandboxSetupReplayGuard>;
@@ -678,6 +708,13 @@ export async function recoverUnresponsiveComputeAgent(
   if (await (recovery.hostBusy?.() ?? Promise.resolve(false)).catch(() => false)) {
     return "host_busy";
   }
+  // A box asleep on a host with no room for it never wakes for a request
+  // alone: only the control service's wake moves it to a host with room
+  // (compute ADR 38). Once its agent answers, no restart is needed; a box
+  // the wake booted afresh reads as restarted (its programs ended), though
+  // the turn's one restart is not used.
+  const woken = machine.wakeAgent ? await machine.wakeAgent().catch(() => null) : null;
+  if (woken) return woken;
   let restarts: { started: number; completed: number };
   try {
     restarts = await recovery.restartsThisTurn();

@@ -257,17 +257,12 @@ describe("a sandbox that cannot start programs", () => {
   test("a setup script that started is not replayed by a restart", async () => {
     const turn = computeTurn();
     const guard = createSandboxSetupReplayGuard();
-    const coordinate = guard.trackRigSetup(async ({ execute }) => {
-      await execute();
-      return "executed";
-    });
-    await coordinate({
-      specHash: "sha256:rig",
-      timeoutMs: 1_000,
-      execute: async () => {
-        throw processStartError("/bin/sh", NULL_DEVICE_MISSING);
-      },
-    }).catch(() => undefined);
+    // The script ran and its command's outcome was lost with the agent.
+    await guard
+      .runRigSetupScript(async () => {
+        throw new Error("lost with the agent");
+      })
+      .catch(() => undefined);
     const error = await recoverSandboxSetupFailure(
       guard,
       processStartError("/bin/sh", NULL_DEVICE_MISSING),
@@ -279,6 +274,24 @@ describe("a sandbox that cannot start programs", () => {
     expect(agentRunFailurePayload(inToolCall(error)).error).toBe(
       "The workspace machine can't start programs, so this turn stopped. Retry, or start a new chat if it keeps failing.",
     );
+  });
+
+  test("a setup script the machine could not start is replayed after a restart", async () => {
+    const turn = computeTurn();
+    const guard = createSandboxSetupReplayGuard();
+    await guard
+      .runRigSetupScript(async () => {
+        throw processStartError("/bin/sh", NULL_DEVICE_MISSING);
+      })
+      .catch(() => undefined);
+    expect(guard.replaySafe()).toBe(true);
+    const error = await recoverSandboxSetupFailure(
+      guard,
+      processStartError("/bin/sh", NULL_DEVICE_MISSING),
+      turn.recovery,
+    );
+    expect(error).not.toBeInstanceOf(SandboxProcessStartFailedError);
+    expect(turn.restarts()).toBe(1);
   });
 
   test("a connected machine is never restarted and its copy says what to do", async () => {

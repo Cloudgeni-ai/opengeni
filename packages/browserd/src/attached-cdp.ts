@@ -783,10 +783,22 @@ export class AttachedChromeCdpConnection implements BrowserCdpConnection {
             error instanceof AttachedBrowserBridgeError &&
             error.code === "debugger_unavailable"
           ) {
-            // The extension refuses before sending anything to the page:
-            // another controller released Chrome's debugger on this tab. The
-            // tab is as it was; the next use attaches again. A refusal for an
-            // attachment that has since been replaced leaves the new one be.
+            // The extension refuses before sending anything to the page: the
+            // attachment ended. Either Chrome ended it (another extension
+            // added a frame to the page), and the extension recorded that
+            // detach, with every event before it, before refusing; or
+            // another controller released Chrome's debugger on this tab.
+            // Take in the recorded events first, in order: a click's report
+            // that its press reached the page comes before the detach that
+            // ends its session, and is lost once the session is forgotten.
+            // Only an attachment still current after them is forgotten here.
+            // The tab is as it was; the next use attaches again. A refusal
+            // for an attachment that has since been replaced leaves the new
+            // one be. Without fencing (an older extension), a detach taken in
+            // while this command counts as pending input would leave the tab
+            // uncertain, so the session is forgotten at once, as before.
+            if (attachment !== undefined && this.tabAttachments.get(tabId) === attachment)
+              await this.flushEvents();
             if (attachment === undefined || this.tabAttachments.get(tabId) === attachment)
               this.forgetReleasedAttachment(tabId);
             throw error;

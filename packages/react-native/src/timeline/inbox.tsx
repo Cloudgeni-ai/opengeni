@@ -24,10 +24,12 @@ import {
 import { useOpenNativeLink } from "../links";
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
+import { inboxRowMeta, inboxRowSpokenLabel, inboxRowWhen } from "./inbox-row-text";
 import { withAlpha } from "./primitives";
 import { SectionLabel } from "./session-list";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
-import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
+import { useOpenGeniText } from "@opengeni/react/messages";
+import { inboxEntryNeedsYou } from "@opengeni/sdk";
 import {
   isNeedsYouKind,
   snoozedNow,
@@ -41,6 +43,7 @@ export {
   useNativeInbox,
   type NativeInboxClient,
 } from "./inbox-state";
+import { LabelText } from "./label-text";
 
 const KIND_ICON: Record<InboxEntry["kind"], NativeIconName> = {
   question: "message-circle-question",
@@ -109,12 +112,11 @@ function NotificationContent({ item }: { item: InboxEntry }) {
   return (
     <>
       {item.subtitle ? (
-        <Text
-          numberOfLines={1}
+        <LabelText
           style={{ ...fontStyle(theme), fontSize: 13, lineHeight: 20, color: c["fg-subtle"] }}
         >
           {item.subtitle}
-        </Text>
+        </LabelText>
       ) : null}
       {blocks.length > 0 ? (
         <View style={{ gap: 6, marginTop: 2 }}>
@@ -154,8 +156,7 @@ function NotificationContent({ item }: { item: InboxEntry }) {
         <View style={{ marginTop: 8, gap: 2 }}>
           {item.facts.map((fact) => (
             <View key={fact.label} style={{ flexDirection: "row", gap: 16 }}>
-              <Text
-                numberOfLines={1}
+              <LabelText
                 style={{
                   ...fontStyle(theme),
                   width: labelWidth,
@@ -165,9 +166,8 @@ function NotificationContent({ item }: { item: InboxEntry }) {
                 }}
               >
                 {fact.label}
-              </Text>
-              <Text
-                numberOfLines={1}
+              </LabelText>
+              <LabelText
                 style={{
                   ...fontStyle(theme),
                   flex: 1,
@@ -178,7 +178,7 @@ function NotificationContent({ item }: { item: InboxEntry }) {
                 }}
               >
                 {fact.value}
-              </Text>
+              </LabelText>
             </View>
           ))}
         </View>
@@ -367,39 +367,11 @@ function SwipeRow(props: {
   );
 }
 
-function relative(t: OpenGeniText, iso: string): string {
-  const seconds = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
-  if (seconds < 60) return t("native.timeline.inbox.justNow");
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return t("native.timeline.inbox.minutesMinAgo", { minutes });
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  const days = Math.floor(hours / 24);
-  return days === 1
-    ? t("native.timeline.inbox.yesterday")
-    : t("native.timeline.inbox.daysDaysAgo", { days });
-}
-
 function tomorrowMorning(): Date {
   const date = new Date();
   date.setDate(date.getDate() + 1);
   date.setHours(8, 0, 0, 0);
   return date;
-}
-
-/** How long ago, or until when a snoozed item stays hidden. */
-function when(t: OpenGeniText, item: InboxEntry): string {
-  if (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= Date.now()) {
-    return relative(t, item.updatedAt);
-  }
-  const until = new Date(item.snoozedUntil);
-  const time = until.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  return until.toDateString() === new Date().toDateString()
-    ? t("native.timeline.inbox.untilTime", { time })
-    : t("native.timeline.inbox.untilLocaledatestringTime", {
-        localeDateString: until.toLocaleDateString(undefined, { weekday: "short" }),
-        time,
-      });
 }
 
 export interface NativeInboxListProps {
@@ -429,12 +401,17 @@ export function NativeInboxList({
   const c = theme.colors;
   const openLink = useOpenNativeLink();
   const [busy, setBusy] = useState<Record<string, string>>({});
+  // The row whose actions button has keyboard focus (Android keyboard or D-pad).
+  const [keyboardMenu, setKeyboardMenu] = useState<string | null>(null);
   const now = Date.now();
   const items = useMemo(() => inbox.data?.items ?? [], [inbox.data]);
   const awake = items.filter((item) => !snoozedNow(item, now));
   // Most important first: what waits on the person, then agents' notes, then replies.
-  const needsYou = awake.filter((item) => isNeedsYouKind(item.kind));
-  const fromAgents = awake.filter((item) => item.kind === "notification");
+  // A connection card the agent waits on needs the person, as an approval does.
+  const needsYou = awake.filter((item) => item.needsYou ?? inboxEntryNeedsYou(item));
+  const fromAgents = awake.filter(
+    (item) => item.kind === "notification" && !(item.needsYou ?? inboxEntryNeedsYou(item)),
+  );
   const replies = awake.filter((item) => item.kind === "reply");
   const snoozed = items.filter((item) => snoozedNow(item, now));
   const spansWorkspaces = new Set(items.map((item) => item.workspaceId)).size > 1;
@@ -627,31 +604,8 @@ export function NativeInboxList({
   };
 
   // Where it comes from; the time sits apart so a long session title never hides it.
-  const meta = (item: InboxEntry): string => {
-    const parts: string[] = [];
-    // Another member's agent sent it: say who, first.
-    if (item.sender) parts.push(t("native.timeline.inbox.fromLabel", { label: item.sender.label }));
-    if (item.kind === "approval" && item.serverQuestion) {
-      parts.push(t("native.timeline.inbox.serverAsks", { server: item.serverQuestion.server }));
-    }
-    if (item.kind === "notification" && item.urgency === "time_sensitive") {
-      parts.push(t("native.timeline.inbox.timeSensitive"));
-    }
-    if (item.kind === "question") parts.push(t("native.timeline.inbox.question"));
-    if (item.kind === "goal_paused") parts.push(t("native.timeline.inbox.goalPaused"));
-    if (item.kind === "reply") parts.push(t("native.timeline.inbox.reply"));
-    // An approval's title says what it does; its body says where ("Gmail").
-    // A server question's meta already says who asks.
-    if (item.kind === "approval" && !item.serverQuestion) {
-      parts.push(item.body || t("native.timeline.inbox.approval"));
-    }
-    if (item.sessionAvailable !== false)
-      parts.push(item.sessionTitle ?? t("native.timeline.inbox.untitledSession"));
-    const workspace = spansWorkspaces ? workspaceNames?.get(item.workspaceId) : undefined;
-    if (workspace) parts.push(workspace);
-    if (item.kind === "question" && item.body) parts.push(item.body);
-    return parts.join(" · ");
-  };
+  const meta = (item: InboxEntry): string =>
+    inboxRowMeta(t, item, spansWorkspaces ? workspaceNames?.get(item.workspaceId) : undefined);
 
   const actions = (item: InboxEntry) => {
     const pending = busy[item.id];
@@ -773,7 +727,7 @@ export function NativeInboxList({
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`${item.title}. ${meta(item)}, ${when(t, item)}`}
+            accessibilityLabel={inboxRowSpokenLabel(t, item, meta(item), inboxRowWhen(t, item))}
             accessibilityHint={t("native.timeline.inbox.opensTheSession")}
             accessibilityActions={[
               {
@@ -846,12 +800,35 @@ export function NativeInboxList({
               ) : null}
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text
-                numberOfLines={2}
-                style={{ ...fontStyle(theme, 500), fontSize: 15, lineHeight: 20, color: c.fg }}
-              >
-                {item.title}
-              </Text>
+              {/* The time sits beside the title, like Mail, so it never truncates. */}
+              <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+                <LabelText
+                  lines={2}
+                  style={{
+                    ...fontStyle(theme, 500),
+                    flex: 1,
+                    fontSize: 15,
+                    lineHeight: 20,
+                    color: c.fg,
+                  }}
+                >
+                  {item.title}
+                </LabelText>
+                <LabelText
+                  // The time beside the title never crowds it out at large text sizes.
+                  maxFontSizeMultiplier={1.5}
+                  style={{
+                    ...fontStyle(theme),
+                    flexShrink: 0,
+                    fontSize: 12,
+                    lineHeight: 20,
+                    fontVariant: ["tabular-nums"],
+                    color: c["fg-subtle"],
+                  }}
+                >
+                  {inboxRowWhen(t, item, { short: true })}
+                </LabelText>
+              </View>
               {item.kind === "notification" ? (
                 <NotificationContent item={item} />
               ) : item.kind === "reply" && item.body ? (
@@ -867,57 +844,63 @@ export function NativeInboxList({
                   {notificationPlainText(item.body)}
                 </Text>
               ) : null}
-              <View style={{ flexDirection: "row", marginTop: 2 }}>
-                <Text
-                  numberOfLines={1}
+              {meta(item) ? (
+                <LabelText
                   style={{
                     ...fontStyle(theme),
-                    flexShrink: 1,
+                    marginTop: 2,
                     fontSize: 12,
                     lineHeight: 18,
                     color: c["fg-subtle"],
                   }}
                 >
                   {meta(item)}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={{
-                    ...fontStyle(theme),
-                    fontSize: 12,
-                    lineHeight: 18,
-                    color: c["fg-subtle"],
-                  }}
-                >
-                  {` · ${when(t, item)}`}
-                </Text>
-              </View>
+                </LabelText>
+              ) : null}
               {rowActions ? (
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
                   {rowActions}
                 </View>
               ) : null}
             </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("native.timeline.inbox.moreActionsForTitle", {
-                title: item.title,
-              })}
-              hitSlop={8}
-              onPress={() => openMenu(item)}
-              style={({ pressed }) => ({
-                width: 32,
-                height: 32,
-                marginTop: -4,
-                marginRight: -4,
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: 10,
-                backgroundColor: pressed ? c["surface-3"] : "transparent",
-              })}
-            >
-              <Icon name="ellipsis" size={16} color={c["fg-subtle"]} />
-            </Pressable>
+            {Platform.OS === "android" ? (
+              // A keyboard or D-pad can't long-press or swipe, and TalkBack has the
+              // row's actions: this button shows only while it has keyboard focus.
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("native.timeline.inbox.moreActionsForTitle", {
+                  title: item.title,
+                })}
+                importantForAccessibility="no"
+                focusable
+                onFocus={() => setKeyboardMenu(item.id)}
+                onBlur={() => setKeyboardMenu((id) => (id === item.id ? null : id))}
+                onPress={() => openMenu(item)}
+                style={{
+                  width: 32,
+                  height: 32,
+                  marginTop: -4,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: 10,
+                  backgroundColor: c["surface-3"],
+                  // Focused, it takes its own slot at the end of the row, so
+                  // the title and time stay visible. Unfocused it takes no room
+                  // and no taps: a tap there opens the row as before.
+                  ...(keyboardMenu === item.id
+                    ? {}
+                    : {
+                        position: "absolute" as const,
+                        top: 8,
+                        right: 0,
+                        opacity: 0,
+                        pointerEvents: "none" as const,
+                      }),
+                }}
+              >
+                <Icon name="ellipsis" size={16} color={c.fg} />
+              </Pressable>
+            ) : null}
           </Pressable>
         </SwipeRow>
       </View>

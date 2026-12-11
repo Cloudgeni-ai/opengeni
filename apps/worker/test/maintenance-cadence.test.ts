@@ -8,6 +8,7 @@ import {
   deleteLegacyMaintenanceSchedules,
   INTERNAL_MAINTENANCE_JOBS,
   internalMaintenanceCadences,
+  KNOWLEDGE_EMBEDDING_UNCONFIGURED_MESSAGE,
   KNOWLEDGE_INDEXING_PERIOD_MS,
   SITE_AUTH_MAINTENANCE_PERIOD_MS,
   startMaintenanceWorkflowOnce,
@@ -216,6 +217,8 @@ describe("internal maintenance jobs", () => {
       workflow: { start: async () => undefined, signalWithStart: async () => undefined } as never,
     });
     expect(Object.fromEntries(cadences.map((c) => [c.job, c.periodMs]))).toEqual({
+      "insights-usage-charge-fold": 5_000,
+      "automation-run-counter-compaction": 60_000,
       "billing-credit-alerts": 60_000,
       "subscription-usage-retention": 60_000,
       "session-workflow-wake-dispatcher": 10_000,
@@ -306,10 +309,21 @@ describe("internal maintenance jobs", () => {
     for (let tick = 0; tick < 3; tick += 1) expect(await blocked!.hasWork()).toBe(false);
     expect(warnings).toEqual([
       {
-        message: "Knowledge indexing is idle: no document embedding credential is configured",
+        message: KNOWLEDGE_EMBEDDING_UNCONFIGURED_MESSAGE,
         fields: { job: "knowledge-indexing", model: "index-test-model" },
       },
     ]);
+    // The line an operator reads names the effect and the settings to set.
+    expect(KNOWLEDGE_EMBEDDING_UNCONFIGURED_MESSAGE).toStartWith(
+      "Knowledge indexing is idle: no document embedding credential is configured",
+    );
+    expect(KNOWLEDGE_EMBEDDING_UNCONFIGURED_MESSAGE).toContain("No text is sent");
+    for (const setting of [
+      "OPENGENI_DOCUMENT_EMBEDDING_API_KEY",
+      "OPENGENI_DOCUMENT_EMBEDDING_BASE_URL",
+      "OPENGENI_DOCUMENT_EMBEDDING_AUTH=deployment_identity",
+    ])
+      expect(KNOWLEDGE_EMBEDDING_UNCONFIGURED_MESSAGE).toContain(setting);
 
     // An available embedder (explicitly, or by omission) keeps the queue check.
     for (const available of [true, undefined]) {
@@ -329,6 +343,37 @@ describe("internal maintenance jobs", () => {
       });
       expect(await ready!.hasWork()).toBe(true);
       expect(reads).toHaveLength(1);
+    }
+
+    // A remote embedder's destination is logged once, without credentials or a
+    // query string; a local embedder sends nothing and logs nothing.
+    for (const [extra, expected] of [
+      [
+        { endpoint: "https://user:secret@embeddings.example.test/openai/v1?api-key=secret" },
+        ["https://embeddings.example.test/openai/v1"],
+      ],
+      [{ endpoint: "https://embeddings.example.test/v1", local: true }, []],
+      [{}, []],
+    ] as const) {
+      const destinations: unknown[] = [];
+      const infoObs = Object.assign(observability(), {
+        info: (message: string, fields?: { endpoint?: unknown; model?: unknown }) => {
+          if (message === "Knowledge text is embedded by a remote provider") {
+            expect(fields?.model).toBe("index-test-model");
+            destinations.push(fields?.endpoint);
+          }
+        },
+      });
+      const [remote] = await internalMaintenanceCadences({
+        settings,
+        observability: infoObs,
+        db: { execute: async () => [{ due: false }] } as never,
+        jobs: ["knowledge-indexing"],
+        documentServices: { embedder: { ...embedder(true), ...extra } } as never,
+        workflow: {} as never,
+      });
+      for (let tick = 0; tick < 3; tick += 1) await remote!.hasWork();
+      expect(destinations).toEqual([...expected]);
     }
   });
 
@@ -411,24 +456,26 @@ describe("internal maintenance jobs", () => {
     const blocked = deferred<never[]>();
     const queries: string[] = [];
     const signals: unknown[] = [];
-    const db = {
+    const db: Record<string, unknown> = {
+      // The reconciler lists its cutover settlement inside a transaction.
+      transaction: async (run: (tx: unknown) => Promise<unknown>) => await run(db),
       execute: async (query: Parameters<PgDialect["sqlToQuery"]>[0]) => {
         const text = new PgDialect().sqlToQuery(query).sql;
         queries.push(text);
-        if (text.includes("list_pending_child_terminal_wake_repairs_v1")) {
+        if (text.includes("list_quiescence_receipt_wake_repairs_v1")) {
           return await blocked.promise;
         }
         if (text.includes("session_workflow_wakes_due_v1")) return [{ due: true }];
         return [];
       },
-    } as never;
+    };
     const obs = observability();
     const cadences = startMaintenanceCadences({
       autoStart: false,
       observability: obs,
       cadences: await internalMaintenanceCadences({
         settings,
-        db,
+        db: db as never,
         observability: obs,
         jobs: ["session-workflow-wake-dispatcher", "session-workflow-wake-maintenance"],
         workflow: {
@@ -443,9 +490,7 @@ describe("internal maintenance jobs", () => {
     try {
       expect(await cadences.tick("session-workflow-wake-dispatcher")).toBe("started");
       expect(signals).toHaveLength(1);
-      expect(queries.some((q) => q.includes("list_pending_child_terminal_wake_repairs_v1"))).toBe(
-        true,
-      );
+      expect(queries.some((q) => q.includes("list_quiescence_receipt_wake_repairs_v1"))).toBe(true);
       expect(await cadences.tick("session-workflow-wake-maintenance")).toBe("busy");
     } finally {
       blocked.resolve([]);

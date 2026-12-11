@@ -226,6 +226,13 @@ pub async fn until(within: Duration, what: &str, mut check: impl AsyncFnMut() ->
     }
 }
 
+/// The value of the one sample `series` names, if it is there.
+pub fn value(text: &str, series: &str) -> Option<f64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
+        .map(|value| value.parse().unwrap())
+}
+
 /// Whether the service counts `host`'s renewals: it has not given up on
 /// the host.
 pub async fn counted(fleet: &Fleet, host: &FakeHost) -> bool {
@@ -1111,6 +1118,7 @@ pub fn op_name(request: &Request) -> &'static str {
         Request::Sleep { .. } => "sleep",
         Request::Capture { .. } => "capture",
         Request::Restart { .. } => "restart",
+        Request::GrowDisk { .. } => "grow_disk",
         _ => "other",
     }
 }
@@ -1442,7 +1450,8 @@ async fn ordinary(inner: &HostInner, envelope: &Envelope) -> Reply {
             inner.saved.lock().unwrap().remove(id);
             Reply::Done
         }
-        Request::Restart { .. } => error(ErrorCode::NotFound, "no such sandbox"),
+        // Its disk grows where it is.
+        Request::GrowDisk { id, .. } if holds(id) => Reply::Done,
         Request::Status => status(inner),
         // The first ask starts the build; later ones find it stored.
         Request::Prepare { image, .. } => {
@@ -1463,9 +1472,11 @@ async fn ordinary(inner: &HostInner, envelope: &Envelope) -> Reply {
                 }
             }
         }
-        Request::Wake { .. } | Request::Connect { .. } | Request::Sleep { .. } => {
-            error(ErrorCode::NotFound, "no such sandbox")
-        }
+        Request::Wake { .. }
+        | Request::Connect { .. }
+        | Request::Sleep { .. }
+        | Request::Restart { .. }
+        | Request::GrowDisk { .. } => error(ErrorCode::NotFound, "no such sandbox"),
         Request::Remove { id, .. } => match inner.held.lock().unwrap().remove(id) {
             Some(_) => Reply::Done,
             None => error(ErrorCode::NotFound, "no such sandbox"),

@@ -6,14 +6,7 @@
  * so their old pages land here, with a one-time note saying so.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  BotIcon,
-  ChevronDownIcon,
-  FilePlusIcon,
-  MessageSquarePlusIcon,
-  PlusIcon,
-  UploadIcon,
-} from "lucide-react";
+import { BotIcon, MessageSquarePlusIcon, PlusIcon, UploadIcon } from "lucide-react";
 import {
   agentInitialsAvatar,
   type AgentListFilter,
@@ -24,25 +17,19 @@ import type { EventSource, ScheduledTask } from "@opengeni/sdk";
 
 import { apiErrorDetails, userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
-import { DetailPage, DetailPageHeader } from "../../../ui/detail-page";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "../../../ui/dropdown-menu";
+import { DropdownMenuItem, DropdownMenuSeparator } from "../../../ui/dropdown-menu";
 import { EmptyState } from "../../../ui/empty-state";
 import { ErrorMessage } from "../../../ui/error-message";
 import { ListRow, ListRowSkeleton, RowList, type ListRowProps } from "../../../ui/list-row";
-import { LogoTile } from "../../../ui/logo-tile";
 import { MetaChip } from "../../../ui/meta-chip";
 import { Notice } from "../../../ui/notice";
+import { MoreMenu } from "../../../ui/page-actions";
+import { PageHeader } from "../../../ui/page-header";
 import { RelativeTime } from "../../../ui/relative-time";
 import { Section } from "../../../ui/section";
 import { SegmentedControl } from "../../../ui/segmented-control";
 import { StatusBadge } from "../../../ui/status-badge";
+import { ContentSwap, useHeldWhileLoading } from "../../../ui/content-swap";
 import { useAppContext } from "../../app-context";
 import { agentAvatar } from "../../lib/agent-avatar";
 import { duplicateAgentNames, parseAgentFile, useAgents } from "../../lib/agents";
@@ -112,6 +99,9 @@ export function AgentsPage({
   const templatesNotice = useDismissedNotice("agents.botTemplatesMoved");
   const slackNotice = useDismissedNotice("agents.slackAgentsMoved");
   const agents = state.agents;
+  // Switching All and Yours keeps the old list, dimmed, until the new one is in.
+  const listed = useHeldWhileLoading(agents, filter, workspaceId);
+  const listedFilter = listed.key as AgentListFilter;
 
   const open = (agent: Pick<AgentSummary, "id">) =>
     void navigate({
@@ -189,16 +179,19 @@ export function AgentsPage({
         }}
       />
       <AddAgentMenu
-        workspaceId={workspaceId}
-        readyMade={readyMade}
-        onPreview={preview}
-        showReadyMade={!readyMadeSection}
         onChat={canAdd ? onCreateWithChat : undefined}
-        onBlank={create}
         onImport={() => fileInput.current?.click()}
       />
     </>
   );
+  // While nothing is here yet the empty state holds the one create action,
+  // and there is nothing to filter. Until the list loads nothing is offered,
+  // so no action shows and then disappears. Switching All/Yours keeps the
+  // last list shown (`listed`), so the header and the filter stay put and
+  // keep keyboard focus while the other list loads.
+  const loaded = listed.value !== undefined;
+  const noAgents = listedFilter === "all" && loaded && listed.value?.length === 0;
+  const headerActions = state.supported && canAdd && loaded && !noAgents;
 
   // The notes show only while the moved agents are here to see.
   const showTemplatesNote =
@@ -208,12 +201,27 @@ export function AgentsPage({
   const duplicates = duplicateAgentNames(agents ?? []);
 
   return (
-    <DetailPage>
-      <DetailPageHeader
-        leading={<LogoTile name="Agents" icon={<BotIcon />} />}
+    <>
+      <PageHeader
+        icon={<BotIcon />}
         title="Agents"
-        meta={[AGENTS_SUBTITLE]}
-        actions={state.supported ? actions : undefined}
+        description={AGENTS_SUBTITLE}
+        actions={
+          headerActions ? (
+            <>
+              <Button
+                type="button"
+                onClick={create}
+                className="pointer-coarse:h-11"
+                data-new-agent=""
+              >
+                <PlusIcon aria-hidden="true" />
+                New agent
+              </Button>
+              {actions}
+            </>
+          ) : undefined
+        }
       />
       {showTemplatesNote || showSlackNote || duplicates.length > 0 ? (
         <div className="mt-6 grid gap-3">
@@ -234,112 +242,121 @@ export function AgentsPage({
         <Notice className="mt-6">This server doesn't have agents yet.</Notice>
       ) : (
         <Section
-          title={filter === "yours" ? "Yours" : "Your agents"}
-          variant="group"
+          title={listedFilter === "yours" ? "Yours" : "Your agents"}
+          className="mt-4"
           data-agents-list=""
           action={
-            <SegmentedControl
-              size="sm"
-              aria-label="Show"
-              options={FILTER_OPTIONS}
-              value={filter}
-              onValueChange={setFilter}
-            />
-          }
-        >
-          {agents === undefined ? (
-            <RowList label="Agents" variant="catalog" busy>
-              <ListRowSkeleton count={4} />
-            </RowList>
-          ) : state.error && agents.length === 0 ? (
-            <ErrorMessage
-              variant="inline"
-              title="Couldn't load agents"
-              {...apiErrorDetails(state.error)}
-              action={
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={state.reload}
-                  className="pointer-coarse:h-11"
-                >
-                  Try again
-                </Button>
-              }
-            >
-              Check your connection, then try again.
-            </ErrorMessage>
-          ) : agents.length === 0 ? (
-            filter === "yours" ? (
-              <p className="text-sm text-fg-muted">You haven't made an agent here yet.</p>
-            ) : (
-              <EmptyState
-                icon={<BotIcon />}
-                title="No agents yet"
-                description="Make one here, or from a chat with Make this an agent."
-                action={
-                  <Button type="button" size="sm" onClick={create}>
-                    <PlusIcon />
-                    New agent
-                  </Button>
-                }
+            !loaded || noAgents ? undefined : (
+              <SegmentedControl
+                size="sm"
+                aria-label="Show"
+                options={FILTER_OPTIONS}
+                value={filter}
+                onValueChange={setFilter}
               />
             )
-          ) : (
-            <RowList label="Agents" variant="resource">
-              {agents.map((agent) => {
-                const row = agentRowFacts(agent, facts, readinessFor(agent.id));
-                return (
-                  <ListRow
-                    key={agent.id}
-                    leading={
-                      <SessionAvatar
-                        avatar={agentAvatar(agent)}
-                        name={agent.name}
-                        workspaceId={workspaceId}
-                        seed={agent.id}
-                        size="md"
-                      />
-                    }
-                    title={agent.name}
-                    // Every shared agent is in Slack, so only Only me (app only) is marked.
-                    titleAddon={
-                      agent.visibility === "private" ? (
-                        <MetaChip variant="soft">Only me</MetaChip>
-                      ) : undefined
-                    }
-                    status={
-                      row.status ? (
-                        <span data-agent-row-status={row.status.key} className="inline-flex">
-                          <StatusBadge variant="dot" tone={row.status.tone}>
-                            {row.status.label}
-                          </StatusBadge>
-                        </span>
-                      ) : undefined
-                    }
-                    meta={[
-                      <span key="starts" data-agent-row-starts="">
-                        {row.starts}
-                      </span>,
-                      ...(row.lastRun
-                        ? [<RelativeTime key="last" date={row.lastRun} prefix="Last ran" />]
-                        : []),
-                    ]}
-                    indicator="open"
-                    onOpen={() => open(agent)}
-                  />
-                );
-              })}
-            </RowList>
-          )}
+          }
+        >
+          <ContentSwap swapKey={listed.key} stale={listed.stale}>
+            {listed.value === undefined ? (
+              <RowList label="Agents" variant="catalog" busy>
+                <ListRowSkeleton count={4} />
+              </RowList>
+            ) : state.error && listed.value.length === 0 ? (
+              <ErrorMessage
+                variant="inline"
+                title="Couldn't load agents"
+                {...apiErrorDetails(state.error)}
+                action={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={state.reload}
+                    className="pointer-coarse:h-11"
+                  >
+                    Try again
+                  </Button>
+                }
+              >
+                Check your connection, then try again.
+              </ErrorMessage>
+            ) : listed.value.length === 0 ? (
+              listedFilter === "yours" ? (
+                <p className="text-sm text-fg-muted">You haven't made an agent here yet.</p>
+              ) : (
+                <EmptyState
+                  icon={<BotIcon />}
+                  title="No agents yet"
+                  description="Make one here, or from a chat with Make this an agent."
+                  action={
+                    canAdd ? (
+                      <div className="flex items-center gap-2">
+                        <Button type="button" size="sm" onClick={create}>
+                          <PlusIcon />
+                          New agent
+                        </Button>
+                        {noAgents ? actions : null}
+                      </div>
+                    ) : undefined
+                  }
+                />
+              )
+            ) : (
+              <RowList label="Agents" variant="resource" flush>
+                {listed.value.map((agent) => {
+                  const row = agentRowFacts(agent, facts, readinessFor(agent.id));
+                  return (
+                    <ListRow
+                      key={agent.id}
+                      leading={
+                        <SessionAvatar
+                          avatar={agentAvatar(agent)}
+                          name={agent.name}
+                          workspaceId={workspaceId}
+                          seed={agent.id}
+                          size="md"
+                        />
+                      }
+                      title={agent.name}
+                      // Every shared agent is in Slack, so only Only me (app only) is marked.
+                      titleAddon={
+                        agent.visibility === "private" ? (
+                          <MetaChip variant="soft">Only me</MetaChip>
+                        ) : undefined
+                      }
+                      status={
+                        row.status ? (
+                          <span data-agent-row-status={row.status.key} className="inline-flex">
+                            <StatusBadge variant="dot" tone={row.status.tone}>
+                              {row.status.label}
+                            </StatusBadge>
+                          </span>
+                        ) : undefined
+                      }
+                      meta={[
+                        <span key="starts" data-agent-row-starts="">
+                          {row.starts}
+                        </span>,
+                        ...(row.lastRun
+                          ? [<RelativeTime key="last" date={row.lastRun} prefix="Last ran" />]
+                          : []),
+                      ]}
+                      indicator="open"
+                      onOpen={() => open(agent)}
+                    />
+                  );
+                })}
+              </RowList>
+            )}
+          </ContentSwap>
         </Section>
       )}
       {readyMadeSection ? (
         <ReadyMadeAgents workspaceId={workspaceId} readyMade={readyMade} onPreview={preview} />
       ) : null}
       {state.supported && facts.withoutAgent > 0 ? (
-        <p className="mt-2 mb-0 text-sm text-fg-muted" data-agents-automations-without="">
+        <p className="mt-4 mb-0 text-sm text-fg-muted" data-agents-automations-without="">
           {facts.withoutAgent === 1
             ? "1 automation runs without an agent. "
             : `${facts.withoutAgent} automations run without an agent. `}
@@ -359,7 +376,7 @@ export function AgentsPage({
         </p>
       ) : null}
       {after}
-    </DetailPage>
+    </>
   );
 }
 
@@ -425,13 +442,15 @@ interface AgentListFacts {
   activity: ReadonlyMap<string, AgentActivity>;
   /** Automations here that run without an agent. */
   withoutAgent: number;
+  /** The GitHub App's handle ("@opengeni-ai"), once GitHub's status is read. */
+  githubMention: string | null;
 }
 
 function useAgentListFacts(
   workspaceId: string,
   agents: readonly AgentSummary[] | undefined,
 ): AgentListFacts {
-  const { client } = useAppContext();
+  const { client, githubStatus } = useAppContext();
   const [tasks, setTasks] = useState<ScheduledTask[] | null>(null);
   const [sources, setSources] = useState<EventSource[]>([]);
   useEffect(() => {
@@ -459,7 +478,13 @@ function useAgentListFacts(
   const withoutAgent = (tasks ?? []).filter(
     (task) => !task.agentConfig.agentId && (task.action?.kind ?? "agent_turn") === "agent_turn",
   ).length;
-  return { triggers, sources, activity, withoutAgent };
+  return {
+    triggers,
+    sources,
+    activity,
+    withoutAgent,
+    githubMention: githubStatus?.mentionHandle ?? null,
+  };
 }
 
 /** One agent's row: its status, what starts it and when it last ran. */
@@ -475,6 +500,7 @@ function agentRowFacts(
     agentTriggerSentence(t, agentTriggerShapeOfTask(task, facts.sources), {
       agentName: agent.name,
       now,
+      githubMention: facts.githubMention,
     }),
   );
   return {
@@ -521,10 +547,10 @@ function ReadyMadeAgents({
     <Section
       title="Ready-made"
       description="Open one to see what it does and what it needs before you add it."
-      variant="group"
+      className="mt-8"
       data-ready-made-agents=""
     >
-      <RowList label="Ready-made agents" variant="resource">
+      <RowList label="Ready-made agents" variant="resource" flush>
         {readyMade.offered.map((template) => {
           const needs = readyMadeAgentSetup(template).needs.filter((need) => need.required);
           return (
@@ -537,7 +563,7 @@ function ReadyMadeAgents({
                 needs.length > 0
                   ? [
                       `Needs ${needs
-                        .map((need) => (need.key === "repository" ? "a repository" : need.label))
+                        .map((need) => (need.key === "repository" ? "repositories" : need.label))
                         .join(" and ")}`,
                     ]
                   : undefined
@@ -559,41 +585,25 @@ function ReadyMadeAgents({
 }
 
 /**
- * The one way to add an agent: by chat (when the host offers it), ready-made
- * agents (each added as an ordinary agent the person then sets up on its
- * page; one already added here is not offered), then a new agent from the
- * form or one imported from a file.
+ * The other ways to add an agent, behind the header's ⋯ (New agent is the
+ * header's one button): by chat (when the host offers it), ready-made agents
+ * (each added as an ordinary agent the person then sets up on its page; one
+ * already added here is not offered), then one imported from a file.
+ */
+/**
+ * The ⋯ beside New agent. Ready-made agents are not repeated here: whoever can
+ * add an agent sees them in the page's own Ready-made section.
  */
 function AddAgentMenu({
-  workspaceId,
-  readyMade,
-  onPreview,
-  showReadyMade,
   onChat,
-  onBlank,
   onImport,
 }: {
-  workspaceId: string;
-  readyMade: ReadyMadeAgentsState;
-  /** Opens a ready-made agent's preview; nothing is added from the menu. */
-  onPreview: (template: AgentTemplate) => void;
-  /** False while the page's own Ready-made section lists them. */
-  showReadyMade: boolean;
   onChat?: (() => void) | undefined;
-  onBlank: () => void;
   onImport: () => void;
 }) {
-  const { offered } = readyMade;
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" size="sm" className="pointer-coarse:h-11" data-add-agent="">
-          <PlusIcon />
-          Add agent
-          <ChevronDownIcon className="opacity-70" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-80">
+    <MoreMenu label="More ways to add an agent" size="md">
+      <div className="w-72" data-add-agent="">
         {onChat ? (
           <>
             <DropdownMenuItem onSelect={onChat} data-agent-create-with-chat="">
@@ -603,39 +613,11 @@ function AddAgentMenu({
             <DropdownMenuSeparator />
           </>
         ) : null}
-        {showReadyMade && offered.length > 0 ? (
-          <>
-            <DropdownMenuLabel>Ready-made</DropdownMenuLabel>
-            {offered.map((template) => (
-              <DropdownMenuItem
-                key={template.key}
-                data-agent-template={template.key}
-                onSelect={() => onPreview(template)}
-                className="items-start"
-              >
-                {readyMadeAvatar(workspaceId, template, "sm")}
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{template.name}</span>
-                  {template.description ? (
-                    <span className="line-clamp-2 text-xs text-fg-muted">
-                      {template.description}
-                    </span>
-                  ) : null}
-                </span>
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-          </>
-        ) : null}
-        <DropdownMenuItem onSelect={onBlank}>
-          <FilePlusIcon />
-          New agent
-        </DropdownMenuItem>
         <DropdownMenuItem onSelect={onImport} title="Import an .agent.json or .bot.json file">
           <UploadIcon />
           Import from file
         </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </div>
+    </MoreMenu>
   );
 }

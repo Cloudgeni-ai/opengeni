@@ -5,6 +5,7 @@ import {
   findSessionRemovedRepository,
   repositoryMembershipKey,
   resourcesIncludeRepository,
+  sessionRemovedRepositoryMatches,
   type AccessGrant,
   type ResourceRef,
   type Session,
@@ -219,8 +220,10 @@ async function removeRepositoriesFromSession(
       );
       if (removed.length === 0) return { events: [] };
       const removedSet = new Set<ResourceRef>(removed);
+      // Replaces the records of these repositories only: by GitHub id when
+      // both have one, so a removed repository renamed away keeps its record.
       const records = (session.removedRepositories ?? []).filter(
-        (entry) => !resourcesIncludeRepository(removed, entry.resource.uri),
+        (entry) => !removed.some((resource) => sessionRemovedRepositoryMatches(entry, resource)),
       );
       return {
         events: [

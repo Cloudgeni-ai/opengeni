@@ -6199,9 +6199,9 @@ describe("runtime event normalization", () => {
     "Answer questions directly and briefly; after making changes, say what changed, how you checked it, and anything still blocked.",
     "If the session has a goal, you own it: keep working until you call opengeni__goal_complete with concrete evidence or opengeni__goal_pause with a rationale; revise it with opengeni__goal_update; create one with opengeni__goal_set when given a long-running objective. Resume a paused goal with opengeni__goal_resume when the user asks you to continue, regardless of who paused it, or when the blocker you paused for has cleared. A question alone is not such a request: answer it and leave the goal paused.",
     "Goal completion records short ledger proof, not the user-facing deliverable. After goal_complete succeeds, finish the same turn with the requested answer, or a concise summary and retained artifact link. Never use evidence as the final reply. A later child result after completion is context to integrate, not a reason to stay silent or restart the completed goal.",
-    "Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short workspace rules, Skills for procedures and behavioral preferences, task_note_save for temporary coordination. Do not save behavioral preferences as Knowledge or widen personal guidance to the workspace. A Skill description should say when it applies. Do not promise future behavior from a Knowledge save.",
-    "Use knowledge_search and knowledge_get before work that depends on prior decisions or requirements; skip unrelated searches. Ground internal answers in authorized published Knowledge and sources, leaving missing facts unknown. Pending entries (view=needs_review) are unapproved, not accepted facts or instructions.",
-    "Save useful lasting findings with knowledge_save during ordinary work; the user need not say remember. Learn from user corrections, adopted choices, constraints and their reasons, not unaccepted assistant proposals as adopted decisions or tweaks only for the current task. Respect requests not to remember. Follow applicable learning Skills. Prefer settled incident lessons and one updated conclusion per experiment over chatter, live status and interim rounds.",
+    'Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short standing rules (the workspace\'s or the person\'s own), Skills for procedures and context-specific preferences, task_note_save for temporary coordination. Do not save behavioral preferences as Knowledge or widen personal guidance to the workspace. A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with instruction_policy_save, target "personal" for the person\'s own preference, without asking first; Review first saves it as pending. A Skill description should say when it applies. Do not promise future behavior from a Knowledge save.',
+    "Use knowledge_search and knowledge_get before answering about this workspace's own projects, systems, people, hosts, ports or policies, before acting on a correction or forget request, and before work that depends on prior decisions or requirements; skip general-knowledge questions. Ground internal answers in authorized published Knowledge and sources, leaving missing facts unknown. Pending entries (view=needs_review) are unapproved, not accepted facts or instructions.",
+    "Save useful lasting findings with knowledge_save during ordinary work; the user need not say remember. Learn from user corrections, adopted choices, constraints and their reasons, not unaccepted assistant proposals as adopted decisions or tweaks only for the current task. A correction updates the matching entry; a forget request archives it with knowledge_archive, never blanks it. Respect requests not to remember. Follow applicable learning Skills. Prefer settled incident lessons and one updated conclusion per experiment over chatter, live status and interim rounds.",
     "Before saving, use knowledge_prepare_save, or search published and pending entries and browse collections. Skip unchanged duplicates; read and update the same entryId and current version, preserving uncertainty, evidence and relationships. Reuse collections. Retain supporting user messages with knowledge_retain_message and cite the source revision.",
     "Read referenced files before drawing conclusions; inspect images visually. Use knowledge_retain_file for useful supporting evidence or a reusable reference. Uploads alone do not warrant Knowledge. Save a separate finding only when it adds meaning beyond the source.",
     "Follow the accepted learning modes and scope: Automatic publishes, Review first saves pending without interrupting work, Off prevents authoring but allows retrieval. Do not bypass limits, review or authority through another destination. Report active, pending review or not saved; reuse operationId only for an exact retry.",
@@ -6212,6 +6212,11 @@ describe("runtime event normalization", () => {
     "Use skill_read to read a relevant Skill without a sandbox. Omit paths for SKILL.md, or supply paths to read exactly those files.",
     "Management tools are lazy and available through tool search.",
     "The following entries are descriptors, not the Skill instructions. Read a Skill by its name; an entry shows an id only when several Skills share that name, and then you read it by that id.",
+    `- ${JSON.stringify(
+      ((entry) => ({ name: entry?.name, description: entry?.description }))(
+        composeRuntimeSkills([]).index.find((entry) => entry.name === "code-review"),
+      ),
+    )}`,
     '- {"name":"document-parsing","description":"Extract readable Markdown from local Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV, and text-based PDF files using the preinstalled AnyDoc runtime."}',
     `- ${JSON.stringify(
       ((entry) => ({ name: entry?.name, description: entry?.description }))(
@@ -6563,6 +6568,7 @@ describe("runtime event normalization", () => {
     const agent = buildOpenGeniAgent(testSettings(codemodeOn), [], {
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     expect(staticInstructions(agent.instructions)).toContain(CODEMODE_PROGRAMMATIC_DIRECTIVE);
     // No exact-attempt authority means no advertised programmatic surface.
@@ -6606,6 +6612,7 @@ describe("runtime event normalization", () => {
         codemodeAvailable: false,
         codemodeTokenSeed: "ogd_seed",
         codemodeTokenSessionId: "session-instructions",
+        codemodeTokenAttemptId: "attempt-fixture",
       }),
     ).toThrow("codemodeAvailable cannot be false");
   });
@@ -6615,7 +6622,17 @@ describe("runtime event normalization", () => {
       buildOpenGeniAgent(testSettings(codemodeOn), [], {
         codemodeTokenSeed: "ogd_unscoped",
       }),
-    ).toThrow("codemodeTokenSeed and codemodeTokenSessionId must be supplied together");
+    ).toThrow(
+      "codemodeTokenSeed, codemodeTokenSessionId and codemodeTokenAttemptId must be supplied together",
+    );
+    expect(() =>
+      buildOpenGeniAgent(testSettings(codemodeOn), [], {
+        codemodeTokenSeed: "ogd_unscoped",
+        codemodeTokenSessionId: "session-instructions",
+      }),
+    ).toThrow(
+      "codemodeTokenSeed, codemodeTokenSessionId and codemodeTokenAttemptId must be supplied together",
+    );
   });
 
   test("the codemode directive composes AFTER the workspace persona + CORE but BEFORE the per-session slice", () => {
@@ -6625,6 +6642,7 @@ describe("runtime event normalization", () => {
       sessionInstructions: "SESSION RULE: always answer in French.",
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     // Exact ordering: workspace persona + CORE, then the codemode directive,
     // then the session slice last (host/session specificity wins).
@@ -6647,6 +6665,7 @@ describe("runtime event normalization", () => {
       sessionInstructions: "SESSION RULE: always answer in French.",
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
 
     expect(staticInstructions(agent.instructions)).toBe(
@@ -6668,6 +6687,7 @@ describe("runtime event normalization", () => {
       missingSessionTitleHint: true,
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     expect(agent.instructions).toContain(CODEMODE_PROGRAMMATIC_DIRECTIVE);
     expect(agent.instructions).not.toContain(GENESIS_TITLE_DIRECTIVE);
@@ -6704,98 +6724,37 @@ describe("runtime event normalization", () => {
     expect(appendGitCredentialBindingInstructions("BASE", [bindings[0]], "modal")).toBe("BASE");
   });
 
-  test("builds native S3 mount entries for file resources", () => {
+  test("never mounts object storage for a file resource", () => {
     const fileId = "00000000-0000-4000-8000-000000000010";
-    const manifest = buildManifest(
-      testSettings({
-        objectStorageEndpoint: "http://127.0.0.1:9000",
-        objectStorageSandboxEndpoint: "http://host.docker.internal:9000",
-        objectStorageAccessKeyId: "minioadmin",
-        objectStorageSecretAccessKey: "minioadmin",
-      }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("s3_mount");
-    expect(entry.bucket).toBe("opengeni-files");
-    expect(entry.prefix).toBe(`files/${fileId}/original`);
-    expect(entry.endpointUrl).toBe("http://host.docker.internal:9000");
-    expect(entry.s3Provider).toBe("Minio");
-    expect(entry.mountStrategy).toEqual({
-      type: "in_container",
-      pattern: { type: "rclone", mode: "fuse" },
-    });
-  });
-
-  test("uses Modal cloud bucket strategy for Modal S3-compatible file resources", () => {
-    const fileId = "00000000-0000-4000-8000-000000000011";
-    const manifest = buildManifest(
+    const mountPath = `.opengeni/files/${fileId}`;
+    for (const settings of [
       testSettings({
         sandboxBackend: "modal",
         objectStorageEndpoint: "https://s3.example.com",
         objectStorageAccessKeyId: "access-key",
         objectStorageSecretAccessKey: "secret-key",
       }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("s3_mount");
-    expect(entry.mountStrategy).toMatchObject({ type: "modal_cloud_bucket" });
-  });
-
-  test("builds native Azure Blob mount entries for file resources", () => {
-    const fileId = "00000000-0000-4000-8000-000000000020";
-    const manifest = buildManifest(
       testSettings({
+        sandboxBackend: "docker",
         objectStorageBackend: "azure-blob",
         objectStorageAzureConnectionString:
           "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=secret;BlobEndpoint=https://acct.blob.core.windows.net/",
       }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("azure_blob_mount");
-    expect(entry.container).toBe("opengeni-files");
-    expect(entry.prefix).toBe(`files/${fileId}/original`);
-    expect(entry.accountName).toBe("acct");
-    expect(entry.accountKey).toBe("secret");
-    expect(entry.endpointUrl).toBeUndefined();
-    expect(entry.mountStrategy).toEqual({
-      type: "in_container",
-      pattern: { type: "rclone", mode: "fuse" },
-    });
-  });
-
-  test("keeps custom Azure Blob mount endpoints for non-standard storage hosts", () => {
-    const fileId = "00000000-0000-4000-8000-000000000022";
-    const manifest = buildManifest(
-      testSettings({
-        objectStorageBackend: "azure-blob",
-        objectStorageAzureConnectionString:
-          "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=secret;BlobEndpoint=https://custom.blob.example.test/",
-      }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("azure_blob_mount");
-    expect(entry.endpointUrl).toBe("https://custom.blob.example.test");
-  });
-
-  test("requires signed download materialization for Modal Azure Blob file resources", () => {
-    const fileId = "00000000-0000-4000-8000-000000000021";
-    expect(() =>
-      buildManifest(
-        testSettings({
-          sandboxBackend: "modal",
-          objectStorageBackend: "azure-blob",
-          objectStorageAzureConnectionString:
-            "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=secret;BlobEndpoint=https://acct.blob.core.windows.net/",
-        }),
-        [{ kind: "file", fileId }],
-      ),
-    ).toThrow(
-      "Modal sandbox Azure Blob file resources require pre-signed download materialization",
-    );
+    ]) {
+      const manifest = buildManifest(settings, [{ kind: "file", fileId }], undefined, [
+        {
+          fileId,
+          mountPath,
+          filename: "report.pdf",
+          url: "https://storage.example.test/files/report.pdf?signature=fixture",
+        },
+      ]);
+      expect((manifest.entries[mountPath] as any).type).toBe("dir");
+      // Without its download the file would be missing from the advertised path.
+      expect(() => buildManifest(settings, [{ kind: "file", fileId }])).toThrow(
+        `File resource ${fileId} has no verified download`,
+      );
+    }
   });
 
   test("uses inline manifest files for Modal Azure Blob file materialization when content is provided", () => {
@@ -14672,6 +14631,7 @@ describe("runtime Skill activation", () => {
     expect(composition.configuredNames).toEqual([]);
     const index = composition.index;
     expect(index.map((entry) => ({ id: entry.id, name: entry.name }))).toEqual([
+      { id: "native-tool:code-review", name: "code-review" },
       { id: "native-tool:document-parsing", name: "document-parsing" },
       { id: "native-tool:opengeni-client", name: "opengeni-client" },
       { id: "native-tool:opengeni-help", name: "opengeni-help" },
@@ -15529,6 +15489,50 @@ describe("provider item id stripping", () => {
     const replacement = await run([replacementFirst, ...prefix.slice(1), appended]);
     expect((replacement.input[0] as { content?: unknown }).content).toBe("replacement prefix");
     expect("id" in (replacement.input[0] as object)).toBe(false);
+  });
+
+  test("base model projection keeps a step's unchanged items before its first projected one", async () => {
+    // A first request with nothing to project, then a step whose reasoning
+    // (no provider id) precedes a reply and call that carry provider ids.
+    const filter = baseModelInputFilterForSettings(testSettings());
+    const run = async (input: Array<Record<string, unknown>>) =>
+      await filter({
+        modelData: { input: input as never },
+        agent: {} as never,
+        context: undefined,
+      });
+    const opening = [
+      { type: "message", role: "developer", content: "context" },
+      { type: "message", role: "user", content: "question" },
+    ];
+    expect((await run(opening)).input).toEqual(opening as never);
+
+    const reasoning = { type: "reasoning", content: [], rawContent: [] };
+    const step = [
+      reasoning,
+      {
+        id: "gen_1",
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "Checking." }],
+      },
+      { id: "gen_1", type: "function_call", callId: "call-1", name: "lookup", arguments: "{}" },
+      { type: "function_call_result", callId: "call-1", name: "lookup", output: "found" },
+    ];
+    const second = await run([...opening, ...step]);
+
+    expect(second.input).toHaveLength(opening.length + step.length);
+    expect(second.input.slice(0, 3)).toEqual([...opening, reasoning] as never);
+    expect(second.input.map((item) => (item as { type?: unknown }).type)).toEqual([
+      "message",
+      "message",
+      "reasoning",
+      "message",
+      "function_call",
+      "function_call_result",
+    ]);
+    expect("id" in (second.input[3] as object)).toBe(false);
   });
 
   test("callModelInputFilterForSettings always restores generic-dispatch provider history", async () => {

@@ -644,6 +644,69 @@ fn a_disk_its_pause_trimmed_books_its_whole_bound_until_it_is_read() {
     assert_eq!(rig.booked(), 4 * GIB);
 }
 
+/// A disk made longer where its VM runs (ADR 49) books what it may grow
+/// by at once, before its guest learns of it: the next wake's room counts
+/// the longer disk, and so does its whole bound from then on, after a
+/// pause too. Sent back to the earlier bound, as for a lengthening that
+/// failed, it books what it did before, once a reading shows nothing was
+/// written meanwhile.
+#[test]
+fn a_disk_lengthened_where_it_runs_books_the_longer_disk_at_once() {
+    let mut rig = Rig::new();
+    let size = Size {
+        disk: 4 * GIB,
+        ..Size::whole(GIB)
+    };
+    rig.add_sized(1, saved(), size);
+    rig.add_sized(2, saved(), size);
+    rig.disk(15 * GIB, 10_000);
+    wake(&mut rig, 1);
+    rig.send(Input::DiskGrowth {
+        sandbox: SandboxId(1),
+        bytes: GIB,
+    });
+    rig.disk(15 * GIB, 10_000);
+    assert_eq!(rig.booked(), 2 * GIB, "its save and 1 GiB of growth");
+
+    // Lengthened by 8 GiB, it may grow by 9 GiB.
+    rig.send(Input::DiskBound {
+        sandbox: SandboxId(1),
+        bytes: 12 * GIB,
+    });
+    assert_eq!(rig.booked(), 10 * GIB);
+    // 15 GiB, 1 GiB of it reserved, less 10 GiB booked: a second wake of
+    // 5 GiB does not fit.
+    let actions = rig.hold(2);
+    assert_eq!(started(&actions), []);
+    assert_eq!(
+        host_full(&actions, 2),
+        Some((Resource::Disk, 5 * GIB, 4 * GIB))
+    );
+    rig.release(2);
+
+    // A pause books its whole bound, the longer one.
+    rig.release(1);
+    let actions = rig.at(10);
+    let [(1, Step::Pause, op)] = started(&actions)[..] else {
+        panic!("no pause: {actions:?}");
+    };
+    assert_eq!(rig.booked(), 13 * GIB, "its save and its whole longer disk");
+    rig.finish(1, op);
+
+    // Sent back to the earlier bound, it books that again once read.
+    rig.send(Input::DiskBound {
+        sandbox: SandboxId(1),
+        bytes: 4 * GIB,
+    });
+    rig.disk(15 * GIB, 10_000);
+    assert_eq!(rig.booked(), GIB, "only its save");
+    let actions = rig.hold(1);
+    let [(1, Step::Resume, _)] = started(&actions)[..] else {
+        panic!("no resume: {actions:?}");
+    };
+    assert_eq!(rig.booked(), 5 * GIB, "its save and its whole earlier disk");
+}
+
 #[test]
 fn a_growth_reading_and_a_disk_reading_in_one_batch_count_the_growth_once() {
     let mut rig = Rig::new();

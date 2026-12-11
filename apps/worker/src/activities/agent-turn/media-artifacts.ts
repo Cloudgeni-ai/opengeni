@@ -35,6 +35,7 @@ import {
   type RetainedImageReceipts,
 } from "../retained-screenshots";
 import { objectStorageForSandboxDownloads } from "./file-resources";
+import { resolveShellPlacement } from "./shell-placement";
 import type { TurnEventPublisher } from "./model-usage";
 
 export type NativeImageGenerationRetention = {
@@ -73,7 +74,7 @@ export class TurnMediaArtifacts {
   readonly generatedImageReceiptsByProviderItemId = new Map<string, GeneratedImageReceipt>();
   readonly generatedImageReceiptsCreatedThisTurn = new Map<string, GeneratedImageReceipt>();
   private generatedImageMaterializationCache: {
-    instanceId: string;
+    key: string;
     fileIds: Set<string>;
   } | null = null;
   sdkOwnedSandboxSession: CodemodeTokenWriterSession | null = null;
@@ -147,24 +148,24 @@ export class TurnMediaArtifacts {
   materializeGeneratedImageInSandbox = async (
     receipt: GeneratedImageReceipt,
     sandbox: ResumedTurnSandbox,
-    sessionForDownload: unknown,
+    setupBoxSession: unknown,
   ): Promise<boolean> => {
     try {
       const { file, download } = await this.prepareGeneratedImageDownload(receipt);
-      if (this.generatedImageMaterializationCache?.instanceId !== sandbox.established.instanceId) {
-        const fileIds = this.deps.getSandboxGroupId()
+      // Where the shell runs now: a mid-turn swap moves it off the established box.
+      const placement = await resolveShellPlacement(sandbox, setupBoxSession);
+      const sandboxGroupId = placement.establishedBox ? this.deps.getSandboxGroupId() : null;
+      if (this.generatedImageMaterializationCache?.key !== placement.key) {
+        const fileIds = sandboxGroupId
           ? await getMaterializedSandboxFileResources(this.deps.db, {
               accountId: this.deps.accountId,
               workspaceId: this.deps.workspaceId,
-              sandboxGroupId: this.deps.getSandboxGroupId()!,
+              sandboxGroupId,
               expectedEpoch: sandbox.leaseEpoch,
               instanceId: sandbox.established.instanceId,
             })
           : new Set<string>();
-        this.generatedImageMaterializationCache = {
-          instanceId: sandbox.established.instanceId,
-          fileIds,
-        };
+        this.generatedImageMaterializationCache = { key: placement.key, fileIds };
       }
       if (this.generatedImageMaterializationCache.fileIds.has(file.id)) return true;
       await this.deps.runWorkspaceMutation(
@@ -172,12 +173,11 @@ export class TurnMediaArtifacts {
         "generatedImageMaterialization",
         async () =>
           await this.writeGeneratedImageDownload(
-            sessionForDownload as CodemodeTokenWriterSession,
+            placement.session as CodemodeTokenWriterSession,
             download,
           ),
       );
       this.generatedImageMaterializationCache.fileIds.add(file.id);
-      const sandboxGroupId = this.deps.getSandboxGroupId();
       if (sandboxGroupId) {
         await markSandboxFileResourcesMaterialized(this.deps.db, {
           accountId: this.deps.accountId,
@@ -346,7 +346,12 @@ export class TurnMediaArtifacts {
     );
   };
 
-  materializeScreenshotHistory = async (history: Array<Record<string, unknown>>) => {
+  materializeScreenshotHistory = async (
+    history: Array<Record<string, unknown>>,
+    // Required: every request of a chat, compaction included, must omit the
+    // same images, decided once per turn from the stored rows.
+    options: { historyImagesToOmit: number },
+  ) => {
     collectRetainedScreenshotReceipts(history, this.retainedScreenshotReceiptsByCallId);
     if (!this.modelCanReceiveRetainedSessionImages) return history;
     return await materializeRetainedScreenshotHistory({
@@ -356,7 +361,7 @@ export class TurnMediaArtifacts {
       sessionId: this.deps.sessionId,
       // Older images become a note on how to see them again; receipts above
       // still come from the complete history.
-      history: omitOlderHistoryImages(history),
+      history: omitOlderHistoryImages(history, { omit: options.historyImagesToOmit }),
     });
   };
 }

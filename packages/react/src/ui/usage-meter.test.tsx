@@ -163,7 +163,7 @@ describe("UsageReadout", () => {
     );
     expect(html).toContain("78% left this week");
     expect(html).toContain('role="meter"');
-    expect(html).toMatch(/aria-valuetext="78% left this week\. Resets Mon 19 Oct, \d\d:\d\d"/);
+    expect(html).toMatch(/aria-valuetext="78% left this week\. Resets Mon 19\u00a0Oct, \d\d:\d\d"/);
     expect(html).toContain("w-16");
   });
 
@@ -178,7 +178,9 @@ describe("UsageReadout", () => {
     );
     expect(html).toContain('data-slot="usage-readout-resets"');
     expect(html).toMatch(/>Resets Mon \d\d:\d\d · 5-hour \d\d:\d\d</);
-    expect(html).toMatch(/title="Resets Mon 19 Oct, \d\d:\d\d; 5-hour resets today, \d\d:\d\d"/);
+    expect(html).toMatch(
+      /title="Resets Mon 19\u00a0Oct, \d\d:\d\d; 5-hour resets today, \d\d:\d\d"/,
+    );
   });
 
   test("a reached limit still says when it resets, and past resets are left out", () => {

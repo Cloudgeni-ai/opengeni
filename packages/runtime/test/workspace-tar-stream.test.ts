@@ -13,13 +13,17 @@ import {
   readlink,
   rm,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SandboxArchiveError, SandboxUnsupportedFeatureError } from "@openai/agents/sandbox";
 import type { WorkspaceArchiveSpool } from "../src/sandbox/archive-spool";
-import { installModalWorkspaceTarStreams } from "../src/sandbox/providers/modal-workspace-tar-stream";
+import {
+  installModalWorkspaceTarStreams,
+  MODAL_WORKSPACE_TAR_PACING,
+} from "../src/sandbox/providers/modal-workspace-tar-stream";
 import { workspaceArchiveHydrationFailureSummary } from "../src/sandbox/workspace-archive";
 import {
   captureWorkspaceTarStreamToSpool,
@@ -447,21 +451,87 @@ describe("streaming a verified spool into a session", () => {
   });
 });
 
+/** Bytes an exec transport has accepted from the box but the reader has not
+ * taken yet. */
+type TransportBuffer = { bytes: number; peak: number };
+
+/** A stream that takes everything its source produces as soon as it can and
+ * queues it for the reader, the way an exec transport that grants the box
+ * flow-control credit on receipt does. Pipe backpressure never reaches the
+ * box's process. */
+function eagerTransport(
+  source: ReadableStream<Uint8Array>,
+  buffer: TransportBuffer,
+): ReadableStream<Uint8Array> {
+  const queue: Uint8Array[] = [];
+  let ended = false;
+  let failure: { error: unknown } | undefined;
+  let wake: (() => void) | undefined;
+  void (async () => {
+    try {
+      for await (const chunk of source) {
+        queue.push(chunk);
+        buffer.bytes += chunk.byteLength;
+        buffer.peak = Math.max(buffer.peak, buffer.bytes);
+        wake?.();
+      }
+    } catch (error) {
+      failure = { error };
+    } finally {
+      ended = true;
+      wake?.();
+    }
+  })();
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        // The source loop above ends the wait; read the state through a call.
+        const waiting = () => queue.length === 0 && !ended;
+        while (waiting()) {
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+        }
+        const chunk = queue.shift();
+        if (chunk) {
+          buffer.bytes -= chunk.byteLength;
+          controller.enqueue(chunk);
+        } else if (failure) {
+          controller.error(failure.error);
+        } else {
+          controller.close();
+        }
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 /** Modal's `Sandbox.exec` surface, running commands on this host. */
-function localModalSandbox(calls: string[][]) {
+function localModalSandbox(
+  calls: string[][],
+  transport?: TransportBuffer,
+  options: { stdinFailure?: Error; children?: Array<{ kill(): void }> } = {},
+) {
   return {
-    async exec(argv: string[], params: { workdir?: string; stdout?: string; mode?: string }) {
+    async exec(
+      argv: string[],
+      params: { workdir?: string; stdout?: string; mode?: string; env?: Record<string, string> },
+    ) {
       calls.push(argv);
       const child = Bun.spawn(argv, {
         cwd: params.workdir,
+        env: { ...process.env, ...params.env },
         stdin: "pipe",
         stdout: params.stdout === "ignore" ? "ignore" : "pipe",
         stderr: "pipe",
       });
+      options.children?.push(child);
       const sink = child.stdin;
       return {
         stdin: new WritableStream<Uint8Array>({
           async write(chunk) {
+            if (options.stdinFailure) throw options.stdinFailure;
             sink.write(chunk);
             await sink.flush();
           },
@@ -472,7 +542,11 @@ function localModalSandbox(calls: string[][]) {
             await sink.end();
           },
         }),
-        stdout: (child.stdout as ReadableStream<Uint8Array> | null) ?? ReadableStream.from([]),
+        stdout: !child.stdout
+          ? ReadableStream.from([])
+          : transport
+            ? eagerTransport(child.stdout as ReadableStream<Uint8Array>, transport)
+            : (child.stdout as ReadableStream<Uint8Array>),
         stderr: child.stderr as ReadableStream<Uint8Array>,
         async closeStdin() {
           try {
@@ -489,12 +563,20 @@ function localModalSandbox(calls: string[][]) {
 
 function modalLikeSession(
   root: string,
-  options: { ephemeral?: string[]; mounts?: string[]; calls?: string[][] } = {},
+  options: {
+    ephemeral?: string[];
+    mounts?: string[];
+    calls?: string[][];
+    transport?: TransportBuffer;
+    environment?: Record<string, string>;
+    stdinFailure?: Error;
+    children?: Array<{ kill(): void }>;
+  } = {},
 ) {
   const session = {
-    sandbox: localModalSandbox(options.calls ?? []),
+    sandbox: localModalSandbox(options.calls ?? [], options.transport, options),
     state: {
-      environment: {},
+      environment: options.environment ?? {},
       manifest: {
         root,
         ephemeralPersistencePaths: () => new Set(options.ephemeral ?? []),
@@ -626,6 +708,111 @@ describe("Modal workspace tar streams", () => {
     expect(calls).toHaveLength(0);
   });
 
+  test("a capture never lets the box run more than its pacing windows ahead of the worker", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "opengeni-modal-tar-pacing-"));
+    try {
+      const source = join(scratch, "source");
+      const target = join(scratch, "target");
+      await mkdir(source);
+      await mkdir(target);
+      // Sparse: cheap on disk, but every zero is a real archive byte, so the
+      // box's tar produces it far faster than the slow sink below takes it.
+      const largeBytes = 12 * MODAL_WORKSPACE_TAR_PACING.windowBytes;
+      await writeFile(join(source, "large.bin"), "");
+      await truncate(join(source, "large.bin"), largeBytes);
+      await writeFile(join(source, "small.txt"), "small\n");
+
+      const transport: TransportBuffer = { bytes: 0, peak: 0 };
+      const session = modalLikeSession(source, { transport });
+      let sinkBytes = 0;
+      let sunk = 0;
+      const spool = await captureWorkspaceTarStreamToSpool({
+        ...session,
+        persistWorkspaceTarStream: async (sink) =>
+          await session.persistWorkspaceTarStream(async (chunk) => {
+            sinkBytes += chunk.byteLength;
+            // A worker whose disk is slower than the box: a pause per MiB.
+            if (Math.floor(sinkBytes / 2 ** 20) > sunk) {
+              sunk = Math.floor(sinkBytes / 2 ** 20);
+              await Bun.sleep(1);
+            }
+            await sink(chunk);
+          }),
+      });
+      try {
+        expect(spool.byteSize).toBeGreaterThan(largeBytes);
+        // At most the granted windows plus the one being read, and what one
+        // pipe and one read hold.
+        const bound =
+          (MODAL_WORKSPACE_TAR_PACING.windowsAhead + 1) * MODAL_WORKSPACE_TAR_PACING.windowBytes +
+          2 ** 20;
+        expect(transport.peak).toBeLessThan(bound);
+        expect(transport.peak).toBeLessThan(spool.byteSize / 3);
+
+        await hydrateWorkspaceTarStreamFromSpool(
+          modalLikeSession(target),
+          spool,
+          { archiveBytes: spool.byteSize, archiveSha256: spool.sha256 },
+          { rejectRelPaths: [] },
+        );
+        expect(await readFile(join(target, "small.txt"), "utf8")).toBe("small\n");
+        expect((await readFile(join(target, "large.bin"))).byteLength).toBe(largeBytes);
+      } finally {
+        await spool.dispose();
+      }
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test("a failed tar fails a paced capture after its output is drained", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "opengeni-modal-tar-paced-failure-"));
+    try {
+      await writeFile(join(scratch, "large.bin"), "");
+      await truncate(join(scratch, "large.bin"), 4 * MODAL_WORKSPACE_TAR_PACING.windowBytes);
+      // A tar that writes its whole archive, then fails.
+      const bin = await mkdtemp(join(tmpdir(), "opengeni-modal-tar-bin-"));
+      const realTar = Bun.which("tar");
+      if (!realTar) throw new Error("tar is not installed");
+      await writeFile(join(bin, "tar"), `#!/bin/sh\n${realTar} "$@"\nexit 2\n`, { mode: 0o755 });
+      const transport: TransportBuffer = { bytes: 0, peak: 0 };
+      let bytes = 0;
+      await expect(
+        modalLikeSession(scratch, {
+          transport,
+          environment: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+        }).persistWorkspaceTarStream(async (chunk) => {
+          bytes += chunk.byteLength;
+        }),
+      ).rejects.toThrow("failed to create a workspace tar archive");
+      await rm(bin, { recursive: true, force: true });
+      expect(bytes).toBeGreaterThan(4 * MODAL_WORKSPACE_TAR_PACING.windowBytes);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("a credit that cannot reach the box fails the capture instead of waiting forever", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "opengeni-modal-tar-credit-failure-"));
+    const children: Array<{ kill(): void }> = [];
+    try {
+      await writeFile(join(scratch, "large.bin"), "");
+      await truncate(join(scratch, "large.bin"), 6 * MODAL_WORKSPACE_TAR_PACING.windowBytes);
+      const stdinFailure = new Error("stdin transport closed");
+      const capture = modalLikeSession(scratch, {
+        transport: { bytes: 0, peak: 0 },
+        stdinFailure,
+        children,
+      }).persistWorkspaceTarStream(async () => {});
+      await expect(capture).rejects.toThrow("failed to pace a workspace tar archive");
+      await expect(capture).rejects.toMatchObject({ cause: stdinFailure });
+    } finally {
+      // The local tar still waits at its checkpoint, as a box's would.
+      for (const child of children) child.kill();
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("refuses the filesystem root and mounts inside the workspace, like the SDK", async () => {
     const sink = async () => {};
     await expect(modalLikeSession("/").persistWorkspaceTarStream(sink)).rejects.toThrow(
@@ -674,5 +861,66 @@ describe("Modal workspace tar streams", () => {
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }
+  });
+});
+
+describe("hydration failure summary", () => {
+  const summarize = (stderr: string, exitCode = 1) =>
+    workspaceArchiveHydrationFailureSummary(
+      new SandboxArchiveError("workspace archive restore failed", { exitCode, stderr }),
+    );
+
+  test("names the restore script's exception, errno and line without file names", () => {
+    const stderr = [
+      "Traceback (most recent call last):",
+      '  File "<string>", line 118, in <module>',
+      "    os.replace(os.path.join(root, name), os.path.join(backup, name))",
+      "    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+      "OSError: [Errno 18] Invalid cross-device link: '/workspace/.config' -> '/workspace/.opengeni-old-1d2c'",
+      "",
+    ].join("\n");
+    expect(summarize(stderr)).toBe(
+      "SandboxArchiveError code=archive_error exitCode=1 error=OSError errno=EXDEV scriptLine=118",
+    );
+  });
+
+  test("keeps the script's own fixed messages", () => {
+    expect(summarize("ValueError: archive member limit exceeded\n")).toBe(
+      'SandboxArchiveError code=archive_error exitCode=1 error=ValueError message="archive member limit exceeded"',
+    );
+    expect(
+      summarize(
+        "__main__.IncompleteMoveError: could not remove the source of a copied entry: [Errno 13] Permission denied: '/workspace/secret-plan'\n",
+      ),
+    ).toBe(
+      'SandboxArchiveError code=archive_error exitCode=1 error=IncompleteMoveError errno=EACCES message="could not remove the source of a copied entry"',
+    );
+  });
+
+  test("never logs file names from stderr", () => {
+    const secret = "confidential-project";
+    const cases = [
+      // A truncated multi-file error that starts inside a quoted name.
+      `${secret}/a.txt', '/workspace/${secret}/b.txt', '[Errno 13] Permission denied')]\nshutil.Error: [('/workspace/${secret}/c.txt', '/workspace/x', 'denied')]`,
+      // Unquoted relative tar member names.
+      `tar: ${secret}-notes.txt: Cannot open: File name too long\ntar: Exiting with failure status due to previous errors`,
+      // Escaped quotes inside a quoted name.
+      `FileNotFoundError: [Errno 2] No such file or directory: 'it\\'s ${secret}.txt'`,
+      // A name shaped like an exception line.
+      `RuntimeError: workspace restore rollback failed: [Errno 39] Directory not empty: '/workspace/ValueError: ${secret}'`,
+      `${secret}Error: looks like an exception`,
+    ];
+    for (const stderr of cases) {
+      const summary = summarize(stderr, 2);
+      expect(summary).not.toContain(secret);
+      expect(summary).not.toContain("/workspace");
+    }
+    expect(summarize(cases[0]!, 2)).toBe(
+      "SandboxArchiveError code=archive_error exitCode=2 error=Error",
+    );
+    expect(summarize(cases[1]!, 2)).toBe("SandboxArchiveError code=archive_error exitCode=2");
+    expect(summarize(cases[3]!, 2)).toBe(
+      'SandboxArchiveError code=archive_error exitCode=2 error=RuntimeError errno=ENOTEMPTY message="workspace restore rollback failed"',
+    );
   });
 });

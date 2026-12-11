@@ -9,8 +9,13 @@
  * transition, runs the next turn, and compares the two requests. A transition
  * that legitimately starts a new prefix (compaction replaces the history) is
  * still held to an unchanged system prompt and tool list.
+ *
+ * The chat keeps prompt epochs (docs/prompt-epochs.md): a change that only
+ * rewords the system prompt or a tool description waits for the next epoch,
+ * so these cases hold only for what the request appends or adds.
  */
 import { describe, expect, test } from "bun:test";
+import { storedToolResultView } from "@opengeni/runtime";
 import {
   INITIAL_STATE,
   WIRES,
@@ -27,6 +32,8 @@ import {
   liveBox,
   responsesModel,
 } from "../../../packages/runtime/test/live-chat-fixture";
+import type { Settings } from "@opengeni/config";
+import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
 
 type Transition = {
   name: string;
@@ -43,6 +50,28 @@ type Transition = {
 };
 
 const MESSAGE: TurnTrigger = { kind: "message", text: "What is the status?" };
+
+/**
+ * A result too large to show whole reaches history as its view, rendered
+ * once when it arrived. One in the format sessions carried before the partial
+ * marker and listed reader, one in the current format.
+ */
+const CUT_RESULT_ID = "77777777-7777-4777-8777-777777777777";
+const CUT_HEAD = "row ".repeat(9_000);
+const CUT_VIEWS = {
+  "earlier format": `${CUT_HEAD}\n[Opengeni: this tool result is 68818 bytes, more than the 40000 bytes one result may show, so it is stored whole. Shown above: bytes 0 to 36000. Read on with tool_result_read {"resultId":"${CUT_RESULT_ID}","offset":36000}; load tool_result_read by that exact name with tool search first.]`,
+  "current format": storedToolResultView({
+    text: "row ".repeat(17_205),
+    stored: {
+      resultId: CUT_RESULT_ID,
+      byteSize: 68_820,
+      sandboxPath: null,
+    },
+    inlineMaxBytes: 40_000,
+    readers: { reader: "listed", shell: false },
+    shape: "head",
+  }).text,
+} as const;
 
 export const TRANSITIONS: readonly Transition[] = [
   { name: "an ordinary next turn" },
@@ -83,10 +112,20 @@ export const TRANSITIONS: readonly Transition[] = [
     after: { connectors: [] },
   },
   { name: "tool search was used", after: { toolRouterInHistory: true } },
+  {
+    name: "the person answers the agent's question with an optional server's eager tool",
+    before: { optionalEagerServer: true },
+    trigger: { kind: "answer", text: "Yes, go ahead." },
+  },
   { name: "a Skill is installed", after: { skills: ["release-notes", "incident-review"] } },
   { name: "the last Skill is removed", after: { skills: [] } },
   { name: "workspace governance changes", after: { governance: "Write in plain Norwegian." } },
   { name: "the agent's instructions are edited", after: { agentInstructions: "Ship carefully." } },
+  {
+    name: "the session's instructions are edited",
+    after: { sessionInstructions: "Track the migration and its rollback." },
+  },
+  { name: "the session's instructions are removed", after: { sessionInstructions: null } },
   { name: "the chat gets a title", before: { titled: false }, after: { titled: true } },
   { name: "the chat is switched to work unattended", after: { unattendedNow: true } },
   { name: "the workspace turns off agent questions", after: { humanInputEnabled: false } },
@@ -112,11 +151,9 @@ const ACCEPTED_CHANGES: Readonly<Record<string, string>> = {
   // compute (#3516), so attaching or detaching a machine changes both.
   "a Connected Machine is attached": "background-command tools follow compute",
   "the Connected Machine is detached": "background-command tools follow compute",
-  // request_human_input follows the workspace setting at each turn.
+  // request_human_input follows the workspace setting at each turn. Its
+  // system-prompt clause stays as the epoch sent it; the tool itself does not.
   "the workspace turns off agent questions": "request_human_input follows the setting",
-  // A learning mode set to Off drops its save guidance from the system prompt
-  // (prompt-tool-availability.ts).
-  "the workspace turns Knowledge learning off": "learning modes render into the system prompt",
 };
 
 /** How a case is expected to end: passing, a known break or an accepted change. */
@@ -197,10 +234,21 @@ export function prefixBreaks(
 async function runTransition(wire: Wire, transition: Transition) {
   const chat = prefixChat(wire);
   const before: SessionState = { ...INITIAL_STATE, ...transition.before };
-  // Two turns before the transition, so the compared request carries a
-  // conversation of earlier turns, not only the first message.
+  // Three turns before the transition, so the compared request carries a
+  // conversation of earlier turns, not only the first message. Each takes
+  // screenshots and reads a large output; the third follows a long pause, so
+  // some images are already omitted: every transition must also keep history
+  // images, omission notes and whole tool output in place.
   await chat.turn(before, { kind: "message", text: "Hello." });
+  for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-1-${index}`);
+  chat.addToolResult("call-read-1", "exec_command", "line 1\n".repeat(2_000));
   await chat.turn(before, MESSAGE);
+  for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-2-${index}`);
+  chat.addToolResult("call-read-2", "exec_command", "line 2\n".repeat(2_000));
+  chat.wait(31 * 60_000);
+  await chat.turn(before, MESSAGE);
+  chat.addToolResult("call-read-3", "exec_command", "line 3\n".repeat(2_000));
+  expect(chat.requests.at(-1)!.prefix.items.join("\n")).toContain("An earlier image was omitted");
   chat.transition(transition.name);
   transition.act?.(chat);
   await chat.turn({ ...before, ...transition.after }, transition.trigger ?? MESSAGE);
@@ -222,6 +270,28 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("an edit of the session's instructions reaches the next request as an appended item", async () => {
+      // Responses wires send the system prompt as the conversation's first item.
+      const systemPrompt = (request: CapturedRequest) =>
+        request.prefix.system === "null" ? request.prefix.items[0]! : request.prefix.system;
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Start." });
+      const edited = "Track the migration and its rollback.";
+      await chat.turn({ ...INITIAL_STATE, sessionInstructions: edited }, MESSAGE);
+      const previous = chat.requests.at(-2)!;
+      const next = chat.requests.at(-1)!;
+      expect(prefixBreaks(previous, next)).toEqual([]);
+      expect(systemPrompt(next)).toContain(INITIAL_STATE.sessionInstructions!);
+      expect(systemPrompt(next)).not.toContain(edited);
+      expect(next.prefix.items.join("\n")).toContain(edited);
+      // Compaction folds it into the next epoch's system prompt.
+      chat.compact();
+      await chat.turn({ ...INITIAL_STATE, sessionInstructions: edited }, MESSAGE);
+      const compacted = chat.requests.at(-1)!;
+      expect(systemPrompt(compacted)).toContain(edited);
+      expect(systemPrompt(compacted)).not.toContain(INITIAL_STATE.sessionInstructions!);
+      expect(compacted.prefix.items.join("\n")).not.toContain("<opengeni_session_instructions>");
+    }, 60_000);
     test("a new child capacity explanation appends without changing a delivered notice", async () => {
       const chat = prefixChat(wire);
       const before =
@@ -244,6 +314,139 @@ for (const wire of WIRES) {
       expect(next.prefix.items.join("\n")).toContain(before);
       expect(next.prefix.items.join("\n")).toContain(after);
     }, 60_000);
+    test("a later compaction keeps the system prompt while its kept update batches change", async () => {
+      // Each compaction keeps only the newest messages. Here the oldest one it
+      // keeps is an update batch, and it is a different batch each time; the
+      // context channels stay the same. The system prompt must not follow
+      // the batches.
+      const chat = prefixChat(wire);
+      const update = (n: number): TurnTrigger => ({
+        kind: "agent_message",
+        text: `Owner update ${n}: keep the migration plan current.`,
+        updateId: `88888888-8888-4888-8888-${String(n).padStart(12, "0")}`,
+      });
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+      await chat.turn(INITIAL_STATE, update(1));
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.compact({ keepNewest: 2 });
+      await chat.turn(INITIAL_STATE, update(2));
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const previous = chat.requests.at(-1)!;
+      chat.compact({ keepNewest: 2 });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const next = chat.requests.at(-1)!;
+      // The second compaction kept the newer batch and dropped the older one.
+      const sent = (request: CapturedRequest) =>
+        [request.prefix.system, ...request.prefix.items].join("\n");
+      expect(sent(previous)).toContain("Owner update 1");
+      expect(sent(next)).not.toContain("Owner update 1");
+      expect(sent(next)).toContain("Owner update 2");
+      expect(prefixBreaks(previous, next, { conversationResets: true })).toEqual([]);
+    }, 60_000);
+    test("older screenshots stay in place while turns follow closely", async () => {
+      const chat = prefixChat(wire);
+      const screenshots = (turn: number) => {
+        for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-${turn}-${index}`);
+      };
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Check the page." });
+      screenshots(1);
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      screenshots(2);
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [previous, next] = chat.requests.slice(-2);
+      // Twelve images: the next turn would omit a batch, which must wait.
+      expect(prefixBreaks(previous!, next!)).toEqual([]);
+      expect(next!.prefix.items.join("\n")).not.toContain("An earlier image was omitted");
+      // After an idle gap the cache may be gone, so the omission catches up.
+      chat.wait(10 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(chat.requests.at(-1)!.prefix.items.join("\n")).toContain(
+        "An earlier image was omitted",
+      );
+    }, 60_000);
+    // A compaction checkpoint is withheld in place of the next ordinary
+    // request and sent on that request's prefix: it must extend the previous
+    // request, so the checkpoint reads the cache the chat already warmed.
+    // Every route except Chat Completions summarizes on the agent's prefix.
+    if (!wire.name.startsWith("chat"))
+      for (const [name, earlierPrompt] of [
+        ["a compaction checkpoint extends the previous request", false],
+        [
+          "a compaction checkpoint extends the previous request when the reply holds thinking from an earlier system prompt",
+          true,
+        ],
+      ] as const) {
+        const known = expectedBreak(`${wire.name}: ${name}`, name);
+        (known ? test.failing : test)(
+          `${name}${known ? ` (${known})` : ""}`,
+          async () => {
+            const chat = prefixChat(wire);
+            await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+            await chat.turn(INITIAL_STATE, MESSAGE);
+            // The reply called a tool; a new attempt continues that reply.
+            // With an earlier prompt, a release changed the system prompt in
+            // between, so the reply's earlier thinking records that prompt.
+            chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+            if (earlierPrompt) chat.issueThinkingUnderEarlierPrompt();
+            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+            chat.transition(name);
+            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+            const checkpoint = chat.requests.findIndex((request) => request.transition === name);
+            expect(checkpoint).toBeGreaterThan(0);
+            expect(
+              prefixBreaks(chat.requests[checkpoint - 1]!, chat.requests[checkpoint]!),
+            ).toEqual([]);
+          },
+          60_000,
+        );
+      }
+    // A new turn appends to history; it never changes how the previous
+    // request sent the reply before it, including that reply's thinking
+    // issued under an earlier system prompt (a release in between).
+    {
+      const name =
+        "a new turn extends the previous request when the reply holds thinking from an earlier system prompt";
+      const known = expectedBreak(`${wire.name}: ${name}`, name);
+      (known ? test.failing : test)(
+        `${name}${known ? ` (${known})` : ""}`,
+        async () => {
+          const chat = prefixChat(wire);
+          await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+          await chat.turn(INITIAL_STATE, MESSAGE);
+          chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+          chat.issueThinkingUnderEarlierPrompt();
+          await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+          chat.transition(name);
+          await chat.turn(INITIAL_STATE, MESSAGE);
+          const next = chat.requests.findIndex((request) => request.transition === name);
+          expect(next).toBeGreaterThan(0);
+          expect(prefixBreaks(chat.requests[next - 1]!, chat.requests[next]!)).toEqual([]);
+        },
+        60_000,
+      );
+    }
+    for (const [format, view] of Object.entries(CUT_VIEWS)) {
+      test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-cut-result", "knowledge_search", view);
+        await chat.turn(INITIAL_STATE, { kind: "message", text: "Use the list." });
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        const [first, second, third] = chat.requests.slice(-3);
+        expect(prefixBreaks(first!, second!)).toEqual([]);
+        expect(prefixBreaks(second!, third!)).toEqual([]);
+        // The view reaches both later requests whole, as it was stored.
+        const marker = JSON.stringify(view).slice(1, -1);
+        for (const request of [second!, third!])
+          expect(request.prefix.items.join("\n")).toContain(marker);
+        expect(third!.prefix.tools).toEqual(first!.prefix.tools);
+        // A new chat carries the reader the view names from its first request.
+        expect(first!.prefix.tools.some((tool) => tool.includes('"tool_result_read"'))).toBe(true);
+      }, 60_000);
+    }
   });
 }
 
@@ -268,7 +471,16 @@ describe.each([
     const managed = { backend: "docker", root: "/workspace" } as const;
     const machine = { backend: "selfhosted", root: "/home/user" } as const;
     const otherMachine = { backend: "selfhosted", root: "/Users/user" } as const;
-    const placements = [
+    // A chat created on a Connected Machine has that as its home backend; the
+    // worker's route rewrites the settings' backend to the managed sandbox the
+    // chat moves to (sandboxSettingsForRoute), so the settings differ per side.
+    type Placement = {
+      name: string;
+      from: typeof managed | typeof machine | typeof otherMachine;
+      to: typeof managed | typeof machine | typeof otherMachine;
+      home?: "selfhosted";
+    };
+    const placements: readonly Placement[] = [
       { name: "the sandbox restarts on the same machine", from: machine, to: machine },
       { name: "the chat moves to another machine", from: machine, to: otherMachine },
       { name: "the managed sandbox restarts", from: managed, to: managed },
@@ -282,7 +494,19 @@ describe.each([
         from: machine,
         to: managed,
       },
-    ] as const;
+      {
+        name: "a chat created on a Connected Machine moves to a managed sandbox",
+        from: machine,
+        to: managed,
+        home: "selfhosted",
+      },
+      {
+        name: "a chat created on a Connected Machine moves back to it from a managed sandbox",
+        from: managed,
+        to: machine,
+        home: "selfhosted",
+      },
+    ];
     for (const placement of placements) {
       const known = expectedBreak(`${name}: ${placement.name}`, placement.name);
       (known ? test.failing : test)(
@@ -294,14 +518,23 @@ describe.each([
           const conversationChat = liveChat(first, model, api);
           // Each box reports its own workspace root, so a move lands on another
           // root and backend as it does in production.
-          const on = (
-            box: typeof first,
-            side: (typeof placement)["from"] | (typeof placement)["to"],
-          ) => ({
+          const on = (box: typeof first, side: Placement["from"]) => ({
             box,
+            ...(placement.home
+              ? {
+                  settings: {
+                    sandboxBackend: sandboxSettingsForRoute({
+                      runSettings: { sandboxBackend: placement.home } as Settings,
+                      machinePrimary: side.backend === "selfhosted",
+                      groupBoxBackend: managed.backend,
+                    }).sandboxBackend,
+                  },
+                }
+              : {}),
             build: {
               ...agent,
               activeSandboxBackend: side.backend,
+              ...(placement.home ? { homeSandboxBackend: placement.home } : {}),
               sandboxWorkspaceRoot: box.session.state.manifest!.root!,
             },
           });

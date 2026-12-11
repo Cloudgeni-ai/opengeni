@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Q3 sales</title>
+    <link rel="stylesheet" href="/__opengeni/ui.css" />
+    <script src="/__opengeni/charts.js"></script>
+  </head>
+  <body class="og-app">
+    <main class="og-page og-page-wide og-stack" style="gap: 28px">
+      <header>
+        <h1 class="og-title">Q3 sales</h1>
+        <p class="og-muted">Jul–Sep 2026 · updated 1 Oct</p>
+      </header>
+      <p style="font-size: 1.125rem">
+        Revenue beat target by 4%; Europe carried the quarter while North America slipped on two
+        delayed renewals.
+      </p>
+      <div id="kpis"></div>
+      <div class="og-grid">
+        <section>
+          <h2 class="og-heading">Revenue beat target every month</h2>
+          <div id="trend"></div>
+        </section>
+        <section>
+          <h2 class="og-heading">Europe grew most, North America shrank</h2>
+          <div id="regions"></div>
+        </section>
+      </div>
+      <section>
+        <h2 class="og-heading">Products</h2>
+        <div id="products"></div>
+      </section>
+      <details class="og-details">
+        <summary>Method and raw counts</summary>
+        <p class="og-muted">
+          Bookings are counted on signature date. Renewals and expansions are included; one-off
+          services are not.
+        </p>
+      </details>
+    </main>
+    <script>
+      og.kpis("#kpis", [
+        { label: "Revenue", value: 3.1e6, format: "money", delta: 12.4, deltaLabel: "vs Q2" },
+        {
+          label: "Gross margin",
+          value: 71.3,
+          format: "pct",
+          delta: 1.8,
+          deltaUnit: "pp",
+          deltaLabel: "vs Q2",
+        },
+        { label: "New customers", value: 148, format: "int", delta: -6.3, deltaLabel: "vs Q2" },
+        {
+          label: "Average deal size (annual contract value)",
+          value: 20946,
+          format: "money",
+          delta: 19.9,
+          deltaLabel: "vs Q2",
+        },
+        {
+          label: "Churn",
+          value: 2.1,
+          format: "pct",
+          delta: -0.4,
+          deltaUnit: "pp",
+          better: "lower",
+          deltaLabel: "vs Q2",
+        },
+        { label: "Net revenue retention", value: null, note: "Needs a full year of data" },
+      ]);
+      og.line("#trend", {
+        data: [
+          { month: "2026-01", revenue: 820000, target: 800000 },
+          { month: "2026-02", revenue: 870000, target: 820000 },
+          { month: "2026-03", revenue: 905000, target: 850000 },
+          { month: "2026-04", revenue: 940000, target: 880000 },
+          { month: "2026-05", revenue: 960000, target: 910000 },
+          { month: "2026-06", revenue: 1010000, target: 940000 },
+          { month: "2026-07", revenue: 1020000, target: 980000 },
+          { month: "2026-08", revenue: 1040000, target: 1000000 },
+          { month: "2026-09", revenue: 1080000, target: 1020000 },
+        ],
+        x: "month",
+        series: [
+          { key: "revenue", label: "Revenue" },
+          { key: "target", label: "Target" },
+        ],
+        format: "money",
+        refs: [{ value: 1000000, label: "Run-rate goal" }],
+      });
+      og.bars("#regions", {
+        data: [
+          { region: "Europe", growth: 18.2 },
+          { region: "Asia-Pacific", growth: 9.5 },
+          { region: "Latin America and the Caribbean", growth: 4.1 },
+          { region: "Middle East and Africa", growth: 2.7 },
+          { region: "North America", growth: -3.4 },
+        ],
+        label: "region",
+        value: "growth",
+        format: "pct",
+        better: "higher",
+        highlight: "Europe",
+      });
+      og.table("#products", {
+        rows: [
+          {
+            name: "Platform Enterprise",
+            region: "Global",
+            seats: 4210,
+            revenue: 1420000,
+            margin: 78.2,
+            growth: 14.1,
+            owner: "Ingrid Solberg",
+          },
+          {
+            name: "Platform Team",
+            region: "Global",
+            seats: 11890,
+            revenue: 812000,
+            margin: 74.9,
+            growth: 22.6,
+            owner: "Marius Holm",
+          },
+          {
+            name: "Analytics add-on",
+            region: "Europe",
+            seats: 2300,
+            revenue: 341000,
+            margin: 81.5,
+            growth: 31.0,
+            owner: "Sara Nilsen",
+          },
+          {
+            name: "Premium support and onboarding services for regulated industries",
+            region: "Europe",
+            seats: 120,
+            revenue: 228000,
+            margin: 39.4,
+            growth: 4.2,
+            owner: "Jonas Berg",
+          },
+          {
+            name: "Data residency",
+            region: "Europe",
+            seats: 640,
+            revenue: 154000,
+            margin: 66.0,
+            growth: 12.3,
+            owner: "Ingrid Solberg",
+          },
+          {
+            name: "Audit log export",
+            region: "North America",
+            seats: 890,
+            revenue: 87000,
+            margin: 88.1,
+            growth: -2.5,
+            owner: "Marius Holm",
+          },
+          {
+            name: "Sandbox environments",
+            region: "Asia-Pacific",
+            seats: 310,
+            revenue: 52000,
+            margin: 58.7,
+            growth: 6.4,
+            owner: "Sara Nilsen",
+          },
+          {
+            name: "Legacy on-premises",
+            region: "North America",
+            seats: 45,
+            revenue: 6000,
+            margin: 12.0,
+            growth: -41.0,
+            owner: "Jonas Berg",
+          },
+          {
+            name: "Training",
+            region: "Global",
+            seats: 0,
+            revenue: 4000,
+            margin: 21.0,
+            growth: 0,
+            owner: "Sara Nilsen",
+          },
+        ],
+        columns: [
+          { key: "name", label: "Product" },
+          { key: "region", label: "Region", optional: true },
+          { key: "seats", label: "Seats", format: "int", optional: true },
+          { key: "revenue", label: "Revenue", format: "money", better: "higher", bar: true },
+          { key: "margin", label: "Margin", format: "pct", better: "higher" },
+          { key: "growth", label: "Growth", format: "pct", better: "higher" },
+          { key: "owner", label: "Owner", optional: true },
+        ],
+        limit: 8,
+      });
+    </script>
+  </body>
+</html>

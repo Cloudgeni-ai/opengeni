@@ -28,6 +28,11 @@ import type { ActionCatalogEntry } from "../../packages/contracts/src/app-action
  */
 export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
   {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/organization-skills\//,
+    reason:
+      "organization backend Skill management; connected agents keep the existing Skill actions",
+  },
+  {
     pattern: /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/configuration$/,
     reason:
       "configuration read for compact UI clients; the existing getSession agent action already returns the full configuration",
@@ -39,6 +44,11 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
   {
     pattern: /^\/v1\/workspaces\/:workspaceId\/decisions$/,
     reason: "stateless product inference API; agents use the internal configured decision model",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/:workspaceId\/embeddings$/,
+    reason:
+      "stateless product inference API for a product's own embeddings; not an action a person takes",
   },
   { pattern: /^\/v1\/auth\//, reason: "Opengeni sign-in itself" },
   {
@@ -65,10 +75,14 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     pattern: /^\/v1\/me\/account-deletion$/,
     reason: "the person must request deletion in their own signed-in browser or native app",
   },
+  {
+    pattern: /^\/v1\/me\/appearance$/,
+    reason: "the person's own look, changed in their signed-in settings",
+  },
   { pattern: /^\/v1\/identity(\/|$)/, reason: "sign-in methods and account recovery" },
   {
-    pattern: /^\/v1\/organizations\/:organizationId\/identity\//,
-    reason: "an organization's public auto-connect issuer documents, read by outside apps",
+    pattern: /^\/v1\/organizations\/:organizationId\/identity\/(jwks\.json|\.well-known\/)/,
+    reason: "an organization's public issuer documents, read by outside apps and clouds",
   },
   {
     pattern:
@@ -105,7 +119,7 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     pattern:
       /^\/v1\/workspaces\/:workspaceId\/(recordings|recording-people|recording-models|upcoming-meetings)(\/|$)/,
     reason:
-      "meeting recordings reach agents through the meetings_search, meeting_read and meeting_notes_save tools",
+      "meeting recordings reach agents through the meetings_search, meeting_read, meeting_notes_save and meeting_update tools",
   },
 ];
 
@@ -161,6 +175,14 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
     reason: "it is the web app's confirmation step for redeeming a usage-limit reset",
     agentAlternative:
       "Redeem the reset with its reset-credits/redeem action, in one call: the person's approval of that call is the confirmation.",
+  },
+  {
+    pattern:
+      /^PUT \/v1\/workspaces\/:workspaceId\/personal-instructions$|^POST \/v1\/workspaces\/:workspaceId\/personal-instructions\/changes\/:revisionId\/:action$/,
+    reason:
+      "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    agentAlternative:
+      'Use instruction_policy_save with target "personal"; it follows the Instructions learning mode.',
   },
 ];
 
@@ -647,9 +669,10 @@ const GENERIC_SDK_NAMES = new Set([
 
 /**
  * SDK methods that read a route through an opt-in query variant. The route's
- * plain method names the action: `findGoal` is `getGoal` with `?absent=null`.
+ * plain method names the action: `findGoal` is `getGoal` with `?absent=null`,
+ * and `listWorkspacesPage` is one page of `listWorkspaces`.
  */
-const QUERY_VARIANT_SDK_NAMES = new Set(["findGoal"]);
+const QUERY_VARIANT_SDK_NAMES = new Set(["findGoal", "listWorkspacesPage"]);
 
 type ManifestRoute = {
   method: string;

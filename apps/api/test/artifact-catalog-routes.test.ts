@@ -63,6 +63,8 @@ function fixture(
     pinUnavailable?: boolean;
     /** The pinned Site is someone else's Only me Site, so the viewer cannot see it. */
     hiddenSite?: boolean;
+    /** Formats the deployment's export service serves per artifact type. */
+    exportFormats?: Record<string, string[]>;
   } = {},
 ) {
   const reads: Array<Parameters<EditableArtifactApplicationPort["readArtifact"]>[0]> = [];
@@ -217,6 +219,13 @@ function fixture(
     settings: testSettings({ productAccessMode: "managed", delegationSecret: SECRET }),
     managedAuth: null,
     ...(options.sessionAuthorization ? { sessionAuthorization: options.sessionAuthorization } : {}),
+    ...(options.exportFormats
+      ? {
+          editableArtifactExports: {
+            supportedFormats: (type: string) => options.exportFormats![type],
+          },
+        }
+      : {}),
     ...(options.read
       ? {
           editableArtifacts: {
@@ -656,6 +665,34 @@ test("documents list the workspace's and the viewer's own Only me ones, saying w
   const candidates = queries.find((query) => query.sql.includes("WITH candidates AS"));
   expect(candidates?.sql).toContain("a.owner_subject_id = ");
   expect(candidates?.params).toContain("user:catalog");
+});
+
+test("editable items say which formats a download can produce here", async () => {
+  const documentId = "5".repeat(32);
+  const deckId = "6".repeat(32);
+  const { request } = fixture(
+    [[candidate(documentId, "document"), candidate(deckId, "presentation")]],
+    {
+      exportFormats: { document: ["docx"], presentation: ["pptx"], spreadsheet: ["xlsx"] },
+      read: async (input) =>
+        ({
+          scope: input.scope,
+          id: input.artifactId,
+          modality: input.artifactId === deckId ? "presentation" : "document",
+          title: "Plan",
+          lifecycle: "active",
+          createdAt,
+          updatedAt: createdAt,
+        }) as never,
+    },
+  );
+  const response = await request("kind=document&kind=presentation");
+  expect(response.status, await response.clone().text()).toBe(200);
+  const items = (await response.json()).items as Array<Record<string, unknown>>;
+  expect(Object.fromEntries(items.map((item) => [item.id, item.exportFormats]))).toEqual({
+    [documentId]: ["docx"],
+    [deckId]: ["pptx"],
+  });
 });
 
 test("application cross-tenant metadata and unavailability fail closed", async () => {

@@ -161,6 +161,8 @@ async function linkThrough(files: string[], last: number) {
 }
 
 let shippedFiles: string[] = [];
+/** Index of 1576 in `shippedFiles`; 1577 (the backfill) follows it. */
+let ours = -1;
 /** The large pre-existing account the backfill reads under FORCE RLS. */
 let bigAccountId = "";
 const BIG_ROWS = 60_000;
@@ -175,8 +177,11 @@ beforeAll(async () => {
   // the rest of the release (1577's batched backfill) under live writers.
   directory = await mkdtemp(join(tmpdir(), "og-migration-1576-"));
   shippedFiles = (await readdir(SHIPPED)).filter((file) => file.endsWith(".sql")).sort();
-  const ours = shippedFiles.findIndex((file) => file.endsWith("_credit_ledger_account_totals.sql"));
+  ours = shippedFiles.findIndex((file) => file.endsWith("_credit_ledger_account_totals.sql"));
   if (ours < 0) throw new Error("the credit ledger totals migration is missing");
+  if (!shippedFiles[ours + 1]?.endsWith("_credit_ledger_account_totals_backfill.sql")) {
+    throw new Error("the credit ledger totals backfill must follow 1576");
+  }
   await linkThrough(shippedFiles, ours - 1);
   await migrate(owned.ownerUrl, undefined, { migrationsDirectory: directory });
 
@@ -259,7 +264,11 @@ test("the batched backfill completes every pre-existing account exactly while wr
   );
   const backfillStarted = performance.now();
   try {
-    await linkThrough(shippedFiles, shippedFiles.length - 1);
+    // Only the backfill (1577) runs under the writers: the latency bound is its
+    // contract. Later migrations take their own brief locks on the ledger
+    // (policies, indexes), which a deploy runs once and which say nothing
+    // about the backfill, so they run after the writers stop.
+    await linkThrough(shippedFiles, ours + 1);
     await migrate(owned.ownerUrl, undefined, { migrationsDirectory: directory! });
   } finally {
     writing.stop = true;
@@ -267,6 +276,8 @@ test("the batched backfill completes every pre-existing account exactly while wr
     await writers.end();
   }
   const backfillMs = performance.now() - backfillStarted;
+  await linkThrough(shippedFiles, shippedFiles.length - 1);
+  await migrate(owned.ownerUrl, undefined, { migrationsDirectory: directory! });
   console.info(
     `[ledger totals backfill] ${seeded.length} accounts (${BIG_ROWS} rows in the largest), ` +
       `${backfillMs.toFixed(0)} ms with ${writes} concurrent writes; max write ${maxWriteMs.toFixed(1)} ms`,

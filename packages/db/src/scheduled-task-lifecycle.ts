@@ -79,6 +79,30 @@ export async function listScheduledTaskScheduleReconciliations(db: Database, lim
   );
 }
 
+/**
+ * Ask the lifecycle pump to bring the Temporal schedule in line with the saved
+ * task. The pump rereads the newest committed row under the schedule writer
+ * lock, so the entry carries identity only and never a desired state.
+ */
+export async function enqueueScheduledTaskScheduleReconciliation(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+): Promise<void> {
+  const rows = await withWorkspaceRls(db, workspaceId, (scopedDb) =>
+    rawRows<{ task_id: string }>(
+      scopedDb,
+      sql`
+      insert into scheduled_task_schedule_outbox(account_id, workspace_id, temporal_schedule_id, task_id)
+      select account_id, workspace_id, temporal_schedule_id, id from scheduled_tasks
+      where workspace_id = ${workspaceId} and id = ${taskId}
+      on conflict (task_id) do update set id = gen_random_uuid(), created_at = now(), next_attempt_at = now()
+      returning task_id`,
+    ),
+  );
+  if (rows.length !== 1) throw new Error("Scheduled task not found for schedule reconciliation");
+}
+
 export async function acknowledgeScheduledTaskScheduleReconciliation(
   db: Database,
   workspaceId: string,

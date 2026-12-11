@@ -114,6 +114,7 @@ export const expireSessionInteractionIntervention =
 export const expireScheduledRunHumanWait = defaultControlActivities.expireScheduledRunHumanWait;
 export const markSessionIdle = defaultControlActivities.markSessionIdle;
 export const dispatchScheduledTaskRun = defaultControlActivities.dispatchScheduledTaskRun;
+export const reserveScheduledTaskStartSlot = defaultControlActivities.reserveScheduledTaskStartSlot;
 export const recordScheduledTaskDispatchFailure =
   defaultControlActivities.recordScheduledTaskDispatchFailure;
 export const enqueueGoalRetryWake = defaultControlActivities.enqueueGoalRetryWake;
@@ -143,6 +144,7 @@ export const recoverSessionTitleWorkflows = defaultControlActivities.recoverSess
 export const transcribeRecordingVersion = defaultControlActivities.transcribeRecordingVersion;
 export const scanRecordingSpeakers = defaultControlActivities.scanRecordingSpeakers;
 export const failRecordingTranscript = defaultControlActivities.failRecordingTranscript;
+export const summarizeImportedRecording = defaultControlActivities.summarizeImportedRecording;
 export const archiveDeletedMeetingSummaries =
   defaultControlActivities.archiveDeletedMeetingSummaries;
 export const deleteRecordingMedia = defaultControlActivities.deleteRecordingMedia;

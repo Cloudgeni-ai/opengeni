@@ -34,10 +34,18 @@ spec:
       labels:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: compute-control
+        {{- with $cc.podLabels }}
+        {{- include "opengeni.podLabels" . | nindent 8 }}
+        {{- end }}
       annotations:
         # Replicas reload keys, TLS material and the database password only
         # at start; a new database.passwordRevision rolls them.
-        opengeni.ai/compute-control-settings: {{ toJson (dict "keys" $cc.keys "tls" $cc.hostsTls "apiTls" $cc.apiTls "link" $cc.link "db" $cc.database) | sha256sum | trunc 16 | quote }}
+        {{- $settings := dict "keys" $cc.keys "tls" $cc.hostsTls "apiTls" $cc.apiTls "link" $cc.link "db" $cc.database }}
+        {{- /* Only when on, so turning it on rolls the pods and nothing else does. */}}
+        {{- if ($cc.gcpFederation | default dict).enabled }}
+        {{- $_ := set $settings "gcpFederation" $cc.gcpFederation }}
+        {{- end }}
+        opengeni.ai/compute-control-settings: {{ toJson $settings | sha256sum | trunc 16 | quote }}
     spec:
       serviceAccountName: {{ include "opengeni.computeControl.serviceAccountName" . }}
       enableServiceLinks: false
@@ -128,6 +136,9 @@ spec:
             - --gce-project={{ . }}
             - --gce-host-account={{ $cc.hostIdentity.gcpAccount }}
             {{- end }}
+            {{- range $cc.hostIdentity.gcpZones }}
+            - --gce-host-zone={{ . }}
+            {{- end }}
             {{- if $cc.apiTls.secretName }}
             - --api-tls-cert=/etc/compute/api-tls/tls.crt
             - --api-tls-key=/etc/compute/api-tls/tls.key
@@ -164,6 +175,35 @@ spec:
             - --scale-host-memory-mib={{ int64 $cc.scaling.hostMemoryMib }}
             - --scale-min={{ int64 $cc.scaling.min }}
             - --scale-max={{ int64 $cc.scaling.max }}
+            {{- if not (kindIs "invalid" $cc.scaling.shrinkAfterSeconds) }}
+            {{- /* int64 reads a string with a leading 0 as octal: 08 would render as 0. */}}
+            {{- if not (regexMatch "^(0|[1-9][0-9]{0,9})$" (toString $cc.scaling.shrinkAfterSeconds)) }}
+            {{- fail "computeControl.scaling.shrinkAfterSeconds must be a whole number of seconds (0 never shrinks the group)" }}
+            {{- end }}
+            - --scale-shrink-after-s={{ int64 $cc.scaling.shrinkAfterSeconds }}
+            {{- end }}
+            {{- $toTarget := $cc.scaling.shrinkToTarget }}
+            {{- if not (or (kindIs "invalid" $toTarget) (kindIs "bool" $toTarget)) }}
+            {{- fail "computeControl.scaling.shrinkToTarget must be true or false" }}
+            {{- end }}
+            {{- if $toTarget }}
+            - --scale-shrink-to-target
+            {{- end }}
+            {{- $rotate := $cc.scaling.rotateAfterSeconds }}
+            {{- if not (kindIs "invalid" $rotate) }}
+            {{- /* Days of seconds pass 10^6, which a YAML number reaches as a float that toString prints as 1.2096e+06. */}}
+            {{- /* A string must be written as a decimal number without a leading 0, which int64 would read as octal, and of at most ten digits. */}}
+            {{- $whole := false }}
+            {{- if kindIs "string" $rotate }}
+            {{- $whole = regexMatch "^(0|[1-9][0-9]{0,9})$" $rotate }}
+            {{- else if or (kindIs "float64" $rotate) (kindIs "int64" $rotate) (kindIs "int" $rotate) }}
+            {{- $whole = and (ge (float64 $rotate) 0.0) (le (float64 $rotate) 9999999999.0) (eq (float64 (int64 $rotate)) (float64 $rotate)) }}
+            {{- end }}
+            {{- if not $whole }}
+            {{- fail "computeControl.scaling.rotateAfterSeconds must be a whole number of seconds (0 never rotates hosts)" }}
+            {{- end }}
+            - --scale-rotate-after-s={{ int64 $rotate }}
+            {{- end }}
             {{- end }}
             {{- if $cc.e2b.enabled }}
             - --e2b-listen=0.0.0.0:{{ int64 $cc.e2b.port }}
@@ -200,6 +240,7 @@ spec:
             - name: COMPUTE_CONTROL_DATABASE
               value: {{ include "opengeni.computeControl.databaseSettings" . | quote }}
             {{- end }}
+            {{- include "opengeni.computeControl.gcpFederation.env" . | nindent 12 }}
             {{- with $cc.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -244,6 +285,7 @@ spec:
               mountPath: /etc/compute/link
               readOnly: true
             {{- end }}
+            {{- include "opengeni.computeControl.gcpFederation.mount" . | nindent 12 }}
             {{- with $cc.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -278,6 +320,7 @@ spec:
                 path: {{ . }}
               {{- end }}
         {{- end }}
+        {{- include "opengeni.computeControl.gcpFederation.volume" . | nindent 8 }}
         {{- with $cc.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

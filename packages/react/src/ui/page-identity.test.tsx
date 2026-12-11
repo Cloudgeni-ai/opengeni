@@ -69,6 +69,23 @@ describe("windowBarTrail", () => {
     ).toEqual(["Knowledge"]);
     expect(windowBar.windowBarTrail("Agents", { label: "Agents" }, null)).toEqual([]);
   });
+
+  test("a section named like the page's list goes where the page's back link does", () => {
+    const section = { label: "Knowledge", href: "/state", onClick: () => {} };
+    const list = { label: "Knowledge", href: "/state?q=deploy", onClick: () => {} };
+    const [crumb, ...rest] = windowBar.windowBarTrail("Meeting preparation", section, list);
+    expect(rest).toEqual([]);
+    expect(crumb?.label).toBe("Knowledge");
+    expect(crumb?.href).toBe("/state?q=deploy");
+    expect(crumb?.onClick).toBe(list.onClick);
+  });
+
+  test("a page whose section is its list keeps that crumb, so the bar carries its back link", () => {
+    const crumb = { label: "Artifacts", href: "/artifacts?q=deploy", onClick: () => {} };
+    const trail = windowBar.windowBarTrail("Release notes", crumb, crumb);
+    expect(trail).toEqual([crumb]);
+    expect(trail.includes(crumb)).toBe(true);
+  });
 });
 
 describe("page identity in the window bar", () => {
@@ -90,6 +107,39 @@ describe("page identity in the window bar", () => {
         expect(heading?.className ?? "").not.toContain("sr-only");
         // The back link is the bar's trail now, not drawn twice.
         expect(host.querySelector(BACK_LINK)).toBeNull();
+      },
+    );
+  });
+
+  test("a section crumb that goes where the page's back link does navigates in the app", async () => {
+    let backs = 0;
+    await mount(
+      <windowBar.WindowBarPageTitle enabled section={{ label: "Artifacts", href: "/artifacts" }}>
+        <detail.DetailPage
+          back={{ label: "Artifacts", href: "/artifacts?q=deploy", onClick: () => void backs++ }}
+        >
+          <detail.DetailPageHeader title="Release notes" />
+        </detail.DetailPage>
+      </windowBar.WindowBarPageTitle>,
+      async (host) => {
+        const crumb = host.querySelector<HTMLAnchorElement>(
+          '[data-window-bar-title] nav[aria-label="Location"] a',
+        )!;
+        expect(crumb.getAttribute("href")).toBe("/artifacts?q=deploy");
+        const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+        await React.act(async () => void crumb.dispatchEvent(click));
+        expect(backs).toBe(1);
+        // No page load: that would lose the tab's remembered searches.
+        expect(click.defaultPrevented).toBe(true);
+        const opened = new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          metaKey: true,
+        });
+        await React.act(async () => void crumb.dispatchEvent(opened));
+        expect(backs).toBe(1);
+        expect(opened.defaultPrevented).toBe(false);
       },
     );
   });

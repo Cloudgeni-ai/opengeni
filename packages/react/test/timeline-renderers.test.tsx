@@ -360,7 +360,7 @@ describe("context compaction rendering", () => {
     );
     await flush();
     expect(r.container.textContent).toContain(
-      "Conversation history compacted · ~59,471 → ~2,858 estimated history tokens",
+      "Conversation history compacted · ~59,471\u00a0→ ~2,858\u00a0estimated history tokens",
     );
     await r.unmount();
   });
@@ -1175,7 +1175,7 @@ describe("durable machine-input timeline", () => {
       />,
     );
     await flush();
-    expect(r.container.textContent).toContain("3 agent results received");
+    expect(r.container.textContent).toContain("3\u00a0agent results received");
     expect(r.container.textContent).not.toContain("agents finished");
     const links = [
       ...r.container.querySelectorAll<HTMLButtonElement>('button[aria-label="Open agent session"]'),
@@ -1220,7 +1220,9 @@ describe("durable machine-input timeline", () => {
       />,
     );
     await flush();
-    expect(r.container.textContent).toContain("2 updates · Agent update, Agent result received");
+    expect(r.container.textContent).toContain(
+      "2\u00a0updates · Agent update, Agent result received",
+    );
     expect(r.container.textContent).not.toContain("updates joined this turn");
     expect(r.container.textContent).not.toContain("Input batch");
     expect(r.container.textContent).not.toContain('"sourceId"');
@@ -1296,7 +1298,7 @@ describe("durable machine-input timeline", () => {
     );
     await flush();
     const batch = r.container.querySelector("details[data-og-machine-input-batch]")!;
-    expect(batch.querySelector("summary")?.textContent).toBe("3 updates from Checkout flake");
+    expect(batch.querySelector("summary")?.textContent).toBe("3\u00a0updates from Checkout flake");
     const rows = batch.querySelectorAll("[data-og-agent-row]");
     expect(rows).toHaveLength(1);
     expect(rows[0]!.textContent).toContain("Progress from Checkout flake");
@@ -1373,7 +1375,7 @@ describe("durable machine-input timeline", () => {
       />,
     );
     await flush();
-    expect(r.container.textContent).toContain("15 agent results received");
+    expect(r.container.textContent).toContain("15\u00a0agent results received");
     expect(r.container.textContent).not.toContain("updates joined this turn");
     expect(
       (
@@ -2353,7 +2355,7 @@ describe("FleetDecisionRow", () => {
     expect(text).toContain("Selected c00");
     expect(text).toContain("Selected c01");
     expect(text).toContain("Borrowed for standard work");
-    expect(text).toContain("1 eligible candidate");
+    expect(text).toContain("1\u00a0eligible candidate");
     expect(text).toContain("temporary and local to this event");
     expect(text).toContain("3 additional candidates were excluded");
     expect(text).not.toContain("different_candidate");
@@ -3542,7 +3544,7 @@ describe("ApplyPatchRenderer — multi-file with one malformed op", () => {
 
     // The title "Edited 2 files" must be present — not "Edited 1 files".
     const titleText = r.container.textContent ?? "";
-    expect(titleText).toContain("2 files");
+    expect(titleText).toContain("2\u00a0files");
     expect(titleText).not.toContain("Edited 1 files");
 
     await r.unmount();
@@ -3825,7 +3827,7 @@ describe("ToolSearchRenderer", () => {
     await flush();
 
     expect(r.container.textContent).toContain("Looked up tools");
-    expect(r.container.textContent).toContain("2 tools");
+    expect(r.container.textContent).toContain("2\u00a0tools");
 
     const trigger = r.container.querySelector('[role="button"]') as HTMLElement | null;
     await act(async () => {
@@ -3885,7 +3887,7 @@ describe("ToolSearchRenderer", () => {
     const r = await renderComponent(<Renderer item={item} />);
     await flush();
 
-    expect(r.container.textContent).toContain("2 tools");
+    expect(r.container.textContent).toContain("2\u00a0tools");
 
     const trigger = r.container.querySelector('[role="button"]') as HTMLElement | null;
     await act(async () => {
@@ -4824,7 +4826,7 @@ describe("turn fold — memory facet", () => {
       }),
       timelineEvent("turn.completed", {}),
     ]);
-    expect(trigger?.textContent).toContain("1 memory saved");
+    expect(trigger?.textContent).toContain("1\u00a0memory saved");
     expect(trigger?.textContent).not.toContain("memories saved");
     await r.unmount();
   });
@@ -4837,7 +4839,7 @@ describe("turn fold — memory facet", () => {
       timelineEvent("memory.saved", { memoryId: "mem-2", kind: "semantic", preview: "Two." }),
       timelineEvent("turn.completed", {}),
     ]);
-    expect(trigger?.textContent).toContain("2 memories saved");
+    expect(trigger?.textContent).toContain("2\u00a0memories saved");
     await r.unmount();
   });
 
@@ -4853,7 +4855,7 @@ describe("turn fold — memory facet", () => {
       }),
       timelineEvent("turn.completed", {}),
     ]);
-    expect(trigger?.textContent).toContain("1 memory updated");
+    expect(trigger?.textContent).toContain("1\u00a0memory updated");
     await r.unmount();
   });
 });

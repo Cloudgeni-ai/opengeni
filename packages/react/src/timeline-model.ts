@@ -1,6 +1,7 @@
 // @opengeni/react/timeline-model: the pure presentation model behind the web timeline,
 // shared with non-DOM renderers (React Native). No DOM, no CSS, no styled components:
 // renderers that consume it make the same decisions the web MessageTimeline makes.
+export { displayedUserMessageText, isFileOnlyPlaceholderText } from "./timeline/file-only-message";
 export {
   BUILT_IN_TURN_SUMMARY_FACET_IDS,
   BUILT_IN_TURN_SUMMARY_FACETS,
@@ -100,6 +101,9 @@ export type {
   ToolRowPresentation,
   WebSearchResult,
 } from "./timeline/tool-presentation";
+export { isStaticToolRow } from "./timeline/tool-rows";
+export type { ToolRows } from "./timeline/tool-rows";
+export { knownSkillTitles } from "./timeline/tool-presentation";
 
 export {
   namedAgentTitle,
@@ -124,6 +128,7 @@ export {
   humanInputHeading,
   initialDrafts,
   resolveSecretSaveTo,
+  SECRET_AUTOFILL_OPT_OUT,
   SECRET_SAVE_TO_ORDER,
   secretAnswerFromReading,
   secretAnswerLabel,
@@ -133,13 +138,17 @@ export {
   secretFieldLabel,
   secretInputMode,
   secretPatternMismatch,
+  secretSaveToChange,
+  secretSaveToChangeText,
   secretVaultForTarget,
+  secretWebsiteHost,
 } from "./human-input-model";
 export type {
   HumanInputAnswerDraft,
   HumanInputFormMessages,
   SecretAutocomplete,
   SecretFieldReading,
+  SecretSaveToChange,
   SecretSaveToChoice,
 } from "./human-input-model";
 export { secretReferenceLabel, secretReferenceLabelText } from "./secret-reference-label";

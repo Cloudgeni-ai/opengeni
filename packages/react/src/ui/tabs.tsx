@@ -6,6 +6,11 @@ import { Tabs as TabsPrimitive } from "radix-ui";
 
 import { cn } from "../lib/cn";
 
+/**
+ * @deprecated Use `LineTabs` from `@opengeni/react/ui/line-tabs` (places on a
+ * page) or `SegmentedControl` (2-4 short options). Opengeni no longer renders
+ * these filled tabs; they stay exported only for existing consumers.
+ */
 const Tabs = /* @__PURE__ */ React.forwardRef<
   React.ComponentRef<typeof TabsPrimitive.Root>,
   React.ComponentPropsWithoutRef<typeof TabsPrimitive.Root>

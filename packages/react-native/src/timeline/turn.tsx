@@ -26,9 +26,9 @@ import { Platform, Pressable, Text, View, type TextStyle } from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut, FadeOutUp } from "react-native-reanimated";
 import { ActivityRow } from "./activity";
 import { ThinkingOrb } from "./thinking-orb";
-import { Icon } from "./icon";
+import { Icon, useTextScale } from "./icon";
 import { PulseDot, ShimmerText, ROW_MIN_HEIGHT, useLiveNow, useReleaseFollow } from "./primitives";
-import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { fontStyle, useLabelLines, useNativeTimelineTheme, useTextLayoutKey } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 
 /* ----------------------------------------------------------------------------
@@ -60,6 +60,12 @@ const FoldMemoryContext = createContext<FoldMemory | null>(null);
  */
 const TRUNCATED_TAIL: TextStyle =
   Platform.OS === "android" ? { flexShrink: 1, paddingRight: 2 } : { flexShrink: 1 };
+/**
+ * The most lines a failed turn's header wraps to at accessibility text sizes.
+ * A long failure reason took about seven, more than a small phone's whole
+ * conversation; opening the row shows all of it.
+ */
+const FAILED_HEADER_LINES = 3;
 export const FoldMemoryProvider = FoldMemoryContext.Provider;
 
 /**
@@ -67,6 +73,8 @@ export const FoldMemoryProvider = FoldMemoryContext.Provider;
  * its section scrolls (web: sticky inside the section). Each open section
  * reports its content-space frame and a renderer for the header row; the
  * timeline draws the pinned copy over the scroll view.
+ * At accessibility text sizes the header can take several lines, so it scrolls
+ * away with its section instead of covering the content below it.
  */
 export type StickyWorkHeader = {
   top: number;
@@ -140,6 +148,11 @@ export function TurnSummary({
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   const t = useOpenGeniText();
+  const scaled = useTextScale();
+  // At accessibility text sizes the header's words wrap instead of being cut off.
+  const layoutKey = useTextLayoutKey();
+  const accessibilityText = layoutKey === "accessibility";
+  const tailLines = useLabelLines();
   const foldMemory = useContext(FoldMemoryContext);
   const registerSticky = useContext(StickyWorkHeaderContext);
   const releaseFollow = useReleaseFollow();
@@ -199,6 +212,8 @@ export function TurnSummary({
     [definitions, context, status?.kind],
   );
   const liveShell = outcome === undefined && open && !bare;
+  // The failure reason the header shows, cut short; opening the row shows it whole.
+  const failure = outcome === "failed" ? failureText?.trim() || null : null;
   const text: TextStyle = {
     ...fontStyle(theme),
     fontSize: bare ? theme.size.sm : theme.size.base,
@@ -219,6 +234,8 @@ export function TurnSummary({
     .filter(Boolean);
 
   let statusNode: ReactNode = null;
+  // The status as plain words (worked, paused), which can flow with the facets.
+  let statusText: string | null = null;
   let hasStatusText = false;
   if (status?.kind === "worked") {
     if (
@@ -227,24 +244,19 @@ export function TurnSummary({
       status.durationMs >= 1000
     ) {
       hasStatusText = true;
-      statusNode = (
-        <Text
-          style={text}
-        >{`${status.label ?? m.workedFor} ${formatElapsed(t, status.durationMs)}`}</Text>
-      );
+      statusText = `${status.label ?? m.workedFor} ${formatElapsed(t, status.durationMs)}`;
+      statusNode = <Text style={text}>{statusText}</Text>;
     }
   } else if (status?.kind === "paused") {
     // A paused turn's clock stopped where the pause began.
     hasStatusText = true;
-    statusNode = (
-      <Text style={text}>
-        {status.durationMs !== undefined &&
-        Number.isFinite(status.durationMs) &&
-        status.durationMs >= 1000
-          ? `${status.label ?? m.paused} · ${formatElapsed(t, status.durationMs)}`
-          : (status.label ?? m.paused)}
-      </Text>
-    );
+    statusText =
+      status.durationMs !== undefined &&
+      Number.isFinite(status.durationMs) &&
+      status.durationMs >= 1000
+        ? `${status.label ?? m.paused} · ${formatElapsed(t, status.durationMs)}`
+        : (status.label ?? m.paused);
+    statusNode = <Text style={text}>{statusText}</Text>;
   } else if (status) {
     hasStatusText = true;
     const label = status.label ?? (status.kind === "working" ? m.working : m.waiting);
@@ -274,6 +286,30 @@ export function TurnSummary({
       : facetText
           .map((value, index) => (index > 0 || hasStatusText ? ` · ${value}` : value))
           .join("");
+  // A separator only joins words; a failure or interruption that opens the
+  // row reads on its own, without a stray leading dot.
+  const outcomeFollowsText = tail !== "" || statusNode !== null;
+  const tailRuns = (
+    <>
+      {tail}
+      {failure ? (
+        <Text style={{ color: theme.colors["status-failed"] }}>
+          {outcomeFollowsText ? ` · ${failure}` : failure}
+        </Text>
+      ) : null}
+      {outcome === "cancelled" ? (
+        <Text style={{ color: theme.colors["fg-subtle"] }}>
+          {outcomeFollowsText
+            ? ` ${t("timeline.turnSummary.interrupted")}`
+            : t("timeline.turnSummary.interruptedAlone")}
+        </Text>
+      ) : null}
+    </>
+  );
+  // At accessibility sizes a plain status and its facets are one wrapping line
+  // of words ("Worked for 40 s · Searched the web · 1 failed"), so neither is
+  // squeezed down to an ellipsis beside the other.
+  const flowing = accessibilityText && !showLive && (statusText !== null || !hasStatusText);
 
   const renderHeader = (pinned: boolean) => (
     <Pressable
@@ -298,7 +334,7 @@ export function TurnSummary({
       })}
     >
       <View style={{ transform: [{ rotate: open ? "90deg" : "0deg" }] }}>
-        <Icon name="chevron-right" size={14} color={theme.colors["fg-subtle"]} />
+        <Icon name="chevron-right" size={14} scaleWithText color={theme.colors["fg-subtle"]} />
       </View>
       {/* The host's own mark leads the live row; decorative, the words say it. */}
       {renderLiveMark && liveMarkState ? (
@@ -306,7 +342,12 @@ export function TurnSummary({
           testID={`live-mark-${liveMarkState.kind}`}
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
-          style={{ height: 20, flexShrink: 0, alignItems: "center", justifyContent: "center" }}
+          style={{
+            minHeight: scaled(20),
+            flexShrink: 0,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
         >
           {renderLiveMark(liveMarkState)}
         </View>
@@ -314,45 +355,62 @@ export function TurnSummary({
       {showMarker ? (
         <View
           style={{
-            width: bare ? 14 : 20,
-            height: bare ? 14 : 20,
+            width: scaled(bare ? 14 : 20),
+            height: scaled(bare ? 14 : 20),
             alignItems: "center",
             justifyContent: "center",
           }}
         >
           {outcome === "failed" ? (
-            <Icon name="triangle-alert" size={12} color={theme.colors["status-failed"]} />
+            <Icon
+              name="triangle-alert"
+              size={12}
+              scaleWithText
+              color={theme.colors["status-failed"]}
+            />
           ) : outcome === "cancelled" ? (
-            <Icon name="circle-slash" size={12} color={theme.colors["fg-subtle"]} />
+            <Icon name="circle-slash" size={12} scaleWithText color={theme.colors["fg-subtle"]} />
           ) : (
             <PulseDot color={theme.colors["fg-subtle"]} />
           )}
         </View>
       ) : null}
       <View
+        key={layoutKey}
         style={{
           flexDirection: "row",
           alignItems: "center",
           minWidth: 0,
-          ...(status?.kind === "worked" ? { flexShrink: 1 } : { flex: 1 }),
+          ...(accessibilityText
+            ? { flex: 1, flexWrap: "wrap" }
+            : status?.kind === "worked"
+              ? { flexShrink: 1 }
+              : { flex: 1 }),
         }}
       >
-        {statusNode}
-        {showLive ? (
-          <View style={{ flex: 1, minWidth: 0 }}>{liveHeader}</View>
-        ) : (
-          <Text style={[text, TRUNCATED_TAIL]} numberOfLines={1}>
-            {tail}
-            {outcome === "failed" && failureText ? (
-              <Text style={{ color: theme.colors["status-failed"] }}>{` · ${failureText}`}</Text>
-            ) : null}
-            {outcome === "cancelled" ? (
-              <Text style={{ color: theme.colors["fg-subtle"] }}>{" · interrupted"}</Text>
-            ) : null}
+        {flowing ? (
+          <Text
+            style={text}
+            testID="turn-summary-words"
+            {...(failure ? { numberOfLines: FAILED_HEADER_LINES, ellipsizeMode: "tail" } : {})}
+          >
+            {statusText}
+            {tailRuns}
           </Text>
+        ) : (
+          <>
+            {statusNode}
+            {showLive ? (
+              <View style={{ flex: 1, minWidth: 0 }}>{liveHeader}</View>
+            ) : (
+              <Text style={[text, TRUNCATED_TAIL]} numberOfLines={tailLines}>
+                {tailRuns}
+              </Text>
+            )}
+          </>
         )}
       </View>
-      {status?.kind === "worked" ? (
+      {status?.kind === "worked" && !accessibilityText ? (
         <View
           style={{
             marginLeft: 4,
@@ -364,11 +422,12 @@ export function TurnSummary({
         />
       ) : null}
       {status && status.kind !== "worked" && (contextCompactionCount ?? 0) > 0 ? (
-        <Icon name="shrink" size={14} color={theme.colors["fg-muted"]} />
+        <Icon name="shrink" size={14} scaleWithText color={theme.colors["fg-muted"]} />
       ) : null}
     </Pressable>
   );
-  const sticky = !bare && open && foldKey !== undefined && registerSticky !== null;
+  const sticky =
+    !bare && open && foldKey !== undefined && registerSticky !== null && !accessibilityText;
   const collapseFromPin = () => {
     toggle(false);
     registerSticky?.reveal(frame.current.top);
@@ -419,6 +478,24 @@ export function TurnSummary({
           entering={FadeIn.duration(160)}
           style={bare ? { paddingTop: 4, paddingLeft: 20 } : { paddingTop: 8 }}
         >
+          {failure ? (
+            // The header cuts a long failure reason short (one line, or a few
+            // at accessibility sizes); the opened row says it whole.
+            <Text
+              testID="turn-failure-text"
+              selectable
+              style={{
+                ...fontStyle(theme),
+                fontSize: theme.size.sm,
+                lineHeight: 20,
+                color: theme.colors["status-failed"],
+                paddingLeft: bare ? 0 : 24,
+                paddingBottom: 8,
+              }}
+            >
+              {failure}
+            </Text>
+          ) : null}
           {children}
         </Animated.View>
       ) : null}
@@ -589,7 +666,7 @@ export function PreparingState({
   );
 }
 
-/** One stable 24pt viewport; updates replace its content without moving the conversation. */
+/** One stable one-line viewport (24pt at the default text size); updates replace its content without moving the conversation. */
 export function RollingActivity({
   items,
   previousItem,
@@ -602,6 +679,8 @@ export function RollingActivity({
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   const t = useOpenGeniText();
+  // The viewport holds one line of row text, which grows with the text size.
+  const scaled = useTextScale();
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
   const selected = rollingActivityItem(items, previousItem, mounted);
@@ -618,7 +697,7 @@ export function RollingActivity({
             : m.working
       }
     >
-      <View style={{ flex: 1, minWidth: 0, height: 24, overflow: "hidden" }}>
+      <View style={{ flex: 1, minWidth: 0, height: scaled(24), overflow: "hidden" }}>
         <Animated.View
           key={item.id}
           entering={FadeInDown.duration(400)}

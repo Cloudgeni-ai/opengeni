@@ -14,7 +14,7 @@
 import type { VaultProviderRegistry } from "@opengeni/vaults";
 import {
   environmentsEncryptionKeyBytes,
-  resolveFirstPartyDelegationSecret,
+  resolveFirstPartyDelegationVerificationSecrets,
   type Settings,
 } from "@opengeni/config";
 import {
@@ -1150,6 +1150,12 @@ export type RunOnSelfhostedMachine = {
    */
   transientExecEnvironment?: Readonly<Record<string, string>>;
   /**
+   * Whether the machine ran the gh proxy when the target resolved. A runner
+   * without it that takes over before dispatch then gets gh that fails
+   * instead of using the machine's login.
+   */
+  githubGatewayProxySupported?: boolean;
+  /**
    * The calling attempt's secret resolver (W1, DL-9). exec splices
    * `{{secret:…}}` / `{{secretfile:…}}` in the machine's dialect and delivers
    * values in ExecRequest.env; write resolves its content; read resolves
@@ -1199,7 +1205,14 @@ export async function createRunOnSecretResolver(
 }
 
 export type RunOnOptions = {
-  transientExecEnvironment?: Readonly<Record<string, string>>;
+  /**
+   * Exact-attempt values for the one child process. A function is called only
+   * once the target resolved to a machine, before anything is sent to it; if
+   * it throws, the operation is not run and the error propagates.
+   */
+  transientExecEnvironment?:
+    | Readonly<Record<string, string>>
+    | (() => Promise<Readonly<Record<string, string>> | undefined>);
   secretResolver?: SecretResolver | null;
   credentials?: CredentialEnvironment | null;
 };
@@ -1210,9 +1223,7 @@ function runOnOperationAdmission(
 ): SelfhostedOperationAdmission | null {
   if (!enrollment?.connectionInstanceId || !enrollment.workspaceRoot) return null;
   const opStream =
-    services.settings.agentOpStreamEnabled === true &&
-    enrollment.opStream === true &&
-    services.bus?.getOpStreamConnection
+    enrollment.opStream === true && services.bus?.getOpStreamConnection
       ? {
           transport: new NatsOpStreamTransport(
             async () => services.bus?.getOpStreamConnection?.() ?? null,
@@ -1232,6 +1243,7 @@ function runOnOperationAdmission(
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
     runAsSupported: enrollment.agentCapabilities.runAs === true,
+    githubGatewayProxySupported: enrollment.agentCapabilities.githubGatewayProxy === true,
   };
 }
 
@@ -1296,6 +1308,7 @@ export async function executeRunOnSelfhostedMachine(
     ...(machine.transientExecEnvironment !== undefined
       ? { transientExecEnvironment: () => machine.transientExecEnvironment! }
       : {}),
+    ...(machine.githubGatewayProxySupported === true ? { githubGatewayProxySupported: true } : {}),
     ...(machine.opStream !== undefined ? { opStream: machine.opStream } : {}),
   });
 
@@ -1654,6 +1667,10 @@ export async function runOnSandbox(
     };
   }
   const { sandbox, enrollment } = resolved.machine;
+  const transientExecEnvironment =
+    typeof options.transientExecEnvironment === "function"
+      ? await options.transientExecEnvironment()
+      : options.transientExecEnvironment;
   const resolveOperationAdmission = async (): Promise<SelfhostedOperationAdmission | null> => {
     try {
       const current =
@@ -1711,21 +1728,18 @@ export async function runOnSandbox(
         enrollment.agentCapabilities.operationResourcePolicy === true,
       operationCpuQuotaSupported: enrollment.agentCapabilities.operationCpuQuota === true,
       resolveOperationAdmission,
-      ...(options.transientExecEnvironment !== undefined
-        ? { transientExecEnvironment: options.transientExecEnvironment }
-        : {}),
+      ...(transientExecEnvironment !== undefined ? { transientExecEnvironment } : {}),
+      githubGatewayProxySupported: enrollment.agentCapabilities.githubGatewayProxy === true,
       ...(options.secretResolver ? { secretResolver: options.secretResolver } : {}),
       ...(options.secretResolver
         ? {
             secretLedgerKey: secretLedgerKeyFor(
-              resolveFirstPartyDelegationSecret(services.settings),
+              resolveFirstPartyDelegationVerificationSecrets(services.settings),
             ),
           }
         : {}),
       ...(options.credentials ? { credentials: options.credentials } : {}),
-      ...(services.settings.agentOpStreamEnabled === true &&
-      enrollment.opStream === true &&
-      services.bus?.getOpStreamConnection
+      ...(enrollment.opStream === true && services.bus?.getOpStreamConnection
         ? {
             opStream: {
               transport: new NatsOpStreamTransport(
@@ -1743,6 +1757,26 @@ export async function runOnSandbox(
     op,
   );
   return { ...result, targetName: sandbox.name };
+}
+
+/** What an agent or operator reads when the deployment cannot name its own address. */
+export const CONNECTED_MACHINE_BASE_URL_UNSET_MESSAGE =
+  "This deployment has no public address configured, so it cannot build a Connected Machine install command. Ask the operator to set OPENGENI_PUBLIC_BASE_URL to the address machines reach this deployment at (for example https://opengeni.example.com). A person can still connect a machine from the Connected Machine card in the web app, which uses the address in their browser.";
+
+/**
+ * The address the install and enrollment commands the server builds point at:
+ * the configured public base URL, or an error naming the setting. There is no
+ * fallback. These commands are built in MCP tool calls, whose request arrives
+ * on a worker or sandbox route (often an in-cluster name a person's machine
+ * cannot reach), and the hosted service's address would enroll a self-hosted
+ * deployment's machine there. The install scripts themselves are served to the
+ * machine that asks, so `apps/api/src/routes/install.ts` uses that request's
+ * own address instead.
+ */
+export function connectedMachineCommandBaseUrl(settings: Pick<Settings, "publicBaseUrl">): string {
+  const base = settings.publicBaseUrl?.replace(/\/+$/, "");
+  if (!base) throw new Error(CONNECTED_MACHINE_BASE_URL_UNSET_MESSAGE);
+  return base;
 }
 
 export type ProvisionResult =
@@ -1771,7 +1805,7 @@ export async function provisionSandbox(
   input: { kind: "selfhosted" | "modal"; name?: string },
 ): Promise<ProvisionResult> {
   if (input.kind === "selfhosted") {
-    const base = (services.settings.publicBaseUrl ?? "https://app.opengeni.ai").replace(/\/+$/, "");
+    const base = connectedMachineCommandBaseUrl(services.settings);
     const unixEnvironment = `OPENGENI_API_URL=${base} OPENGENI_WORKSPACE_ID=${ctx.workspaceId}`;
     const windowsEnvironment = `$env:OPENGENI_API_URL='${base}'; $env:OPENGENI_WORKSPACE_ID='${ctx.workspaceId}';`;
     return {

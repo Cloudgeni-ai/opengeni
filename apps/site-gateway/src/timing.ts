@@ -181,15 +181,3 @@ export async function handleTimingBeacon(site: SiteContext): Promise<Response> {
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
-
-/** Test support: what is waiting in this isolate. */
-export function pendingTimings(): Record<string, number[]> {
-  return Object.fromEntries([...series].map(([key, entry]) => [key, [...entry.samples]]));
-}
-
-/** Test support: forget everything waiting. */
-export function resetTimings(): void {
-  series.clear();
-  windowStartedAt = null;
-  sending = Promise.resolve();
-}

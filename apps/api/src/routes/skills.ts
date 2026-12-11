@@ -15,6 +15,7 @@ import {
   createPublicSkillSearchClient,
   listLibrarySkillCatalogItems,
   PublicSkillSearchError,
+  requirePublicSkillSources,
   portableSkillPluginKey,
   requireAccessGrant,
   requireAccessGrantAuthorization,
@@ -57,6 +58,9 @@ export function registerSkillRoutes(
   const discovery = createPublicSkillSearchClient(deps.settings);
   app.get("/v1/workspaces/:workspaceId/skills/search", async (c) => {
     await requireAccessGrant(c, deps, c.req.param("workspaceId"), "workspace:read");
+    // Turned off for the deployment: refuse with the reason, before skills.sh
+    // is contacted, instead of the retryable "unavailable" below.
+    requirePublicSkillSources(deps.settings);
     try {
       return c.json(await discovery.search({ query: c.req.query("q") ?? "", limit: 20 }));
     } catch (error) {
@@ -160,6 +164,7 @@ export function registerSkillRoutes(
     const workspaceId = c.req.param("workspaceId");
     await requireAccessGrant(c, deps, workspaceId, "workspace:read");
     const payload = await parseRequestJson(c, PreviewSkillImportRequest);
+    requirePublicSkillSources(deps.settings);
     const resolved = await resolveForRoute(payload.url, github);
     const installed = await getPortableSkillUninstallPreview(
       deps.db,
@@ -181,6 +186,7 @@ export function registerSkillRoutes(
     const { grant } = access;
     const skillActor = skillInstallerActor(access);
     const payload = await parseRequestJson(c, InstallSkillRequest);
+    requirePublicSkillSources(deps.settings);
     const resolved = await resolveForRoute(payload.url, github);
     if (
       resolved.preview.sourceCommit !== payload.expectedSourceCommit ||
@@ -271,7 +277,7 @@ export function registerSkillRoutes(
         });
       }
       if (error instanceof SkillSourceRemovalAuthorityError)
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       throw error;
     }
   });

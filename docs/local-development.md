@@ -288,9 +288,13 @@ OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING=...
 
 `OPENGENI_OBJECT_STORAGE_BUCKET` maps to the Azure Blob container. The API uses
 SAS URLs for browser upload/download and server-side reads for document
-indexing. Docker/local sandboxes mount Azure Blob through rclone; Modal
-sandboxes receive attached Azure Blob files through sandbox file
-materialization before the agent starts.
+indexing. Sandboxes receive attached Azure Blob files through sandbox file
+materialization before the agent starts. To run without a storage key (Shared
+Key turned off on the account), set
+`OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity` or `managed_identity`
+with `OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME` instead of the connection
+string; see "Azure Blob without Shared Key" in
+[deployment.md](deployment.md#azure-blob-without-shared-key).
 
 AWS S3 uses `OPENGENI_OBJECT_STORAGE_BACKEND=aws-s3` plus
 `OPENGENI_OBJECT_STORAGE_REGION`; prefer IRSA/EKS Pod Identity over static keys.
@@ -371,6 +375,10 @@ own identity (`AZURE_TENANT_ID` and `AZURE_CLIENT_ID` with
 user role on the resource. Without that identity or base URL, embeddings report
 themselves unavailable and no other key is tried. Curation inherits the token
 only when it uses the same base URL.
+
+[Document embeddings](deployment.md#document-embeddings) lists which endpoint
+and credential each configuration uses, and what a deployment without an
+embedding credential does.
 
 Typical uploads include PDF, Word, PowerPoint, Excel, OpenDocument,
 plain-text/structured-text, email, and common image formats. The standalone API

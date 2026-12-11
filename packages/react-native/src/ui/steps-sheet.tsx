@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AgentStepList } from "./timeline";
 import type { AgentTheme } from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
+import { LabelText } from "../timeline/label-text";
 
 /** Native sheet with the full step-by-step view of one piece of agent work. */
 export function AgentStepsSheet(props: {
@@ -38,8 +39,7 @@ export function AgentStepsSheet(props: {
             paddingHorizontal: theme.space.gutter,
           }}
         >
-          <Text
-            numberOfLines={1}
+          <LabelText
             style={{
               flex: 1,
               color: theme.colors.text,
@@ -48,7 +48,7 @@ export function AgentStepsSheet(props: {
             }}
           >
             {props.title}
-          </Text>
+          </LabelText>
           <Pressable
             accessibilityRole="button"
             hitSlop={12}

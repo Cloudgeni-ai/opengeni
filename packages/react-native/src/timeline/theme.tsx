@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
-import { Platform, type TextStyle } from "react-native";
+import { Platform, useWindowDimensions, type TextStyle } from "react-native";
 import { webColorsDark, webColorsLight, webLengths } from "../ui/web-tokens.gen";
+import { textFieldSelectionColors } from "./composer-state";
 
 /* ----------------------------------------------------------------------------
    Native timeline theme
@@ -103,6 +104,15 @@ export function useNativeTimelineTheme(): NativeTimelineTheme {
 }
 
 /**
+ * The caret and selection colors every text field spreads in, so a field's
+ * caret, handles and highlight follow the theme on each platform.
+ */
+export function useTextFieldSelectionColors(): ReturnType<typeof textFieldSelectionColors> {
+  const { colors } = useNativeTimelineTheme();
+  return useMemo(() => textFieldSelectionColors(colors, Platform.OS), [colors]);
+}
+
+/**
  * The largest text-size multiplier for text in fixed-height bars (navigation
  * titles, badges). A bar cannot grow, so iOS keeps bar titles near their
  * default size at accessibility sizes instead of letting them spill over the
@@ -116,6 +126,44 @@ export const BAR_MAX_FONT_SCALE = 1.2;
  * times), so a heading never pushes the content under it off the screen.
  */
 export const HEADING_MAX_FONT_SCALE = 2;
+
+/**
+ * The text-size multiplier where accessibility sizes begin: iOS's largest
+ * ordinary size is about 1.35 and its first accessibility size about 1.8;
+ * Android's largest is 2.
+ */
+export const ACCESSIBILITY_FONT_SCALE = 1.5;
+
+/**
+ * The line limit for a meaningful one-line label (a title, a name, a model,
+ * a chip): `lines` at ordinary text sizes, and none at accessibility sizes,
+ * where the label wraps instead of being cut off mid-word. Excerpts (a
+ * message preview, a command, a path) keep their limit.
+ */
+export function useLabelLines(lines = 1): number | undefined {
+  const { fontScale } = useWindowDimensions();
+  return fontScale >= ACCESSIBILITY_FONT_SCALE ? undefined : lines;
+}
+
+/** Which layout the text size calls for: ordinary, or accessibility (wrapping labels). */
+export type TextLayoutMode = "regular" | "accessibility";
+
+export function textLayoutMode(fontScale: number): TextLayoutMode {
+  return fontScale >= ACCESSIBILITY_FONT_SCALE ? "accessibility" : "regular";
+}
+
+/**
+ * A React key for a subtree whose layout changes shape at accessibility text
+ * sizes (a label that starts wrapping, a row that wraps, a control that moves
+ * to its own line). It stays the same while the text size moves within one
+ * mode and changes when it crosses into the other, so a live text-size change
+ * remounts that subtree with fresh native views instead of re-laying out the
+ * old ones in place, which can keep their previous size until a reload.
+ */
+export function useTextLayoutKey(): TextLayoutMode {
+  const { fontScale } = useWindowDimensions();
+  return textLayoutMode(fontScale);
+}
 
 /** Text style for a web weight, resolving host font families when supplied. */
 export function fontStyle(

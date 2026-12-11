@@ -27,10 +27,10 @@ proposal hashes, revision history, lifecycle controls, accepted-attempt lookup,
 raw inventories, structural gaps, proposal queues, portable export, and the
 historical Knowledge inspector are not presented on the default product page.
 
-The small always-on organization identity and mission are administered from
-**Organization settings → Organization identity**. Products, customers, goals, constraints,
-and other company facts live in company-scoped Documents on that same surface
-and are retrieved when relevant. Learning mode is administered from **Knowledge →
+The organization identity is retired (see
+[`company-profile.md`](company-profile.md)). Products, customers, goals,
+constraints, and other company facts live in organization-scoped Knowledge and
+are retrieved when relevant. Learning mode is administered from **Knowledge →
 Learning**. Neither is a workspace instruction
 or Skill.
 
@@ -65,10 +65,8 @@ changes remain proposals only: if represented as instruction policy, they must
 be inactive, provenance-linked drafts until an authorized policy operation
 explicitly activates them.
 
-The account-scoped company profile remains a separate organization authority.
-Its agent-assisted product entry point is Organization settings → Organization identity;
-Workspace State does not own or duplicate it. See
-[`company-profile.md`](company-profile.md).
+The account-scoped company profile is retired: its data stays stored but never
+reaches a prompt. See [`company-profile.md`](company-profile.md).
 
 ## HTTP and authorization
 

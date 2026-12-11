@@ -1,4 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  forwardRef,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import {
   AccessibilityInfo,
   Animated,
@@ -7,17 +17,91 @@ import {
   Modal,
   PanResponder,
   Pressable,
+  ScrollView,
   View,
   useWindowDimensions,
+  type ScrollViewProps,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useNativeTimelineTheme } from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
 
+/** Movement before a downward drag is taken from the sheet's content. */
+export const SHEET_DRAG_SLOP = 6;
+/** How far a released drag must have pulled the sheet down to close it. */
+export const SHEET_DISMISS_DISTANCE = 90;
+/** A downward flick this fast (points per ms) closes the sheet from any distance. */
+export const SHEET_DISMISS_VELOCITY = 0.5;
+
 /**
- * A content-sized bottom sheet: dimmed backdrop, grabber, drag or tap outside
- * to dismiss, keyboard-aware and safe-area padded. The native counterpart of
- * the web's anchored menus at phone width.
+ * Whether a drag moves the sheet: downward past the slop and more down than
+ * sideways, from anywhere but content that can still scroll up (a list
+ * scrolled down keeps the drag and scrolls instead, as in UIKit sheets).
+ */
+export function claimsSheetDrag(drag: {
+  dx: number;
+  dy: number;
+  /** The touch began in one of the sheet's scrolling lists. */
+  inScroll: boolean;
+  /** That list's scroll offset. */
+  scrollTop: number;
+}): boolean {
+  if (drag.dy <= SHEET_DRAG_SLOP || Math.abs(drag.dy) <= Math.abs(drag.dx)) return false;
+  return !drag.inScroll || drag.scrollTop <= 0;
+}
+
+/**
+ * Whether letting go closes the sheet: pulled far enough, or flicked down.
+ * A flick back up keeps it open however far it was pulled.
+ */
+export function sheetDragDismisses(dy: number, vy: number): boolean {
+  if (vy < -0.2) return false;
+  return dy > SHEET_DISMISS_DISTANCE || (vy > SHEET_DISMISS_VELOCITY && dy > SHEET_DRAG_SLOP);
+}
+
+/** The scroll offset of the list a touch began in, if it began in one. */
+type SheetTouch = { list: RefObject<number> | null };
+const SheetTouchContext = createContext<RefObject<SheetTouch> | null>(null);
+
+/**
+ * A ScrollView for a {@link BottomSheet}'s content. Pulling down on it once it
+ * is scrolled to the top moves the sheet, so a long list closes the same way
+ * as the handle; scrolled down, it scrolls. Outside a sheet it is a plain
+ * ScrollView.
+ */
+export const BottomSheetScrollView = forwardRef<ComponentRef<typeof ScrollView>, ScrollViewProps>(
+  function BottomSheetScrollView(props, ref) {
+    const touch = useContext(SheetTouchContext);
+    const offset = useRef(0);
+    return (
+      <ScrollView
+        ref={ref}
+        scrollEventThrottle={16}
+        {...props}
+        onTouchStart={(event) => {
+          // The innermost list a touch starts in decides; an outer one sees it later.
+          if (touch?.current && touch.current.list === null) touch.current.list = offset;
+          props.onTouchStart?.(event);
+        }}
+        onScroll={(event) => {
+          offset.current = event.nativeEvent.contentOffset.y;
+          // An `Animated.event` object is not callable here.
+          if (typeof props.onScroll === "function") props.onScroll(event);
+        }}
+      />
+    );
+  },
+);
+
+/**
+ * A content-sized bottom sheet: dimmed backdrop, grabber, keyboard-aware and
+ * safe-area padded. The native counterpart of the web's anchored menus at
+ * phone width.
+ *
+ * It closes as UIKit sheets do: drag it down by the grabber, its header or its
+ * content (a {@link BottomSheetScrollView} once scrolled to the top), and it
+ * follows the finger and closes when pulled far enough or flicked; tap the
+ * grabber or outside it; or use VoiceOver's escape gesture.
  */
 export function BottomSheet(props: {
   open: boolean;
@@ -37,6 +121,7 @@ export function BottomSheet(props: {
   const drag = useRef(new Animated.Value(0)).current;
   const onClose = useRef(props.onClose);
   onClose.current = props.onClose;
+  const touch = useRef<SheetTouch>({ list: null });
 
   useEffect(() => {
     let cancelled = false;
@@ -69,12 +154,32 @@ export function BottomSheet(props: {
 
   const pan = useRef(
     PanResponder.create({
-      onMoveShouldSetPanResponder: (_event, gesture) =>
-        gesture.dy > 6 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+      // Every touch starts outside a list until one says it began inside it.
+      onStartShouldSetPanResponderCapture: () => {
+        touch.current.list = null;
+        return false;
+      },
+      // Capture, so a downward drag that starts on a row, a button or a list
+      // at its top moves the sheet instead of pressing or bouncing it.
+      onMoveShouldSetPanResponderCapture: (_event, gesture) =>
+        claimsSheetDrag({
+          dx: gesture.dx,
+          dy: gesture.dy,
+          inScroll: touch.current.list !== null,
+          scrollTop: touch.current.list?.current ?? 0,
+        }),
+      onPanResponderTerminationRequest: () => false,
       onPanResponderMove: (_event, gesture) => drag.setValue(Math.max(0, gesture.dy)),
       onPanResponderRelease: (_event, gesture) => {
-        if (gesture.dy > 90 || gesture.vy > 0.9) onClose.current();
-        else Animated.spring(drag, { toValue: 0, useNativeDriver: true, bounciness: 0 }).start();
+        if (sheetDragDismisses(gesture.dy, gesture.vy)) onClose.current();
+        else
+          Animated.spring(drag, {
+            toValue: 0,
+            // The gesture reports px/ms; the spring takes px/s.
+            velocity: gesture.vy * 1000,
+            useNativeDriver: true,
+            bounciness: 0,
+          }).start();
       },
       onPanResponderTerminate: () =>
         Animated.spring(drag, { toValue: 0, useNativeDriver: true, bounciness: 0 }).start(),
@@ -85,6 +190,11 @@ export function BottomSheet(props: {
   const translateY = Animated.add(
     progress.interpolate({ inputRange: [0, 1], outputRange: [height, 0] }),
     drag,
+  );
+  // The backdrop lightens as the sheet is pulled away.
+  const backdrop = Animated.multiply(
+    progress,
+    drag.interpolate({ inputRange: [0, height], outputRange: [1, 0], extrapolate: "clamp" }),
   );
   return (
     <Modal
@@ -108,7 +218,7 @@ export function BottomSheet(props: {
             bottom: 0,
             left: 0,
             backgroundColor: "rgba(0, 0, 0, 0.4)",
-            opacity: progress,
+            opacity: backdrop,
           }}
         >
           <Pressable
@@ -121,6 +231,8 @@ export function BottomSheet(props: {
         <Animated.View
           accessibilityViewIsModal
           accessibilityLabel={props.accessibilityLabel}
+          onAccessibilityEscape={props.onClose}
+          {...pan.panHandlers}
           style={{
             maxHeight: height * (props.maxHeightRatio ?? 0.85),
             backgroundColor: c.bg,
@@ -135,9 +247,14 @@ export function BottomSheet(props: {
             elevation: 16,
           }}
         >
-          <View
-            {...pan.panHandlers}
-            style={{ alignItems: "center", paddingTop: 8, paddingBottom: 4 }}
+          {/* The grabber is a real target: tapping it closes the sheet, as
+              its Close label says to VoiceOver. */}
+          <Pressable
+            onPress={props.onClose}
+            accessibilityRole="button"
+            accessibilityLabel={t("native.timeline.sheet.close")}
+            hitSlop={{ left: 40, right: 40 }}
+            style={{ alignSelf: "center", alignItems: "center", paddingTop: 8, paddingBottom: 8 }}
           >
             <View
               style={{
@@ -147,8 +264,8 @@ export function BottomSheet(props: {
                 backgroundColor: c["border-strong"] ?? c.border,
               }}
             />
-          </View>
-          {props.children}
+          </Pressable>
+          <SheetTouchContext.Provider value={touch}>{props.children}</SheetTouchContext.Provider>
         </Animated.View>
       </KeyboardAvoidingView>
     </Modal>

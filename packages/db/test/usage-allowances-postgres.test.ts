@@ -325,6 +325,56 @@ describe("usage allowance DB lifecycle", () => {
       await pending?.catch(() => undefined);
     }
   });
+  test("allowance mutations hold the organization's membership fence shared", async () => {
+    const scope = await fixture();
+    const [membership] =
+      await shared.admin`select personal_workspace_id from organization_memberships
+      where account_id=${scope.accountId} and subject_id=${scope.subjectId}`;
+    const otherWorkspaceId = String(membership!.personal_workspace_id);
+    const reader = await shared.admin.reserve();
+    try {
+      // Another membership reader of the same organization, for example a
+      // session create or request authentication, holds the fence shared.
+      await reader`begin`;
+      await reader`select pg_advisory_xact_lock_shared(hashtextextended(
+        ${`organization-membership:${scope.accountId}`},0))`;
+      const settled = (work: Promise<unknown>) =>
+        Promise.race([
+          work.then(() => "done"),
+          Bun.sleep(3000).then(() => "waiting on the membership fence"),
+        ]);
+      // The old helper and function took the fence exclusively, so each
+      // mutation queued behind the reader (and every later reader queued
+      // behind it). Mutations of two workspaces now run while it is held.
+      const started = performance.now();
+      expect(
+        await Promise.all([
+          settled(
+            setWorkspaceAllowance(app.db, {
+              ...scope,
+              includedCredits: 100,
+              period: "none",
+              expectedVersion: 0,
+            }),
+          ),
+          settled(
+            grantWorkspaceCredits(app.db, {
+              ...scope,
+              workspaceId: otherWorkspaceId,
+              credits: 5,
+              operationId: crypto.randomUUID(),
+            }),
+          ),
+        ]),
+      ).toEqual(["done", "done"]);
+      expect(performance.now() - started).toBeLessThan(3000);
+    } finally {
+      await reader`rollback`.catch(() => undefined);
+      reader.release();
+    }
+    expect((await getWorkspaceAllowanceState(app.db, scope)).version).toBe(1);
+  });
+
   test("Personal owner participates in the same eligible roster, denominator and member mutation", async () => {
     const scope = await fixture();
     const [membership] =

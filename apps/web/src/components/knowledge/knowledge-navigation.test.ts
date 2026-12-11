@@ -44,3 +44,19 @@ describe("an entry opened from an agent's Memory", () => {
     expect(keepAgentContext(parseKnowledgeSearch({ entry: "memory" }), "memory")).toEqual({});
   });
 });
+
+describe("Instructions > Personal", () => {
+  test("is its own link on the Instructions tab, with its Edit and History pages", () => {
+    expect(roundTrip({ view: "instructions", instructions: "personal" })).toEqual({
+      view: "instructions",
+      instructions: "personal",
+    });
+    // Only the Instructions tab has a Personal view.
+    expect(parseKnowledgeSearch({ instructions: "personal" })).toEqual({});
+    for (const page of ["edit-personal-instructions", "personal-instructions-history"] as const)
+      expect(roundTrip(pageSearch(page, { view: "instructions" }))).toEqual({
+        page,
+        view: "instructions",
+      });
+  });
+});

@@ -35,7 +35,7 @@ import {
   ModelConnectionWorkspaceNotInOrganizationError,
   updateModelConnectionAccess,
   updateSubscriptionCoreProviderModelConnectionAccess,
-  getOrganizationAdministrationOverview,
+  listAllOrganizationAdministrationWorkspaces,
   listSharedWorkspacesForAccount,
   listOrganizationModelProviderCustomModels,
   getOrganizationModelProviderConnection,
@@ -230,7 +230,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
         // example the deployment's access key) gets the organization's shared
         // workspaces and the provider's default catalog.
         workspaces = person
-          ? (await getOrganizationAdministrationOverview(deps.db, actor)).workspaces.map(
+          ? (await listAllOrganizationAdministrationWorkspaces(deps.db, actor)).map(
               ({ id, name }) => ({ id, name }),
             )
           : (await listSharedWorkspacesForAccount(deps.db, connection.accountId)).map(
@@ -397,7 +397,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
           error instanceof ModelConnectionAccessForbiddenError ||
           error instanceof SubscriptionCoreAccessWorkspaceNotAdministeredError
         )
-          throw new HTTPException(403, { message: error.message });
+          throw new HTTPException(403, { message: error.message, cause: error });
         throw error;
       }
       if (!updated)
@@ -436,7 +436,7 @@ export function registerModelConnectionAccessRoutes(app: Hono, deps: ApiRouteDep
           });
         } catch (error) {
           if (error instanceof ModelConnectionAccessForbiddenError)
-            throw new HTTPException(403, { message: error.message });
+            throw new HTTPException(403, { message: error.message, cause: error });
           throw error;
         }
         if (!removed)

@@ -22,6 +22,7 @@ import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { DecisionActions, DecisionButton, DecisionCard } from "./decision-card";
 import { Icon, type NativeIconName } from "./icon";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { LabelText } from "./label-text";
 
 /* ----------------------------------------------------------------------------
    An agent's request to use a Connected Machine, answered in the chat: the
@@ -299,12 +300,13 @@ export function NativeMachineRequestCard({
         </Pressable>
       ) : null}
       {!folded && others.length > 0 ? (
-        <View style={{ gap: 2 }}>
-          {others.map((machine) => (
+        <View>
+          {others.map((machine, index) => (
             <MachineRow
               key={machine.sandboxId}
               machine={machine}
               name={name(machine)}
+              divided={index > 0}
               busy={moving === machine.sandboxId}
               locked={moving !== null}
               onUse={() => void use(machine)}
@@ -400,12 +402,15 @@ function MachineConfirmation({ label, onChange }: { label: string; onChange: () 
 function MachineRow({
   machine,
   name,
+  divided,
   busy,
   locked,
   onUse,
 }: {
   machine: MachineView;
   name: string;
+  /** The same quiet hairline between rows, never above the first. */
+  divided: boolean;
   busy: boolean;
   locked: boolean;
   onUse: () => void;
@@ -421,9 +426,9 @@ function MachineRow({
         alignItems: "center",
         gap: 12,
         minHeight: 52,
-        borderTopWidth: 1,
+        borderTopWidth: divided ? 1 : 0,
         borderTopColor: c.border,
-        paddingTop: 8,
+        paddingVertical: 8,
       }}
     >
       <View
@@ -441,18 +446,12 @@ function MachineRow({
         <Icon name={machine.hasDisplay ? "laptop" : "server"} size={15} color={c["fg-muted"]} />
       </View>
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text
-          numberOfLines={1}
-          style={{ ...fontStyle(theme, 500), fontSize: theme.size.base, color: c.fg }}
-        >
+        <LabelText style={{ ...fontStyle(theme, 500), fontSize: theme.size.base, color: c.fg }}>
           {name}
-        </Text>
-        <Text
-          numberOfLines={1}
-          style={{ ...fontStyle(theme), fontSize: theme.size.sm, color: c["fg-muted"] }}
-        >
+        </LabelText>
+        <LabelText style={{ ...fontStyle(theme), fontSize: theme.size.sm, color: c["fg-muted"] }}>
           {`${machineStateLabel(t, machine.state)} · ${machineScopeLabel(t, machine.scope)}`}
-        </Text>
+        </LabelText>
       </View>
       {machine.active ? (
         <Text style={{ ...fontStyle(theme, 500), fontSize: theme.size.sm, color: c["fg-muted"] }}>
@@ -499,19 +498,16 @@ function Header({ title, subtitle }: { title: string; subtitle: string }) {
         <Icon name="laptop" size={18} color={c["fg-muted"]} />
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text
+        <LabelText
           accessibilityRole="header"
-          numberOfLines={2}
+          lines={2}
           style={{ ...fontStyle(theme, 600), fontSize: theme.size.md, lineHeight: 21, color: c.fg }}
         >
           {title}
-        </Text>
-        <Text
-          numberOfLines={1}
-          style={{ ...fontStyle(theme), fontSize: theme.size.sm, color: c["fg-muted"] }}
-        >
+        </LabelText>
+        <LabelText style={{ ...fontStyle(theme), fontSize: theme.size.sm, color: c["fg-muted"] }}>
           {subtitle}
-        </Text>
+        </LabelText>
       </View>
     </View>
   );
@@ -519,7 +515,7 @@ function Header({ title, subtitle }: { title: string; subtitle: string }) {
 
 function MutedIcon({ name }: { name: NativeIconName }) {
   const theme = useNativeTimelineTheme();
-  return <Icon name={name} size={14} color={theme.colors["fg-subtle"]} />;
+  return <Icon scaleWithText name={name} size={14} color={theme.colors["fg-subtle"]} />;
 }
 
 function Line({
@@ -557,6 +553,7 @@ function Line({
     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
       <View style={{ paddingTop: 3 }}>
         <Icon
+          scaleWithText
           name={icon}
           size={13}
           color={tone === "error" ? c["status-failed"] : c["fg-subtle"]}

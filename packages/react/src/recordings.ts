@@ -7,9 +7,11 @@
  * `@opengeni/sdk/recordings` for hosts without React.
  */
 export {
+  recordingImagesChanged,
   useLiveTranscript,
   useRecorder,
   useRecording,
+  useRecordingImages,
   useRecordingModels,
   useRecordingNotes,
   useRecordingPeople,
@@ -18,6 +20,7 @@ export {
   useTranscript,
 } from "./hooks/use-recordings";
 export type {
+  AddRecordingImageInput,
   ImportRecordingAudioInput,
   UseLiveTranscriptOptions,
   UseLiveTranscriptResult,
@@ -29,6 +32,8 @@ export type {
   UseRecordingsResult,
   UseRecordingNotesOptions,
   UseRecordingNotesResult,
+  UseRecordingImagesOptions,
+  UseRecordingImagesResult,
   UseTranscriptOptions,
   UseTranscriptResult,
 } from "./hooks/use-recordings";
@@ -49,14 +54,22 @@ export {
   formatDuration,
   groupLiveTurns,
   groupTranscriptTurns,
+  interleaveAtMoments,
   interleaveUnrecordedMarks,
+  meetingImageCaption,
   languageName,
   meetingHereStatus,
+  meetingInterrupted,
+  meetingNeverArrived,
   meetingPhase,
   meetingStatusLabel,
   meetingTitle,
   meetingUploadFailure,
+  microphoneSilenceWatch,
   ownerLiveLaneName,
+  recordingTranscriptImported,
+  SILENT_MICROPHONE_AFTER_MS,
+  SILENT_MICROPHONE_LEVEL,
   speakerColorSlots,
   speakerDisplayName,
   speakerIsNamed,
@@ -69,6 +82,7 @@ export {
   trackSpeakerName,
   transcriptUnrecordedMarks,
   unrecordedMarkText,
+  uploadWait,
   versionSummary,
   withoutLiveMicrophoneEchoes,
 } from "./recordings-model";
@@ -77,6 +91,7 @@ export type {
   LiveTranscriptTurn,
   MeetingHereStatus,
   MeetingPhase,
+  MicrophoneSilence,
   TranscriptItem,
   TranscriptTurn,
   TranscriptUnrecordedMark,

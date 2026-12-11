@@ -168,7 +168,7 @@ test("agentSignals={false} hides goal, agents and commands but keeps queue, appr
     // The goal is not even read.
     expect(goalReads.count).toBe(0);
     // What the person acts on stays.
-    expect(signal(view.container, "queue")?.textContent).toContain("1 queued");
+    expect(signal(view.container, "queue")?.textContent).toContain("1\u00a0queued");
     expect(
       [...view.container.querySelectorAll("button")].some(
         (node) => node.textContent === "Approve action",
@@ -205,9 +205,9 @@ test("{ goal: false } hides only the goal pill: queue, agents and commands stay"
     expect(signal(view.container, "goal")).toBeNull();
     expect(view.container.textContent).not.toContain("Paused");
     expect(goalReads.count).toBe(0);
-    expect(signal(view.container, "queue")?.textContent).toContain("1 queued");
+    expect(signal(view.container, "queue")?.textContent).toContain("1\u00a0queued");
     await openActivity(view.container);
-    expect(view.container.textContent).toContain("2 agents");
+    expect(view.container.textContent).toContain("2\u00a0agents");
     expect(view.container.textContent).toContain("Command list");
   } finally {
     await view.unmount();
@@ -234,7 +234,7 @@ test("{ commands: false } hides only the running commands", async () => {
     await flush(200);
     expect(signal(view.container, "goal")?.textContent).toContain("Paused · agent");
     await openActivity(view.container);
-    expect(view.container.textContent).toContain("2 agents");
+    expect(view.container.textContent).toContain("2\u00a0agents");
     expect(view.container.textContent).not.toContain("Command list");
     expect(view.container.textContent).not.toContain("1 command");
   } finally {
@@ -254,7 +254,7 @@ test("an object with every switch off matches agentSignals={false}", async () =>
     expect(signal(view.container, "goal")).toBeNull();
     expect(activity(view.container)).toBeNull();
     expect(goalReads.count).toBe(0);
-    expect(signal(view.container, "queue")?.textContent).toContain("1 queued");
+    expect(signal(view.container, "queue")?.textContent).toContain("1\u00a0queued");
   } finally {
     await view.unmount();
   }

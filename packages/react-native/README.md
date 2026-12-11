@@ -19,6 +19,15 @@ import { createExpoOpenGeniAdapters } from "@opengeni/react-native/expo";
 </OpenGeniReactNativeProvider>;
 ```
 
+To keep tool-call rows from opening, pass `toolRows="static"` to
+`OpenGeniReactNativeProvider`, the same option as `OpenGeniProvider` on the web.
+Every tool-call row, built-in or from your own renderer, then stays a single
+line with no chevron. A row that shows a failure (failed status, red icon or a
+bad chip such as a non-zero exit) still opens, because its body is where the
+error is (a failed custom row passed `expandable={false}` has no such body and
+stays a line), and so does a row that opens on its result. Reasoning and other
+non-tool rows still open. The default, `"expandable"`, is unchanged.
+
 To reopen a recently viewed conversation instantly, keep reads for the signed-in
 person's client with `useRetainedReads(client)` from `@opengeni/react/session`
 in a component that stays mounted while they are signed in. The screen then
@@ -49,6 +58,12 @@ shared session screen shows no Queue choice beside it and no Queue or Steer
 words (a message sent while the workstream is paused waits and shows as a
 waiting message). Pass `offerQueue: true` as well to offer Queue next to Send.
 Under the default `busySend: "queue"` the screen offers Steer next to Send.
+
+Sending returns a scrolled-up reader to the latest message by default. To
+keep their reading position, set `followOwnSend={false}` on `NativeSessionScreen`
+or `MessageTimeline`. If you use `MessageTimeline` directly, change its
+`followLatestSignal` when the viewer sends. The setting leaves live following at
+the bottom and the **Jump to latest** button unchanged.
 
 Above the composer, `NativeSessionScreen` shows how the agent works: chips for
 the session goal, helper agents and running commands. For people to whom a
@@ -83,13 +98,25 @@ screen readers. The default is no mark.
 />
 ```
 
+### Sending without a connection
+
+Pass `offlineSendQueue: true` to `useOpenGeniNativeSession` to keep messages
+sent offline on the device and send them once each, in order, when the
+connection is back (also after a restart). Mount `OpenGeniNativePendingSends`
+to send them while their chat is closed, and pass a `network` adapter so they
+go the moment the system reports a connection. The queue lives in the
+`persistence` adapter, so give each signed-in account its own namespace, and
+call that adapter's `invalidate()` when the account signs out so its unsent
+messages are deleted and never sent with another account's credentials.
+
 ### Model levels
 
 To give people two or three named levels instead of every model, put
 `ModelLevelControl` in the composer's `options`, where you would put the model
 pill. Each level is one catalog model at one reasoning effort and may offer
-Ultrafast; the levels are the same `ModelLevel` objects as on web
-(`@opengeni/react` `modelPickerProps.levels`).
+Ultrafast behind a hold (`ultrafast: true`) or always run it where its model
+can (`ultrafast: "always"`, which looks like a plain level); the levels are the
+same `ModelLevel` objects as on web (`@opengeni/react` `modelPickerProps.levels`).
 
 ```tsx
 import { ModelLevelControl } from "@opengeni/react-native/timeline";
@@ -171,6 +198,19 @@ Approve (Reject still works). Resolving `null`, or rejecting with a 404
 standard card, still decidable, with Try again. `availableActions` decides
 whether Approve is offered, and `approvedBy` / `accountOwnerLabel` say who may
 approve. A question from the tool's MCP server is never read as a review.
+
+The card is the same standard card as the web's: a quiet status line, the
+heading, up to three named records (`samples`, which your own review may supply
+with `provenance: "host"`), one consequence line whose icon follows
+`consequenceKind`, then the fields as label over value, with Decline and
+Approve side by side and long text clamped at six lines with "Show all".
+Several waiting actions show one card at a time with "N waiting", a ‹ 1 of N ›
+pager and two card edges peeking out above it; a decided card leaves at once and
+the next one takes its place. Approve all is left out while any waiting action
+has a `consequenceKind`. `ApprovalStrip` and `NativeSessionScreen` take
+`allowApproveAll={false}` to leave it out always (it can only hide it; Decline
+all stays), and `messages.status` words
+the status line of a single waiting action ("Approval needed" by default).
 
 ### Labels and languages
 

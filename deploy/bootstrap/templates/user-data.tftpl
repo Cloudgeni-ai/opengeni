@@ -1,0 +1,15 @@
+#!/bin/bash
+# A machine's cloud-init user data: its settings (the cloud's, and CONFIG,
+# its roles), the cloud adapter, then sync.sh, which installs itself with a
+# timer and applies the roles.
+install -d -m 755 /etc/opengeni
+cat >/etc/opengeni/settings.env <<'OPENGENI_SETTINGS'
+%{ for k, v in settings ~}
+export ${k}='${v}'
+%{ endfor ~}
+export CONFIG='${config}'
+OPENGENI_SETTINGS
+cat >/etc/opengeni/cloud.sh <<'OPENGENI_CLOUD'
+${cloud}
+OPENGENI_CLOUD
+${sync}

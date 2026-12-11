@@ -781,7 +781,7 @@ describe("agent configuration on create (real PostgreSQL)", () => {
     );
   });
 
-  test("workspace defaults apply to an omitted agent", async () => {
+  test("workspace defaults apply to an omitted agent; the retired workspace identity is ignored", async () => {
     if (!available) return;
     const grant = await fixture();
     await updateWorkspaceSettings(client.db, grant.workspaceId, {
@@ -790,7 +790,7 @@ describe("agent configuration on create (real PostgreSQL)", () => {
     const created = await create(app(), grant, {});
     expect(created.json.agent).toMatchObject({
       source: "workspace_default",
-      identity: "Ws bot",
+      identity: null,
     });
     expect(created.json.agent.capabilities.knowledge).toBe(true);
     expect(created.json.firstPartyMcpTools).toContain("knowledge_search");

@@ -207,7 +207,7 @@ export type ActivityServices = ControlActivityServices &
 
 export type CodexCapacityWaitRef = {
   /** Absent only for Temporal histories written before provider-tagged waits. */
-  provider?: "codex" | "xai" | "claude";
+  provider?: "codex" | "xai" | "claude" | "api_key";
   waiterId: string;
   generation: number;
   nextCheckAt: string;
@@ -229,7 +229,7 @@ export type ReconcileCodexCapacityWaitInput = {
   generation: number;
   cause: "timer" | "signal" | "queue" | "recovery";
   /** Absent only for Codex waits and pre-provider-tagged workflow histories. */
-  provider?: "codex" | "xai" | "claude";
+  provider?: CodexCapacityWaitRef["provider"];
 };
 
 export type ReconcileCodexCapacityWaitResult =
@@ -341,17 +341,34 @@ export type PreClaimFailureDisposition = "retryable" | "permanent" | "blocked";
 
 export type PreClaimFailureDetail = {
   disposition: PreClaimFailureDisposition;
-  code: "db_deadlock" | "db_serialization_failure" | "db_failure" | "claim_invariant";
+  /** `contract_skew`: durable data from a newer release this worker cannot
+   * read yet (rolling deploy). Retryable from the activity; the workflow makes
+   * it permanent once it outlasts PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS. */
+  code:
+    | "db_deadlock"
+    | "db_serialization_failure"
+    | "db_failure"
+    | "claim_invariant"
+    | "contract_skew";
   sqlState?: string | null;
   reason?:
     | "database_claim_rejected"
     | "initiator_membership_required"
     | "personal_resource_grant_required";
   retryPolicy?: "explicit_recheck";
+  /** Class name of the underlying error (never its message), for
+   * `claim_invariant` and `contract_skew`. */
+  errorClass?: string;
 };
 
 export const PRE_CLAIM_FAILURE_TYPE = "OpenGeniPreClaimFailure";
 export const PRE_CLAIM_FAILURE_MESSAGE = "Agent turn admission failed before attempt claim.";
+/**
+ * How long a session keeps retrying admission that fails only because this
+ * release cannot read data a newer one wrote. A rolling deploy replaces every
+ * turn worker well within it; past it the failure is recorded as permanent.
+ */
+export const PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS = 30 * 60_000;
 
 export type PostClaimDatabaseRecoveryDetail = {
   turnId: string;
@@ -562,6 +579,7 @@ export type DispatchScheduledTaskRunResult =
       /** Present when the occurrence was refused as a visible run receipt. */
       refusal?: import("@opengeni/contracts").ScheduledTaskAdmissionRefusal;
       reason:
+        | "account_denied"
         | "insufficient_credits"
         | "allowance_exhausted"
         | "monthly_model_cost_limit"
@@ -570,6 +588,8 @@ export type DispatchScheduledTaskRunResult =
         | "owner_only_event"
         | "malformed_manual_trigger"
         | "scheduled_task_paused"
+        /** A clock fire merged into a catch-up run or into the same local time's fire. */
+        | "scheduled_fire_merged"
         | "scheduled_authority_exhausted"
         | "scheduled_run_terminal"
         | "scheduled_execution_unrepresentable"

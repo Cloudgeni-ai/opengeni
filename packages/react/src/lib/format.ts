@@ -1,6 +1,8 @@
 import { formatErrorMessage, OpenGeniApiError } from "@opengeni/sdk";
 import { parseProviderRecovery, providerRecoveryExhaustedText } from "./provider-recovery";
+import { subscriptionFailureText } from "./subscription-failure-text";
 import { type OpenGeniText } from "../messages/runtime";
+import { formatDate, relativeTimeSpan } from "../ui/time-format";
 
 const clockTimeFormatters = new Map<string, Intl.DateTimeFormat>();
 function clockTimeFormatter(locale: string | undefined): Intl.DateTimeFormat {
@@ -27,32 +29,31 @@ export function formatClockTime(t: OpenGeniText, iso: string): string {
   return clockTimeFormatter(t.locale).format(then);
 }
 
-/** Compact relative time: "now", "42s", "7m", "3h", "2d", then a date. */
+/**
+ * Compact relative time for dense rows, on the same rule as the long form
+ * (`ui/time-format`): "now" under a minute, "7m", "3h", calendar days "2d" up
+ * to 6 days, then the date ("14 Aug", "3 Jan 2027"). Times a little ahead of
+ * this clock read "now".
+ */
 export function formatRelativeTime(t: OpenGeniText, iso: string, now: Date = new Date()): string {
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) {
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) {
     return "";
   }
-  const seconds = Math.max(0, Math.floor((now.getTime() - then) / 1000));
-  if (seconds < 10) {
-    return t("lib.format.now");
+  // A past-time stamp: a clock a little behind the server reads "now".
+  const span = relativeTimeSpan(then.getTime() > now.getTime() ? now : then, { now });
+  switch (span.unit) {
+    case "now":
+      return t("lib.format.now");
+    case "minute":
+      return t("lib.format.minutes", { count: span.count });
+    case "hour":
+      return t("lib.format.hours", { count: span.count });
+    case "day":
+      return t("lib.format.days", { count: span.count });
+    case "date":
+      return formatDate(then, { now, text: t });
   }
-  if (seconds < 60) {
-    return t("lib.format.seconds", { count: seconds });
-  }
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) {
-    return t("lib.format.minutes", { count: minutes });
-  }
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) {
-    return t("lib.format.hours", { count: hours });
-  }
-  const days = Math.floor(hours / 24);
-  if (days < 14) {
-    return t("lib.format.days", { count: days });
-  }
-  return new Date(iso).toLocaleDateString(t.locale);
 }
 
 /** Human-readable byte size: "512 B", "8.0 KB", "1.4 MB", "3 GB". */
@@ -574,12 +575,17 @@ export function newConversationErrorMessage(
   error: Error,
   showPurchasePrompts = true,
 ): string {
+  // A new chat whose answer never came says so in the same plain words as a
+  // message in a chat.
+  if (error instanceof OpenGeniApiError && error.outcomeUnknown) {
+    return error.correlationId
+      ? t("hooks.useComposer.notConfirmedCheckStatusWithReference", {
+          reference: error.correlationId,
+        })
+      : t("hooks.useComposer.notConfirmedCheckStatus");
+  }
   const message = composerSubmissionErrorMessage(t, error, true, showPurchasePrompts);
-  if (
-    !(error instanceof OpenGeniApiError) ||
-    error.outcomeUnknown ||
-    !EXPLAINED_CREATE_REFUSAL_STATUSES.has(error.status)
-  )
+  if (!(error instanceof OpenGeniApiError) || !EXPLAINED_CREATE_REFUSAL_STATUSES.has(error.status))
     return message;
   // Only the SDK's bare copy for this status is generic; typed copy (setup,
   // seats, Site refusals, worded create refusals) already says what to do.
@@ -748,9 +754,11 @@ export function presentFailure(
     };
   }
   // Failures the server identifies by code read in the host's language; the
-  // stored (and model-facing) English text stays on the event.
-  const coded = typeof payload.code === "string" ? CODED_FAILURE_TEXT[payload.code] : undefined;
-  if (coded) return { reason: coded(t), safetyRefusal: false, diagnostic: false };
+  // stored (and model-facing) English text stays on the event. A code whose
+  // parameters this client does not know keeps the recorded text.
+  const coded =
+    typeof payload.code === "string" ? CODED_FAILURE_TEXT[payload.code]?.(t, payload) : null;
+  if (coded) return { reason: coded, safetyRefusal: false, diagnostic: false };
   const text = (key: string): string | null => {
     const value = payload[key];
     return typeof value === "string" && value.trim() ? value : null;
@@ -831,9 +839,21 @@ const AUTHORED_ONLY_FAILURE_CODES: ReadonlySet<string> = new Set([
   "anthropic_reasoning_replay_rejected",
 ]);
 
-/** Server failure codes whose recorded text is operator English, not end-user copy. */
-const CODED_FAILURE_TEXT: Readonly<Record<string, ((t: OpenGeniText) => string) | undefined>> = {
+/**
+ * Server failure codes worded on the client: the recorded text is operator
+ * English, or server English a host can't translate. Null keeps the recorded text.
+ */
+const CODED_FAILURE_TEXT: Readonly<
+  Record<string, ((t: OpenGeniText, payload: Record<string, unknown>) => string | null) | undefined>
+> = {
   codex_capacity_recovery_exhausted: capacityRecoveryExhausted,
   xai_capacity_recovery_exhausted: capacityRecoveryExhausted,
   claude_capacity_recovery_exhausted: capacityRecoveryExhausted,
+  subscription_account_refused: subscriptionFailureText,
+  subscription_capacity_unavailable: subscriptionFailureText,
+  subscription_lease_busy: subscriptionFailureText,
+  subscription_failover_exhausted: subscriptionFailureText,
+  subscription_core_unsupported: subscriptionFailureText,
+  codex_usage_limit_reached: subscriptionFailureText,
+  codex_included_usage_exhausted: subscriptionFailureText,
 };

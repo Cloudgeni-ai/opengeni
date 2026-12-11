@@ -23,7 +23,7 @@ export function absoluteTime(iso: string): string {
   return formatAbsoluteTime(iso, TIME);
 }
 
-/** "In 30 min", "Tomorrow", "3 weeks ago". */
+/** "In 30 min", "Tomorrow", "3 days ago", "14 Aug". */
 export function relativeTime(iso: string): string {
   return formatRelativeTime(iso, TIME);
 }

@@ -61,6 +61,7 @@ describe("a desktop sign-in that returns to a signed-out browser signs in, then 
   test("only the OAuth callbacks and the Nango connect page can be resumed", () => {
     for (const step of [
       "/v1/integrations/provider-oauth/callback?code=c&state=s",
+      "/v1/integrations/github-personal/oauth/callback?code=c&state=s",
       "/v1/integrations/nango/connect?state=s",
     ])
       expect(oauthSignInToFinishTarget(`?next=${encodeURIComponent(step)}`, console)).toBe(

@@ -18,6 +18,7 @@ import {
   buildCompactionReplacementHistory,
   EmptyCompactionSummaryError,
 } from "../src/context-compaction";
+import { skillCatalogContextItem, workspaceGovernanceContextItem } from "@opengeni/contracts";
 
 setTracingDisabled(true);
 const provider: ResolvedModelProvider = {
@@ -235,10 +236,12 @@ test("SSE cancellation listeners end with each read, including consumer pauses",
   expect(cancelled).toBe(true);
 });
 
-test("initial system and developer instructions move to top-level while later policy stays in place", () => {
+test("leading session context channels move to top-level while later policy stays in place", () => {
+  const catalog = skillCatalogContextItem("Skill catalog");
+  const governance = workspaceGovernanceContextItem("Initial policy");
   const input: ModelRequest["input"] = [
-    { role: "system", content: "Skill catalog" },
-    { role: "developer", content: "Initial policy" },
+    catalog as never,
+    governance as never,
     { role: "user", content: "Draw a chart" },
     { role: "system", content: "Later policy" },
     { role: "user", content: "Continue" },
@@ -247,8 +250,8 @@ test("initial system and developer instructions move to top-level while later po
   const body = buildAnthropicRequest(request(input), "claude-opus-5-5", provider, true);
   expect(body.system.map((block: any) => block.text)).toEqual([
     "Instructions",
-    "Skill catalog",
-    "Initial policy",
+    catalog.content,
+    governance.content,
   ]);
   expect(body.system.at(-1).cache_control).toEqual({ type: "ephemeral", ttl: "5m" });
   expect(body.messages.map((message: any) => message.role)).toEqual(["user", "system"]);
@@ -268,6 +271,36 @@ test("initial system and developer instructions move to top-level while later po
   ).toThrow("conversation message");
 });
 
+test("leading system input that is not a session context channel stays in the conversation", () => {
+  // A compaction keeps update batches after the channels. They stay in the
+  // conversation, as they were before the compaction, so the system field
+  // holds the channels alone and a later compaction that keeps other batches
+  // sends the same system field.
+  const catalog = skillCatalogContextItem("Skill catalog");
+  const request1 = (batch: string): ModelRequest["input"] => [
+    catalog as never,
+    { role: "system", content: batch },
+    { role: "user", content: "Summary of the conversation so far." },
+  ];
+  const first = buildAnthropicRequest(
+    request(request1("Batch one")),
+    "claude-opus-5-5",
+    provider,
+    true,
+  );
+  const second = buildAnthropicRequest(
+    request(request1("Batch two")),
+    "claude-opus-5-5",
+    provider,
+    true,
+  );
+  expect(first.system.map((block: any) => block.text)).toEqual(["Instructions", catalog.content]);
+  expect(second.system).toEqual(first.system);
+  expect(first.messages.map((message: any) => message.role)).toEqual(["user", "system"]);
+  expect(first.messages[1].content[0].text).toBe("Batch one");
+  expectValidSystemPlacement(first.messages);
+});
+
 function expectValidSystemPlacement(messages: any[]) {
   for (const [index, message] of messages.entries()) {
     if (message.role !== "system") continue;
@@ -284,7 +317,7 @@ const syntheticCompactedHistories = [false, true].flatMap((userArray) =>
       return {
         name: `user ${userArray ? "blocks" : "text"}, system ${systemArray ? "blocks" : "text"}, summary ${summaryArray ? "blocks" : "text"}`,
         input: [
-          { role: "developer", content: "Available test tools" },
+          skillCatalogContextItem("Available test tools"),
           { role: "user", content: content(["Prepare a plan", "Include a timeline"], userArray) },
           { role: "system", content: content(["Tool result", "Execution context"], systemArray) },
           {
@@ -465,7 +498,7 @@ test("system placement preserves assistant phases, tool pairing and exact signed
       { role: "system", content: "Continuation system" },
       { role: "assistant", content: "More" },
     ]),
-    "claude",
+    "claude-opus-5-5",
     provider,
     true,
   );
@@ -811,6 +844,137 @@ describe("Claude full-history Messages adapter", () => {
       const model = new AnthropicMessagesModel(provider, "claude", (async () =>
         stream(wire)) as typeof fetch);
       await expect(collect(model)).rejects.toThrow();
+    }
+  });
+
+  test("a completed tool call is accepted when Claude reports end_turn, in order with its thinking and text", async () => {
+    const thinking = { type: "thinking", thinking: "", signature: "" };
+    const wire = [
+      { type: "message_start", message: response([], null as any) },
+      { type: "content_block_start", index: 0, content_block: thinking },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "thinking_delta", thinking: "Plan" },
+      },
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "signature_delta", signature: "sig" },
+      },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Checking." } },
+      { type: "content_block_stop", index: 1 },
+      {
+        type: "content_block_start",
+        index: 2,
+        content_block: { type: "tool_use", id: "toolu_a", name: "read", input: {} },
+      },
+      {
+        type: "content_block_delta",
+        index: 2,
+        delta: { type: "input_json_delta", partial_json: '{"path":"a.txt"}' },
+      },
+      { type: "content_block_stop", index: 2 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 12 } },
+      { type: "message_stop" },
+    ];
+    const model = new AnthropicMessagesModel(provider, "claude", (async () =>
+      stream(wire)) as typeof fetch);
+    const done: any = (await collect(model)).at(-1);
+    expect(done.type).toBe("response_done");
+    expect(done.response.output.map((item: any) => item.type)).toEqual([
+      "reasoning",
+      "message",
+      "function_call",
+    ]);
+    expect(done.response.output[2]).toMatchObject({
+      callId: "toolu_a",
+      name: "read",
+      arguments: '{"path":"a.txt"}',
+      status: "completed",
+    });
+    expect(done.response.providerData.anthropic).toMatchObject({
+      stopReason: "end_turn",
+      stopReasonMismatch: true,
+    });
+    for (const stop of ["end_turn", "stop_sequence"])
+      expect(
+        anthropicResponse(response([{ type: "tool_use", id: "t", name: "x", input: {} }], stop))
+          .output[0],
+      ).toMatchObject({ type: "function_call", callId: "t" });
+    // An agreeing stop reason carries no marker.
+    expect(
+      anthropicResponse(response([{ type: "tool_use", id: "t", name: "x", input: {} }], "tool_use"))
+        .providerData?.anthropic,
+    ).not.toHaveProperty("stopReasonMismatch");
+  });
+
+  test("the run executes an end_turn tool call and replays it unchanged with its result", async () => {
+    let executions = 0;
+    const sent: any[] = [];
+    const first = [
+      { type: "text", text: "Looking." },
+      { type: "tool_use", id: "toolu_1", name: "lookup", input: { key: "hello" } },
+    ];
+    const model = new AnthropicMessagesModel(provider, "claude", (async (_url, init) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return new Response(
+        JSON.stringify(
+          sent.length === 1
+            ? response(first, "end_turn")
+            : response([{ type: "text", text: "Done" }]),
+        ),
+      );
+    }) as typeof fetch);
+    const agent = new Agent({
+      name: "Test",
+      model,
+      tools: [
+        tool({
+          name: "lookup",
+          description: "Lookup",
+          parameters: z.object({ key: z.string() }),
+          execute: async ({ key }) => {
+            executions++;
+            return key + " result";
+          },
+        }),
+      ],
+    });
+    const result = await new Runner({ tracingDisabled: true }).run(agent, "Look it up");
+    expect(result.finalOutput).toBe("Done");
+    expect(executions).toBe(1);
+    expect(sent[1].messages.at(-2)).toEqual({ role: "assistant", content: first });
+    expect(sent[1].messages.at(-1).content[0]).toMatchObject({
+      type: "tool_result",
+      tool_use_id: "toolu_1",
+    });
+  });
+
+  test("output-limit and paused tool calls are still refused, with the response shape as detail", async () => {
+    const { agentRunFailurePayload } =
+      await import("../../../apps/worker/src/activities/agent-turn/errors");
+    const call = { type: "tool_use", id: "x", name: "run", input: {} };
+    for (const stop of ["max_tokens", "pause_turn"]) {
+      const model = new AnthropicMessagesModel(provider, "claude", (async () =>
+        Response.json(response([{ type: "text", text: "Hi" }, call], stop), {
+          headers: { "request-id": "req_stop" },
+        })) as typeof fetch);
+      let error: any;
+      try {
+        await model.getResponse(request());
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error?.message).toBe("Claude tool call did not finish with tool_use");
+      expect(agentRunFailurePayload(error)).toMatchObject({
+        error: "Claude tool call did not finish with tool_use",
+        detail: `stop_reason ${stop}; blocks text, tool_use`,
+        // A pause is refused while building its continuation, which has no request ID.
+        ...(stop === "max_tokens" ? { requestId: "req_stop" } : {}),
+      });
     }
   });
 
@@ -1437,7 +1601,11 @@ test("HTTP and SSE rate limits preserve retry timing without leaking response da
 test("malformed completed responses cannot create duplicate tools or unsigned thinking", () => {
   const call = { type: "tool_use", id: "same", name: "lookup", input: {} };
   expect(() => anthropicResponse(response([call, call], "tool_use"))).toThrow("Duplicate");
-  expect(() => anthropicResponse(response([], "tool_use"))).toThrow("no tool calls");
+  // tool_use with no call is an ordinary (here empty) reply, marked as a mismatch.
+  const noCall = anthropicResponse(response([{ type: "text", text: "Done" }], "tool_use"));
+  expect(noCall.output).toMatchObject([{ type: "message", status: "completed" }]);
+  expect(noCall.providerData?.anthropic).toMatchObject({ stopReasonMismatch: true });
+  expect(anthropicResponse(response([], "tool_use")).output).toEqual([]);
   expect(() => anthropicResponse(response([{ type: "thinking", thinking: "hello" }]))).toThrow(
     "signature",
   );

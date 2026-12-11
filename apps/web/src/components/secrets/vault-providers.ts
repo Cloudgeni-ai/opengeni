@@ -27,6 +27,9 @@ export const PROVIDER_IDS: readonly VaultProviderId[] = [
   "protonpass",
   "keeper",
   "bitwarden",
+  "awssecretsmanager",
+  "azurekeyvault",
+  "gcpsecretmanager",
   "external",
 ];
 
@@ -83,6 +86,33 @@ export const PROVIDERS: Record<VaultProviderId, ProviderInfo> = {
     vaultNoun: { one: "vault or collection", many: "vaults and collections" },
     home: "Bitwarden",
   },
+  awssecretsmanager: {
+    id: "awssecretsmanager",
+    name: "AWS Secrets Manager",
+    summary: "Read secrets with the workspace's AWS role. No key to paste.",
+    credential: "the workspace's AWS role",
+    renewLabel: "Change regions",
+    vaultNoun: { one: "region", many: "regions" },
+    home: "AWS Secrets Manager",
+  },
+  azurekeyvault: {
+    id: "azurekeyvault",
+    name: "Azure Key Vault",
+    summary: "Read secrets with the workspace's Azure identity. No key to paste.",
+    credential: "the workspace's Azure identity",
+    renewLabel: "Change key vaults",
+    vaultNoun: { one: "key vault", many: "key vaults" },
+    home: "Azure Key Vault",
+  },
+  gcpsecretmanager: {
+    id: "gcpsecretmanager",
+    name: "Google Secret Manager",
+    summary: "Read secrets with the workspace's GCP identity. No key to paste.",
+    credential: "the workspace's GCP identity",
+    renewLabel: "Change projects",
+    vaultNoun: { one: "project", many: "projects" },
+    home: "Google Secret Manager",
+  },
   external: {
     id: "external",
     name: "Your vault service",
@@ -135,22 +165,43 @@ export function isSelfHosted(provider: VaultProviderId | null): boolean {
 export type ProviderAvailability = Partial<Record<VaultProviderId, string>>;
 
 const NOT_ENABLED = "Not enabled on this server";
+const WORKSPACE_ONLY = "Needs workspace access";
+
+/** Cloud secret stores read with the workspace's cloud identity, never one person's. */
+export const CLOUD_STORE_PROVIDERS = [
+  "awssecretsmanager",
+  "azurekeyvault",
+  "gcpsecretmanager",
+] as const satisfies readonly VaultProviderId[];
+
+export function isCloudStore(provider: VaultProviderId | null): boolean {
+  return (CLOUD_STORE_PROVIDERS as readonly (VaultProviderId | null)[]).includes(provider);
+}
 
 /**
  * Which providers this server can't connect. The server's catalog says so
- * even before anyone connects; an older server without one only hints
- * through its existing connections.
+ * even before anyone connects, and a provider it leaves out is one it
+ * predates; an older server without one only hints through its existing
+ * connections, and predates the cloud secret stores. Someone who can connect
+ * only for themselves can't connect a cloud secret store.
  */
 export function unavailableProviders(
   catalog: readonly VaultProviderAvailability[] | undefined,
   connections: readonly Pick<VaultConnection, "provider" | "available">[] | null,
+  owners?: readonly ("user" | "workspace" | "organization")[],
 ): ProviderAvailability {
   const result: ProviderAvailability = {};
   if (catalog) {
+    const listed = new Set(catalog.map((each) => each.provider));
+    for (const provider of PROVIDER_IDS) if (!listed.has(provider)) result[provider] = NOT_ENABLED;
     for (const each of catalog) if (!each.available) result[each.provider] = NOT_ENABLED;
-    return result;
+  } else {
+    for (const each of connections ?? []) if (!each.available) result[each.provider] = NOT_ENABLED;
+    for (const provider of CLOUD_STORE_PROVIDERS) result[provider] = NOT_ENABLED;
   }
-  for (const each of connections ?? []) if (!each.available) result[each.provider] = NOT_ENABLED;
+  if (owners && !owners.some((owner) => owner !== "user")) {
+    for (const provider of CLOUD_STORE_PROVIDERS) result[provider] ??= WORKSPACE_ONLY;
+  }
   return result;
 }
 
@@ -285,7 +336,7 @@ export type VaultHealth =
   | { kind: "stale"; checkedAt: string | null }
   | { kind: "syncing" }
   | { kind: "rate_limited"; until: string | null }
-  | { kind: "auth_expired" }
+  | { kind: "auth_expired"; message?: string }
   | { kind: "locked" }
   | { kind: "unavailable" }
   | { kind: "incomplete" }
@@ -313,7 +364,9 @@ export function vaultHealth(vault: HealthInput): VaultHealth {
   const freshness = vault.freshness;
   const code = freshness?.errorCode ?? vault.syncErrorCode;
   if (vault.syncStatus === "auth_expired" || (code && AUTH_CODES.has(code)))
-    return { kind: "auth_expired" };
+    return vault.syncErrorMessage
+      ? { kind: "auth_expired", message: vault.syncErrorMessage }
+      : { kind: "auth_expired" };
   if (code === "provider_locked") return { kind: "locked" };
   if (vault.syncStatus === "rate_limited" || code === "provider_rate_limited")
     return { kind: "rate_limited", until: freshness?.retryAt ?? vault.rateLimitedUntil };
@@ -352,7 +405,9 @@ export function healthLabel(health: VaultHealth, provider: VaultProviderId | nul
     case "auth_expired":
       return provider === "onepassword" || provider === "protonpass"
         ? "Token expired"
-        : "Needs reconnect";
+        : isCloudStore(provider)
+          ? "Identity refused"
+          : "Needs reconnect";
     case "locked":
       return "Locked";
     case "unavailable":
@@ -412,6 +467,9 @@ const RENEWED: Record<ExternalVaultProviderKind, { done: string; saved: string }
   protonpass: { done: "Token replaced", saved: "Saved the new token" },
   keeper: { done: "Reconnected", saved: "Saved the new device" },
   bitwarden: { done: "Reconnected", saved: "Saved the new API key" },
+  awssecretsmanager: { done: "Regions updated", saved: "Saved the regions" },
+  azurekeyvault: { done: "Key vaults updated", saved: "Saved the key vaults" },
+  gcpsecretmanager: { done: "Projects updated", saved: "Saved the projects" },
   external: { done: "Service updated", saved: "Saved the service settings" },
 };
 

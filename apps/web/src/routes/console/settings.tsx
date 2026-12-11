@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { Button } from "@opengeni/react/ui/button";
 import { ChoiceCard, ChoiceCards, ChoiceCardsSkeleton } from "@opengeni/react/ui/choice-cards";
+import { DelayedSkeleton } from "@opengeni/react/ui/content-swap";
 import { ListRow, ListRowSkeleton, RowList } from "@opengeni/react/ui/list-row";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
@@ -15,9 +16,12 @@ import { Section } from "@opengeni/react/ui/section";
 import {
   ConsoleLoadError,
   ConsolePage,
+  ConsoleQueryState,
   auditActionText,
   useConsole,
-  useConsoleQuery,
+  useConsolePagedRead,
+  useConsoleRead,
+  useInvalidateConsoleReads,
 } from "./console-shared";
 import { OrganizationGeneralPage } from "@/components/organization/general-page";
 
@@ -43,10 +47,10 @@ function isReviewLevel(value: string): value is ConsoleReviewLevel {
 
 export function ConsoleSettingsRoute() {
   const { client, organizationId } = useConsole();
-  const settings = useConsoleQuery(
-    (signal) => client.getConsoleSettings(organizationId, { signal }),
-    [client, organizationId],
+  const settings = useConsoleRead("settings", [], (signal) =>
+    client.getConsoleSettings(organizationId, { signal }),
   );
+  const invalidate = useInvalidateConsoleReads();
   const [saved, setSaved] = useState<ConsoleSettings | null>(null);
   const [saving, setSaving] = useState<ConsoleReviewLevel | null>(null);
   const [auditRevision, setAuditRevision] = useState(0);
@@ -60,6 +64,10 @@ export function ConsoleSettingsRoute() {
     try {
       const updated = await client.updateConsoleSettings(organizationId, { reviewLevel: next });
       setSaved(updated);
+      // The audit log shows the change; another visit reads the new level.
+      // Cached session lists show end users' first messages, so a lower
+      // review level must never paint them from cache.
+      invalidate("settings", "audit-log", "sessions", "agent-sessions");
       setAuditRevision((value) => value + 1);
       toast.success("Session review updated");
     } catch (error) {
@@ -102,7 +110,9 @@ export function ConsoleSettingsRoute() {
                   ))}
                 </ChoiceCards>
               ) : (
-                <ChoiceCardsSkeleton count={3} variant="radio" label="Session review" />
+                <DelayedSkeleton>
+                  <ChoiceCardsSkeleton count={3} variant="radio" label="Session review" />
+                </DelayedSkeleton>
               )}
               <p className="text-xs text-fg-muted">
                 Only me chats of Opengeni users are never shown.
@@ -121,89 +131,79 @@ const AUDIT_PAGE = 50;
 function AuditLog() {
   const { client, organizationId, search } = useConsole();
   const navigate = useNavigate();
-  const first = useConsoleQuery(
-    (signal) => client.listConsoleAuditLog(organizationId, { limit: AUDIT_PAGE, signal }),
-    [client, organizationId],
-  );
-  const [more, setMore] = useState<ConsoleAuditEvent[]>([]);
-  const [cursor, setCursor] = useState<string | null | undefined>(undefined);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const nextCursor = cursor === undefined ? (first.data?.nextCursor ?? null) : cursor;
-  const events = [...(first.data?.events ?? []), ...more];
-
-  async function loadMore() {
-    if (!nextCursor) return;
-    setLoadingMore(true);
-    try {
-      const page = await client.listConsoleAuditLog(organizationId, {
+  const log = useConsolePagedRead(
+    "audit-log",
+    [AUDIT_PAGE],
+    (cursor, signal) =>
+      client.listConsoleAuditLog(organizationId, {
         limit: AUDIT_PAGE,
-        cursor: nextCursor,
-      });
-      setMore((current) => [...current, ...page.events]);
-      setCursor(page.nextCursor);
-    } catch (error) {
-      toast.error("Couldn't load more of the audit log", { description: userErrorText(error) });
-    } finally {
-      setLoadingMore(false);
-    }
-  }
+        ...(cursor ? { cursor } : {}),
+        ...(signal ? { signal } : {}),
+      }),
+    { items: (page) => page.events, next: (page) => page.nextCursor },
+  );
+  const first = log.first;
+  const events: ConsoleAuditEvent[] = log.items;
 
   return (
     <Section title="Audit log" description="Every opened session and changed setting.">
-      {first.error ? (
-        <ConsoleLoadError error={first.error} onRetry={first.reload} />
-      ) : !first.data ? (
-        <ListRowSkeleton count={4} />
-      ) : events.length === 0 ? (
-        <p className="text-sm text-fg-muted">Nothing yet.</p>
-      ) : (
-        <div className="flex flex-col gap-4">
-          <RowList
-            variant="table"
-            label="Audit log"
-            nameLabel="Event"
-            columns={[
-              { id: "who", label: "Who", width: 160 },
-              { id: "workspace", label: "Workspace", width: 140 },
-              { id: "when", label: "When", width: 112, align: "end" },
-            ]}
-          >
-            {events.map((event) => {
-              const sessionId = event.sessionId;
-              const workspaceId = event.workspaceId;
-              return (
-                <ListRow
-                  key={event.id}
-                  title={auditActionText(event.action)}
-                  description={auditDetail(event)}
-                  cells={{
-                    who: event.actorLabel ?? shortSubject(event.actorSubjectId),
-                    workspace: event.workspaceName ?? "—",
-                    when: <RelativeTime date={event.createdAt} />,
-                  }}
-                  {...(sessionId && workspaceId
-                    ? {
-                        onOpen: () =>
-                          void navigate({
-                            to: "/console/sessions/$workspaceId/$sessionId",
-                            params: { workspaceId, sessionId },
-                            search,
-                          }),
-                      }
-                    : {})}
-                />
-              );
-            })}
-          </RowList>
-          {nextCursor ? (
-            <div className="flex justify-center">
-              <Button variant="outline" disabled={loadingMore} onClick={() => void loadMore()}>
-                {loadingMore ? "Loading…" : "Load more"}
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      )}
+      <ConsoleQueryState
+        query={first}
+        className="flex flex-col gap-4"
+        skeleton={<ListRowSkeleton count={4} />}
+        empty={events.length === 0 ? <p className="text-sm text-fg-muted">Nothing yet.</p> : null}
+      >
+        <RowList
+          variant="table"
+          label="Audit log"
+          nameLabel="Event"
+          columns={[
+            { id: "who", label: "Who", width: 160 },
+            { id: "workspace", label: "Workspace", width: 140 },
+            { id: "when", label: "When", width: 112, align: "end" },
+          ]}
+        >
+          {events.map((event) => {
+            const sessionId = event.sessionId;
+            const workspaceId = event.workspaceId;
+            return (
+              <ListRow
+                key={event.id}
+                title={auditActionText(event.action)}
+                description={auditDetail(event)}
+                cells={{
+                  who: event.actorLabel ?? shortSubject(event.actorSubjectId),
+                  workspace: event.workspaceName ?? "—",
+                  when: <RelativeTime date={event.createdAt} />,
+                }}
+                {...(sessionId && workspaceId
+                  ? {
+                      onOpen: () =>
+                        void navigate({
+                          to: "/console/sessions/$workspaceId/$sessionId",
+                          params: { workspaceId, sessionId },
+                          search,
+                        }),
+                    }
+                  : {})}
+              />
+            );
+          })}
+        </RowList>
+        {log.moreError ? (
+          <ConsoleLoadError error={log.moreError} onRetry={() => void log.loadMore()} />
+        ) : log.nextCursor ? (
+          <div className="flex justify-center">
+            <Button
+              variant="outline"
+              disabled={log.loadingMore}
+              onClick={() => void log.loadMore()}
+            >
+              {log.loadingMore ? "Loading…" : "Load more"}
+            </Button>
+          </div>
+        ) : null}
+      </ConsoleQueryState>
     </Section>
   );
 }

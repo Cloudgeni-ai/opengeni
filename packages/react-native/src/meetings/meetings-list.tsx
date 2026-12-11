@@ -1,33 +1,18 @@
 import type { Recording } from "@opengeni/contracts";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import {
-  formatClock,
   formatDuration,
-  groupLiveTurns,
   meetingHereStatus,
   meetingPhase,
   meetingStatusLabel,
   meetingTitle,
-  tidyLiveText,
-  tidyPartialText,
   useRecordingModels,
   useRecordings,
 } from "@opengeni/react/recordings";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentRef,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
-  Alert,
-  Animated,
   AppState,
-  Linking,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -38,19 +23,24 @@ import {
 import { Button, fontStyle, Icon, useNativeTimelineTheme, withAlpha } from "../timeline";
 import * as DocumentPicker from "expo-document-picker";
 import { importAudioFile, showAudioImportError } from "./audio-import";
-import {
-  liveCostHint,
-  meetingDateLabel,
-  phoneLiveStatus,
-  phoneRecorderErrorText,
-  phoneUploadLine,
-} from "./phone-text";
-import {
-  isCapturing,
-  useAppInForeground,
-  useMeetingRecorder,
-  type MeetingRecorder,
-} from "./recorder";
+import { liveCostHint, meetingDateLabel, phoneUploadLine } from "./phone-text";
+import { isCapturing, useMeetingRecorder, type MeetingRecorder } from "./recorder";
+import { LabelText } from "../timeline/label-text";
+import { LiveRecorderCard, RecorderErrorNote } from "./recorder-controls";
+
+/** What {@link MeetingsListProps.renderEmpty} gets. */
+export type MeetingsListEmptyState = {
+  /** `recordingOff` replaces the recorder here, so the list can't suggest recording one. */
+  recordingOff: boolean;
+};
+
+/** What {@link MeetingsListProps.renderError} gets. */
+export type MeetingsListErrorState = {
+  /** Why the list couldn't load. */
+  error: Error;
+  /** Load the list again, and call `onRefresh`, as pulling the list does. */
+  retry: () => Promise<void>;
+};
 
 export type MeetingsListProps = {
   /** The SDK client. The `OpenGeniProvider`'s client otherwise. */
@@ -78,6 +68,18 @@ export type MeetingsListProps = {
   recordingOff?: ReactNode;
   /** Above the recorder, scrolled with the list. */
   header?: ReactNode;
+  /**
+   * Shown instead of the list's own line when there are no meetings yet, for
+   * example your app's empty state. Return null to show nothing.
+   */
+  renderEmpty?: (state: MeetingsListEmptyState) => ReactNode;
+  /**
+   * Shown instead of the list's own line when the meetings couldn't load and
+   * none are shown, for example your app's error state with a retry button.
+   * Return null to show nothing. Once some meetings have loaded, a later failed
+   * refresh keeps showing them.
+   */
+  renderError?: (state: MeetingsListErrorState) => ReactNode;
   /**
    * The screen is in front. Pass your navigator's focus (`useIsFocused()`) so
    * the list refreshes when the person comes back to it.
@@ -110,6 +112,8 @@ export function MeetingsList({
   liveTranscriptDefault,
   recordingOff,
   header,
+  renderEmpty,
+  renderError,
   focused,
   onRefresh,
   bottomInset = 0,
@@ -140,6 +144,9 @@ export function MeetingsList({
     () => Promise.all([refreshList(), Promise.resolve(hostRefresh.current?.())]),
     [refreshList],
   );
+  const retry = useCallback(async () => {
+    await refreshAll();
+  }, [refreshAll]);
 
   useEffect(() => {
     if (focused) void refreshAll();
@@ -208,46 +215,58 @@ export function MeetingsList({
           }
         />
       ) : null}
-      <Text
-        accessibilityRole="header"
-        style={{
-          ...fontStyle(theme, 600),
-          fontSize: 12,
-          color: c["fg-muted"],
-          marginTop: 24,
-          marginBottom: 4,
-          paddingHorizontal: 4,
-        }}
-      >
-        {msg("native.meetings.meetingsList.recent")}
-      </Text>
+      {/* The heading names a list, so it shows only over meetings: never over the
+          loading spinner, an empty or failed list, or the host's own states. */}
+      {list.recordings.length > 0 ? (
+        <Text
+          accessibilityRole="header"
+          style={{
+            ...fontStyle(theme, 600),
+            fontSize: 12,
+            color: c["fg-muted"],
+            marginTop: 24,
+            marginBottom: 4,
+            paddingHorizontal: 4,
+          }}
+        >
+          {msg("native.meetings.meetingsList.recent")}
+        </Text>
+      ) : null}
       {list.loading && list.recordings.length === 0 ? (
         <ActivityIndicator style={{ marginTop: 24 }} color={c["fg-muted"]} />
       ) : list.error && list.recordings.length === 0 ? (
-        <Text
-          style={{
-            ...fontStyle(theme),
-            fontSize: 14,
-            color: c.danger,
-            padding: 4,
-          }}
-        >
-          {msg("native.meetings.meetingsList.meetingsCouldntLoadPullDown")}
-        </Text>
+        renderError ? (
+          renderError({ error: list.error, retry })
+        ) : (
+          <Text
+            style={{
+              ...fontStyle(theme),
+              fontSize: 14,
+              color: c.danger,
+              padding: 4,
+            }}
+          >
+            {msg("native.meetings.meetingsList.meetingsCouldntLoadPullDown")}
+          </Text>
+        )
       ) : list.recordings.length === 0 ? (
-        <Text
-          style={{
-            ...fontStyle(theme),
-            fontSize: 14,
-            lineHeight: 20,
-            color: c["fg-muted"],
-            padding: 4,
-          }}
-        >
-          {recordingOff
-            ? msg("meetings.listPage.noMeetingsYet")
-            : msg("native.meetings.meetingsList.noMeetingsYetRecordOne")}
-        </Text>
+        renderEmpty ? (
+          renderEmpty({ recordingOff: Boolean(recordingOff) })
+        ) : (
+          <Text
+            style={{
+              ...fontStyle(theme),
+              fontSize: 14,
+              lineHeight: 20,
+              color: c["fg-muted"],
+              padding: 4,
+            }}
+          >
+            {recordingOff
+              ? msg("meetings.listPage.noMeetingsYet")
+              : msg("native.meetings.meetingsList.noMeetingsYetRecordOne")}
+          </Text>
+        )
       ) : (
         <View
           style={{
@@ -343,8 +362,8 @@ function MeetingRow(props: {
       })}
     >
       <View style={{ flex: 1, gap: 3 }}>
-        <Text
-          numberOfLines={2}
+        <LabelText
+          lines={2}
           style={{
             ...fontStyle(theme, 500),
             fontSize: 15,
@@ -353,13 +372,13 @@ function MeetingRow(props: {
           }}
         >
           {meetingTitle(recording, msg)}
-        </Text>
+        </LabelText>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           {recording.visibility === "private" ? (
-            <Icon name="lock" size={11} color={c["fg-subtle"]} />
+            <Icon scaleWithText name="lock" size={11} color={c["fg-subtle"]} />
           ) : null}
-          <Text
-            numberOfLines={2}
+          <LabelText
+            lines={2}
             style={{
               ...fontStyle(theme),
               fontSize: 13,
@@ -368,7 +387,7 @@ function MeetingRow(props: {
             }}
           >
             {facts.join(" · ")}
-          </Text>
+          </LabelText>
         </View>
       </View>
       {props.live ? (
@@ -380,7 +399,7 @@ function MeetingRow(props: {
           spinning={status.tone === "progress"}
         />
       ) : null}
-      <Icon name="chevron-right" size={14} color={c["fg-subtle"]} />
+      <Icon scaleWithText name="chevron-right" size={14} color={c["fg-subtle"]} />
     </Pressable>
   );
 }
@@ -394,40 +413,6 @@ function StatusText(props: { label: string; color: string; spinning?: boolean })
         {props.label}
       </Text>
     </View>
-  );
-}
-
-function StopButton({ recorder, style }: { recorder: MeetingRecorder; style?: object }) {
-  const msg = useOpenGeniText();
-  const live = recorder.state === "recording" || recorder.state === "paused";
-  const stop = () => {
-    Alert.alert(
-      msg("native.meetings.meetingsList.stopRecording"),
-      msg("native.meetings.meetingsList.theMeetingIsUploadedAndTranscribed"),
-      [
-        {
-          text: msg("native.meetings.meetingsList.keepRecording"),
-          style: "cancel",
-        },
-        {
-          text: msg("meetings.recorderPanel.stop"),
-          style: "destructive",
-          onPress: () => void recorder.stop(),
-        },
-      ],
-    );
-  };
-  return (
-    <Button
-      label={msg("meetings.recorderPanel.stop")}
-      icon="square"
-      size="form"
-      variant="destructive"
-      disabled={!live}
-      busy={recorder.state === "stopping"}
-      onPress={stop}
-      style={style}
-    />
   );
 }
 
@@ -449,8 +434,6 @@ function RecorderCard({
   const live = recorder.state === "recording" || recorder.state === "paused";
   const busy = recorder.state === "starting" || recorder.state === "stopping";
   const line = phoneUploadLine(msg, recorder);
-  const error = recorder.error ? phoneRecorderErrorText(msg, recorder.error) : null;
-  const silent = useSilentMicrophone(recorder, recorder.state === "recording");
   const [liveChoice, setLiveChoice] = useState<boolean | null>(null);
   const liveOn = liveTranscript ? (liveChoice ?? liveTranscript.defaultOn) : false;
 
@@ -462,14 +445,16 @@ function RecorderCard({
       ...(liveOn ? { liveTranscript: true } : {}),
     });
   };
-  const stateLabel =
-    recorder.state === "paused"
-      ? msg("meetings.recorderPanel.paused")
-      : recorder.state === "stopping"
-        ? msg("meetings.recorderPanel.saving")
-        : recorder.state === "starting"
-          ? msg("native.meetings.meetingsList.starting")
-          : msg("meetings.recorderPanel.recording2");
+  // Recording here: the clock, the camera, Pause and Stop.
+  if (recorder.supported && (live || busy)) {
+    return (
+      <View style={{ marginTop: 8 }}>
+        <LiveRecorderCard recorder={recorder}>
+          <ImportedUploads recorder={recorder} />
+        </LiveRecorderCard>
+      </View>
+    );
+  }
 
   return (
     <View
@@ -479,7 +464,7 @@ function RecorderCard({
         gap: 14,
         borderRadius: theme.radius.lg,
         borderWidth: 1,
-        borderColor: live ? withAlpha(c.danger, 0.35) : c.border,
+        borderColor: c.border,
         backgroundColor: c["surface-1"],
       }}
     >
@@ -494,60 +479,6 @@ function RecorderCard({
         >
           {msg("native.meetings.meetingsList.thisVersionOfTheAppCantRecord")}
         </Text>
-      ) : live || busy ? (
-        <>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <RecordingDot paused={recorder.state === "paused"} />
-            <Text
-              accessibilityRole="timer"
-              accessibilityLabel={msg("native.meetings.meetingsList.recordedDuration", {
-                duration: formatDuration(recorder.elapsedMilliseconds, msg),
-              })}
-              style={{
-                ...fontStyle(theme, 600),
-                fontSize: 34,
-                lineHeight: 40,
-                color: c.fg,
-                fontVariant: ["tabular-nums"],
-              }}
-            >
-              {formatClock(recorder.elapsedMilliseconds)}
-            </Text>
-            <View style={{ flex: 1 }} />
-            <Text
-              style={{
-                ...fontStyle(theme, 500),
-                fontSize: 13,
-                color: c["fg-muted"],
-              }}
-            >
-              {stateLabel}
-            </Text>
-          </View>
-          <LevelMeter recorder={recorder} active={recorder.state === "recording"} />
-          <LivePreview recorder={recorder} />
-          <View style={{ flexDirection: "row", gap: 10 }}>
-            {recorder.state === "paused" ? (
-              <Button
-                label={msg("meetings.recorderPanel.resume")}
-                icon="play"
-                size="form"
-                onPress={() => recorder.resume()}
-                style={{ flex: 1 }}
-              />
-            ) : (
-              <Button
-                label={msg("meetings.recorderPanel.pause")}
-                icon="pause"
-                size="form"
-                disabled={!live}
-                onPress={() => recorder.pause()}
-                style={{ flex: 1 }}
-              />
-            )}
-            <StopButton recorder={recorder} style={{ flex: 1 }} />
-          </View>
-        </>
       ) : (
         <>
           <Pressable
@@ -566,7 +497,7 @@ function RecorderCard({
               backgroundColor: pressed ? withAlpha(c["danger-fill"], 0.85) : c["danger-fill"],
             })}
           >
-            <Icon name="mic" size={20} color={c["danger-fg"]} />
+            <Icon scaleWithText name="mic" size={20} color={c["danger-fg"]} />
             <Text
               style={{
                 ...fontStyle(theme, 600),
@@ -634,42 +565,8 @@ function RecorderCard({
           <ImportAudio recorder={recorder} externalRef={externalRef} />
         </>
       )}
-      {error ? (
-        <View style={{ gap: 4 }}>
-          <Text style={{ ...fontStyle(theme, 600), fontSize: 14, color: c.danger }}>
-            {error.title}
-          </Text>
-          <Text
-            style={{
-              ...fontStyle(theme),
-              fontSize: 13,
-              lineHeight: 18,
-              color: c["fg-muted"],
-            }}
-          >
-            {error.body}
-          </Text>
-          {recorder.error?.code === "microphone_denied" ? (
-            <Button
-              label={msg("native.meetings.meetingsList.openSettings")}
-              variant="secondary"
-              onPress={() => void Linking.openSettings()}
-              style={{ alignSelf: "flex-start", marginTop: 6 }}
-            />
-          ) : null}
-        </View>
-      ) : silent ? (
-        <Text
-          style={{
-            ...fontStyle(theme),
-            fontSize: 13,
-            lineHeight: 18,
-            color: c.danger,
-          }}
-        >
-          {msg("native.meetings.meetingsList.noSoundIsReachingTheMicrophone")}
-        </Text>
-      ) : line && (live || busy || recorder.upload) ? (
+      <RecorderErrorNote recorder={recorder} />
+      {!recorder.error && line && recorder.upload ? (
         <Text
           style={{
             ...fontStyle(theme),
@@ -681,7 +578,7 @@ function RecorderCard({
           {line}
         </Text>
       ) : null}
-      {!live && !busy && recorder.recovered.length > 0 && !recorder.upload ? (
+      {recorder.recovered.length > 0 && !recorder.upload ? (
         <Text
           style={{
             ...fontStyle(theme),
@@ -802,249 +699,5 @@ function ImportedUploads({ recorder }: { recorder: MeetingRecorder }) {
     >
       {msg("native.meetings.audioImport.uploading", { count })}
     </Text>
-  );
-}
-
-function RecordingDot({ paused }: { paused: boolean }) {
-  const theme = useNativeTimelineTheme();
-  const opacity = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    if (paused) {
-      opacity.setValue(0.35);
-      return;
-    }
-    const pulse = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, {
-          toValue: 0.35,
-          duration: 700,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacity, {
-          toValue: 1,
-          duration: 700,
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    pulse.start();
-    return () => pulse.stop();
-  }, [paused, opacity]);
-  return (
-    <Animated.View
-      accessibilityElementsHidden
-      style={{
-        width: 12,
-        height: 12,
-        borderRadius: 6,
-        backgroundColor: theme.colors.danger,
-        opacity,
-      }}
-    />
-  );
-}
-
-/* What's being said while recording, newest at the bottom. A preview: the
-   meeting's transcript, with speakers told apart, comes after Stop. */
-function LivePreview({ recorder }: { recorder: MeetingRecorder }) {
-  const msg = useOpenGeniText();
-  const theme = useNativeTimelineTheme();
-  const c = theme.colors;
-  const live = recorder.live;
-  const turns = useMemo(
-    () => groupLiveTurns((live ?? []).flatMap((track) => track.segments)),
-    [live],
-  );
-  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  // Follow the newest words unless the person scrolled up to reread.
-  const following = useRef(true);
-  const onContentSizeChange = useCallback(() => {
-    if (following.current) scroll.current?.scrollToEnd({ animated: false });
-  }, []);
-  if (!live || live.length === 0) return null;
-  const partial = live
-    .map((track) => tidyPartialText(track.partial))
-    .filter(Boolean)
-    .join(" ");
-  const textStyle = { ...fontStyle(theme), fontSize: 15, lineHeight: 21 };
-  if (turns.length === 0 && live.every((track) => track.state === "unavailable")) {
-    return (
-      <Text
-        style={{
-          ...fontStyle(theme),
-          fontSize: 13,
-          lineHeight: 18,
-          color: c["fg-muted"],
-        }}
-      >
-        {msg("meetings.recorderPanel.liveTextIsnTAvailable", { value: "" })}
-      </Text>
-    );
-  }
-  const status = phoneLiveStatus(msg, live, recorder.state === "paused");
-  return (
-    <View style={{ gap: 6 }}>
-      <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-        <Text
-          style={{
-            ...fontStyle(theme, 600),
-            fontSize: 12,
-            color: c["fg-muted"],
-            flex: 1,
-          }}
-        >
-          {`${msg("meetings.liveTranscript.liveTranscript")} ${msg("meetings.liveTranscript.preview")}`}
-        </Text>
-        {status ? (
-          <Text
-            accessibilityLiveRegion="polite"
-            style={{ ...fontStyle(theme), fontSize: 12, color: c["fg-muted"] }}
-          >
-            {status}
-          </Text>
-        ) : null}
-      </View>
-      <ScrollView
-        ref={scroll}
-        nestedScrollEnabled
-        accessibilityLabel={msg("meetings.liveTranscript.liveTranscriptText")}
-        style={{
-          maxHeight: 220,
-          borderRadius: theme.radius.md,
-          borderWidth: 1,
-          borderColor: c.border,
-          backgroundColor: c["surface-2"],
-        }}
-        contentContainerStyle={{
-          paddingHorizontal: 12,
-          paddingVertical: 10,
-          gap: 10,
-        }}
-        scrollEventThrottle={100}
-        onScroll={(event) => {
-          const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-          following.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 24;
-        }}
-        onContentSizeChange={onContentSizeChange}
-      >
-        {turns.length === 0 && !partial ? (
-          <Text style={{ ...textStyle, color: c["fg-muted"] }}>
-            {recorder.state === "paused"
-              ? msg("meetings.recorderPanel.pausedNothingIsHeardUntil")
-              : msg("meetings.recorderPanel.listeningWhatSSaidShows")}
-          </Text>
-        ) : (
-          turns.map((turn, index) => (
-            <View key={turn.key} style={{ gap: 2 }}>
-              <Text
-                style={{
-                  ...fontStyle(theme),
-                  fontSize: 12,
-                  color: c["fg-subtle"],
-                  fontVariant: ["tabular-nums"],
-                }}
-              >
-                {formatClock(turn.startMilliseconds)}
-              </Text>
-              <Text selectable style={{ ...textStyle, color: c.fg }}>
-                {tidyLiveText(turn.texts)}
-                {partial && index === turns.length - 1 ? (
-                  <Text style={{ color: c["fg-muted"] }}> {partial}</Text>
-                ) : null}
-              </Text>
-            </View>
-          ))
-        )}
-        {partial && turns.length === 0 ? (
-          <Text style={{ ...textStyle, color: c["fg-muted"] }}>{partial}</Text>
-        ) : null}
-      </ScrollView>
-    </View>
-  );
-}
-
-/* The microphone's level, read a few times a second; a flat bar while paused. */
-// Input levels are RMS x 4. A working microphone's own noise stays well above
-// this (about -112 dBFS) even in a quiet room between sentences; a muted,
-// blocked or broken one delivers digital silence.
-const SILENT_LEVEL = 0.00001;
-const SILENT_AFTER_MS = 10_000;
-
-/**
- * True once a running recording has heard nothing at all since it started or
- * resumed. A microphone that has delivered sound is working, so a pause in
- * the conversation, however long, never counts.
- *
- * It checks only while the app is in front; nobody sees the warning otherwise.
- */
-function useSilentMicrophone(recorder: MeetingRecorder, active: boolean): boolean {
-  const [silent, setSilent] = useState(false);
-  const levels = recorder.levels;
-  const checking = useAppInForeground() && active;
-  useEffect(() => {
-    if (!checking) {
-      setSilent(false);
-      return;
-    }
-    const since = Date.now();
-    const timer = setInterval(() => {
-      if ((levels()[0] ?? 0) > SILENT_LEVEL) {
-        setSilent(false);
-        clearInterval(timer);
-        return;
-      }
-      setSilent(Date.now() - since > SILENT_AFTER_MS);
-    }, 500);
-    return () => clearInterval(timer);
-  }, [checking, levels]);
-  return silent;
-}
-
-/**
- * The bar is scaled on the native side, so moving it never lays out or
- * redraws the screen, and it stops while the app is in the background.
- */
-function LevelMeter({ recorder, active }: { recorder: MeetingRecorder; active: boolean }) {
-  const theme = useNativeTimelineTheme();
-  const c = theme.colors;
-  const level = useRef(new Animated.Value(0)).current;
-  const levels = recorder.levels;
-  const moving = useAppInForeground() && active;
-  useEffect(() => {
-    if (!moving) {
-      level.stopAnimation();
-      level.setValue(0);
-      return;
-    }
-    const timer = setInterval(() => {
-      Animated.timing(level, {
-        toValue: Math.min(1, Math.max(0, levels()[0] ?? 0)),
-        duration: 90,
-        useNativeDriver: true,
-      }).start();
-    }, 100);
-    return () => clearInterval(timer);
-  }, [moving, levels, level]);
-  return (
-    <View
-      accessibilityElementsHidden
-      style={{
-        height: 6,
-        borderRadius: 3,
-        backgroundColor: c["surface-3"],
-        overflow: "hidden",
-      }}
-    >
-      <Animated.View
-        style={{
-          height: 6,
-          borderRadius: 3,
-          backgroundColor: c.danger,
-          width: "100%",
-          transformOrigin: "left",
-          transform: [{ scaleX: level }],
-        }}
-      />
-    </View>
   );
 }

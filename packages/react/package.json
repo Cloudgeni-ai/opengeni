@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/react",
-  "version": "6.42.1",
+  "version": "6.51.1",
   "description": "React hooks and styled components for Opengeni: live session streaming, chat composer, message timeline, session status, and fleet views — token-themed (CSS variables), dark-first, built on Tailwind v4 + Radix + Motion.",
   "license": "Apache-2.0",
   "repository": {
@@ -9,6 +9,7 @@
     "directory": "packages/react"
   },
   "files": [
+    "THIRD_PARTY_NOTICES",
     "dist",
     "src",
     "styles"
@@ -229,6 +230,10 @@
       "types": "./src/timeline-model.ts",
       "default": "./src/timeline-model.ts"
     },
+    "./time-format": {
+      "types": "./src/time-format.ts",
+      "default": "./src/time-format.ts"
+    },
     "./organization-model": {
       "types": "./src/organization-model.ts",
       "default": "./src/organization-model.ts"
@@ -252,6 +257,10 @@
     "./session-list-model": {
       "types": "./src/session-list-model.ts",
       "default": "./src/session-list-model.ts"
+    },
+    "./chat-search": {
+      "types": "./src/chat-search.ts",
+      "default": "./src/chat-search.ts"
     },
     "./automation-model": {
       "types": "./src/automation-model.ts",
@@ -285,6 +294,10 @@
       "types": "./src/in-chat-connect-model.ts",
       "default": "./src/in-chat-connect-model.ts"
     },
+    "./appearance-theme": {
+      "types": "./src/appearance-theme.ts",
+      "default": "./src/appearance-theme.ts"
+    },
     "./approval-review-model": {
       "types": "./src/approval-review-model.ts",
       "default": "./src/approval-review-model.ts"
@@ -305,7 +318,6 @@
     "check:css": "bun scripts/build-compiled-css.ts --check",
     "demo": "vite dev demo --port 3100",
     "demo:build": "vite build demo",
-    "demo:build:deployed": "OPENGENI_REACT_DEMO_BASE=/react-demo/ OPENGENI_REACT_DEMO_OUT_DIR=../../../apps/web/dist/react-demo vite build demo",
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
@@ -346,6 +358,8 @@
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lang-markdown": "^6.5.0",
     "@codemirror/lang-python": "^6.2.1",
+    "@floating-ui/core": "1.7.3",
+    "@floating-ui/dom": "1.7.4",
     "@fontsource-variable/inter": "^5.2.8",
     "@fontsource-variable/jetbrains-mono": "^5.2.8",
     "@happy-dom/global-registrator": "^21.0.4",
@@ -365,6 +379,7 @@
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^6.0.0",
+    "lucide": "1.17.0",
     "postcss": "8.5.26",
     "postcss-selector-parser": "7.2.0",
     "react": "^19.2.5",

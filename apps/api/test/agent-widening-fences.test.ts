@@ -23,6 +23,7 @@ import {
   type DbClient,
 } from "@opengeni/db";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
+import type { AccessGrantAuthorization } from "@opengeni/core";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -354,6 +355,45 @@ describe("child first-party tool selection may only narrow (real PostgreSQL)", (
     expect(result.text).toContain(
       "child first-party MCP tools may only narrow the parent session selection: sessions_list",
     );
+  });
+
+  test("a top-level session_create proves organization powers with the caller's authorization", async () => {
+    if (!available) return;
+    const grant = await fixture();
+    const request = {
+      initialMessage: "Check the organization.",
+      firstPartyMcpPermissions: [...AGENT_PERMISSIONS, "account:read"],
+    };
+    const caller = (organizationPermissions: Permission[]) =>
+      ({
+        grant,
+        accountGrant: {
+          accountId: grant.accountId,
+          subjectId: grant.subjectId,
+          permissions: organizationPermissions,
+        },
+      }) as unknown as AccessGrantAuthorization;
+    // A caller who holds account:read in the organization may give it.
+    const held = await callMcpTool(
+      buildOpenGeniMcpServer(routeDeps(), grant, {
+        organizationAuthority: caller(["account:read"]),
+      }),
+      "session_create",
+      request,
+    );
+    expect(held.isError, held.text).not.toBe(true);
+    // One who doesn't, or a route that passes no proof, is refused.
+    for (const options of [{ organizationAuthority: caller([]) }, {}]) {
+      const refused = await callMcpTool(
+        buildOpenGeniMcpServer(routeDeps(), grant, options),
+        "session_create",
+        request,
+      );
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain(
+        "cannot give an agent organization permissions you don't hold in the organization yourself: account:read",
+      );
+    }
   });
 });
 

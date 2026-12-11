@@ -154,6 +154,11 @@ export const WorkspaceAgentDefaults = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       capabilities: AgentCapabilities.optional(),
+      /**
+       * @deprecated Accepted but ignored: new chats no longer take a workspace
+       * agent identity. Standing guidance belongs in workspace instructions; a
+       * distinct agent gets its own identity through Agents or `agent.identity`.
+       */
       identity: AgentIdentity.nullable().optional(),
       renderer: AgentRenderer.optional(),
     })
@@ -365,6 +370,7 @@ export const FIRST_PARTY_MCP_TOOL_CAPABILITIES = {
   meetings_search: "knowledge",
   meeting_read: "knowledge",
   meeting_notes_save: "knowledge",
+  meeting_update: "knowledge",
   knowledge_retain_message: "knowledge",
   knowledge_archive: "knowledge",
   instruction_policy_save: "knowledge",
@@ -681,8 +687,12 @@ export type AgentFunctionToolName = keyof typeof AGENT_FUNCTION_TOOL_CAPABILITIE
  * From revision 1 those rarely used tools are found through tool search by
  * name like any deferred tool, but only on a turn that has the search router
  * for other tools anyway: they never bring the router on their own.
+ * From revision 2 `tool_result_read`, the reader of tool results too large to
+ * show whole, is in every request (when the agent allows it) instead of
+ * behind tool search, so the note on a cut result names a call the model can
+ * make at once. Sessions of revision 0 and 1 keep it deferred.
  */
-export const CURRENT_FIRST_REQUEST_TOOLS_REVISION = 1;
+export const CURRENT_FIRST_REQUEST_TOOLS_REVISION = 2;
 export const RARELY_USED_RUNTIME_TOOL_NAMES = [
   "list_models",
   "privacy_facts",
@@ -691,6 +701,11 @@ export const RARELY_USED_RUNTIME_TOOL_NAMES = [
 /** True when a session of this revision finds the rarely used runtime tools through search. */
 export function rarelyUsedRuntimeToolsSearchable(firstRequestToolsRevision: number): boolean {
   return firstRequestToolsRevision >= 1;
+}
+
+/** True when every request of a session of this revision carries `tool_result_read`. */
+export function toolResultReaderInEveryRequest(firstRequestToolsRevision: number): boolean {
+  return firstRequestToolsRevision >= 2;
 }
 
 /** True for a rarely used runtime tool (see RARELY_USED_RUNTIME_TOOL_NAMES). */
@@ -1361,7 +1376,7 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
       request.titleInstructions !== undefined);
 
   const parent = input.parent;
-  const workspaceDefaults = input.workspace.defaults;
+  const workspaceDefaults = withoutRetiredWorkspaceIdentity(input.workspace.defaults);
 
   // --- Omitted agent ---------------------------------------------------------
   if (!requestConfigFields) {
@@ -1390,11 +1405,7 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
   if (!parent) {
     const merged: WorkspaceAgentDefaults = {
       capabilities: request.capabilities ?? workspaceDefaults?.capabilities ?? "all",
-      ...(request.identity !== undefined
-        ? { identity: request.identity }
-        : workspaceDefaults?.identity !== undefined
-          ? { identity: workspaceDefaults.identity }
-          : {}),
+      ...(request.identity !== undefined ? { identity: request.identity } : {}),
       ...((request.renderer ?? workspaceDefaults?.renderer)
         ? { renderer: request.renderer ?? workspaceDefaults?.renderer }
         : {}),
@@ -1445,6 +1456,19 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
     config: withGoalImplication(config, input.goal, requested.toggles.goals === false, ceiling),
     instructions,
   };
+}
+
+/**
+ * The workspace default identity is retired: a stored value is ignored, so a
+ * new chat gets Opengeni's own identity unless its request names one. Workspace
+ * instructions carry standing guidance instead.
+ */
+function withoutRetiredWorkspaceIdentity(
+  defaults: WorkspaceAgentDefaults | null,
+): WorkspaceAgentDefaults | null {
+  if (!defaults) return null;
+  const { identity: _retired, ...rest } = defaults;
+  return rest;
 }
 
 function resolveTopLevel(

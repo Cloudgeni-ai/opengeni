@@ -45,6 +45,8 @@ function handlerBody(source: string, method: string, path: string): string {
 const AGENT_ROUTES = [
   { method: "post", path: "/v1/enrollments/device/start" },
   { method: "post", path: "/v1/enrollments/device/poll" },
+  // The machine removing itself on `uninstall --purge` (install-key proof).
+  { method: "post", path: "/v1/enrollments/remove" },
 ];
 const USER_ROUTES = [
   { method: "post", path: "/v1/workspaces/:workspaceId/enrollments/device/approve" },

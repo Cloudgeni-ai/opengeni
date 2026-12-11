@@ -350,6 +350,7 @@
   --radius-og-md: var(--og-radius-md);
   --radius-og-lg: var(--og-radius-lg);
   --radius-og-xl: var(--og-radius-xl);
+  --radius-og-composer: var(--og-radius-composer);
   --radius-sm: var(--og-radius-sm);
   --radius-md: var(--og-radius-md);
   --radius-lg: var(--og-radius-lg);
@@ -371,6 +372,11 @@
   --animate-og-spin: og-spin 0.9s linear infinite;
   --animate-spin: og-spin 1s linear infinite;
   --animate-pulse: og-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  /* Loading placeholders: invisible for the first 250ms so fast loads never
+     blink a skeleton, then a short fade into the usual pulse. */
+  --animate-og-skeleton:
+    og-skeleton-reveal 160ms var(--og-ease-out) 250ms backwards,
+    og-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 410ms infinite;
   --animate-ping: og-ping 1s cubic-bezier(0, 0, 0.2, 1) infinite;
   --animate-og-waveform: og-waveform 1.15s var(--og-ease-in-out) infinite;
   /* Manual disclose — snappy. Auto settle-collapse is the slow path below. */
@@ -594,6 +600,30 @@
   animation: var(--animate-og-row-enter);
 }
 
+/* Loading placeholders fade in after their wait (--animate-og-skeleton). */
+@keyframes og-skeleton-reveal {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Inside DelayedSkeleton the wait has already passed: placeholders show at
+   once, so the delay applies once. */
+[data-og-delayed-skeleton] .animate-og-skeleton {
+  animation-delay: 0ms, 160ms;
+}
+
+/* Reduced motion: placeholders still wait before showing, so fast loads never
+   blink, then appear without a fade or pulse. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-og-skeleton.animate-og-skeleton {
+    animation: og-skeleton-reveal 1ms linear 250ms backwards;
+  }
+  [data-og-delayed-skeleton] .animate-og-skeleton {
+    animation: none;
+  }
+}
+
 /* Live/running indicators breathe; they do not flash. */
 @keyframes og-pulse {
   0%,
@@ -762,7 +792,8 @@
 
 /* A phone footer cannot fit capture chrome beside model, realtime, Pause, and
    Send controls. While voice input owns the microphone, reserve the row for its
-   Cancel/Stop actions so unrelated Pause chrome cannot masquerade as Stop. */
+   Cancel/Stop actions so unrelated Pause chrome cannot masquerade as Stop.
+   Dictation sits with the trailing actions, so that group stays for it alone. */
 @media (max-width: 39.999rem) {
   .og-composer-footer[data-footer-transcription-capturing]
     .og-composer-controls
@@ -770,7 +801,9 @@
     display: none;
   }
 
-  .og-composer-footer[data-footer-transcription-capturing] .og-composer-actions {
+  .og-composer-footer[data-footer-transcription-capturing]
+    .og-composer-actions
+    > :not([data-transcription-capturing]) {
     display: none;
   }
 
@@ -782,10 +815,11 @@
     display: none;
   }
 
-  /* Host extras (live voice, custom actions) step aside too; Pause/Stop/Send stay. */
+  /* Host extras (live voice, custom actions) step aside too; dictation and
+     Pause/Stop/Send stay. */
   .og-composer-footer[data-footer-transcription-attention]
     .og-composer-actions
-    > :not([data-analytics-action]) {
+    > :not([data-analytics-action], [data-transcription-attention]) {
     display: none;
   }
 

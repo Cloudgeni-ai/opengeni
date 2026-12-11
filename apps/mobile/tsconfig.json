@@ -20,6 +20,7 @@
       "*": ["./node_modules/@types/*", "./node_modules/*"],
       "@opengeni/react/testing": ["../../packages/react/src/testing/session-scenarios.ts"],
       "@opengeni/react/timeline-model": ["../../packages/react/src/timeline-model.ts"],
+      "@opengeni/react/time-format": ["../../packages/react/src/time-format.ts"],
       "@opengeni/react-native/timeline": ["../../packages/react-native/src/timeline/index.ts"],
       "@opengeni/react-native/timeline/previews": [
         "../../packages/react-native/src/timeline/previews.tsx"

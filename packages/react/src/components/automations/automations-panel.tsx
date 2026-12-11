@@ -531,6 +531,7 @@ export function AutomationsPanel({
                 : newAutomationDraft(eventTriggers ? { cadence: null } : {})
           }
           editing={Boolean(task)}
+          startsBlank={!task && !template}
           destination={
             task
               ? task.runMode === "new_session_per_run"

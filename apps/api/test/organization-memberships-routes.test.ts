@@ -20,9 +20,15 @@ import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-h
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
+import { deriveOrganizationUserSetupToken } from "../src/auth/organization-user-setup";
 import { registerManagedOnboardingRoutes } from "../src/routes/managed-onboarding";
 import { registerCodexRoutes } from "../src/routes/codex";
-import { registerOrganizationMembershipRoutes } from "../src/routes/organization-memberships";
+import { ApiHttpError } from "../src/http/api-error";
+import {
+  registerOrganizationMembershipRoutes,
+  rethrowMembershipError,
+} from "../src/routes/organization-memberships";
+import { InvalidOrganizationDirectoryCursorError } from "@opengeni/db";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -841,6 +847,25 @@ describe("organization membership routes", () => {
         sharedWorkspaceAccess: [],
       });
 
+      // An admin sees the invitation and delivery ids. With the Better Auth
+      // secret as well, they could compute a keyless link; it opens nothing.
+      expect(JSON.stringify(invitation)).not.toContain("setupTokenKey");
+      const computed = await deriveOrganizationUserSetupToken(managedSettings, {
+        invitationId: invitation.id,
+        deliveryId: invitation.delivery.id,
+      });
+      expect(computed.token).not.toBe(token);
+      const computedPreview = await previewApp.request(
+        "http://x/v1/auth/organization-setup/preview",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token: computed.token }),
+        },
+      );
+      expect(computedPreview.status).toBe(200);
+      expect(await computedPreview.json()).toEqual({ state: "unavailable" });
+
       managedEmailOutcome = { status: "sent", providerMessageId: "retry-message" };
       const retryOperationId = crypto.randomUUID();
       const retryResponse = await app.request(
@@ -1273,6 +1298,153 @@ describe("organization membership routes", () => {
     expect(await afterBootstrap.json()).toMatchObject({
       organization: { name: "Acme Product" },
     });
+  }, 180_000);
+
+  test("pages a shared-workspace inventory larger than one page, and reads one workspace by id", async () => {
+    if (!shared || !app) return;
+    const membershipResponse = await app.request("http://x/v1/organization-memberships", {
+      headers: { cookie: "session=present" },
+    });
+    const membershipBody = (await membershipResponse.json()) as {
+      memberships: Array<{ organizationId: string; personalWorkspaceId: string }>;
+    };
+    accountId = membershipBody.memberships[0]!.organizationId;
+    const personalWorkspaceId = membershipBody.memberships[0]!.personalWorkspaceId;
+    // More shared workspaces than one page holds (200), all named so they
+    // sort after the inventory other tests read.
+    const pagedIds = Array.from({ length: 205 }, () => crypto.randomUUID());
+    const rows = pagedIds.map((id, index) => ({
+      id,
+      account_id: accountId,
+      name: `zz paged ${String(index).padStart(3, "0")}`,
+      external_source: "test",
+      external_id: crypto.randomUUID(),
+    }));
+    await shared.admin`insert into workspaces ${shared.admin(rows)}`;
+    const rosterWorkspaceId = pagedIds[0]!;
+    const rosterSubjects = Array.from(
+      { length: 3 },
+      (_, index) => `service:paged-${index}-${crypto.randomUUID()}`,
+    );
+    await shared.admin`
+      insert into workspace_memberships ${shared.admin(
+        rosterSubjects.map((subject, index) => ({
+          account_id: accountId,
+          workspace_id: rosterWorkspaceId,
+          subject_id: subject,
+          subject_label: `Robot ${index}`,
+          role: "service",
+          permissions: shared!.admin.json(["workspace:read"]),
+        })),
+      )}`;
+    type Overview = {
+      workspaceCount: number;
+      nextCursor: string | null;
+      workspaces: Array<{
+        id: string;
+        name: string;
+        memberCount: number;
+        membersNextCursor: string | null;
+        members: Array<{ subjectId: string }>;
+      }>;
+    };
+    try {
+      const read = async (query: string) =>
+        await app!.request(`http://x/v1/organizations/${accountId}/overview${query}`, {
+          headers: { cookie: "session=present" },
+        });
+
+      const summary = await read("?limit=0");
+      expect(summary.status).toBe(200);
+      const summaryBody = (await summary.json()) as Overview;
+      expect(summaryBody.workspaces).toEqual([]);
+      expect(summaryBody.workspaceCount).toBeGreaterThanOrEqual(205);
+
+      // Default page: at most 200 workspaces and a cursor to the rest.
+      const first = (await (await read("")).json()) as Overview;
+      expect(first.workspaces.length).toBe(200);
+      expect(first.nextCursor).not.toBeNull();
+      expect(first.workspaceCount).toBe(summaryBody.workspaceCount);
+      const seen = [...first.workspaces];
+      let cursor = first.nextCursor;
+      while (cursor) {
+        const page = (await (
+          await read(`?cursor=${encodeURIComponent(cursor)}`)
+        ).json()) as Overview;
+        seen.push(...page.workspaces);
+        cursor = page.nextCursor;
+      }
+      expect(seen.length).toBe(summaryBody.workspaceCount);
+      expect(new Set(seen.map((workspace) => workspace.id)).size).toBe(seen.length);
+      expect(seen.map((workspace) => workspace.id)).not.toContain(personalWorkspaceId);
+      for (const id of pagedIds) expect(seen.map((workspace) => workspace.id)).toContain(id);
+
+      // A name query and an explicit page size page through only the matches.
+      const queried = (await (await read("?query=ZZ%20PAGED&limit=150")).json()) as Overview;
+      expect(queried.workspaces.length).toBe(150);
+      expect(queried.workspaceCount).toBe(summaryBody.workspaceCount);
+      expect(queried.workspaces[0]!.name).toBe("zz paged 000");
+      const rest = (await (
+        await read(`?query=ZZ%20PAGED&limit=150&cursor=${encodeURIComponent(queried.nextCursor!)}`)
+      ).json()) as Overview;
+      expect(rest.workspaces.map((workspace) => workspace.name)).toEqual(
+        Array.from(
+          { length: 55 },
+          (_, index) => `zz paged ${String(150 + index).padStart(3, "0")}`,
+        ),
+      );
+      expect(rest.nextCursor).toBeNull();
+
+      // One workspace by id, its roster paged.
+      const workspacePath = `http://x/v1/organizations/${accountId}/workspaces/${rosterWorkspaceId}`;
+      const one = await app.request(`${workspacePath}?memberLimit=2`, {
+        headers: { cookie: "session=present" },
+      });
+      expect(one.status).toBe(200);
+      const oneBody = (await one.json()) as Overview["workspaces"][number];
+      expect(oneBody).toMatchObject({
+        id: rosterWorkspaceId,
+        name: "zz paged 000",
+        memberCount: 3,
+      });
+      expect(oneBody.members.length).toBe(2);
+      expect(oneBody.membersNextCursor).not.toBeNull();
+      const tail = (await (
+        await app.request(
+          `${workspacePath}?memberLimit=2&memberCursor=${encodeURIComponent(oneBody.membersNextCursor!)}`,
+          { headers: { cookie: "session=present" } },
+        )
+      ).json()) as Overview["workspaces"][number];
+      expect(tail.members.length).toBe(1);
+      expect(tail.membersNextCursor).toBeNull();
+      expect(
+        [...oneBody.members, ...tail.members].map((member) => member.subjectId).sort(),
+      ).toEqual([...rosterSubjects].sort());
+
+      // A Personal workspace and an unknown one are not organization workspaces.
+      for (const id of [personalWorkspaceId, crypto.randomUUID()]) {
+        const missing = await app.request(
+          `http://x/v1/organizations/${accountId}/workspaces/${id}`,
+          {
+            headers: { cookie: "session=present" },
+          },
+        );
+        expect(missing.status).toBe(404);
+      }
+
+      // A cursor this directory did not issue, or an out-of-range page, is a classified 422.
+      const forged = await read("?cursor=not-a-cursor");
+      expect(forged.status).toBe(422);
+      const forgedMember = await app.request(`${workspacePath}?memberCursor=bm90LWpzb24`, {
+        headers: { cookie: "session=present" },
+      });
+      expect(forgedMember.status).toBe(422);
+      expect((await read("?limit=201")).status).toBe(422);
+      expect((await read("?unknown=1")).status).toBe(422);
+    } finally {
+      await shared.admin`delete from workspace_memberships where workspace_id = ${rosterWorkspaceId}`;
+      await shared.admin`delete from workspaces where id = any(${pagedIds}::uuid[])`;
+    }
   }, 180_000);
 
   test("administers existing shared workspaces without access while granting new creators workspace admin", async () => {
@@ -1806,5 +1978,51 @@ describe("organization membership routes", () => {
         emailVerified: true,
       }),
     ).toBe("unavailable");
+  });
+});
+
+describe("organization membership error mapping", () => {
+  const postgresError = (code: string) => Object.assign(new Error("db"), { code });
+  const caught = (run: () => never): unknown => {
+    try {
+      run();
+    } catch (error) {
+      return error;
+    }
+    throw new Error("expected a refusal");
+  };
+
+  test("maps a database size refusal to a classified 422, never a 500", () => {
+    const error = caught(() => rethrowMembershipError(postgresError("54000")));
+    expect(error).toBeInstanceOf(ApiHttpError);
+    expect(error).toMatchObject({
+      status: 422,
+      code: "limit_exceeded",
+      details: { code: "organization_directory_too_large" },
+    });
+  });
+
+  test("keeps a caller's own size refusal message as a 409", () => {
+    const error = caught(() => rethrowMembershipError(postgresError("54000"), "too many"));
+    expect(error).toMatchObject({ status: 409, message: "too many" });
+  });
+
+  test("maps a forged directory cursor to a classified 422", () => {
+    const error = caught(() =>
+      rethrowMembershipError(new InvalidOrganizationDirectoryCursorError()),
+    );
+    expect(error).toMatchObject({
+      status: 422,
+      code: "validation_failed",
+      details: { code: "invalid_organization_directory_cursor" },
+    });
+  });
+
+  test("maps an invalid page request to a 4xx", () => {
+    const error = caught(() => rethrowMembershipError(postgresError("22023"))) as {
+      status: number;
+    };
+    expect(error.status).toBeGreaterThanOrEqual(400);
+    expect(error.status).toBeLessThan(500);
   });
 });

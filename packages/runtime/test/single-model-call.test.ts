@@ -9,6 +9,7 @@ import {
   SingleModelCallUnsupportedError,
   type SingleModelCallRequest,
 } from "../src/single-model-call";
+import { normalizeModelCallUsage } from "../src/usage-telemetry";
 
 function provider(
   api: ResolvedModelProvider["api"],
@@ -151,6 +152,55 @@ describe("runSingleModelCall on Chat Completions", () => {
   });
 });
 
+describe("runSingleModelCall with a server that counts reasoning outside completion_tokens", () => {
+  // Vertex AI's form: 15 + 3 + 176 = 194.
+  const google = {
+    prompt_tokens: 15,
+    completion_tokens: 3,
+    total_tokens: 194,
+    completion_tokens_details: { reasoning_tokens: 176 },
+  };
+  // OpenAI's form of the same call: reasoning is already inside.
+  const openai = { ...google, completion_tokens: 179 };
+  const call = async (usage: Record<string, unknown>, stream: boolean) => {
+    const { client } = fakeClient({
+      chat: () =>
+        stream
+          ? iterate([
+              { choices: [{ delta: { content: "391" }, finish_reason: "stop" }] },
+              { choices: [], usage },
+            ])
+          : { choices: [{ finish_reason: "stop", message: { content: "391" } }], usage },
+    });
+    const result = await runSingleModelCall(
+      { client, provider: provider("chat"), modelId: "google/gemini-3.8-flash" },
+      { messages: [{ role: "user", content: "What is 17 * 23?" }] },
+      stream ? { onTextDelta: () => undefined } : {},
+    );
+    return normalizeModelCallUsage(result.usage!.usage);
+  };
+  for (const stream of [false, true])
+    for (const [name, usage] of [
+      ["Google's form", google],
+      [
+        "Google's form with the zero completion count left out",
+        { ...google, completion_tokens: undefined, total_tokens: 191 },
+      ],
+      ["OpenAI's form", openai],
+    ] as const)
+      test(`${stream ? "streamed" : "non-streamed"}: ${name}`, async () => {
+        const normalized = await call(usage, stream);
+        const reasoningOnly = usage.completion_tokens === undefined;
+        expect(normalized.telemetry).toMatchObject({
+          inputTokens: 15,
+          outputTokens: reasoningOnly ? 176 : 179,
+          reasoningTokens: 176,
+        });
+        expect(normalized.totalTokens).toBe(reasoningOnly ? 191 : 194);
+        expect(normalized.rejectedFields).toEqual([]);
+      });
+});
+
 describe("runSingleModelCall on Responses", () => {
   test("leading system messages become instructions; later ones stay in place", async () => {
     const { client, bodies } = fakeClient({
@@ -213,6 +263,69 @@ describe("runSingleModelCall on Responses", () => {
       { messages: [{ role: "user", content: "Hi" }] },
     );
     expect(bodies[0]).toHaveProperty("store", false);
+  });
+
+  test("an organization Azure deployment gets image parts as input_image and json_schema as text.format", async () => {
+    const { client, bodies } = fakeClient({
+      responses: () => ({
+        status: "completed",
+        output: [
+          {
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: '{"caption":"A roof"}' }],
+          },
+        ],
+        usage: { input_tokens: 120, output_tokens: 8, total_tokens: 128 },
+      }),
+    });
+    const result = await runSingleModelCall(
+      {
+        client,
+        provider: provider("responses", "direct-azure-organization", "azure-openai"),
+        modelId: "captions",
+      },
+      {
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Caption this." },
+              { type: "image", url: "data:image/png;base64,AAAA", detail: "low" },
+            ],
+          },
+        ],
+        outputFormat: {
+          type: "json_schema",
+          name: "caption",
+          schema: { type: "object", properties: { caption: { type: "string" } } },
+          strict: true,
+        },
+      },
+    );
+    expect(bodies[0]).toMatchObject({
+      model: "captions",
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: "Caption this." },
+            { type: "input_image", image_url: "data:image/png;base64,AAAA", detail: "low" },
+          ],
+        },
+      ],
+      text: {
+        format: {
+          type: "json_schema",
+          name: "caption",
+          schema: { type: "object", properties: { caption: { type: "string" } } },
+          strict: true,
+        },
+      },
+      store: false,
+    });
+    expect(result.text).toBe('{"caption":"A roof"}');
+    expect(result.usage?.usage).toMatchObject({ inputTokens: 120, outputTokens: 8 });
   });
 
   test("subscription backends always stream and parse raw events", async () => {

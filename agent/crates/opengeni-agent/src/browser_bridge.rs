@@ -217,6 +217,9 @@ pub fn native_host_home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
+        // Chrome passes on the environment of whatever started it, which can
+        // be a cleared one; the installer's binding lives in the account home.
+        .or_else(crate::config::account_home)
 }
 
 /// Opens the authenticated agent connection for this host, or says which

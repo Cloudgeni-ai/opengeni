@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   childSpanRecordingActive,
   startChildSpan,
@@ -14,6 +15,13 @@ import type postgres from "postgres";
  * statement). Attributes come from the statement's shape only: its leading
  * keyword and first table or routine name. SQL text, bound parameters, rows
  * and error messages are never recorded.
+ *
+ * A request's span budget is shared by its whole tree, so a long request can
+ * spend it before its later statements run. Each transaction and savepoint
+ * span therefore also carries a summary of every statement it ran, including
+ * statements inside nested savepoints and statements whose own span did not
+ * fit the budget: how many, their summed time, the slowest one's shape and
+ * time, and the wait before the first one.
  */
 
 const OPERATIONS = new Set([
@@ -131,6 +139,59 @@ function returnedRows(value: unknown): ChildSpanAttributes {
   return Array.isArray(value) ? { "db.response.returned_rows": value.length } : {};
 }
 
+/** Statements run under one transaction or savepoint span, nested ones included. */
+type StatementLedger = {
+  readonly parent: StatementLedger | undefined;
+  readonly startedMs: number;
+  firstStatementMs: number | undefined;
+  statements: number;
+  durationMs: number;
+  slowest: string | undefined;
+  slowestMs: number;
+  unrecorded: number;
+};
+
+const ledgers = new AsyncLocalStorage<StatementLedger | undefined>();
+
+function noteStatement(
+  ledger: StatementLedger | undefined,
+  startedMs: number,
+  name: string,
+  recorded: boolean,
+): void {
+  const durationMs = performance.now() - startedMs;
+  for (let scope = ledger; scope; scope = scope.parent) {
+    // Earliest dispatch, not the first statement to settle: concurrent
+    // statements may finish out of order.
+    scope.firstStatementMs = Math.min(scope.firstStatementMs ?? startedMs, startedMs);
+    scope.statements++;
+    scope.durationMs += durationMs;
+    if (scope.slowest === undefined || durationMs > scope.slowestMs) {
+      scope.slowest = name;
+      scope.slowestMs = durationMs;
+    }
+    if (!recorded) scope.unrecorded++;
+  }
+}
+
+const roundedMs = (ms: number) => Math.round(ms * 10) / 10;
+
+function ledgerAttributes(ledger: StatementLedger): ChildSpanAttributes {
+  if (ledger.statements === 0 || ledger.slowest === undefined) {
+    return { "opengeni.db.statements": 0 };
+  }
+  return {
+    "opengeni.db.statements": ledger.statements,
+    "opengeni.db.statements_duration_ms": roundedMs(ledger.durationMs),
+    "opengeni.db.slowest_statement": ledger.slowest,
+    "opengeni.db.slowest_statement_duration_ms": roundedMs(ledger.slowestMs),
+    "opengeni.db.first_statement_delay_ms": roundedMs(
+      Math.max(0, (ledger.firstStatementMs ?? ledger.startedMs) - ledger.startedMs),
+    ),
+    ...(ledger.unrecorded > 0 ? { "opengeni.db.statement_spans_dropped": ledger.unrecorded } : {}),
+  };
+}
+
 /**
  * Record a client span from the query's first `then` (when postgres-js sends
  * it) to its settlement. Leaves `then` reconfigurable for later wrappers.
@@ -148,20 +209,23 @@ export function traceQuery<T extends postgres.Row[]>(
     writable: true,
     value: (...args: Parameters<Promise<unknown>["then"]>) => {
       result ??= (() => {
+        const ledger = ledgers.getStore();
+        const startedMs = performance.now();
         const span = startChildSpan(summary.name, summary.attributes, "client");
         const settled = new Promise<unknown>((resolve, reject) => observe(resolve, reject));
-        return span
-          ? settled.then(
-              (value) => {
-                span.end({ attributes: returnedRows(value) });
-                return value;
-              },
-              (error: unknown) => {
-                span.end({ error, attributes: sqlState(error) });
-                throw error;
-              },
-            )
-          : settled;
+        if (!span && !ledger) return settled;
+        return settled.then(
+          (value) => {
+            noteStatement(ledger, startedMs, summary.name, span !== undefined);
+            span?.end({ attributes: returnedRows(value) });
+            return value;
+          },
+          (error: unknown) => {
+            noteStatement(ledger, startedMs, summary.name, span !== undefined);
+            span?.end({ error, attributes: sqlState(error) });
+            throw error;
+          },
+        );
       })();
       return result.then(...args);
     },
@@ -171,7 +235,9 @@ export function traceQuery<T extends postgres.Row[]>(
 
 /**
  * Run a transaction or savepoint under its own span, so its statements nest
- * beneath it and connection admission shows as the gap before the first one.
+ * beneath it and connection admission shows as the gap before the first one,
+ * and summarize its statements on that span. When the span itself does not
+ * fit the budget, its statements count toward the enclosing summary instead.
  */
 export function traceTransaction<T>(
   kind: "transaction" | "savepoint",
@@ -180,20 +246,30 @@ export function traceTransaction<T>(
   if (!childSpanRecordingActive()) return run();
   const span = startChildSpan(`db ${kind}`, { "db.system.name": "postgresql" }, "internal");
   if (!span) return run();
+  const ledger: StatementLedger = {
+    parent: ledgers.getStore(),
+    startedMs: performance.now(),
+    firstStatementMs: undefined,
+    statements: 0,
+    durationMs: 0,
+    slowest: undefined,
+    slowestMs: 0,
+    unrecorded: 0,
+  };
   let pending: Promise<T>;
   try {
-    pending = withTraceContext(span, run);
+    pending = ledgers.run(ledger, () => withTraceContext(span, run));
   } catch (error) {
-    span.end({ error });
+    span.end({ error, attributes: ledgerAttributes(ledger) });
     throw error;
   }
   return Promise.resolve(pending).then(
     (value) => {
-      span.end();
+      span.end({ attributes: ledgerAttributes(ledger) });
       return value;
     },
     (error: unknown) => {
-      span.end({ error, attributes: sqlState(error) });
+      span.end({ error, attributes: { ...ledgerAttributes(ledger), ...sqlState(error) } });
       throw error;
     },
   );

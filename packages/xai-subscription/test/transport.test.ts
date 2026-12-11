@@ -611,6 +611,7 @@ describe("SuperGrok subscription fetch", () => {
       responseObserved: true,
       eventCount: 1,
       lastEventType: "response.output_text.delta",
+      timeoutClass: "idle_stream",
     });
     expect(durable.map((event) => event.phase)).toEqual([
       "started",
@@ -622,6 +623,7 @@ describe("SuperGrok subscription fetch", () => {
       eventCount: 1,
       lastEventType: "response.output_text.delta",
       responseObserved: true,
+      timeoutClass: "idle_stream",
     });
     expect(durable.at(-1)?.silenceDurationMs).toBeGreaterThanOrEqual(15);
   });

@@ -39,8 +39,8 @@ export const MEANINGFUL_SESSION_EVENT_TYPES = [
  * deltas, and infrastructure diagnostics such as the idle reaper's
  * `sandbox.box.terminated` fan-out to every session sharing a drained box. A
  * statement whose events are all of these advances the durable cursor and
- * `last_sequence`, but neither `updated_at` (the rail's "last activity" time)
- * nor `activity_xid` (rail order and incremental discovery). Any other event
+ * `last_sequence`, but neither the cursor's `activity_at` (the rail's "last
+ * activity" time) nor `activity_xid` (rail order and incremental discovery). Any other event
  * in the same statement keeps the ordinary activity projection. Attention
  * events (`sandbox.box.lost`, `machine.link.lost`, ...) are deliberately
  * absent: something a person must act on is activity.
@@ -65,16 +65,16 @@ export const SESSION_ACTIVITY_NEUTRAL_EVENT_TYPES = [
 ] as const satisfies readonly SessionEventType[];
 
 /**
- * `0503` is that migration's index predicate. `0527` adds two changes: completed
- * commentary is activity, and a `turn.completed` recording the `reply` a human
- * or API message received before its turn waited for input is an answer even
+ * `0527` is that migration's attention index predicate: completed commentary
+ * is not attention, and a `turn.completed` recording the `reply` a human or
+ * API message received before its turn waited for input is an answer even
  * though its `output` is empty. `0774` adds one more: a turn stopped because
  * its task reached its usage limit (`segmentLimit: "session_usage_limit"`) is
  * an actionable boundary — only a person can raise or clear the limit — so it
  * needs attention exactly like a failure, without any explanatory model call.
  * Other segment limits (`max_turns`, `budget_exhausted`) keep their meaning.
  */
-function attentionSessionEventSql(alias: string, revision: "0503" | "0527" | "0774"): SQL {
+function attentionSessionEventSql(alias: string, revision: "0527" | "0774"): SQL {
   const e = sql.identifier(alias);
   const turnResult = sql`coalesce(nullif(${e}.payload -> 'output', 'null'::jsonb), ${e}.payload -> 'result')`;
   const usageLimitStop =
@@ -89,9 +89,7 @@ function attentionSessionEventSql(alias: string, revision: "0503" | "0527" | "07
   )})
     and ${e}.duplicate_of_event_id is null
     and (${e}.turn_association is null or ${e}.turn_association = 'current')
-    and (${e}.type <> 'agent.message.completed' or coalesce(${e}.payload ->> 'text', '') <> '')${
-      revision !== "0503"
-        ? sql`
+    and (${e}.type <> 'agent.message.completed' or coalesce(${e}.payload ->> 'text', '') <> '')
     and (${e}.type <> 'agent.message.completed' or coalesce(${e}.payload ->> 'phase', '') <> 'commentary')
     and (${e}.type <> 'turn.completed' or ${usageLimitStop}(
       not (${e}.payload ?| array['maintenance', 'segmentLimit'])
@@ -99,14 +97,7 @@ function attentionSessionEventSql(alias: string, revision: "0503" | "0527" | "07
         ${turnResult} is not null
         and ${turnResult} not in ('null'::jsonb, '""'::jsonb)
       ) or coalesce(${e}.payload ->> 'reply', '') <> '')
-    ))`
-        : sql`
-    and (${e}.type <> 'turn.completed' or (
-      not (${e}.payload ?| array['maintenance', 'segmentLimit'])
-      and ${turnResult} is not null
-      and ${turnResult} not in ('null'::jsonb, '""'::jsonb)
-    ))`
-    }`;
+    ))`;
 }
 
 /**
@@ -173,14 +164,6 @@ export function noReplyAnswerExcludedSql(alias: string): SQL {
  */
 export function commentaryExclusiveMeaningfulSessionEventSql(alias: string): SQL {
   return attentionSessionEventSql(alias, "0527");
-}
-
-/**
- * The migration 0503 index predicate. Older API processes still probe with it
- * during a rolling deploy; nothing current queries it.
- */
-export function commentaryInclusiveMeaningfulSessionEventSql(alias: string): SQL {
-  return attentionSessionEventSql(alias, "0503");
 }
 
 /** A stored audit preview can still need attention, but cannot stand in for

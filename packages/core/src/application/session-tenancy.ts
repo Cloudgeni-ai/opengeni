@@ -108,6 +108,29 @@ export function requireVerifiedOwningUser(
   }
 }
 
+/**
+ * Who may own an Only me chat: a verified owning user, or the one built-in
+ * person of a local-access install (the in-process local bootstrap, never a
+ * delegated bearer or an agent). The database private-create capability
+ * admits exactly these two (migration 1869 for the local person).
+ */
+function requireSessionTenancyOwner(
+  authorization: AccessGrantAuthorization,
+  workspaceId: string,
+): void {
+  if (!authorization.canonicalLocalHumanSession) {
+    requireVerifiedOwningUser(authorization, workspaceId);
+    return;
+  }
+  if (
+    !authorization.contextIntegrity ||
+    authorization.authenticatedSubjectId !== authorization.grant.subjectId ||
+    authorization.grant.workspaceId !== workspaceId
+  ) {
+    throw new SessionTenancyManagedHumanRequiredError();
+  }
+}
+
 export async function getManagedHumanSessionCreateCapabilities(
   deps: Pick<SessionTenancyDependencies, "db" | "settings">,
   authorization: AccessGrantAuthorization,
@@ -115,7 +138,7 @@ export async function getManagedHumanSessionCreateCapabilities(
 ): Promise<SessionTenancyCreateCapabilities> {
   requirePermission(authorization.grant, "sessions:create");
   try {
-    requireVerifiedOwningUser(authorization, workspaceId);
+    requireSessionTenancyOwner(authorization, workspaceId);
   } catch (error) {
     if (error instanceof SessionTenancyManagedHumanRequiredError) {
       return SessionTenancyCreateCapabilities.parse({
@@ -193,7 +216,7 @@ async function requireSessionTenancyMutationGate(
   // These checks are deliberately target-free. A rejected principal must not
   // cause a session lookup or embedding-host callback that distinguishes a
   // missing, shared, or another owner's private session.
-  requireVerifiedOwningUser(authorization, workspaceId);
+  requireSessionTenancyOwner(authorization, workspaceId);
   for (const permission of permissions) requirePermission(authorization.grant, permission);
 }
 

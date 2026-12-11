@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import {
   acceptOrganizationInvitation,
@@ -12,6 +12,7 @@ import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-h
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
+import { OPENGENI_API_CONTRACT_HEADER, OPENGENI_API_CONTRACT_REVISION } from "@opengeni/contracts";
 import type { Hono } from "hono";
 import { createApp } from "../src/app";
 
@@ -41,6 +42,8 @@ let endpointAnswers = 200;
 /** What each endpoint's GET /models routes list, by URL; anything else is 404. */
 const listings = new Map<string, unknown>();
 const listingReads: string[] = [];
+/** Sign-ins the API made at Google for a Vertex AI endpoint: the form it posted. */
+const googleSignIns: URLSearchParams[] = [];
 
 const signedIn = new Map<string, { authSessionId: string; userId: string; email: string }>();
 
@@ -71,6 +74,14 @@ function fullApp(): Hono {
         return listing === undefined
           ? new Response("not found", { status: 404 })
           : Response.json(listing);
+      }
+      if (String(input) === "https://oauth2.googleapis.com/token") {
+        googleSignIns.push(new URLSearchParams(String(init?.body)));
+        return Response.json({
+          access_token: "google-access-token",
+          expires_in: 3600,
+          token_type: "Bearer",
+        });
       }
       const headers = new Headers(init?.headers);
       const body = JSON.parse(String(init?.body)) as { model: string };
@@ -174,6 +185,8 @@ async function call(
       "content-type": "application/json",
       origin,
       "sec-fetch-site": origin === ORIGIN ? "same-origin" : "cross-site",
+      // A current browser tab, as outside `test` (see asDeployment).
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -182,6 +195,39 @@ async function call(
 
 const endpointsPath = (organizationId: string) =>
   `/v1/organizations/${organizationId}/model-providers/openai_compatible/endpoints`;
+
+/** Whether the endpoint list says this endpoint sends a key. */
+async function listedHasKey(who: Human, endpointId: string): Promise<boolean | undefined> {
+  const listed = await call(who, "GET", endpointsPath(who.accountId));
+  return (listed.json.endpoints as { id: string; hasKey: boolean }[]).find(
+    (endpoint) => endpoint.id === endpointId,
+  )?.hasKey;
+}
+
+/**
+ * Run as a hosted (cloud) or self-hosted deployment: `test` itself lets every
+ * private target through, so the network policy is only visible outside it.
+ */
+async function asDeployment<T>(
+  allowPrivateNetworkTargets: boolean | "model endpoints only",
+  use: () => Promise<T>,
+): Promise<T> {
+  const saved = {
+    environment: settings.environment,
+    integrationsAllowPrivateNetworkTargets: settings.integrationsAllowPrivateNetworkTargets,
+    modelEndpointsAllowPrivateNetworkTargets: settings.modelEndpointsAllowPrivateNetworkTargets,
+  };
+  Object.assign(settings, {
+    environment: "production",
+    integrationsAllowPrivateNetworkTargets: allowPrivateNetworkTargets === true,
+    modelEndpointsAllowPrivateNetworkTargets: allowPrivateNetworkTargets !== false,
+  });
+  try {
+    return await use();
+  } finally {
+    Object.assign(settings, saved);
+  }
+}
 
 let owner: Human;
 let member: Human;
@@ -217,6 +263,7 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
       baseUrl: "https://inference.example.com/v1",
       api: "chat",
       label: "Acme",
+      hasKey: true,
       models: [{ upstreamModelId: "acme/fast-1" }],
     });
     expect(JSON.stringify(first.json)).not.toContain("sk-first");
@@ -281,21 +328,29 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
     expect(after.json.endpoints).toHaveLength(before.json.endpoints.length);
   });
 
-  test("only public HTTPS base URLs are accepted, and nothing is sent to others", async () => {
+  test("a hosted deployment accepts only public HTTPS base URLs, and sends nothing to others", async () => {
     const sent = checks.length;
-    for (const baseUrl of [
-      "http://inference.example.com/v1",
-      "https://127.0.0.1/v1",
-      "https://user:pass@inference.example.com/v1",
-    ]) {
-      const response = await call(owner, "POST", endpointsPath(owner.accountId), {
-        operationId: crypto.randomUUID(),
-        baseUrl,
-        apiKey: "sk-x",
-        model: "any",
-      });
-      expect(response.status).toBe(422);
-    }
+    await asDeployment(false, async () => {
+      for (const [baseUrl, message] of [
+        [
+          "http://localhost:11434/v1",
+          "localhost and private addresses mean our network, not yours",
+        ],
+        ["https://127.0.0.1/v1", "localhost and private addresses mean our network, not yours"],
+        ["http://192.168.1.20:1234/v1", "Use a public HTTPS URL, for example through a tunnel"],
+        ["https://models.local/v1", "Opengeni’s servers call this URL"],
+        ["http://inference.example.com/v1", "public HTTPS base URL"],
+        ["https://user:pass@inference.example.com/v1", "base URL"],
+      ] as const) {
+        const response = await call(owner, "POST", endpointsPath(owner.accountId), {
+          operationId: crypto.randomUUID(),
+          baseUrl,
+          model: "any",
+        });
+        expect(response.status).toBe(422);
+        expect(JSON.stringify(response.json)).toContain(message);
+      }
+    });
     expect(checks).toHaveLength(sent);
   });
 
@@ -486,5 +541,216 @@ describe.skipIf(!realDb)("organization OpenAI-compatible endpoint routes", () =>
       listPrice: null,
     });
     expect(stale.status).toBe(409);
+  });
+
+  test("a local deployment profile connects a model at localhost with no other setting", async () => {
+    const admin = await signIn("local-profile-owner", true);
+    checks.length = 0;
+    // The single-machine profile allows private addresses for model endpoints only.
+    const created = await asDeployment("model endpoints only", () =>
+      call(admin, "POST", endpointsPath(admin.accountId), {
+        operationId: crypto.randomUUID(),
+        baseUrl: "http://localhost:11434/v1",
+        model: "qwen2.5:1.5b",
+      }),
+    );
+    expect(created.status).toBe(201);
+    expect(checks).toEqual([
+      {
+        url: "http://localhost:11434/v1/chat/completions",
+        authorization: null,
+        model: "qwen2.5:1.5b",
+      },
+    ]);
+  });
+
+  test("a self-hosted deployment connects a local http endpoint without a key; a key can be added later", async () => {
+    const admin = await signIn("keyless-owner", true);
+    checks.length = 0;
+    const created = await asDeployment(true, () =>
+      call(admin, "POST", endpointsPath(admin.accountId), {
+        operationId: crypto.randomUUID(),
+        baseUrl: "http://localhost:11434/v1",
+        model: "llama3.2:3b",
+        label: "Ollama",
+      }),
+    );
+    expect(created.status).toBe(201);
+    expect(created.json).toMatchObject({
+      baseUrl: "http://localhost:11434/v1",
+      label: "Ollama",
+      hasKey: false,
+      models: [{ upstreamModelId: "llama3.2:3b" }],
+    });
+    // No key: the check carries no Authorization header, and nothing stands in for one.
+    expect(checks).toEqual([
+      {
+        url: "http://localhost:11434/v1/chat/completions",
+        authorization: null,
+        model: "llama3.2:3b",
+      },
+    ]);
+    const endpointPath = `${endpointsPath(admin.accountId)}/${created.json.id}`;
+    // Further models are checked keyless too.
+    const added = await asDeployment(true, () =>
+      call(admin, "POST", `${endpointPath}/models`, {
+        operationId: crypto.randomUUID(),
+        upstreamModelId: "qwen3:8b",
+      }),
+    );
+    expect(added.status).toBe(201);
+    expect(checks.at(-1)).toMatchObject({ authorization: null, model: "qwen3:8b" });
+    // Adding a key later checks it, then uses it.
+    const keyed = await asDeployment(true, () =>
+      call(admin, "PUT", `${endpointPath}/key`, {
+        operationId: crypto.randomUUID(),
+        expectedVersion: created.json.version,
+        apiKey: "sk-added-later",
+      }),
+    );
+    expect(keyed.status).toBe(200);
+    expect(keyed.json.hasKey).toBe(true);
+    expect(checks.at(-1)).toMatchObject({ authorization: "Bearer sk-added-later" });
+    expect(await listedHasKey(admin, created.json.id)).toBe(true);
+    const another = await asDeployment(true, () =>
+      call(admin, "POST", `${endpointPath}/models`, {
+        operationId: crypto.randomUUID(),
+        upstreamModelId: "phi4",
+      }),
+    );
+    expect(another.status).toBe(201);
+    expect(checks.at(-1)).toMatchObject({ authorization: "Bearer sk-added-later", model: "phi4" });
+    // An empty key makes it keyless again; the reserved no-key marker is not a key.
+    const marker = await asDeployment(true, () =>
+      call(admin, "PUT", `${endpointPath}/key`, {
+        operationId: crypto.randomUUID(),
+        expectedVersion: keyed.json.version,
+        apiKey: " opengeni:no-api-key ",
+      }),
+    );
+    expect(marker.status).toBe(422);
+    const unkeyed = await asDeployment(true, () =>
+      call(admin, "PUT", `${endpointPath}/key`, {
+        operationId: crypto.randomUUID(),
+        expectedVersion: keyed.json.version,
+        apiKey: "",
+      }),
+    );
+    expect(unkeyed.status).toBe(200);
+    expect(unkeyed.json.hasKey).toBe(false);
+    expect(checks.at(-1)).toMatchObject({ authorization: null });
+    expect(await listedHasKey(admin, created.json.id)).toBe(false);
+    await asDeployment(true, () =>
+      call(admin, "POST", `${endpointPath}/models`, {
+        operationId: crypto.randomUUID(),
+        upstreamModelId: "gemma3",
+      }),
+    );
+    expect(checks.at(-1)).toMatchObject({ authorization: null, model: "gemma3" });
+  });
+
+  test("Vertex AI signs in as a Google service account, and its key file goes nowhere else", async () => {
+    const admin = await signIn("vertex-owner", true);
+    // A key file made for this run; nothing here is a real credential.
+    const keyFile = JSON.stringify({
+      type: "service_account",
+      project_id: "acme-models",
+      private_key_id: "fixture-key-id",
+      private_key: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
+        type: "pkcs8",
+        format: "pem",
+      }),
+      client_email: "opengeni@acme-models.iam.gserviceaccount.com",
+    });
+    const vertex =
+      "https://aiplatform.googleapis.com/v1/projects/acme-models/locations/global/endpoints/openapi";
+    checks.length = 0;
+    googleSignIns.length = 0;
+    const created = await asDeployment(false, () =>
+      call(admin, "POST", endpointsPath(admin.accountId), {
+        operationId: crypto.randomUUID(),
+        baseUrl: vertex,
+        apiKey: keyFile,
+        model: "google/gemini-3.8-flash",
+        label: "Vertex AI",
+      }),
+    );
+    expect(created.status).toBe(201);
+    expect(created.json).toMatchObject({ baseUrl: vertex, label: "Vertex AI", hasKey: true });
+    expect(JSON.stringify(created.json)).not.toContain("PRIVATE KEY");
+    // Google gets a signed assertion; Vertex AI gets the access token, never the key file.
+    expect(googleSignIns).toHaveLength(1);
+    expect(googleSignIns[0]!.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:jwt-bearer");
+    expect(googleSignIns[0]!.get("assertion")?.split(".")).toHaveLength(3);
+    expect(checks).toEqual([
+      {
+        url: `${vertex}/chat/completions`,
+        authorization: "Bearer google-access-token",
+        model: "google/gemini-3.8-flash",
+      },
+    ]);
+    // Vertex AI publishes no reasoning levels in a listing, so none is read with the key.
+    // A Gemini model starts with the levels every Gemini model takes.
+    expect(listingReads.filter((url) => url.includes("aiplatform"))).toEqual([]);
+    expect((created.json.models as Record<string, any>[])[0]!.reasoning).toEqual({
+      efforts: ["low", "medium", "high"],
+      defaultEffort: "medium",
+    });
+
+    const endpointPath = `${endpointsPath(admin.accountId)}/${created.json.id}`;
+    const sent = checks.length;
+    // It has no keyless form, and an API key is not how it signs in.
+    for (const apiKey of ["", "AIza-an-api-key"]) {
+      const refused = await asDeployment(false, () =>
+        call(admin, "PUT", `${endpointPath}/key`, {
+          operationId: crypto.randomUUID(),
+          expectedVersion: created.json.version,
+          apiKey,
+        }),
+      );
+      expect(refused.status).toBe(422);
+      expect(JSON.stringify(refused.json)).toContain("Google service account");
+    }
+    // A key file is accepted only for a Vertex AI address: any other server
+    // would receive it as a bearer.
+    for (const baseUrl of [
+      "https://inference.example.com/v1",
+      "https://aiplatform.googleapis.com/v1",
+      "https://us-central1-aiplatform.googleapis.com/v1/projects/acme-models/locations/europe-west4/endpoints/openapi",
+    ]) {
+      const refused = await asDeployment(false, () =>
+        call(admin, "POST", endpointsPath(admin.accountId), {
+          operationId: crypto.randomUUID(),
+          baseUrl,
+          apiKey: keyFile,
+          model: "google/gemini-3.8-flash",
+        }),
+      );
+      expect(refused.status).toBe(422);
+    }
+    expect(checks).toHaveLength(sent);
+    expect(googleSignIns).toHaveLength(1);
+  });
+
+  test("a hosted endpoint can be connected without a key too", async () => {
+    const admin = await signIn("keyless-hosted-owner", true);
+    checks.length = 0;
+    const created = await asDeployment(false, () =>
+      call(admin, "POST", endpointsPath(admin.accountId), {
+        operationId: crypto.randomUUID(),
+        baseUrl: "https://open-models.example.com/v1",
+        apiKey: "   ",
+        model: "open-model",
+      }),
+    );
+    expect(created.status).toBe(201);
+    expect(created.json.hasKey).toBe(false);
+    expect(checks).toEqual([
+      {
+        url: "https://open-models.example.com/v1/chat/completions",
+        authorization: null,
+        model: "open-model",
+      },
+    ]);
   });
 });

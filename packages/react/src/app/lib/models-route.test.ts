@@ -75,6 +75,28 @@ describe("Models URLs", () => {
     ).toBe("connect-org:claude_code_api");
   });
 
+  test("Google Vertex AI is the compatible endpoint step, marked", () => {
+    expect(parseModelsView("connect:google_vertex")).toBe("connect:google_vertex");
+    expect(parseModelsView("connect-org:google_vertex")).toBe("connect-org:google_vertex");
+    expect(connectStepOf("connect-org:google_vertex")).toEqual({
+      provider: "openai_compatible",
+      organization: true,
+      vertexAi: true,
+    });
+    expect(connectStepOf("connect:google_vertex")).toEqual({
+      provider: "openai_compatible",
+      organization: false,
+      vertexAi: true,
+    });
+    expect(
+      organizationModelsSearch({
+        workspace: undefined,
+        account: undefined,
+        view: "connect:google_vertex",
+      }).view,
+    ).toBe("connect-org:google_vertex");
+  });
+
   test("an Azure OpenAI account page is the organization's; both connect steps exist", () => {
     // A workspace's own Azure key is a row in its list, not a Models account page.
     expect(parseModelsAccount("org:gateway:azure_openai")).toBe("org:gateway:azure_openai");

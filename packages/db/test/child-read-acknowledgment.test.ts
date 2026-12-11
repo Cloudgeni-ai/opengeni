@@ -31,7 +31,6 @@ import {
   createDb,
   createRig,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUserWithOrganizationMemberships,
   failSessionWorkBeforeAttemptClaim,
   getSessionForSubject,
@@ -51,6 +50,7 @@ import {
   settleSessionIdleWithParentOutbox,
   withWorkspaceSessionActivityRls,
 } from "../src/index";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -394,7 +394,7 @@ async function pauseSession(grant: Grant, sessionId: string): Promise<void> {
 
 /** A queued ordinary human prompt on an idle parent. */
 async function enqueueHumanTurn(grant: Grant, sessionId: string): Promise<void> {
-  await enqueueSessionTurn(client.db, {
+  await enqueueSessionTurnForTest(client.db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
     sessionId,
@@ -1303,6 +1303,73 @@ describe("child read acknowledgment on parent consumption", () => {
         failedUpdateIds: [pendingUpdate.id],
       }),
     ).toEqual({ action: "stale", event: null });
+  }, 240_000);
+
+  test("pre-claim recovery does not depend on event appends advancing the sessions projection", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await settleIdle(grant, child);
+    expect(await deliverOutboxTo(parent.session.id)).toBe(1);
+    await settleIdle(grant, parent);
+    const [pendingUpdate] = await shared.admin<Array<{ id: string }>>`
+      select id from session_system_updates
+      where session_id = ${parent.session.id} and state = 'pending'`;
+    if (!pendingUpdate) throw new Error("child result update was not pending");
+    const failed = await failSessionWorkBeforeAttemptClaim(client.db, grant.workspaceId, {
+      accountId: grant.accountId,
+      sessionId: parent.session.id,
+      workflowId: `session-${parent.session.id}`,
+      trigger: { kind: "next" },
+      error: "Agent turn admission failed before attempt claim.",
+    });
+    expect(failed.action).toBe("failed");
+    const [cursor] = await shared.admin<Array<{ last_sequence: number }>>`
+      select last_sequence from session_event_cursors where session_id = ${parent.session.id}`;
+    const failedSequence = cursor!.last_sequence;
+    // The event cursor is the sequence authority; sessions.last_sequence and
+    // updated_at are a compatibility projection event appends will stop
+    // writing. Emulate that: the projection write the event trigger makes (a
+    // nested trigger statement) leaves the session row unchanged.
+    await shared.admin.unsafe(`
+      create function test_skip_event_projection_write() returns trigger
+      language plpgsql as $fn$
+      begin
+        if pg_trigger_depth() > 1 then return old; end if;
+        return new;
+      end $fn$;
+      create trigger aaa_test_skip_event_projection_write before update on sessions
+      for each row execute function test_skip_event_projection_write();
+    `);
+    try {
+      const recovered = await recoverSessionWorkFailedBeforeAttemptClaim(
+        client.db,
+        grant.workspaceId,
+        {
+          accountId: grant.accountId,
+          sessionId: parent.session.id,
+          workflowId: `session-${parent.session.id}`,
+          operationId: `projection-recovery-${crypto.randomUUID()}`,
+          expectedFailureEventSequence: failedSequence,
+          expectedLastSequence: failedSequence,
+          failedUpdateIds: [pendingUpdate.id],
+        },
+      );
+      expect(recovered).toMatchObject({
+        action: "recovered",
+        restoredUpdateIds: [pendingUpdate.id],
+        event: { sequence: failedSequence + 1 },
+      });
+    } finally {
+      await shared.admin.unsafe(`
+        drop trigger aaa_test_skip_event_projection_write on sessions;
+        drop function test_skip_event_projection_write();
+      `);
+    }
+    const [row] = await shared.admin<Array<{ status: string; cursor: number }>>`
+      select s.status, c.last_sequence as cursor from sessions s
+      join session_event_cursors c on c.session_id = s.id where s.id = ${parent.session.id}`;
+    expect(row).toEqual({ status: "queued", cursor: failedSequence + 1 });
   }, 240_000);
 
   test("child results from different causal humans are claimed in separate turns", async () => {

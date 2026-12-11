@@ -1,6 +1,6 @@
 // Members and Usage and billing. Members and billing are the app's
 // own organization settings pages, kept inside Console.
-import type { ConsoleRange } from "@opengeni/sdk";
+import type { ConsoleRange, ConsoleSummary } from "@opengeni/sdk";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { CreditCardIcon, UserPlusIcon, UsersIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
@@ -14,9 +14,10 @@ import { Section } from "@opengeni/react/ui/section";
 import { StatGroup, StatTile } from "@opengeni/react/ui/stat-tile";
 
 import {
-  ConsoleLoadError,
   ConsolePage,
+  ConsoleQueryState,
   formatMicros,
+  RangeControl,
   rangeLabel,
   useConsole,
   useOrgAgentsEnabled,
@@ -35,7 +36,7 @@ import {
   useConsoleOrganizationAccess,
   useConsoleOrganizationIdentity,
 } from "./console-organization";
-import { RangeControl, useConsoleSummary } from "./overview";
+import { useConsoleSummary } from "./overview";
 
 const CheckoutCreditsCelebration = lazy(async () => {
   const module =
@@ -97,7 +98,6 @@ export function ConsoleMembersRoute() {
           invitation={invitation}
           view={view}
           canManageBilling={access.canManageBilling}
-          hideEndUsers
           consoleRoles={consoleRoles}
         />
       </ConsoleOrganizationProvider>
@@ -150,6 +150,7 @@ export function ConsoleUsageRoute() {
         identity={identity}
         canReadBilling={access.canReadBilling}
         canManageBilling={access.canManageBilling}
+        canManageUnusualSpendAlerts={access.canManageUnusualSpendAlerts}
         canManageAutomaticTopUp={access.canManageAutomaticTopUp}
         budgetWorkspaceId={workspace}
       />
@@ -158,84 +159,92 @@ export function ConsoleUsageRoute() {
   // A workspace's budget page brings its own back link and title.
   if (workspace) return <ConsolePage>{billing}</ConsolePage>;
 
-  const data = summary.data;
-  const total = data?.spend.totalMicros ?? 0;
-  const share = (micros: number) => (total > 0 ? `${Math.round((micros / total) * 100)}%` : "—");
   return (
     <ConsolePage>
       <PageHeader
         title="Usage and billing"
         icon={<CreditCardIcon />}
-        description={rangeLabel(range)}
+        description="Spend, plan and credit for this organization"
         actions={<RangeControl value={range} onChange={setRange} />}
       />
-      {summary.error ? (
-        <ConsoleLoadError error={summary.error} onRetry={summary.reload} />
-      ) : (
-        <>
-          <StatGroup label={rangeLabel(range)} columns={3}>
-            <StatTile
-              label="Spend"
-              loading={!data}
-              value={data ? formatMicros(total) : undefined}
-            />
-            <StatTile
-              label="Managed by product"
-              loading={!data}
-              value={data ? formatMicros(data.spend.managedMicros) : undefined}
-            />
-            <StatTile
-              label="Team"
-              loading={!data}
-              value={data ? formatMicros(data.spend.teamMicros) : undefined}
-            />
-          </StatGroup>
-          <Section title="By workspace kind">
-            {!data ? (
-              <ListRowSkeleton count={3} />
-            ) : (
-              <RowList
-                variant="table"
-                label="Spend by workspace kind"
-                nameLabel="Kind"
-                columns={[
-                  { id: "share", label: "Share", width: 80, align: "end" },
-                  { id: "spend", label: "Spend", width: 104, align: "end", leadsWhenFolded: true },
-                ]}
-              >
-                <ListRow
-                  title="Managed by product"
-                  description={`${data.workspaces.managed} workspaces`}
-                  cells={{
-                    share: share(data.spend.managedMicros),
-                    spend: formatMicros(data.spend.managedMicros),
-                  }}
-                />
-                <ListRow
-                  title="Team"
-                  description={`${data.workspaces.team} workspaces`}
-                  cells={{
-                    share: share(data.spend.teamMicros),
-                    spend: formatMicros(data.spend.teamMicros),
-                  }}
-                />
-                <ListRow
-                  title="Personal and other"
-                  cells={{
-                    share: share(data.spend.otherMicros),
-                    spend: formatMicros(data.spend.otherMicros),
-                  }}
-                />
-              </RowList>
-            )}
-          </Section>
-          <p className="text-xs text-fg-muted">
-            Actual charges. Work paid by a connected subscription or your own model keys shows only
-            the platform fee.
-          </p>
-        </>
-      )}
+      <ConsoleQueryState
+        query={summary}
+        className="flex flex-col gap-6"
+        skeleton={
+          <div className="flex flex-col gap-6">
+            <UsageBody data={null} range={range} />
+          </div>
+        }
+      >
+        <UsageBody data={summary.data} range={range} />
+      </ConsoleQueryState>
+      <p className="text-xs text-fg-muted">
+        Actual charges. Work paid by a connected subscription or your own model keys shows only the
+        platform fee.
+      </p>
       {billing}
     </ConsolePage>
+  );
+}
+
+/** Spend by workspace kind; loading tiles without `data`. */
+function UsageBody({ data, range }: { data: ConsoleSummary | null; range: ConsoleRange }) {
+  const total = data?.spend.totalMicros ?? 0;
+  const share = (micros: number) => (total > 0 ? `${Math.round((micros / total) * 100)}%` : "—");
+  return (
+    <>
+      <StatGroup label={rangeLabel(data?.range ?? range)} columns={3}>
+        <StatTile label="Spend" loading={!data} value={data ? formatMicros(total) : undefined} />
+        <StatTile
+          label="Managed by product"
+          loading={!data}
+          value={data ? formatMicros(data.spend.managedMicros) : undefined}
+        />
+        <StatTile
+          label="Team"
+          loading={!data}
+          value={data ? formatMicros(data.spend.teamMicros) : undefined}
+        />
+      </StatGroup>
+      <Section title="By workspace kind">
+        {!data ? (
+          <ListRowSkeleton count={3} />
+        ) : (
+          <RowList
+            variant="table"
+            label="Spend by workspace kind"
+            nameLabel="Kind"
+            columns={[
+              { id: "share", label: "Share", width: 80, align: "end" },
+              { id: "spend", label: "Spend", width: 104, align: "end", leadsWhenFolded: true },
+            ]}
+          >
+            <ListRow
+              title="Managed by product"
+              description={`${data.workspaces.managed} workspaces`}
+              cells={{
+                share: share(data.spend.managedMicros),
+                spend: formatMicros(data.spend.managedMicros),
+              }}
+            />
+            <ListRow
+              title="Team"
+              description={`${data.workspaces.team} workspaces`}
+              cells={{
+                share: share(data.spend.teamMicros),
+                spend: formatMicros(data.spend.teamMicros),
+              }}
+            />
+            <ListRow
+              title="Personal and other"
+              cells={{
+                share: share(data.spend.otherMicros),
+                spend: formatMicros(data.spend.otherMicros),
+              }}
+            />
+          </RowList>
+        )}
+      </Section>
+    </>
   );
 }

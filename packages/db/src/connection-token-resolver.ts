@@ -24,6 +24,8 @@ import {
   credentialHeadersHaveSecretReferences,
   isVaultCredentialConnection,
   MCP_DESTINATION_CONNECTION_ERRORS,
+  isMcpSetupConnectionError,
+  mcpSetupConnectionError,
 } from "@opengeni/contracts";
 import {
   isNangoConnectionCredential,
@@ -48,6 +50,8 @@ import {
   PERSONAL_GITHUB_PROVIDER_DOMAIN,
   PERSONAL_GITHUB_TOKEN_URL,
   PersonalGitHubConnectionMetadata,
+  normalizePersonalGitHubScopes,
+  personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import { createHash } from "node:crypto";
 import {
@@ -65,6 +69,14 @@ import { Buffer } from "node:buffer";
 import { encryptEnvironmentValue } from "./environment-crypto";
 import type { Database } from "./database";
 import { withConnectionRefreshLock } from "./connection-refresh-lock";
+import {
+  effectiveConnectionOAuthClient,
+  isOperatorOAuthClientMaterial,
+  operatorOAuthClient,
+  storedOAuthClientValues,
+  type ConnectionOAuthClient,
+  type StoredOAuthClientValues,
+} from "./connection-oauth-client";
 import {
   IdJagExchangeError,
   isIdJagCredential,
@@ -115,6 +127,13 @@ export type ConnectionCredentialForBroker = {
   /** Immutable execution authority generation; distinct from token refresh version. */
   authorityGeneration?: number;
   metadata: Record<string, unknown>;
+  /** The connection's saved diagnostic, such as an MCP destination refusal. */
+  lastError?: string | null;
+  /**
+   * The OAuth client its refresh authenticates with (connection-oauth-client.ts).
+   * Null or absent on rows saved before it existed.
+   */
+  oauthClient?: ConnectionOAuthClient | null;
 };
 
 export type ConnectionCredentialLookupInput = {
@@ -156,10 +175,34 @@ export type ResolveConnectionCredentialResult =
       connectionId: string;
       /** Exact durable version when the credential came from the local connection store. */
       connectionVersion?: number;
-      /** Mark a rejected MCP setup on the exact native credential version that was used. */
+      /**
+       * Record that MCP setup could not use the connector's address, on the
+       * exact native credential version that was used. The connection stays
+       * active: an address failure says nothing about the credential, and the
+       * next setup tries again. Resolves false, writing nothing, when the same
+       * diagnostic is already saved or the connection changed since.
+       */
       reportMcpDestinationRefusal?: (
         reason: keyof typeof MCP_DESTINATION_CONNECTION_ERRORS,
       ) => Promise<boolean>;
+      /**
+       * Clear a saved destination diagnostic once setup reached the address.
+       * Present only while one is saved, so a healthy connection writes nothing.
+       */
+      clearMcpDestinationRefusal?: () => Promise<boolean>;
+      /**
+       * Record that the connector's server answered MCP setup with this HTTP
+       * error status, on the exact native credential version that was used.
+       * A diagnostic only: the connection stays active and keeps its version.
+       * Resolves false, writing nothing, when the same diagnostic is already
+       * saved or the connection changed since.
+       */
+      reportMcpSetupFailure?: (status: number) => Promise<boolean>;
+      /**
+       * Clear a saved setup diagnostic once setup listed the server's tools.
+       * Present only while one is saved, so a healthy connection writes nothing.
+       */
+      clearMcpSetupFailure?: () => Promise<boolean>;
       /** Actual provider grants; never inferred from requested connection scopes. */
       grantedScopes?: string[];
       /** Metadata-only owner attribution from the immediate pre-use fence. */
@@ -522,6 +565,17 @@ export type ConnectionBrokerDeps = {
     connectionId: string,
     subjectId?: string | null,
   ) => Promise<void>;
+  /**
+   * Save or clear a diagnostic on the exact active connection version, without
+   * changing its version. Absent: MCP setup diagnostics aren't recorded.
+   */
+  recordDiagnostic?: (
+    db: Database,
+    workspaceId: string,
+    lastError: string | null,
+    guard: ConnectionStatusGuard,
+    replacing?: string | null,
+  ) => Promise<boolean>;
   refresh: typeof refreshOAuthConnectionCredential;
   /** Test/adapter seam; standalone defaults to the database-backed refresh lock. */
   withRefreshLock?: typeof withConnectionRefreshLock;
@@ -809,28 +863,81 @@ export function buildConnectionTokenResolver(
     if (recordUsage) {
       await deps.recordUsed(db, cred.workspaceId, cred.id, cred.subjectId);
     }
+    // An address the deployment refused or could not find is a fact about the
+    // destination, not the credential, and can pass on its own (DNS answers
+    // NXDOMAIN while a record is being changed, an allowlist is updated). Keep
+    // the connection active and only record what happened; the guard is the
+    // exact active version this resolve read, so a reconnect or a newer
+    // diagnostic always wins.
+    const savedDestinationError = Object.values<string>(MCP_DESTINATION_CONNECTION_ERRORS).find(
+      (message) => message === cred.lastError,
+    );
+    // The row as this resolve last wrote it. Destination writes stay guarded
+    // by the version read (one write per resolve), but clearing one bumps the
+    // version, so a setup diagnostic the same request saves after it (the
+    // address answered, but with an error) targets the new version.
+    let current = { version: cred.version, lastError: cred.lastError ?? null };
+    const recordDestinationDiagnostic = async (lastError: string | null) => {
+      const written = await deps.setStatus(db, cred.workspaceId, "active", lastError, {
+        id: cred.id,
+        version: cred.version,
+        subjectId: cred.subjectId,
+      });
+      if (written) current = { version: cred.version + 1, lastError };
+      return written;
+    };
+    const destinationDiagnostics =
+      recordUsage && inputCredentialTarget === "mcp" && connectionUseAttribution
+        ? {
+            reportMcpDestinationRefusal: async (
+              reason: keyof typeof MCP_DESTINATION_CONNECTION_ERRORS,
+            ) =>
+              MCP_DESTINATION_CONNECTION_ERRORS[reason] === savedDestinationError
+                ? false
+                : await recordDestinationDiagnostic(MCP_DESTINATION_CONNECTION_ERRORS[reason]),
+            ...(savedDestinationError
+              ? { clearMcpDestinationRefusal: () => recordDestinationDiagnostic(null) }
+              : {}),
+          }
+        : {};
+    // The server answered setup with an error: a fact about the server, so
+    // the connection stays as it is, with its version, and is tried again.
+    const recordDiagnostic = deps.recordDiagnostic;
+    const savedSetupError = isMcpSetupConnectionError(cred.lastError);
+    const recordSetupDiagnostic = async (lastError: string | null) => {
+      const written = await recordDiagnostic!(
+        db,
+        cred.workspaceId,
+        lastError,
+        { id: cred.id, version: current.version, subjectId: cred.subjectId },
+        // Only over what was read, so a concurrent answer isn't lost.
+        current.lastError,
+      );
+      if (written) current = { ...current, lastError };
+      return written;
+    };
+    const setupDiagnostics =
+      recordDiagnostic &&
+      recordUsage &&
+      inputCredentialTarget === "mcp" &&
+      connectionUseAttribution &&
+      cred.status === "active"
+        ? {
+            reportMcpSetupFailure: async (status: number) =>
+              mcpSetupConnectionError(status) === current.lastError
+                ? false
+                : await recordSetupDiagnostic(mcpSetupConnectionError(status)),
+            ...(savedSetupError ? { clearMcpSetupFailure: () => recordSetupDiagnostic(null) } : {}),
+          }
+        : {};
     return {
       status: "ok",
       headers,
       ...(material.placements ? { placements: material.placements } : {}),
       connectionId: cred.id,
       connectionVersion: cred.version,
-      ...(recordUsage && inputCredentialTarget === "mcp" && connectionUseAttribution
-        ? {
-            reportMcpDestinationRefusal: (reason: keyof typeof MCP_DESTINATION_CONNECTION_ERRORS) =>
-              deps.setStatus(
-                db,
-                cred.workspaceId,
-                "error",
-                MCP_DESTINATION_CONNECTION_ERRORS[reason],
-                {
-                  id: cred.id,
-                  version: cred.version,
-                  subjectId: cred.subjectId,
-                },
-              ),
-          }
-        : {}),
+      ...destinationDiagnostics,
+      ...setupDiagnostics,
       // Reviewed bridges gate each tool on the provider's actual OAuth grants.
       ...(cred.providerDomain.toLowerCase() === "slack.com"
         ? { grantedScopes: normalizeSlackScopes(cred.grantedScopes) }
@@ -1763,11 +1870,13 @@ export async function refreshOAuthConnectionCredential(
   const personalGitHub =
     cred.providerDomain.toLowerCase() === PERSONAL_GITHUB_PROVIDER_DOMAIN &&
     personalGitHubMetadata.success;
-  const storedTokenEndpoint =
-    stringValue((cred.credential as { token_endpoint?: unknown }).token_endpoint) ??
-    stringValue((cred.metadata as { tokenEndpoint?: unknown }).tokenEndpoint) ??
-    stringValue((cred.metadata as { token_endpoint?: unknown }).token_endpoint);
-  const tokenEndpoint = personalGitHub ? PERSONAL_GITHUB_TOKEN_URL : storedTokenEndpoint;
+  const stored = storedOAuthClientValues(cred.credential, cred.metadata);
+  const storedTokenEndpoint = stored.tokenEndpoint;
+  // The client this refresh authenticates as decides the secret, the auth
+  // method and where they may be sent. A stored client ID alone never selects
+  // a deployment client: an authorization server can hand out any client ID.
+  const client = personalGitHub ? null : refreshClient(settings, cred, stored);
+  const tokenEndpoint = personalGitHub ? PERSONAL_GITHUB_TOKEN_URL : client?.tokenEndpoint;
   if (!refreshToken || !tokenEndpoint) {
     throw new ConnectionNotRefreshableError("connection has no refresh token endpoint");
   }
@@ -1789,18 +1898,12 @@ export async function refreshOAuthConnectionCredential(
   // Public clients (token_endpoint_auth_method "none") must identify themselves
   // in the token request body (RFC 6749 §3.2.1); grant flows persist the
   // client_id they authorized with into the bundle/metadata.
-  const clientId =
-    stringValue((cred.credential as { client_id?: unknown }).client_id) ??
-    stringValue((cred.metadata as { clientId?: unknown }).clientId) ??
-    stringValue((cred.metadata as { client_id?: unknown }).client_id);
+  const clientId = personalGitHub ? stored.clientId : client?.clientId;
   const clientSecret = personalGitHub
     ? settings.githubPersonalOauthClientSecret
-    : (deploymentClientSecret(settings, clientId) ??
-      stringValue((cred.credential as { client_secret?: unknown }).client_secret));
+    : client?.clientSecret;
   const authMethod =
-    stringValue(
-      (cred.credential as { token_endpoint_auth_method?: unknown }).token_endpoint_auth_method,
-    ) ?? "none";
+    (personalGitHub ? stored.tokenEndpointAuthMethod : client?.authMethod) ?? "none";
   if (
     personalGitHub &&
     (!settings.githubPersonalOauthEnabled ||
@@ -1908,12 +2011,7 @@ export async function refreshOAuthConnectionCredential(
     personalGitHub && refreshTokenExpiresIn && refreshTokenExpiresIn > 0
       ? new Date(Date.now() + refreshTokenExpiresIn * 1000).toISOString()
       : null;
-  if (
-    personalGitHub &&
-    scopeText &&
-    (returnedScopes.length !== PERSONAL_GITHUB_REQUESTED_SCOPES.length ||
-      returnedScopes.some((scope) => !PERSONAL_GITHUB_REQUESTED_SCOPES.includes(scope as "repo")))
-  ) {
+  if (personalGitHub && scopeText && !personalGitHubTokenScopesAccepted(returnedScopes)) {
     throw new ConnectionRefreshHttpError(401, "scope_changed");
   }
   const nextCredential = {
@@ -1935,9 +2033,6 @@ export async function refreshOAuthConnectionCredential(
         }
       : {}),
     ...(refreshTokenExpiresAt ? { refresh_token_expires_at: refreshTokenExpiresAt } : {}),
-    ...(clientSecret && !personalGitHub
-      ? { client_secret: clientSecret, token_endpoint_auth_method: authMethod }
-      : {}),
   };
   return {
     credential: nextCredential,
@@ -1947,11 +2042,14 @@ export async function refreshOAuthConnectionCredential(
       : scopeText
         ? { grantedScopes: returnedScopes }
         : {}),
-    ...(refreshTokenExpiresAt
+    // Your GitHub records what the refreshed token may do, so the identity
+    // status and the console never drift from the real grant.
+    ...(personalGitHub && (refreshTokenExpiresAt || scopeText)
       ? {
           metadata: PersonalGitHubConnectionMetadata.parse({
             ...personalGitHubMetadata.data,
-            refreshTokenExpiresAt,
+            ...(refreshTokenExpiresAt ? { refreshTokenExpiresAt } : {}),
+            ...(scopeText ? { oauthScopes: normalizePersonalGitHubScopes(returnedScopes) } : {}),
           }),
         }
       : {}),
@@ -2060,16 +2158,81 @@ function stringRecord(value: unknown): Record<string, string> | null {
   return out;
 }
 
+type RefreshClient = {
+  clientId?: string;
+  clientSecret?: string;
+  authMethod?: string;
+  tokenEndpoint?: string;
+};
+
 /**
- * The current secret of a deployment-managed client this connection was
- * authorized with. Read at refresh time so a rotated secret takes effect for
- * every existing connection; Entra client secrets expire.
+ * The client values one refresh sends, from the client the connection is bound
+ * to (connection-oauth-client.ts).
+ *
+ * A deployment client's current secret comes from settings, so a rotated
+ * secret takes effect for every connection without a reconnect, and it is
+ * sent only to the token endpoint recorded when the connection was authorized
+ * (and, where the provider fixes it, only to that provider's origin).
+ *
+ * A connection's own client sends what is stored with it, except a value
+ * that is a deployment client's ID or secret: an authorization server that
+ * named a deployment client as its own gets no secret.
  */
-function deploymentClientSecret(settings: Settings, clientId: string | undefined) {
-  const secret = settings.microsoftDynamicsClientSecret?.trim();
-  return clientId && secret && clientId === settings.microsoftDynamicsClientId?.trim()
-    ? secret
-    : undefined;
+function refreshClient(
+  settings: Settings,
+  cred: ConnectionCredentialForBroker,
+  stored: StoredOAuthClientValues,
+): RefreshClient {
+  const binding = effectiveConnectionOAuthClient(settings, cred);
+  if (binding.source === "connection") {
+    const deploymentMaterial = isOperatorOAuthClientMaterial(settings, stored);
+    return {
+      ...(stored.clientId ? { clientId: stored.clientId } : {}),
+      ...(stored.clientSecret && !deploymentMaterial ? { clientSecret: stored.clientSecret } : {}),
+      ...(stored.tokenEndpointAuthMethod ? { authMethod: stored.tokenEndpointAuthMethod } : {}),
+      ...(stored.tokenEndpoint ? { tokenEndpoint: stored.tokenEndpoint } : {}),
+    };
+  }
+  const client = operatorOAuthClient(settings, binding.key);
+  if (!client) {
+    // Not configured right now; nothing the person can fix by reconnecting.
+    throw new ConnectionRefreshHttpError(
+      503,
+      "client_unavailable",
+      "the OAuth client this connection was authorized with is not configured",
+    );
+  }
+  if (client.clientId !== binding.clientId) {
+    // The deployment replaced the client; its refresh tokens belong to the old one.
+    throw new ConnectionRefreshHttpError(401, "client_unavailable");
+  }
+  const endpointOrigin = (() => {
+    try {
+      return new URL(binding.tokenEndpoint).origin;
+    } catch {
+      return null;
+    }
+  })();
+  // Local and test environments run providers on loopback fixtures, as the
+  // connect flows' own origin pins allow there.
+  const localTest = settings.environment === "local" || settings.environment === "test";
+  if (
+    (stored.tokenEndpoint !== undefined && stored.tokenEndpoint !== binding.tokenEndpoint) ||
+    !endpointOrigin ||
+    (!localTest &&
+      client.tokenEndpointOrigins !== undefined &&
+      !client.tokenEndpointOrigins.includes(endpointOrigin))
+  ) {
+    throw new ConnectionNotRefreshableError(
+      "connection token endpoint does not match its OAuth client",
+    );
+  }
+  return {
+    clientId: client.clientId,
+    ...(client.clientSecret ? { clientSecret: client.clientSecret } : {}),
+    authMethod: client.tokenEndpointAuthMethod,
+    tokenEndpoint: binding.tokenEndpoint,
+  };
 }
 
 function stringValue(value: unknown): string | undefined {

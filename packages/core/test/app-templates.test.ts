@@ -4,13 +4,8 @@ import { agentTemplates, appTemplates } from "../src/index";
 
 describe("ready-made apps", () => {
   test("every content file is a valid, complete app package", () => {
-    expect(appTemplates().map((template) => template.key)).toEqual([
-      "work-summary",
-      "issue-tracker",
-      "incident-log",
-      "feedback-board",
-      "decision-log",
-    ]);
+    // Generic trackers and logs were removed: teams already have better ones.
+    expect(appTemplates().map((template) => template.key)).toEqual(["work-summary"]);
     for (const template of appTemplates()) {
       const parsed = parseAppPackage(template.package);
       expect(parsed.problems).toEqual([]);

@@ -1,11 +1,20 @@
 import {
   defaultRecordingSpeakerName,
+  RECORDING_IMPORT_MODEL,
+  RECORDING_IMPORT_PROVIDER_ID,
   recordingMicrophoneIsOwner,
+  recordingImportedSpeakerLabel,
+  recordingTranscriptImported,
+  type ImportedRecordingTranscriptSegment,
   type Recording,
   type RecordingDiarization,
+  type CreateRecordingImageRequest,
+  type RecordingImage,
+  type RecordingImageContext,
   type RecordingPerson,
   type RecordingNote,
   type RecordingNoteKind,
+  type RecordingNotesSummary,
   type RecordingSpeaker,
   type RecordingTrack,
   type RecordingTranscriptionOptions,
@@ -34,6 +43,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { rawRows, withWorkspaceSubjectRls, type Database } from "./database";
+import { nestedPostgresSqlState } from "./persistence-errors";
 import { managedPersonalWorkspacePermissions } from "./personal-workspace-permissions";
 import { namedSubjectPersonalWorkspaceId } from "./slack-routing-personal-workspace";
 import { joinedWorkspaceIsNotPersonal } from "./personal-workspace-membership";
@@ -246,6 +256,15 @@ export function recordingTitleSourceOutranks(
   current: RecordingTitleSource,
 ): boolean {
   return TITLE_SOURCE_RANK[next] > TITLE_SOURCE_RANK[current];
+}
+
+/**
+ * Whether a person or a calendar event named the meeting. The default title,
+ * an app's and the conversation's are guesses that a better name replaces, and
+ * so is a title whose source isn't known.
+ */
+export function recordingTitleSourceIsChosen(source: RecordingTitleSource | undefined): boolean {
+  return source !== undefined && TITLE_SOURCE_RANK[source] >= TITLE_SOURCE_RANK.calendar;
 }
 
 /**
@@ -1314,7 +1333,7 @@ export async function listDeletingRecordingObjectKeys(
         ),
       );
     if (row?.state !== "deleting") return null;
-    const [chunks, tracks] = await Promise.all([
+    const [chunks, tracks, images] = await Promise.all([
       tx
         .select({ objectKey: schema.recordingChunks.objectKey })
         .from(schema.recordingChunks)
@@ -1337,11 +1356,22 @@ export async function listDeletingRecordingObjectKeys(
             eq(schema.recordingTracks.recordingId, input.recordingId),
           ),
         ),
+      tx
+        .select({ objectKey: schema.recordingImages.objectKey })
+        .from(schema.recordingImages)
+        .where(
+          and(
+            eq(schema.recordingImages.workspaceId, input.workspaceId),
+            eq(schema.recordingImages.recordingId, input.recordingId),
+          ),
+        ),
     ]);
     return [
       ...new Set([
         ...chunks.map((chunk) => chunk.objectKey),
         ...tracks.flatMap((track) => (track.objectKey ? [track.objectKey] : [])),
+        // Images, pending ones too: their bytes may be stored unconfirmed.
+        ...images.map((image) => image.objectKey),
         // The speaker scan saved while a meeting was still recording.
         ...tracks.flatMap((track) =>
           track.kind === "video"
@@ -2400,7 +2430,21 @@ export async function finalizeRecording(
   });
 }
 
-/** Queue another transcript version over the same audio, for example with a newer model. */
+/** The error code of a version a newer one replaced before it finished. */
+export const RECORDING_TRANSCRIPT_SUPERSEDED = "superseded";
+
+/**
+ * Queue another transcript version over the same audio, for example with a
+ * newer model. A version still being made is replaced when the recording's
+ * owner or the person who asked for that version asks: it fails as
+ * `superseded` in the same transaction, so its worker can neither save nor
+ * keep anything more (both need its lease) and stops at its next lease check.
+ * Anyone else gets `transcript_pending`, and so does everyone while the
+ * version is being charged and saved (`finishingAt`, set by
+ * `beginRecordingTranscriptFinish`) or its row is locked by its worker. A
+ * dictation's version is charged piece by piece while it is made, so it is
+ * never replaced: a pending dictation always gets `transcript_pending`.
+ */
 export async function createRecordingTranscriptVersion(
   db: Database,
   input: RecordingActor & {
@@ -2420,14 +2464,27 @@ export async function createRecordingTranscriptVersion(
     if (recording.state === "capturing") {
       throw new RecordingConflictError("This recording is still capturing", "still_capturing");
     }
+    if (await recordingWasImported(tx, recording)) throw importedRecordingNoAudioError();
+    if (recording.errorCode === RECORDING_NO_AUDIO_RECEIVED) {
+      throw new RecordingConflictError(
+        "No audio from this meeting reached the server, so there is nothing to transcribe",
+        RECORDING_NO_AUDIO_RECEIVED,
+      );
+    }
     if (recording.audioDeletedAt) {
       throw new RecordingConflictError(
         "The audio was deleted under this workspace's retention, so it can't be transcribed again",
         "audio_deleted",
       );
     }
-    const [pending] = await tx
-      .select({ id: schema.recordingTranscriptVersions.id })
+    // NOWAIT: a worker updating its version (finishing, saving, failing)
+    // locks the row and then the recording, so waiting here could deadlock.
+    const pending = await tx
+      .select({
+        id: schema.recordingTranscriptVersions.id,
+        requestedBySubjectId: schema.recordingTranscriptVersions.requestedBySubjectId,
+        finishingAt: schema.recordingTranscriptVersions.finishingAt,
+      })
       .from(schema.recordingTranscriptVersions)
       .where(
         and(
@@ -2436,12 +2493,51 @@ export async function createRecordingTranscriptVersion(
           inArray(schema.recordingTranscriptVersions.state, ["queued", "processing"]),
         ),
       )
-      .limit(1);
-    if (pending) {
-      throw new RecordingConflictError(
-        "A transcript for this recording is already being made",
-        "transcript_pending",
-      );
+      .for("update", { noWait: true })
+      .catch((error: unknown) => {
+        if (nestedPostgresSqlState(error) !== "55P03") throw error;
+        throw transcriptBeingSavedError();
+      });
+    for (const version of pending) {
+      if (
+        recording.purpose === "dictation" ||
+        (input.subjectId !== recording.ownerSubjectId &&
+          input.subjectId !== version.requestedBySubjectId)
+      ) {
+        throw new RecordingConflictError(
+          "A transcript for this recording is already being made",
+          "transcript_pending",
+        );
+      }
+      // Charged or about to be: replacing it would throw a paid transcript away.
+      if (version.finishingAt) throw transcriptBeingSavedError();
+    }
+    const superseded = await tx
+      .update(schema.recordingTranscriptVersions)
+      .set({
+        state: "failed",
+        errorCode: RECORDING_TRANSCRIPT_SUPERSEDED,
+        processingOwner: null,
+        processingStartedAt: null,
+        completedAt: sql`clock_timestamp()`,
+      })
+      .where(
+        and(
+          eq(schema.recordingTranscriptVersions.workspaceId, input.workspaceId),
+          eq(schema.recordingTranscriptVersions.recordingId, input.recordingId),
+          inArray(schema.recordingTranscriptVersions.state, ["queued", "processing"]),
+        ),
+      )
+      .returning();
+    for (const replaced of superseded) {
+      await deletePieceResults(tx, input.workspaceId, replaced.id);
+      await insertEvent(tx, recording, "recording.transcript.failed", {
+        versionId: replaced.id,
+        versionNumber: replaced.versionNumber,
+        providerId: replaced.providerId,
+        model: replaced.model,
+        errorCode: replaced.errorCode,
+      });
     }
     const [last] = await tx
       .select({ versionNumber: schema.recordingTranscriptVersions.versionNumber })
@@ -2481,6 +2577,237 @@ export async function createRecordingTranscriptVersion(
         );
     }
     return recordingTranscriptVersionView(version!);
+  });
+}
+
+/** A transcript is just being charged and saved, so it can't be replaced. */
+function transcriptBeingSavedError(): RecordingConflictError {
+  return new RecordingConflictError(
+    "The transcript being made is just being saved; try again in a moment",
+    "transcript_pending",
+  );
+}
+
+/**
+ * Marks a version as being charged and saved, if this owner still holds its
+ * lease; false when a newer version replaced it. From then on it is never
+ * replaced, so a version that is charged is also kept.
+ */
+export async function beginRecordingTranscriptFinish(
+  db: Database,
+  input: RecordingActor & { versionId: string; processingOwner: string },
+): Promise<boolean> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const marked = await tx
+      .update(schema.recordingTranscriptVersions)
+      .set({ finishingAt: sql`clock_timestamp()` })
+      .where(
+        and(
+          eq(schema.recordingTranscriptVersions.workspaceId, input.workspaceId),
+          eq(schema.recordingTranscriptVersions.id, input.versionId),
+          eq(schema.recordingTranscriptVersions.state, "processing"),
+          eq(schema.recordingTranscriptVersions.processingOwner, input.processingOwner),
+        ),
+      )
+      .returning({ id: schema.recordingTranscriptVersions.id });
+    return marked.length > 0;
+  });
+}
+
+/** Refuses transcribing a meeting imported as text again: it has no audio. */
+export function importedRecordingNoAudioError(): RecordingConflictError {
+  return new RecordingConflictError(
+    "This meeting was imported as text, so it has no audio to transcribe again.",
+    "no_audio",
+  );
+}
+
+/** Whether a meeting was imported as text: its transcript is an import, and it has no audio. */
+async function recordingWasImported(tx: Database, recording: RecordingRow): Promise<boolean> {
+  const [imported] = await tx
+    .select({ id: schema.recordingTranscriptVersions.id })
+    .from(schema.recordingTranscriptVersions)
+    .where(
+      and(
+        eq(schema.recordingTranscriptVersions.workspaceId, recording.workspaceId),
+        eq(schema.recordingTranscriptVersions.recordingId, recording.id),
+        eq(schema.recordingTranscriptVersions.providerId, RECORDING_IMPORT_PROVIDER_ID),
+        eq(schema.recordingTranscriptVersions.model, RECORDING_IMPORT_MODEL),
+      ),
+    )
+    .limit(1);
+  return imported !== undefined;
+}
+
+export type ImportRecordingTranscriptInput = RecordingActor & {
+  accountId: string;
+  recordingId: string;
+  /** The id of the meeting's one transcript version. */
+  versionId: string;
+  /** Without one the meeting is named after when it started. */
+  title?: string | undefined;
+  startedAt?: Date | undefined;
+  visibility: RecordingVisibility;
+  externalRef?: string | undefined;
+  metadata?: Record<string, unknown> | undefined;
+  language?: string | undefined;
+  /** In start order, each with its end (importedRecordingTranscriptSegments). */
+  segments: readonly ImportedRecordingTranscriptSegment[];
+};
+
+/**
+ * Make a meeting from a transcript that already exists, in one transaction:
+ * a ready meeting with no tracks, one complete current transcript version
+ * marked as imported, its segments, one speaker per distinct name (named as
+ * given, as a person would), and `recording.started` and
+ * `recording.transcript.ready`. Importing the same id again returns it
+ * unchanged; an id another recording uses is a conflict.
+ */
+export async function importRecordingTranscript(
+  db: Database,
+  input: ImportRecordingTranscriptInput,
+): Promise<{ recording: Recording; version: RecordingTranscriptVersion; created: boolean }> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const startedAt = input.startedAt ?? new Date();
+    const durationMilliseconds = input.segments.reduce(
+      (longest, segment) => Math.max(longest, segment.endMilliseconds),
+      0,
+    );
+    const options = input.language ? { language: input.language } : {};
+    const inserted = await tx
+      .insert(schema.recordings)
+      .values({
+        id: input.recordingId,
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        ownerSubjectId: input.subjectId,
+        purpose: "meeting",
+        visibility: toVisibility(input.visibility),
+        title: input.title ?? defaultTitle(startedAt),
+        titleSource: input.title === undefined ? "default" : "person",
+        state: "ready",
+        startedAt,
+        captureEndedAt: new Date(startedAt.getTime() + durationMilliseconds),
+        durationMilliseconds,
+        externalRef: input.externalRef ?? null,
+        metadata: input.metadata ?? {},
+        transcription: options,
+      })
+      .onConflictDoNothing({ target: schema.recordings.id })
+      .returning();
+    const created = inserted.length > 0;
+    if (created) {
+      const recording = inserted[0]!;
+      const labels = new Map<string, string>();
+      const segments = input.segments.map((segment) => {
+        let speakerLabel: string | null = null;
+        if (segment.speaker) {
+          speakerLabel =
+            labels.get(segment.speaker) ?? recordingImportedSpeakerLabel(labels.size + 1);
+          labels.set(segment.speaker, speakerLabel);
+        }
+        return {
+          startMilliseconds: segment.startMilliseconds,
+          endMilliseconds: segment.endMilliseconds,
+          trackNumber: null,
+          speakerLabel,
+          text: segment.text,
+        };
+      });
+      const languages = input.language ? [input.language] : [];
+      const [version] = await tx
+        .insert(schema.recordingTranscriptVersions)
+        .values({
+          id: input.versionId,
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          recordingId: recording.id,
+          versionNumber: 1,
+          providerId: RECORDING_IMPORT_PROVIDER_ID,
+          model: RECORDING_IMPORT_MODEL,
+          options,
+          state: "complete",
+          isCurrent: true,
+          languages,
+          diarized: false,
+          diarization: "none",
+          audioMilliseconds: durationMilliseconds,
+          segmentCount: segments.length,
+          costUsdMicros: null,
+          requestedBySubjectId: input.subjectId,
+          completedAt: sql`clock_timestamp()`,
+        })
+        .returning();
+      await insertTranscriptSegments(tx, recording, version!.id, segments);
+      // In batches, like the segments: every segment may name its own speaker.
+      const named = [...labels];
+      for (let offset = 0; offset < named.length; offset += 500) {
+        await tx.insert(schema.recordingSpeakerAssignments).values(
+          named.slice(offset, offset + 500).map(([displayName, speakerLabel]) => ({
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            recordingId: recording.id,
+            versionId: version!.id,
+            speakerLabel,
+            personId: null,
+            displayName,
+            source: "confirmed" as const,
+            assignedBySubjectId: input.subjectId,
+          })),
+        );
+      }
+      await insertEvent(tx, recording, "recording.started", {
+        startedAt: startedAt.toISOString(),
+        trackCount: 0,
+      });
+      // Finished as soon as it starts, so whatever waits for a meeting to end
+      // treats an imported one like a recorded one.
+      await insertEvent(tx, recording, "recording.finished", {
+        durationMilliseconds,
+        versionId: version!.id,
+      });
+      await insertEvent(tx, recording, "recording.transcript.ready", {
+        versionId: version!.id,
+        versionNumber: version!.versionNumber,
+        providerId: version!.providerId,
+        model: version!.model,
+        segmentCount: segments.length,
+        languages,
+        previousVersionId: null,
+      });
+    }
+    const [row] = await tx
+      .select()
+      .from(schema.recordings)
+      .where(
+        and(
+          eq(schema.recordings.workspaceId, input.workspaceId),
+          eq(schema.recordings.id, input.recordingId),
+        ),
+      );
+    // A reused id that belongs to another workspace or person is invisible here.
+    if (!row || row.ownerSubjectId !== input.subjectId || row.state === "deleting") {
+      throw new RecordingConflictError("This recording id is already used", "recording_id_taken");
+    }
+    const [recording] = await loadViews(tx, input.workspaceId, [row]);
+    const [version] = await tx
+      .select()
+      .from(schema.recordingTranscriptVersions)
+      .where(
+        and(
+          eq(schema.recordingTranscriptVersions.workspaceId, input.workspaceId),
+          eq(schema.recordingTranscriptVersions.recordingId, row.id),
+          eq(schema.recordingTranscriptVersions.versionNumber, 1),
+        ),
+      );
+    // The id is a recorded meeting's or a dictation's, not an imported one.
+    if (row.purpose !== "meeting" || !version || !recordingTranscriptImported(version)) {
+      throw new RecordingConflictError(
+        "This recording id is already used by a recording that wasn't imported",
+        "recording_id_taken",
+      );
+    }
+    return { recording: recording!, version: recordingTranscriptVersionView(version), created };
   });
 }
 
@@ -2642,6 +2969,35 @@ export type CompletedRecordingSegment = {
 /** Labels that name a whole track ("track-0") mean the same speaker in every version. */
 export function isTrackSpeakerLabel(label: string): boolean {
   return /^track-[0-7]$/u.test(label);
+}
+
+/** Store a version's segments, already in start order, numbered from 0. */
+async function insertTranscriptSegments(
+  tx: Database,
+  recording: RecordingRow,
+  versionId: string,
+  ordered: readonly CompletedRecordingSegment[],
+): Promise<void> {
+  for (let offset = 0; offset < ordered.length; offset += 500) {
+    await tx.insert(schema.recordingTranscriptSegments).values(
+      ordered.slice(offset, offset + 500).map((segment, index) => ({
+        accountId: recording.accountId,
+        workspaceId: recording.workspaceId,
+        recordingId: recording.id,
+        versionId,
+        segmentIndex: offset + index,
+        startMilliseconds: Math.max(0, Math.round(segment.startMilliseconds)),
+        endMilliseconds: Math.max(
+          Math.round(segment.startMilliseconds),
+          Math.round(segment.endMilliseconds),
+        ),
+        trackNumber: segment.trackNumber,
+        speakerLabel: segment.speakerLabel,
+        text: segment.text,
+        words: segment.words ?? null,
+      })),
+    );
+  }
 }
 
 /**
@@ -2941,26 +3297,7 @@ export async function completeRecordingTranscriptVersion(
         left.startMilliseconds - right.startMilliseconds ||
         (left.trackNumber ?? 0) - (right.trackNumber ?? 0),
     );
-    for (let offset = 0; offset < ordered.length; offset += 500) {
-      await tx.insert(schema.recordingTranscriptSegments).values(
-        ordered.slice(offset, offset + 500).map((segment, index) => ({
-          accountId: recording.accountId,
-          workspaceId: input.workspaceId,
-          recordingId: recording.id,
-          versionId: version.id,
-          segmentIndex: offset + index,
-          startMilliseconds: Math.max(0, Math.round(segment.startMilliseconds)),
-          endMilliseconds: Math.max(
-            Math.round(segment.startMilliseconds),
-            Math.round(segment.endMilliseconds),
-          ),
-          trackNumber: segment.trackNumber,
-          speakerLabel: segment.speakerLabel,
-          text: segment.text,
-          words: segment.words ?? null,
-        })),
-      );
-    }
+    await insertTranscriptSegments(tx, recording, version.id, ordered);
     const [previous] = await tx
       .select({ id: schema.recordingTranscriptVersions.id })
       .from(schema.recordingTranscriptVersions)
@@ -3195,6 +3532,31 @@ export type RecordingTranscriptPieceResult = {
   requestKey: string;
   result: Record<string, unknown>;
 };
+
+/**
+ * Whether this owner still holds a version's lease: it is processing and
+ * nobody replaced it. A worker that lost it stops instead of paying for
+ * pieces it can never save.
+ */
+export async function recordingTranscriptVersionLeaseHeld(
+  db: Database,
+  input: RecordingActor & { versionId: string; processingOwner: string },
+): Promise<boolean> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [held] = await tx
+      .select({ id: schema.recordingTranscriptVersions.id })
+      .from(schema.recordingTranscriptVersions)
+      .where(
+        and(
+          eq(schema.recordingTranscriptVersions.workspaceId, input.workspaceId),
+          eq(schema.recordingTranscriptVersions.id, input.versionId),
+          eq(schema.recordingTranscriptVersions.state, "processing"),
+          eq(schema.recordingTranscriptVersions.processingOwner, input.processingOwner),
+        ),
+      );
+    return held !== undefined;
+  });
+}
 
 /**
  * The pieces a version's earlier attempts already got back, so a retry
@@ -3946,6 +4308,64 @@ export const MEETING_SUMMARY_POLICY_ROLE = "meeting_summary";
 export const MEETING_SUMMARY_RECORDING_METADATA_KEY = "meetingSummaryRecordingId";
 export const MEETING_SUMMARY_TOOLS = ["meeting_read", "meeting_notes_save"] as const;
 
+/** Session states in which a summary chat is still on its way to writing the notes. */
+const SUMMARY_WRITING_STATUSES = new Set(["queued", "running", "recovering", "waiting_capacity"]);
+const SUMMARY_FAILED_STATUSES = new Set(["failed", "cancelled"]);
+
+/**
+ * What the built-in summary is doing for a meeting, for its page: whether the
+ * workspace writes notes automatically, and the newest summary chat of this
+ * meeting the reader can see, with whether it is still writing, has finished
+ * or failed. A finished chat may have written nothing (it found nothing worth
+ * noting). Read only for the meeting's page; agents read notes, not this.
+ */
+export async function meetingSummaryStatus(
+  db: Database,
+  input: RecordingActor & { recordingId: string },
+): Promise<RecordingNotesSummary> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [workspace] = await tx
+      .select({ settings: schema.workspaces.settings })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, input.workspaceId));
+    const settings = workspace?.settings as { recordings?: { autoSummary?: unknown } } | undefined;
+    const [session] = await tx
+      .select({
+        id: schema.sessions.id,
+        status: schema.sessions.status,
+        createdAt: schema.sessions.createdAt,
+      })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.createdByKind, "service"),
+          eq(schema.sessions.createdBySubjectId, MEETING_SUMMARY_SUBJECT_ID),
+          eq(schema.sessions.policyRole, MEETING_SUMMARY_POLICY_ROLE),
+          sql`${schema.sessions.metadata} ->> ${MEETING_SUMMARY_RECORDING_METADATA_KEY} = ${input.recordingId}`,
+          isNull(schema.sessions.parentSessionId),
+          isNull(schema.sessions.archivedAt),
+        ),
+      )
+      .orderBy(desc(schema.sessions.createdAt))
+      .limit(1);
+    return {
+      automatic: settings?.recordings?.autoSummary !== false,
+      chat: session
+        ? {
+            sessionId: session.id,
+            state: SUMMARY_WRITING_STATUSES.has(session.status)
+              ? "writing"
+              : SUMMARY_FAILED_STATUSES.has(session.status)
+                ? "failed"
+                : "finished",
+            startedAt: session.createdAt.toISOString(),
+          }
+        : null,
+    };
+  });
+}
+
 /**
  * The built-in summary chats of a meeting that nobody has written in and that
  * are not archived yet. A deleted meeting's summary chat has nothing left to
@@ -4000,14 +4420,17 @@ export type MeetingSummaryCandidate =
     }
   | {
       start: false;
-      reason: "not_a_meeting" | "not_current" | "turned_off" | "has_notes";
+      reason: "not_a_meeting" | "not_current" | "no_speech" | "turned_off" | "has_notes";
     };
 
 /**
  * Whether a just-completed transcript version should start the built-in
  * summary: a meeting (not a dictation or an agent's browser recording) whose
- * shown transcript is this version, in a workspace that has not turned it off
- * (`settings.recordings.autoSummary: false`), with no notes saved yet. It
+ * shown transcript is this version and has something said in it, in a
+ * workspace that has not turned it off (`settings.recordings.autoSummary:
+ * false`), with no notes saved yet. A transcript with no lines (a muted
+ * microphone, or silence) starts nothing: the meeting keeps its default name
+ * and shows that no speech was found, with no notes and no notes chat. It
  * does not guess whether an automation will write notes: whatever saves notes
  * first keeps them, because the summary only saves the first notes.
  *
@@ -4039,7 +4462,10 @@ export async function meetingSummaryCandidate(
       return { start: false, reason: "not_a_meeting" };
     }
     const [version] = await tx
-      .select({ id: schema.recordingTranscriptVersions.id })
+      .select({
+        id: schema.recordingTranscriptVersions.id,
+        segmentCount: schema.recordingTranscriptVersions.segmentCount,
+      })
       .from(schema.recordingTranscriptVersions)
       .where(
         and(
@@ -4051,6 +4477,7 @@ export async function meetingSummaryCandidate(
         ),
       );
     if (!version) return { start: false, reason: "not_current" };
+    if (version.segmentCount === 0) return { start: false, reason: "no_speech" };
     const [workspace] = await tx
       .select({ settings: schema.workspaces.settings })
       .from(schema.workspaces)
@@ -4236,6 +4663,33 @@ export async function listRecordingPeople(
       rows.filter((row) => row.voiceConsent).map((row) => row.id),
     );
     return rows.map((row) => personView(row, learned.get(row.id)));
+  });
+}
+
+/**
+ * The people in the workspace's speaker directory whose name is exactly
+ * `name`, ignoring case, surrounding spaces and runs of spaces. At most two
+ * ids come back: enough to tell one person from namesakes.
+ */
+export async function recordingPeopleNamed(
+  db: Database,
+  input: RecordingActor & { name: string },
+): Promise<string[]> {
+  const name = input.name.replace(/\s+/gu, " ").trim();
+  if (!name) return [];
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const rows = await tx
+      .select({ id: schema.recordingPeople.id })
+      .from(schema.recordingPeople)
+      .where(
+        and(
+          eq(schema.recordingPeople.workspaceId, input.workspaceId),
+          sql`lower(btrim(regexp_replace(${schema.recordingPeople.displayName}, '\\s+', ' ', 'g'))) = lower(${name})`,
+        ),
+      )
+      .orderBy(asc(schema.recordingPeople.id))
+      .limit(2);
+    return rows.map((row) => row.id);
   });
 }
 
@@ -4436,8 +4890,13 @@ export async function listStalledRecordingWork(
 }
 
 export type DueRecordingRetention = {
-  /** audio: delete the audio, keep the transcript. recording: delete the meeting. */
-  kind: "audio" | "recording";
+  /**
+   * audio: delete the audio, keep the transcript. recording: delete the
+   * meeting (or a dictation whose device never came back).
+   * abandoned_capture: a meeting no device has sent audio for in seven days;
+   * end it with the audio that arrived ({@link endAbandonedRecordingCapture}).
+   */
+  kind: "audio" | "recording" | "abandoned_capture";
   accountId: string;
   workspaceId: string;
   recordingId: string;
@@ -4445,15 +4904,16 @@ export type DueRecordingRetention = {
 };
 
 /**
- * Meetings whose workspace retention has passed, across every workspace.
- * Identity only; the caller acts on each as its owner.
+ * Meetings whose workspace retention has passed, and captures no device has
+ * sent audio for in seven days, across every workspace. Identity only; the
+ * caller acts on each as its owner.
  */
 export async function listDueRecordingRetention(
   db: Database,
   limit = 50,
 ): Promise<DueRecordingRetention[]> {
   const rows = await rawRows<{
-    kind: "audio" | "recording";
+    kind: "audio" | "recording" | "abandoned_capture";
     account_id: string;
     workspace_id: string;
     recording_id: string;
@@ -4466,6 +4926,146 @@ export async function listDueRecordingRetention(
     recordingId: row.recording_id,
     ownerSubjectId: row.owner_subject_id,
   }));
+}
+
+/** How long a capture may go without new audio before its device is no longer expected back. */
+export const RECORDING_ABANDONED_CAPTURE_MILLISECONDS = 7 * 24 * 60 * 60 * 1_000;
+
+/** An abandoned meeting that kept some of its audio: its owner can transcribe it. */
+export const RECORDING_CAPTURE_INTERRUPTED = "capture_interrupted";
+/** An abandoned meeting none of whose audio reached the server. */
+export const RECORDING_NO_AUDIO_RECEIVED = "no_audio_received";
+
+/**
+ * End a meeting whose recording device never came back: still capturing, and
+ * no audio for {@link RECORDING_ABANDONED_CAPTURE_MILLISECONDS}. Each track
+ * keeps its uploaded pieces from the first up to the first one missing; the
+ * rest (never uploaded, or after a gap) are dropped. The meeting becomes
+ * `failed` with `capture_interrupted`, or `no_audio_received` when nothing
+ * arrived, and has no transcript until its owner asks for one. Returns the
+ * dropped pieces' object keys to delete, or null when there is nothing to do
+ * (it is no longer capturing, or audio arrived since it was listed).
+ */
+export async function endAbandonedRecordingCapture(
+  db: Database,
+  input: RecordingActor & { recordingId: string; now?: Date },
+): Promise<{ objectKeys: string[]; errorCode: string } | null> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    if (recording.purpose !== "meeting" || recording.state !== "capturing") return null;
+    const quietSince = new Date(
+      (input.now ?? new Date()).getTime() - RECORDING_ABANDONED_CAPTURE_MILLISECONDS,
+    );
+    const chunks = await tx
+      .select({
+        trackNumber: schema.recordingChunks.trackNumber,
+        chunkNumber: schema.recordingChunks.chunkNumber,
+        state: schema.recordingChunks.state,
+        byteLength: schema.recordingChunks.byteLength,
+        startMilliseconds: schema.recordingChunks.startMilliseconds,
+        durationMilliseconds: schema.recordingChunks.durationMilliseconds,
+        objectKey: schema.recordingChunks.objectKey,
+        createdAt: schema.recordingChunks.createdAt,
+        uploadedAt: schema.recordingChunks.uploadedAt,
+      })
+      .from(schema.recordingChunks)
+      .where(
+        and(
+          eq(schema.recordingChunks.workspaceId, input.workspaceId),
+          eq(schema.recordingChunks.recordingId, input.recordingId),
+        ),
+      );
+    const lastActivity = Math.max(
+      recording.startedAt.getTime(),
+      recording.updatedAt.getTime(),
+      ...chunks.map((chunk) =>
+        Math.max(chunk.createdAt.getTime(), chunk.uploadedAt?.getTime() ?? 0),
+      ),
+    );
+    if (lastActivity >= quietSince.getTime()) return null;
+    const tracks = await tx
+      .select({ trackNumber: schema.recordingTracks.trackNumber })
+      .from(schema.recordingTracks)
+      .where(
+        and(
+          eq(schema.recordingTracks.workspaceId, input.workspaceId),
+          eq(schema.recordingTracks.recordingId, input.recordingId),
+        ),
+      );
+    const dropped: typeof chunks = [];
+    let recordingDuration = 0;
+    let kept = 0;
+    for (const track of tracks) {
+      const own = chunks
+        .filter((chunk) => chunk.trackNumber === track.trackNumber)
+        .sort((a, b) => a.chunkNumber - b.chunkNumber);
+      let count = 0;
+      while (own[count]?.chunkNumber === count && own[count]!.state === "uploaded") count += 1;
+      const keep = own.slice(0, count);
+      dropped.push(...own.slice(count));
+      const duration = keep.reduce(
+        (max, chunk) => Math.max(max, chunk.startMilliseconds + chunk.durationMilliseconds),
+        0,
+      );
+      recordingDuration = Math.max(recordingDuration, duration);
+      kept += count;
+      await tx
+        .update(schema.recordingTracks)
+        .set({
+          chunkCount: count,
+          totalBytes: keep.reduce((sum, chunk) => sum + chunk.byteLength, 0),
+          durationMilliseconds: duration,
+        })
+        .where(
+          and(
+            eq(schema.recordingTracks.workspaceId, input.workspaceId),
+            eq(schema.recordingTracks.recordingId, input.recordingId),
+            eq(schema.recordingTracks.trackNumber, track.trackNumber),
+          ),
+        );
+    }
+    for (const chunk of dropped) {
+      await tx
+        .delete(schema.recordingChunks)
+        .where(
+          and(
+            eq(schema.recordingChunks.workspaceId, input.workspaceId),
+            eq(schema.recordingChunks.recordingId, input.recordingId),
+            eq(schema.recordingChunks.trackNumber, chunk.trackNumber),
+            eq(schema.recordingChunks.chunkNumber, chunk.chunkNumber),
+          ),
+        );
+    }
+    await saveUnrecordedStretches(tx, input.workspaceId, input.recordingId);
+    const errorCode = kept > 0 ? RECORDING_CAPTURE_INTERRUPTED : RECORDING_NO_AUDIO_RECEIVED;
+    const [ended] = await tx
+      .update(schema.recordings)
+      .set({
+        state: "failed",
+        captureEndedAt: new Date(recording.startedAt.getTime() + recordingDuration),
+        durationMilliseconds: recordingDuration,
+        errorCode,
+        errorMessage:
+          kept > 0
+            ? "The device recording this meeting stopped sending audio, and the rest never arrived"
+            : "No audio from this meeting reached the server",
+        updatedAt: sql`clock_timestamp()`,
+      })
+      .where(
+        and(
+          eq(schema.recordings.workspaceId, input.workspaceId),
+          eq(schema.recordings.id, input.recordingId),
+        ),
+      )
+      .returning();
+    await insertEvent(tx, ended!, "recording.finished", {
+      durationMilliseconds: recordingDuration,
+      versionId: null,
+      interrupted: true,
+      errorCode,
+    });
+    return { objectKeys: dropped.map((chunk) => chunk.objectKey), errorCode };
+  });
 }
 
 /**
@@ -4590,5 +5190,295 @@ export async function completeRecordingAudioExpiry(
           eq(schema.recordingTracks.recordingId, input.recordingId),
         ),
       );
+  });
+}
+
+// --- Images ------------------------------------------------------------------------------------
+// Images pinned to a moment of a meeting (docs/recordings.md, "Images").
+
+type ImageRow = typeof schema.recordingImages.$inferSelect;
+
+/** A meeting image as the API shows it, before the API adds its short-lived link. */
+export type RecordingImageRecord = Omit<RecordingImage, "url" | "urlExpiresAt"> & {
+  objectKey: string;
+};
+
+function imageView(row: ImageRow): RecordingImageRecord {
+  return {
+    id: row.id,
+    positionMilliseconds: row.positionMilliseconds,
+    capturedAt: row.capturedAt.toISOString(),
+    source: row.source,
+    mimeType: row.mimeType as RecordingImage["mimeType"],
+    byteLength: row.byteLength,
+    width: row.width,
+    height: row.height,
+    context: (row.context as RecordingImageContext | null) ?? null,
+    state: row.state,
+    createdBy: row.createdBySubjectId,
+    createdAt: row.createdAt.toISOString(),
+    objectKey: row.objectKey,
+  };
+}
+
+const IMAGE_EXTENSIONS: Record<RecordingImage["mimeType"], string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+};
+
+/** Where an image's bytes are stored; the hash in the name keeps one id from naming two images. */
+export function recordingImageObjectKey(input: {
+  workspaceId: string;
+  recordingId: string;
+  imageId: string;
+  sha256: string;
+  mimeType: RecordingImage["mimeType"];
+}): string {
+  return `workspaces/${input.workspaceId}/recordings/${input.recordingId}/images/${input.imageId}-${input.sha256}.${IMAGE_EXTENSIONS[input.mimeType]}`;
+}
+
+export const RECORDING_IMAGES_PER_MEETING_MAX = 500;
+
+/**
+ * Reserve an image of a meeting, before its bytes are uploaded. The device
+ * picks the image's id, so asking again returns the same image; asking with
+ * other bytes for the same id is a conflict. Only the person who recorded the
+ * meeting adds images, while it records or afterwards.
+ */
+export async function reserveRecordingImage(
+  db: Database,
+  input: RecordingActor & { recordingId: string; image: CreateRecordingImageRequest },
+): Promise<RecordingImageRecord> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
+    if (recording.purpose !== "meeting") {
+      throw new RecordingConflictError("Only meetings can hold images", "not_a_meeting");
+    }
+    const { image } = input;
+    const [existing] = await tx
+      .select()
+      .from(schema.recordingImages)
+      .where(
+        and(
+          eq(schema.recordingImages.recordingId, input.recordingId),
+          eq(schema.recordingImages.id, image.imageId),
+        ),
+      );
+    if (existing) {
+      if (existing.sha256 !== image.sha256 || existing.byteLength !== image.byteLength) {
+        throw new RecordingConflictError(
+          "This image id is already used for other bytes",
+          "image_changed",
+        );
+      }
+      return imageView(existing);
+    }
+    const [{ count } = { count: 0 }] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(schema.recordingImages)
+      .where(
+        and(
+          eq(schema.recordingImages.workspaceId, input.workspaceId),
+          eq(schema.recordingImages.recordingId, input.recordingId),
+        ),
+      );
+    if (count >= RECORDING_IMAGES_PER_MEETING_MAX) {
+      throw new RecordingConflictError(
+        `A meeting can hold at most ${RECORDING_IMAGES_PER_MEETING_MAX} images`,
+        "too_many_images",
+      );
+    }
+    const [row] = await tx
+      .insert(schema.recordingImages)
+      .values({
+        accountId: recording.accountId,
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        id: image.imageId,
+        positionMilliseconds: image.positionMilliseconds,
+        capturedAt: image.capturedAt ? new Date(image.capturedAt) : sql`clock_timestamp()`,
+        source: image.source,
+        mimeType: image.mimeType,
+        byteLength: image.byteLength,
+        sha256: image.sha256,
+        width: image.width ?? null,
+        height: image.height ?? null,
+        context: image.context ?? null,
+        objectKey: recordingImageObjectKey({
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+          imageId: image.imageId,
+          sha256: image.sha256,
+          mimeType: image.mimeType,
+        }),
+        createdBySubjectId: input.subjectId,
+      })
+      .returning();
+    return imageView(row!);
+  });
+}
+
+/**
+ * One image of a meeting, pending or uploaded; for confirming and deleting
+ * it, so only for the person who recorded the meeting.
+ */
+export async function getRecordingImage(
+  db: Database,
+  input: RecordingActor & { recordingId: string; imageId: string },
+): Promise<RecordingImageRecord> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [recording] = await tx
+      .select({ ownerSubjectId: schema.recordings.ownerSubjectId, state: schema.recordings.state })
+      .from(schema.recordings)
+      .where(
+        and(
+          eq(schema.recordings.workspaceId, input.workspaceId),
+          eq(schema.recordings.id, input.recordingId),
+        ),
+      );
+    if (!recording || recording.state === "deleting") throw new RecordingNotFoundError();
+    if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
+    const [row] = await tx
+      .select()
+      .from(schema.recordingImages)
+      .where(
+        and(
+          eq(schema.recordingImages.workspaceId, input.workspaceId),
+          eq(schema.recordingImages.recordingId, input.recordingId),
+          eq(schema.recordingImages.id, input.imageId),
+        ),
+      );
+    if (!row) throw new RecordingNotFoundError("Image not found");
+    return imageView(row);
+  });
+}
+
+async function imageCount(tx: Database, workspaceId: string, recordingId: string): Promise<number> {
+  const [row] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(schema.recordingImages)
+    .where(
+      and(
+        eq(schema.recordingImages.workspaceId, workspaceId),
+        eq(schema.recordingImages.recordingId, recordingId),
+        eq(schema.recordingImages.state, "uploaded"),
+      ),
+    );
+  return row?.count ?? 0;
+}
+
+/**
+ * The image's bytes are stored (the API checked their size): it now shows
+ * in the meeting. Confirming it again changes nothing.
+ */
+export async function markRecordingImageUploaded(
+  db: Database,
+  input: RecordingActor & { recordingId: string; imageId: string },
+): Promise<RecordingImageRecord> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
+    const [updated] = await tx
+      .update(schema.recordingImages)
+      .set({ state: "uploaded", uploadedAt: sql`clock_timestamp()` })
+      .where(
+        and(
+          eq(schema.recordingImages.workspaceId, input.workspaceId),
+          eq(schema.recordingImages.recordingId, input.recordingId),
+          eq(schema.recordingImages.id, input.imageId),
+          eq(schema.recordingImages.state, "pending"),
+        ),
+      )
+      .returning();
+    if (updated) {
+      await insertEvent(tx, recording, "recording.images.updated", {
+        imageId: input.imageId,
+        imageChange: "added",
+        imageCount: await imageCount(tx, input.workspaceId, input.recordingId),
+      });
+      return imageView(updated);
+    }
+    const [row] = await tx
+      .select()
+      .from(schema.recordingImages)
+      .where(
+        and(
+          eq(schema.recordingImages.workspaceId, input.workspaceId),
+          eq(schema.recordingImages.recordingId, input.recordingId),
+          eq(schema.recordingImages.id, input.imageId),
+        ),
+      );
+    if (!row) throw new RecordingNotFoundError("Image not found");
+    return imageView(row);
+  });
+}
+
+/** A meeting's uploaded images, in the order they appear in the recording. */
+export async function listRecordingImages(
+  db: Database,
+  input: RecordingActor & { recordingId: string },
+): Promise<RecordingImageRecord[]> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [recording] = await tx
+      .select({ state: schema.recordings.state })
+      .from(schema.recordings)
+      .where(
+        and(
+          eq(schema.recordings.workspaceId, input.workspaceId),
+          eq(schema.recordings.id, input.recordingId),
+        ),
+      );
+    if (!recording || recording.state === "deleting") throw new RecordingNotFoundError();
+    const rows = await tx
+      .select()
+      .from(schema.recordingImages)
+      .where(
+        and(
+          eq(schema.recordingImages.workspaceId, input.workspaceId),
+          eq(schema.recordingImages.recordingId, input.recordingId),
+          eq(schema.recordingImages.state, "uploaded"),
+        ),
+      )
+      .orderBy(
+        asc(schema.recordingImages.positionMilliseconds),
+        asc(schema.recordingImages.capturedAt),
+        asc(schema.recordingImages.id),
+      );
+    return rows.map(imageView);
+  });
+}
+
+/**
+ * Remove an image from its meeting, once the caller deleted its bytes
+ * (getRecordingImage names them). False when there was no such image.
+ */
+export async function deleteRecordingImage(
+  db: Database,
+  input: RecordingActor & { recordingId: string; imageId: string },
+): Promise<boolean> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
+    const [deleted] = await tx
+      .delete(schema.recordingImages)
+      .where(
+        and(
+          eq(schema.recordingImages.workspaceId, input.workspaceId),
+          eq(schema.recordingImages.recordingId, input.recordingId),
+          eq(schema.recordingImages.id, input.imageId),
+        ),
+      )
+      .returning({ state: schema.recordingImages.state });
+    if (!deleted) return false;
+    if (deleted.state === "uploaded") {
+      await insertEvent(tx, recording, "recording.images.updated", {
+        imageId: input.imageId,
+        imageChange: "removed",
+        imageCount: await imageCount(tx, input.workspaceId, input.recordingId),
+      });
+    }
+    return true;
   });
 }

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { Settings } from "@opengeni/config";
-import type { Database } from "@opengeni/db";
+import { type Database, decryptEnvironmentValue } from "@opengeni/db";
+import { requireEnvironmentEncryption } from "@opengeni/core";
 import { readSignedState } from "@opengeni/github";
 import { testSettings } from "@opengeni/testing/settings";
 import { isRlsScopeSetup } from "@opengeni/testing/rls-scope-fake";
@@ -31,7 +32,14 @@ function settingsWithClients(clients: Record<string, unknown>): Settings {
 // URL/state unit tests now perform a real policy read. Keep a strict, read-only
 // SQL fixture here; transaction/race behavior is exercised against PostgreSQL in
 // organization-integration-oauth-policy.test.ts, without global module mocks.
+// Full states waiting at rest, as `integration_oauth_pending_states` keeps them.
+const pendingStates: Array<{ id: string; stateEncrypted: string }> = [];
 const policyDb = {
+  insert: () => ({
+    values: async (row: { id: string; stateEncrypted: string }) => {
+      pendingStates.push(row);
+    },
+  }),
   select: () => ({
     from: () => ({ where: () => ({ limit: async () => [{ accountId: startContext.accountId }] }) }),
   }),
@@ -55,6 +63,8 @@ const policyDb = {
     if (text.includes("organization_integration_policies"))
       return [{ policy: { mode: "unrestricted", allowedIntegrationKeys: [], revision: 0 } }];
     if (text.includes("select id from workspaces")) return [{ id: startContext.workspaceId }];
+    // Abandoned sign-ins swept before a new one waits.
+    if (text.startsWith("delete from integration_oauth_pending_states")) return [];
     throw new Error(`Unexpected policy fixture SQL: ${text}`);
   },
 } as unknown as Database;
@@ -108,7 +118,18 @@ describe("startSocialOAuth", () => {
         payload: { provider: "x", ownership: "personal", returnPath: "/social?tab=x" },
       },
     );
-    const payload = readSignedState(result.state, STATE_SECRET) as Record<string, unknown>;
+    // Only a short reference leaves; the full state waits encrypted at rest.
+    const reference = readSignedState(result.state, STATE_SECRET) as Record<string, unknown>;
+    expect(reference).toMatchObject({
+      kind: "social_oauth_reference",
+      accountId: startContext.accountId,
+      workspaceId: startContext.workspaceId,
+    });
+    const stored = pendingStates.find((row) => row.id === reference.id)!;
+    const payload = readSignedState(
+      decryptEnvironmentValue(requireEnvironmentEncryption(settings), stored.stateEncrypted),
+      STATE_SECRET,
+    ) as Record<string, unknown>;
     expect(payload.kind).toBe("social_oauth");
     expect(payload.workspaceId).toBe(startContext.workspaceId);
     expect(payload.provider).toBe("x");

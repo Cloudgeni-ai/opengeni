@@ -1,6 +1,13 @@
 import { compactModelPill } from "@opengeni/react/model-policy";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { NativeMenu, type MenuAction } from "@/native-menu";
+import { NativeMenu, type MenuAction, type MenuComponentRef } from "@/native-menu";
+import {
+  CALL_ACTION,
+  chatHeaderShowsReturnToCall,
+  chatHeaderTitleInset,
+  chatHeaderTitleStatus,
+  chatMenuCallActions,
+} from "@/chat-header";
 import { sessionDisplayTitle } from "@opengeni/react/session-list-model";
 import {
   ADMIN_ACCESS_DURATIONS,
@@ -8,9 +15,10 @@ import {
   endsText,
   type AdminAccessDuration,
 } from "@opengeni/react/session-admin-access-model";
-import { useOpenGeniNativeSession } from "@opengeni/react-native";
+import { useOpenGeniNativeSession, useUnavailableModelReplacement } from "@opengeni/react-native";
 import {
   ComposerPill,
+  fontStyle,
   Icon,
   ModelMark,
   ModelPickerSheet,
@@ -23,15 +31,28 @@ import {
 } from "@opengeni/react-native/timeline";
 import { createWebMarkdownRenderer } from "@opengeni/react-native/timeline/markdown";
 import { createNativePreviewRenderers } from "@opengeni/react-native/timeline/previews";
-import { resolveOpenGeniLinkTarget, type OpenGeniLinkTarget } from "@opengeni/sdk";
-import { desktopAppReturnUrl } from "@opengeni/contracts";
+import {
+  openGeniConsolePath,
+  resolveOpenGeniLinkTarget,
+  type OpenGeniLinkTarget,
+} from "@opengeni/sdk";
+import { desktopAppReturnUrl } from "@opengeni/contracts/desktop-app";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { InteractiveAnswerStore } from "@opengeni/react/interactive-answer-model";
 import * as Haptics from "expo-haptics";
 import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
 import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  cloneElement,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { Alert, Linking, Platform, Pressable, Share, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
@@ -45,7 +66,8 @@ import {
   useOutsideCallPreferences,
 } from "@/call-preferences";
 import { copyText } from "@/clipboard";
-import { markSessionInboxRead, useSessionRepliesMute } from "@/notifications";
+import { markSessionInboxRead, noteChatShown, useSessionRepliesMute } from "@/notifications";
+import { useChatShown } from "@/chat-shown";
 import { useSessionComputeLabel } from "@/compute-label";
 import { useWorkspaceModelCatalog } from "@/model-catalog";
 import { readPendingPrompt, forgetPendingPrompt } from "@/pending-prompt";
@@ -157,6 +179,7 @@ export default function SessionScreen() {
         models={models}
         baseUrl={account?.baseUrl ?? null}
         sessionId={id}
+        subjectId={account?.subjectId ?? null}
         workspaceId={workspaceId}
         focusSequence={focusSequence}
       />
@@ -233,6 +256,8 @@ function LiveSession(props: {
   models: ReturnType<typeof useAccount>["models"];
   baseUrl: string | null;
   sessionId: string;
+  /** The account the chat is open as; the screen remounts when it changes. */
+  subjectId: string | null;
   workspaceId: string;
 }) {
   const t = useOpenGeniText();
@@ -242,24 +267,69 @@ function LiveSession(props: {
     () => inChatConnectOptions(props.baseUrl, props.workspaceId, props.sessionId),
     [props.baseUrl, props.workspaceId, props.sessionId],
   );
-  // Reading the session reads its replies in the inbox, on arrival and on leaving.
-  const { client: inboxClient, sessionId: readSessionId } = props;
+  // Reading the session reads, in the inbox, the replies it has shown: once
+  // its history shows, when it comes back into focus, and on leaving.
+  const { client: inboxClient, sessionId: readSessionId, subjectId: readSubjectId } = props;
+  const [focused, setFocused] = useState(false);
   useFocusEffect(
     useCallback(() => {
-      void markSessionInboxRead(inboxClient, readSessionId);
-      return () => void markSessionInboxRead(inboxClient, readSessionId);
-    }, [inboxClient, readSessionId]),
+      setFocused(true);
+      return () => {
+        setFocused(false);
+        void markSessionInboxRead(inboxClient, readSessionId, readSubjectId);
+      };
+    }, [inboxClient, readSessionId, readSubjectId]),
   );
   useEffect(() => {
     rememberOpenedSession({ workspaceId: props.workspaceId, sessionId: props.sessionId });
   }, [props.workspaceId, props.sessionId]);
+  // How far this chat has been shown: the newest event of a layout the
+  // timeline measured with its newest messages in view, while the person
+  // could see it. Reply and failure notices, inbox replies and the read
+  // marker go only that far; what arrives while the reader looks at older
+  // messages, or the phone is locked, stays unread.
+  const { shownThrough, onNewestInView } = useChatShown(props.sessionId, focused);
   const native = useOpenGeniNativeSession({
     client: props.client,
     sessionId: props.sessionId,
     workspaceId: props.workspaceId,
+    // Messages written without a connection wait here and go out when it is
+    // back; `PendingSends` in the root layout sends those of closed chats.
+    offlineSendQueue: true,
+    // A reply that arrives while the reader is scrolled up, or this screen is
+    // covered, stays unread, so its push still goes out.
+    readThrough: focused && shownThrough > 0 ? shownThrough : null,
   });
   // Send, Steer and answers to the agent wait for the person's AI provider permission.
   const controller = useAiConsentGatedSession(native);
+  const newestEvent = useMemo(
+    () =>
+      native.events.reduce(
+        (newest, event) =>
+          event.sessionId === props.sessionId ? Math.max(newest, event.sequence) : newest,
+        0,
+      ),
+    [native.events, props.sessionId],
+  );
+  const shownKey = useRef({}).current;
+  useEffect(() => {
+    noteChatShown(
+      shownKey,
+      props.sessionId,
+      props.subjectId,
+      shownThrough > 0 ? shownThrough : null,
+    );
+  }, [props.sessionId, props.subjectId, shownKey, shownThrough]);
+  useEffect(
+    () => () => noteChatShown(shownKey, props.sessionId, props.subjectId, null),
+    [props.sessionId, props.subjectId, shownKey],
+  );
+  const historyShown = shownThrough > 0;
+  useEffect(() => {
+    if (focused && historyShown) {
+      void markSessionInboxRead(inboxClient, readSessionId, readSubjectId);
+    }
+  }, [focused, historyShown, inboxClient, readSessionId, readSubjectId]);
   const session = controller.session.session;
   // The lists underneath follow this chat's row while it is open, so going back
   // shows them already in order rather than reordering under the next tap.
@@ -270,11 +340,11 @@ function LiveSession(props: {
     () => ({ client: props.client, workspaceId: props.workspaceId, sessionId: props.sessionId }),
     [props.client, props.workspaceId, props.sessionId],
   );
-  const { account } = useAccount();
+  const { account, workspaceId: appWorkspaceId } = useAccount();
   const webBaseUrl = account?.baseUrl ?? null;
   // Agent images and previews resolve through this workspace; artifacts and Sites open in the app.
   const renderMarkdown = useMemo(() => {
-    const openResolvedLink = (target: OpenGeniLinkTarget) => {
+    const openResolvedLink = (target: OpenGeniLinkTarget, title?: string) => {
       // Another chat opens here in the app, in the workspace the link names (or this one).
       if (target.kind === "session") {
         router.push(
@@ -282,15 +352,25 @@ function LiveSession(props: {
         );
         return;
       }
-      // Artifacts, Sites and files open in the app's viewer.
+      // A meeting opens on the meeting screen, which shows the app's workspace;
+      // a chat from another workspace opens it on the web, in that workspace.
+      if (target.kind === "meeting") {
+        const workspace = target.workspaceId ?? props.workspaceId;
+        const path = openGeniConsolePath(target, workspace);
+        if (workspace === appWorkspaceId) router.push(`/meeting/${target.recordingId}`);
+        else if (webBaseUrl && path) openOnWeb(webBaseUrl, path);
+        return;
+      }
+      // Artifacts, Sites and files open in the app's viewer, titled by the
+      // card's name (a retained file's record has none).
       const viewer = viewerParamsForLink(target, props.workspaceId);
-      if (viewer) router.push(viewerPath({ ...viewer, from: props.sessionId }));
+      if (viewer) router.push(viewerPath({ ...viewer, from: props.sessionId, title }));
     };
-    const openLink = (target: OpenGeniLinkTarget) => {
+    const openLink = (target: OpenGeniLinkTarget, title?: string) => {
       void resolveOpenGeniLinkTarget(props.client, target, props.workspaceId, {
         sessionId: props.sessionId,
       })
-        .then(openResolvedLink)
+        .then((resolved) => openResolvedLink(resolved, title))
         .catch((error: unknown) =>
           Alert.alert(
             t("markdown.openArtifact"),
@@ -305,7 +385,7 @@ function LiveSession(props: {
         return false;
       },
       onCopy: (text) => void copyText(text),
-      onOpenGeniLink: openLink,
+      onOpenGeniLink: (target) => openLink(target),
       // An artifact linked on its own line is a card that opens it.
       renderOpenGeniLink: ({ target, children }) =>
         viewerParamsForLink(target, props.workspaceId) ? (
@@ -313,7 +393,7 @@ function LiveSession(props: {
             client={props.client}
             workspaceId={props.workspaceId}
             target={target}
-            onOpen={() => openLink(target)}
+            onOpen={(title) => openLink(target, title)}
           >
             {children}
           </ArtifactLinkCard>
@@ -321,10 +401,10 @@ function LiveSession(props: {
       ...createNativePreviewRenderers(t, {
         client: props.client,
         workspaceId: props.workspaceId,
-        onOpenLink: openLink,
+        onOpenLink: (target) => openLink(target),
       }),
     });
-  }, [props.client, props.workspaceId, props.sessionId, t]);
+  }, [props.client, props.workspaceId, props.sessionId, t, appWorkspaceId, webBaseUrl]);
   const catalog = useWorkspaceModelCatalog(props.workspaceId);
   const computeLabel = useSessionComputeLabel(props.workspaceId, props.sessionId);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -335,6 +415,17 @@ function LiveSession(props: {
     value: composer.value,
     setValue: composer.setValue,
     scope: props.sessionId,
+  });
+  // A chat on a model this workspace no longer offers moves its next message
+  // to the model a new turn would run on, as on web. A failed chat keeps its
+  // model until the person chooses: Retry re-runs it with the composer's.
+  useUnavailableModelReplacement({
+    composer,
+    models: catalog.models,
+    rows: catalog.rows,
+    defaultSelection: catalog.defaultSelection,
+    error: catalog.error,
+    enabled: controller.sessionStatus !== "failed",
   });
   const policy = composer.policy ?? null;
   const model = policy?.model ?? session?.model ?? null;
@@ -348,13 +439,11 @@ function LiveSession(props: {
     if (controller.initialHistoryReady)
       forgetPendingPrompt(props.client, props.workspaceId, props.sessionId);
   }, [controller.initialHistoryReady, props.client, props.workspaceId, props.sessionId]);
-  // A session the runtime could not start reads as stuck, never "Waiting on you".
-  const status = controller.displayStatus;
-  // Archiving stops (and so pauses) a chat's work: it reads as archived, not paused.
-  const paused = !controller.archived && controller.queue.effectiveControl?.state === "paused";
-  // Web header: the status badge beside the title (a paused workstream says so).
   const refreshSession = controller.session.refresh;
   const title = session ? sessionDisplayTitle(session) : "";
+  // A sub-agent chat says which chat it belongs to and leads back there, as
+  // the web header does; it may have been opened straight from search.
+  const parent = controller.lineage.lineage?.ancestors.at(-1) ?? null;
   // The agent's (or the chat's own) avatar beside the title, as on the web header.
   const identity = useNativeSessionIdentity(session, props.client);
   const agentCall = useAgentCall();
@@ -427,41 +516,51 @@ function LiveSession(props: {
       <AppThemeProvider>
         <SessionHeaderTitle
           title={title}
-          status={paused ? "queued" : status}
-          statusLabel={paused ? "Paused" : undefined}
+          // No run status in a chat header: the chat list, the conversation
+          // and the composer already show whether it's working.
+          status={chatHeaderTitleStatus()}
           fullAccess={fullAccessOn}
           avatar={identity.avatar}
           agentName={identity.agentName}
+          // One trailing button (the menu) leaves the title the room a back
+          // button takes; on a call the green call button joins it.
+          // react-native-screens re-lays out the bar when this width changes.
+          sideInset={chatHeaderTitleInset(onCall)}
         />
       </AppThemeProvider>
     ),
-    [fullAccessOn, identity, paused, status, title],
+    [fullAccessOn, identity, onCall, title],
   );
+  const chatMenu = useRef<MenuComponentRef>(null);
   const headerRight = useCallback(
     () =>
       session ? (
         <AppThemeProvider>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={onCall ? "Return to call" : "Call this session"}
-              hitSlop={8}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                agentCall.callSession(props.sessionId, workspaceId);
-              }}
-              style={({ pressed }) => ({
-                width: 36,
-                height: 36,
-                borderRadius: 18,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: pressed ? 0.6 : 1,
-                backgroundColor: onCall ? "#34C759" : "transparent",
-              })}
-            >
-              <Icon name="phone" size={20} color={onCall ? "#FFFFFF" : theme.colors.fg} />
-            </Pressable>
+            {/* The empty composer's call button starts a call; the header only
+                offers the way back while this chat is on one. */}
+            {chatHeaderShowsReturnToCall(onCall) ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Return to call"
+                hitSlop={8}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  agentCall.callSession(props.sessionId, workspaceId);
+                }}
+                style={({ pressed }) => ({
+                  width: 36,
+                  height: 36,
+                  borderRadius: 18,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  opacity: pressed ? 0.6 : 1,
+                  backgroundColor: "#34C759",
+                })}
+              >
+                <Icon name="phone" size={20} color="#FFFFFF" />
+              </Pressable>
+            ) : null}
             <SessionActionsButton
               session={session}
               client={props.client}
@@ -469,7 +568,12 @@ function LiveSession(props: {
               onActionFeedback={() => void Haptics.selectionAsync()}
               renderMenu={({ actions, trigger }) => (
                 <NativeMenu
+                  ref={chatMenu}
                   actions={[
+                    ...chatMenuCallActions(onCall).map((action) => ({
+                      ...action,
+                      image: action.image as MenuAction["image"],
+                    })),
                     ...(webBaseUrl
                       ? [
                           {
@@ -524,6 +628,11 @@ function LiveSession(props: {
                     })),
                   ]}
                   onPressAction={({ nativeEvent }) => {
+                    if (nativeEvent.event === CALL_ACTION) {
+                      void Haptics.selectionAsync();
+                      agentCall.callSession(props.sessionId, workspaceId);
+                      return;
+                    }
                     if (nativeEvent.event === OPEN_ON_WEB_ACTION) {
                       if (webBaseUrl)
                         openOnWeb(webBaseUrl, webPaths.session(workspaceId, props.sessionId));
@@ -584,7 +693,21 @@ function LiveSession(props: {
                     actions.find((action) => action.key === nativeEvent.event)?.onPress();
                   }}
                 >
-                  {trigger}
+                  {Platform.OS === "android" && isValidElement(trigger) ? (
+                    // Android's menu trigger takes touches but not keyboard focus, so
+                    // the button that takes focus also opens the menu.
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("native.timeline.messages.chatActions")}
+                      onPress={() => chatMenu.current?.show()}
+                    >
+                      {cloneElement(trigger as ReactElement<{ accessible?: boolean }>, {
+                        accessible: false,
+                      })}
+                    </Pressable>
+                  ) : (
+                    trigger
+                  )}
                 </NativeMenu>
               )}
             />
@@ -603,8 +726,8 @@ function LiveSession(props: {
       refreshSession,
       repliesMute,
       session,
+      t,
       takesCalls,
-      theme.colors.fg,
       title,
       voiceCommand,
       webBaseUrl,
@@ -634,14 +757,25 @@ function LiveSession(props: {
       />
       <NativeSessionScreen
         controller={controller}
+        followOwnSend={false}
         pendingPrompt={pendingPrompt}
         focusSequence={props.focusSequence}
+        throughSequence={newestEvent}
+        onNewestInView={onNewestInView}
         client={props.client}
         models={props.models}
         renderMarkdown={renderMarkdown}
         answerStore={answerStore}
         onCopy={(text) => void copyText(text)}
         onOpenSession={(sessionId) => router.push(`/session/${sessionId}`)}
+        topBar={
+          parent ? (
+            <ParentChatLink
+              title={sessionDisplayTitle(parent)}
+              onPress={() => router.push(appSessionPath(parent.id, workspaceId, null))}
+            />
+          ) : undefined
+        }
         bottomInset={insets.bottom}
         inChatConnect={inChatConnect}
         computeLabel={computeLabel}
@@ -703,5 +837,47 @@ function LiveSession(props: {
         />
       ) : null}
     </>
+  );
+}
+
+/** The chat a sub-agent chat belongs to, above its timeline: a tap opens it. */
+function ParentChatLink(props: { title: string; onPress: () => void }) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={`Back to ${props.title}`}
+      onPress={props.onPress}
+      hitSlop={{ top: 6, bottom: 6 }}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        alignSelf: "flex-start",
+        gap: 4,
+        maxWidth: "100%",
+        marginHorizontal: 12,
+        marginTop: 4,
+        marginBottom: 2,
+        paddingHorizontal: 6,
+        paddingVertical: 4,
+        borderRadius: theme.radius.sm,
+        backgroundColor: pressed ? c.hover : "transparent",
+      })}
+    >
+      <Icon scaleWithText name="chevron-left" size={12} color={c["fg-muted"]} />
+      <Text
+        numberOfLines={1}
+        style={{
+          ...fontStyle(theme),
+          flexShrink: 1,
+          fontSize: 12,
+          lineHeight: 16,
+          color: c["fg-muted"],
+        }}
+      >
+        {props.title}
+      </Text>
+    </Pressable>
   );
 }

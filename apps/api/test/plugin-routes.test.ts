@@ -357,6 +357,104 @@ async function install(url: string, previewed: PluginPreview, idempotencyKey: st
   return response;
 }
 
+describe("Plugin Skill components with public Skill sources turned off", () => {
+  test("a Plugin with a Skill component is refused without reading its source; one without still previews", async () => {
+    if (!available || !client) return;
+    const sourceReads: string[] = [];
+    const recording: GitHubSkillSourceClient = {
+      resolveCommit: async (owner, repository) => {
+        sourceReads.push(`commit:${owner}/${repository}`);
+        return skillCommit;
+      },
+      listTree: async () => {
+        sourceReads.push("tree");
+        return [];
+      },
+      readBlob: async () => {
+        sourceReads.push("blob");
+        return new Uint8Array();
+      },
+    };
+    const off = new Hono();
+    registerPluginRoutes(
+      off,
+      {
+        db: client.db,
+        settings: testSettings({
+          productAccessMode: "managed",
+          delegationSecret: DELEGATION_SECRET,
+          publicSkillSourcesEnabled: false,
+          mcpServers: [
+            {
+              id: "docs_mcp",
+              name: "Docs MCP",
+              url: "https://docs.example.com/mcp",
+              allowedTools: ["search", "read"],
+              cacheToolsList: true,
+              requireApproval: false,
+            },
+          ],
+        }),
+      } as ApiRouteDeps,
+      {
+        github: recording,
+        fetchImpl: async (input) => {
+          const url = String(input);
+          if (url === "https://127.0.0.1/plugin-skill.json") {
+            return Response.json(sharedSkillPlugin("example/plugin-skill-off"));
+          }
+          if (url === "https://127.0.0.1/plugin-mcp.json") {
+            return Response.json(mcpOnlyPlugin("example/plugin-mcp-off", "docs_mcp"));
+          }
+          // A component that fails on its own (an MCP server this deployment
+          // does not configure) before or after the Skill.
+          const unconfigured = mcpOnlyPlugin("example/plugin-order-off", "missing_mcp")
+            .components[0]!;
+          const skill = sharedSkillPlugin("example/plugin-order-off").components[0]!;
+          if (url === "https://127.0.0.1/plugin-mcp-then-skill.json") {
+            return Response.json({
+              ...sharedSkillPlugin("example/plugin-mcp-then-skill-off"),
+              components: [unconfigured, skill],
+            });
+          }
+          if (url === "https://127.0.0.1/plugin-skill-then-mcp.json") {
+            return Response.json({
+              ...sharedSkillPlugin("example/plugin-skill-then-mcp-off"),
+              components: [skill, unconfigured],
+            });
+          }
+          return new Response(null, { status: 404 });
+        },
+      },
+    );
+    const previewOff = async (url: string) =>
+      await off.request(`http://x/v1/workspaces/${workspaceId}/plugins/preview`, {
+        method: "POST",
+        headers: { authorization: await authorization(), "content-type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+    const refused = await previewOff("https://127.0.0.1/plugin-skill.json");
+    expect(refused.status).toBe(404);
+    expect(await refused.text()).toContain(
+      "Public Skill search and import are turned off on this deployment",
+    );
+    expect(sourceReads).toEqual([]);
+    expect((await previewOff("https://127.0.0.1/plugin-mcp.json")).status).toBe(200);
+    // The same answer whichever component comes first.
+    for (const url of [
+      "https://127.0.0.1/plugin-mcp-then-skill.json",
+      "https://127.0.0.1/plugin-skill-then-mcp.json",
+    ]) {
+      const response = await previewOff(url);
+      expect(response.status).toBe(404);
+      expect(await response.text()).toContain(
+        "Public Skill search and import are turned off on this deployment",
+      );
+    }
+    expect(sourceReads).toEqual([]);
+  }, 60_000);
+});
+
 describe("Plugin routes", () => {
   test("rolls back when another subject makes a private Skill visible after token comparison", async () => {
     if (!available || !shared) return;
