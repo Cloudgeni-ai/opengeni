@@ -121,6 +121,8 @@ function toolName(tool: Tool | ModelRequest["tools"][number]): string {
 
 type FixtureOptions = {
   agent?: ResolvedAgentConfig | null;
+  /** The activity's cancellation signal, as Temporal hands it to the turn. */
+  cancellationSignal?: AbortSignal;
   humanRecipient?: boolean;
   /** The product server is listed eagerly with lazy tool search on: the embedding profile. */
   eagerProduct?: boolean;
@@ -554,6 +556,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       codeSearchEnabled: false,
       throwIfWorkerShuttingDown: () => {},
       throwIfTurnCancelled: () => {},
+      ...(options.cancellationSignal ? { cancellationSignal: options.cancellationSignal } : {}),
     } as PrepareTurnToolRuntimeDeps);
     preparationPhase = "agent-build";
     const built = await buildTurnAgent({
@@ -718,6 +721,15 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
     mcp.close();
   }
 }
+
+test("tool preparation knows the turn's cancellation, so a connect it ends is not a failure", async () => {
+  const cancellation = new AbortController();
+  const captured = await captureWorkerRequest({
+    cancellationSignal: cancellation.signal,
+    builtins: false,
+  });
+  expect(captured.preparation.cancellationSignal).toBe(cancellation.signal);
+});
 
 test.each(["accepted", "initial", "spoof", "none"] as const)(
   "worker tool environment signs only trusted %s setup provenance",
