@@ -1,0 +1,15 @@
+---
+"@opengeni/api-router": minor
+"@opengeni/contracts": minor
+"@opengeni/core": patch
+"@opengeni/db": minor
+"@opengeni/react": minor
+"@opengeni/sdk": minor
+"@opengeni/worker-bundle": patch
+---
+
+An agent's repositories can be turned off without removing them. On the agent page, every row under When it works and Repositories now has the same switch in the same place, and removing an entry for good is in the row's ⋯ menu instead of a trash button beside it.
+
+- `enabled` on an agent's repositories (`AgentRepository`, `AgentRepositoryInput`). Absent means on, so existing agents need no migration. A repository that is off stays on the agent, but no new chat or run opens it and its GitHub triggers don't start for events about it; with every one off they start for none. Turning one back on restores it.
+- `PATCH /agents/:id` with `repositories` takes `enabled` per repository; an item that omits it keeps the state the agent has (a new one is on), so older clients don't turn repositories back on. Turning one on or off is not adding one and needs no GitHub access.
+- Turning on an automation of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on.

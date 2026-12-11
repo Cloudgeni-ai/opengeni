@@ -405,8 +405,8 @@ test("ready: Turn on adds it, turns on its trigger, says hello and suggests a fi
   expect(client.createAgentFromTemplate).toHaveBeenCalledWith("workspace-a", "dependency-updater", {
     editAccess: "everyone",
     repositories: [
-      { githubRepositoryId: 2, githubInstallationId: 9, fullName: "acme/web" },
-      { githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api" },
+      { githubRepositoryId: 2, githubInstallationId: 9, fullName: "acme/web", enabled: true },
+      { githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api", enabled: true },
     ],
   });
   expect(addTrigger).toHaveBeenCalledTimes(1);

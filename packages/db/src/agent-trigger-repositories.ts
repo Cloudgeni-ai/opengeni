@@ -6,8 +6,12 @@
  * events about one of them. A trigger that names its own keeps them, and an
  * agent with no repositories keeps starting in every repository, as before.
  * An event about no repository (none in its data) is never held back.
+ *
+ * Only the repositories that are on count: an event about one turned off
+ * doesn't start it, and with every one off it starts for none (only events
+ * about no repository), never again for every repository.
  */
-import { agentRepositoriesFrom, type EventCondition } from "@opengeni/contracts";
+import { agentRepositoriesFrom, agentRepositoryOn, type EventCondition } from "@opengeni/contracts";
 
 const REPOSITORY_FIELD = "data.repository.full_name";
 const NARROWING_OPERATORS = new Set(["equals", "in", "contains"]);
@@ -31,7 +35,9 @@ export function agentTriggerRepositoryIds(
   ) {
     return null;
   }
-  return new Set(repositories.map((repository) => repository.githubRepositoryId));
+  return new Set(
+    repositories.filter(agentRepositoryOn).map((repository) => repository.githubRepositoryId),
+  );
 }
 
 /** Whether an event is about one of these repositories, or about none at all. */

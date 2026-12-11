@@ -23,6 +23,7 @@
  * back here.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { agentRepositoryOn } from "@opengeni/contracts";
 import type {
   Agent,
   AgentTemplateTrigger,
@@ -382,9 +383,9 @@ function AgentTriggerDialogBody({
     (!trigger.sourceId && trigger.templateSource?.kind === "github");
   const listensOnGitHub = draft.events.triggers.some(isGitHubTrigger);
   const repositories = context.githubRepos ?? [];
-  // The agent's own repositories: a GitHub trigger fires for these unless
-  // narrowed, and every run opens them. Without any, it fires for every one.
-  const agentRepositories = agent.repositories ?? [];
+  // The agent's own repositories that are on: a GitHub trigger fires for these
+  // unless narrowed, and every run opens them. Without any, it fires for every one.
+  const agentRepositories = (agent.repositories ?? []).filter(agentRepositoryOn);
   // Named as GitHub names them now (for the schedule sentence, the saved name
   // when the catalog lacks it).
   const narrowable =

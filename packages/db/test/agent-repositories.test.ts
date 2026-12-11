@@ -42,6 +42,16 @@ describe("an agent's repositories in its chats", () => {
     );
   });
 
+  test("one turned off stays on the agent but no chat or run opens it", () => {
+    expect(agentRepositoriesToAttach([{ ...api, enabled: false }, web])).toEqual([web]);
+    // Saved before the switch (no field) or switched back on: opened.
+    expect(agentRepositoriesToAttach([{ ...api, enabled: true }, web])).toEqual([
+      { ...api, enabled: true },
+      web,
+    ]);
+    expect(agentRepositoriesToAttach([{ ...api, enabled: false }])).toEqual([]);
+  });
+
   test("they come after the chat's own resources, all of them", () => {
     const file: ResourceRef = { kind: "file", fileId: "f-1" } as ResourceRef;
     expect(withAgentRepositoryResources([file], [api, web], allowed, [])).toEqual([
@@ -240,6 +250,23 @@ describe("which repositories an agent's GitHub trigger starts in", () => {
     expect(eventInRepositories(repositoryEvent(13), ids!)).toBe(false);
     expect(eventInRepositories({}, ids!)).toBe(true);
     expect(eventInRepositories({ repository: "acme/api" }, ids!)).toBe(true);
+  });
+
+  test("one turned off doesn't start it; with all off it starts for none, never for every one", () => {
+    const some = agentTriggerRepositoryIds("github", [{ ...api, enabled: false }, web], []);
+    expect(some && [...some]).toEqual([12]);
+    expect(eventInRepositories(repositoryEvent(11), some!)).toBe(false);
+    const none = agentTriggerRepositoryIds(
+      "github",
+      [
+        { ...api, enabled: false },
+        { ...web, enabled: false },
+      ],
+      [],
+    );
+    expect(none && [...none]).toEqual([]);
+    expect(eventInRepositories(repositoryEvent(11), none!)).toBe(false);
+    expect(eventInRepositories({}, none!)).toBe(true);
   });
 
   test("a trigger that names its own repositories keeps them; leaving some out still follows the agent", () => {

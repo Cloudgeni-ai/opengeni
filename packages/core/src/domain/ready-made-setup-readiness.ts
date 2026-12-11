@@ -18,6 +18,7 @@
  */
 import { HTTPException } from "hono/http-exception";
 import {
+  agentRepositoriesFrom,
   evaluateSetupReadiness,
   type AccessGrant,
   type AgentRepository,
@@ -634,8 +635,8 @@ export async function requireAgentTriggerReady(
   let githubEvents = false;
   let repositoryMissing = false;
   // It has repositories, but GitHub no longer shares any of them, or the chat
-  // its runs continue can't open those it shares.
-  let repositoriesBlocked: "unshared" | "chat" | "files" | null = null;
+  // its runs continue can't open those it shares, or every one is turned off.
+  let repositoriesBlocked: "unshared" | "chat" | "files" | "off" | null = null;
   try {
     const agent = await getAgent(
       deps.db,
@@ -644,6 +645,8 @@ export async function requireAgentTriggerReady(
     );
     const setup = agent?.templateKey ? agentTemplateByKey(agent.templateKey)?.setup : null;
     const saved = agentRepositoriesToAttach(agent?.repositories ?? []);
+    const allOff =
+      saved.length === 0 && agentRepositoriesFrom(agent?.repositories ?? []).length > 0;
     const shared =
       setup?.repository === "required"
         ? await agentRepositoriesStillShared(deps.db, grant.workspaceId, saved)
@@ -666,7 +669,9 @@ export async function requireAgentTriggerReady(
           : "chat"
         : saved.length > 0
           ? "unshared"
-          : null;
+          : allOff
+            ? "off"
+            : null;
     if (
       !options.repositoryOnly &&
       setup &&
@@ -698,9 +703,13 @@ export async function requireAgentTriggerReady(
               ? options.forOwner
                 ? "GitHub no longer shares its repositories with this workspace. Its owner or an editor can reconnect them or choose others on the agent."
                 : "GitHub no longer shares its repositories with this workspace. Reconnect them or choose others on the agent first."
-              : options.forOwner
-                ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
-                : "It needs a repository to work on. Choose one on the agent first.",
+              : repositoriesBlocked === "off"
+                ? options.forOwner
+                  ? "Its repositories are all off. Its owner or an editor can turn one on on the agent."
+                  : "Its repositories are all off. Turn one on on the agent first."
+                : options.forOwner
+                  ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
+                  : "It needs a repository to work on. Choose one on the agent first.",
       cause: { code: "agent_setup_incomplete", missing: [] } satisfies AgentSetupIncompleteCause,
     });
   }

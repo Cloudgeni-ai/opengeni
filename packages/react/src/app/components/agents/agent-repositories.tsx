@@ -1,33 +1,36 @@
 /**
  * An agent's Repositories (docs/agents.md, "Repositories"): the GitHub
  * repositories it works on, chosen once on the agent. Every chat and run of
- * it opens all of them, and its GitHub triggers start only in them unless a
- * trigger names its own. With none, its GitHub triggers start in every
- * repository, as before.
+ * it opens all of them that are on, and its GitHub triggers start only in
+ * those unless a trigger names its own. With none, its GitHub triggers start
+ * in every repository, as before.
  *
  * `AgentRepositories` is the section on the agent's page, which saves each
- * change at once; `AgentRepositoriesField` is the same choice in a form (the
- * agent form and a ready-made agent's setup).
+ * change at once: a switch on each row, as the triggers above it have, and
+ * Remove in the row's ⋯. `AgentRepositoriesField` is the same choice in a
+ * form (the agent form and a ready-made agent's setup).
  */
 import { useState } from "react";
-import { GitBranchIcon, RefreshCwIcon, Trash2Icon, XIcon } from "lucide-react";
+import { GitBranchIcon, XIcon } from "lucide-react";
 import {
   AGENT_REPOSITORIES_MAX,
+  agentRepositoryOn,
   type Agent,
   type AgentRepository,
   type GitHubRepository,
 } from "@opengeni/contracts";
 
-import { IconButton } from "../../../ui/icon-button";
 import { Button } from "../../../ui/button";
 import { Field } from "../../../ui/field";
 import { Section } from "../../../ui/section";
 import { SelectMenu, type SelectOption } from "../../../ui/select-menu";
-import { SettingRow } from "../../../ui/setting-row";
+import { SettingRow, SettingRowLink } from "../../../ui/setting-row";
+import { Switch } from "../../../ui/switch";
 import { useAppContext } from "../../app-context";
 import { githubConnectHref, githubConnectedOf } from "../../lib/github-connect";
 import { lacksWorkspacePermission } from "../../lib/permissions";
 import { useNavigate } from "../../lib/navigation";
+import { AgentRowControls } from "./agent-row-controls";
 import { useAgentSave } from "./agent-save-queue";
 
 /** A repository from the GitHub catalog, as an agent keeps it. */
@@ -40,12 +43,13 @@ export function agentRepositoryOf(repo: GitHubRepository): AgentRepository {
   };
 }
 
-/** The ids the API takes for a list of the agent's repositories. */
+/** The ids the API takes for a list of the agent's repositories, each on or off. */
 export function agentRepositoriesRequest(repositories: readonly AgentRepository[]) {
-  return repositories.map(({ githubRepositoryId, githubInstallationId, fullName }) => ({
-    githubRepositoryId,
-    githubInstallationId,
-    fullName,
+  return repositories.map((repository) => ({
+    githubRepositoryId: repository.githubRepositoryId,
+    githubInstallationId: repository.githubInstallationId,
+    fullName: repository.fullName,
+    enabled: agentRepositoryOn(repository),
   }));
 }
 
@@ -146,7 +150,10 @@ export function AgentRepositories({
   const saveAgent = useAgentSave(agent, workspaceId);
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
+  // The repository being switched on or off, and to which.
+  const [toggling, setToggling] = useState<{ id: number; on: boolean } | null>(null);
   const repositories = agent.repositories ?? [];
+  const onCount = repositories.filter(agentRepositoryOn).length;
   const canEdit = agent.viewer.canEdit;
   // GitHub has been read and shares no repository with Opengeni here.
   const noneShared = githubCatalogReady !== false && (githubRepos ?? []).length === 0;
@@ -174,8 +181,12 @@ export function AgentRepositories({
             : "GitHub doesn't share any with Opengeni yet."
   }`;
   // An edit of the newest saved list, made when the save runs.
-  const save = async (edit: (list: AgentRepository[]) => AgentRepository[]) => {
+  const save = async (
+    edit: (list: AgentRepository[]) => AgentRepository[],
+    toggle?: { id: number; on: boolean },
+  ) => {
     setSaving(true);
+    setToggling(toggle ?? null);
     try {
       onSaved(
         await saveAgent((current) => ({
@@ -186,6 +197,7 @@ export function AgentRepositories({
       onError(error);
     } finally {
       setSaving(false);
+      setToggling(null);
     }
   };
   // Chats open a repository through the installation it was chosen with, so
@@ -211,7 +223,13 @@ export function AgentRepositories({
       title="Repositories"
       description={
         repositories.length > 0
-          ? "Every new chat and run opens these."
+          ? onCount === 0
+            ? required
+              ? "All off. Turn one on: it needs a repository to work on."
+              : "All off: new chats and runs open none of them."
+            : onCount < repositories.length
+              ? "New chats and runs open the ones that are on."
+              : "Every new chat and run opens these."
           : required && noneShared
             ? noneSharedWords
             : required
@@ -226,55 +244,78 @@ export function AgentRepositories({
     >
       {repositories.map((repo) => {
         const replacement = replacementOf(repo);
+        // Shown at once while it saves (the switch's thumb spins meanwhile).
+        const on = toggling?.id === repo.githubRepositoryId ? toggling.on : agentRepositoryOn(repo);
         return (
           <SettingRow
             key={repo.githubRepositoryId}
             data-agent-repository={repo.fullName}
+            data-agent-repository-on={on ? "true" : "false"}
             label={repo.fullName}
             description={
               replacement
-                ? "GitHub shares it again through a new installation. Reconnect it so chats and runs open it."
+                ? "GitHub shares it again through a new installation."
                 : unshared(repo)
                   ? "No longer shared with Opengeni on GitHub."
                   : undefined
             }
+            hint={
+              replacement && canEdit ? (
+                <SettingRowLink
+                  disabled={saving}
+                  onClick={() =>
+                    void save((list) =>
+                      list.map((entry) =>
+                        entry.githubRepositoryId === repo.githubRepositoryId
+                          ? {
+                              ...agentRepositoryOf(replacement),
+                              ...(agentRepositoryOn(entry) ? {} : { enabled: false }),
+                            }
+                          : entry,
+                      ),
+                    )
+                  }
+                >
+                  Reconnect
+                </SettingRowLink>
+              ) : undefined
+            }
             control={
-              canEdit ? (
-                <div className="flex items-center gap-1">
-                  {replacement ? (
-                    <IconButton
-                      variant="ghost"
-                      label={`Reconnect ${repo.fullName}`}
-                      disabled={saving}
-                      onClick={() =>
+              <AgentRowControls
+                name={repo.fullName}
+                busy={saving}
+                onRemove={
+                  canEdit
+                    ? () =>
                         void save((list) =>
-                          list.map((entry) =>
-                            entry.githubRepositoryId === repo.githubRepositoryId
-                              ? agentRepositoryOf(replacement)
-                              : entry,
+                          list.filter(
+                            (entry) => entry.githubRepositoryId !== repo.githubRepositoryId,
                           ),
                         )
-                      }
-                    >
-                      <RefreshCwIcon />
-                    </IconButton>
-                  ) : null}
-                  <IconButton
-                    variant="ghost"
-                    label={`Remove ${repo.fullName}`}
-                    disabled={saving}
-                    onClick={() =>
-                      void save((list) =>
-                        list.filter(
-                          (entry) => entry.githubRepositoryId !== repo.githubRepositoryId,
+                    : undefined
+                }
+              >
+                <Switch
+                  aria-label={`${repo.fullName} on`}
+                  checked={on}
+                  pending={toggling?.id === repo.githubRepositoryId}
+                  disabled={!canEdit || (saving && toggling?.id !== repo.githubRepositoryId)}
+                  disabledReason={
+                    canEdit ? undefined : "Only people who can edit this agent can change this."
+                  }
+                  onCheckedChange={(next) =>
+                    void save(
+                      (list) =>
+                        list.map((entry) =>
+                          entry.githubRepositoryId === repo.githubRepositoryId
+                            ? { ...entry, enabled: next }
+                            : entry,
                         ),
-                      )
-                    }
-                  >
-                    <Trash2Icon />
-                  </IconButton>
-                </div>
-              ) : undefined
+                      { id: repo.githubRepositoryId, on: next },
+                    )
+                  }
+                />
+              </AgentRowControls>
             }
           />
         );
