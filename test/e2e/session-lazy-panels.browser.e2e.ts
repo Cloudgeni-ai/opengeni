@@ -43,6 +43,8 @@ describe("production session conditional loading", () => {
   let baseUrl: string;
   let panelAsset: string;
   let workspaceFilesAsset: string;
+  let inboxAsset: string;
+  let agentsAsset: string;
   const evidenceDir = `${repoRoot}/.agent/evidence/session-lazy-panels`;
 
   beforeAll(async () => {
@@ -63,6 +65,8 @@ describe("production session conditional loading", () => {
     panelAsset = manifest[panelKey]!.file;
     const filesKey = "../../packages/react/src/components/sandbox-files.tsx";
     workspaceFilesAsset = manifest[filesKey]!.file;
+    inboxAsset = manifest["src/routes/inbox.tsx"]!.file;
+    agentsAsset = manifest["src/routes/agents.tsx"]!.file;
     const eager = new Set<string>();
     const visit = (key: string) => {
       if (eager.has(key)) return;
@@ -123,6 +127,67 @@ describe("production session conditional loading", () => {
   afterAll(async () => {
     await Promise.allSettled([browser?.close(), web?.stop()]);
   });
+
+  test("a page warm-up that fails to load leaves the open chat alone", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    const documents: string[] = [];
+    let inboxFetches = 0;
+    let agentsFetched!: () => void;
+    const agentsWarmed = new Promise<void>((resolve) => {
+      agentsFetched = resolve;
+    });
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("request", (request) => {
+      if (request.resourceType() === "document") documents.push(request.url());
+    });
+    // The Inbox's code fails once while the app is idle, as during a deploy.
+    await page.route(`${baseUrl}/${inboxAsset}`, async (route) => {
+      inboxFetches++;
+      if (inboxFetches === 1) await route.fulfill({ status: 503, body: "" });
+      else await route.continue();
+    });
+    await page.route(`${baseUrl}/${agentsAsset}`, async (route) => {
+      agentsFetched();
+      await route.continue();
+    });
+    await installApi(page, baseUrl, {
+      mode: "variables",
+      answers: [],
+      stops: 0,
+      commandReads: 0,
+      fileReads: 0,
+    });
+    try {
+      await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      const transcript = page
+        .locator('[data-testid="timeline-user"]')
+        .getByText("Keep this message visible.", { exact: true });
+      await transcript.waitFor();
+      // Warming moves on past the failed page to the next one.
+      await agentsWarmed;
+      expect(inboxFetches).toBe(1);
+      // No reload: the person never navigated, and the one reload kept for a
+      // deploy that removed the page's code is still unused.
+      expect(documents).toHaveLength(1);
+      expect(
+        await page.evaluate(() => sessionStorage.getItem("opengeni:vite-preload-recovery-build")),
+      ).toBeNull();
+      expect(await transcript.isVisible()).toBe(true);
+      expect(errors).toEqual([]);
+    } catch (error) {
+      throw new Error(
+        `failed-warmup: ${JSON.stringify({ errors, documents, inboxFetches })}\n${await page.locator("body").innerText()}`,
+        { cause: error },
+      );
+    } finally {
+      await context.close();
+    }
+  }, 45_000);
 
   for (const width of [320, 1280]) {
     test(`workspace Files loads outside the eager graph without replacing chat at ${width}px`, async () => {

@@ -20,6 +20,28 @@ export function availableSessionStorage(owner: SessionStorageOwner): Storage | n
 }
 
 /**
+ * Keep a failed idle page warm-up (`warmAppPages`) away from the chunk-load
+ * report and the reload below: the person did not navigate, and the page loads,
+ * and recovers, on its first visit. Install it before them. While the router is
+ * loading a page the failure may be that page's, so it goes through as before.
+ */
+export function installWarmupPreloadErrorFilter({
+  target,
+  warming,
+  navigating,
+}: {
+  target: PreloadRecoveryTarget;
+  warming: () => boolean;
+  navigating: () => boolean;
+}): () => void {
+  const onPreloadError: EventListener = (event) => {
+    if (warming() && !navigating()) event.stopImmediatePropagation();
+  };
+  target.addEventListener("vite:preloadError", onPreloadError);
+  return () => target.removeEventListener("vite:preloadError", onPreloadError);
+}
+
+/**
  * Recover a page that still references hashed assets removed by a newer
  * deployment. Vite emits this event before a rejected lazy import reaches
  * React, so one guarded reload can fetch the current HTML and asset manifest.

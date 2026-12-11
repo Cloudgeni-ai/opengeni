@@ -10,6 +10,18 @@ type WarmablePage = {
 const QUIET_MS = 1_500;
 const INPUT_EVENTS = ["pointerdown", "touchstart", "scroll", "wheel", "keydown"] as const;
 
+let warmupsInFlight = 0;
+
+/**
+ * True while an idle warm-up is fetching a page. The person did not ask for
+ * that page, so the web app's stale-asset reload ignores a failure then
+ * (`apps/web/src/lib/vite-preload-recovery.ts`); the page loads, and recovers,
+ * on its first visit.
+ */
+export function pageWarmupInFlight(): boolean {
+  return warmupsInFlight > 0;
+}
+
 /**
  * Safari has no idle callback: run `task` once the person has not touched,
  * scrolled or typed for a moment, so warming never competes with a scroll.
@@ -73,11 +85,15 @@ export function warmAppPages(
     // keeps a failed load and throws it on the first visit, so it is only
     // asked once the code is here. A page that fails now loads (and reports)
     // on its first visit.
+    warmupsInFlight += 1;
     void Promise.resolve()
       .then(page.load)
       .then(() => page.page.preload?.())
       .catch(() => undefined)
-      .then(() => host.whenIdle(() => warm(index + 1)));
+      .then(() => {
+        warmupsInFlight -= 1;
+        host.whenIdle(() => warm(index + 1));
+      });
   };
   host.whenIdle(() => warm(0));
 }

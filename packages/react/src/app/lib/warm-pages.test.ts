@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { warmAppPages } from "./warm-pages";
+import { pageWarmupInFlight, warmAppPages } from "./warm-pages";
 
 function host(overrides: { desktop?: boolean; saveData?: boolean } = {}) {
   const idle: Array<() => void> = [];
@@ -75,4 +75,28 @@ test("a browser that asks to save data loads nothing ahead; the desktop app stil
   warmAppPages(pages, desktop.host);
   await desktop.runIdle();
   expect(loaded).toEqual(["inbox"]);
+});
+
+test("a warm-up counts as in flight until its page has loaded or failed", async () => {
+  let fail!: (error: Error) => void;
+  const browser = host();
+  warmAppPages(
+    [
+      {
+        load: () =>
+          new Promise((_resolve, reject) => {
+            fail = reject;
+          }),
+        page: {},
+      },
+    ],
+    browser.host,
+  );
+  expect(pageWarmupInFlight()).toBe(false);
+  browser.idle.shift()!();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(pageWarmupInFlight()).toBe(true);
+  fail(new Error("chunk"));
+  await browser.runIdle();
+  expect(pageWarmupInFlight()).toBe(false);
 });
