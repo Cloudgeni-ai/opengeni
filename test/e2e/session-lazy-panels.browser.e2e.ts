@@ -519,6 +519,9 @@ describe("production session conditional loading", () => {
     // One keeps failing while another comes back slowly: Settings waits for
     // the slow one instead of drawing as soon as the other fails.
     ["settings", "partial"],
+    // One fails late and the server never says whether it's gone: the
+    // navigation still waits only the one short deadline.
+    ["settings", "late-failure"],
     // Gone from the server (an older build): a page that needs them, never
     // warmed, takes the one recovery reload.
     ["settings", "gone"],
@@ -563,7 +566,7 @@ describe("production session conditional loading", () => {
           const gone = outage.startsWith("gone");
           const stalls = outage === "gone-stalled" && file === agentsStylesheets[0];
           if (route.request().method() === "HEAD") {
-            if (stalls) return new Promise(() => undefined);
+            if (stalls || outage === "late-failure") return new Promise(() => undefined);
             if (outage === "gone-superseded") {
               probes += 1;
               if (probes === agentsStylesheets.length) firstProbesArrived();
@@ -583,7 +586,10 @@ describe("production session conditional loading", () => {
           else if (outage === "ongoing" || stylesheetFetches[file]! <= failures)
             await route.fulfill({ status: 503, body: "" });
           else if (outage === "stalled") await new Promise(() => undefined);
-          else if (outage === "partial") {
+          else if (outage === "late-failure") {
+            await new Promise((resolve) => setTimeout(resolve, 2_300));
+            await route.fulfill({ status: 503, body: "" }).catch(() => undefined);
+          } else if (outage === "partial") {
             if (file !== sharedWithSettings[0]) await route.fulfill({ status: 503, body: "" });
             else {
               await new Promise((resolve) => setTimeout(resolve, 1_800));
@@ -662,6 +668,17 @@ describe("production session conditional loading", () => {
             ),
           ).toBe(true);
           // The other one is still failing, but it isn't gone: nothing reloads.
+          await page.waitForTimeout(1_000);
+          expect(documents).toHaveLength(1);
+          return;
+        }
+        if (outage === "late-failure") {
+          void reload.catch(() => undefined);
+          const started = Date.now();
+          await open(`/workspaces/${workspaceId}/${opened}`);
+          await page.locator("[data-settings-rail]").waitFor({ timeout: 10_000 });
+          // The 2.5 s deadline, not that plus another for the gone check.
+          expect(Date.now() - started).toBeLessThan(4_000);
           await page.waitForTimeout(1_000);
           expect(documents).toHaveLength(1);
           return;

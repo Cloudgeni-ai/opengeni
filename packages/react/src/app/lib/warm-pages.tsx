@@ -167,7 +167,8 @@ function keepMissedStylesheets(whenIdle: (task: () => void) => void): MissedStyl
  * never holds a navigation (the fetches carry on), and settles "restored"
  * once all are back, "failed" if one failed, or "pending" if some are still
  * loading. With `probe`, a failure also asks the server whether that
- * stylesheet is gone: "gone" then settles at once.
+ * stylesheet is gone: "gone" then settles at once. The fetches and that
+ * question share one deadline.
  */
 export function restoreMissedStylesheets(probe?: {
   signal: AbortSignal;
@@ -180,6 +181,11 @@ export function restoreMissedStylesheets(probe?: {
   if (missed.length === 0) return null;
   let failed = false;
   let goneCheck: Promise<boolean> | null = null;
+  // The gone check stops with the navigation, or at the deadline.
+  const probing = probe ? new AbortController() : null;
+  const stopProbing = () => probing?.abort();
+  if (probe?.signal.aborted) stopProbing();
+  else probe?.signal.addEventListener("abort", stopProbing, { once: true });
   let confirmGone!: (outcome: "gone") => void;
   const gone = new Promise<"gone">((resolve) => {
     confirmGone = resolve;
@@ -190,20 +196,30 @@ export function restoreMissedStylesheets(probe?: {
         if (loaded) return;
         failed = true;
         // Ask at once; only a confirmed "gone" cuts the wait short.
-        if (probe && !goneCheck) {
-          goneCheck = missedStylesheetGone(probe.signal);
+        if (probing && !goneCheck) {
+          goneCheck = missedStylesheetGone(probing.signal);
           void goneCheck.then((isGone) => isGone && confirmGone("gone"));
         }
       }),
     ),
   );
-  const settled = briefly(fetched, () => {
-    for (const stylesheet of missed) if (stylesheet.loading) stylesheet.stalled = true;
-  }).then(async (): Promise<StylesheetRestore> => {
+  const answered = fetched.then(async (): Promise<StylesheetRestore> => {
     if (!failed) return stillMissing.size === 0 || missed.every(isBack) ? "restored" : "pending";
     return goneCheck && (await goneCheck) ? "gone" : "failed";
   });
-  return Promise.race([settled, gone]);
+  // One deadline from the start, for the fetches and the gone check alike.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<StylesheetRestore>((resolve) => {
+    timer = setTimeout(() => {
+      for (const stylesheet of missed) if (stylesheet.loading) stylesheet.stalled = true;
+      resolve(failed ? "failed" : "pending");
+    }, RESTORE_WAIT_MS);
+  });
+  return Promise.race([answered, gone, deadline]).finally(() => {
+    clearTimeout(timer);
+    stopProbing();
+    probe?.signal.removeEventListener("abort", stopProbing);
+  });
 }
 
 export type StylesheetRestore = "restored" | "failed" | "gone" | "pending";
@@ -215,13 +231,14 @@ function isBack(stylesheet: MissedStylesheet): boolean {
 /**
  * Whether the server says a missed stylesheet is gone (404 or 410): this
  * tab's build is no longer served, so a reload, not a retry, recovers it. An
- * outage (an error status, no answer, offline) is not that.
+ * outage (an error status, offline, aborted) is not that. The caller bounds
+ * the wait.
  */
-async function missedStylesheetGone(signal: AbortSignal): Promise<boolean> {
+function missedStylesheetGone(signal: AbortSignal): Promise<boolean> {
   const hrefs = Array.from(stillMissing, (stylesheet) => stylesheet.link.href);
-  if (hrefs.length === 0) return false;
+  if (hrefs.length === 0) return Promise.resolve(false);
   // True as soon as one is gone, so an unanswered probe doesn't hide it.
-  const gone = firstAnswer(
+  return firstAnswer(
     hrefs.map((href) =>
       fetch(href, { method: "HEAD", cache: "no-store", signal }).then(
         (response) => response.status === 404 || response.status === 410,
@@ -231,7 +248,6 @@ async function missedStylesheetGone(signal: AbortSignal): Promise<boolean> {
     (isGone) => isGone,
     false,
   );
-  return (await briefly(gone)) === true;
 }
 
 /** The first answer `decides` accepts, or `otherwise` once all answered without one. */
