@@ -6,6 +6,7 @@ import {
   agentInitialsAvatar,
   NEW_AGENT_DEFAULT_INSTRUCTIONS,
   NEW_AGENT_DEFAULT_TOOL_PERMISSIONS,
+  type AgentRepository,
 } from "@opengeni/contracts";
 
 GlobalRegistrator.register();
@@ -290,6 +291,36 @@ test("the form saves a repository re-added through a reinstalled GitHub App", ()
     expectedVersion: 3,
     repositories: [
       { githubRepositoryId: 1, githubInstallationId: 12, fullName: "acme/api", enabled: true },
+    ],
+  });
+});
+
+test("the form saves a repository that was off, removed and chosen again, as on", () => {
+  const off = {
+    githubRepositoryId: 1,
+    githubInstallationId: 9,
+    fullName: "acme/api",
+    defaultBranch: "main",
+    enabled: false,
+  };
+  const agent = makeAgent({ version: 3, repositories: [off] });
+  const values = (repositories: AgentRepository[]) => ({
+    name: agent.name,
+    description: agent.description,
+    avatar: agent.avatar,
+    instructions: agent.instructions,
+    memoryEnabled: agent.memory.enabled,
+    visibility: agent.visibility,
+    repositories,
+  });
+  // Kept as it is: nothing to save.
+  expect(agentChanges(agent, values([off]))).toEqual({ expectedVersion: 3 });
+  // Chosen again from the picker, which gives it no `enabled`: on.
+  const { enabled: _enabled, ...chosenAgain } = off;
+  expect(agentChanges(agent, values([chosenAgain]))).toEqual({
+    expectedVersion: 3,
+    repositories: [
+      { githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api", enabled: true },
     ],
   });
 });
