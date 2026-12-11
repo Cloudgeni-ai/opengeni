@@ -7,8 +7,9 @@
  *
  * `AgentRepositories` is the section on the agent's page, which saves each
  * change at once: a switch on each row, as the triggers above it have, and
- * Remove in the row's ⋯. `AgentRepositoriesField` is the same choice in a
- * form (the agent form and a ready-made agent's setup).
+ * Remove in the row's ⋯, and the same + on its title to add one.
+ * `AgentRepositoriesField` is the same choice in a form (the agent form and a
+ * ready-made agent's setup).
  */
 import { useState } from "react";
 import { GitBranchIcon, XIcon } from "lucide-react";
@@ -76,22 +77,29 @@ function AddRepository({
   onAdd,
   disabled,
   className,
+  trigger = "field",
 }: {
   chosen: readonly AgentRepository[];
   onAdd: (repository: AgentRepository) => void;
   disabled?: boolean | undefined;
   className?: string | undefined;
+  /** `icon`: the + on the section title, as When it works adds. */
+  trigger?: "field" | "icon" | undefined;
 }) {
   const { githubRepos, githubCatalogReady } = useAppContext();
   const catalog = githubRepos ?? [];
   const options = addOptions(catalog, chosen);
   const full = chosen.length >= AGENT_REPOSITORIES_MAX;
+  const icon = trigger === "icon";
   return (
     <SelectMenu
       variant="combobox"
-      aria-label="Add a repository"
+      trigger={trigger}
+      // An icon says why it can't add in its tooltip.
+      aria-label={icon && full ? FULL : "Add a repository"}
       size="sm"
-      className={className ?? "w-full sm:w-80"}
+      className={icon ? className : (className ?? "w-full sm:w-80")}
+      align={icon ? "end" : "start"}
       value={null}
       placeholder={full ? `Up to ${AGENT_REPOSITORIES_MAX} repositories` : "Add a repository"}
       searchPlaceholder="Search repositories"
@@ -218,9 +226,29 @@ export function AgentRepositories({
     catalogShown && !shared.has(pairOf(repo.githubRepositoryId, repo.githubInstallationId));
   const replacementOf = (repo: AgentRepository) =>
     unshared(repo) ? catalog.find((entry) => entry.id === repo.githubRepositoryId) : undefined;
+  // Adding is the + on the title, as When it works adds; connecting GitHub
+  // comes first when it isn't, and nothing is offered when there is nothing
+  // to choose and the description says why.
+  const canAdd = canEdit && !offerConnect && !(noneShared && repositories.length === 0 && required);
   return (
     <Section
       title="Repositories"
+      action={
+        canAdd ? (
+          <AddRepository
+            trigger="icon"
+            chosen={repositories}
+            disabled={saving}
+            onAdd={(repo) =>
+              void save((list) =>
+                list.some((entry) => entry.githubRepositoryId === repo.githubRepositoryId)
+                  ? list
+                  : [...list, repo],
+              )
+            }
+          />
+        ) : undefined
+      }
       description={
         repositories.length > 0
           ? onCount === 0
@@ -294,6 +322,7 @@ export function AgentRepositories({
                         )
                     : undefined
                 }
+                removeBlocked="Only people who can edit this agent can remove it."
               >
                 <Switch
                   aria-label={`${repo.fullName} on`}
@@ -332,22 +361,6 @@ export function AgentRepositories({
             >
               Connect GitHub
             </Button>
-          }
-        />
-      ) : canEdit && !(noneShared && repositories.length === 0 && required) ? (
-        <SettingRow
-          label={
-            <AddRepository
-              chosen={repositories}
-              disabled={saving}
-              onAdd={(repo) =>
-                void save((list) =>
-                  list.some((entry) => entry.githubRepositoryId === repo.githubRepositoryId)
-                    ? list
-                    : [...list, repo],
-                )
-              }
-            />
           }
         />
       ) : null}

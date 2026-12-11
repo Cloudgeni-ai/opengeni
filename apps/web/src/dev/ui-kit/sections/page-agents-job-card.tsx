@@ -434,7 +434,13 @@ const EVENT_TYPES = ["opened", "ready_for_review", "closed"].map((action) => ({
   unavailableReasonDetail: null,
 }));
 
-const REPOSITORIES = ["platform/api", "platform/web", "platform/docs"].map((fullName, index) => ({
+const REPOSITORIES = [
+  "platform/api",
+  "platform/web",
+  "platform/docs",
+  "platform/mobile",
+  "platform/infra",
+].map((fullName, index) => ({
   id: 1000 + index,
   fullName,
   name: fullName.split("/")[1],

@@ -2484,6 +2484,10 @@ test("the agent page's Repositories: chosen once on the agent, each change saved
   await flush();
   const section = () => container.querySelector<HTMLElement>("[data-agent-repositories]")!;
   expect(section().textContent).toContain("Choose what it works on.");
+  // Adding is the + on the section title, as When it works adds.
+  expect(
+    section().querySelector("[data-slot='section-action'] [aria-label='Add a repository']"),
+  ).not.toBeNull();
   const add = async (fullName: string) => {
     await act(async () =>
       section().querySelector<HTMLElement>("[aria-label='Add a repository']")!.click(),
@@ -2585,6 +2589,8 @@ test("every list on the agent page has one switch per row, in the same place, an
     const controls = row.querySelector<HTMLElement>("[data-agent-row-controls]")!;
     const switches = controls.querySelectorAll("[role='switch']");
     expect(switches).toHaveLength(1);
+    // Every row has its ⋯ before the switch, whatever its kind or state.
+    expect(controls.querySelector("[aria-label^='More actions for ']")).not.toBeNull();
     // Nothing shows after it (only a disabled switch's hidden reason).
     const slot = [...controls.children].find((child) => child.contains(switches[0]!))!;
     let next = slot.nextElementSibling;
@@ -2753,7 +2759,12 @@ test("the agent page shows Repositories only when it has some or GitHub shares s
   container = await page(kept, []);
   const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
   expect(section.querySelector("[data-agent-repository='acme/api']")).not.toBeNull();
-  expect(section.querySelector("[aria-label='More actions for acme/api']")).toBeNull();
+  // Its ⋯ is there as on every row, with Remove unavailable and why.
+  const readerRemove = section.querySelector<HTMLButtonElement>(
+    "[data-agent-repository='acme/api'] [data-agent-row-controls] [role='menuitem']",
+  )!;
+  expect(readerRemove.disabled).toBe(true);
+  expect(readerRemove.textContent).toContain("Only people who can edit this agent can remove it.");
   expect(section.querySelector("[aria-label='Add a repository']")).toBeNull();
   // Its switch shows it is on, and says why it can't be changed here.
   const locked = section.querySelector<HTMLElement>(
@@ -3051,7 +3062,18 @@ test("the agent page's triggers and suggestions; Settings' Can use, Memory entri
     ...whenItWorks.querySelectorAll("[data-agent-trigger], [data-agent-suggested-trigger]"),
   ];
   expect(rows.indexOf(suggested[0]!)).toBe(rows.length - 1);
-  expect(suggested[0]!.textContent).not.toContain("Set up");
+  // No Set up button on the row: its setup is in its ⋯, the switch is the action.
+  const onRow = [...suggested[0]!.querySelectorAll("button")].filter(
+    (element) => !element.closest("[role='menu']"),
+  );
+  expect(onRow.map((element) => element.textContent)).not.toContainEqual(
+    expect.stringContaining("Set up"),
+  );
+  expect(
+    [...suggested[0]!.querySelectorAll("[role='menu'] [role='menuitem']")].map(
+      (item) => item.textContent,
+    ),
+  ).toEqual(["Set up…"]);
   // Switching it on opens the light dialog at the suggestion, because it
   // needs a choice first. The full form stays one link away.
   await act(async () => suggested[0]!.querySelector<HTMLButtonElement>("[role='switch']")!.click());
@@ -4459,7 +4481,11 @@ test("each trigger row says whose access it runs as and when it last ran; only i
   expect(locked.hasAttribute("disabled") || locked.getAttribute("aria-disabled") === "true").toBe(
     true,
   );
-  expect(other.querySelector("[aria-label^='More actions for ']")).toBeNull();
+  // Its ⋯ is there too, with Remove unavailable and why.
+  expect(other.querySelector("[aria-label^='More actions for ']")).not.toBeNull();
+  const otherRemove = other.querySelector<HTMLButtonElement>("[role='menuitem']")!;
+  expect(otherRemove.disabled).toBe(true);
+  expect(otherRemove.textContent).toContain("Only whoever added it can remove it.");
   await removeFromMenu(own, "When a pull request opens");
   expect(client.calls).toContainEqual(["deleteScheduledTask", WORKSPACE_ID, "task-mine"]);
 });

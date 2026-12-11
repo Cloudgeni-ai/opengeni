@@ -563,12 +563,14 @@ that spans several repositories needs one trigger, not one per repository.
 In the app, the agent page's **Repositories** section (`agent-repositories.tsx`,
 after When it works) lists them, one row each with the same switch the
 triggers above have and Remove in the row's ⋯ (`agent-row-controls.tsx`, also
-used by every trigger row, so each switch sits in the same place and removing
-is one step away), and an add picker over the repositories the workspace's
-GitHub shares; each change saves at once. Its description says when some or
-all are off. A repository GitHub shares again through a new installation
-gets a **Reconnect** link under its row. Someone who can't edit the agent
-sees the switches disabled, with the reason, and no ⋯. It shows when the agent has repositories, or when the viewer may edit
+used by every trigger, suggestion and Slack row, so every ⋯ and switch sits
+in the same place and removing is one step away), and the same + on its
+title as When it works, opening a search over the repositories the
+workspace's GitHub shares; each change saves at once. Its description says
+when some or all are off. A repository GitHub shares again through a new
+installation gets a **Reconnect** link under its row. Someone who can't edit
+the agent sees the switches disabled, with the reason, no +, and Remove in ⋯
+unavailable with why. It shows when the agent has repositories, or when the viewer may edit
 it, GitHub shares some and it is either made from scratch or a ready-made one
 whose template sets `setup.repository`. When the template's repository is
 `required` and the agent has none (added from its preview page or

@@ -5,7 +5,13 @@
  * connection), Learns (its Memory entries) and Skills. Each saves on its own.
  */
 import { useEffect, useState } from "react";
-import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import {
+  PencilIcon,
+  PlusIcon,
+  SettingsIcon,
+  SlidersHorizontalIcon,
+  Trash2Icon,
+} from "lucide-react";
 import {
   agentRepositoryOn,
   automationBringsRepository,
@@ -15,6 +21,7 @@ import type { Agent, AgentTemplate, KnowledgeEntrySummary, ScheduledTask } from 
 
 import { userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
+import { DropdownMenuItem } from "../../../ui/dropdown-menu";
 import { inAppClick } from "../../../ui/in-app-click";
 import { RelativeTime } from "../../../ui/relative-time";
 import { Section } from "../../../ui/section";
@@ -369,7 +376,23 @@ export function AgentWhenItWorks({
             control={
               // On while it is in Slack, with the same switch as every row;
               // where it answers in Slack is changed in its Settings.
-              <AgentRowControls name="Slack">
+              <AgentRowControls
+                name="Slack"
+                items={
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void navigate({
+                        to: "/workspaces/$workspaceId/agents/$agentId/settings",
+                        params: { workspaceId, agentId: agent.id },
+                      })
+                    }
+                    data-agent-slack-settings=""
+                  >
+                    <SettingsIcon />
+                    Change in Settings
+                  </DropdownMenuItem>
+                }
+              >
                 <Switch
                   aria-label={`When someone mentions ${agent.name} in Slack on`}
                   checked
@@ -435,6 +458,7 @@ export function AgentWhenItWorks({
                   name={sentence}
                   busy={busy === task.id}
                   onRemove={access.canRemove ? () => void remove(task) : undefined}
+                  removeBlocked={access.removeReason}
                 >
                   <Switch
                     aria-label={`${sentence} on`}
@@ -470,7 +494,20 @@ export function AgentWhenItWorks({
                   suggestionMentionHint(offer.suggestion, productName, githubMention) ?? undefined
                 }
                 control={
-                  <AgentRowControls name={offer.suggestion.name}>
+                  <AgentRowControls
+                    name={offer.suggestion.name}
+                    busy={busy !== null}
+                    items={
+                      // Its setup first, to change its details before it's added.
+                      <DropdownMenuItem
+                        onSelect={() => setAdding({ offer })}
+                        data-agent-suggestion-setup=""
+                      >
+                        <SlidersHorizontalIcon />
+                        Set up…
+                      </DropdownMenuItem>
+                    }
+                  >
                     <Switch
                       aria-label={`${offer.suggestion.name} on`}
                       checked={false}
