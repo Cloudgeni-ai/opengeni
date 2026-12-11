@@ -78,6 +78,22 @@ export function SessionVisibilityFace({
   );
 }
 
+/**
+ * Who can see the chat, read-only (while the access control loads, or where
+ * it can't act): named for assistive technology even when only its icon shows.
+ */
+export function SessionVisibilityMark({ visibility }: { visibility: SessionVisibility }) {
+  return (
+    <span
+      role="img"
+      aria-label={`Who can see it: ${sessionVisibilityLabel(visibility)}`}
+      className="inline-flex shrink-0"
+    >
+      <SessionVisibilityFace visibility={visibility} />
+    </span>
+  );
+}
+
 /** The session header's read-only mark for a chat in a Personal workspace. */
 export function PrivateSessionIndicator() {
   return (

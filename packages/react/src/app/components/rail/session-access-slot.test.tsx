@@ -83,8 +83,11 @@ test("says who can see the chat while its control loads, and keeps saying it aft
   } as unknown as Session;
   const { container, unmount } = await renderSlot(session);
   try {
-    // At once: the face, read-only.
+    // At once: the face, read-only, named even when only its icon shows.
     expect(container.querySelector("[data-session-visibility]")?.textContent).toBe("Only me");
+    expect(container.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe(
+      "Who can see it: Only me",
+    );
     // The control has loaded: with nothing to act through it still says it, never nothing.
     await act(async () => {
       await import("../session/session-tenancy-control");
@@ -93,6 +96,9 @@ test("says who can see the chat while its control loads, and keeps saying it aft
     const face = container.querySelector("[data-session-visibility]");
     expect(face?.getAttribute("data-session-visibility")).toBe("private");
     expect(face?.textContent).toBe("Only me");
+    expect(face?.closest('[role="img"]')?.getAttribute("aria-label")).toBe(
+      "Who can see it: Only me",
+    );
   } finally {
     await unmount();
   }

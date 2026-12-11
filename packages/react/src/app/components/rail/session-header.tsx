@@ -376,9 +376,10 @@ export function SessionHeader({
   const hasCrumb =
     Boolean(session.parentSessionId) || ancestors.length > 0 || Boolean(lineageError);
   // A chat with an agent names it beside the title; the agent's icon is on the chip.
+  const agentRef = sessionAgentRef(session);
   const { info: agent, loading: agentLoading } = useSessionAgentState(
     session.workspaceId,
-    sessionAgentRef(session),
+    agentRef,
   );
   // Where it started, when not here: "Started in Slack by Kari".
   const sourceLine = sessionAgentSourceLine(session);
@@ -547,10 +548,11 @@ export function SessionHeader({
               <SessionAgentChip agent={agent} workspaceId={session.workspaceId} quiet={calm} />
             </span>
           ) : null}
-          {calm && !agent && agentLoading ? (
+          {calm && agentRef && !agent && agentLoading ? (
             // The agent's place while its name loads, never the model first.
             <span
               data-session-agent-loading=""
+              role="status"
               className={TITLE_ITEM_CLASS}
               aria-busy="true"
               aria-label="Loading agent"
@@ -559,7 +561,21 @@ export function SessionHeader({
               <Skeleton className={cn(TITLE_ITEM_LABEL_CLASS, "h-3 w-20")} />
             </span>
           ) : null}
-          {calm && !agent && !agentLoading ? (
+          {calm && agentRef && !agent && !agentLoading ? (
+            // An agent chat whose agent can't be read (deleted, or out of
+            // reach) still runs on that agent: say so, never offer the model.
+            <span
+              data-session-agent-unavailable=""
+              role="img"
+              aria-label="Agent unavailable"
+              title="Agent unavailable"
+              className={TITLE_ITEM_CLASS}
+            >
+              <BotIcon className="size-3.5 shrink-0" aria-hidden />
+              <span className={TITLE_ITEM_LABEL_CLASS}>Agent unavailable</span>
+            </span>
+          ) : null}
+          {calm && !agentRef ? (
             <span className="flex min-w-0 shrink-[0.01] items-center">
               <SessionModelChip
                 loading={Boolean(policyLoading)}
@@ -1077,7 +1093,7 @@ function SessionModelChip({
 }) {
   if (loading) {
     return (
-      <span className={TITLE_ITEM_CLASS} aria-busy="true" aria-label="Loading model">
+      <span role="status" className={TITLE_ITEM_CLASS} aria-busy="true" aria-label="Loading model">
         <Skeleton className="size-3.5 shrink-0 rounded-full" />
         <Skeleton className={cn(TITLE_ITEM_LABEL_CLASS, "h-3 w-20")} />
       </span>

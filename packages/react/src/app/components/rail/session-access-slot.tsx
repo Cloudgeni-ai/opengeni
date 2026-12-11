@@ -7,7 +7,7 @@ import { useOptionalAppContext } from "../../app-context";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
 import {
   PrivateSessionIndicator,
-  SessionVisibilityFace,
+  SessionVisibilityMark,
 } from "../session/private-session-indicator";
 
 const LazySessionTenancyRouteControl = lazy(() =>
@@ -35,7 +35,7 @@ export function SessionAccessSlot({
   const context = useOptionalAppContext();
   if (session.tenancy) {
     return (
-      <Suspense fallback={<SessionVisibilityFace visibility={session.tenancy.visibility} />}>
+      <Suspense fallback={<SessionVisibilityMark visibility={session.tenancy.visibility} />}>
         <LazySessionTenancyRouteControl session={session} events={events} />
       </Suspense>
     );

@@ -606,6 +606,12 @@ function MemoryHost({ children }: { children: ReactNode }) {
   return <AppHostProvider host={{ navigation } as unknown as AppHost}>{children}</AppHostProvider>;
 }
 
+// An agent that can't be read (deleted, or out of reach).
+const failedAgentContext = {
+  accessContext: { subjectId: "user-me" },
+  client: { getAgent: async () => Promise.reject(new Error("Agent not found")) },
+} as unknown as AppContextValue;
+
 // An agent whose read never finishes.
 const pendingAgentContext = {
   accessContext: { subjectId: "user-me" },
@@ -969,6 +975,47 @@ describe("the calm workbench header", () => {
       });
       first.remove();
       second.remove();
+    }
+  });
+
+  test("an agent chat whose agent can't be read says so and never offers the model", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createReactRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <MemoryHost>
+            <AppContext.Provider value={failedAgentContext}>
+              <SessionUiFeaturesProvider preset="app" features={{ workbench: true }}>
+                <SessionHeader
+                  session={
+                    { ...session, agentId: "55555555-5555-4555-8555-555555555555" } as Session
+                  }
+                  ancestors={[]}
+                  connectionState="live"
+                  status="idle"
+                  keyAuthRequired={false}
+                  onForgetAccessKey={() => undefined}
+                  inspectorOpen={false}
+                  onRename={async () => null}
+                  onPin={async () => null}
+                />
+              </SessionUiFeaturesProvider>
+            </AppContext.Provider>
+          </MemoryHost>,
+        ),
+      );
+      const row = container.querySelector("[data-session-title-row]");
+      const mark = row?.querySelector("[data-session-agent-unavailable]");
+      expect(mark?.getAttribute("role")).toBe("img");
+      expect(mark?.getAttribute("aria-label")).toBe("Agent unavailable");
+      expect(container.querySelector("[data-session-agent-loading]")).toBeNull();
+      expect(container.querySelector("[data-session-header-model]")).toBeNull();
+      expect(container.querySelector("[data-session-choose-model]")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
     }
   });
 

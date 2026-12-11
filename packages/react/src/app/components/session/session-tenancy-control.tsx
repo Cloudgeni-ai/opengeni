@@ -24,7 +24,11 @@ import {
 import { Notice } from "../../../ui/notice";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../ui/tooltip";
 import { ProblemPanel } from "../common";
-import { SessionVisibilityFace, sessionVisibilityLabel } from "./private-session-indicator";
+import {
+  SessionVisibilityFace,
+  SessionVisibilityMark,
+  sessionVisibilityLabel,
+} from "./private-session-indicator";
 import { useAppContext } from "../../app-context";
 import { isApiErrorStatus } from "../../lib/app-api";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
@@ -190,7 +194,7 @@ export function SessionTenancyRouteControl({
   // still say who can see it, read-only, rather than nothing.
   if (!transition)
     return session.tenancy ? (
-      <SessionVisibilityFace visibility={session.tenancy.visibility} />
+      <SessionVisibilityMark visibility={session.tenancy.visibility} />
     ) : null;
   const scopeLabel = personalWorkspace
     ? `${workspace?.name ?? "this workspace"} Personal workspace`
