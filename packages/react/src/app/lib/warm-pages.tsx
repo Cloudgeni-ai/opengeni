@@ -1,8 +1,8 @@
 import { desktopBridge } from "./desktop";
 
 type WarmablePage = {
-  /** The page module's own import. */
-  load: () => Promise<unknown>;
+  /** The page module's own import, from `warmablePageImport`. */
+  load: (() => Promise<unknown>) & { warmOnly?: () => Promise<unknown> };
   /** The router's lazy page, handed the module once it has loaded. */
   page: { preload?: (() => unknown) | undefined };
 };
@@ -11,19 +11,28 @@ const QUIET_MS = 1_500;
 const INPUT_EVENTS = ["pointerdown", "touchstart", "scroll", "wheel", "keydown"] as const;
 const STYLESHEET_TRIES = 3;
 
-type PageImport = () => Promise<unknown>;
 /** A stylesheet a warm-up missed: its current link and how often it was fetched again. */
 type MissedStylesheet = { link: HTMLLinkElement; tries: number; loading: Promise<boolean> | null };
 
 let warmupsInFlight = 0;
+/** The warm-up fetching a page's code right now, settled once its misses are kept. */
+let warmupFetch: Promise<unknown> | null = null;
 const heldFailures = new Set<{ error: unknown }>();
 /** Stylesheet links that failed to load while a warm-up ran. */
 const missedStylesheets = new Set<HTMLLinkElement>();
 /** Fresh copies already being fetched again, so they are not counted twice. */
 const refetching = new WeakSet<HTMLLinkElement>();
 let watchingStylesheets = false;
-/** Per page import, the stylesheets its warm-up missed that are still missing. */
-const unstyledPages = new Map<PageImport, Set<MissedStylesheet>>();
+/**
+ * Stylesheets warm-ups missed that are still missing. Pages share
+ * stylesheets, and Vite asks for each one once, so a page warmed or opened
+ * after a miss can't tell whether it needed one: `sharingPages` fetches them
+ * all again when opened. `ownMisses` are those a page's own warm-up missed.
+ */
+const stillMissing = new Set<MissedStylesheet>();
+type PageImport = () => Promise<unknown>;
+const ownMisses = new WeakMap<PageImport, MissedStylesheet[]>();
+const sharingPages = new WeakSet<PageImport>();
 
 /**
  * For a host's failed-lazy-load listener: while a warm-up is fetching a page,
@@ -86,13 +95,12 @@ function watchStylesheets(): void {
  * would leave its page unstyled for the visit. Put a fresh copy of its link in
  * place, as Vite would have added it; true once it has loaded.
  */
-function fetchStylesheetAgain(
-  missed: MissedStylesheet,
-  owner: Set<MissedStylesheet>,
-): Promise<boolean> {
+function fetchStylesheetAgain(missed: MissedStylesheet): Promise<boolean> {
+  // Already back, for example when a page opened before an idle retry ran.
+  if (!stillMissing.has(missed)) return Promise.resolve(true);
   if (missed.loading) return missed.loading;
   if (!missed.link.isConnected) {
-    owner.delete(missed);
+    stillMissing.delete(missed);
     return Promise.resolve(true);
   }
   missed.tries += 1;
@@ -103,7 +111,7 @@ function fetchStylesheetAgain(
     fresh.addEventListener("error", () => resolve(false), { once: true });
   }).then((loaded) => {
     missed.loading = null;
-    if (loaded) owner.delete(missed);
+    if (loaded) stillMissing.delete(missed);
     return loaded;
   });
   missed.loading = loading;
@@ -113,39 +121,57 @@ function fetchStylesheetAgain(
 }
 
 /** Fetch a missed stylesheet again once the browser is online and idle, a few times. */
-function retryStylesheet(
-  missed: MissedStylesheet,
-  owner: Set<MissedStylesheet>,
-  whenIdle: (task: () => void) => void,
-): void {
+function retryStylesheet(missed: MissedStylesheet, whenIdle: (task: () => void) => void): void {
   const later = (task: () => void) => {
     if (navigator.onLine === false) window.addEventListener("online", task, { once: true });
     else whenIdle(task);
   };
   later(() => {
-    void fetchStylesheetAgain(missed, owner).then((loaded) => {
-      if (!loaded && missed.tries < STYLESHEET_TRIES) retryStylesheet(missed, owner, whenIdle);
+    if (!stillMissing.has(missed)) return;
+    void fetchStylesheetAgain(missed).then((loaded) => {
+      if (!loaded && missed.tries < STYLESHEET_TRIES) retryStylesheet(missed, whenIdle);
     });
   });
 }
 
+/** Keep the stylesheets that failed during a warm-up, and retry them when idle. */
+function keepMissedStylesheets(whenIdle: (task: () => void) => void): MissedStylesheet[] {
+  const kept: MissedStylesheet[] = [];
+  for (const link of missedStylesheets) {
+    const missed: MissedStylesheet = { link, tries: 0, loading: null };
+    stillMissing.add(missed);
+    kept.push(missed);
+    retryStylesheet(missed, whenIdle);
+  }
+  missedStylesheets.clear();
+  return kept;
+}
+
 /**
- * A page's import, for both its warm-up and the router. Opening a page whose
- * stylesheets its warm-up missed first fetches them again and waits for them.
- * If they still fail, that goes the way Vite reports a failed load, so the
- * app's usual reload recovers the page.
+ * A page's import, for both its warm-up and the router. Opening a warmed page
+ * first waits for a warm-up fetching code right then: Vite asks for each
+ * stylesheet once, so the page's import can finish before a stylesheet the
+ * warm-up asked for fails. Then the stylesheets the page may need that are
+ * still missing are fetched again, and the page waits for them. If those its
+ * own warm-up missed still fail, that goes the way Vite reports a failed load,
+ * so the app's usual reload recovers the page; a shared one that fails is left
+ * to its idle retries. The warm-up itself only fetches the code (`warmOnly`).
  */
-export function warmablePageImport<T>(importer: () => Promise<T>): () => Promise<T> {
+export function warmablePageImport<T>(
+  importer: () => Promise<T>,
+): (() => Promise<T>) & { warmOnly: () => Promise<T> } {
   const load = async (): Promise<T> => {
+    const warming = warmupFetch;
     const module = await importer();
-    const missed = unstyledPages.get(load);
-    if (!missed || missed.size === 0) return module;
-    const loaded = await Promise.all(
-      Array.from(missed, (stylesheet) => fetchStylesheetAgain(stylesheet, missed)),
-    );
-    if (loaded.every(Boolean)) return module;
-    const [failed] = missed;
-    const error = new Error(`Unable to preload CSS for ${failed?.link.href ?? "a page"}`);
+    await warming;
+    if (stillMissing.size === 0) return module;
+    const own = ownMisses.get(load) ?? [];
+    const mayShare = warming !== null || sharingPages.has(load);
+    const missed = mayShare ? Array.from(stillMissing) : own;
+    await Promise.all(missed.map(fetchStylesheetAgain));
+    const failed = own.find((stylesheet) => stillMissing.has(stylesheet));
+    if (!failed) return module;
+    const error = new Error(`Unable to preload CSS for ${failed.link.href}`);
     // As Vite's import helper does: a listener that cancels it reloads the page.
     const event = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
       payload: error,
@@ -154,7 +180,7 @@ export function warmablePageImport<T>(importer: () => Promise<T>): () => Promise
     if (!event.defaultPrevented) throw error;
     return module;
   };
-  return load;
+  return Object.assign(load, { warmOnly: importer });
 }
 
 /**
@@ -220,26 +246,39 @@ export function warmAppPages(
     // Fetch through the module's own import first: the router's lazy page
     // keeps a failed load and throws it on the first visit, so it is only
     // asked once the code is here. A page that fails now loads (and reports)
-    // on its first visit; a stylesheet it missed is fetched again.
+    // on its first visit; a stylesheet it missed is fetched again. While a
+    // missed stylesheet is still missing, the page is left for its first
+    // visit too, which fetches the stylesheet again before it draws.
     warmupsInFlight += 1;
-    void Promise.resolve()
-      .then(page.load)
-      .then(() => page.page.preload?.())
+    const fetched = Promise.resolve()
+      .then(() => (page.load.warmOnly ?? page.load)())
+      .then(
+        () => true,
+        (error: unknown) => {
+          claimWarmupFailure(error);
+          return false;
+        },
+      )
+      .then((loaded) => {
+        // Vite settles an import only once all its stylesheets have loaded
+        // or failed, so every miss is noted by now.
+        const kept = keepMissedStylesheets(host.whenIdle);
+        if (!loaded) ownMisses.set(page.load, kept);
+        else if (stillMissing.size > 0) sharingPages.add(page.load);
+        return loaded;
+      });
+    warmupFetch = fetched;
+    void fetched
+      .then((loaded) => {
+        if (warmupFetch === fetched) warmupFetch = null;
+        return loaded && stillMissing.size === 0 ? page.page.preload?.() : undefined;
+      })
       .catch((error: unknown) => {
         claimWarmupFailure(error);
       })
       .then(() => {
         warmupsInFlight -= 1;
-        if (missedStylesheets.size > 0) {
-          const owner = unstyledPages.get(page.load) ?? new Set<MissedStylesheet>();
-          unstyledPages.set(page.load, owner);
-          for (const link of missedStylesheets) {
-            const missed: MissedStylesheet = { link, tries: 0, loading: null };
-            owner.add(missed);
-            retryStylesheet(missed, owner, host.whenIdle);
-          }
-          missedStylesheets.clear();
-        }
+        keepMissedStylesheets(host.whenIdle);
         host.whenIdle(() => warm(index + 1));
       });
   };
