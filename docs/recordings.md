@@ -111,13 +111,15 @@ weaker source, in this order:
      upload status). Capture runs before the server has the recording, so
      this never delays recording.
    - When it is finalized, if nothing named it yet: the event at least half
-     of the recording fell in, the one it overlapped most. So a meeting
-     joined a few minutes early gets its event's name, and a quick call that
-     ended before the next meeting began never does.
+     of the recording fell in, or one that began within ten minutes of its
+     start and at least half of which it covered (a short meeting joined
+     early that ran over); the one it overlapped most. So a meeting joined a
+     few minutes early gets its event's name, and a quick call that ended
+     before the next meeting began never does.
 
    With `callApp` on create (the app the call is in, such as "Slack" or
    "Zoom"; the desktop app sends it for call apps but not browsers), an
-   event whose link joins another service (Google Meet, Zoom, Microsoft
+   event whose links all join other services (Google Meet, Zoom, Microsoft
    Teams or Webex) never names the meeting: a Slack huddle during a Google
    Meet meeting stays a Slack huddle. Each lookup is bounded to three
    seconds and any failure leaves the title as it was. A create request with

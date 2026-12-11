@@ -7,7 +7,7 @@
 // failure, a slow provider or no calendar at all leaves the date name, and
 // the conversation names the meeting later.
 import type { Settings } from "@opengeni/config";
-import { firstMeetingJoinLink } from "./meeting-join-links";
+import { firstMeetingJoinLink, meetingJoinServices } from "./meeting-join-links";
 import {
   buildConnectionTokenResolver,
   listConnectionsMetadata,
@@ -61,6 +61,11 @@ export type MeetingCalendarEvent = {
   joinUrl?: string;
   /** The service that link joins, e.g. "Google Meet". */
   service?: string;
+  /**
+   * Every service its links join, when it has several: a calendar may add a
+   * Google Meet or Teams link to an event whose organizer pasted a Zoom one.
+   */
+  services?: string[];
 };
 
 /** A calendar event named by its provider and id, such as the one a recording was started for. */
@@ -82,13 +87,14 @@ function serviceKey(name: string): string {
 
 /**
  * Whether a call in `callApp` (such as "Slack" or "Zoom") may be `event`:
- * yes unless the event's link joins another service. A call in an app the
- * recorder didn't name (a browser can join any service), or an event without
- * a known join link, may be either.
+ * yes unless every link the event has joins another service. A call in an
+ * app the recorder didn't name (a browser can join any service), or an event
+ * without a known join link, may be either.
  */
 export function eventJoinsCallApp(event: MeetingCalendarEvent, callApp?: string): boolean {
-  if (!callApp || !event.service) return true;
-  return serviceKey(event.service) === serviceKey(callApp);
+  const services = event.services?.length ? event.services : event.service ? [event.service] : [];
+  if (!callApp || services.length === 0) return true;
+  return services.some((service) => serviceKey(service) === serviceKey(callApp));
 }
 
 /** One the owner answered first, then `compare`, then the shorter event. */
@@ -148,11 +154,13 @@ function overlap(event: MeetingCalendarEvent, from: number, to: number): number 
 
 /**
  * The event a recording from `from` to `to` was of: one at least half of the
- * recording fell in, so a call that ended before an event began is never
- * named after it, while a meeting joined a few minutes early is. One the
- * owner answered first, then the one it overlapped most, then the one that
- * started nearest its start, then the shorter. A call in `callApp` is never
- * an event whose link joins another service. Null when none fits.
+ * recording fell in, or one that began within minutes of its start and at
+ * least half of which it covered (a short meeting joined early that ran
+ * over). So a call that ended before an event began is never named after
+ * it, while a meeting joined a few minutes early is. One the owner answered
+ * first, then the one it overlapped most, then the one that started nearest
+ * its start, then the shorter. A call in `callApp` is never an event whose
+ * links all join another service. Null when none fits.
  */
 export function meetingEventDuring(
   events: readonly MeetingCalendarEvent[],
@@ -168,7 +176,13 @@ export function meetingEventDuring(
     // No length to compare: the event it began in.
     if (length === 0) return event.start.getTime() <= start && event.end.getTime() > start;
     const shared = overlap(event, start, end);
-    return shared > 0 && shared * 2 >= length;
+    if (shared <= 0) return false;
+    const joinedEarly =
+      event.start.getTime() > start && event.start.getTime() - start <= STARTS_SOON_MS;
+    return (
+      shared * 2 >= length ||
+      (joinedEarly && shared * 2 >= event.end.getTime() - event.start.getTime())
+    );
   });
   return ranked(
     fitting,
@@ -223,6 +237,10 @@ export function googleCalendarEvents(body: unknown): MeetingCalendarEvent[] {
       [item.hangoutLink, ...video],
       [item.location, item.description],
     );
+    const services = meetingJoinServices(
+      [item.hangoutLink, ...video],
+      [item.location, item.description],
+    );
     return [
       {
         ...(typeof item.id === "string" && item.id ? { id: item.id } : {}),
@@ -235,6 +253,7 @@ export function googleCalendarEvents(body: unknown): MeetingCalendarEvent[] {
         declined: item.status === "cancelled" || self?.responseStatus === "declined",
         unanswered: self?.responseStatus === "needsAction",
         ...(join ? { joinUrl: join.url, service: join.service } : {}),
+        ...(services.length > 1 ? { services } : {}),
       },
     ];
   });
@@ -275,6 +294,10 @@ export function graphCalendarEvents(body: unknown): MeetingCalendarEvent[] {
       [item.onlineMeeting?.joinUrl, item.onlineMeetingUrl, item.location?.locationUri],
       [item.location?.displayName, item.body?.content],
     );
+    const services = meetingJoinServices(
+      [item.onlineMeeting?.joinUrl, item.onlineMeetingUrl, item.location?.locationUri],
+      [item.location?.displayName, item.body?.content],
+    );
     return [
       {
         ...(typeof item.id === "string" && item.id ? { id: item.id } : {}),
@@ -291,6 +314,7 @@ export function graphCalendarEvents(body: unknown): MeetingCalendarEvent[] {
         declined: item.isCancelled === true || item.responseStatus?.response === "declined",
         unanswered: item.responseStatus?.response === "notResponded",
         ...(join ? { joinUrl: join.url, service: join.service } : {}),
+        ...(services.length > 1 ? { services } : {}),
       },
     ];
   });
@@ -485,11 +509,17 @@ export async function meetingCalendarTitle(
   const ended = input.until
     ? Math.min(Math.max(input.until.getTime(), start), start + LONGEST_NAMED_MS)
     : null;
+  // At the end, the only events that can name it hold its midpoint (half of
+  // it fell in them) or began in its first minutes (joined early): reading
+  // just that keeps a long recording's event within the page of events.
+  const readTo =
+    ended === null
+      ? start + STARTS_SOON_MS
+      : Math.max((start + ended) / 2, Math.min(ended, start + STARTS_SOON_MS)) + 1;
   const read = await readMeetingCalendars(lookup, {
     subjectId: input.subjectId,
     from: new Date(ended === null ? start + ENDS_SOON_MS : start),
-    // An event that starts exactly as the recording does still counts.
-    to: new Date(ended === null ? start + STARTS_SOON_MS : Math.max(ended, start + 1)),
+    to: new Date(Math.floor(readTo)),
     // Which service an event's link joins only matters for a call in a named app.
     join: input.callApp !== undefined,
   });

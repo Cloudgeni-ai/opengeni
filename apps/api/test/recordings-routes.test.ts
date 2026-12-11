@@ -942,7 +942,7 @@ describe("recording routes", () => {
     expect(quick).toMatchObject({ started: huddleName, ended: huddleName });
     expect(quick.metadata).toEqual({ callApp: "Slack" });
     // At the end the calendar is read for the recording's own time.
-    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:22:00.000Z");
+    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:22:00.001Z");
     // The same from a browser tab, which can't tell the app: still its own name.
     const unnamed = await record("07:20", "07:22");
     expect(unnamed.ended).toEqual({

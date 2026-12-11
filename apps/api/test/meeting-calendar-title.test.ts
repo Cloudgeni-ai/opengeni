@@ -760,7 +760,7 @@ describe("a call recorded just before a calendar meeting", () => {
     expect(await meetingCalendarTitle(lookup, { ...huddle, until: time("07:22") })).toBeNull();
     const asked = new URL(requests.at(-1)!);
     expect(asked.searchParams.get("timeMin")).toBe("2026-12-11T07:20:00.000Z");
-    expect(asked.searchParams.get("timeMax")).toBe("2026-12-11T07:22:00.000Z");
+    expect(asked.searchParams.get("timeMax")).toBe("2026-12-11T07:22:00.001Z");
     expect(asked.searchParams.get("fields")).toContain("hangoutLink");
     // In the browser, joined two minutes early and stayed.
     expect(
@@ -775,5 +775,79 @@ describe("a call recorded just before a calendar meeting", () => {
     expect(
       await meetingCalendarTitle(lookup, { ...huddle, at: time("07:23"), until: time("07:52") }),
     ).toBeNull();
+  });
+
+  test("a short meeting joined early that ran over still takes its name", () => {
+    const quick = event({
+      title: "Daily sync",
+      start: new Date("2026-12-11T10:00:00Z"),
+      end: new Date("2026-12-11T10:15:00Z"),
+    });
+    // Joined 2 minutes early, talked 20 minutes past its end: most of the
+    // recording was after it, but it covered all of the meeting.
+    expect(meetingEventDuring([quick], time("09:58"), time("10:35"))?.title).toBe("Daily sync");
+    // A call that began long before it and ran into it is not it.
+    expect(meetingEventDuring([quick], time("09:30"), time("10:15"))).toBeNull();
+    // Nor one that ran only briefly into it.
+    expect(meetingEventDuring([quick], time("09:56"), time("10:01"))).toBeNull();
+  });
+
+  test("a meeting with links on several services is any of them", () => {
+    // Google adds a Meet link to every event; the organizer pasted Zoom's.
+    const [both] = googleCalendarEvents({
+      items: [
+        {
+          id: "acme",
+          summary: "Acme renewal",
+          hangoutLink: "https://meet.google.com/abc-defg-hij",
+          location: "https://zoom.us/j/123456789",
+          start: { dateTime: "2026-12-11T07:25:00Z" },
+          end: { dateTime: "2026-12-11T07:55:00Z" },
+        },
+      ],
+    });
+    expect(both?.service).toBe("Google Meet");
+    expect(both?.services).toEqual(["Google Meet", "Zoom"]);
+    expect(meetingEventAt([both!], time("07:30"), undefined, "Zoom")?.title).toBe("Acme renewal");
+    expect(meetingEventDuring([both!], time("07:23"), time("07:50"), "Zoom")?.title).toBe(
+      "Acme renewal",
+    );
+    expect(meetingEventAt([both!], time("07:30"), undefined, "Slack")).toBeNull();
+    const [teams] = graphCalendarEvents({
+      value: [
+        {
+          id: "acme",
+          subject: "Acme renewal",
+          onlineMeeting: { joinUrl: "https://teams.microsoft.com/l/meetup-join/abc/0" },
+          location: { displayName: "Zoom: https://zoom.us/j/123456789" },
+          start: { dateTime: "2026-12-11T07:25:00" },
+          end: { dateTime: "2026-12-11T07:55:00" },
+        },
+      ],
+    });
+    expect(teams?.services).toEqual(["Microsoft Teams", "Zoom"]);
+    expect(eventJoinsCallApp(teams!, "Zoom")).toBe(true);
+  });
+
+  test("the lookup at the end of a long recording reads only the times that can name it", async () => {
+    const requests: string[] = [];
+    const lookup: MeetingCalendarLookup = {
+      listConnections: async () => [connection()],
+      credentialHeaders: async () => ({ Authorization: "Bearer calendar-token" }),
+      fetch: (async (url: string) => {
+        requests.push(url);
+        return Response.json({ items: [] });
+      }) as unknown as typeof fetch,
+      googleCalendarEnabled: true,
+    };
+    // A 4-hour recording: its first minutes (joined early) through its midpoint.
+    await meetingCalendarTitle(lookup, {
+      subjectId: owner,
+      at: time("08:00"),
+      until: time("12:00"),
+    });
+    const asked = new URL(requests.at(-1)!);
+    expect(asked.searchParams.get("timeMin")).toBe("2026-12-11T08:00:00.000Z");
+    expect(asked.searchParams.get("timeMax")).toBe("2026-12-11T10:00:00.001Z");
   });
 });
