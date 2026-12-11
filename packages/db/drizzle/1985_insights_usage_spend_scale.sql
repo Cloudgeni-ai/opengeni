@@ -594,23 +594,30 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_apply_levels(a uui
       WITH src AS MATERIALIZED(
           SELECT g.*,k.class_id,k.root_channel_id,k.root_agent_id,k.leaf_owner_subject,k.leaf_owner_membership
           FROM unnest(deltas) g JOIN opengeni_private.insights_usage_dims k ON k.id=g.dim_id),
-        expanded AS(
-          SELECT v.axis,v.monthly,CASE WHEN v.monthly THEN @MONTH(s.day)@ ELSE s.day END AS start,s.class_id,
-            s.provider IS NOT NULL AS priced,s.payer,CASE WHEN v.axis=1 THEN s.provider END AS provider,
-            CASE WHEN v.axis=1 THEN s.model END AS model,
-            CASE v.axis WHEN 2 THEN s.scheduled_task_id WHEN 3 THEN s.root_channel_id WHEN 4 THEN s.root_agent_id
-              WHEN 5 THEN s.leaf_owner_membership END AS value_id,
-            CASE WHEN v.axis=5 THEN s.leaf_owner_subject END AS value_text,s.recorded_at,@MCOLS(s)@,s.charged_micros,s.debits
-          FROM src s CROSS JOIN(VALUES(0::smallint,false),(0::smallint,true),(1::smallint,false),(1::smallint,true),(2::smallint,false),
-            (2::smallint,true),(3::smallint,false),(3::smallint,true),(4::smallint,false),(4::smallint,true),
-            (5::smallint,false),(5::smallint,true)) v(axis,monthly)),
-        delta AS(
-          SELECT a AS account_id,w AS workspace_id,x.axis,x.monthly,x.start,x.class_id,x.priced,x.payer,x.provider,x.model,
-            x.value_id,x.value_text,max(x.recorded_at) AS recorded_at,@MSUMAS(x)@,sum(x.charged_micros)::bigint AS charged_micros,
+        -- The day rows per axis first; the month rows from those (far fewer
+        -- than the deltas).
+        days AS MATERIALIZED(
+          SELECT x.axis,x.day,x.class_id,x.priced,x.payer,x.provider,x.model,x.value_id,x.value_text,
+            max(x.recorded_at) AS recorded_at,@MSUMAS(x)@,sum(x.charged_micros)::bigint AS charged_micros,
             sum(x.debits)::bigint AS debits
-          FROM expanded x
-          GROUP BY x.axis,x.monthly,x.start,x.class_id,x.priced,x.payer,x.provider,x.model,x.value_id,x.value_text
-          HAVING NOT(@MSUMZERO(x)@ AND sum(x.charged_micros)=0 AND sum(x.debits)=0) OR max(x.recorded_at) IS NOT NULL),
+          FROM(SELECT v.axis,s.day,s.class_id,s.provider IS NOT NULL AS priced,s.payer,
+              CASE WHEN v.axis=1 THEN s.provider END AS provider,CASE WHEN v.axis=1 THEN s.model END AS model,
+              CASE v.axis WHEN 2 THEN s.scheduled_task_id WHEN 3 THEN s.root_channel_id WHEN 4 THEN s.root_agent_id
+                WHEN 5 THEN s.leaf_owner_membership END AS value_id,
+              CASE WHEN v.axis=5 THEN s.leaf_owner_subject END AS value_text,s.recorded_at,@MCOLS(s)@,s.charged_micros,s.debits
+            FROM src s CROSS JOIN(VALUES(0::smallint),(1::smallint),(2::smallint),(3::smallint),(4::smallint),(5::smallint)) v(axis)) x
+          GROUP BY x.axis,x.day,x.class_id,x.priced,x.payer,x.provider,x.model,x.value_id,x.value_text),
+        delta AS(
+          SELECT a AS account_id,w AS workspace_id,d.axis,false AS monthly,d.day AS start,d.class_id,d.priced,d.payer,d.provider,
+            d.model,d.value_id,d.value_text,d.recorded_at,@MCOLS(d)@,d.charged_micros,d.debits
+          FROM days d
+          WHERE NOT(@MISZERO(d)@ AND d.charged_micros=0 AND d.debits=0) OR d.recorded_at IS NOT NULL
+          UNION ALL
+          SELECT a,w,d.axis,true,@MONTH(d.day)@,d.class_id,d.priced,d.payer,d.provider,d.model,d.value_id,d.value_text,
+            max(d.recorded_at),@MSUM(d)@,sum(d.charged_micros)::bigint,sum(d.debits)::bigint
+          FROM days d
+          GROUP BY d.axis,@MONTH(d.day)@,d.class_id,d.priced,d.payer,d.provider,d.model,d.value_id,d.value_text
+          HAVING NOT(@MSUMZERO(d)@ AND sum(d.charged_micros)=0 AND sum(d.debits)=0) OR max(d.recorded_at) IS NOT NULL),
         applied AS(
           INSERT INTO opengeni_private.insights_usage_axis_rollups AS r
           SELECT * FROM delta ORDER BY axis,monthly,start,class_id,priced,payer,provider,model,value_id,value_text
