@@ -4219,8 +4219,22 @@ async function writePrivateFile(
       "browser private file transport did not yield an input session",
     );
   }
-  // The decoder may start after the request stopped; then it gets no input.
-  checkControllerDispatch();
+  // The decoder may start after the request stopped. Then it never gets the
+  // payload: an equally long filler (base64 of zero bytes) ends its exact-byte
+  // read so no process is left waiting on stdin, and the request still stops.
+  try {
+    checkControllerDispatch();
+  } catch (error) {
+    await session
+      .writeStdin({
+        sessionId: startedSessionId,
+        chars: "A".repeat(payload.length),
+        yieldTimeMs: 1_000,
+        maxOutputTokens: 200,
+      })
+      .catch(() => undefined);
+    throw error;
+  }
   const output = await session.writeStdin({
     sessionId: startedSessionId,
     chars: payload,

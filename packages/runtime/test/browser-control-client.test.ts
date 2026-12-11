@@ -4170,8 +4170,8 @@ describe("a long controller request inside an API-direct request", () => {
     expect(commands.filter((cmd) => !cmd.startsWith("rm "))).toEqual([]);
   });
 
-  test("a decoder that starts after its request stopped gets no input", async () => {
-    const stdinWrites: number[] = [];
+  test("a decoder that starts after its request stopped never gets the payload", async () => {
+    const stdinWrites: string[] = [];
     let stopped = false;
     const client = new BrowserControlClient(
       {
@@ -4185,7 +4185,8 @@ describe("a long controller request inside an API-direct request", () => {
           return { exitCode: 0, output: "OPENGENI_BROWSER_CONTROL_CLIENT_OK" };
         },
         async writeStdin(args) {
-          stdinWrites.push(args.sessionId);
+          expect(args.sessionId).toBe(7);
+          stdinWrites.push(args.chars);
           return "";
         },
       },
@@ -4200,7 +4201,10 @@ describe("a long controller request inside an API-direct request", () => {
     await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
       "direct operation stopped",
     );
-    // Before: the payload was still streamed to the decoder.
-    expect(stdinWrites).toEqual([]);
+    // Before: the payload was still streamed to the decoder. Now it only gets
+    // filler of the same length, so its exact-byte read ends.
+    expect(stdinWrites).toHaveLength(1);
+    expect(stdinWrites[0]).toMatch(/^A+$/);
+    expect(stdinWrites[0]!.length % 4).toBe(0);
   });
 });
