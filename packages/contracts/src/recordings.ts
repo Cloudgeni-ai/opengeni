@@ -138,10 +138,8 @@ const jsonValue: z.ZodType<unknown> = z.lazy(() =>
 );
 /**
  * Product-owned metadata; Opengeni stores and filters on it but never
- * interprets it. Two keys are Opengeni's, which it writes from the create
- * request: `calendarEvent`, the calendar event a recording was started for,
- * and `callApp`, the app its call was in. Metadata you update keeps them as
- * they were.
+ * interprets it. One key is Opengeni's: `calendarEvent`, the calendar event
+ * a recording was started for (`calendarEvent` on create), which it writes.
  */
 const recordingMetadata = z
   .record(z.string().min(1).max(128), jsonValue)
@@ -394,9 +392,9 @@ export const CreateRecordingRequest = /* @__PURE__ */ defineSchema(() =>
       /**
        * The app the recorded call is in, when your app noticed it, such as
        * "Slack", "Zoom" or "Microsoft Teams"; leave it out for a browser,
-       * which can join any service. A calendar event whose link joins
-       * another service then never names the meeting. Kept in the
-       * recording's `metadata.callApp`.
+       * which can join any service. A calendar event whose links all join
+       * other services then never names the meeting. Opengeni keeps it with
+       * the recording, apart from its `metadata`.
        */
       callApp: z.string().trim().min(1).max(100).optional(),
     })

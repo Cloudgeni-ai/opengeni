@@ -94,7 +94,7 @@ import {
   updateRecording,
   updateRecordingSegments,
   updateRecordingSpeakers,
-  withOpengeniMetadata,
+  recordingCallApp,
   type CreditDebitAttribution,
   releaseRecordingLiveGrant,
   type RecordingLiveModel,
@@ -300,7 +300,11 @@ export function registerRecordingRoutes(
     ) {
       return null;
     }
-    const callApp = typeof metadata.callApp === "string" ? metadata.callApp : undefined;
+    const callApp = await recordingCallApp(db, {
+      workspaceId: actor.workspaceId,
+      subjectId: actor.subjectId,
+      recordingId: recording.id,
+    });
     return await meetingCalendarTitle(ownerCalendar(actor), {
       subjectId: actor.subjectId,
       at: new Date(recording.startedAt),
@@ -1125,13 +1129,12 @@ export function registerRecordingRoutes(
         visibility: body.visibility ?? settings.defaultVisibility ?? "private",
         startedAt,
         externalRef: body.externalRef,
-        // The calendar event it was started for, and the app its call is
-        // in, stay with it for naming it when it ends; only from their own
-        // fields, never from the product's metadata.
-        metadata: withOpengeniMetadata(body.metadata ?? {}, {
-          calendarEvent: body.calendarEvent,
-          callApp: body.callApp,
-        }),
+        // The calendar event it was started for stays with it.
+        metadata: body.calendarEvent
+          ? { ...body.metadata, calendarEvent: body.calendarEvent }
+          : body.metadata,
+        // And the app its call is in, for naming it when it ends.
+        callApp: body.callApp,
         tracks: body.tracks,
         transcription,
         ownerName,
@@ -1500,15 +1503,16 @@ export function registerRecordingRoutes(
         }),
       );
       // Named before its transcript starts, so its notes see the name.
-      // Otherwise the audio's own length tells when it ended: never the
-      // time an upload finished, nor a retry's end that finalizing ignored.
+      // Otherwise the end finalizing kept tells, the same on a retry: the
+      // recorder's, or else its audio's, never when an upload finished.
       const title = await ((result.finalized ? namedEarly : null) ??
         calendarTitleAtEnd(
           actor,
           result.recording,
           new Date(
-            new Date(result.recording.startedAt).getTime() +
-              (result.recording.durationMilliseconds ?? 0),
+            result.recording.captureEndedAt ??
+              new Date(result.recording.startedAt).getTime() +
+                (result.recording.durationMilliseconds ?? 0),
           ),
         ).catch(() => null));
       if (title) {

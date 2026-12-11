@@ -109,6 +109,9 @@ export const recordings = pgTable(
     durationMilliseconds: integer("duration_milliseconds").notNull().default(0),
     externalRef: text("external_ref"),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    // Migration 1990. The app the call was in when the recorder noticed it,
+    // such as "Slack"; null when it didn't say.
+    callApp: text("call_app"),
     transcription: jsonb("transcription").$type<Record<string, unknown>>().notNull().default({}),
     // Migration 0946. When the workspace retention deleted the audio.
     audioDeletedAt: timestamp("audio_deleted_at", { withTimezone: true }),

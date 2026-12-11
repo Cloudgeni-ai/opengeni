@@ -940,16 +940,18 @@ describe("recording routes", () => {
     // A 2-minute Slack huddle that ended 3 minutes before the meeting.
     const quick = await record("07:20", "07:22", huddle);
     expect(quick).toMatchObject({ started: huddleName, ended: huddleName });
-    expect(quick.metadata).toEqual({ callApp: "Slack" });
+    // The app is kept with it, not in the product's metadata.
+    expect(quick.metadata).toEqual({});
     // At the end the calendar is read for the recording's own time.
     expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:22:01.000Z");
-    // Finalizing it again with a later end changes nothing: that end isn't its.
+    // Finalizing it again with a later end reads the same time: the end
+    // finalizing kept, not the retry's.
     const retried = await scope.owner.call("POST", `/recordings/${quick.id}/finalize`, {
       endedAt: "2026-12-11T07:40:00Z",
       tracks: [{ trackNumber: 0, chunkCount: 1 }],
     });
     expect(retried.body.recording).toMatchObject(huddleName);
-    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:20:02.000Z");
+    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:22:01.000Z");
     // The same from a browser tab, which can't tell the app: still its own name.
     const unnamed = await record("07:20", "07:22");
     expect(unnamed.ended).toEqual({
@@ -972,21 +974,21 @@ describe("recording routes", () => {
     const during = await record("07:30", "07:40", huddle);
     expect(during).toMatchObject({ started: huddleName, ended: huddleName });
 
-    // Still so after the product replaced its own metadata while it recorded.
+    // Still so after the product replaced its own metadata while it recorded,
+    // whatever keys that metadata has.
     const relabeled = await capturedRecording(scope, undefined, {
       startedAt: "2026-12-11T07:30:00Z",
       ...huddle,
-      // Opengeni's keys come only from their own fields.
-      metadata: { project: "acme", calendarEvent: { provider: "google", id: "standup" } },
+      metadata: { project: "acme", callApp: { platform: "Slack", id: "huddle-123" } },
     });
     expect((await scope.owner.call("GET", `/recordings/${relabeled}`)).body.metadata).toEqual({
       project: "acme",
-      callApp: "Slack",
+      callApp: { platform: "Slack", id: "huddle-123" },
     });
     const patched = await scope.owner.call("PATCH", `/recordings/${relabeled}`, {
-      metadata: { project: "globex", callApp: "Zoom" },
+      metadata: { project: "globex" },
     });
-    expect(patched.body.metadata).toEqual({ project: "globex", callApp: "Slack" });
+    expect(patched.body.metadata).toEqual({ project: "globex" });
     const relabeledEnd = await scope.owner.call("POST", `/recordings/${relabeled}/finalize`, {
       endedAt: "2026-12-11T07:40:00Z",
       tracks: [{ trackNumber: 0, chunkCount: 1 }],
@@ -1003,6 +1005,13 @@ describe("recording routes", () => {
       tracks: [{ trackNumber: 0, chunkCount: 1 }],
     });
     expect(unendedEnd.body.recording).toMatchObject(huddleName);
+    expect(unendedEnd.body.recording.captureEndedAt).toBe("2026-12-11T07:20:01.000Z");
+    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:20:02.000Z");
+    // A retry with an end of its own reads the same time again.
+    await scope.owner.call("POST", `/recordings/${unended}/finalize`, {
+      endedAt: "2026-12-11T07:40:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
     expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:20:02.000Z");
 
     // A name a person gave is never replaced; finalizing again changes nothing.

@@ -391,6 +391,8 @@ export type CreateRecordingInput = RecordingActor & {
   startedAt?: Date | undefined;
   externalRef?: string | undefined;
   metadata?: Record<string, unknown> | undefined;
+  /** The app the call is in, such as "Slack", when the recorder noticed it. */
+  callApp?: string | undefined;
   tracks: ReadonlyArray<{
     trackNumber: number;
     source: TrackRow["source"];
@@ -429,6 +431,7 @@ export async function createRecording(
         startedAt,
         externalRef: input.externalRef ?? null,
         metadata: input.metadata ?? {},
+        callApp: input.callApp ?? null,
         transcription: input.transcription ?? {},
       })
       .onConflictDoNothing({ target: schema.recordings.id })
@@ -1129,25 +1132,26 @@ export type UpdateRecordingInput = RecordingActor & {
   sharedWorkspaceId?: string | null | undefined;
 };
 
-/** The metadata keys Opengeni writes when a recording is created. */
-const OPENGENI_METADATA_KEYS = ["calendarEvent", "callApp"] as const;
-
 /**
- * A product's metadata with Opengeni's own keys taken from `stored` only: on
- * create, the request's own `calendarEvent` and `callApp`; on update, the
- * recording's, so replacing its metadata never drops or changes the calendar
- * event a meeting was started for or the app its call was in.
+ * The app a recording's call was in, as its recorder said on create; null
+ * when it didn't, or for a recording this person can't see.
  */
-export function withOpengeniMetadata(
-  next: Record<string, unknown>,
-  stored: Record<string, unknown> | null | undefined,
-): Record<string, unknown> {
-  const metadata = { ...next };
-  for (const key of OPENGENI_METADATA_KEYS) {
-    delete metadata[key];
-    if (stored?.[key] !== undefined) metadata[key] = stored[key];
-  }
-  return metadata;
+export async function recordingCallApp(
+  db: Database,
+  input: RecordingActor & { recordingId: string },
+): Promise<string | null> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [row] = await tx
+      .select({ callApp: schema.recordings.callApp })
+      .from(schema.recordings)
+      .where(
+        and(
+          eq(schema.recordings.workspaceId, input.workspaceId),
+          eq(schema.recordings.id, input.recordingId),
+        ),
+      );
+    return row?.callApp ?? null;
+  });
 }
 
 /**
@@ -1231,9 +1235,7 @@ export async function updateRecording(
           : { title: input.title, titleSource: "person" as const }),
         ...(visibility === undefined ? {} : { visibility }),
         ...(input.externalRef === undefined ? {} : { externalRef: input.externalRef }),
-        ...(input.metadata === undefined
-          ? {}
-          : { metadata: withOpengeniMetadata(input.metadata, row.metadata) }),
+        ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
         ...(reach === undefined ? {} : { reachWorkspaceIds: reach }),
         updatedAt: sql`clock_timestamp()`,
       })
@@ -2396,7 +2398,9 @@ export async function finalizeRecording(
       throw new RecordingConflictError("This recording has no audio", "empty_recording");
     }
     await saveUnrecordedStretches(tx, input.workspaceId, input.recordingId);
-    const endedAt = input.endedAt ?? new Date();
+    // Without the recorder's end, its audio tells when it ended: the upload
+    // may finish long after the call did.
+    const endedAt = input.endedAt ?? new Date(recording.startedAt.getTime() + recordingDuration);
     const refusedCode = input.transcriptRefusedCode?.slice(0, 128) ?? null;
     const [finalized] = await tx
       .update(schema.recordings)
