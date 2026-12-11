@@ -7865,7 +7865,9 @@ export async function recordModelCallFact(
 
 /**
  * The call's prompt-cache observation plus its warm-miss classification
- * against the previous call of the same model in the same session.
+ * against the previous call of the same model in the same session, with the
+ * session's first call of that model as the baseline for the prefix it shares
+ * with other requests.
  */
 async function promptCacheDiagnosticsForCall(
   scopedDb: Database,
@@ -7884,6 +7886,17 @@ async function promptCacheDiagnosticsForCall(
       connectionId: schema.modelCallFacts.connectionId,
       occurredAt: schema.modelCallFacts.occurredAt,
       promptCacheDiagnostics: schema.modelCallFacts.promptCacheDiagnostics,
+      firstCallCachedTokens: sql<number | null>`(
+        select first_call.cached_tokens
+        from model_call_facts first_call
+        where first_call.workspace_id = ${input.workspaceId}
+          and first_call.session_id = ${input.sessionId}
+          and first_call.model = ${input.model}
+          and first_call.occurred_at < ${input.current.occurredAt.toISOString()}::timestamptz
+          and first_call.source_key <> ${input.current.sourceKey}
+        order by first_call.occurred_at asc
+        limit 1
+      )`.mapWith(Number),
     })
     .from(schema.modelCallFacts)
     .where(
@@ -7909,6 +7922,7 @@ async function promptCacheDiagnosticsForCall(
         }
       : null,
     input.current,
+    previous ? { firstCallCachedTokens: previous.firstCallCachedTokens } : null,
   );
   const observation = input.current.observation;
   if (!observation && !warmMiss) return null;
