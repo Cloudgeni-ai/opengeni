@@ -3,189 +3,318 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoRoot } from "./publishable-workspaces";
 import {
+  ADMISSION_JOB,
   type ListedPublicationRun,
-  olderWaitingRuns,
-  onlyWaitingForPackageRelease,
-  supersedePublications,
+  cancelSupersededRuns,
+  cancellable,
+  githubApi,
+  runMode,
+  sourceOf,
   supersedingRun,
 } from "./supersede-package-publications";
 
-const run = (
-  runNumber: number,
-  status: string,
-  extra: Partial<ListedPublicationRun> = {},
-): ListedPublicationRun => ({
-  id: 1_000 + runNumber,
-  run_number: runNumber,
-  status,
-  head_sha: `${runNumber}`.padStart(40, "a"),
-  created_at: "2026-12-11T07:00:00Z",
-  run_attempt: 1,
-  run_started_at: "2026-12-11T07:00:00Z",
-  ...extra,
-});
+/** Sources on one linear history: a higher number contains every lower one. */
+const sha = (n: number) => `${n}`.padStart(40, "0");
 
-const current = { id: 1_090, runNumber: 90 };
-
-type RunState = {
-  pending: string[];
-  jobs: { status: string }[];
-  fails?: boolean;
+type FakeRun = {
+  runNumber: number;
+  status: string;
+  source: number | string;
+  /** Admission job conclusion; undefined means the run has no admission job. */
+  admission?: string | null;
+  pending?: string[];
+  otherJobs?: string[];
+  unreadable?: boolean;
 };
 
-function fakeApi(runs: ListedPublicationRun[], states: Record<number, RunState>) {
+const listed = (fake: FakeRun): ListedPublicationRun => ({
+  id: 1_000 + fake.runNumber,
+  run_number: fake.runNumber,
+  status: fake.status,
+  display_title: `publish-packages:${typeof fake.source === "number" ? sha(fake.source) : fake.source}`,
+});
+
+function fakeApi(runs: FakeRun[], options: { failRuns?: boolean } = {}) {
   const calls: string[] = [];
+  const byId = new Map(runs.map((fake) => [1_000 + fake.runNumber, fake]));
   const api = async (path: string, init?: RequestInit) => {
     calls.push(`${init?.method ?? "GET"} ${path}`);
     if (path.startsWith("actions/workflows/publish-packages.yml/runs?")) {
+      if (options.failRuns) throw new Error(`GET ${path}: 502`);
       const status = /status=(\w+)/.exec(path)?.[1];
-      return { workflow_runs: runs.filter((r) => !status || r.status === status) };
+      return {
+        workflow_runs: runs
+          .filter((fake) => !status || fake.status === status)
+          .sort((a, b) => b.runNumber - a.runNumber)
+          .map(listed),
+      };
+    }
+    const compare = /^compare\/(\w+)\.\.\.(\w+)/.exec(path);
+    if (compare) {
+      const [base, head] = [Number(compare[1]), Number(compare[2])];
+      return { status: base === head ? "identical" : base < head ? "ahead" : "behind" };
     }
     const id = Number(/actions\/runs\/(\d+)/.exec(path)?.[1]);
-    const state = states[id];
+    const fake = byId.get(id);
     if (path.endsWith("/cancel")) return null;
-    if (!state || state.fails) throw new Error(`GET ${path}: 502`);
+    if (!fake || fake.unreadable) throw new Error(`GET ${path}: 502`);
     if (path.endsWith("/pending_deployments")) {
-      return state.pending.map((name) => ({ environment: { name } }));
+      return (fake.pending ?? []).map((name) => ({ environment: { name } }));
     }
-    return { total_count: state.jobs.length, jobs: state.jobs };
+    const jobs = [
+      ...(fake.admission === undefined
+        ? []
+        : [{ name: ADMISSION_JOB, status: "completed", conclusion: fake.admission }]),
+      ...(fake.otherJobs ?? []).map((status) => ({ name: "publish", status, conclusion: null })),
+    ];
+    return { total_count: jobs.length, jobs };
   };
   return { api, calls };
 }
 
-const parked: RunState = {
-  pending: ["package-release"],
-  jobs: [{ status: "completed" }, { status: "waiting" }],
-};
+const current = { id: 1_090, runNumber: 90, sourceSha: sha(50) };
+const parked = { pending: ["package-release"], otherJobs: ["waiting"] };
 
 describe("superseding stale npm publications", () => {
-  test("a newer unfinished run supersedes this one; finished or older runs do not", () => {
-    const runs = [
-      run(85, "completed"),
-      run(89, "waiting"),
-      run(90, "in_progress"),
-      run(91, "completed"),
-    ];
-    expect(supersedingRun(runs, current)).toBeUndefined();
-    expect(
-      supersedingRun([...runs, run(92, "queued"), run(93, "waiting")], current)?.run_number,
-    ).toBe(93);
+  test("a run's source comes from its run-name", () => {
+    expect(sourceOf({ display_title: `publish-packages:${sha(7)}` })).toBe(sha(7));
+    expect(sourceOf({ display_title: "publish-packages:main" })).toBeNull();
+    expect(sourceOf({ display_title: `publish-packages:${sha(7)} ` })).toBeNull();
   });
 
-  test("only earlier runs parked on approval are candidates", () => {
-    const runs = [
-      run(84, "waiting"),
-      run(85, "in_progress"),
-      run(88, "queued"),
-      run(90, "waiting"),
-      run(92, "waiting"),
-    ];
-    expect(olderWaitingRuns(runs, current).map((r) => r.run_number)).toEqual([84]);
-  });
-
-  test("a run is cancellable only while package-release approval is all it waits for", () => {
-    expect(
-      onlyWaitingForPackageRelease({ pendingEnvironments: ["package-release"], activeJobs: 0 }),
-    ).toBe(true);
-    expect(
-      onlyWaitingForPackageRelease({ pendingEnvironments: ["package-release"], activeJobs: 1 }),
-    ).toBe(false);
-    expect(onlyWaitingForPackageRelease({ pendingEnvironments: [], activeJobs: 0 })).toBe(false);
-    expect(
-      onlyWaitingForPackageRelease({
-        pendingEnvironments: ["package-release", "public-release"],
-        activeJobs: 0,
-      }),
-    ).toBe(false);
-    expect(
-      onlyWaitingForPackageRelease({
-        pendingEnvironments: ["package-release"],
-        activeJobs: 0,
-        unreadable: true,
-      }),
-    ).toBe(false);
-  });
-
-  test("cancels older parked runs and never one that is publishing or unreadable", async () => {
-    const runs = [
-      run(80, "waiting"),
-      run(83, "waiting"),
-      run(84, "waiting"),
-      run(85, "in_progress"),
-      run(86, "waiting"),
-      run(90, "in_progress"),
-    ];
-    const { api, calls } = fakeApi(runs, {
-      1080: parked,
-      // Approved a moment ago: its publish job is running, not waiting.
-      1083: { pending: [], jobs: [{ status: "completed" }, { status: "in_progress" }] },
-      1084: { ...parked, fails: true },
-      1085: { pending: [], jobs: [{ status: "in_progress" }] },
-      1086: parked,
-    });
-    const logs: string[] = [];
-    const result = await supersedePublications(api, current, (message) => logs.push(message));
-    expect(result.superseded).toBeUndefined();
-    expect(result.cancelled).toEqual([1080, 1086]);
-    expect(calls.filter((call) => call.startsWith("POST"))).toEqual([
-      "POST actions/runs/1080/cancel",
-      "POST actions/runs/1086/cancel",
+  test("only a newer admitted run whose source contains this one supersedes it", async () => {
+    const { api } = fakeApi([
+      { runNumber: 88, status: "waiting", source: 60, admission: "success" },
+      { runNumber: 91, status: "completed", source: 70, admission: "failure" },
+      { runNumber: 92, status: "in_progress", source: 70, admission: null },
+      { runNumber: 93, status: "waiting", source: 40, admission: "success" },
+      { runNumber: 94, status: "completed", source: "main", admission: "success" },
     ]);
+    // Older, unadmitted (failed or still running admission), an older source
+    // or an unreadable source never supersede.
+    expect(await supersedingRun(api, current)).toBeUndefined();
+
+    const newer = fakeApi([
+      { runNumber: 91, status: "waiting", source: 50, admission: "success" },
+      { runNumber: 95, status: "completed", source: 60, admission: "success" },
+    ]);
+    expect((await supersedingRun(newer.api, current))?.run_number).toBe(95);
+  });
+
+  test("an unadmitted dispatch, such as a mistyped source, cannot supersede a valid run", async () => {
+    const { api } = fakeApi([
+      { runNumber: 89, status: "waiting", source: 40, admission: "success", ...parked },
+      { runNumber: 90, status: "completed", source: 99, admission: "failure" },
+    ]);
+    // Run 90 failed admission, so the workflow never runs its cancel job, and
+    // run 89 does not count it as superseding.
     expect(
-      logs.some((line) => line.includes("Run #83 (1083) is not only waiting for approval; kept")),
-    ).toBe(true);
-    expect(calls).toContain(
-      "GET actions/workflows/publish-packages.yml/runs?branch=main&event=workflow_dispatch&status=waiting&per_page=100&page=1",
+      await supersedingRun(api, { id: 1_089, runNumber: 89, sourceSha: sha(40) }),
+    ).toBeUndefined();
+  });
+
+  test("a cancellable run waits only for package-release, has the recheck and runs nothing", () => {
+    const state = { hasAdmission: true, pendingEnvironments: ["package-release"], activeJobs: 0 };
+    expect(cancellable(state)).toBe(true);
+    expect(cancellable({ ...state, hasAdmission: false })).toBe(false);
+    expect(cancellable({ ...state, activeJobs: 1 })).toBe(false);
+    expect(cancellable({ ...state, pendingEnvironments: [] })).toBe(false);
+    expect(
+      cancellable({ ...state, pendingEnvironments: ["package-release", "public-release"] }),
+    ).toBe(false);
+  });
+
+  test("cancels only older parked runs it supersedes, never active, foreign or legacy ones", async () => {
+    const { api, calls } = fakeApi([
+      { runNumber: 80, status: "waiting", source: 30, admission: "success", ...parked },
+      // Approved a moment ago: its publish job is running, not waiting.
+      {
+        runNumber: 83,
+        status: "waiting",
+        source: 30,
+        admission: "success",
+        pending: ["package-release"],
+        otherJobs: ["in_progress"],
+      },
+      { runNumber: 84, status: "waiting", source: 30, admission: "success", unreadable: true },
+      // A newer source than this run's: kept.
+      { runNumber: 85, status: "waiting", source: 60, admission: "success", ...parked },
+      // From before the admission job, so its publish job has no recheck: kept.
+      { runNumber: 86, status: "waiting", source: 30, ...parked },
+      { runNumber: 87, status: "waiting", source: 50, admission: "success", ...parked },
+      { runNumber: 91, status: "waiting", source: 30, admission: "success", ...parked },
+    ]);
+    const logs: string[] = [];
+    const cancelled = await cancelSupersededRuns(api, current, (message) => logs.push(message));
+    expect(cancelled).toEqual([1087, 1080]);
+    expect(calls.filter((call) => call.startsWith("POST"))).toEqual([
+      "POST actions/runs/1087/cancel",
+      "POST actions/runs/1080/cancel",
+    ]);
+    expect(logs).toContain("Run #83 (1083) is not only waiting for package-release approval; kept");
+    expect(logs).toContain("Run #85 (1085) publishes a source this run does not contain; kept");
+    expect(logs).toContain("Run #86 (1086) predates the supersession recheck; kept");
+    expect(logs.some((line) => line.startsWith("::warning::Could not supersede Run #84"))).toBe(
+      true,
     );
   });
 
-  test("reports a newer run without cancelling it", async () => {
-    const { api, calls } = fakeApi([run(90, "in_progress"), run(91, "waiting")], { 1091: parked });
-    const result = await supersedePublications(api, current, () => {});
-    expect(result.superseded?.run_number).toBe(91);
-    expect(calls.some((call) => call.startsWith("POST"))).toBe(false);
+  test("a run approved while a newer one cancels it publishes nothing", async () => {
+    // Run 89 was approved just as admitted run 90 cancelled it. Its publish
+    // job's recheck, before any registry write, finds run 90.
+    const { api } = fakeApi([
+      { runNumber: 89, status: "in_progress", source: 40, admission: "success" },
+      { runNumber: 90, status: "in_progress", source: 50, admission: "success" },
+    ]);
+    const outputs: string[] = [];
+    const logs: string[] = [];
+    const code = await runMode(
+      "recheck",
+      api,
+      { id: 1_089, runNumber: 89, sourceSha: sha(40) },
+      (message) => logs.push(message),
+      (name, value) => outputs.push(`${name}=${value}`),
+    );
+    expect(code).toBe(0);
+    expect(outputs).toEqual(["superseded=true"]);
+    expect(logs[0]).toContain("Superseded by newer publication run #90 (1090)");
   });
 
-  test("the workflow supersedes before approval in its own group and keeps every gate", () => {
+  test("the recheck fails closed and the pre-approval check fails open", async () => {
+    const { api } = fakeApi([], { failRuns: true });
+    const outputs: string[] = [];
+    const logs: string[] = [];
+    const output = (name: string, value: string) => outputs.push(`${name}=${value}`);
+    expect(await runMode("recheck", api, current, (m) => logs.push(m), output)).toBe(1);
+    expect(outputs).toEqual([]);
+    expect(logs[0]).toStartWith(
+      "::error::Could not confirm that no newer publication supersedes this run",
+    );
+    expect(await runMode("check", api, current, (m) => logs.push(m), output)).toBe(0);
+    expect(outputs).toEqual(["superseded=false"]);
+    expect(await runMode("cancel", api, current, (m) => logs.push(m), output)).toBe(0);
+    expect(await runMode("bogus", api, current, () => {}, output)).toBe(2);
+  });
+
+  test("the GitHub client retries reads but never a cancel", async () => {
+    let reads = 0;
+    const flaky = (async () => {
+      reads += 1;
+      return reads < 3 ? new Response("", { status: 502 }) : Response.json({ ok: true });
+    }) as unknown as typeof fetch;
+    const api = githubApi("o/r", "t", flaky, async () => {});
+    expect(await api("actions/runs/1")).toEqual({ ok: true });
+    let posts = 0;
+    const failing = (async () => {
+      posts += 1;
+      return new Response("", { status: 502 });
+    }) as unknown as typeof fetch;
+    await expect(
+      githubApi("o/r", "t", failing, async () => {})("actions/runs/1/cancel", { method: "POST" }),
+    ).rejects.toThrow("POST actions/runs/1/cancel: 502");
+    expect(posts).toBe(1);
+  });
+
+  test("the workflow admits before superseding, rechecks before publishing and keeps every gate", () => {
     const source = readFileSync(join(repoRoot, ".github/workflows/publish-packages.yml"), "utf8");
+    type Step = {
+      name?: string;
+      id?: string;
+      if?: string;
+      run?: string;
+      with?: Record<string, unknown>;
+    };
     const workflow = Bun.YAML.parse(source) as {
       concurrency?: unknown;
       jobs: Record<
         string,
         {
-          needs?: string;
+          name?: string;
+          needs?: string | string[];
           if?: string;
           environment?: string;
           concurrency?: { group: string; "cancel-in-progress": boolean };
           permissions?: Record<string, string>;
+          steps: Step[];
         }
       >;
     };
-    // A per-source workflow group let runs for different sources pile up, and
-    // would hold a same-source run before it could supersede anything.
+    // A per-source workflow group let runs for different sources pile up.
     expect(workflow.concurrency).toBeUndefined();
-    const { supersede, publish } = workflow.jobs;
+    const { admit, supersede, publish } = workflow.jobs;
+    const names = (job: { steps: Step[] } | undefined) => job!.steps.map((step) => step.name);
+    const index = (job: { steps: Step[] } | undefined, name: string) => {
+      const at = names(job).indexOf(name);
+      expect(at).toBeGreaterThanOrEqual(0);
+      return at;
+    };
+
+    expect(admit?.name).toBe(ADMISSION_JOB);
+    expect(admit?.environment).toBeUndefined();
+    expect(admit?.permissions).toEqual({ contents: "read", checks: "read", actions: "read" });
+    const check = index(admit, "Skip a publication that a newer admitted one supersedes");
+    expect(index(admit, "Verify exact versioned main")).toBeLessThan(check);
+    expect(index(admit, "Require successful protected source CI")).toBeLessThan(check);
+    expect(admit!.steps[check]!.run).toBe(
+      "bun .release/latest-guard/scripts/supersede-package-publications.ts check",
+    );
+
+    // Only an admitted run that is not itself superseded cancels anything.
+    expect(supersede?.needs).toBe("admit");
+    expect(supersede?.if).toBe("${{ needs.admit.outputs.superseded == 'false' }}");
     expect(supersede?.environment).toBeUndefined();
     expect(supersede?.permissions).toEqual({
       contents: "read",
       actions: "write",
       deployments: "read",
     });
-    expect(publish?.needs).toBe("supersede");
-    expect(publish?.if).toContain("needs.supersede.outputs.superseded != 'true'");
+    expect(supersede!.steps.at(-1)!.run).toBe(
+      "bun scripts/supersede-package-publications.ts cancel",
+    );
+
+    expect(publish?.needs).toEqual(["admit", "supersede"]);
+    expect(publish?.if).toContain("needs.admit.result == 'success'");
+    expect(publish?.if).toContain("needs.admit.outputs.superseded == 'false'");
     expect(publish?.environment).toBe("package-release");
     expect(publish?.concurrency).toEqual({
       group: "publish-packages",
       "cancel-in-progress": false,
     });
-    expect(source).toContain("run: bun scripts/supersede-package-publications.ts");
-    // Sources from before the latest guard are refused, after approval and
-    // before any publish, when they would move npm latest back.
-    const legacyGuard = source.indexOf(
-      "Refuse to move npm latest back for a source without the latest guard",
+    expect(publish?.permissions?.actions).toBe("read");
+    // Admission still holds after approval.
+    expect(index(publish, "Verify exact versioned main")).toBeLessThan(
+      index(publish, "Publish unpublished package versions"),
     );
-    expect(legacyGuard).toBeGreaterThan(source.indexOf("Plan exact package publication"));
-    expect(legacyGuard).toBeLessThan(source.indexOf("Publish unpublished package versions"));
+    const recheck = index(publish, "Stop if a newer publication supersedes this run");
+    expect(publish!.steps[recheck]!.run).toBe(
+      "bun .release/latest-guard/scripts/supersede-package-publications.ts recheck",
+    );
+    expect(recheck).toBeGreaterThan(index(publish, "Plan exact package publication"));
+    expect(recheck).toBeLessThan(index(publish, "Check npm latest before publishing"));
+    const publishStep = publish!.steps[index(publish, "Publish unpublished package versions")]!;
+    expect(publishStep.if).toContain("steps.supersession.outputs.superseded != 'true'");
+    for (const name of [
+      "Reconcile exact registry package identity",
+      "Verify registry dependency exports from packed and published packages",
+      "Retain verified package identity",
+    ]) {
+      expect(publish!.steps[index(publish, name)]!.if).toBe(
+        "steps.supersession.outputs.superseded != 'true'",
+      );
+    }
+    // The scripts deciding supersession come from this workflow's commit.
+    for (const job of [admit, publish]) {
+      const controller = job!.steps.find(
+        (step) => step.name === "Check out this workflow's publication scripts",
+      );
+      expect(controller?.with).toMatchObject({
+        ref: "${{ github.sha }}",
+        path: ".release/latest-guard",
+        "persist-credentials": false,
+      });
+    }
+    expect(supersede!.steps[0]!.with).toMatchObject({ ref: "${{ github.sha }}" });
+
     // Other publishers keep their own groups, so manual canary publishes are never cancelled.
     for (const [file, group] of [
       ["publish-canary.yml", "publish-canary"],

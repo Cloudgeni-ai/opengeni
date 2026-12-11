@@ -23,40 +23,194 @@ permissions:
   checks: read
 
 jobs:
-  # A newer publication supersedes older ones still waiting for package-release
-  # approval, so a stale run can never be approved later. Runs past approval are
-  # never cancelled. It only touches runs of this workflow; publish-canary,
-  # publish-stable and publish-cli keep their own concurrency groups.
-  supersede:
+  # Read-only admission before anything else: only an admitted publication may
+  # supersede another (scripts/supersede-package-publications.ts). The publish
+  # job repeats these checks after approval.
+  admit:
+    name: Admit publication
     if: ${{ inputs.confirm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read
+      actions: read
+    outputs:
+      superseded: ${{ steps.newer.outputs.superseded }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Restore complete checkout history without listing refs
+        shell: bash
+        timeout-minutes: 7
+        env:
+          EXPECTED_CHECKOUT_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          checked_out_sha="$(git rev-parse HEAD 2>/dev/null)"
+          selected_fetch="$checked_out_sha"
+          if [ -n "${EXPECTED_SELECTED_PULL_REF:-}" ]; then
+            if [[ ! "$EXPECTED_SELECTED_PULL_REF" =~ ^refs/pull/[0-9]+/head$ ]]; then
+              echo "::error::Selected checkout identity changed"
+              exit 1
+            fi
+            selected_fetch="+$EXPECTED_SELECTED_PULL_REF:refs/remotes/origin/selected-pull"
+          fi
+          # A fetch occasionally stalls on GitHub's side; a normal one takes
+          # about a minute. Bound each attempt and try again a few times.
+          fetched=false
+          for attempt in 1 2 3; do
+            fetch_args=()
+            if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
+              fetch_args+=(--unshallow)
+            fi
+            if timeout --kill-after=10s 120s git fetch --quiet --no-tags --prune --no-recurse-submodules "${fetch_args[@]}" origin \
+              '+refs/heads/main:refs/remotes/origin/main' \
+              '+refs/heads/production:refs/remotes/origin/production' \
+              '+refs/tags/*:refs/tags/*' \
+              "$selected_fetch" >/dev/null 2>&1; then
+              fetched=true
+              break
+            fi
+            echo "::warning::Repository history fetch attempt $attempt failed or stalled"
+          done
+          if [ "$fetched" != true ]; then
+            echo "::error::Could not restore complete repository history"
+            exit 1
+          fi
+          if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != false ] ||
+             [ "$(git rev-parse HEAD 2>/dev/null)" != "$checked_out_sha" ]; then
+            echo "::error::Repository history or source identity changed"
+            exit 1
+          fi
+          if [ -n "${EXPECTED_SELECTED_PULL_REF:-}" ] &&
+             [ "$(git rev-parse refs/remotes/origin/selected-pull 2>/dev/null)" != "$checked_out_sha" ]; then
+            echo "::error::Selected checkout identity changed"
+            exit 1
+          fi
+          if [ -n "${EXPECTED_CHECKOUT_SHA:-}" ] &&
+             [ "$checked_out_sha" != "$EXPECTED_CHECKOUT_SHA" ]; then
+            echo "::error::Selected checkout identity changed"
+            exit 1
+          fi
+          if [ -n "${EXPECTED_CHECKOUT_REF:-}" ] &&
+             [ "$(git rev-parse "$EXPECTED_CHECKOUT_REF" 2>/dev/null)" != "$checked_out_sha" ]; then
+            echo "::error::Selected checkout identity changed"
+            exit 1
+          fi
+      - name: Verify exact versioned main
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test -n "$EXPECTED_PACKAGES"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$GITHUB_REF" = "refs/heads/main"
+          git fetch --no-tags origin production
+          git merge-base --is-ancestor "$SOURCE_SHA" origin/production || {
+            echo "source_sha must be reachable from origin/production; promote main first" >&2
+            exit 1
+          }
+          if find .changeset -maxdepth 1 -type f -name '*.md' ! -name README.md -print -quit | grep -q .; then
+            echo "Version PR has not consumed every changeset" >&2
+            exit 1
+          fi
+
+      - name: Require successful protected source CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          # Ask for each required check by name: a busy merge commit can carry
+          # more than one page of check runs, so one unfiltered page can miss it.
+          # Skipped runs never executed, so they cannot outrank the run that did:
+          # the main-to-production pull request reruns CI on the same SHA and
+          # skips its jobs, which would otherwise become the latest check run.
+          for name in "Typecheck and unit tests" "Deployment artifacts" "Workload image builds"; do
+            checks="$(gh api -X GET \
+              --header 'Accept: application/vnd.github+json' \
+              "/repos/${GITHUB_REPOSITORY}/commits/${SOURCE_SHA}/check-runs" \
+              -f check_name="$name" -f filter=latest -f per_page=100)"
+            jq -e \
+              --arg name "$name" \
+              '[.check_runs[]
+                | select(.name == $name and .app.slug == "github-actions" and .conclusion != "skipped")]
+                | if length == 0 then false
+                  else max_by(.id)
+                    | .status == "completed" and .conclusion == "success"
+                  end' \
+              <<<"$checks" >/dev/null || {
+                echo "required exact-source check is not successful: $name" >&2
+                exit 1
+              }
+          done
+
+      # The publication scripts come from this workflow's own commit, never
+      # from the source being published.
+      - name: Check out this workflow's publication scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release/latest-guard
+          sparse-checkout: scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .release/latest-guard/.bun-version
+
+      - name: Skip a publication that a newer admitted one supersedes
+        id: newer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: bun .release/latest-guard/scripts/supersede-package-publications.ts check
+
+  # Once admitted, cancel older runs this one supersedes that still only wait
+  # for approval, so a stale run is not left to be approved later. A run
+  # approved at that moment would publish nothing anyway: its publish job
+  # rechecks for this admitted run before any registry write.
+  supersede:
+    name: Cancel superseded publications
+    needs: admit
+    if: ${{ needs.admit.outputs.superseded == 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       actions: write
       deployments: read
-    outputs:
-      superseded: ${{ steps.supersede.outputs.superseded }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts
           fetch-depth: 1
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
       - name: Cancel older publications still waiting for approval
-        id: supersede
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bun scripts/supersede-package-publications.ts
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: bun scripts/supersede-package-publications.ts cancel
 
   publish:
-    needs: supersede
-    if: ${{ inputs.confirm && needs.supersede.outputs.superseded != 'true' }}
+    needs: [admit, supersede]
+    # Housekeeping in supersede never blocks an admitted publication.
+    if: ${{ !cancelled() && inputs.confirm && needs.admit.result == 'success' && needs.admit.outputs.superseded == 'false' }}
     environment: package-release
-    # One publication at a time; a newer pending run replaces an older pending
-    # one, and a running publication is never cancelled.
+    # One publication of this workflow at a time; a newer pending run replaces
+    # an older pending one, and a running publication is never cancelled.
     concurrency:
       group: publish-packages
       cancel-in-progress: false
@@ -66,6 +220,7 @@ jobs:
       contents: write
       checks: read
       id-token: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -222,52 +377,47 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
-      # A source from before scripts/npm-latest-guard.ts tags every version
-      # latest. Refuse it when that would move npm latest back; newer sources
-      # decide their own dist-tag (backfill) with the guard.
-      - name: Refuse to move npm latest back for a source without the latest guard
+      # The publication scripts come from this workflow's own commit, never
+      # from the source being published.
+      - name: Check out this workflow's publication scripts
+        if: steps.package-plan.outputs.needs_publish == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release/latest-guard
+          sparse-checkout: scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Approval can come long after admission: right before the first
+      # registry write, publish nothing if a newer admitted run supersedes this.
+      - name: Stop if a newer publication supersedes this run
+        id: supersession
         if: steps.package-plan.outputs.needs_publish == 'true'
         env:
-          EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: bun .release/latest-guard/scripts/supersede-package-publications.ts recheck
+
+      # A source with scripts/npm-latest-guard.ts publishes versions lower than
+      # npm latest under backfill. A source from before it tags them latest, so
+      # refuse it when that would move npm latest back.
+      - name: Check npm latest before publishing
+        id: latest-check
+        if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true'
         run: |
           set -euo pipefail
+          echo "since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$GITHUB_OUTPUT"
           if [ -f scripts/npm-latest-guard.ts ]; then
             echo "This source decides its dist-tag with scripts/npm-latest-guard.ts"
             exit 0
           fi
-          IFS=',' read -ra specs <<<"$EXPECTED_PACKAGES"
-          if [ -f packages/cli/package.json ]; then
-            specs+=("opengeni@$(jq -r .version packages/cli/package.json)")
-          fi
-          tags="$RUNNER_TEMP/npm-dist-tags.json"
-          for spec in "${specs[@]}"; do
-            name="${spec%@*}"
-            version="${spec##*@}"
-            encoded="${name/\//%2F}"
-            status="$(curl -sS --max-time 30 -o "$tags" -w '%{http_code}' \
-              "https://registry.npmjs.org/-/package/${encoded}/dist-tags?write=true")"
-            if [ "$status" = 401 ] || [ "$status" = 404 ]; then
-              # npm answers 401 for the tags of a scoped package that does not exist.
-              status="$(curl -sS --max-time 30 -o "$tags" -w '%{http_code}' \
-                -H 'accept: application/vnd.npm.install-v1+json' \
-                "https://registry.npmjs.org/${encoded}?write=true")"
-              [ "$status" = 404 ] && continue
-              [ "$status" = 200 ] && jq '."dist-tags" // {}' "$tags" >"$tags.next" && mv "$tags.next" "$tags"
-            fi
-            if [ "$status" != 200 ]; then
-              echo "::error::Could not read npm latest for $name (HTTP $status)"
-              exit 1
-            fi
-            latest="$(jq -r '.latest // empty' "$tags")"
-            if [ -n "$latest" ] && [ "$latest" != "$version" ] &&
-               [ "$(printf '%s\n%s\n' "$version" "$latest" | sort -V | head -n 1)" = "$version" ]; then
-              echo "::error::$name@$version is lower than npm latest $latest; this source has no latest guard and would move latest back"
-              exit 1
-            fi
-          done
+          bun .release/latest-guard/scripts/npm-latest-guard.ts check \
+            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
 
       - name: Publish unpublished package versions
-        if: steps.package-plan.outputs.needs_publish == 'true'
+        id: publish
+        if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true'
         uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d
         with:
           publish: bun run release:publish
@@ -277,7 +427,20 @@ jobs:
           NPM_CONFIG_PROVENANCE: "true"
           OPENGENI_EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
 
+      # Another stable workflow can publish at the same time (each waits on its
+      # own approval, so they cannot share a lock). If it published higher
+      # versions and this run then tagged lower ones latest, move latest up again.
+      - name: Keep npm latest at the highest version published meanwhile
+        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.publish.outcome)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          SINCE: ${{ steps.latest-check.outputs.since }}
+        run: |
+          bun .release/latest-guard/scripts/npm-latest-guard.ts restore \
+            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json --since "$SINCE"
+
       - name: Reconcile exact registry package identity
+        if: steps.supersession.outputs.superseded != 'true'
         env:
           OPENGENI_RELEASE_SOURCE_SHA: ${{ inputs.source_sha }}
           OPENGENI_EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
@@ -289,11 +452,13 @@ jobs:
       # Only after publication can registry-only consumers test actual declared
       # dependency ranges without blocking a legitimate unpublished train.
       - name: Verify registry dependency exports from packed and published packages
+        if: steps.supersession.outputs.superseded != 'true'
         run: |
           bun run test:registry-dependency-exports --candidate
           bun run test:registry-dependency-exports --published-source
 
       - name: Retain verified package identity
+        if: steps.supersession.outputs.superseded != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: package-publication-verified-${{ inputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}

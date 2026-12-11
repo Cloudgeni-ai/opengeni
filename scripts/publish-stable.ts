@@ -29,18 +29,20 @@ export async function main(): Promise<void> {
   if (!process.env.NODE_AUTH_TOKEN) throw new Error("NODE_AUTH_TOKEN is required");
   const packages = topologicallySortedPackages(releaseContractPackages());
   const version = sharedLockstepVersion(packages);
-  const tag = await releaseDistTag(
-    packages,
-    (name) => registryLatest(name),
-    (message) => process.stdout.write(`${message}\n`),
-  );
-  process.stdout.write(`Publishing ${packages.length} packages at ${version} as ${tag}\n`);
   run("bun", ["run", "build:packages"]);
   run("bun", ["scripts/publish-closure-guard.ts"]);
   run("bun", ["scripts/rewrite-workspace-deps.ts", "--strip-dev-dependencies"]);
   run("bun", ["scripts/rewrite-entry-points.ts"]);
   // The unscoped CLI is best-effort: a refused write warns and never fails this run.
   await publishUnscopedFirst();
+  // Read npm latest right before the scoped writes, not before the build, so a
+  // publication that finished meanwhile is seen.
+  const tag = await releaseDistTag(
+    packages,
+    (name) => registryLatest(name),
+    (message) => process.stdout.write(`${message}\n`),
+  );
+  process.stdout.write(`Publishing ${packages.length} packages at ${version} as ${tag}\n`);
   for (const pkg of packages) {
     if (published(pkg.name, pkg.version)) {
       if (tag !== LATEST_DIST_TAG) {

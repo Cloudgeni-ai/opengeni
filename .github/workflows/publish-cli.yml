@@ -98,11 +98,39 @@ jobs:
       - name: Stage, pack and smoke-test the bin-only CLI
         run: bun scripts/publish-cli-only.ts stage "$RUNNER_TEMP/opengeni-cli"
 
+      # The npm latest restore comes from this workflow's own commit.
+      - name: Check out this workflow's publication scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release/latest-guard
+          sparse-checkout: scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The publish step itself refuses a version that is not newer than npm latest.
+      - name: Note when this publication reads npm latest
+        id: latest-check
+        run: echo "since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$GITHUB_OUTPUT"
+
       - name: Publish the CLI
+        id: publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
         run: bun scripts/publish-cli-only.ts publish "$RUNNER_TEMP/opengeni-cli"
+
+      # A full stable publication can publish a higher CLI at the same time
+      # (each waits on its own approval, so they cannot share a lock). If this
+      # run then tagged a lower CLI latest, move latest up again.
+      - name: Keep npm latest at the highest version published meanwhile
+        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.publish.outcome)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          SINCE: ${{ steps.latest-check.outputs.since }}
+        run: |
+          bun .release/latest-guard/scripts/npm-latest-guard.ts restore \
+            --root "$GITHUB_WORKSPACE" --cli-only --since "$SINCE"
 
       - name: Confirm npm serves the CLI as latest
         run: bun scripts/publish-cli-only.ts verify "$RUNNER_TEMP/opengeni-cli"

@@ -2853,16 +2853,27 @@ workflow failures remain visible in Actions. A short deployment-to-publication
 gap is intentional; Site builds can fail during that gap. Full official release
 publication and acceptance evidence remain separate.
 
-Each `publish-packages.yml` run waits for `package-release` approval. When a run
-starts, it cancels older runs of the workflow that are still only waiting for
-that approval, and cancels itself if a newer run already exists, so only the
-newest publication can be approved. Runs past approval are never cancelled;
-their publish jobs run one at a time. Stable publication never moves npm
-`latest` back: versions lower than the current `latest` publish under the
-`backfill` dist-tag (`scripts/npm-latest-guard.ts`). The best-effort unscoped
-`opengeni` CLI is published once, before `changeset publish`; an npm E409 for
-it counts as published only when npm serves that version with the same
-tarball integrity.
+Each `publish-packages.yml` run first admits its source in the read-only "Admit
+publication" job (dispatched from `main`, reachable from `production`, no
+unconsumed changesets, source CI green), then waits for `package-release`
+approval. A newer admitted run whose source contains an older run's source
+supersedes it (`scripts/supersede-package-publications.ts`): it cancels older
+runs still only waiting for that approval, and a superseded run that is
+approved anyway rechecks right before its first registry write and publishes
+nothing. Its publish jobs run one at a time.
+
+Stable publication never moves npm `latest` back. A source with
+`scripts/npm-latest-guard.ts` publishes versions lower than the current
+`latest` under the `backfill` dist-tag. Every stable writer
+(`publish-packages.yml`, `publish-stable.yml`, `publish-cli.yml`, `release.yml`,
+`release-embedded.yml`) runs that guard from its own workflow commit: before
+publishing, it refuses an older source without the guard that would move
+`latest` back; after publishing, if an overlapping publication's higher stable
+version lost `latest` to this one, it moves `latest` up to that version again.
+The writers wait on separate approvals, so they cannot share a lock. The
+best-effort unscoped `opengeni` CLI is published once, before
+`changeset publish`; an npm E409 for it counts as published only when npm
+serves that version with the same tarball integrity.
 
 `main` is the daily integration branch and remains GitHub's default branch.
 

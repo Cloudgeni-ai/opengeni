@@ -127,7 +127,33 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
+      # The npm latest guard comes from this workflow's own commit, so it also
+      # covers a source from before scripts/npm-latest-guard.ts.
+      - name: Check out this workflow's publication scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release/latest-guard
+          sparse-checkout: scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      # A source with scripts/npm-latest-guard.ts publishes versions lower than
+      # npm latest under backfill. A source from before it tags them latest, so
+      # refuse it when that would move npm latest back.
+      - name: Check npm latest before publishing
+        id: latest-check
+        run: |
+          set -euo pipefail
+          echo "since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$GITHUB_OUTPUT"
+          if [ -f scripts/npm-latest-guard.ts ]; then
+            echo "This source decides its dist-tag with scripts/npm-latest-guard.ts"
+            exit 0
+          fi
+          bun .release/latest-guard/scripts/npm-latest-guard.ts check --root "$GITHUB_WORKSPACE"
+
       - name: Publish stable versions
+        id: publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
@@ -135,6 +161,18 @@ jobs:
         # npm verifies GITHUB_SHA against the signed workflow identity.
         # Verify exact source above and the source-named receipt bind the checkout.
         run: bun scripts/publish-stable.ts
+
+      # Another stable workflow can publish at the same time (each waits on its
+      # own approval, so they cannot share a lock). If it published higher
+      # versions and this run then tagged lower ones latest, move latest up again.
+      - name: Keep npm latest at the highest version published meanwhile
+        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.publish.outcome)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          SINCE: ${{ steps.latest-check.outputs.since }}
+        run: |
+          bun .release/latest-guard/scripts/npm-latest-guard.ts restore \
+            --root "$GITHUB_WORKSPACE" --since "$SINCE"
 
   speaker-models:
     name: Publish speaker models artifact

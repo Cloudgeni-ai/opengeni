@@ -1,96 +1,146 @@
 #!/usr/bin/env bun
 /**
- * Supersede older stable npm publications that still wait for approval.
+ * Supersede older stable npm publications.
  *
- * Each `publish-packages.yml` run parks on the `package-release` environment
- * until someone approves it. Runs that nobody approved used to pile up, and
- * approving a stale one later would publish old versions. When a run starts,
- * this cancels every older run of the workflow that is only waiting for that
- * approval: nothing of it has run past the approval, so nothing was published.
- * A run that is publishing, queued for a runner or otherwise active is never
- * touched. If a newer run already exists, this run is superseded itself and
- * cancels itself before it asks for approval.
+ * Each `publish-packages.yml` run first admits its source (dispatched from
+ * protected main, reachable from production, source CI green) in the
+ * read-only "Admit publication" job, then waits for `package-release`
+ * approval. Runs nobody approved used to pile up, and approving a stale one
+ * later would publish old versions. A newer admitted run whose source
+ * contains an older run's source supersedes that older run:
  *
- * It is housekeeping: a GitHub API failure warns and lets the run continue,
- * because the approval gate and the npm `latest` guard still hold.
+ *   check    In the admission job: when a newer admitted run already
+ *            supersedes this one, skip publishing and never ask for approval.
+ *            A GitHub API failure warns; the recheck still holds.
+ *   recheck  In the publish job, right before the first registry write: when
+ *            a newer admitted run supersedes this one, publish nothing. When
+ *            that cannot be read, fail before writing anything.
+ *   cancel   After this run is admitted: cancel older runs that are still only
+ *            waiting for approval and that this run supersedes. A run approved
+ *            at the same moment is harmless to cancel: this run's admission
+ *            has completed, so that run's recheck finds it and publishes
+ *            nothing. Runs from before the admission job (no recheck) are kept.
+ *
+ * Workflows run this from their own commit, never from the source checkout.
+ * It is self-contained so a sparse checkout of `scripts/` can run it.
  */
 import { appendFileSync } from "node:fs";
-import { cadenceApi, inspectParkedRun } from "./ci/main-approval-superseded";
 
 export const PUBLICATION_WORKFLOW = "publish-packages.yml";
 export const PACKAGE_RELEASE_ENVIRONMENT = "package-release";
+/** The `name:` of the admission job in publish-packages.yml. */
+export const ADMISSION_JOB = "Admit publication";
 
-type Api = (path: string, init?: RequestInit) => Promise<unknown>;
+export type Api = (path: string, init?: RequestInit) => Promise<unknown>;
 
 export type ListedPublicationRun = {
   id: number;
   run_number: number;
   status: string;
-  head_sha: string;
-  created_at: string;
-  run_attempt: number;
-  run_started_at: string;
+  display_title: string;
 };
 
-export type CurrentRun = { id: number; runNumber: number };
+export type CurrentRun = { id: number; runNumber: number; sourceSha: string };
 
-/** The newest run of the workflow after this one that has not finished, if any. */
-export function supersedingRun(
-  runs: readonly ListedPublicationRun[],
-  current: CurrentRun,
-): ListedPublicationRun | undefined {
-  return runs
-    .filter(
-      (r) => r.id !== current.id && r.run_number > current.runNumber && r.status !== "completed",
-    )
-    .sort((a, b) => b.run_number - a.run_number)[0];
+type Job = { name: string; status: string; conclusion: string | null };
+
+const SOURCE_SHA = /^[0-9a-f]{40}$/u;
+const RUN_TITLE = /^publish-packages:([0-9a-f]{40})$/u;
+
+/** The source a run publishes, from its `run-name`, or null for anything else. */
+export function sourceOf(run: Pick<ListedPublicationRun, "display_title">): string | null {
+  return RUN_TITLE.exec(run.display_title)?.[1] ?? null;
 }
 
-/** Earlier runs parked on an approval, candidates for cancellation. */
-export function olderWaitingRuns(
-  runs: readonly ListedPublicationRun[],
-  current: CurrentRun,
-): ListedPublicationRun[] {
-  return runs.filter(
-    (r) => r.id !== current.id && r.run_number < current.runNumber && r.status === "waiting",
-  );
+const runsPath = (query: string) =>
+  `actions/workflows/${PUBLICATION_WORKFLOW}/runs?branch=main&event=workflow_dispatch&${query}`;
+
+async function jobsOf(api: Api, runId: number, filter: "all" | "latest"): Promise<Job[]> {
+  const data = (await api(`actions/runs/${runId}/jobs?filter=${filter}&per_page=100`)) as {
+    total_count: number;
+    jobs: Job[];
+  };
+  if (data.total_count > data.jobs.length) {
+    throw new Error(`run ${runId} has more jobs than one page`);
+  }
+  return data.jobs;
+}
+
+/** Whether any attempt of the run passed admission (which also means it was confirmed). */
+export async function admitted(api: Api, runId: number): Promise<boolean> {
+  const jobs = await jobsOf(api, runId, "all");
+  return jobs.some((job) => job.name === ADMISSION_JOB && job.conclusion === "success");
+}
+
+/** Whether `head` contains `base`: equal, or `base` is an ancestor of `head`. */
+export async function contains(api: Api, base: string, head: string): Promise<boolean> {
+  if (base === head) return true;
+  const comparison = (await api(`compare/${base}...${head}?per_page=1`)) as { status?: string };
+  return comparison.status === "ahead" || comparison.status === "identical";
 }
 
 /**
- * Cancel only a run whose sole pending deployment is `package-release` and
- * none of whose jobs is active: its publish job never started, so cancelling
- * it cannot interrupt a publication.
+ * The newest later run that supersedes this one: it passed admission and its
+ * source contains this run's source. Whatever happens to it after admission,
+ * this run stays superseded; dispatch a new publication to publish again.
  */
-export function onlyWaitingForPackageRelease(state: {
+export async function supersedingRun(
+  api: Api,
+  current: CurrentRun,
+): Promise<ListedPublicationRun | undefined> {
+  const recent = (await api(runsPath("per_page=100"))) as {
+    workflow_runs: ListedPublicationRun[];
+  };
+  const later = recent.workflow_runs
+    .filter((run) => run.id !== current.id && run.run_number > current.runNumber)
+    .sort((a, b) => b.run_number - a.run_number);
+  for (const run of later) {
+    const source = sourceOf(run);
+    if (source === null) continue;
+    if (!(await admitted(api, run.id))) continue;
+    if (await contains(api, current.sourceSha, source)) return run;
+  }
+  return undefined;
+}
+
+export type WaitingRunState = {
+  hasAdmission: boolean;
   pendingEnvironments: string[];
   activeJobs: number;
-  unreadable?: boolean;
-}): boolean {
+};
+
+/**
+ * Cancel only a run that has the admission job (so its publish job rechecks
+ * before writing), whose only pending deployment is `package-release`, and
+ * none of whose jobs is active.
+ */
+export function cancellable(state: WaitingRunState): boolean {
   return (
-    !state.unreadable &&
+    state.hasAdmission &&
     state.activeJobs === 0 &&
     state.pendingEnvironments.length > 0 &&
     state.pendingEnvironments.every((name) => name === PACKAGE_RELEASE_ENVIRONMENT)
   );
 }
 
-export type SupersedeResult = {
-  superseded: ListedPublicationRun | undefined;
-  cancelled: number[];
-};
+async function waitingRunState(api: Api, runId: number): Promise<WaitingRunState> {
+  const pending = (await api(`actions/runs/${runId}/pending_deployments`)) as {
+    environment: { name: string };
+  }[];
+  const jobs = await jobsOf(api, runId, "latest");
+  return {
+    hasAdmission: jobs.some((job) => job.name === ADMISSION_JOB),
+    pendingEnvironments: pending.map((deployment) => deployment.environment.name),
+    activeJobs: jobs.filter((job) => job.status !== "completed" && job.status !== "waiting").length,
+  };
+}
 
-const runsPath = (query: string) =>
-  `actions/workflows/${PUBLICATION_WORKFLOW}/runs?branch=main&event=workflow_dispatch&${query}`;
-
-export async function supersedePublications(
+/** Cancels older runs this admitted run supersedes that still only wait for approval. */
+export async function cancelSupersededRuns(
   api: Api,
   current: CurrentRun,
   log: (message: string) => void,
-): Promise<SupersedeResult> {
-  const recent = (await api(runsPath("per_page=100"))) as {
-    workflow_runs: ListedPublicationRun[];
-  };
-  const superseded = supersedingRun(recent.workflow_runs, current);
+): Promise<number[]> {
   const waiting: ListedPublicationRun[] = [];
   for (let page = 1; page <= 5; page++) {
     const data = (await api(runsPath(`status=waiting&per_page=100&page=${page}`))) as {
@@ -100,25 +150,74 @@ export async function supersedePublications(
     if (data.workflow_runs.length < 100) break;
   }
   const cancelled: number[] = [];
-  for (const run of olderWaitingRuns(waiting, current)) {
-    const state = await inspectParkedRun(api, run);
-    if (!onlyWaitingForPackageRelease(state)) {
-      log(`Run #${run.run_number} (${run.id}) is not only waiting for approval; kept`);
-      continue;
-    }
+  for (const run of waiting) {
+    if (run.id === current.id || run.run_number >= current.runNumber) continue;
+    const label = `Run #${run.run_number} (${run.id})`;
     try {
+      const source = sourceOf(run);
+      if (source === null || !(await contains(api, source, current.sourceSha))) {
+        log(`${label} publishes a source this run does not contain; kept`);
+        continue;
+      }
+      const state = await waitingRunState(api, run.id);
+      if (!cancellable(state)) {
+        log(
+          state.hasAdmission
+            ? `${label} is not only waiting for ${PACKAGE_RELEASE_ENVIRONMENT} approval; kept`
+            : `${label} predates the supersession recheck; kept`,
+        );
+        continue;
+      }
       await api(`actions/runs/${run.id}/cancel`, { method: "POST" });
       cancelled.push(run.id);
       log(
-        `Cancelled run #${run.run_number} (${run.id}): superseded while waiting for ${PACKAGE_RELEASE_ENVIRONMENT} approval`,
+        `Cancelled ${label}: superseded while waiting for ${PACKAGE_RELEASE_ENVIRONMENT} approval`,
       );
     } catch (error) {
-      log(
-        `::warning::Could not cancel superseded run #${run.run_number} (${run.id}): ${error instanceof Error ? error.message : String(error)}`,
-      );
+      log(`::warning::Could not supersede ${label}: ${errorText(error)}`);
     }
   }
-  return { superseded, cancelled };
+  return cancelled;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A small GitHub REST client: retries reads on network errors, 5xx and 429. */
+export function githubApi(
+  repo: string,
+  token: string,
+  fetcher: typeof fetch = fetch,
+  sleep: (milliseconds: number) => Promise<void> = (milliseconds) => Bun.sleep(milliseconds),
+): Api {
+  return async (path, init) => {
+    const method = init?.method ?? "GET";
+    const attempts = method === "GET" ? 4 : 1;
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        const response = await fetcher(`https://api.github.com/repos/${repo}/${path}`, {
+          ...init,
+          headers: {
+            authorization: `Bearer ${token}`,
+            accept: "application/vnd.github+json",
+            "x-github-api-version": "2022-11-28",
+          },
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (response.status === 202 || response.status === 204) return null;
+        if (response.ok) return await response.json();
+        await response.body?.cancel().catch(() => {});
+        lastError = new Error(`${method} ${path}: ${response.status}`);
+        if (response.status < 500 && response.status !== 429) break;
+      } catch (error) {
+        lastError = error;
+      }
+      if (attempt < attempts) await sleep(attempt * 2_000);
+    }
+    throw lastError;
+  };
 }
 
 function setOutput(name: string, value: string): void {
@@ -126,42 +225,73 @@ function setOutput(name: string, value: string): void {
   if (path) appendFileSync(path, `${name}=${value}\n`);
 }
 
+export type Mode = "check" | "recheck" | "cancel";
+
+/** Runs one mode; returns the process exit code. */
+export async function runMode(
+  mode: string | undefined,
+  api: Api,
+  current: CurrentRun,
+  log: (message: string) => void,
+  output: (name: string, value: string) => void = setOutput,
+): Promise<number> {
+  if (mode === "cancel") {
+    try {
+      await cancelSupersededRuns(api, current, log);
+    } catch (error) {
+      log(`::warning::Could not list publications waiting for approval: ${errorText(error)}`);
+    }
+    return 0;
+  }
+  if (mode !== "check" && mode !== "recheck") {
+    log(`Unknown mode ${mode}; expected check, recheck or cancel`);
+    return 2;
+  }
+  let newer: ListedPublicationRun | undefined;
+  try {
+    newer = await supersedingRun(api, current);
+  } catch (error) {
+    if (mode === "recheck") {
+      log(
+        `::error::Could not confirm that no newer publication supersedes this run, so nothing was published: ${errorText(error)}`,
+      );
+      return 1;
+    }
+    log(`::warning::Could not check for a newer publication: ${errorText(error)}`);
+    output("superseded", "false");
+    return 0;
+  }
+  output("superseded", newer ? "true" : "false");
+  if (newer) {
+    log(
+      `::notice::Superseded by newer publication run #${newer.run_number} (${newer.id}); this run publishes nothing`,
+    );
+  }
+  return 0;
+}
+
 async function main(): Promise<void> {
-  const repo = process.env.GITHUB_REPOSITORY ?? "Cloudgeni-ai/opengeni";
-  const token = process.env.GITHUB_TOKEN;
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  const token = process.env.GITHUB_TOKEN ?? "";
   const current = {
     id: Number(process.env.GITHUB_RUN_ID),
     runNumber: Number(process.env.GITHUB_RUN_NUMBER),
+    sourceSha: process.env.SOURCE_SHA ?? "",
   };
-  if (!token || !Number.isSafeInteger(current.id) || !Number.isSafeInteger(current.runNumber)) {
-    throw new Error("GITHUB_TOKEN, GITHUB_RUN_ID and GITHUB_RUN_NUMBER are required");
-  }
-  const api = cadenceApi(repo, token);
-  const log = (message: string) => process.stdout.write(`${message}\n`);
-  let result: SupersedeResult;
-  try {
-    result = await supersedePublications(api, current, log);
-  } catch (error) {
-    log(
-      `::warning::Could not check for superseded publications: ${error instanceof Error ? error.message : String(error)}`,
+  if (
+    !repo ||
+    !token ||
+    !Number.isSafeInteger(current.id) ||
+    !Number.isSafeInteger(current.runNumber) ||
+    !SOURCE_SHA.test(current.sourceSha)
+  ) {
+    throw new Error(
+      "GITHUB_REPOSITORY, GITHUB_TOKEN, GITHUB_RUN_ID, GITHUB_RUN_NUMBER and SOURCE_SHA are required",
     );
-    setOutput("superseded", "false");
-    return;
   }
-  if (!result.superseded) {
-    setOutput("superseded", "false");
-    return;
-  }
-  // Even if the self-cancel below fails, the publish job sees this and skips.
-  setOutput("superseded", "true");
-  log(
-    `::notice::Superseded by newer run #${result.superseded.run_number} (${result.superseded.id}); this run publishes nothing`,
+  process.exitCode = await runMode(process.argv[2], githubApi(repo, token), current, (message) =>
+    process.stdout.write(`${message}\n`),
   );
-  try {
-    await api(`actions/runs/${current.id}/cancel`, { method: "POST" });
-  } catch (error) {
-    log(`Could not cancel this run: ${error instanceof Error ? error.message : String(error)}`);
-  }
 }
 
 if (import.meta.main) await main();
