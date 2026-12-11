@@ -10,6 +10,7 @@ import { isModelUnavailableSubmissionError, type CreditRefusalKind } from "../..
 import { inertProps } from "../../lib/inert";
 import {
   FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+  useHeldWhile,
   usePhoneTouchLayout,
   useShorterThan,
 } from "../../lib/phone-touch";
@@ -146,6 +147,7 @@ import {
   LearningRefusalActionsProvider,
   OpenGeniLinkProvider,
   type LearningRefusalPlace,
+  type SessionChromeSignalId,
   type TimelineSearchTarget,
 } from "../../session-ui";
 import type { SessionSearchRoute } from "../lib/session-search-route";
@@ -2837,6 +2839,10 @@ function SessionChatPane(props: {
     FLOATING_CONTROLS_MIN_VIEWPORT_PX,
     phoneTouch,
   );
+  // Opening a chip's panel shortens the conversation itself; the chips stay
+  // put until it closes.
+  const [chromeActive, setChromeActive] = useState<SessionChromeSignalId | null>(null);
+  const chipsHaveRoom = useHeldWhile(!timelineShort, chromeActive !== null);
   // Live voice starts only from the current build: a tab opened before a
   // deploy reloads onto it once and resumes voice via `?realtime=`.
   const realtimeClient = useMemo(
@@ -5369,7 +5375,8 @@ function SessionChatPane(props: {
                   </LazyPart>
                 }
                 agentsSignal={agentsSignal}
-                floatingSignals={phoneTouch && !timelineShort}
+                floatingSignals={phoneTouch && chipsHaveRoom}
+                onActiveChange={setChromeActive}
                 agentsPanel={
                   props.agentNodes.length > 0 ? (
                     <LazyPart fallback={<LoadingPanel label="Loading agents…" />}>

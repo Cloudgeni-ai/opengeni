@@ -11,7 +11,11 @@ import * as SessionUi from "../src/session-ui";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";
 
-const seen: { floatingControls: unknown[]; floatingSignals: unknown[] } = {
+const seen: {
+  floatingControls: unknown[];
+  floatingSignals: unknown[];
+  onActiveChange?: ComponentProps<typeof SessionUi.SessionChrome>["onActiveChange"];
+} = {
   floatingControls: [],
   floatingSignals: [],
 };
@@ -25,6 +29,7 @@ mock.module("../src/session-ui", () => ({
   },
   SessionChrome: (props: ComponentProps<typeof RealChrome>) => {
     seen.floatingSignals.push(props.floatingSignals);
+    seen.onActiveChange = props.onActiveChange;
     return (
       <>
         <span data-test-status-row-chrome="" />
@@ -264,6 +269,18 @@ describe("the session page on a phone", () => {
       await actRun(() => (watched.get(conversation) ?? []).forEach((resize) => resize()));
       await flush(20);
       expect(seen.floatingSignals.at(-1)).toBe(true);
+
+      // A chip's own panel shortens the conversation: while it's open the
+      // chips stay where they were, and settle once it closes.
+      expect(seen.onActiveChange).toBeFunction();
+      await actRun(() => seen.onActiveChange!("goal"));
+      height = 90;
+      await actRun(() => (watched.get(conversation) ?? []).forEach((resize) => resize()));
+      await flush(20);
+      expect(seen.floatingSignals.at(-1)).toBe(true);
+      await actRun(() => seen.onActiveChange!(null));
+      await flush(20);
+      expect(seen.floatingSignals.at(-1)).toBe(false);
     } finally {
       await view.unmount();
       globalThis.ResizeObserver = RealResizeObserver;

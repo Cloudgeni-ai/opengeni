@@ -1424,6 +1424,41 @@ describe("SessionChrome on a phone", () => {
     expect(rail.querySelector('[data-og-session-chrome-signal="goal"]')).not.toBeNull();
     expect(rail.querySelector('[aria-label="Session activity"]')).not.toBeNull();
   });
+
+  test("focus follows Goal and Activity between the floating lane and the row", async () => {
+    const chrome = (floating: boolean) => (
+      <SessionChrome
+        queue={queue({ queue: [] })}
+        goal={goal()}
+        agentsSignal={agentsSignal}
+        floatingSignals={floating}
+      />
+    );
+    mounted = await renderComponent(chrome(true));
+    const activity = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('[aria-label="Session activity"]')!;
+    const goalChip = () =>
+      mounted!.container.querySelector<HTMLButtonElement>(
+        '[data-og-session-chrome-signal="goal"]',
+      )!;
+    await act(async () => activity().focus());
+    const floatingActivity = activity();
+    expect(lane(mounted.container)!.contains(floatingActivity)).toBe(true);
+    await mounted.rerender(chrome(false));
+    expect(activity()).not.toBe(floatingActivity);
+    expect(document.activeElement).toBe(activity());
+
+    await act(async () => goalChip().focus());
+    await mounted.rerender(chrome(true));
+    expect(lane(mounted.container)!.contains(goalChip())).toBe(true);
+    expect(document.activeElement).toBe(goalChip());
+
+    // Focus that left on its own isn't pulled back.
+    await act(async () => goalChip().blur());
+    await flush(10);
+    await mounted.rerender(chrome(false));
+    expect(document.activeElement).not.toBe(goalChip());
+  });
 });
 
 describe("SessionChrome goal pill reasons", () => {

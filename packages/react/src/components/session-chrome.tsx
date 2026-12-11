@@ -75,7 +75,17 @@ import {
   TargetIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type ReactNode,
+} from "react";
 
 import type { ComposerOptimisticMessage, ComposerState } from "../hooks/use-composer";
 import type { UseGoalResult } from "../hooks/use-goal";
@@ -1075,6 +1085,31 @@ function SessionChromeView({
   const [replaceDraftFor, setReplaceDraftFor] = useState<string | null>(null);
 
   const chipRefs = useRef<Partial<Record<SessionChromeSignalId, HTMLButtonElement | null>>>({});
+  const activityRef = useRef<HTMLButtonElement | null>(null);
+  // Moving between the floating lane and the row remounts Goal and Activity;
+  // the control that had focus keeps it in its new place.
+  const focusedControlRef = useRef<SessionChromeSignalId | "activity" | null>(null);
+  const trackControlFocus = (id: SessionChromeSignalId | "activity") => ({
+    onFocus: () => {
+      focusedControlRef.current = id;
+    },
+    onBlur: (event: FocusEvent<HTMLButtonElement>) => {
+      const node = event.currentTarget;
+      // A control blurring because it left the page keeps its claim.
+      queueMicrotask(() => {
+        if (node.isConnected && focusedControlRef.current === id) focusedControlRef.current = null;
+      });
+    },
+  });
+  useLayoutEffect(() => {
+    const id = focusedControlRef.current;
+    focusedControlRef.current = null;
+    if (id === null) return;
+    const current = document.activeElement;
+    if (current && current !== document.body) return;
+    const target = id === "activity" ? activityRef.current : chipRefs.current[id];
+    target?.focus({ preventScroll: true });
+  }, [floatingSignals]);
   const railRef = useRef<HTMLDivElement | null>(null);
   const [pill, setPill] = useState({ left: 0, top: 0, width: 0, height: 0, opacity: 0 });
 
@@ -1308,6 +1343,7 @@ function SessionChromeView({
           ref={(node) => {
             chipRefs.current[signal.id] = node;
           }}
+          {...trackControlFocus(signal.id)}
           aria-expanded={selected}
           aria-controls={panelId}
           aria-label={
@@ -1440,6 +1476,8 @@ function SessionChromeView({
   const renderActivity = (floating = false) => (
     <button
       type="button"
+      ref={activityRef}
+      {...trackControlFocus("activity")}
       aria-label={t("sessionChrome.sessionActivity")}
       aria-describedby={commandsCount > 0 ? `${panelId}-commands-count` : undefined}
       title={

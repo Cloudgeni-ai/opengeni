@@ -18,6 +18,7 @@ const { MessageTimeline } = await import("../src");
 const {
   FLOATING_CONTROLS_MIN_VIEWPORT_PX,
   PHONE_TOUCH_QUERY,
+  useHeldWhile,
   usePhoneTouchLayout,
   useShorterThan,
 } = await import("../src/lib/phone-touch");
@@ -301,5 +302,29 @@ test("a conversation too short for the floating controls is noticed as it resize
   } finally {
     await view.unmount();
     globalThis.ResizeObserver = RealResizeObserver;
+  }
+});
+
+test("while a chip's panel is open the chips keep their place", async () => {
+  const hook = await renderHook(
+    (props: { value: boolean; hold: boolean }) => useHeldWhile(props.value, props.hold),
+    { value: true, hold: false },
+  );
+  try {
+    expect(hook.result.current).toBe(true);
+    // The panel opens, and its own height makes the conversation short.
+    await hook.rerender({ value: true, hold: true });
+    await hook.rerender({ value: false, hold: true });
+    expect(hook.result.current).toBe(true);
+    // Closed: the current answer applies at once.
+    await hook.rerender({ value: false, hold: false });
+    expect(hook.result.current).toBe(false);
+    // Opening again while short keeps the chips in the row.
+    await hook.rerender({ value: true, hold: true });
+    expect(hook.result.current).toBe(false);
+    await hook.rerender({ value: true, hold: false });
+    expect(hook.result.current).toBe(true);
+  } finally {
+    await hook.unmount();
   }
 });

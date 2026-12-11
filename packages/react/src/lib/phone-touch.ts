@@ -45,6 +45,18 @@ export function useShorterThan(
 }
 
 /**
+ * `value`, except that while `hold` is on it keeps the value it had when the
+ * hold began. The chrome's own panel shortens the conversation: while one is
+ * open the chips stay where they were, so opening Goal or Activity never
+ * moves them.
+ */
+export function useHeldWhile(value: boolean, hold: boolean): boolean {
+  const [kept, setKept] = useState(value);
+  if (!hold && kept !== value) setKept(value);
+  return hold ? kept : value;
+}
+
+/**
  * Whether the chat is on a phone, where floating controls overlay the
  * conversation instead of taking rows. False without media queries (server
  * render, tests, old hosts), so those keep the desktop layout.
