@@ -468,6 +468,7 @@ export const RUNTIME_EXECUTABLE_OWNER_DEFINERS: readonly string[] = [
   "opengeni_private.open_inbox_item_v1(uuid,uuid,uuid,text,text,text,text,text,text,jsonb)",
   "opengeni_private.open_session_tenancy_fence_inventory(oid)",
   "opengeni_private.open_session_tenancy_fenced_access(oid)",
+  "opengeni_private.organization_large_compute_boxes_v1(uuid,uuid)",
   "opengeni_private.organization_model_provider_scope_visible(uuid)",
   "opengeni_private.organization_model_usage_summary(uuid,timestamp with time zone,timestamp with time zone,uuid)",
   "opengeni_private.organization_retention_file_candidates(uuid,uuid)",
