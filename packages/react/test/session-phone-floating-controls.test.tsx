@@ -11,11 +11,7 @@ import * as SessionUi from "../src/session-ui";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderComponent } from "./render-hook";
 
-const seen: {
-  floatingControls: unknown[];
-  floatingSignals: unknown[];
-  onActiveChange?: ComponentProps<typeof SessionUi.SessionChrome>["onActiveChange"];
-} = {
+const seen: { floatingControls: unknown[]; floatingSignals: unknown[] } = {
   floatingControls: [],
   floatingSignals: [],
 };
@@ -29,7 +25,6 @@ mock.module("../src/session-ui", () => ({
   },
   SessionChrome: (props: ComponentProps<typeof RealChrome>) => {
     seen.floatingSignals.push(props.floatingSignals);
-    seen.onActiveChange = props.onActiveChange;
     return (
       <>
         <span data-test-status-row-chrome="" />
@@ -233,7 +228,8 @@ function statusRow(container: HTMLElement): HTMLElement {
 describe("the session page on a phone", () => {
   test("a conversation too short for them keeps the chips in the row", async () => {
     stubMatchMedia(true);
-    // Remember what each observer watches, to resize just the conversation.
+    // Remember what each observer watches, to resize the conversation and the
+    // status row below it.
     const watched = new Map<Element, Array<() => void>>();
     const RealResizeObserver = globalThis.ResizeObserver;
     globalThis.ResizeObserver = class {
@@ -257,40 +253,36 @@ describe("the session page on a phone", () => {
       const conversation = view.container.querySelector<HTMLElement>(
         '[data-testid="session-timeline"]',
       )!;
-      let height = 70;
-      Object.defineProperty(conversation, "clientHeight", { get: () => height });
-      await actRun(() => (watched.get(conversation) ?? []).forEach((resize) => resize()));
-      await flush(20);
+      const row = statusRow(view.container).parentElement!;
+      expect(row.className).toContain("mb-1");
+      let heights = { conversation: 70, row: 0 };
+      Object.defineProperty(conversation, "clientHeight", { get: () => heights.conversation });
+      Object.defineProperty(row, "offsetHeight", { get: () => heights.row });
+      const resize = async (next: typeof heights) => {
+        heights = next;
+        await actRun(() =>
+          [conversation, row].forEach((node) =>
+            (watched.get(node) ?? []).forEach((callback) => callback()),
+          ),
+        );
+        await flush(20);
+      };
+      await resize({ conversation: 70, row: 0 });
       // The chips go back into the row; the timeline still floats ↓ (its own
       // guard hides ↑ at this height).
       expect(seen.floatingSignals.at(-1)).toBe(false);
       expect(seen.floatingControls.at(-1)).toBe(true);
-      height = 400;
-      await actRun(() => (watched.get(conversation) ?? []).forEach((resize) => resize()));
-      await flush(20);
-      expect(seen.floatingSignals.at(-1)).toBe(true);
-
-      // A chip's own panel shortens the conversation: while it's open the
-      // chips stay where they were, and settle once it closes.
-      expect(seen.onActiveChange).toBeFunction();
-      await actRun(() => seen.onActiveChange!("goal"));
-      height = 90;
-      await actRun(() => (watched.get(conversation) ?? []).forEach((resize) => resize()));
-      await flush(20);
-      expect(seen.floatingSignals.at(-1)).toBe(true);
-      await actRun(() => seen.onActiveChange!(null));
-      await flush(20);
+      // The chips' row squeezes the conversation shut: the sum is unchanged,
+      // so they stay in the row rather than flipping back and forth.
+      await resize({ conversation: 0, row: 70 });
       expect(seen.floatingSignals.at(-1)).toBe(false);
-
-      // The row squeezes the conversation shut: the chips stay in it rather
-      // than flipping back and forth, and float again once there's room.
-      height = 0;
-      await actRun(() => (watched.get(conversation) ?? []).forEach((resize) => resize()));
-      await flush(20);
-      expect(seen.floatingSignals.at(-1)).toBe(false);
-      height = 400;
-      await actRun(() => (watched.get(conversation) ?? []).forEach((resize) => resize()));
-      await flush(20);
+      await resize({ conversation: 364, row: 36 });
+      expect(seen.floatingSignals.at(-1)).toBe(true);
+      // A chip's panel opening (or closing) moves height between the two:
+      // the chips stay put.
+      await resize({ conversation: 90, row: 310 });
+      expect(seen.floatingSignals.at(-1)).toBe(true);
+      await resize({ conversation: 400, row: 0 });
       expect(seen.floatingSignals.at(-1)).toBe(true);
     } finally {
       await view.unmount();

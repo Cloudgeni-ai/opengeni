@@ -10,53 +10,49 @@ export const PHONE_TOUCH_QUERY =
 /**
  * Shortest conversation that fits the floating controls: the jump stack's
  * 76px plus its 12px inset, below the 64px the header covers, rounded up.
- * Shorter (a phone held sideways with the keyboard and a panel open), the
- * floating ↑ hides and the chips go back into the status row, so neither
- * covers the header or a pinned work row.
+ * Shorter (a phone held sideways with the keyboard open), the floating ↑
+ * hides, and the chips go back into the status row when the conversation and
+ * that row together are shorter, so neither covers the header or a pinned
+ * work row.
  */
 export const FLOATING_CONTROLS_MIN_VIEWPORT_PX = 160;
 
 /**
- * Whether the element given to the returned ref is shorter than `min` px,
- * tracked as it resizes. False until measured, while disabled and without
- * ResizeObserver. A height of 1px or less (before layout, or squeezed shut by
- * the very row the answer adds) keeps the last answer, so it can't flip back
- * and forth.
+ * Whether the conversation plus the status row below it are shorter than
+ * `min` px, tracked as they resize. Their sum doesn't change when a chip's
+ * panel opens or closes, or when the chips move between floating and the row,
+ * so the answer never feeds back into itself. False until measured, while
+ * disabled and without ResizeObserver; a conversation of 1px or less (before
+ * layout, or hidden) keeps the last answer.
  */
-export function useShorterThan(
+export function useShortOfRoom(
   min: number,
   enabled: boolean,
-): readonly [(node: HTMLElement | null) => void, boolean] {
-  const [node, setNode] = useState<HTMLElement | null>(null);
+): readonly [
+  conversationRef: (node: HTMLElement | null) => void,
+  statusRowRef: (node: HTMLElement | null) => void,
+  short: boolean,
+] {
+  const [conversation, setConversation] = useState<HTMLElement | null>(null);
+  const [statusRow, setStatusRow] = useState<HTMLElement | null>(null);
   const [short, setShort] = useState(false);
   useEffect(() => {
-    if (!enabled || !node || typeof ResizeObserver !== "function") {
+    if (!enabled || !conversation || typeof ResizeObserver !== "function") {
       setShort(false);
       return;
     }
     const measure = () => {
-      const height = node.clientHeight;
+      const height = conversation.clientHeight;
       if (height <= 1) return;
-      setShort(height < min);
+      setShort(height + (statusRow?.offsetHeight ?? 0) < min);
     };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(node);
+    observer.observe(conversation);
+    if (statusRow) observer.observe(statusRow);
     return () => observer.disconnect();
-  }, [enabled, min, node]);
-  return [setNode, short] as const;
-}
-
-/**
- * `value`, except that while `hold` is on it keeps the value it had when the
- * hold began. The chrome's own panel shortens the conversation: while one is
- * open the chips stay where they were, so opening Goal or Activity never
- * moves them.
- */
-export function useHeldWhile(value: boolean, hold: boolean): boolean {
-  const [kept, setKept] = useState(value);
-  if (!hold && kept !== value) setKept(value);
-  return hold ? kept : value;
+  }, [conversation, enabled, min, statusRow]);
+  return [setConversation, setStatusRow, short] as const;
 }
 
 /**

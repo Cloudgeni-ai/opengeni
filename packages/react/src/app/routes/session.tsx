@@ -10,9 +10,8 @@ import { isModelUnavailableSubmissionError, type CreditRefusalKind } from "../..
 import { inertProps } from "../../lib/inert";
 import {
   FLOATING_CONTROLS_MIN_VIEWPORT_PX,
-  useHeldWhile,
   usePhoneTouchLayout,
-  useShorterThan,
+  useShortOfRoom,
 } from "../../lib/phone-touch";
 import { retainedImageId } from "../../components/markdown";
 import { LazyPart } from "../../components/lazy-part";
@@ -147,7 +146,6 @@ import {
   LearningRefusalActionsProvider,
   OpenGeniLinkProvider,
   type LearningRefusalPlace,
-  type SessionChromeSignalId,
   type TimelineSearchTarget,
 } from "../../session-ui";
 import type { SessionSearchRoute } from "../lib/session-search-route";
@@ -2835,14 +2833,10 @@ function SessionChatPane(props: {
   const phoneTouch = usePhoneTouchLayout();
   // A conversation too short for them (a phone held sideways with the keyboard
   // and a panel open) keeps the chips in the row, clear of a pinned work row.
-  const [timelineBoxRef, timelineShort] = useShorterThan(
+  const [timelineBoxRef, statusRowRef, shortOfRoom] = useShortOfRoom(
     FLOATING_CONTROLS_MIN_VIEWPORT_PX,
     phoneTouch,
   );
-  // Opening a chip's panel shortens the conversation itself; the chips stay
-  // put until it closes.
-  const [chromeActive, setChromeActive] = useState<SessionChromeSignalId | null>(null);
-  const chipsHaveRoom = useHeldWhile(!timelineShort, chromeActive !== null);
   // Live voice starts only from the current build: a tab opened before a
   // deploy reloads onto it once and resumes voice via `?realtime=`.
   const realtimeClient = useMemo(
@@ -5221,7 +5215,10 @@ function SessionChatPane(props: {
 
           {/* One slim status row above the composer: the agent's wait, queue,
           goal and activity. Hides entirely when there are no signals. */}
-          <div className={cn("mb-1 w-full shrink-0 has-[>div:empty]:hidden", gutter)}>
+          <div
+            ref={statusRowRef}
+            className={cn("mb-1 w-full shrink-0 has-[>div:empty]:hidden", gutter)}
+          >
             {/* Positioned: on a phone the floating chips sit just above this row. */}
             <div className={cn("mx-auto w-full max-w-3xl", phoneTouch && "relative")}>
               {/* On a phone the retry notice joins the row, so the chips float above it. */}
@@ -5375,8 +5372,7 @@ function SessionChatPane(props: {
                   </LazyPart>
                 }
                 agentsSignal={agentsSignal}
-                floatingSignals={phoneTouch && chipsHaveRoom}
-                onActiveChange={setChromeActive}
+                floatingSignals={phoneTouch && !shortOfRoom}
                 agentsPanel={
                   props.agentNodes.length > 0 ? (
                     <LazyPart fallback={<LoadingPanel label="Loading agents…" />}>

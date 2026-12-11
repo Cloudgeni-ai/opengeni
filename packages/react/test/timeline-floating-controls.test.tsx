@@ -18,9 +18,8 @@ const { MessageTimeline } = await import("../src");
 const {
   FLOATING_CONTROLS_MIN_VIEWPORT_PX,
   PHONE_TOUCH_QUERY,
-  useHeldWhile,
   usePhoneTouchLayout,
-  useShorterThan,
+  useShortOfRoom,
 } = await import("../src/lib/phone-touch");
 const t = createOpenGeniText();
 
@@ -250,7 +249,7 @@ test("without media queries the desktop layout stays", async () => {
   }
 });
 
-test("a conversation too short for the floating controls is noticed as it resizes", async () => {
+test("room for the floating chips counts the conversation and the status row together", async () => {
   const resizes: Array<() => void> = [];
   const RealResizeObserver = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class {
@@ -266,18 +265,39 @@ test("a conversation too short for the floating controls is noticed as it resize
       this.active = false;
     }
   } as unknown as typeof ResizeObserver;
-  // Before layout: not short.
-  let height = 0;
+  // Before layout: nothing measured yet.
+  let conversation = 0;
+  let row = 0;
+  const resize = async (next: { conversation: number; row: number }) => {
+    conversation = next.conversation;
+    row = next.row;
+    await act(async () => resizes.forEach((callback) => callback()));
+  };
   function Probe(props: { enabled: boolean }) {
-    const [ref, short] = useShorterThan(FLOATING_CONTROLS_MIN_VIEWPORT_PX, props.enabled);
-    const attach = useCallback(
-      (node: HTMLDivElement | null) => {
-        if (node) Object.defineProperty(node, "clientHeight", { get: () => height });
-        ref(node);
-      },
-      [ref],
+    const [conversationRef, rowRef, short] = useShortOfRoom(
+      FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+      props.enabled,
     );
-    return <div ref={attach} data-short={String(short)} />;
+    const attachConversation = useCallback(
+      (node: HTMLDivElement | null) => {
+        if (node) Object.defineProperty(node, "clientHeight", { get: () => conversation });
+        conversationRef(node);
+      },
+      [conversationRef],
+    );
+    const attachRow = useCallback(
+      (node: HTMLDivElement | null) => {
+        if (node) Object.defineProperty(node, "offsetHeight", { get: () => row });
+        rowRef(node);
+      },
+      [rowRef],
+    );
+    return (
+      <>
+        <div ref={attachConversation} data-short={String(short)} />
+        <div ref={attachRow} />
+      </>
+    );
   }
   const short = (container: HTMLElement) =>
     container.querySelector<HTMLElement>("[data-short]")!.dataset.short;
@@ -285,51 +305,33 @@ test("a conversation too short for the floating controls is noticed as it resize
   try {
     expect(FLOATING_CONTROLS_MIN_VIEWPORT_PX).toBe(160);
     expect(short(view.container)).toBe("false");
-    height = 70;
-    await act(async () => resizes.forEach((resize) => resize()));
-    expect(short(view.container)).toBe("true");
-    // The row the answer adds squeezes the conversation shut: still short,
-    // so the chips don't float again and flip back and forth.
-    height = 0;
-    await act(async () => resizes.forEach((resize) => resize()));
-    expect(short(view.container)).toBe("true");
-    height = 400;
-    await act(async () => resizes.forEach((resize) => resize()));
+    await resize({ conversation: 400, row: 0 });
     expect(short(view.container)).toBe("false");
-    height = 120;
-    await act(async () => resizes.forEach((resize) => resize()));
+    // A chip's panel opens: it takes its height from the conversation, so
+    // the sum, and the answer, stay put while it opens and closes.
+    await resize({ conversation: 90, row: 310 });
+    expect(short(view.container)).toBe("false");
+    await resize({ conversation: 250, row: 150 });
+    expect(short(view.container)).toBe("false");
+    // Too short: the keyboard is up on a phone held sideways.
+    await resize({ conversation: 70, row: 0 });
     expect(short(view.container)).toBe("true");
+    // The chips' row takes its height from the conversation: still short,
+    // even squeezed shut, so the chips can't flip back and forth.
+    await resize({ conversation: 34, row: 36 });
+    expect(short(view.container)).toBe("true");
+    await resize({ conversation: 0, row: 70 });
+    expect(short(view.container)).toBe("true");
+    // Room again.
+    await resize({ conversation: 364, row: 36 });
+    expect(short(view.container)).toBe("false");
     // Off a phone it is never short.
-    height = 70;
+    await resize({ conversation: 70, row: 0 });
     await view.rerender(<Probe enabled={false} />);
-    await act(async () => resizes.forEach((resize) => resize()));
+    await resize({ conversation: 70, row: 0 });
     expect(short(view.container)).toBe("false");
   } finally {
     await view.unmount();
     globalThis.ResizeObserver = RealResizeObserver;
-  }
-});
-
-test("while a chip's panel is open the chips keep their place", async () => {
-  const hook = await renderHook(
-    (props: { value: boolean; hold: boolean }) => useHeldWhile(props.value, props.hold),
-    { value: true, hold: false },
-  );
-  try {
-    expect(hook.result.current).toBe(true);
-    // The panel opens, and its own height makes the conversation short.
-    await hook.rerender({ value: true, hold: true });
-    await hook.rerender({ value: false, hold: true });
-    expect(hook.result.current).toBe(true);
-    // Closed: the current answer applies at once.
-    await hook.rerender({ value: false, hold: false });
-    expect(hook.result.current).toBe(false);
-    // Opening again while short keeps the chips in the row.
-    await hook.rerender({ value: true, hold: true });
-    expect(hook.result.current).toBe(false);
-    await hook.rerender({ value: true, hold: false });
-    expect(hook.result.current).toBe(true);
-  } finally {
-    await hook.unmount();
   }
 });
