@@ -25,6 +25,14 @@ describe("sandbox compute policy", () => {
       subscriptionPlansEnabled: false,
       fleetLimits: DEFAULT_SANDBOX_FLEET_LIMITS,
     });
+    expect(sandboxComputePolicy(plain).largeBoxFactor).toBeUndefined();
+    // Where the large size is offered, a large box counts as its factor in
+    // the running-box limits.
+    const large = getSettings({
+      OPENGENI_COMPUTE_MEMORY_MIB: "8192",
+      OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384",
+    });
+    expect(sandboxComputePolicy(large).largeBoxFactor).toBe(2);
   });
 
   test("configured compute bounds refuse sandbox creation outside a lease", () => {

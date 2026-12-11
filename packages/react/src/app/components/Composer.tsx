@@ -79,6 +79,10 @@ export function ConsoleComposer(props: {
   header?: ReactNode | undefined;
   controls?: ReactNode | undefined;
   actions?: ReactNode | undefined;
+  /** In Send's place while the composer is empty and idle: one round primary button (voice). */
+  idleAction?: ReactNode | undefined;
+  /** Right before Stop and Send; see ChatComposer `actionsEnd`. */
+  actionsEnd?: ReactNode | undefined;
   commandContext?: SlashCommandContext | undefined;
   onClearView?: (() => void) | undefined;
   /** Route-specific composer copy, including an exact disabled-send explanation. */
@@ -130,6 +134,8 @@ export function ConsoleComposer(props: {
         attachButtonClassName={props.controlsLeading ? "hidden" : undefined}
         controlsStart={props.controls}
         actionsStart={props.actions}
+        idleAction={props.idleAction}
+        actionsEnd={props.actionsEnd}
         transcriptionSuppressed={props.transcriptionSuppressed === true}
         {...(transcription ? { transcription } : {})}
       />

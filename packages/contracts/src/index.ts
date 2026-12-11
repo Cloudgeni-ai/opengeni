@@ -3487,6 +3487,12 @@ export const OrganizationModelDefaults = /* @__PURE__ */ defineSchema(() =>
      * only narrow it. Null allows every model.
      */
     allowedModels: z.array(z.string().min(1).max(256)).max(256).nullable(),
+    /**
+     * True: a listed model also allows its newer versions on the same route,
+     * as the catalog declares them (`modelAllowlistAllows`). Omitted by older
+     * servers, which read as false.
+     */
+    includeNewerModels: primitives.optionalBoolean,
     /** Automatic compaction trigger by exact model id. */
     modelCompactionThresholds: z.record(z.string().min(1).max(512), ModelCompactionTokenThreshold),
     /**
@@ -3518,7 +3524,8 @@ export const EMPTY_ORGANIZATION_MODEL_DEFAULTS: OrganizationModelDefaults = Obje
 /**
  * PATCH body for organization model defaults. Each field is independent:
  * omitted keeps it, `sessionDefaults: null` makes it automatic again,
- * `modelPolicy` replaces both allowlists at once (null allows everything),
+ * `modelPolicy` replaces both allowlists at once (null allows everything;
+ * an omitted `includeNewerModels` keeps the saved choice),
  * compaction and voice settings merge by exact model id (null resets just
  * that model), and `realtimeDefaultModel: null` makes the voice model
  * automatic again.
@@ -3531,6 +3538,7 @@ export const UpdateOrganizationModelDefaultsRequest = /* @__PURE__ */ defineSche
         .object({
           allowedProviders: z.array(z.string().min(1).max(128)).max(64).nullable().optional(),
           allowedModels: z.array(z.string().min(1).max(256)).max(256).nullable().optional(),
+          includeNewerModels: z.boolean().optional(),
         })
         .nullable()
         .optional(),
@@ -3961,6 +3969,9 @@ export type SetWorkspaceDefaultRigRequest = z.infer<typeof SetWorkspaceDefaultRi
 // omitted) = unrestricted for that dimension; an EMPTY array is a valid,
 // explicit total block. Entries are provider ids / exact model ids as the
 // router resolves them (see evaluateWorkspaceModelPolicy).
+// `includeNewerModels: true` lets a listed model also allow its newer versions
+// on the same route; omitted keeps the saved choice, so a client that predates
+// it never turns it off.
 // The credit switch is not part of this body: it is the workspace setting
 // `allowCreditModels` (PATCH /v1/workspaces/:workspaceId/settings), so a PUT
 // never changes it and following the organization's allowlists keeps it.
@@ -3968,6 +3979,7 @@ export const UpdateWorkspaceModelPolicyRequest = /* @__PURE__ */ defineSchema(()
   z.object({
     allowedProviders: z.array(z.string().min(1).max(128)).max(64).nullable().optional(),
     allowedModels: z.array(z.string().min(1).max(256)).max(256).nullable().optional(),
+    includeNewerModels: z.boolean().optional(),
   }),
 );
 export type UpdateWorkspaceModelPolicyRequest = z.infer<typeof UpdateWorkspaceModelPolicyRequest>;
@@ -3984,11 +3996,17 @@ export const WorkspaceModelPolicyResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     allowedProviders: z.array(primitives.string).nullable(),
     allowedModels: z.array(primitives.string).nullable(),
+    /**
+     * Whether a listed model also allows its newer versions on the same route
+     * (see `UpdateWorkspaceModelPolicyRequest`). Omitted by older servers.
+     */
+    includeNewerModels: primitives.optionalBoolean,
     source: z.enum(["workspace", "organization", "none"]),
     organization: z
       .object({
         allowedProviders: z.array(primitives.string).nullable(),
         allowedModels: z.array(primitives.string).nullable(),
+        includeNewerModels: primitives.optionalBoolean,
       })
       .nullable(),
     /**
@@ -11892,9 +11910,9 @@ const WorkspaceControlReason = /* @__PURE__ */ defineSchema(() =>
 export const SessionControlRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({
     action: z
-      .enum(["pause", "resume", "cancel"])
+      .enum(["pause", "resume", "cancel", "stop"])
       .describe(
-        "pause stops the session and its sub-sessions until resume. cancel ends them for good and can't be undone; use pause to stop work you may want back.",
+        "stop ends what the session and its sub-sessions are doing now; nothing starts again until a new message. pause stops them until resume. cancel ends them for good and can't be undone; use pause to stop work you may want back.",
       ),
     reason: WorkspaceControlReason.optional(),
     clientEventId: SessionOperationKey,
@@ -25078,6 +25096,13 @@ export const WorkspaceModelCatalogModel =
        * allows every model. Ignores the workspace's credit switch.
        */
       organizationAllowed: primitives.optionalBoolean,
+      /**
+       * The older models on the same route that this model is a newer version
+       * of, nearest first, as the catalog declares them. A model list that
+       * includes newer models and lists one of them allows this model too
+       * (`modelAllowlistAllows`). Omitted when none.
+       */
+      newerVersionOf: z.array(primitives.string).optional(),
       /** Workspace preference, separate from immutable model execution limits. */
       compactionPolicy: ModelCompactionPolicy.optional(),
       availability: ModelAvailabilityV1,
@@ -25432,12 +25457,67 @@ export type WorkspaceModelPolicyContract = {
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
   /**
+   * True: a listed model also allows its newer versions on the same route
+   * (see {@link modelAllowlistAllows}). Omitted or false: exact ids only.
+   */
+  includeNewerModels?: boolean;
+  /**
+   * The model lists a model must pass, every one of them, each read with
+   * {@link modelAllowlistAllows}: a workspace's own list and its
+   * organization's ceiling. When present it decides the model check instead
+   * of `allowedModels`/`includeNewerModels`, which then only describe the
+   * narrowed exact list for older readers.
+   */
+  modelAllowlists?: readonly ModelAllowlist[];
+  /**
    * False blocks every model whose workspace-facing cost is Opengeni credits
    * (`cost: "credits"`), whatever the two allowlists say, so credit models
    * added to the catalog later stay blocked too. Omitted reads as true.
    */
   allowCreditModels?: boolean;
 };
+
+/** One model allowlist and whether it also allows newer versions of its models. */
+export type ModelAllowlist = {
+  allowedModels: readonly string[] | null;
+  includeNewerModels?: boolean | undefined;
+};
+
+/**
+ * Whether one model list allows a model. Null allows every model; otherwise a
+ * listed model is allowed. A list that includes newer models also allows a
+ * model whose catalog-declared predecessors (`predecessorModelIds`, nearest
+ * first, already limited to the same provider route, residency and cost)
+ * include a listed model. Without `includeNewerModels` the predecessors are
+ * ignored, so the list keeps its exact meaning.
+ */
+export function modelAllowlistAllows(
+  list: ModelAllowlist,
+  modelId: string,
+  predecessorModelIds: PolicyPredecessorModelIds = [],
+): boolean {
+  const allowed = list.allowedModels;
+  if (allowed === null) return true;
+  if (modelIdListIncludes(allowed, modelId)) return true;
+  if (list.includeNewerModels !== true) return false;
+  const predecessors =
+    typeof predecessorModelIds === "function" ? predecessorModelIds() : predecessorModelIds;
+  return predecessors.some((predecessor) => modelIdListIncludes(allowed, predecessor));
+}
+
+/**
+ * A model's older versions on the same route, nearest first, or a function
+ * that reads them only when a list that includes newer models needs them.
+ */
+export type PolicyPredecessorModelIds = readonly string[] | (() => readonly string[]);
+
+/** The model lists a policy's model check reads, in order. */
+function policyModelAllowlists(policy: WorkspaceModelPolicyContract): readonly ModelAllowlist[] {
+  if (policy.modelAllowlists) return policy.modelAllowlists;
+  return [
+    { allowedModels: policy.allowedModels, includeNewerModels: policy.includeNewerModels === true },
+  ];
+}
 
 export type WorkspaceModelPolicyVerdict =
   | { allowed: true }
@@ -25447,11 +25527,19 @@ export type WorkspaceModelPolicyVerdict =
  * `chargesCredits` is required on purpose: every enforcement point must say
  * whether the candidate spends Opengeni credits (its configured `cost` is
  * "credits"), so the credit switch cannot be skipped by a caller that only
- * knows the provider and model ids.
+ * knows the provider and model ids. `predecessorModelIds` are the model's
+ * catalog-declared older versions on the same route, nearest first
+ * (`policyPredecessorIdsForModel`); they only count for a list that includes
+ * newer models, and without them only exact entries match.
  */
 export function evaluateWorkspaceModelPolicy(
   policy: WorkspaceModelPolicyContract | null | undefined,
-  candidate: { providerId: string; modelId: string; chargesCredits: boolean },
+  candidate: {
+    providerId: string;
+    modelId: string;
+    chargesCredits: boolean;
+    predecessorModelIds?: PolicyPredecessorModelIds | undefined;
+  },
 ): WorkspaceModelPolicyVerdict {
   if (!policy) {
     return { allowed: true };
@@ -25465,9 +25553,16 @@ export function evaluateWorkspaceModelPolicy(
   ) {
     return { allowed: false, reason: "provider" };
   }
+  let predecessors: readonly string[] | undefined;
+  const readPredecessors = () => {
+    const declared = candidate.predecessorModelIds ?? [];
+    predecessors ??= typeof declared === "function" ? declared() : declared;
+    return predecessors;
+  };
   if (
-    policy.allowedModels !== null &&
-    !modelIdListIncludes(policy.allowedModels, candidate.modelId)
+    !policyModelAllowlists(policy).every((list) =>
+      modelAllowlistAllows(list, candidate.modelId, readPredecessors),
+    )
   ) {
     return { allowed: false, reason: "model" };
   }
