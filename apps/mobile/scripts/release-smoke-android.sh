@@ -20,8 +20,15 @@ check() {
     adb logcat -d >"$out/logcat.txt"
     exit 1
   fi
-  adb shell uiautomator dump /sdcard/screen.xml >/dev/null 2>&1 || true
-  adb exec-out cat /sdcard/screen.xml >"$out/$step.xml" 2>/dev/null || true
+  # A dump can fail while the screen animates; retry, and never read an older dump.
+  : >"$out/$step.xml"
+  for _ in 1 2 3; do
+    adb shell rm -f /sdcard/screen.xml
+    adb shell uiautomator dump /sdcard/screen.xml >/dev/null 2>&1 || true
+    adb exec-out cat /sdcard/screen.xml >"$out/$step.xml" 2>/dev/null || true
+    grep -q "<hierarchy" "$out/$step.xml" && break
+    sleep 2
+  done
   if ! grep -qiE "$expect" "$out/$step.xml"; then
     echo "After $step the screen doesn't show \"$expect\"." >&2
     adb logcat -d >"$out/logcat.txt"
