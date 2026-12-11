@@ -116,9 +116,10 @@ xcrun simctl push "$device" "$bundle" "$out/reply-push.json"
 check reply-push 12 "$chat_screen"
 # The system hands a push for the app in front to the app itself; it logs that in
 # the app's process. Without it the push never reached the app.
-if ! xcrun simctl spawn "$device" log show --start "$pushed_at" --style compact \
-  --predicate 'process == "Opengeni" AND eventMessage CONTAINS "UIWillPresentNotificationAction"' |
-  grep -q UIWillPresentNotificationAction; then
+# If iOS rewords this line, this check fails without an app change: look here first.
+received="$(xcrun simctl spawn "$device" log show --start "$pushed_at" --style compact \
+  --predicate 'process == "Opengeni" AND eventMessage CONTAINS "UIWillPresentNotificationAction"' || true)"
+if ! grep -q UIWillPresentNotificationAction <<<"$received"; then
   echo "The reply push never reached the app." >&2
   exit 1
 fi
