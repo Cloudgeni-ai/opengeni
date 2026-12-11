@@ -401,6 +401,13 @@ export type MessageTimelineProps = {
    * Defaults to 0 (always available).
    */
   questionNavMinViewportHeight?: number | undefined;
+  /**
+   * Phone layout: "Back to your message" and "Jump to latest" stack at the
+   * right edge (↑ above ↓) just above the bottom, and the end of the list
+   * leaves room for controls the host floats over the timeline's bottom edge
+   * (see SessionChrome `floatingSignals`). Off by default.
+   */
+  floatingControls?: boolean | undefined;
   /** Composer draft quotes currently attached to the next send. */
   draftAnnotations?: readonly DraftTimelineAnnotation[] | undefined;
   /** Open the composer review list for one numbered draft badge. */
@@ -742,6 +749,7 @@ export function MessageTimeline({
   followOwnSend = true,
   onAnnotate,
   questionNavMinViewportHeight = 0,
+  floatingControls = false,
   draftAnnotations,
   onDraftAnnotationSelect,
   hasOlder = false,
@@ -2810,6 +2818,36 @@ export function MessageTimeline({
     return () => node.removeEventListener("scrollend", onScrollEnd);
   });
 
+  const questionNavButton = questionNav ? (
+    <motion.button
+      key="question-nav"
+      {...NAV_FADE}
+      type="button"
+      data-og-question-nav=""
+      data-og-jump-to-question=""
+      title={t("messageTimeline.backToYourMessage")}
+      onClick={() => jumpToQuestion(questionNav.key)}
+      className={NAV_BUTTON_CLASS}
+    >
+      <ArrowUpIcon aria-hidden className="size-4" />
+      <span className="sr-only">{t("messageTimeline.backToYourMessage")}</span>
+    </motion.button>
+  ) : null;
+  const jumpToLatestButton = jumpPillShown ? (
+    <motion.button
+      key="jump-to-latest"
+      {...NAV_FADE}
+      type="button"
+      data-og-jump-to-latest=""
+      title={t("messageTimeline.jumpToLatest")}
+      onClick={returnToTip}
+      className={NAV_BUTTON_CLASS}
+    >
+      <ArrowDownIcon aria-hidden className="size-4" />
+      <span className="sr-only">{t("messageTimeline.jumpToLatest")}</span>
+    </motion.button>
+  ) : null;
+
   const timeline = (
     <AllowancePresentationProvider
       render={renderAllowanceExhausted}
@@ -3152,6 +3190,17 @@ export function MessageTimeline({
                               ) : null}
                             </div>
                           </TimelineBeforeLayout>
+                          {floatingControls ? (
+                            // Room at the end so the last row scrolls clear of the
+                            // controls floating over the bottom edge. Constant, so
+                            // nothing moves when they come and go.
+                            <div
+                              data-og-timeline-floating-room=""
+                              data-og-timeline-chrome=""
+                              aria-hidden="true"
+                              className="h-8 w-full"
+                            />
+                          ) : null}
                         </div>
                         {draftAnnotations && draftAnnotations.length > 0 ? (
                           <LazyPart onLoadFailure="hide">
@@ -3171,28 +3220,16 @@ export function MessageTimeline({
                           )}
                         >
                           <AnimatePresence>
-                            {questionNav ? (
-                              <motion.button
-                                key="question-nav"
-                                {...NAV_FADE}
-                                type="button"
-                                data-og-question-nav=""
-                                data-og-jump-to-question=""
-                                title={t("messageTimeline.backToYourMessage")}
-                                onClick={() => jumpToQuestion(questionNav.key)}
-                                className={NAV_BUTTON_CLASS}
-                              >
-                                <ArrowUpIcon aria-hidden className="size-4" />
-                                <span className="sr-only">
-                                  {t("messageTimeline.backToYourMessage")}
-                                </span>
-                              </motion.button>
-                            ) : null}
+                            {floatingControls ? null : questionNavButton}
                           </AnimatePresence>
                         </div>
                         <div
                           data-og-timeline-nav="bottom"
-                          className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex flex-col items-center gap-2"
+                          className={cn(
+                            "pointer-events-none absolute inset-x-0 z-10 flex flex-col items-center gap-2",
+                            // Above the floating lane, which holds the jump buttons.
+                            floatingControls ? "bottom-14" : "bottom-3",
+                          )}
                         >
                           <AnimatePresence>
                             {loadingNewer ? (
@@ -3210,22 +3247,23 @@ export function MessageTimeline({
                                 </span>
                               </motion.div>
                             ) : null}
-                            {jumpPillShown ? (
-                              <motion.button
-                                key="jump-to-latest"
-                                {...NAV_FADE}
-                                type="button"
-                                data-og-jump-to-latest=""
-                                title={t("messageTimeline.jumpToLatest")}
-                                onClick={returnToTip}
-                                className={NAV_BUTTON_CLASS}
-                              >
-                                <ArrowDownIcon aria-hidden className="size-4" />
-                                <span className="sr-only">{t("messageTimeline.jumpToLatest")}</span>
-                              </motion.button>
-                            ) : null}
+                            {floatingControls ? null : jumpToLatestButton}
                           </AnimatePresence>
                         </div>
+                        {floatingControls ? (
+                          <div
+                            // Room for both, filled from the bottom: ↓ keeps its
+                            // place when ↑ comes or goes, and empty room lets
+                            // touches through to the conversation.
+                            data-og-timeline-nav="stack"
+                            className="pointer-events-none absolute right-3 bottom-3 z-10 flex h-19 w-8 flex-col items-center justify-end gap-3"
+                          >
+                            <AnimatePresence>
+                              {questionNavButton}
+                              {jumpToLatestButton}
+                            </AnimatePresence>
+                          </div>
+                        ) : null}
                       </div>
                     </TimelineAnnotationSourceRootContext.Provider>
                   </TooltipProvider>

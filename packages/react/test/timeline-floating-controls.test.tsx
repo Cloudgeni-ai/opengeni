@@ -1,0 +1,216 @@
+/* ----------------------------------------------------------------------------
+   Phone web (11 Dec 2026): "Back to your message" sat centred at the top of
+   the conversation and "Jump to latest" centred at the bottom, while the
+   goal and Activity chips took a row above the composer. With
+   `floatingControls` both buttons stack at the right edge (↑ above ↓) over
+   the conversation's bottom edge, and the list keeps constant room at its end
+   so the last row scrolls clear of the floating chips. Off by default.
+   -------------------------------------------------------------------------- */
+import { afterEach, expect, test } from "bun:test";
+import type { SessionEvent } from "@opengeni/sdk";
+import { act } from "react";
+import { createOpenGeniText } from "../src/messages/runtime";
+import { buildTimeline } from "../src/timeline/projection";
+import { flush, registerDom, renderComponent, renderHook } from "./render-hook";
+
+registerDom();
+const { MessageTimeline } = await import("../src");
+const { PHONE_TOUCH_QUERY, usePhoneTouchLayout } = await import("../src/lib/phone-touch");
+const t = createOpenGeniText();
+
+let sequence = 0;
+const START = Date.now() - 60_000;
+function event(type: string, payload: unknown, turnId: string | null): SessionEvent {
+  sequence += 1;
+  return {
+    id: `floating-${sequence}`,
+    workspaceId: "ws-1",
+    sessionId: "session-1",
+    sequence,
+    type,
+    payload,
+    occurredAt: new Date(START + sequence * 1_000).toISOString(),
+    turnId,
+  };
+}
+function history() {
+  sequence = 0;
+  return buildTimeline(t, [
+    event("user.message", { text: "Status of the first run?" }, null),
+    event("turn.started", {}, "turn-1"),
+    event("agent.message.delta", { text: "It finished.", messageId: "a1" }, "turn-1"),
+    event("turn.completed", {}, "turn-1"),
+    event("user.message", { text: "What's left before we can land it?" }, null),
+    event("turn.started", {}, "turn-2"),
+    event("agent.message.delta", { text: "One review.", messageId: "a2" }, "turn-2"),
+    event("turn.completed", {}, "turn-2"),
+  ]);
+}
+
+function box(top: number, height: number): DOMRect {
+  return {
+    top,
+    bottom: top + height,
+    height,
+    left: 0,
+    right: 390,
+    width: 390,
+    x: 0,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+/** Scroll back up, with the latest question above the view: both buttons apply. */
+async function readAboveTheTip(container: HTMLElement) {
+  const scroller = container.querySelector<HTMLElement>("[data-og-timeline-scroller]")!;
+  Object.defineProperties(scroller, {
+    clientHeight: { value: 400 },
+    scrollHeight: { value: 2400 },
+  });
+  scroller.getBoundingClientRect = () => box(0, 400);
+  for (const prompt of container.querySelectorAll<HTMLElement>("[data-og-prompt]")) {
+    prompt.getBoundingClientRect = () => box(-600, 40);
+  }
+  await act(async () => {
+    scroller.scrollTop = 2000;
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  await act(async () => {
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+    scroller.scrollTop = 900;
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  await flush(30);
+  return scroller;
+}
+
+const nav = (container: HTMLElement, place: string) =>
+  container.querySelector<HTMLElement>(`[data-og-timeline-nav="${place}"]`);
+
+test("on a phone the jump buttons stack at the right edge, ↑ above ↓", async () => {
+  const view = await renderComponent(
+    <MessageTimeline items={history()} turnSummary={{ rolling: true }} floatingControls />,
+  );
+  try {
+    await readAboveTheTip(view.container);
+    const stack = nav(view.container, "stack")!;
+    expect(stack).not.toBeNull();
+    const up = stack.querySelector<HTMLElement>("[data-og-question-nav]");
+    const down = stack.querySelector<HTMLElement>("[data-og-jump-to-latest]");
+    expect(up).not.toBeNull();
+    expect(down).not.toBeNull();
+    expect(up!.compareDocumentPosition(down!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Neither keeps its old centred place.
+    expect(nav(view.container, "top")!.querySelector("button")).toBeNull();
+    expect(nav(view.container, "bottom")!.querySelector("button")).toBeNull();
+
+    // Room for both, filled from the bottom: ↓ never moves when ↑ comes or
+    // goes, and the empty room lets touches through to the conversation.
+    const classes = stack.className.split(" ");
+    for (const name of [
+      "absolute",
+      "right-3",
+      "bottom-3",
+      "h-19",
+      "w-8",
+      "flex-col",
+      "justify-end",
+      "gap-3",
+      "pointer-events-none",
+    ]) {
+      expect(classes).toContain(name);
+    }
+    // 32px circles with a 6px invisible margin: 44px targets that don't
+    // overlap across the 12px gap.
+    for (const button of [up!, down!]) {
+      expect(button.className).toContain("size-8");
+      expect(button.className).toContain("pointer-coarse:before:-inset-1.5");
+      expect(button.className).toContain("pointer-events-auto");
+    }
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("on a phone the list keeps constant room at its end for the floating chips", async () => {
+  const view = await renderComponent(
+    <MessageTimeline items={history()} turnSummary={{ rolling: true }} floatingControls />,
+  );
+  try {
+    const scroller = view.container.querySelector<HTMLElement>("[data-og-timeline-scroller]")!;
+    const room = () => scroller.querySelector<HTMLElement>("[data-og-timeline-floating-room]");
+    // The last thing in the scroller, so the true end includes it.
+    expect(scroller.lastElementChild).toBe(room());
+    expect(room()!.className.split(" ")).toContain("h-8");
+    expect(room()!.getAttribute("aria-hidden")).toBe("true");
+    // The same while reading back and at the tip: nothing jumps as the
+    // controls come and go.
+    await readAboveTheTip(view.container);
+    expect(scroller.lastElementChild).toBe(room());
+    expect(room()!.className.split(" ")).toContain("h-8");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("off by default: the buttons keep their centred places and the list adds no room", async () => {
+  const view = await renderComponent(
+    <MessageTimeline items={history()} turnSummary={{ rolling: true }} />,
+  );
+  try {
+    await readAboveTheTip(view.container);
+    expect(nav(view.container, "stack")).toBeNull();
+    expect(view.container.querySelector("[data-og-timeline-floating-room]")).toBeNull();
+    expect(nav(view.container, "top")!.querySelector("[data-og-question-nav]")).not.toBeNull();
+    expect(nav(view.container, "bottom")!.querySelector("[data-og-jump-to-latest]")).not.toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+const originalMatchMedia = window.matchMedia;
+afterEach(() => {
+  window.matchMedia = originalMatchMedia;
+});
+
+test("the phone layout follows a narrow touch screen, and only that", async () => {
+  let matches = true;
+  const listeners = new Set<() => void>();
+  const queries: string[] = [];
+  window.matchMedia = ((query: string) => {
+    queries.push(query);
+    return {
+      get matches() {
+        return matches;
+      },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+    };
+  }) as unknown as typeof window.matchMedia;
+  expect(PHONE_TOUCH_QUERY).toBe("(max-width: 639.98px) and (pointer: coarse)");
+  const hook = await renderHook(() => usePhoneTouchLayout());
+  try {
+    expect(hook.result.current).toBe(true);
+    expect(new Set(queries)).toEqual(new Set([PHONE_TOUCH_QUERY]));
+    matches = false;
+    await act(async () => {
+      for (const listener of listeners) listener();
+    });
+    expect(hook.result.current).toBe(false);
+  } finally {
+    await hook.unmount();
+  }
+  expect(listeners.size).toBe(0);
+});
+
+test("without media queries the desktop layout stays", async () => {
+  window.matchMedia = undefined as unknown as typeof window.matchMedia;
+  const hook = await renderHook(() => usePhoneTouchLayout());
+  try {
+    expect(hook.result.current).toBe(false);
+  } finally {
+    await hook.unmount();
+  }
+});

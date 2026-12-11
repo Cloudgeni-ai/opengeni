@@ -1276,6 +1276,115 @@ describe("SessionChrome", () => {
   });
 });
 
+/*
+ * On a phone (11 Dec 2026) the Goal chip and Activity took a row of their own
+ * above the composer. With `floatingSignals` they float as pills over the
+ * conversation's bottom edge; the wait, the queue and every panel stay in the
+ * row.
+ */
+describe("SessionChrome on a phone", () => {
+  const agentsSignal = { count: 46, detail: "3 running", tone: "running" as const };
+  const lane = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>("[data-og-session-chrome-floating]");
+
+  test("the goal and Activity float over the conversation while the queue keeps its row", async () => {
+    mounted = await renderComponent(
+      <SessionChrome
+        queue={queue()}
+        composer={composer()}
+        goal={goal()}
+        agentsSignal={agentsSignal}
+        agentsPanel={<div data-testid="agents-body">agents</div>}
+        floatingSignals
+      />,
+    );
+    const floating = lane(mounted.container)!;
+    expect(floating).not.toBeNull();
+    // Out of the row's flow, just above it, and only the pills take touches.
+    expect(floating.className).toContain("absolute");
+    expect(floating.className).toContain("bottom-full");
+    expect(floating.className).toContain("pointer-events-none");
+    const goalChip = floating.querySelector<HTMLElement>('[data-og-session-chrome-signal="goal"]');
+    const activity = floating.querySelector<HTMLElement>('[aria-label="Session activity"]');
+    expect(goalChip).not.toBeNull();
+    expect(activity).not.toBeNull();
+    expect(goalChip!.closest('[role="group"]')!.className).toContain("pointer-events-auto");
+    expect(activity!.className).toContain("pointer-events-auto");
+    // 32px pills with a 6px invisible margin above and below: 44px targets.
+    expect(goalChip!.className).toContain("min-h-8");
+    expect(goalChip!.className).toContain("pointer-coarse:before:-inset-y-1.5");
+    expect(activity!.className).toContain("min-h-8");
+    expect(activity!.className).toContain("pointer-coarse:min-w-11");
+    expect(activity!.className).toContain("pointer-coarse:before:-inset-y-1.5");
+
+    const rail = mounted.container.querySelector<HTMLElement>("[data-og-session-chrome-rail]")!;
+    expect(rail).not.toBeNull();
+    expect(rail.querySelector('[data-og-session-chrome-signal="queue"]')).not.toBeNull();
+    expect(rail.querySelector('[data-og-session-chrome-signal="goal"]')).toBeNull();
+    expect(rail.querySelector('[aria-label="Session activity"]')).toBeNull();
+    expect(
+      mounted.container.querySelectorAll('[data-og-session-chrome-signal="goal"]'),
+    ).toHaveLength(1);
+  });
+
+  test("with only the goal and Activity the row reserves no room", async () => {
+    mounted = await renderComponent(
+      <SessionChrome
+        queue={queue({ queue: [] })}
+        goal={goal()}
+        agentsSignal={agentsSignal}
+        floatingSignals
+      />,
+    );
+    expect(lane(mounted.container)).not.toBeNull();
+    expect(mounted.container.querySelector("[data-og-session-chrome-rail]")).toBeNull();
+    const frame = mounted.container.querySelector<HTMLElement>(
+      "[data-og-session-chrome] > div.overflow-hidden",
+    )!;
+    expect(frame.className.split(" ")).not.toContain("border");
+  });
+
+  test("a floating chip opens its panel in the row, below the chips", async () => {
+    mounted = await renderComponent(
+      <SessionChrome
+        queue={queue({ queue: [] })}
+        goal={goal()}
+        agentsSignal={agentsSignal}
+        agentsPanel={<div data-testid="agents-body">agents</div>}
+        floatingSignals
+      />,
+    );
+    const floating = lane(mounted.container)!;
+    const goalChip = floating.querySelector<HTMLButtonElement>(
+      '[data-og-session-chrome-signal="goal"]',
+    )!;
+    await act(async () => goalChip.click());
+    await flush(50);
+    expect(goalChip.getAttribute("aria-expanded")).toBe("true");
+    const panel = mounted.container.querySelector('[data-og-session-chrome-panel="goal"]');
+    expect(panel).not.toBeNull();
+    expect(floating.contains(panel)).toBe(false);
+
+    const activity = floating.querySelector<HTMLButtonElement>('[aria-label="Session activity"]')!;
+    await act(async () => activity.click());
+    await flush(50);
+    expect(activity.getAttribute("aria-expanded")).toBe("true");
+    const agents = mounted.container.querySelector('[data-testid="agents-body"]');
+    expect(agents).not.toBeNull();
+    expect(floating.contains(agents)).toBe(false);
+  });
+
+  test("off by default: everything stays in the row", async () => {
+    mounted = await renderComponent(
+      <SessionChrome queue={queue({ queue: [] })} goal={goal()} agentsSignal={agentsSignal} />,
+    );
+    expect(lane(mounted.container)).toBeNull();
+    const rail = mounted.container.querySelector<HTMLElement>("[data-og-session-chrome-rail]")!;
+    expect(rail.querySelector('[data-og-session-chrome-signal="goal"]')).not.toBeNull();
+    expect(rail.querySelector('[aria-label="Session activity"]')).not.toBeNull();
+  });
+});
+
 describe("SessionChrome goal pill reasons", () => {
   const paused = (pausedReason: string | null) =>
     goal({

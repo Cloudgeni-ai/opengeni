@@ -8,6 +8,7 @@ import {
 } from "../../timeline";
 import { isModelUnavailableSubmissionError, type CreditRefusalKind } from "../../lib/format";
 import { inertProps } from "../../lib/inert";
+import { usePhoneTouchLayout } from "../../lib/phone-touch";
 import { retainedImageId } from "../../components/markdown";
 import { LazyPart } from "../../components/lazy-part";
 import { useConnectionAccounts } from "../components/capabilities/use-connection-accounts";
@@ -2823,6 +2824,9 @@ function SessionChatPane(props: {
   );
   const hostMessageContext = useHostMessageContext();
   const gutter = props.placement === "panel" ? "px-3" : "px-4 sm:px-6";
+  // On a phone the jump buttons and the goal and Activity chips float over the
+  // conversation instead of taking rows above the composer.
+  const phoneTouch = usePhoneTouchLayout();
   // Live voice starts only from the current build: a tab opened before a
   // deploy reloads onto it once and resumes voice via `?realtime=`.
   const realtimeClient = useMemo(
@@ -5079,6 +5083,7 @@ function SessionChatPane(props: {
                             turnSummary={{ rolling: true }}
                             key={props.session.id}
                             className="h-full"
+                            floatingControls={phoneTouch}
                             items={timelineItems}
                             searchTarget={activeSearchTarget}
                             focusSequence={momentSequence}
@@ -5193,7 +5198,8 @@ function SessionChatPane(props: {
           {/* One slim status row above the composer: the agent's wait, queue,
           goal and activity. Hides entirely when there are no signals. */}
           <div className={cn("mb-1 w-full shrink-0 has-[>div:empty]:hidden", gutter)}>
-            <div className="mx-auto w-full max-w-3xl">
+            {/* Positioned: on a phone the floating chips sit just above this row. */}
+            <div className={cn("mx-auto w-full max-w-3xl", phoneTouch && "relative")}>
               <SessionAdmissionNotice
                 key={`${props.session.workspaceId}:${props.session.id}`}
                 session={props.session}
@@ -5343,6 +5349,7 @@ function SessionChatPane(props: {
                   </LazyPart>
                 }
                 agentsSignal={agentsSignal}
+                floatingSignals={phoneTouch}
                 agentsPanel={
                   props.agentNodes.length > 0 ? (
                     <LazyPart fallback={<LoadingPanel label="Loading agents…" />}>
