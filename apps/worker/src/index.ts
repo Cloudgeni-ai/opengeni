@@ -1,5 +1,6 @@
 import {
   dbSearchPath,
+  environmentsEncryptionKeyBytes,
   getSettings,
   resolveNatsComponentAuth,
   retryStartupDependency,
@@ -8,6 +9,7 @@ import {
   type Settings,
 } from "@opengeni/config";
 import { startBedrockModelDiscovery } from "@opengeni/runtime/bedrock";
+import { configureSecretRedactionKey } from "@opengeni/vaults";
 import {
   assertRuntimeDatabaseReadiness,
   isRetryableRuntimeDatabaseStartupError,
@@ -245,6 +247,11 @@ export async function createDefaultWorkerActivities(
   }
   // Accounts on the billing terms from before the app/API split (CloudGeni).
   configureBillingLegacyAccounts((dependencies.settings ?? getSettings()).billingLegacyAccountIds);
+  // Saved secret values in tool output are fingerprinted with this key, the
+  // same in every API and worker process (docs/secrets.md).
+  configureSecretRedactionKey(
+    environmentsEncryptionKeyBytes(dependencies.settings ?? getSettings()),
+  );
   return role === "control"
     ? (await import("./activities-control")).createControlActivities(dependencies)
     : (await import("./activities-turn")).createTurnActivities(dependencies);
@@ -1024,7 +1031,7 @@ export async function createOpenGeniWorkerService(
       });
     } else {
       // Without a baked copy, fetch the speaker models in the background;
-      // recordings run without them until the copy is ready.
+      // meetings that use them wait for the copy (activities/recordings.ts).
       speakerModels = startSpeakerModelsProvisioner({
         role: options.role,
         settings,

@@ -147,7 +147,7 @@ describe("image Node stages use the distrusted Node", () => {
     test(file, async () => {
       const dockerfile = await readFile(join(repository, file), "utf8");
       expect(dockerfile).toContain(
-        "FROM node:22.22.0-bookworm-slim AS node-target\n" +
+        "FROM node:22.24.0-bookworm-slim AS node-target\n" +
           "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS node-runtime\n" +
           "COPY --from=node-target /usr/local/bin/node /out/node\n" +
           "RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \\\n" +

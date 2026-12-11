@@ -26,6 +26,7 @@ import {
   eventSourceKindLabel,
   eventSourceStatusBadge,
   eventTriggerWords,
+  pastedWebhookSecretIssue,
   pastedWebhookSetup,
 } from "@opengeni/react/automations";
 import { useAppContext } from "@opengeni/react/app/app-context";
@@ -478,7 +479,9 @@ function Overview({
             }
           >
             {manage
-              ? `Paste its URL into ${setup.app}, then paste the ${setup.secretName} ${setup.app} shows here. Until then its deliveries are refused.`
+              ? setup.ownSecret
+                ? `Give ${setup.app} its URL with a ${setup.secretName} of your own added, then paste that ${setup.secretName} here. Until then its deliveries are refused.`
+                : `Paste its URL into ${setup.app}, then paste the ${setup.secretName} ${setup.app} shows here. Until then its deliveries are refused.`
               : `Its owner still needs to paste the ${setup.secretName} from ${setup.app}.`}
           </Notice>
         ) : blockedReason ? (
@@ -961,8 +964,9 @@ function PasteSecretDialog({
       pendingLabel="Saving…"
       onSubmit={async () => {
         const trimmed = secret.trim();
-        if (trimmed.length < 8) {
-          setError(`Paste the ${setup.secretName} ${setup.app} shows.`);
+        const issue = pastedWebhookSecretIssue(trimmed, setup);
+        if (issue) {
+          setError(issue);
           return false;
         }
         await onSave(trimmed);

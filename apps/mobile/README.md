@@ -54,6 +54,22 @@ The new-chat and follow-up composers follow the web composer:
 - **New-chat options** in the same menu: visibility, a GitHub repository and a
   self-hosted machine when the workspace has them, with the rest on the web.
 - **Model and reasoning** from the workspace's model catalog.
+- **Sending without a connection.** A follow-up sent while the phone is
+  offline stays in the chat with "Waiting for connection" and goes out on its
+  own when the connection is back, also after the app restarts or if the chat
+  is closed. Messages go out once each (every message keeps its own client
+  event ID, which the API uses as its idempotency key) and in the order they
+  were written: one behind another waiting shows "Waiting to send" and can
+  be removed (the first one was already tried and may have arrived, so it
+  stays). They go the moment the system reports the connection is back. A
+  message the API refuses shows its error with Edit or Retry and
+  Remove, and holds the ones behind it until one of those is chosen; an edit
+  goes out in its place. If that happens with the chat closed, a local
+  notification says so. The queue lives in the
+  account's on-device storage, so another account never sees it, and signing
+  out clears it. Only the account in use sends: another signed-in account's
+  waiting messages go when you switch back to it. A new chat is not queued: its
+  first message stays in the box until it can be created.
 
 The home header names the current workspace and organization; tapping it opens
 the workspace switcher.
@@ -140,10 +156,19 @@ session access and approval boundaries still apply. Calls never delete sessions.
 ## Notifications
 
 When a session the person started asks a question or needs an approval, a turn
-fails, a reply is ready (off by default) or the agent calls `notify_user`, the
-server pushes to every device that person signed in with, per their rules in
-Settings. Tapping a notification opens the session in the right account and
-workspace.
+fails, a reply is ready or the agent calls `notify_user`, the server pushes to
+every device that person signed in with, per their rules in Settings. "Turn on
+notifications" turns all four on; a phone that saved its rules before keeps
+them. Tapping a notification opens the session in the right account and
+workspace, at the moment it is about; a reply's opens at the answer, also
+when the tap starts the app.
+
+The server alone decides when to push, so the web, desktop and phone apps
+never alert twice. A finished turn sends one reply push, after a 10-second
+wait: if the person read that answer on any device in the meantime (the web
+and phone apps mark a chat read while it is on screen), nothing is sent. The
+phone also shows nothing for the chat it has open, and opening a chat clears
+its reply and failure notifications.
 
 A question that asks for a secret (a password, code or API key) is answered
 only in the session's secure field, which offers the system password manager

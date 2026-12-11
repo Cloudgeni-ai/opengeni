@@ -4,9 +4,8 @@
 // withdrawn or dismissed, and it always stays in its session's timeline.
 import {
   openGeniConsolePath,
+  type BillingCreditNotification,
   type InboxEntry,
-  type InboxSettings,
-  type InboxTidyPolicy,
   type SessionHumanInputRequest,
   type SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
@@ -20,15 +19,9 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowRightIcon,
   ArrowUpRightIcon,
-  BellIcon,
-  BellRingIcon,
   CheckIcon,
-  CirclePauseIcon,
   InboxIcon,
-  MessageCircleQuestionIcon,
-  MessageSquareTextIcon,
-  MoreHorizontalIcon,
-  ShieldCheckIcon,
+  SettingsIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -44,38 +37,35 @@ import {
   DialogTitle,
 } from "@opengeni/react/ui/dialog";
 import { Disclosure } from "@opengeni/react/ui/disclosure";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@opengeni/react/ui/dropdown-menu";
-import { ChoiceCard, ChoiceCards } from "@opengeni/react/ui/choice-cards";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@opengeni/react/ui/dropdown-menu";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
-import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import { Notice } from "@opengeni/react/ui/notice";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { PageHeader } from "@opengeni/react/ui/page-header";
-import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
-import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
-import { Switch } from "@opengeni/react/ui/switch";
 import { Toolbar } from "@opengeni/react/ui/toolbar";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import { apiErrorFacts, userErrorText } from "@opengeni/react/ui/api-error";
+import { apiErrorFacts, userErrorText, userFacingError } from "@opengeni/react/ui/api-error";
 import { secretSaveTargets } from "@opengeni/react/app/lib/secrets-ui";
 import {
   hasInbox,
   inboxItemSessionId,
   inboxLinkAppPath,
-  isNeedsYouKind,
   useInbox,
 } from "@opengeni/react/app/lib/inbox";
-import { cn } from "@opengeni/react/app/lib/utils";
-import { BillingInboxSection } from "../components/billing-inbox";
+import { inboxEntryNeedsYou } from "@opengeni/sdk";
+import { groupInboxNotes } from "@opengeni/react/app/lib/inbox-groups";
+import {
+  billingGroupNeedsYou,
+  groupBillingNotices,
+  type BillingNoticeGroup,
+} from "@opengeni/react/app/lib/inbox-billing";
+import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
+import { BillingInboxRow, BillingInboxSection } from "../components/billing-inbox";
+import { InboxList, InboxRow, KindIcon } from "../components/inbox-row";
+import { INBOX_SETTINGS_ANCHOR } from "../components/settings/inbox-settings-sections";
 
 const KIND_WORD: Record<InboxEntry["kind"], string> = {
   question: "Question",
@@ -84,21 +74,6 @@ const KIND_WORD: Record<InboxEntry["kind"], string> = {
   notification: "",
   reply: "Reply",
 };
-
-function KindIcon({ item }: { item: InboxEntry }) {
-  // An MCP server's question is an approval of its call, but reads as a question.
-  if (item.kind === "question" || (item.kind === "approval" && item.serverQuestion)) {
-    return <MessageCircleQuestionIcon />;
-  }
-  if (item.kind === "approval") return <ShieldCheckIcon />;
-  if (item.kind === "goal_paused") return <CirclePauseIcon />;
-  if (item.kind === "reply") return <MessageSquareTextIcon />;
-  return item.urgency === "time_sensitive" ? (
-    <BellRingIcon className="text-status-waiting" />
-  ) : (
-    <BellIcon />
-  );
-}
 
 function Spans({ spans }: { spans: NotificationSpan[] }) {
   // Spans are the positional pieces of one parsed message and never reorder,
@@ -142,12 +117,33 @@ function Spans({ spans }: { spans: NotificationSpan[] }) {
   });
 }
 
+/** True when the message links somewhere: its two-line preview is text only. */
+function hasInlineLink(body: string): boolean {
+  return parseNotificationText(body).some((block) =>
+    (block.kind === "paragraph" ? [block.spans] : block.items).some((spans) =>
+      spans.some((span) => span.kind === "link"),
+    ),
+  );
+}
+
 /**
- * An agent's notification: its message (short paragraphs and bullets) and the
- * facts it chose to show, as a quiet two-column list.
+ * The inbox keeps a reply's first 600 characters (after its title line); the
+ * whole reply is in its session. Counted in characters, as the database does.
  */
-function NotificationContent({ item }: { item: InboxEntry }) {
-  const blocks = parseNotificationText(item.body);
+const REPLY_BODY_LIMIT = 600;
+
+function replyIsCut(item: InboxEntry): boolean {
+  return item.kind === "reply" && [...item.body].length >= REPLY_BODY_LIMIT;
+}
+
+/**
+ * An agent's whole note or reply: its message (short paragraphs and bullets)
+ * and the facts it chose to show, as a quiet two-column list. The row shows
+ * two lines of it until the person asks for the rest. A `cut` reply ends in
+ * "…": the rest is in its session, which the row opens.
+ */
+function NotificationContent({ item, cut = false }: { item: InboxEntry; cut?: boolean }) {
+  const blocks = parseNotificationText(cut ? `${item.body.trimEnd()}…` : item.body);
   if (blocks.length === 0 && item.facts.length === 0) return null;
   return (
     <div className="mt-0.5 flex min-w-0 flex-col gap-2">
@@ -211,133 +207,6 @@ function snoozeLabel(until: string): string {
     ? `Snoozed until ${time}`
     : `Snoozed until ${date.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
 }
-
-/*
- * Inbox rows are messages, not resources: the question or the agent's note is
- * the content, so the title wraps to two lines and the note to two more instead
- * of truncating to one. Otherwise they match the flush resource list: the same
- * tile, hairlines inset to the text, 10px hover wash and one row target.
- */
-function InboxList({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <ul
-      aria-label={label}
-      className={cn(
-        "-mx-3 my-0 flex min-w-0 list-none flex-col p-0",
-        "[&>li+li]:before:pointer-events-none [&>li+li]:before:absolute [&>li+li]:before:inset-x-3 [&>li+li]:before:top-0 [&>li+li]:before:h-px [&>li+li]:before:bg-border [&>li+li]:before:content-['']",
-      )}
-    >
-      {children}
-    </ul>
-  );
-}
-
-/** One inbox row. Exported for the DEV UI kit. */
-export function InboxRow(props: {
-  item: InboxEntry;
-  unread: boolean;
-  title: string;
-  subtitle?: string;
-  body?: ReactNode;
-  /** Rich content shown in full (a notification's message and facts). */
-  content?: ReactNode;
-  meta: string[];
-  when: string;
-  actions?: ReactNode;
-  menu: ReactNode;
-  /** One-click removal, shown on hover or focus (always on touch). */
-  dismiss?: { label: string; pending: boolean; onDismiss: () => void };
-  onOpen: () => void;
-  /** False when the person can't open the session (another member's private one). */
-  canOpen?: boolean;
-}) {
-  return (
-    <li className="relative min-w-0">
-      <div
-        className={cn(
-          "group/row relative isolate flex min-w-0 gap-3 rounded-[10px] px-3 py-3.5 transition-colors duration-[120ms] hover:bg-hover",
-          "has-[[data-row-open]:focus-visible]:outline-2 has-[[data-row-open]:focus-visible]:-outline-offset-2 has-[[data-row-open]:focus-visible]:outline-brand/55",
-        )}
-      >
-        <button
-          type="button"
-          data-row-open
-          aria-label={props.canOpen === false ? props.title : `${props.title}. Open session`}
-          className="absolute inset-0 z-0 cursor-pointer rounded-[10px] outline-none"
-          onClick={props.onOpen}
-        />
-        <span className="pointer-events-none relative mt-0.5 inline-flex shrink-0 self-start">
-          <LogoTile icon={<KindIcon item={props.item} />} />
-          {props.unread ? (
-            <span
-              aria-label="Unread"
-              className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full bg-session-update ring-2 ring-canvas"
-            />
-          ) : null}
-        </span>
-        <div className="pointer-events-none relative flex min-w-0 flex-1 flex-col">
-          <p className="line-clamp-2 min-w-0 text-sm font-medium leading-5 text-fg break-words">
-            {props.title}
-          </p>
-          {props.subtitle ? (
-            <p className="line-clamp-1 min-w-0 text-[0.8125rem] leading-5 text-fg-subtle break-words">
-              {props.subtitle}
-            </p>
-          ) : null}
-          {props.body ? (
-            <div className="line-clamp-2 min-w-0 text-sm leading-5 text-fg-muted break-words">
-              {props.body}
-            </div>
-          ) : null}
-          {props.content}
-          <p className="mt-0.5 flex min-w-0 items-baseline text-xs leading-[18px] text-fg-subtle">
-            <span className="min-w-0 truncate">{props.meta.join(" · ")}</span>
-            <span aria-hidden="true" className="shrink-0 px-1">
-              ·
-            </span>
-            <span className="pointer-events-auto relative z-10 shrink-0 tabular-nums">
-              <RelativeTime date={props.when} />
-            </span>
-          </p>
-          {props.actions ? (
-            <div className="pointer-events-auto relative z-10 mt-3 flex flex-wrap items-center gap-2">
-              {props.actions}
-            </div>
-          ) : null}
-        </div>
-        <div className="relative z-10 -mr-1.5 -mt-1 flex shrink-0 items-center self-start">
-          {props.dismiss ? (
-            <button
-              type="button"
-              aria-label={`${props.dismiss.label}: ${props.title}`}
-              title={props.dismiss.label}
-              disabled={props.dismiss.pending}
-              onClick={props.dismiss.onDismiss}
-              className="grid size-8 place-items-center rounded-[10px] text-fg-subtle opacity-0 transition-[opacity,color,background-color] duration-[120ms] hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-brand/55 group-hover/row:opacity-100 group-focus-within/row:opacity-100 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:size-11 pointer-coarse:opacity-100"
-            >
-              <XIcon aria-hidden="true" className="size-4" />
-            </button>
-          ) : null}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label={`More actions for ${props.title}`}
-                className="grid size-8 place-items-center rounded-[10px] text-fg-subtle transition-colors duration-[120ms] hover:bg-surface-3 hover:text-fg data-[state=open]:bg-surface-3 data-[state=open]:text-fg pointer-coarse:size-11"
-              >
-                <MoreHorizontalIcon aria-hidden="true" className="size-4" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-48">
-              {props.menu}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
-    </li>
-  );
-}
-
 function InboxSkeleton() {
   return (
     <div className="flex flex-col gap-5" aria-busy="true" aria-label="Loading your inbox">
@@ -373,7 +242,8 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     [context.workspaces],
   );
   const workspacesWithItems = new Set(items.map((item) => item.workspaceId));
-  const allBillingNotifications = inbox.data?.billingNotifications ?? [];
+  const listedBilling = inbox.data?.billingNotifications;
+  const allBillingNotifications = useMemo(() => listedBilling ?? [], [listedBilling]);
   // Billing belongs to the organization, not this workspace. Keep the way
   // back to the all-workspaces view even when the last chat item disappears.
   const showScope =
@@ -383,15 +253,51 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   const awake = scoped.filter((item) => !isSnoozed(item, now));
   // Most important first: what waits on the person, then what agents wanted
   // them to know, then replies.
-  const needsYou = awake.filter((item) => isNeedsYouKind(item.kind));
-  const fromAgents = awake.filter((item) => item.kind === "notification");
+  // A connection card the agent waits on needs the person, as an approval does.
+  const needsYou = awake.filter((item) => item.needsYou ?? inboxEntryNeedsYou(item));
+  // Repeats from the same chat (a schedule that reports every day) are one
+  // row: the newest note, with how many there are.
+  const fromAgents = groupInboxNotes(
+    awake.filter(
+      (item) => item.kind === "notification" && !(item.needsYou ?? inboxEntryNeedsYou(item)),
+    ),
+  );
   const replies = awake.filter((item) => item.kind === "reply");
   const snoozed = scoped.filter((item) => isSnoozed(item, now));
-  const billingNotifications = scope === "all" ? allBillingNotifications : [];
+  // Snoozed together, they wait together: the same rows as above, kept apart
+  // when they come back at different times.
+  const snoozedRows = groupInboxNotes(snoozed, { apart: (item) => item.snoozedUntil ?? "" });
+  const billingNotifications = useMemo(
+    () => (scope === "all" ? allBillingNotifications : []),
+    [scope, allBillingNotifications],
+  );
+  // Repeats of a notice are one row. Only what blocks work (a failed top-up,
+  // used-up credits) and the person can act on here joins what needs them;
+  // the rest sits last, below replies.
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const billingGroups = groupBillingNotices(billingNotifications);
+  const billingNeedsYou = (group: BillingNoticeGroup) =>
+    billingGroupNeedsYou(group, { showPurchasePrompts, workspaces: context.workspaces });
+  const blockingBilling = billingGroups.filter(billingNeedsYou);
+  const billingUpdates = billingGroups.filter((group) => !billingNeedsYou(group));
+  const { markBillingRead, dismissBilling } = inbox;
 
   useEffect(() => {
-    // An agent's note is read once shown in full; a reply shows only its start,
-    // so it is read once opened (here or in its session).
+    // A billing notice is read once shown, like an agent's note; its dot stays
+    // for this visit.
+    const unseen = billingNotifications.filter((notice) => !notice.read);
+    if (unseen.length === 0) return;
+    for (const notice of unseen) unreadThisVisit.current.add(notice.id);
+    const timer = window.setTimeout(() => {
+      for (const notice of unseen) void markBillingRead(notice).catch(() => undefined);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [billingNotifications, markBillingRead]);
+
+  useEffect(() => {
+    // An agent's note is read once its row is shown: its title and first lines
+    // say what it is, and a row of repeats stands for all of its notes. A reply
+    // is read once opened: in full here (More) or in its session.
     const unseen = items.filter((item) => item.unread && item.kind !== "reply");
     if (unseen.length === 0) return;
     for (const item of unseen) unreadThisVisit.current.add(item.id);
@@ -409,13 +315,16 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   }, [items, context.client, patchItems]);
 
   // Opens on the moment the item was raised, not just the latest message.
+  const markSeen = (item: InboxEntry) => {
+    if (!item.unread) return;
+    patchItems((current) =>
+      current.map((each) => (each.id === item.id ? { ...each, unread: false } : each)),
+    );
+    void context.client.updateInboxItem(item.id, { seen: true }).catch(() => undefined);
+  };
+
   const openSession = (item: InboxEntry) => {
-    if (item.unread) {
-      patchItems((current) =>
-        current.map((each) => (each.id === item.id ? { ...each, unread: false } : each)),
-      );
-      void context.client.updateInboxItem(item.id, { seen: true }).catch(() => undefined);
-    }
+    markSeen(item);
     if (item.sessionId === null) {
       // A notice about something other than a chat opens its link.
       if (!item.link) return;
@@ -435,15 +344,54 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   const leave = (item: InboxEntry) =>
     inbox.patchItems((current) => current.filter((candidate) => candidate.id !== item.id));
 
-  const run = async (item: InboxEntry, label: string, action: () => Promise<unknown>) => {
-    setBusy((current) => ({ ...current, [item.id]: label }));
+  const openBilling = (path: string, notices: BillingCreditNotification[]) => {
+    for (const notice of notices) void markBillingRead(notice).catch(() => undefined);
+    void navigate({ href: path });
+  };
+
+  const dismissBillingGroup = (group: BillingNoticeGroup) => {
+    // Hidden at once; the store puts it back if the server refuses.
+    void dismissBilling(group.notices).catch((error: unknown) => {
+      toast.error(userErrorText(error, "Couldn't dismiss this notice. Try again."));
+    });
+  };
+
+  const billingUnread = (group: BillingNoticeGroup) =>
+    group.unread || group.notices.some((notice) => unreadThisVisit.current.has(notice.id));
+
+  const billingRow = (group: BillingNoticeGroup) => (
+    <BillingInboxRow
+      key={group.latest.id}
+      group={group}
+      workspaces={context.workspaces}
+      unread={billingUnread(group)}
+      onOpen={openBilling}
+      onDismiss={dismissBillingGroup}
+    />
+  );
+
+  /**
+   * Runs `action` for an item, or for every note of a row: each is busy until
+   * it settles, so its row offers nothing that could race it.
+   */
+  const run = async (
+    target: InboxEntry | InboxEntry[],
+    label: string,
+    action: () => Promise<unknown>,
+  ) => {
+    const ids = (Array.isArray(target) ? target : [target]).map((each) => each.id);
+    setBusy((current) => ({ ...current, ...Object.fromEntries(ids.map((id) => [id, label])) }));
     try {
       await action();
       void inbox.refresh();
     } catch (error) {
+      // Whatever the optimistic change hid comes back as it really is.
+      void inbox.refresh();
       toast.error(userErrorText(error, "That didn't go through. Try again."));
     } finally {
-      setBusy(({ [item.id]: _done, ...rest }) => rest);
+      setBusy((current) =>
+        Object.fromEntries(Object.entries(current).filter(([id]) => !ids.includes(id))),
+      );
     }
   };
 
@@ -464,22 +412,65 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       );
     });
 
-  const snooze = (item: InboxEntry, until: Date | null) =>
-    void run(item, "snooze", async () => {
-      const snoozedUntil = until ? until.toISOString() : null;
-      inbox.patchItems((current) =>
-        current.map((candidate) =>
-          candidate.id === item.id ? { ...candidate, snoozedUntil } : candidate,
-        ),
-      );
-      await context.client.updateInboxItem(item.id, { snoozedUntil });
+  /**
+   * Writes one change to every note of a row (or to one item), a few requests
+   * at a time, and shows it at once. A read already on its way may have
+   * started before the writes: once it lands, the change is put back over it,
+   * and `run` then reads anew. A note the server refused comes back with that
+   * read, and the toast says how many.
+   */
+  const writeNotes = (
+    notes: InboxEntry[],
+    label: string,
+    update: Parameters<typeof context.client.updateInboxItem>[1],
+    change: (ids: ReadonlySet<string>) => (items: InboxEntry[]) => InboxEntry[],
+  ) => {
+    if (notes.length === 0) return;
+    void run(notes, label, async () => {
+      inbox.patchItems(change(new Set(notes.map((note) => note.id))));
+      const done = new Set<string>();
+      let firstError: unknown;
+      for (let start = 0; start < notes.length; start += 6) {
+        const batch = notes.slice(start, start + 6);
+        const results = await Promise.allSettled(
+          batch.map((note) => context.client.updateInboxItem(note.id, update)),
+        );
+        results.forEach((result, index) => {
+          if (result.status === "fulfilled") done.add(batch[index]!.id);
+          else firstError ??= result.reason;
+        });
+      }
+      await inbox.refresh();
+      inbox.patchItems(change(done));
+      const failed = notes.length - done.size;
+      if (failed === notes.length) throw firstError;
+      if (failed > 0) {
+        throw userFacingError(
+          firstError,
+          `${failed} of ${notes.length} notes didn't go through. Try again.`,
+        );
+      }
     });
+  };
 
-  const dismiss = (item: InboxEntry) =>
-    void run(item, "dismiss", async () => {
-      leave(item);
-      await context.client.updateInboxItem(item.id, { dismissed: true });
-    });
+  const dismissNotes = (notes: InboxEntry[]) =>
+    writeNotes(
+      notes,
+      "dismiss",
+      { dismissed: true },
+      (ids) => (current) => current.filter((item) => !ids.has(item.id)),
+    );
+
+  const snoozeNotes = (notes: InboxEntry[], until: Date | null) => {
+    const snoozedUntil = until ? until.toISOString() : null;
+    writeNotes(
+      notes,
+      "snooze",
+      { snoozedUntil },
+      (ids) => (current) =>
+        current.map((item) => (ids.has(item.id) ? { ...item, snoozedUntil } : item)),
+    );
+  };
 
   // One tap on an offered option answers the question, exactly as the form would.
   const choose = (item: InboxEntry, choice: { id: string; label: string }) =>
@@ -507,10 +498,12 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       toast.success(`Answered: ${choice.label}`, { description: item.sessionTitle ?? undefined });
     });
 
-  // Under the title: what exactly is asked for, or the agent's note.
+  // Under the title: the agent's note or the reply, two lines at most.
   const description = (item: InboxEntry): ReactNode => {
     if (!item.body) return undefined;
-    if (item.kind === "reply") return notificationPlainText(item.body) || undefined;
+    if (item.kind === "reply" || item.kind === "notification") {
+      return notificationPlainText(item.body) || undefined;
+    }
     return undefined;
   };
 
@@ -620,18 +613,47 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     return null;
   };
 
-  const row = (item: InboxEntry) => {
-    const unread = item.unread || unreadThisVisit.current.has(item.id);
+  /** One row: an item, or the newest of a chat's repeated notes standing for all of them. */
+  const row = (item: InboxEntry, notes: InboxEntry[] = [item]) => {
+    const grouped = notes.length > 1;
+    const unread = notes.some((each) => each.unread || unreadThisVisit.current.has(each.id));
+    const rowMeta = meta(item);
+    // A schedule's note also stands for the earlier runs' notes it replaced
+    // (they stay in their chats), so the row's one count includes them. Every
+    // open note of a thread carries the whole thread's earlier count: count it
+    // once per thread.
+    const earlier = new Map<string, number>();
+    for (const each of notes) {
+      if (!each.thread) continue;
+      earlier.set(
+        each.thread.key,
+        Math.max(earlier.get(each.thread.key) ?? 0, each.thread.earlierCount),
+      );
+    }
+    const count = notes.length + [...earlier.values()].reduce((sum, value) => sum + value, 0);
+    // The server counts a thread's earlier notes up to 1000, meaning 1000 or more.
+    if ([...earlier.values()].some((value) => value >= 1000)) rowMeta.unshift("1000+ notes");
+    else if (count > 1) rowMeta.unshift(`${count} notes`);
+    const pending = notes.some((each) => Boolean(busy[each.id]));
     return (
       <InboxRow
         key={item.id}
-        item={item}
+        icon={<KindIcon item={item} />}
         unread={(item.kind === "notification" || item.kind === "reply") && unread}
         title={item.title}
         subtitle={item.subtitle || undefined}
         body={description(item)}
-        content={item.kind === "notification" ? <NotificationContent item={item} /> : undefined}
-        meta={meta(item)}
+        full={
+          item.kind === "notification" || item.kind === "reply"
+            ? {
+                content: <NotificationContent item={item} cut={replyIsCut(item)} />,
+                addsMore: item.facts.length > 0 || hasInlineLink(item.body),
+                // A reply read in full here is read, as if opened.
+                onOpen: item.kind === "reply" ? () => markSeen(item) : undefined,
+              }
+            : undefined
+        }
+        meta={rowMeta}
         when={item.updatedAt}
         actions={control(item)}
         onOpen={() => openSession(item)}
@@ -639,9 +661,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         dismiss={
           item.kind === "notification" || item.kind === "reply"
             ? {
-                label: "Dismiss",
-                pending: Boolean(busy[item.id]),
-                onDismiss: () => dismiss(item),
+                label: grouped ? `Dismiss all ${notes.length}` : "Dismiss",
+                pending,
+                onDismiss: () => dismissNotes(notes),
               }
             : undefined
         }
@@ -653,21 +675,32 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
                 <DropdownMenuSeparator />
               </>
             ) : null}
+            {/* While a row's notes are being snoozed or dismissed, nothing else may race them. */}
             {isSnoozed(item, now) ? (
-              <DropdownMenuItem onSelect={() => snooze(item, null)}>Unsnooze</DropdownMenuItem>
+              <DropdownMenuItem disabled={pending} onSelect={() => snoozeNotes(notes, null)}>
+                Unsnooze
+              </DropdownMenuItem>
             ) : (
               <>
-                <DropdownMenuItem onSelect={() => snooze(item, new Date(Date.now() + 3_600_000))}>
+                <DropdownMenuItem
+                  disabled={pending}
+                  onSelect={() => snoozeNotes(notes, new Date(Date.now() + 3_600_000))}
+                >
                   Snooze for 1 hour
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => snooze(item, tomorrowMorning())}>
+                <DropdownMenuItem
+                  disabled={pending}
+                  onSelect={() => snoozeNotes(notes, tomorrowMorning())}
+                >
                   Snooze until tomorrow
                 </DropdownMenuItem>
               </>
             )}
-            <DropdownMenuItem onSelect={() => dismiss(item)}>
+            <DropdownMenuItem disabled={pending} onSelect={() => dismissNotes(notes)}>
               {item.kind === "notification" || item.kind === "reply"
-                ? "Dismiss"
+                ? grouped
+                  ? `Dismiss all ${notes.length}`
+                  : "Dismiss"
                 : "Remove from inbox"}
             </DropdownMenuItem>
           </>
@@ -719,36 +752,44 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   } else {
     body = (
       <SectionStack>
-        <BillingInboxSection
-          notifications={billingNotifications}
-          workspaces={context.workspaces}
-          markRead={inbox.markBillingRead}
-          onOpen={(path) => void navigate({ href: path })}
-        />
-        {needsYou.length > 0 ? (
+        {needsYou.length > 0 || blockingBilling.length > 0 ? (
           <Section title="Needs you">
-            <InboxList label="Needs you">{needsYou.map(row)}</InboxList>
+            <InboxList label="Needs you">
+              {blockingBilling.map(billingRow)}
+              {needsYou.map((item) => row(item))}
+            </InboxList>
           </Section>
         ) : null}
         {fromAgents.length > 0 ? (
           <Section title="From your agents">
-            <InboxList label="From your agents">{fromAgents.map(row)}</InboxList>
+            <InboxList label="From your agents">
+              {fromAgents.map((group) => row(group.latest, group.notes))}
+            </InboxList>
           </Section>
         ) : null}
         {replies.length > 0 ? (
           <Section title="Replies">
-            <InboxList label="Replies">{replies.map(row)}</InboxList>
+            <InboxList label="Replies">{replies.map((item) => row(item))}</InboxList>
           </Section>
         ) : null}
-        {awake.length === 0 && snoozed.length > 0 ? (
+        <BillingInboxSection
+          groups={billingUpdates}
+          workspaces={context.workspaces}
+          unread={billingUnread}
+          onOpen={openBilling}
+          onDismiss={dismissBillingGroup}
+        />
+        {awake.length === 0 && blockingBilling.length === 0 && snoozed.length > 0 ? (
           <p className="text-sm text-fg-muted">
             Nothing needs you right now. Snoozed items come back on their own.
           </p>
         ) : null}
         {snoozed.length > 0 ? (
           <div>
-            <Disclosure title="Snoozed" summary={String(snoozed.length)}>
-              <InboxList label="Snoozed">{snoozed.map(row)}</InboxList>
+            <Disclosure title="Snoozed" summary={String(snoozedRows.length)}>
+              <InboxList label="Snoozed">
+                {snoozedRows.map((group) => row(group.latest, group.notes))}
+              </InboxList>
             </Disclosure>
           </div>
         ) : null}
@@ -762,7 +803,28 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         <PageHeader
           icon={<InboxIcon />}
           title="Inbox"
-          description="Questions, updates and billing notices for you."
+          actionsInline
+          actions={
+            personal ? (
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label="Inbox settings"
+                title="Inbox settings"
+                onClick={() =>
+                  void navigate({
+                    to: "/workspaces/$workspaceId/settings",
+                    params: { workspaceId },
+                    search: { section: "preferences" },
+                    hash: INBOX_SETTINGS_ANCHOR,
+                  })
+                }
+              >
+                <SettingsIcon />
+              </Button>
+            ) : null
+          }
         />
         <div className="flex min-w-0 flex-col gap-4 pt-6">
           {showScope ? (
@@ -781,15 +843,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
               />
             </Toolbar>
           ) : null}
-          <SectionStack>
-            {body}
-            {personal ? (
-              <InboxSettingsSections
-                workspaceId={workspaceId}
-                workspaceName={workspaceNames.get(workspaceId) ?? "this workspace"}
-              />
-            ) : null}
-          </SectionStack>
+          {body}
         </div>
       </div>
       <AnswerDialog
@@ -802,227 +856,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       />
     </ContentPage>
   );
-}
-
-/**
- * The person's inbox settings. Paused goals are off by default: a goal the
- * agent paused usually reads like its reply, and the reply is already in the
- * session. The tidy policy decides which agents may remove items; answering
- * and approving stay with the person either way.
- */
-function InboxSettingsSections({
-  workspaceId,
-  workspaceName,
-}: {
-  workspaceId: string;
-  workspaceName: string;
-}) {
-  const context = useAppContext();
-  const [settings, setSettings] = useState<InboxSettings | null>(null);
-  const [saving, setSaving] = useState(false);
-  const members = useMemberNotifications(workspaceId);
-  useEffect(() => {
-    let current = true;
-    void context.client
-      .getInboxSettings()
-      .then((loaded) => {
-        if (current) setSettings(loaded);
-      })
-      .catch(() => {
-        if (current)
-          setSettings({
-            tidyPolicy: "own_sessions",
-            pausedGoals: false,
-            replies: false,
-            timeSensitiveNeedsYou: false,
-          });
-      });
-    return () => {
-      current = false;
-    };
-  }, [context.client]);
-
-  const change = async (next: Partial<InboxSettings>) => {
-    const previous = settings;
-    if (!previous) return;
-    const wanted = { ...previous, ...next };
-    setSettings(wanted);
-    setSaving(true);
-    try {
-      setSettings(await context.client.updateInboxSettings(wanted));
-    } catch (error) {
-      setSettings(previous);
-      toast.error(userErrorText(error, "Couldn't save that. Try again."));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <>
-      <Section title="What reaches your inbox">
-        {settings === null ? (
-          <div className="grid gap-3 pt-1" aria-busy="true">
-            <Skeleton className="h-5 w-1/2" />
-          </div>
-        ) : (
-          <SettingRowGroup>
-            <SettingRow
-              label="Paused goals"
-              description="When an agent pauses a goal it's working on for you. Off keeps them in their sessions only."
-              control={
-                <Switch
-                  checked={settings.pausedGoals ?? false}
-                  pending={saving}
-                  onCheckedChange={(checked) => void change({ pausedGoals: checked })}
-                />
-              }
-            />
-            <SettingRow
-              label="Replies"
-              description="Each session's latest reply, below what needs you. It stays, read or not, until you dismiss it."
-              control={
-                <Switch
-                  checked={settings.replies ?? false}
-                  pending={saving}
-                  onCheckedChange={(checked) => void change({ replies: checked })}
-                />
-              }
-            />
-            {members.shared ? (
-              <SettingRow
-                label="From teammates' agents"
-                description={`Let agents working for other members of ${workspaceName} notify you. You'll see who each one is from.`}
-                control={
-                  <Switch
-                    checked={members.allowOthers ?? false}
-                    pending={members.saving || members.allowOthers === null}
-                    onCheckedChange={(checked) => void members.change(checked)}
-                  />
-                }
-              />
-            ) : null}
-          </SettingRowGroup>
-        )}
-      </Section>
-      <Section
-        title="Phone alerts"
-        description="For the Opengeni app on your phone. Choose which alerts it sends in the app's settings."
-      >
-        {settings === null ? (
-          <div className="grid gap-3 pt-1" aria-busy="true">
-            <Skeleton className="h-5 w-1/2" />
-          </div>
-        ) : (
-          <SettingRowGroup>
-            <SettingRow
-              label="Questions and approvals are time-sensitive"
-              description="They break through Focus on iPhone, since the agent waits until you answer."
-              control={
-                <Switch
-                  checked={settings.timeSensitiveNeedsYou ?? false}
-                  pending={saving}
-                  onCheckedChange={(checked) => void change({ timeSensitiveNeedsYou: checked })}
-                />
-              }
-            />
-          </SettingRowGroup>
-        )}
-      </Section>
-      <Section
-        title="What agents can do here"
-        description="Agents never answer or approve for you. This decides what they may see, snooze and clear."
-      >
-        {settings === null ? (
-          <div className="grid gap-3 pt-1" aria-busy="true">
-            <Skeleton className="h-5 w-1/2" />
-            <Skeleton className="h-5 w-1/2" />
-          </div>
-        ) : (
-          <ChoiceCards
-            variant="list"
-            aria-label="What agents can do here"
-            value={settings.tidyPolicy}
-            disabled={saving}
-            onValueChange={(value) => void change({ tidyPolicy: value as InboxTidyPolicy })}
-          >
-            <ChoiceCard
-              value="own_sessions"
-              title="Clear their own notes"
-              description="An agent's notes can be cleared by it or the sessions that started it."
-            />
-            <ChoiceCard
-              value="any_agent"
-              title="Tidy any agent's notes"
-              description="Any agent working for you can clear notes that are done."
-            />
-            <ChoiceCard
-              value="full_access"
-              title="Full access"
-              description="Any agent working for you can see all chat items here, including questions and replies, and snooze or clear them. Ask one to catch you up."
-            />
-          </ChoiceCards>
-        )}
-      </Section>
-    </>
-  );
-}
-
-/**
- * The person's own choice, per workspace, to let other members' agents notify
- * them (off by default). Only offered where there are other members to hear from.
- */
-function useMemberNotifications(workspaceId: string) {
-  const context = useAppContext();
-  const [state, setState] = useState<{
-    workspaceId: string;
-    shared: boolean;
-    allowOthers: boolean | null;
-  } | null>(null);
-  const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    let current = true;
-    void Promise.all([
-      context.client
-        .listWorkspaceMembers(workspaceId)
-        // People only: a product's end users and services aren't someone to notify.
-        .then(
-          (members) => members.filter((member) => member.subjectId.startsWith("user:")).length > 1,
-        )
-        // Unknown membership: still offer the setting.
-        .catch(() => true),
-      context.client
-        .getMemberNotifications(workspaceId)
-        .then((setting) => setting.allowOthers)
-        .catch(() => null),
-    ]).then(([shared, allowOthers]) => {
-      if (current) setState({ workspaceId, shared: shared && allowOthers !== null, allowOthers });
-    });
-    return () => {
-      current = false;
-    };
-  }, [context.client, workspaceId]);
-  const loaded = state?.workspaceId === workspaceId ? state : null;
-  const change = async (allowOthers: boolean) => {
-    if (!loaded) return;
-    setState({ ...loaded, allowOthers });
-    setSaving(true);
-    try {
-      const saved = await context.client.updateMemberNotifications(workspaceId, { allowOthers });
-      setState({ ...loaded, allowOthers: saved.allowOthers });
-    } catch (error) {
-      setState(loaded);
-      toast.error(userErrorText(error, "Couldn't save that. Try again."));
-    } finally {
-      setSaving(false);
-    }
-  };
-  return {
-    shared: loaded?.shared ?? false,
-    allowOthers: loaded?.allowOthers ?? null,
-    saving,
-    change,
-  };
 }
 
 /** Answer a question without leaving the inbox: the same form as in the session. */

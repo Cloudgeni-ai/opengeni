@@ -1,5 +1,11 @@
-import { describe, expect, test } from "bun:test";
-import { applyComposerTextareaHeight } from "../src/components/composer";
+import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import {
+  COMPOSER_MAX_LINES,
+  COMPOSER_PHONE_MAX_LINES,
+  applyComposerTextareaHeight,
+  composerTextareaMaxHeight,
+} from "../src/components/composer";
 import { registerDom } from "./render-hook";
 
 registerDom();
@@ -72,5 +78,56 @@ describe("applyComposerTextareaHeight", () => {
     expect(writes).toEqual(["48px"]);
     expect(writes).not.toContain("auto");
     expect(writes).not.toContain("0px");
+  });
+});
+
+describe("composer line cap", () => {
+  const matchMedia = window.matchMedia;
+  afterEach(() => {
+    window.matchMedia = matchMedia;
+  });
+
+  function textareaWithLines(lines: string | null): HTMLTextAreaElement {
+    const el = document.createElement("textarea");
+    el.style.lineHeight = "20px";
+    el.style.paddingTop = "8px";
+    el.style.paddingBottom = "8px";
+    if (lines !== null) el.style.setProperty("--og-composer-max-lines", lines);
+    document.body.append(el);
+    return el;
+  }
+
+  function phone(matches: boolean) {
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: matches && query.includes("max-width"),
+        media: query,
+      }) as MediaQueryList) as typeof window.matchMedia;
+  }
+
+  test("grows to 9 lines on wider screens and 5 on a phone", () => {
+    expect(COMPOSER_MAX_LINES).toBe(9);
+    expect(COMPOSER_PHONE_MAX_LINES).toBe(5);
+    const el = textareaWithLines(null);
+    phone(false);
+    expect(composerTextareaMaxHeight(el)).toBe(9 * 20 + 16);
+    phone(true);
+    expect(composerTextareaMaxHeight(el)).toBe(5 * 20 + 16);
+    el.remove();
+  });
+
+  test("the --og-composer-max-lines token wins over the default", () => {
+    const el = textareaWithLines("3");
+    phone(false);
+    expect(composerTextareaMaxHeight(el)).toBe(3 * 20 + 16);
+    el.remove();
+  });
+
+  test("the token is 9 lines, and 5 below the phone breakpoint", () => {
+    const tokens = readFileSync(new URL("../styles/tokens.css", import.meta.url), "utf8");
+    expect(tokens).toContain("--og-composer-max-lines: 9;");
+    expect(tokens).toMatch(
+      /@media \(max-width: 639px\) \{\s*:root \{[^}]*--og-composer-max-lines: 5;/,
+    );
   });
 });

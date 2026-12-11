@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/example-embedded-product",
-  "version": "0.0.120",
+  "version": "0.0.125",
   "private": true,
   "type": "module",
   "scripts": {

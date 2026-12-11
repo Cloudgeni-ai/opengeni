@@ -19,12 +19,15 @@ import { cn } from "../lib/cn";
 export function MoreMenu({
   label,
   quiet = false,
+  size = "sm",
   disabled,
   onCloseAutoFocus,
   children,
 }: {
   label: string;
   quiet?: boolean | undefined;
+  /** `md` (36px) beside a default-size primary button, so the two line up. */
+  size?: "sm" | "md" | undefined;
   disabled?: boolean | undefined;
   /**
    * As the menu closes it returns focus to its button; call `preventDefault`
@@ -39,7 +42,7 @@ export function MoreMenu({
         <Button
           type="button"
           variant={quiet ? "ghost" : "outline"}
-          size="icon-sm"
+          size={size === "md" ? "icon" : "icon-sm"}
           aria-label={label}
           disabled={disabled}
           className={cn(

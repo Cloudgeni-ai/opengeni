@@ -32,6 +32,7 @@ import {
   type EventTriggersIssues,
 } from "@opengeni/react/automations";
 
+import { agentTriggerStartRepositoryEvents } from "@opengeni/react/app/components/agents/agent-trigger-repositories";
 import { ConnectionAccountPicker } from "@opengeni/react/app/components/capabilities/connection-account-picker";
 import { selectedConnectionAccounts } from "@opengeni/react/app/components/capabilities/session-connection-accounts";
 import { useConnectionAccounts } from "@opengeni/react/app/components/capabilities/use-connection-accounts";
@@ -53,6 +54,11 @@ import { FormPage } from "@opengeni/react/ui/form-dialog";
 import { HelpLink } from "@opengeni/react/ui/inline-help";
 import { Notice } from "@opengeni/react/ui/notice";
 import { SegmentedControl, type SegmentedControlProps } from "@opengeni/react/ui/segmented-control";
+import {
+  canChooseRunsAsWorkspace,
+  createScheduledTaskRunningAs,
+  RunsAsField,
+} from "@opengeni/react/app/lib/scheduled-task-run-as";
 import { SelectMenu, type SelectOption } from "@opengeni/react/ui/select-menu";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
@@ -75,6 +81,7 @@ import {
 import { sessionDisplayTitle } from "@opengeni/react/app/lib/session-rename";
 import { listAgentChats } from "@opengeni/react/app/lib/agent-chats";
 import { useAgents } from "@opengeni/react/app/lib/agents";
+import { followedModelSelection } from "@opengeni/react/app/lib/composer-agent-model";
 import {
   ComposerAgentChip,
   composerAgentSelectionFor,
@@ -104,6 +111,8 @@ import {
   nextRunOf,
   newScheduleDraft,
   ownsSchedule,
+  ownerName,
+  runsAsWorkspace,
   runTimeLabel,
   scheduleName,
   scheduleConnectionAccountIntent,
@@ -138,18 +147,22 @@ export type ScheduleFormMode =
       agentCommonTrigger?: CommonAgentTrigger["key"] | undefined;
       /** Cancel and Save go back to the agent's page (its "Starts when"). */
       returnTo?: "agent";
-      /** What Add trigger had when it opened this form: its note and chat choice. */
+      /** What Add automation had when it opened this form: its note, chat choice and repositories. */
       agentTriggerStart?: AgentTriggerStart;
     }
   | { kind: "edit"; scheduleId: string };
 
-/** Add trigger's note and chat choice, carried into the full form. */
+/** Add automation's note, chat choice and chosen repositories, carried into the full form. */
 export type AgentTriggerStart = {
   note?: string | undefined;
   chat?:
     | { mode: "new_session_per_run" | "reusable_session" }
     | { mode: "existing_session"; sessionId: string }
     | undefined;
+  /** `owner/name`s the form's GitHub triggers start narrowed to. */
+  repositories?: readonly string[] | undefined;
+  /** The workspace, when Add trigger chose it. */
+  runAs?: "workspace" | undefined;
 };
 
 /** The agent a new automation starts chats with, and its suggested trigger. */
@@ -213,7 +226,7 @@ type SavedTemplate =
 
 /**
  * The agent whose page Cancel and Save go back to: a new automation opened
- * from an agent's page ("Open full form" on Add trigger) returns there.
+ * from an agent's page ("Open full form" on Add automation) returns there.
  */
 export function scheduleFormReturnAgent(mode: ScheduleFormMode): string | undefined {
   return mode.kind === "create" && mode.returnTo === "agent" ? mode.agentId : undefined;
@@ -649,7 +662,7 @@ function AgentScheduleForm({
   const [initial] = useState<ScheduleDraft>(() => {
     const base = initialDraft();
     // An agent's trigger starts a new chat with the agent on every run,
-    // unless Add trigger chose another chat; its note is the message.
+    // unless Add automation chose another chat; its note is the message.
     const start = mode.kind === "create" ? mode.agentTriggerStart : undefined;
     const note = start?.note?.trim();
     return agent
@@ -661,6 +674,9 @@ function AgentScheduleForm({
             ? { targetSessionId: start.chat.sessionId }
             : {}),
           ...(note ? { prompt: note } : {}),
+          ...(start?.runAs === "workspace" && agent.visibility !== "private"
+            ? { runAs: "workspace" as const, visibility: "workspace" as const }
+            : {}),
           name: base.name || agent.name,
           ...(agent.visibility === "private" ? { visibility: "private" as const } : {}),
         }
@@ -705,6 +721,8 @@ function AgentScheduleForm({
         ...fromTask,
         name: `${task.name} (copy)`.slice(0, NAME_MAX_LENGTH),
         pinnedAccounts: own ? fromTask.pinnedAccounts : [],
+        // A copy of one that runs as the workspace starts out the same way.
+        ...(runsAsWorkspace(task) ? { runAs: "workspace" as const } : {}),
         cadence: fromTask.cadence ?? (hasEventTriggers(task) ? null : defaultCadence()),
       };
     }
@@ -820,9 +838,59 @@ function AgentScheduleForm({
       return events === current.events ? current : { ...current, events };
     });
   }, [formSources]);
+  // Opened from Add automation with repositories chosen: each GitHub trigger
+  // starts narrowed to them, when it comes onto GitHub. The condition shows
+  // on the trigger, and removing it there covers every repository. Changing
+  // the trigger's source clears its conditions, so on another GitHub source,
+  // or back on GitHub after another kind, it is narrowed again.
+  const startRepositories =
+    mode.kind === "create" && agent ? mode.agentTriggerStart?.repositories : undefined;
+  const narrowedTriggers = useRef<ReadonlyMap<string, string>>(new Map());
+  useEffect(() => {
+    if (!startRepositories?.length) return;
+    const onGitHub = (trigger: ScheduleDraft["events"]["triggers"][number]) =>
+      !trigger.sourceId
+        ? trigger.templateSource?.kind === "github"
+        : formSources
+          ? formSources.find((source) => source.id === trigger.sourceId)?.kind === "github"
+          : null;
+    const before = narrowedTriggers.current;
+    const started = agentTriggerStartRepositoryEvents(
+      draft.events,
+      onGitHub,
+      startRepositories,
+      before,
+    );
+    narrowedTriggers.current = started.seeded;
+    if (started.events === draft.events) return;
+    setDraft((current) => ({
+      ...current,
+      events: agentTriggerStartRepositoryEvents(current.events, onGitHub, startRepositories, before)
+        .events,
+    }));
+  }, [draft.events, formSources, startRepositories]);
 
-  // Keep following the workspace default as the catalog resolves it.
-  const followedDefault = draft.modelFollowsDefault ? modelCatalog.defaultSelection : null;
+  // Keep following the default as the catalog resolves it: the model of the
+  // agent the automation runs with when it has one, else the workspace's.
+  const workspaceAgents = useAgents(workspaceId);
+  const followedAgent = draft.agentId
+    ? workspaceAgents.agents?.find((entry) => entry.id === draft.agentId)
+    : undefined;
+  const followedModel = followedAgent?.model ?? null;
+  const followedEffort = followedAgent?.reasoningEffort ?? null;
+  const defaultModelSelection = useMemo(
+    () =>
+      followedModelSelection({
+        agent:
+          followedModel || followedEffort
+            ? { model: followedModel, reasoningEffort: followedEffort }
+            : null,
+        rows: modelCatalog.rows,
+        defaultSelection: modelCatalog.defaultSelection,
+      }),
+    [followedEffort, followedModel, modelCatalog.defaultSelection, modelCatalog.rows],
+  );
+  const followedDefault = draft.modelFollowsDefault ? defaultModelSelection : null;
   useEffect(() => {
     if (!followedDefault) return;
     setDraft((current) =>
@@ -856,7 +924,6 @@ function AgentScheduleForm({
   }, [draft.executionTarget, draft.machineSandboxId, inheritsChatSettings, sharedMachines]);
 
   /* ----- destination chats */
-  const workspaceAgents = useAgents(workspaceId);
   const [sessions, setSessions] = useState<Session[]>([]);
   // An agent's automation posts only into that agent's chats, read filtered by
   // the server; the chosen chat is always read in full into `sessions`.
@@ -969,7 +1036,10 @@ function AgentScheduleForm({
           !audienceChosenRef.current
         )
           setDraft((current) =>
-            current.visibility === "private" ? current : { ...current, visibility: "private" },
+            // Runs as: The workspace (from Add trigger) is shared by choice.
+            current.visibility === "private" || current.runAs === "workspace"
+              ? current
+              : { ...current, visibility: "private" },
           );
       })
       .catch(() => {
@@ -1002,22 +1072,60 @@ function AgentScheduleForm({
       formSources?.find((source) => source.id === trigger.sourceId)?.visibility === "private",
   );
   useEffect(() => {
-    if (!creating || !listensPrivately || canCreatePrivate !== true || audienceChosenRef.current)
+    if (
+      !creating ||
+      !listensPrivately ||
+      canCreatePrivate !== true ||
+      audienceChosenRef.current ||
+      draft.runAs === "workspace"
+    )
       return;
     setDraft((current) =>
       current.visibility === "private" ? current : { ...current, visibility: "private" },
     );
-  }, [canCreatePrivate, creating, listensPrivately]);
+  }, [canCreatePrivate, creating, listensPrivately, draft.runAs]);
   const showAudience =
     !personal &&
     (canCreatePrivate === true || draft.visibility === "private" || privateReason !== null);
+
+  /* ----- runs as (chosen once, when it is created) */
+  const offersRunsAs =
+    !personal &&
+    canChooseRunsAsWorkspace({
+      clientConfig: context.clientConfig,
+      accessContext: context.accessContext,
+      workspaceId,
+      workspace: context.workspaces.find((item) => item.id === workspaceId),
+    });
+  const canRunAsWorkspace = creating && offersRunsAs;
+  // Nobody owns it: workspace connections and machines only, and no Only me.
+  const workspaceRun = canRunAsWorkspace && draft.runAs === "workspace";
+  const visibilityBeforeWorkspaceRef = useRef<ScheduleDraft["visibility"] | null>(null);
+  // An existing schedule nobody owns (made as the workspace or by an API key).
+  const ownerlessEdit = Boolean(editing && task && runsAsWorkspace(task));
+  // What only a person can own keeps it running as you.
+  const agentOnlyMe =
+    workspaceAgents.agents?.find((entry) => entry.id === draft.agentId)?.visibility === "private";
+  const runsAsYouReason =
+    privateReason ??
+    (agentOnlyMe
+      ? "Its agent is Only me."
+      : listensPrivately
+        ? "It listens to a source only you can see."
+        : null);
+  useEffect(() => {
+    if (runsAsYouReason)
+      setDraft((current) =>
+        current.runAs === "workspace" ? { ...current, runAs: "creator" } : current,
+      );
+  }, [runsAsYouReason]);
 
   /* ----- connected accounts for the chosen tools
    * Connectors follow the owner's current accounts at every run. Only a
    * schedule that starts its own session can pin accounts, and only for the
    * connectors a person changes here. An existing-chat schedule uses that
    * chat's connectors, so it shows no account picker. */
-  const pinnable = draft.runMode !== "existing_session";
+  const pinnable = draft.runMode !== "existing_session" && !workspaceRun;
   const accountTargetSession = inheritsChatSettings
     ? sessions.find((session) => session.id === targetSessionId)
     : undefined;
@@ -1136,7 +1244,10 @@ function AgentScheduleForm({
   /* ----- where it runs */
   // Your own machines run your own schedules, Only me or shared: a schedule
   // runs as its owner.
-  const scheduledMachines = [...sharedMachines, ...personalMachines];
+  // One that runs as the workspace runs only on workspace machines.
+  const scheduledMachines = workspaceRun
+    ? sharedMachines
+    : [...sharedMachines, ...personalMachines];
   const selectableMachines = scheduledMachines.filter((machine) =>
     isMachineComputeSelectable(machine.state),
   );
@@ -1311,6 +1422,14 @@ function AgentScheduleForm({
     }
     if (!inheritsChatSettings && draft.executionTarget === "machine" && !draft.machineSandboxId) {
       next.machine = "Pick a connected machine.";
+    } else if (
+      workspaceRun &&
+      !inheritsChatSettings &&
+      draft.executionTarget === "machine" &&
+      personalMachines.some((machine) => machine.sandboxId === draft.machineSandboxId)
+    ) {
+      next.machine =
+        "It runs as the workspace, so it can't use your own machine. Pick a workspace machine.";
     }
     if (
       !inheritsChatSettings &&
@@ -1346,8 +1465,19 @@ function AgentScheduleForm({
       (triggerIssues && hasEventTriggerIssues(triggerIssues))
     )
       return false;
+    if (
+      workspaceRun &&
+      draft.resources.some(
+        (resource) =>
+          resource.kind === "repository" && resource.connectionType === "github_personal",
+      )
+    )
+      throw new Error(
+        "It runs as the workspace, so it opens repositories through the workspace's GitHub app. Remove the ones from Your GitHub.",
+      );
     const submitted: ScheduleDraft = {
       ...draft,
+      runAs: workspaceRun ? "workspace" : undefined,
       // A trigger on this workspace's events adds the viewer's source for them.
       events: await withFriendlyError(
         "Couldn't add the event source.",
@@ -1407,39 +1537,47 @@ function AgentScheduleForm({
       go.detail(task.id, { replace: true });
       return true;
     }
+    const notStarted: { message?: string } = {};
     const created = await withFriendlyError(
       "Couldn't create the automation.",
-      client.createScheduledTask(
+      createScheduledTaskRunningAs(
+        client,
         workspaceId,
         createRequestFromDraft(submitted, {
           now: submitNow,
           learningScope: scheduledLearningScope(submitted, sessions),
         }),
+        submitted.runAs,
+        (message) => {
+          notStarted.message = message;
+        },
       ),
     );
     const first = nextRunOf(created, new Date());
-    toast.success("Automation created", {
-      description: first
-        ? `First run ${runTimeLabel(first, new Date())}.`
-        : hasEventTriggers(created)
-          ? "It runs when a matching event arrives."
-          : undefined,
-      action:
-        access.canRun && created.status === "active"
-          ? {
-              label: "Run once now",
-              onClick: () =>
-                void client
-                  .triggerScheduledTask(workspaceId, created.id)
-                  .then(() => toast.success(`Started ${created.name}`))
-                  .catch((error: unknown) =>
-                    toast.error("Couldn't start a run", {
-                      description: userErrorText(error),
-                    }),
-                  ),
-            }
-          : undefined,
-    });
+    if (notStarted.message) toast.error(notStarted.message);
+    else
+      toast.success("Automation created", {
+        description: first
+          ? `First run ${runTimeLabel(first, new Date())}.`
+          : hasEventTriggers(created)
+            ? "It runs when a matching event arrives."
+            : undefined,
+        action:
+          access.canRun && created.status === "active"
+            ? {
+                label: "Run once now",
+                onClick: () =>
+                  void client
+                    .triggerScheduledTask(workspaceId, created.id)
+                    .then(() => toast.success(`Started ${created.name}`))
+                    .catch((error: unknown) =>
+                      toast.error("Couldn't start a run", {
+                        description: userErrorText(error),
+                      }),
+                    ),
+              }
+            : undefined,
+      });
     if (onCreated) onCreated(created);
     else go.detail(created.id, { replace: true });
     return true;
@@ -1587,7 +1725,14 @@ function AgentScheduleForm({
         back={back}
         submitDisabled={submitBlocked}
         disabledReason={blockedReason}
-        footerStart="Runs with your connected accounts."
+        footerStart={
+          // The Runs as hint already says it while it is being chosen.
+          workspaceRun
+            ? undefined
+            : ownerlessEdit
+              ? "Runs with workspace connections."
+              : "Runs with your connected accounts."
+        }
       >
         <FieldStack>
           {cantRunHere ? (
@@ -1749,6 +1894,33 @@ function AgentScheduleForm({
               ) : null}
             </Field>
           ) : null}
+          {canRunAsWorkspace ? (
+            <RunsAsField
+              value={draft.runAs ?? "creator"}
+              onValueChange={(runAs) => {
+                // The workspace is everyone's; back to You restores the audience it had.
+                if (runAs === "workspace") {
+                  visibilityBeforeWorkspaceRef.current = draft.visibility;
+                  update({ runAs, visibility: "workspace" });
+                } else {
+                  const before = visibilityBeforeWorkspaceRef.current;
+                  visibilityBeforeWorkspaceRef.current = null;
+                  update(before ? { runAs: "creator", visibility: before } : { runAs: "creator" });
+                }
+              }}
+              disabledReason={runsAsYouReason}
+            />
+          ) : editing && task && offersRunsAs ? (
+            <Field label="Runs as">
+              <p data-runs-as-read-only="" className="m-0 text-sm leading-5 text-fg">
+                {runsAsWorkspace(task)
+                  ? "The workspace"
+                  : ownsSchedule(task, access.viewerSubjectId)
+                    ? "You"
+                    : ownerName(task)}
+              </p>
+            </Field>
+          ) : null}
           {showAudience ? (
             <Field
               label="Who can see it"
@@ -1776,8 +1948,12 @@ function AgentScheduleForm({
                     value: "private",
                     label: "Only me",
                     icon: <LockIcon aria-hidden="true" />,
-                    disabled: canCreatePrivate === false && draft.visibility !== "private",
-                    disabledReason: "Only me is turned off for this organization.",
+                    disabled:
+                      workspaceRun ||
+                      (canCreatePrivate === false && draft.visibility !== "private"),
+                    disabledReason: workspaceRun
+                      ? "It runs as the workspace, so everyone in the workspace can see it."
+                      : "Only me is turned off for this organization.",
                   },
                 ]}
               />
@@ -1799,11 +1975,12 @@ function AgentScheduleForm({
               draft={draft}
               update={update}
               modelRows={modelCatalog.rows}
-              defaultModelSelection={modelCatalog.defaultSelection}
+              defaultModelSelection={defaultModelSelection}
               modelsLoading={modelCatalog.loading}
               modelsError={modelCatalog.error}
               existingChat={draft.runMode === "existing_session"}
               inheritsChatSettings={inheritsChatSettings}
+              workspaceRun={workspaceRun}
             />
           </Field>
           {inheritsChatSettings ? (
@@ -1876,8 +2053,8 @@ function AgentScheduleForm({
                   <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                     <p className="min-w-0 text-xs text-fg-muted">
                       {pinnedGroupNames.length > 0
-                        ? `Pinned for ${pinnedGroupNames.join(", ")}. Other connectors use your current accounts each run.`
-                        : "Each run uses your current accounts. Changing one here pins it."}
+                        ? `Pinned for ${pinnedGroupNames.join(", ")}. Other connectors use ${ownerlessEdit ? "workspace" : "your current"} accounts each run.`
+                        : `Each run uses ${ownerlessEdit ? "workspace" : "your current"} accounts. Changing one here pins it.`}
                     </p>
                     {pinnedGroupNames.length > 0 ? (
                       <Button

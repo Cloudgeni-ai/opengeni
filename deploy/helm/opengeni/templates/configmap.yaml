@@ -6,6 +6,7 @@ metadata:
     {{- include "opengeni.labels" . | nindent 4 }}
 data:
   {{- include "opengeni.assertDesktopModalImagePin" . }}
+  {{- include "opengeni.natsLeastPrivilegeSecretCheck" . }}
   {{- /* Self-host profile checks: name the setting to fix before anything starts. */}}
   {{- $selfHost := .Values.selfHost | default dict }}
   {{- if and $selfHost.enabled (not .Values.publicUrl) (not (index .Values.config "OPENGENI_PUBLIC_BASE_URL")) }}
@@ -34,10 +35,15 @@ data:
   with allowed domains it means "no single addresses": the API refuses an
   empty value, so it is left out. */}}
   {{- $omitAllowlist := and $selfHost.enabled (or $selfHost.openSignup $allowedDomains) (not (trim (toString (index .Values.config "OPENGENI_ALLOWED_USER_EMAILS" | default "")))) }}
+  {{- $awsRoleSessionName := include "opengeni.awsRoleSessionName" . }}
   {{- range $key, $value := .Values.config }}
-  {{- if and (or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef)) (or (ne $key "OPENGENI_ALLOWED_USER_EMAILS") (not $omitAllowlist)) }}
+  {{- if and (or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef)) (or (ne $key "OPENGENI_ALLOWED_USER_EMAILS") (not $omitAllowlist)) (ne $key "AWS_ROLE_SESSION_NAME") }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
+  {{- end }}
+  {{- if $awsRoleSessionName }}
+  # The pod role's STS session name with IRSA (opengeni.awsRoleSessionName).
+  AWS_ROLE_SESSION_NAME: {{ $awsRoleSessionName | quote }}
   {{- end }}
   {{- if $desktopImageRef }}
   OPENGENI_MODAL_IMAGE_REF: {{ $desktopImageRef | quote }}
@@ -139,7 +145,7 @@ data:
   OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED: "true"
   {{- end }}
   {{- end }}
-  {{- if and .Values.nats.enabled .Values.nats.authCallout.enabled }}
+  {{- if eq (include "opengeni.natsComponentUsers" .) "true" }}
   # Each component signs in to the chart's NATS as its own user (passwords in
   # the runtime Secret); see nats.authCallout.componentUsers.
   OPENGENI_NATS_API_USER: {{ .Values.nats.authCallout.componentUsers.api | quote }}

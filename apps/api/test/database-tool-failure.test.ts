@@ -98,7 +98,10 @@ function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
 describe("first-party tools never echo a raw database error", () => {
   test("a failed query becomes a typed result without SQL, parameters or driver text", async () => {
     const policy = await connect(new PolicyMcpServer(grant, crypto.randomUUID(), null));
-    const expected: Record<string, { code: string; retryable: boolean; sqlState?: string }> = {
+    const expected: Record<
+      string,
+      { code: string; retryable: boolean; sqlState?: string; refusal?: true }
+    > = {
       refused: { code: "sandbox_file_publish_failed", retryable: false, sqlState: "54000" },
       copied: { code: "sandbox_file_publish_failed", retryable: false, sqlState: undefined },
       driver: { code: "sandbox_file_publish_failed", retryable: false, sqlState: "23514" },
@@ -112,11 +115,15 @@ describe("first-party tools never echo a raw database error", () => {
         retryable: true,
         sqlState: "40P01",
       },
-      readOnly: { code: "sandbox_file_publish_session_read_only", retryable: false },
+      // An archived session refusing a change is a refusal, not a failure.
+      readOnly: { code: "sandbox_file_publish_session_read_only", retryable: false, refusal: true },
     };
     for (const [path, want] of Object.entries(expected)) {
       const result = await policy.callTool({ name: "sandbox_file_publish", arguments: { path } });
       expect(result.isError).toBe(true);
+      expect(result._meta?.[FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY] === true).toBe(
+        want.refusal === true,
+      );
       const text = textOf(result);
       expectNoLeak(text);
       const { error } = JSON.parse(text) as {
@@ -389,47 +396,48 @@ describe("task-note refusals", () => {
 
   const expectations: Record<
     TaskNoteRefusalReason,
-    { code: string; argumentRejection: boolean; retryable: boolean; mentions: string[] }
+    { code: string; refusal: boolean; retryable: boolean; mentions: string[] }
   > = {
     active_note_limit: {
       code: "task_note_active_limit_reached",
-      argumentRejection: false,
+      // The tree is full: a state refusal the agent resolves by archiving.
+      refusal: true,
       retryable: false,
       mentions: ["500 active notes", "task_note_archive", "task_notes_list"],
     },
     invalid_input: {
       code: "task_note_invalid_input",
-      argumentRejection: true,
+      refusal: true,
       retryable: false,
       mentions: ["must be"],
     },
     operation_conflict: {
       code: "task_note_operation_id_conflict",
-      argumentRejection: true,
+      refusal: true,
       retryable: false,
       mentions: ["fresh operationId"],
     },
     note_not_found: {
       code: "task_note_not_found",
-      argumentRejection: true,
+      refusal: true,
       retryable: false,
       mentions: ["task_notes_list"],
     },
     note_not_active: {
       code: "task_note_not_active",
-      argumentRejection: false,
+      refusal: true,
       retryable: false,
       mentions: ["no longer active", "includeArchived"],
     },
     attempt_not_authorized: {
       code: "task_note_not_authorized",
-      argumentRejection: false,
+      refusal: false,
       retryable: false,
       mentions: ["current turn and attempt"],
     },
     transient: {
       code: "task_note_temporarily_unavailable",
-      argumentRejection: false,
+      refusal: false,
       retryable: true,
       mentions: ["Retry"],
     },
@@ -452,9 +460,7 @@ describe("task-note refusals", () => {
       expect(error.retryable).toBe(want.retryable);
       for (const mention of want.mentions) expect(error.message).toContain(mention);
       const meta = (result as { _meta?: Record<string, unknown> })._meta;
-      expect(meta?.[FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY] === true).toBe(
-        want.argumentRejection,
-      );
+      expect(meta?.[FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY] === true).toBe(want.refusal);
     }
   });
 

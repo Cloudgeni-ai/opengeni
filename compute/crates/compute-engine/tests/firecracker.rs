@@ -304,6 +304,7 @@ fn jailed_spec_in(lab: &Path, root: &Path, name: &str, uid: u32) -> VmSpec {
             path: rootfs,
             root: true,
             read_only: false,
+            scratch: false,
         }],
         network: None,
         free_page_reporting: true,

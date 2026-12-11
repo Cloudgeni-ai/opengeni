@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { OpenGeniClient } from "../src/artifact-client";
 import { OpenGeniEmbeddingClient } from "../src/embedding-client";
 import { OpenGeniApiError, OpenGeniSecureContextRequiredError } from "../src/errors";
-import type { AccessContext, AccessCredential } from "../src/index";
+import type { AccessContext, AccessCredential, Workspace } from "../src/index";
 import {
   OPENGENI_API_CONTRACT_REVISION,
   OPENGENI_CORRELATION_HEADER,
@@ -672,6 +672,39 @@ describe("OpenGeniClient access + workspaces", () => {
     expect(JSON.parse(requests[6]!.body!)).toEqual({
       rigId: "22222222-2222-4222-8222-222222222222",
     });
+  });
+
+  test("listWorkspacesPage reads one page, and listWorkspaces still reads the whole list at once", async () => {
+    const workspace = (id: string) => ({ id, name: id }) as unknown as Workspace;
+    const paged = makeClient(() =>
+      jsonResponse({ workspaces: [workspace("c")], nextCursor: "c2" }),
+    );
+    expect(await paged.client.listWorkspacesPage({ limit: 1, cursor: "c1" })).toEqual({
+      workspaces: [workspace("c")],
+      nextCursor: "c2",
+    });
+    const url = new URL(paged.requests[0]!.url);
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      view: "page",
+      limit: "1",
+      cursor: "c1",
+    });
+
+    const older = makeClient(() => jsonResponse([workspace("a"), workspace("b")]));
+    expect(await older.client.listWorkspacesPage()).toEqual({
+      workspaces: [workspace("a"), workspace("b")],
+      nextCursor: null,
+    });
+    // An older API cannot resume from a cursor; never pretend it did.
+    await expect(older.client.listWorkspacesPage({ cursor: "c1" })).rejects.toThrow(
+      "does not support workspace pages",
+    );
+
+    // One request for the complete list, without page parameters.
+    const whole = makeClient(() => jsonResponse([workspace("a"), workspace("b")]));
+    expect((await whole.client.listWorkspaces()).map((item) => item.id)).toEqual(["a", "b"]);
+    expect(whole.requests).toHaveLength(1);
+    expect(new URL(whole.requests[0]!.url).search).toBe("");
   });
 
   test("getClientConfig fetches the public bootstrap endpoint and returns the provider-grouped models", async () => {

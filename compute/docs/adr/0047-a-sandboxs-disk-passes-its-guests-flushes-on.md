@@ -3,6 +3,8 @@
 Status: Accepted, 2026-12-08. Amends [10](0010-crash-safety-bar.md) (what
 a host that comes back keeps) and narrows
 [43](0043-a-fresh-boot-repairs-a-damaged-file-system.md) to a backstop.
+Amended by [48](0048-a-scratch-sandboxs-disk-takes-no-flushes.md): a
+sandbox killed at its timeout has a scratch disk, which takes no flushes.
 
 ## Context
 

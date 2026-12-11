@@ -316,6 +316,9 @@ export function createVaultProviderRegistry(factories: {
   protonpass?: (connectionId: string | null) => Promise<VaultProvider>;
   keeper?: (connectionId: string | null) => Promise<VaultProvider>;
   bitwarden?: (connectionId: string | null) => Promise<VaultProvider>;
+  awssecretsmanager?: (connectionId: string | null) => Promise<VaultProvider>;
+  azurekeyvault?: (connectionId: string | null) => Promise<VaultProvider>;
+  gcpsecretmanager?: (connectionId: string | null) => Promise<VaultProvider>;
 }): VaultProviderRegistry {
   return {
     async forVault(vault) {

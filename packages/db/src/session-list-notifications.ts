@@ -19,7 +19,8 @@ export const WORKSPACE_FACTS_NOTIFICATION_CHANNEL = "opengeni_workspace_facts";
  * chat's answers (migration 1711). Migration 1714 adds the webhook, usage
  * maintenance, automation event, event subscription, app sync, account
  * deletion and scheduled-task lifecycle queues, whose hints may say how long
- * until the work is due. Pumps wait for it when idle.
+ * until the work is due. Migration 1908 adds the cleanup of a deleted
+ * workspace's objects outside Postgres. Pumps wait for it when idle.
  */
 export const QUEUE_WAKE_NOTIFICATION_CHANNEL = "opengeni_queue_wakes";
 export const QUEUE_WAKE_QUEUES = [
@@ -36,15 +37,17 @@ export const QUEUE_WAKE_QUEUES = [
   "app_sync",
   "account_deletion",
   "scheduled_task_lifecycle",
+  "workspace_deletion_cleanup",
 ] as const;
 export type QueueWakeQueue = (typeof QUEUE_WAKE_QUEUES)[number];
 
 /**
- * The triggers migration 1714 adds, by the queue they hint. A pump whose
- * triggers are missing (a binary running before its migration) keeps its
- * fixed interval; see `queueWakeTriggersInstalled`.
+ * The triggers migration 1714 (and 1987 for native pushes) adds, by the queue
+ * they hint. A pump whose triggers are missing (a binary running before its
+ * migration) keeps its fixed interval; see `queueWakeTriggersInstalled`.
  */
 export const QUEUE_DUE_WAKE_TRIGGERS = {
+  native_push: ["native_push_deliveries_wake_v1", "native_push_deliveries_due_insert_v1"],
   workspace_webhook: [
     "workspace_webhook_deliveries_due_insert_v1",
     "workspace_webhook_deliveries_due_update_v1",
@@ -172,6 +175,12 @@ export type SessionListDatabaseChange = {
    * Older readers treat it as a change of nothing.
    */
   appBadges?: string;
+  /**
+   * The recipient's inbox changed (an item opened, closed, was read or
+   * snoozed; migration 1957): only that person's streams, in any of their
+   * workspaces, hint a re-read. Older readers treat it as a change of nothing.
+   */
+  inbox?: true;
 };
 export type SessionListNotification =
   | { type: "connected" | "disconnected" }
@@ -213,7 +222,9 @@ function parseChange(payload: string): SessionListDatabaseChange | null {
     typeof row.all !== "boolean" ||
     (row.draft !== undefined && row.draft !== true) ||
     (row.draft === true && typeof row.subjectId !== "string") ||
-    (row.appBadges !== undefined && typeof row.appBadges !== "string")
+    (row.appBadges !== undefined && typeof row.appBadges !== "string") ||
+    (row.inbox !== undefined && row.inbox !== true) ||
+    (row.inbox === true && typeof row.subjectId !== "string")
   )
     return null;
   return row as SessionListDatabaseChange;

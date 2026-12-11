@@ -46,6 +46,7 @@ import {
   PinIcon,
   SearchIcon,
   Share2Icon,
+  ShareIcon,
   ShieldCheckIcon,
   ShieldOffIcon,
   SmartphoneIcon,
@@ -53,7 +54,16 @@ import {
   ZapIcon,
   ZapOffIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type SyntheticEvent,
+} from "react";
+import { Popover } from "radix-ui";
 
 import { BillingClassMark, type BillingClass } from "../billing-class-mark";
 import { ConnectionPill } from "../common";
@@ -72,6 +82,8 @@ import {
   type SessionHeaderPart,
 } from "./session-header-overflow";
 import { Button } from "../../../ui/button";
+import { MENU_BUTTON_CLASS, MENU_META_CLASS, MENU_SURFACE_CLASS } from "../../../ui/menu-styles";
+import { containedPortal } from "../../../ui/portal-container";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -119,10 +131,27 @@ import {
 } from "../session/session-profile-editor";
 import { useUiEventTarget } from "../../lib/ui-events";
 
+const SharePopoverPortal = containedPortal(Popover.Portal);
+
 const SUBSCRIPTION_RAILS: ReadonlySet<BillingClass> = new Set([
   "codex_subscription",
   "claude_subscription",
   "supergrok_subscription",
+]);
+
+/**
+ * The calm workbench header (`workbench` feature): the row is the title and
+ * Share, the panel and "…". The model and machine live in "…", Find keeps its
+ * key and sits in "…", and who can see the chat is under Share. The header
+ * says nothing about the chat's state: the sidebar, the conversation and the
+ * composer already do.
+ */
+export const CALM_HEADER_MENU_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
+  "model",
+  "machine",
+  "find",
+  "access",
+  "status",
 ]);
 
 export function SessionHeader({
@@ -297,6 +326,7 @@ export function SessionHeader({
   const canPin = !session.archived;
   const [grantAdminOpen, setGrantAdminOpen] = useState(false);
   const shareLinksFeature = useSessionUiFeature("shareLinks");
+  const calm = useSessionUiFeature("workbench");
   // Only the person who started a top-level chat can share it; the server
   // decides whether links are on at all and says so in the dialog.
   const canShare =
@@ -306,11 +336,19 @@ export function SessionHeader({
     session.createdBy?.kind === "subject" &&
     session.createdBy.subjectId === context.accessContext.subjectId;
   const [shareOpen, setShareOpen] = useState(false);
+  const [sharePopoverOpen, setSharePopoverOpen] = useState(false);
   const canEditProfile = Boolean(onUpdateProfile);
   const [profileOpen, setProfileOpen] = useState(false);
   // Menu actions that move focus (rename input, find field) run after the menu
   // has closed, so its focus restoration cannot steal focus back to the trigger.
   const afterMenuClose = useRef<(() => void) | null>(null);
+  const runAfterMenuClose = (event: Event) => {
+    const action = afterMenuClose.current;
+    if (!action) return;
+    afterMenuClose.current = null;
+    event.preventDefault();
+    action();
+  };
   const chatOps = useChatOperations();
   const findKeys = useActionShortcut("chat.find");
   const copyLinkKeys = useActionShortcut("chat.copyLink");
@@ -326,6 +364,7 @@ export function SessionHeader({
   const hasSubline = !hasCrumb && sourceLine !== null;
   const overflow = useSessionHeaderOverflow({
     present: SESSION_HEADER_PARTS.filter((part) => {
+      if (calm && CALM_HEADER_MENU_PARTS.has(part)) return false;
       switch (part) {
         case "panel":
           return Boolean(onToggleInspector);
@@ -352,7 +391,8 @@ export function SessionHeader({
     frozen: rename.editing,
   });
   // In the "…" menu instead of the row (see SESSION_HEADER_PARTS).
-  const inMenu = (part: SessionHeaderPart) => overflow.collapsed.has(part);
+  const inMenu = (part: SessionHeaderPart) =>
+    (calm && CALM_HEADER_MENU_PARTS.has(part)) || overflow.collapsed.has(part);
   const part = overflow.partRef;
   // "Rename" from the ⌘K menu or the desktop menu bar edits this title.
   const startRenaming = rename.startEditing;
@@ -435,15 +475,17 @@ export function SessionHeader({
             />
           </div>
           {/* Below lg (or when the full badge has no room) the lifecycle is a
-              dot beside the title. */}
-          <CompactSessionStatus
-            paused={paused}
-            waiting={Boolean(waiting) || waitingOnLabel !== null}
-            waitingLabel={waitingOnLabel}
-            status={displayStatus}
-            label={startupLabel}
-            always={inMenu("status")}
-          />
+              dot beside the title. The calm header shows no state at all. */}
+          {calm ? null : (
+            <CompactSessionStatus
+              paused={paused}
+              waiting={Boolean(waiting) || waitingOnLabel !== null}
+              waitingLabel={waitingOnLabel}
+              status={displayStatus}
+              label={startupLabel}
+              always={inMenu("status")}
+            />
+          )}
           {accessSlot && !inMenu("access") ? (
             <span ref={part("access")} className="flex shrink-0 items-center">
               {accessSlot}
@@ -580,9 +622,11 @@ export function SessionHeader({
             )}
           </div>
         )}
-        <span className={cn("sr-only", !inMenu("status") && "lg:hidden")}>
-          Connection {connectionState}.
-        </span>
+        {calm ? null : (
+          <span className={cn("sr-only", !inMenu("status") && "lg:hidden")}>
+            Connection {connectionState}.
+          </span>
+        )}
         {keyAuthRequired && !inMenu("accessKey") ? (
           <Button
             ref={part("accessKey")}
@@ -595,6 +639,81 @@ export function SessionHeader({
           >
             <LockIcon className="size-4" />
           </Button>
+        ) : null}
+        {calm ? (
+          // Who can see the chat and its link, behind one quiet icon. Phones
+          // keep these in "…". A popover rather than a menu, so Tab reaches
+          // the visibility control (its own dropdown) as well as the links.
+          <Popover.Root open={sharePopoverOpen} onOpenChange={setSharePopoverOpen}>
+            <Popover.Trigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Share"
+                title="Share"
+                data-session-share-trigger=""
+                className="hidden sm:inline-flex"
+              >
+                <ShareIcon className="size-4" />
+              </Button>
+            </Popover.Trigger>
+            <SharePopoverPortal>
+              <Popover.Content
+                side="bottom"
+                align="end"
+                sideOffset={6}
+                collisionPadding={12}
+                aria-label="Share"
+                data-session-share-panel=""
+                className={cn(MENU_SURFACE_CLASS, "z-50 w-72 outline-hidden")}
+                onCloseAutoFocus={runAfterMenuClose}
+              >
+                {accessSlot ? (
+                  <div
+                    data-session-share-access=""
+                    className="flex min-h-9 items-center justify-between gap-2 whitespace-nowrap px-2 text-sm text-fg-muted"
+                  >
+                    Who can see it
+                    {accessSlot}
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  className={MENU_BUTTON_CLASS}
+                  aria-keyshortcuts={copyLinkKeys?.ariaKeys}
+                  onClick={() => {
+                    setSharePopoverOpen(false);
+                    void chatOps.copyLink(session);
+                  }}
+                >
+                  <LinkIcon />
+                  Copy link
+                  {copyLinkKeys ? (
+                    <span
+                      aria-hidden
+                      className={cn(MENU_META_CLASS, "tracking-widest pointer-coarse:hidden")}
+                    >
+                      {copyLinkKeys.label}
+                    </span>
+                  ) : null}
+                </button>
+                {canShare ? (
+                  <button
+                    type="button"
+                    className={MENU_BUTTON_CLASS}
+                    onClick={() => {
+                      afterMenuClose.current = () => setShareOpen(true);
+                      setSharePopoverOpen(false);
+                    }}
+                  >
+                    <Share2Icon />
+                    Share link…
+                  </button>
+                ) : null}
+              </Popover.Content>
+            </SharePopoverPortal>
+          </Popover.Root>
         ) : null}
         {onToggleInspector && !inMenu("panel") ? (
           <Button
@@ -641,14 +760,8 @@ export function SessionHeader({
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="end"
-            className="w-56"
-            onCloseAutoFocus={(event) => {
-              const action = afterMenuClose.current;
-              if (!action) return;
-              afterMenuClose.current = null;
-              event.preventDefault();
-              action();
-            }}
+            className={calm ? "w-64" : "w-56"}
+            onCloseAutoFocus={runAfterMenuClose}
           >
             {onToggleInspector && inMenu("panel") ? (
               <DropdownMenuItem
@@ -702,6 +815,7 @@ export function SessionHeader({
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuItem
+              className={calm ? "sm:hidden" : undefined}
               aria-keyshortcuts={copyLinkKeys?.ariaKeys}
               onSelect={() => void chatOps.copyLink(session)}
             >
@@ -717,6 +831,7 @@ export function SessionHeader({
             </DropdownMenuItem>
             {canShare ? (
               <DropdownMenuItem
+                className={calm ? "sm:hidden" : undefined}
                 onSelect={() => {
                   afterMenuClose.current = () => setShareOpen(true);
                 }}
@@ -746,6 +861,35 @@ export function SessionHeader({
                 Open in app
               </DropdownMenuItem>
             ) : null}
+            {calm ? (
+              <>
+                <DropdownMenuSeparator />
+                {isSubscriptionRail && accountSlot && !policyLoading ? (
+                  // The account picker: a real item, so arrow keys reach it.
+                  <MenuControlRow
+                    data-session-header-model=""
+                    className="min-w-0 text-xs text-fg-muted"
+                  >
+                    {providerControl}
+                    <span className="min-w-0 truncate">{policyBits.join(" · ")}</span>
+                  </MenuControlRow>
+                ) : (
+                  <div
+                    data-session-header-model=""
+                    className="flex min-h-9 min-w-0 items-center gap-2 px-2 text-xs text-fg-muted"
+                  >
+                    {policyLoading ? (
+                      <Skeleton className="h-3 w-36" aria-label="Loading model" />
+                    ) : (
+                      <>
+                        {providerControl}
+                        <span className="min-w-0 truncate">{policyBits.join(" · ")}</span>
+                      </>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : null}
             {sandboxSlot ? (
               <div
                 className={cn(
@@ -758,10 +902,13 @@ export function SessionHeader({
             ) : null}
             {/* Parts with no room in the header row (SESSION_HEADER_PARTS). */}
             {accessSlot && inMenu("access") ? (
-              <div className="flex min-h-9 items-center gap-2 px-2 text-sm text-fg-muted">
+              <MenuControlRow
+                data-session-menu-access=""
+                className={cn("justify-between text-fg-muted", calm && "sm:hidden")}
+              >
                 Access
                 {accessSlot}
-              </div>
+              </MenuControlRow>
             ) : null}
             {onOpenAutomations && inMenu("automations") ? (
               <AutomationWaitMenuItem
@@ -878,6 +1025,93 @@ export function SessionHeader({
  * finished automation still links to its settings, marked inactive. Narrow
  * headers keep only the icon; its name always carries the whole wait.
  */
+/**
+ * A "…" row that holds its own control (the account picker, who can see the
+ * chat): a real menu item, so arrow keys reach it, and choosing it (Enter or
+ * a click anywhere on the row) opens that control. Radix menus keep Tab to
+ * themselves, so a plain control in a row would be out of the keyboard's reach.
+ * When the control's own menu closes, focus comes back to the row, where the
+ * arrow keys work again (Radix moves among items only from an item itself).
+ * The control's own menu and dialogs are portaled, but React still bubbles
+ * their events through this row; those never reach the row, so they can't
+ * select it again or pull focus out of the open menu.
+ */
+function MenuControlRow({
+  className,
+  children,
+  ...props
+}: { className?: string | undefined; children: ReactNode } & Record<`data-${string}`, string>) {
+  const row = useRef<HTMLDivElement | null>(null);
+  // With nothing to open (a read-only label, a placeholder while loading, a
+  // control busy with its own work) the row is inert and the arrow keys skip
+  // it. It stays the same element, so the control inside never remounts.
+  const [hasControl, setHasControl] = useState(true);
+  useLayoutEffect(() => {
+    const element = row.current;
+    if (!element) return;
+    const check = () => setHasControl(Boolean(element.querySelector("button:not([disabled])")));
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(element, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["disabled"],
+    });
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <DropdownMenuItem
+      ref={row}
+      disabled={!hasControl}
+      className={cn(
+        "gap-2 data-[disabled]:pointer-events-auto data-[disabled]:opacity-100",
+        className,
+      )}
+      onSelect={(event) => {
+        // The menu stays open; the row's control opens over it.
+        event.preventDefault();
+        const control = row.current?.querySelector<HTMLElement>("button:not([disabled])");
+        // A menu trigger opens on ArrowDown (and stays open if it already is).
+        control?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+        );
+      }}
+      onFocusCapture={(event) => {
+        // The control's menu closed and gave focus back to its trigger.
+        const target = event.target;
+        if (
+          target !== event.currentTarget &&
+          target instanceof HTMLElement &&
+          // Only the row's own trigger, never the control's portaled menu.
+          event.currentTarget.contains(target) &&
+          target.getAttribute("aria-expanded") !== "true"
+        )
+          row.current?.focus();
+      }}
+      {...props}
+    >
+      <div
+        className="contents"
+        onClick={stopPortaled}
+        // Not pointerdown: ⋯ hears it on the document to tell an outside tap.
+        onPointerUp={stopPortaled}
+        onPointerMove={stopPortaled}
+        onPointerLeave={stopPortaled}
+        onKeyDown={stopPortaled}
+      >
+        {children}
+      </div>
+    </DropdownMenuItem>
+  );
+}
+
+/** Stops an event that bubbled here through React from a portal (it isn't in this element's DOM). */
+function stopPortaled(event: SyntheticEvent<HTMLElement>) {
+  if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target))
+    event.stopPropagation();
+}
+
 function AutomationWaitChip({ session, onOpen }: { session: Session; onOpen: () => void }) {
   const now = new Date();
   const wait = sessionAutomationWaitWords(t, session, { now });
@@ -1084,7 +1318,7 @@ function useSessionPinToggle(
  * reload. The shared `useInlineRename` hook keeps this behaviour identical to
  * the rail row's rename.
  */
-function SessionTitleEditor(props: {
+export function SessionTitleEditor(props: {
   session: Session;
   rename: InlineRename;
   onCopyLink: () => void;
@@ -1124,7 +1358,8 @@ function SessionTitleEditor(props: {
   }
 
   return (
-    <div className="group/title flex min-w-0 items-center gap-0.5">
+    // With two chats side by side, the one not in use reads quieter.
+    <div className="group/title flex min-w-0 items-center gap-0.5 transition-opacity group-data-[pane-unfocused]/pane:opacity-55">
       {/* Right-click (or long-press) the title to copy it or the chat's link. */}
       <ContextMenu>
         <ContextMenuTrigger asChild>

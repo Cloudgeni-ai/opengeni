@@ -573,6 +573,101 @@ test("PG: database catalog changes and retired Codex definitions apply to both l
   }
 }, 180_000);
 
+test("PG: a model list allows a declared newer version only where its owner includes newer versions", async () => {
+  if (!client || !shared) return;
+  const capabilities = configuredModels(
+    withCodexCatalogProvider(testSettings({ codexSubscriptionEnabled: true })),
+  ).find((model) => model.id === "codex/gpt-6-sol")!.capabilities;
+  const older = "codex/fixture-sol-1";
+  const newer = "codex/fixture-sol-2";
+  const document = {
+    schemaVersion: 1,
+    defaultModel: "gpt-5.6-sol",
+    builtInModels: ["gpt-5.6-sol"],
+    codexModels: [
+      { id: older, upstreamModelId: "fixture-sol-1", capabilities },
+      { id: newer, upstreamModelId: "fixture-sol-2", capabilities, supersedes: older },
+    ],
+  };
+  // The integration database is an isolated test fixture, never a deployment.
+  const prior = await shared.admin<{ document: unknown; version: number; updated_at: Date }[]>`
+    select document, version, updated_at from deployment_model_catalog where singleton = true`;
+  try {
+    await shared.admin`
+      insert into deployment_model_catalog (singleton, document)
+      values (true, ${shared.admin.json(document)})
+      on conflict (singleton) do update set document = excluded.document, version = deployment_model_catalog.version + 1`;
+    const f = await fixture({ modelCatalogSource: "database" });
+    await connectCoreCodex(f.grant);
+    const policyPath = `/v1/workspaces/${f.grant.workspaceId}/model-policy`;
+    const catalogModel = async (id: string) =>
+      (
+        (await (await f.request(`/v1/workspaces/${f.grant.workspaceId}/model-catalog`)).json()) as {
+          models: { id: string; policyAllowed?: boolean; newerVersionOf?: string[] }[];
+        }
+      ).models.find((model) => model.id === id);
+    const put = async (body: Record<string, unknown>) => {
+      const response = await f.request(
+        policyPath,
+        { allowedProviders: null, ...body },
+        f.grant,
+        "PUT",
+      );
+      expect(response.status).toBe(200);
+      return await response.json();
+    };
+
+    // An exact list keeps its exact meaning: the newer model stays blocked.
+    expect(await put({ allowedModels: [older] })).toMatchObject({
+      allowedModels: [older],
+      includeNewerModels: false,
+    });
+    expect((await f.parity([newer])).allowedModels).toEqual([older]);
+    expect(await catalogModel(newer)).toMatchObject({
+      policyAllowed: false,
+      newerVersionOf: [older],
+    });
+
+    // Its owner includes newer versions: the declared newer model is allowed.
+    expect(await put({ allowedModels: [older], includeNewerModels: true })).toMatchObject({
+      includeNewerModels: true,
+    });
+    expect((await f.parity()).allowedModels.toSorted()).toEqual([older, newer].toSorted());
+    // A client that predates the switch keeps it as saved.
+    expect(await put({ allowedModels: [older] })).toMatchObject({ includeNewerModels: true });
+    expect(await catalogModel(newer)).toMatchObject({ policyAllowed: true });
+    // Allowing every model clears it, so a list saved later by such a client
+    // starts exact rather than bringing the old choice back.
+    expect(await put({ allowedModels: null })).toMatchObject({ includeNewerModels: false });
+    expect(await put({ allowedModels: [older] })).toMatchObject({ includeNewerModels: false });
+    expect((await f.parity([newer])).allowedModels).toEqual([older]);
+
+    // An organization that includes newer versions doesn't widen a workspace
+    // list that doesn't: each list is read with its own switch.
+    await shared.admin`
+      insert into organization_model_defaults (account_id, allowed_models, include_newer_models)
+      values (${f.grant.accountId}::uuid, ${[older]}::text[], true)`;
+    await put({ allowedModels: [older], includeNewerModels: false });
+    expect((await f.parity([newer])).allowedModels).toEqual([older]);
+    expect(await (await f.request(policyPath)).json()).toMatchObject({
+      source: "workspace",
+      includeNewerModels: false,
+      organization: { allowedModels: [older], includeNewerModels: true },
+    });
+    // Following the organization's list follows its switch too.
+    await put({ allowedModels: null, includeNewerModels: false });
+    expect((await f.parity()).allowedModels.toSorted()).toEqual([older, newer].toSorted());
+  } finally {
+    if (prior[0]) {
+      await shared.admin`
+        update deployment_model_catalog set document = ${shared.admin.json(prior[0].document as never)},
+        version = ${prior[0].version}, updated_at = ${prior[0].updated_at} where singleton = true`;
+    } else {
+      await shared.admin`delete from deployment_model_catalog where singleton = true`;
+    }
+  }
+}, 180_000);
+
 test.each([
   {
     name: "Azure AD",
@@ -700,6 +795,7 @@ test("PG: turning Opengeni credits off blocks every credit model but keeps subsc
   expect(await (await f.request(policyPath)).json()).toEqual({
     allowedProviders: null,
     allowedModels: null,
+    includeNewerModels: false,
     source: "none",
     organization: null,
     allowCreditModels: false,

@@ -15,6 +15,7 @@ import {
   planScheduledTaskAccounts,
   planScheduledTaskConnectors,
   planScheduledTaskOpenGeniTools,
+  scheduledTaskAccountPlanState,
   scheduledTaskAccessSource,
   scheduledTaskAttentionScope,
   scheduledTaskPolicyDriftHasChanges,
@@ -183,12 +184,14 @@ describe("scheduled task account plan", () => {
         {
           id: "slack",
           name: "Slack",
+          state: "ready",
           mode: "default",
           accounts: [
             { connectionId: "mine", label: "mine@example.com", scope: "personal" },
             { connectionId: "team", label: "team@example.com", scope: "shared" },
           ],
           unavailablePins: [],
+          signedOutAccounts: [],
         },
       ],
     });
@@ -208,16 +211,20 @@ describe("scheduled task account plan", () => {
       {
         id: "gmail",
         name: "Gmail",
+        state: "pin_unavailable",
         mode: "pinned",
         accounts: [{ connectionId: "billing", label: "billing@example.com", scope: "personal" }],
         unavailablePins: [{ connectionId: "revoked" }],
+        signedOutAccounts: [],
       },
       {
         id: "linear",
         name: "Linear",
+        state: "ready",
         mode: "default",
         accounts: [{ connectionId: "l", label: "l@example.com", scope: "personal" }],
         unavailablePins: [],
+        signedOutAccounts: [],
       },
     ]);
   });
@@ -230,8 +237,115 @@ describe("scheduled task account plan", () => {
       names,
     });
     expect(plan.connectors).toEqual([
-      { id: "notion", name: "Notion", mode: "default", accounts: [], unavailablePins: [] },
+      {
+        id: "notion",
+        name: "Notion",
+        state: "not_connected",
+        mode: "default",
+        accounts: [],
+        unavailablePins: [],
+        signedOutAccounts: [],
+      },
     ]);
+  });
+
+  // Two connectors of one service read the same by name; the address and a
+  // signed-out state tell them apart and say what to do.
+  const signedOut = (canonicalServerId: string, connectionId: string) => ({
+    canonicalServerId,
+    connectionId,
+    accountLabel: `${connectionId}@contoso.com`,
+    subjectScope: "subject" as const,
+    status: "needs_reauth" as const,
+  });
+
+  test("an expired sign-in reads as signed out, with the account and the connector's address", () => {
+    const plan = planScheduledTaskAccounts({
+      connectionServerIds: ["dynamics-sales", "dynamics-service"],
+      pins: [],
+      bindings: [account("dynamics-service", "service")],
+      names: new Map([
+        ["dynamics-sales", "Microsoft Dynamics"],
+        ["dynamics-service", "Microsoft Dynamics"],
+      ]),
+      signedOut: [signedOut("dynamics-sales", "dana")],
+      addresses: new Map([
+        ["dynamics-sales", "contoso.crm4.dynamics.com"],
+        ["dynamics-service", "contoso-service.crm4.dynamics.com"],
+      ]),
+    });
+    expect(plan.connectors).toEqual([
+      {
+        id: "dynamics-sales",
+        name: "Microsoft Dynamics",
+        address: "contoso.crm4.dynamics.com",
+        state: "signed_out",
+        mode: "default",
+        accounts: [],
+        unavailablePins: [],
+        signedOutAccounts: [
+          {
+            connectionId: "dana",
+            label: "dana@contoso.com",
+            scope: "personal",
+            status: "needs_reauth",
+          },
+        ],
+      },
+      {
+        id: "dynamics-service",
+        name: "Microsoft Dynamics",
+        address: "contoso-service.crm4.dynamics.com",
+        state: "ready",
+        mode: "default",
+        accounts: [{ connectionId: "service", label: "service@example.com", scope: "personal" }],
+        unavailablePins: [],
+        signedOutAccounts: [],
+      },
+    ]);
+  });
+
+  test("a pinned connector names only its own signed-out pins", () => {
+    const plan = planScheduledTaskAccounts({
+      connectionServerIds: ["gmail"],
+      pins: [{ serverId: "gmail", connectionId: "billing" }],
+      bindings: [account("gmail", "personal")],
+      names,
+      signedOut: [signedOut("gmail", "billing"), signedOut("gmail", "other")],
+    });
+    expect(plan.connectors[0]).toMatchObject({
+      state: "signed_out",
+      mode: "pinned",
+      accounts: [],
+      unavailablePins: [{ connectionId: "billing" }],
+      signedOutAccounts: [
+        { connectionId: "billing", label: "billing@contoso.com", status: "needs_reauth" },
+      ],
+    });
+    expect(plan.connectors[0]).not.toHaveProperty("address");
+  });
+
+  test("the state says the one thing that explains the connector", () => {
+    const state = (input: Partial<Parameters<typeof scheduledTaskAccountPlanState>[0]>) =>
+      scheduledTaskAccountPlanState({
+        pinned: false,
+        accounts: 0,
+        unavailablePins: [],
+        signedOut: [],
+        ...input,
+      });
+    expect(state({})).toBe("not_connected");
+    expect(state({ accounts: 1 })).toBe("ready");
+    // In Default, a working account is enough; a signed-out one only explains none.
+    expect(state({ accounts: 1, signedOut: ["a"] })).toBe("ready");
+    expect(state({ signedOut: ["a"] })).toBe("signed_out");
+    // With pins, a signed-out pin is the fix to name, before a pin that is simply gone.
+    expect(state({ pinned: true, accounts: 1 })).toBe("ready");
+    expect(state({ pinned: true, unavailablePins: ["gone"] })).toBe("pin_unavailable");
+    expect(state({ pinned: true, unavailablePins: ["gone", "a"], signedOut: ["a"] })).toBe(
+      "signed_out",
+    );
+    expect(state({ pinned: true })).toBe("not_connected");
   });
 });
 

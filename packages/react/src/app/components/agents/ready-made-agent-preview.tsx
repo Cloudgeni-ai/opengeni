@@ -5,7 +5,7 @@
  * hands over to the host's setup page (`onAdded`).
  */
 import { useEffect, useState } from "react";
-import { CheckIcon, CircleIcon, PlusIcon } from "lucide-react";
+import { CheckIcon, CircleIcon } from "lucide-react";
 import {
   agentInitialsAvatar,
   type Agent,
@@ -105,7 +105,7 @@ export function ReadyMadeAgentPreview({
   /** The agent was added, triggers off: open its setup. */
   onAdded: (agent: Agent) => void;
 }) {
-  const { client } = useAppContext();
+  const { client, githubStatus } = useAppContext();
   const { template, nameOf, error, reload } = useReadyMadeAgentTemplate(workspaceId, templateKey);
   const readiness = useTemplateReadiness(workspaceId, templateKey);
   const [adding, setAdding] = useState(false);
@@ -156,7 +156,7 @@ export function ReadyMadeAgentPreview({
         editAccess: "everyone",
       });
       toast.success(`Added ${agent.name}`, {
-        description: "Its triggers stay off until it's ready.",
+        description: "Its automations stay off until it's ready.",
       });
       onAdded(agent);
     } catch (caught) {
@@ -188,7 +188,6 @@ export function ReadyMadeAgentPreview({
             onClick={() => void add()}
             data-ready-made-add=""
           >
-            <PlusIcon />
             {adding ? "Adding…" : "Add agent"}
           </Button>
         }
@@ -248,6 +247,7 @@ export function ReadyMadeAgentPreview({
                 label={agentTriggerSentence(t, agentTriggerShapeOfSuggestion(suggestion), {
                   agentName: template.name,
                   now,
+                  githubMention: githubStatus?.mentionHandle,
                 })}
                 description="Off until you turn it on"
               />

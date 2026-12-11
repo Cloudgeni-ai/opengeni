@@ -691,13 +691,13 @@ describe("composerSubmissionErrorMessage", () => {
         ),
       ),
     ).toBe("Private conversations are unavailable. Ask an administrator to enable them.");
-    // Uncertain outcomes keep the neutral copy that goes with Retry.
+    // Uncertain outcomes keep the plain copy that goes with Retry.
     expect(
       newConversationErrorMessage(
         englishText,
         host(400, "the chosen speed is not available", { outcomeUnknown: true }),
       ),
-    ).toBe("The request could not be confirmed. Check its status before retrying.");
+    ).toBe("Couldn't confirm it was sent.");
     expect(newConversationErrorMessage(englishText, new TypeError("Failed to fetch"))).toBe(
       "The request could not be completed.",
     );
@@ -721,6 +721,10 @@ describe("composerSubmissionErrorMessage", () => {
     );
     expect(composerSubmissionErrorMessage(englishText, error)).toContain(
       "Reference: uncertain-model.",
+    );
+    // A new chat says it in the same plain words as a message in a chat.
+    expect(newConversationErrorMessage(englishText, error)).toBe(
+      "Couldn't confirm it was sent. Reference: uncertain-model.",
     );
     expect(composerSubmissionErrorMessage(englishText, error)).not.toContain(
       "Choose another model",

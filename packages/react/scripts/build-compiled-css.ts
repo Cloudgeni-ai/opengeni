@@ -44,6 +44,7 @@ const input = `@layer theme, base, components, utilities;
 @source not "../src/**/*.dom-fixture.tsx";
 @source not "../src/components/artifacts/visualization-assets";
 @source not "../src/components/artifacts/visualization-assets.gen.ts";
+@source not "../src/components/artifacts/visualization-icons.gen.ts";
 @source not inline("blur collapse filter lowercase ring");
 `;
 

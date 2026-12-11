@@ -5,6 +5,7 @@ import {
 import { createHash, createHmac } from "node:crypto";
 import {
   assertCompatibleModelBaseUrlAllowed,
+  assertCompatibleModelCredentialAllowed,
   authorizationHoldsOrganizationAdministration,
   discoverCompatibleModelReasoning,
   verifyDirectModelAccess,
@@ -357,8 +358,14 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       }
       // A direct model key is always workspace-owned: refuse before calling the provider.
       requireWorkspaceIntegrationAdministration(grant);
-      if (config.data.provider === "openai_compatible")
+      if (config.data.provider === "openai_compatible") {
         assertCompatibleModelBaseUrlAllowed(directModelBaseUrl(config.data), settings);
+        // Vertex AI signs in as a Google service account; nothing else does.
+        assertCompatibleModelCredentialAllowed(
+          directModelBaseUrl(config.data),
+          payload.credential.apiKey as string,
+        );
+      }
       payload.metadata = { ...payload.metadata, directModelProvider: config.data };
       if (payload.verifyModelAccess) {
         const modelFetch =
@@ -960,7 +967,8 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       siblings.delete(connection.id);
     }
     const [projected] = projectConnectionsForBackends([connection, ...siblings.values()], backends);
-    return c.json(ConnectionResponse.parse({ connection: projected ?? connection }));
+    const [listed] = withAccountIdentityState([projected ?? connection]);
+    return c.json(ConnectionResponse.parse({ connection: listed }));
   });
 
   app.patch("/v1/workspaces/:workspaceId/connections/:connectionId", async (c) => {
@@ -1153,6 +1161,24 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
           if (existing && isPersonalGitHubConnection(existing)) {
             throw new HTTPException(422, {
               message: "use the dedicated personal GitHub reconnect flow to update this connection",
+            });
+          }
+          // Rows written by a verified connect flow change only through that
+          // flow (renames go above), as the incoming metadata checks require
+          // for new values.
+          if (existing && hasReservedPersonalGitHubMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the dedicated personal GitHub reconnect flow to update this connection",
+            });
+          }
+          if (existing && hasReservedFikenMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the verified Fiken connect flow to update this connection",
+            });
+          }
+          if (existing?.metadata.credentialRole === ONEPASSWORD_CREDENTIAL_ROLE) {
+            throw new HTTPException(422, {
+              message: "use the verified 1Password install flow to update this connection",
             });
           }
           if (existing) {

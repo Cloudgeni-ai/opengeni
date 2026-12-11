@@ -1,4 +1,4 @@
-// The "Remind me before meetings" switch under This computer > Microphone and calls: a minute
+// The "Remind me before meetings" switch under This computer > Microphone and calls: 30 seconds
 // before a calendar meeting with a video link, the desktop app's corner card
 // offers to join it and start recording. Without a calendar it says what it needs,
 // with one link to connect one.

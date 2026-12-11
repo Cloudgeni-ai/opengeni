@@ -29,7 +29,10 @@ export type RigInstructionsContext = {
  * tools); `app` is the workspace Opengeni GitHub App bot.
  */
 export type AgentPromptRepositoryIdentity = {
-  /** Mount path relative to the workspace, e.g. repos/github.com/acme/web. */
+  /**
+   * Mount path relative to the workspace, e.g. repos/github.com/acme/web; on
+   * a Connected Machine the https remote, e.g. https://github.com/acme/web.
+   */
   path: string;
   identity: "personal" | "app";
   /** The person's GitHub login, when known (personal only). */

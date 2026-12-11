@@ -12,6 +12,7 @@ This Terraform root module is the Azure reference substrate for Opengeni. It is 
 - Azure Database for PostgreSQL Flexible Server when `postgres.mode = "managed"`.
 - `pgcrypto`, `pgvector`, `btree_gin`, and `pg_trgm` enablement for managed Postgres through the `azure.extensions` server configuration. `btree_gin` is required by the upstream Temporal PostgreSQL visibility schema; `btree_gin` and `pg_trgm` also back indexed conversation message search.
 - Optional PostgreSQL firewall rules through `postgres.allow_azure_services` or `postgres.firewall_rules`.
+- Optional private networking (`private_networking`, off by default): a virtual network and subnets or existing ones, AKS nodes in that network, a private AKS API server, and private endpoints with private DNS zones for managed PostgreSQL, the storage account, Key Vault, and the registry. See [Private networking](#private-networking).
 - Optional managed PostgreSQL high availability, custom maintenance window, pinned `max_connections`, and CPU/connection saturation alerts (see the Managed PostgreSQL sections below).
 - Azure Storage account and private Blob container when `object_storage.mode = "managed"` and `object_storage.api = "azure-blob"`.
 - ACR pull role assignment for AKS kubelet identity.
@@ -410,6 +411,329 @@ managed_postgres_alerts = {
   match the live parameter. It defaults to
   `managed_postgres_capacity.max_connections` when that is pinned.
 
+## Private networking
+
+`private_networking` is off by default. With it off, the module plans exactly
+what it planned before the mode existed: every new argument evaluates to null
+and every new resource has an empty count, so an existing deployment sees no
+change. With it on, the module can:
+
+- create a virtual network with a node subnet and a private endpoint subnet,
+  or use an existing network and subnets by resource ID;
+- place the AKS node pools in the node subnet and, optionally, make the AKS
+  API server private;
+- add a private endpoint, with its private DNS zone, for managed PostgreSQL,
+  the storage account, Key Vault, and the container registry;
+- disable the public endpoint of each of those four services, one by one.
+
+Outbound traffic is not part of this mode. The nodes still reach the internet
+through the cluster's public load balancer and its static egress IP
+(`outbound_type = "loadBalancer"`). Routing egress through Azure Firewall or
+another network virtual appliance is not modelled by this module.
+
+Status: this mode is covered by `terraform validate` and by plan and apply
+tests against a mocked provider. It has not been applied to a real Azure
+subscription from this repository. Prove it in a non-production subscription
+before relying on it.
+
+A complete example with three variants (new network, existing hub-and-spoke
+network, endpoints only for an existing deployment) is in
+[`private-networking.tfvars.example`](private-networking.tfvars.example).
+
+### New deployment
+
+```hcl
+private_networking = {
+  enabled = true
+
+  aks = {
+    nodes_in_virtual_network = true
+    private_cluster_enabled  = true
+    service_cidr             = "172.20.0.0/16"
+    dns_service_ip           = "172.20.0.10"
+  }
+
+  postgres       = { public_network_access_enabled = false }
+  object_storage = { public_network_access_enabled = false }
+  key_vault      = { public_network_access_enabled = false }
+  registry       = { public_network_access_enabled = false }
+}
+
+storage_data_plane_available = false # Terraform runs outside the network
+```
+
+This creates `<name_prefix>-vnet` (`10.60.0.0/16`) with
+`<name_prefix>-aks-nodes` (`10.60.0.0/20`) and
+`<name_prefix>-private-endpoints` (`10.60.16.0/24`), four private DNS zones
+linked to that network, and four private endpoints named
+`<name_prefix>-<service>-pe`. Override names and ranges under
+`virtual_network` and `subnets`.
+
+Two things are deliberately explicit:
+
+- `aks.nodes_in_virtual_network` has no default. `true` is right for a new
+  cluster and replaces an existing one; `false` leaves the cluster's network
+  alone and only adds the endpoints.
+- Each service keeps its public endpoint until its
+  `public_network_access_enabled` is `false`. Enabling the mode adds a private
+  path; it does not close the public one. The `private_networking` output
+  reports which public endpoints are still open.
+- A public endpoint can only be closed when the cluster reaches the private
+  endpoints: `aks.nodes_in_virtual_network = true`, or an existing network
+  that the operator confirms the cluster routes to (see "Existing
+  deployments").
+- With the nodes in the virtual network, a public endpoint can only be
+  closed when the cluster also resolves that service's private zone: the
+  module creates and links the zone, links an existing zone
+  (`private_dns_zones.link_existing_to_virtual_network = true`), or you
+  confirm that the nodes already resolve the existing zones with
+  `private_dns_zones.resolution_confirmed = true` (see "Existing network and
+  hub-and-spoke DNS"). On an existing network a module link counts only when
+  the network uses Azure-provided DNS and the cluster is new; an existing
+  cluster always needs the confirmation.
+
+Size the node subnet for Azure CNI: every node reserves `max_pods + 1`
+addresses, for the system pool and the optional sandbox pool together, plus
+upgrade surge. All pools of the cluster join the same node subnet. Azure's
+default Kubernetes service range is `10.0.0.0/16` with DNS at `10.0.0.10`; set
+`aks.service_cidr` and `aks.dns_service_ip` when that range is used by the
+virtual network or by any network connected to it.
+
+### Existing network and hub-and-spoke DNS
+
+```hcl
+private_networking = {
+  enabled = true
+
+  virtual_network = {
+    create      = false
+    existing_id = "/subscriptions/<subscription>/resourceGroups/<rg>/providers/Microsoft.Network/virtualNetworks/<network>"
+  }
+  subnets = {
+    aks_nodes         = { existing_id = "<network id>/subnets/<node subnet>" }
+    private_endpoints = { existing_id = "<network id>/subnets/<endpoint subnet>" }
+  }
+  private_dns_zones = {
+    create = false
+    existing_ids = {
+      postgres  = "<zone resource ID for privatelink.postgres.database.azure.com>"
+      blob      = "<zone resource ID for privatelink.blob.core.windows.net>"
+      key_vault = "<zone resource ID for privatelink.vaultcore.azure.net>"
+      registry  = "<zone resource ID for privatelink.azurecr.io>"
+    }
+  }
+  aks = { nodes_in_virtual_network = true }
+}
+```
+
+- The network and its subnets are either all created by the module or all
+  existing. The existing network must be in `location`, because private
+  endpoints live in the region of their subnet.
+- An existing zone ID always wins. `private_dns_zones.create` only decides
+  what happens to a zone you did not pass: `true` creates it, `false` makes it
+  an error. So created and existing zones can be mixed.
+- A zone the module creates is linked to the virtual network. An existing zone
+  is linked only when `link_existing_to_virtual_network = true`, because in a
+  hub-and-spoke layout the hub normally owns the links and the resolver. The
+  link is created in the zone's own resource group, and only for a zone in the
+  subscription Terraform runs in; a zone of another subscription can be used
+  for the endpoint records but must be linked from its own subscription.
+- Closing a public endpoint whose existing zone the module does not link
+  needs `private_dns_zones.resolution_confirmed = true`: your statement that
+  the AKS nodes already resolve that zone, usually through the hub's links and
+  a resolver the spoke's DNS settings point to. Check from a pod that each
+  service name resolves to a private address before closing.
+- A zone link answers only queries that reach Azure DNS, so a link on a spoke
+  whose custom DNS servers resolve elsewhere does not make the nodes resolve
+  the zone. When a closed service relies on a link the module makes to an
+  existing network, and `resolution_confirmed` is not set, the module reads
+  the network at plan time and refuses to close the service if the network
+  has custom DNS servers or is in another subscription. Configure your custom
+  DNS servers to forward each closed service's public DNS zone (for
+  PostgreSQL, `postgres.database.azure.com`; also `blob.core.windows.net`,
+  `vault.azure.net` and `azurecr.io`) to an Azure resolver that can see the
+  linked private DNS zone (`168.63.129.16` or a DNS private resolver in a
+  linked network). Forwarding only the `privatelink` zone is not enough:
+  clients ask for the public name, and the private alias is reached only
+  through Azure's answer. Check from a pod, then set
+  `private_dns_zones.resolution_confirmed = true`.
+- On an existing cluster (`aks_existing_pool = true`) the module does not
+  trust the network's current DNS setting: running nodes keep the DNS servers
+  they had when they started until they restart, so a network switched to
+  Azure DNS can still have nodes asking the old servers. Closing a service
+  that relies on a module link to an existing network then always needs
+  `private_dns_zones.resolution_confirmed = true`. Restart or reimage the
+  nodes if the network's DNS servers changed since they started, check from a
+  pod, then set it.
+- Created zones use the Azure public cloud names. For a sovereign cloud, pass
+  the zones with that cloud's names through `existing_ids`.
+- The identity that runs Terraform needs permission to join both subnets and
+  `Private DNS Zone Contributor` on each existing zone, because each private
+  endpoint registers its records through a DNS zone group. A setup where Azure
+  Policy creates the zone groups is not supported: Terraform would see the
+  policy's group as drift.
+- With `create_aks_network_role_assignment = true` (the default) the module
+  grants the cluster identity `Network Contributor` on the node subnet. With
+  `false`, grant it yourself.
+- The module creates no network security group, route table, or firewall.
+  Attach your own to existing subnets. Outbound traffic from the nodes still
+  leaves through the cluster load balancer and its static public IP
+  (`outbound_type = "loadBalancer"`); routing egress through Azure Firewall is
+  not modelled.
+
+### PostgreSQL: a private endpoint, not a delegated subnet
+
+Azure offers two private models for PostgreSQL Flexible Server. The module
+uses a private endpoint and never sets `delegated_subnet_id`:
+
+- Virtual network integration (a delegated subnet) is chosen when the server
+  is created and cannot be changed afterwards. In the AzureRM provider,
+  changing `delegated_subnet_id` replaces the server, which destroys the
+  databases. A server created with integration also cannot have private
+  endpoints.
+- A private endpoint attaches to a server that uses the public-access
+  networking model, which is what this module has always created. It can be
+  added to and removed from a running server, and
+  `public_network_access_enabled` is then an in-place update.
+
+So an existing managed server moves to private access without replacement, and
+no setting of `private_networking` can plan a replacement of the server. If
+you need a server with virtual network integration, create it yourself and use
+`postgres.mode = "external"` with `postgres.existing_host`.
+
+Firewall rules only govern the public endpoint. Once
+`postgres.public_network_access_enabled = false`, the module stops managing
+`allow-aks-egress`, `allow-azure-services`, and the custom rules, and it
+rejects `postgres.allow_azure_services` and `postgres.firewall_rules` in the
+same configuration. The `postgres_host` output does not change: the same
+server name resolves to the private address inside the linked network.
+
+### What closing each public endpoint means
+
+| Service | Consequence of `public_network_access_enabled = false` |
+| --- | --- |
+| PostgreSQL | Only clients that reach the private endpoint can connect. Firewall rules are removed. |
+| Storage account | Every client of a signed Blob URL needs a private route to the endpoint and DNS that resolves the account to it. That is not only browsers uploading and downloading files: Modal and other remote sandbox backends download file resources and fetch workspace archives through signed URLs, and Connected Machines download files the same way. All of those break when storage is closed. Closing storage is safe only with OpenSandbox in the same cluster, or another sandbox backend inside the network, and no Connected Machines outside it. Terraform itself reads the account's data endpoints unless `storage_data_plane_available = false`. |
+| Key Vault | Secrets can only be written and read from inside the network, including by operators and by an External Secrets Operator in the cluster. |
+| Container registry | Images can only be pushed and pulled over the private endpoint. A build pipeline on public runners can no longer push. |
+
+A registry private endpoint needs the Premium SKU, so the module changes the
+registry from Standard to Premium when `registry.private_endpoint` is true (the
+default once the mode is on). That is an in-place SKU change with a higher
+price. Set `registry = { private_endpoint = false }` to keep Standard and a
+public registry.
+
+### Private AKS API server
+
+`aks.private_cluster_enabled = true` gives the API server a private address
+only. `kubectl`, Helm, and deployment automation then have to run from the
+virtual network or a network connected to it.
+
+- `aks.private_dns_zone = "System"` (the default) lets AKS create and link its
+  own private zone for the API server name.
+- `aks.private_dns_zone = "None"` creates no zone. It requires
+  `aks.public_fqdn_enabled = true`, which publishes a public DNS name that
+  resolves to the private address. Use it when central DNS cannot host the
+  AKS zone.
+- A custom zone ID is not supported, because the cluster uses a
+  system-assigned identity.
+- `System` is refused on an existing network with custom DNS servers. AKS
+  then has to link its zone to that network, which needs `Network
+  Contributor` on the whole network before the cluster is created, and this
+  module grants the cluster identity only its node subnet, after creation. Use
+  `None` with the public FQDN there. To check, the module reads the existing
+  network's DNS servers when it plans a new private cluster with `System`, so
+  that network must be in the subscription Terraform runs in.
+
+### Existing deployments
+
+Read this before turning the mode on for a deployment that already runs.
+
+- **The cluster.** Azure cannot move a cluster to another virtual network or
+  switch an existing cluster between a public and a private API server. In the
+  provider, changing the node subnet, `private_cluster_enabled`, the AKS
+  private DNS zone, the service range, or the cluster DNS address plans a
+  replacement of the cluster. With `aks_existing_pool = true`, whether the
+  mode is on or off, the module compares the node subnet, the private API
+  server flag, and any `aks.service_cidr` and `aks.dns_service_ip` you set with
+  the refreshed live cluster, and fails the plan on a mismatch instead of
+  proposing that replacement. A service address the live lookup does not
+  report counts as a mismatch; leave both unset to keep the live values. That
+  check also catches turning the mode off for a cluster built in a virtual
+  network. The live lookup does not report the AKS private DNS zone mode, so
+  for an existing cluster the module does not send it and Terraform keeps the
+  mode in state; a request for a different mode than the one in state fails the
+  plan. Without `aks_existing_pool`, the replacement shows in the plan as
+  `must be replaced`: do not apply it. The way to a private cluster is a new
+  cluster and a migration.
+- **Endpoints only.** `aks = { nodes_in_virtual_network = false }` changes
+  nothing on the cluster. The module then creates or uses a network for the
+  private endpoints, but connecting the cluster's own network to it (peering,
+  or passing the cluster's network as the existing network) and making the
+  private zones resolvable from the cluster are your job. This route has not
+  been exercised from this repository.
+- **Closing a public endpoint with the cluster outside the network.** The
+  module cannot see whether the cluster reaches the endpoint network, so it
+  refuses to close any public endpoint in this shape unless you say so. A
+  network the module creates is never connected to the cluster, so closing is
+  refused there outright. With an existing network
+  (`virtual_network.create = false`) that the cluster already routes to and
+  resolves the private zones from, set
+  `aks = { nodes_in_virtual_network = false, cluster_reaches_existing_network = true }`.
+  Check from a pod first: if the statement is wrong, closing PostgreSQL drops
+  its firewall rules and the API and workers lose the database, and closing
+  the registry stops image pulls.
+- **Order.** First add the private endpoints and leave the public endpoints
+  open. Check from a pod that each service name resolves to a private
+  address. Only then set `public_network_access_enabled = false`, one service
+  at a time.
+- **In place.** The server, the storage account, the Key Vault, and the
+  registry are never replaced by this mode. Adding endpoints, closing public
+  endpoints, and the registry SKU change are in-place updates.
+
+### Validation
+
+Inconsistent input fails in variable validation, before any provider call.
+Among others, the module rejects:
+
+- private settings (existing IDs, a private API server, a closed public
+  endpoint) while `enabled = false`;
+- `enabled = true` without an explicit `aks.nodes_in_virtual_network`;
+- a closed public endpoint while the nodes are outside the virtual network,
+  unless the network is existing and `aks.cluster_reaches_existing_network`
+  is `true`, and that flag in any other shape;
+- a closed public endpoint with the nodes in the virtual network whose
+  existing private zone the module does not link, unless
+  `private_dns_zones.resolution_confirmed` is `true`;
+- at plan time, a closed public endpoint whose zone the module links to an
+  existing network with custom DNS servers (or one it cannot read, in another
+  subscription), unless `private_dns_zones.resolution_confirmed` is `true`;
+- a closed public endpoint whose zone the module links to an existing network
+  on an existing cluster (`aks_existing_pool = true`), whatever the network's
+  current DNS setting, unless `private_dns_zones.resolution_confirmed` is
+  `true`;
+- a network that is both created and existing, existing subnets inside a
+  created network, a subnet that is not part of the given network, missing
+  subnets, and one subnet shared by nodes and endpoints;
+- IDs that are not virtual network, subnet, or private DNS zone resource IDs,
+  and a zone passed to the wrong service;
+- `private_dns_zones.create = false` without a zone for every enabled
+  endpoint;
+- a closed public endpoint without a private endpoint, or on a service the
+  module does not create (`postgres.mode = "external"`, external object
+  storage);
+- a closed PostgreSQL endpoint together with firewall rules;
+- a private API server without nodes in the virtual network, a custom API
+  server zone, `private_dns_zone = "None"` without the public FQDN, and a
+  service range without a DNS address inside it.
+
+### Output
+
+`private_networking` is null while the mode is off. Otherwise it reports the
+virtual network and subnet IDs, the private DNS zone and private endpoint IDs
+per service, whether each public endpoint is still open, the registry SKU, and
+the private API server name.
+
 ## Resource Records
 
 Before applying this module, decide where the operator will keep exact resource
@@ -424,6 +748,11 @@ tfvars.
 - AKS node-pool upgrades default to Azure's standard `10%` max surge and can be overridden through the `aks` object.
 - `aks.scale_down_utilization_threshold` (greater than 0 and at most 1; needs `aks.auto_scaling_enabled`) sets the cluster autoscaler's scale-down threshold. The setting is cluster-wide, so it applies to every autoscaled pool, including the sandbox pool. Azure's default is 0.5: a node whose requested CPU and memory are both below half its allocatable becomes a scale-down candidate. Unset leaves the autoscaler profile unmanaged.
 - `aks.node_os_maintenance_window` sets a weekly window for node OS image upgrades (`day_of_week`, `start_time` as `HH:MM`, `duration_hours` from 4 to 24, optional whole-number `interval_weeks`, `utc_offset` and `start_date`). Unset means no window is configured, and Terraform removes a window created outside it; to keep one, set it here to the live values.
+- `aks.network_policy` is unset by default, which means **the cluster has no network policy engine and ignores every Kubernetes `NetworkPolicy`**, including the one that keeps OpenSandbox sandbox Pods off the instance metadata endpoint (see "Sandbox egress and the cloud metadata endpoints" in [`docs/deployment.md`](../../../docs/deployment.md)). Set it to `calico` (or `azure` for Azure Network Policy Manager, which Azure retires for Linux nodes on 30 September 2028) to install one. Decide before creating the cluster when you can:
+  - On a new cluster the engine is installed at creation.
+  - On an existing cluster Terraform updates in place, and AKS installs the engine by reimaging every node pool at the same time (system and sandbox pools together, the way a node image upgrade rolls each pool). Plan it as maintenance. Until the variable is set nothing changes on an existing cluster.
+  - Do not switch an installed engine to the other one: the provider plans that as `must be replaced` for the whole cluster. Unsetting the variable later leaves the installed engine in place.
+  - Azure CNI Powered by Cilium needs a different data plane, which this module does not manage.
 - If `aks.microsoft_defender_log_analytics_workspace_id` is set, Terraform enables the AKS Microsoft Defender block. The workspace ID field is ignored after creation because Azure may normalize resource ID casing in plan output.
 - Key Vault purge protection defaults to enabled for production-like usage. Disable it only for short-lived evaluation resources that must be deleted immediately.
 - ACR pull role assignment defaults to enabled. Set `create_acr_pull_role_assignment = false` if the current Azure identity cannot create role assignments; in that case an operator with RBAC permissions must grant AKS `AcrPull` before private images can run.
@@ -441,7 +770,7 @@ tfvars.
   deployment is not ready.
 - Object storage defaults to managed Azure Blob for Azure reference deployments with private container access, nested public blob access disabled, blob versioning enabled, and seven-day blob/container delete retention. The sensitive connection string is exposed only as a sensitive Terraform output and should be written to Key Vault or a Kubernetes Secret, not source control.
 - Temporal can be `external` for Temporal Cloud/customer endpoints or `officialChart` for the stack-wrapper managed upstream Temporal chart. The chart still needs durable Postgres persistence prepared outside the Opengeni app chart.
-- For temporary AKS/Flexible Server smoke tests, `postgres.allow_azure_services = true` can unblock Azure-internal access. Prefer private networking or tightly scoped `postgres.firewall_rules` for long-lived deployments.
+- For temporary AKS/Flexible Server smoke tests, `postgres.allow_azure_services = true` can unblock Azure-internal access. Prefer [private networking](#private-networking) or tightly scoped `postgres.firewall_rules` for long-lived deployments.
 - If a failed Azure PostgreSQL create reserves a server name without leaving an importable resource, set `postgres.name` to a new cleanup-friendly name and rerun the private-state plan. Terraform ignores later `zone` changes on the managed server (Azure assigns a zone at create time and HA failover can move it), so `postgres.zone` only affects server creation.
 
 If Terraform cannot create role assignments, ask an operator with sufficient Azure RBAC permissions to run:

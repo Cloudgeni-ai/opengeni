@@ -110,6 +110,26 @@ endpoint is off. No AWS keys are stored.
   AWS IAM role setting is turned on. Each role's trust policy must allow
   `terraform output stack_role_arn` with the workspace's external ID; a
   workspace admin then sets the role ARN for the workspace.
+- **AWS services over private endpoints:** sandboxes reach the internet
+  through the host, but never private ranges, so a VPC interface endpoint
+  (private DNS) is closed to them until listed in `host_args`:
+  `--reach sts.<region>.amazonaws.com:443`, one per service name. Each
+  host resolves the names with the VPC's resolver when its agent starts,
+  and sandboxes' DNS answers them with the endpoint's addresses. An S3
+  gateway endpoint needs no entry: it routes public S3 addresses.
+  Tested with STS, Secrets Manager and an S3 interface endpoint, and an
+  agent assuming a read-only role through the workspace's AWS role.
+- **No internet for sandboxes:** limit the hosts' security group egress
+  to the VPC, the S3 prefix list, compute-control's hosts endpoint and
+  Opengeni's public URL (or a NAT-less VPC with routes to just those),
+  and add `--dns <VPC base + 2>` to `host_args` so sandboxes resolve
+  names through the VPC's resolver. Agent turns, the private endpoints,
+  S3 and Opengeni's URL then work, and everything else is closed. The
+  resolver answers any name, so DNS itself stays a way out.
+  Tighten egress only after the hosts are installed: installing a host or
+  a new bundle downloads Firecracker from github.com, guest artifacts from
+  a us-east-1 bucket, the base image from docker.io and packages through
+  apt and snap. Open egress again for new hosts and bundle upgrades.
 
 ## Control plane on EKS, sandbox hosts from this module
 

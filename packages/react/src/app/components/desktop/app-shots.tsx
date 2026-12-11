@@ -2,6 +2,9 @@
 // the person is looking at (another app's) and the app hands it to this page,
 // which attaches it to the composer on screen, or opens a chat to hold it.
 // Nothing is sent: the person adds a sentence and sends, or removes the chip.
+// While this page records a meeting the same shortcut pins the window to the
+// meeting at that moment instead, leaving the app's window where it is; the
+// person can still send it to a chat from the toast or the app's notification.
 import {
   APP_SHOT_BROWSER_PROFILES_MAX,
   APP_SHOT_TEXT_MAX_CHARS,
@@ -9,6 +12,7 @@ import {
   type AttachedBrowserDevice,
 } from "@opengeni/contracts";
 import type { UseFileAttachmentsResult } from "../../../hooks/use-file-attachments";
+import { useMeetingRecordingAt } from "../../../meetings/recorder-context";
 import type { DesktopAppShot, DesktopAppShotResult } from "@opengeni/sdk/desktop-bridge";
 import { useNavigate } from "../../lib/navigation";
 import { useEffect, useRef, useState, type RefObject } from "react";
@@ -240,13 +244,15 @@ export function AppShotCoordinator({ workspaceId }: { workspaceId: string }) {
   const context = useAppContext();
   const navigate = useNavigate();
   const computer = useConnectedComputer(workspaceId);
-  const latest = useRef({ computer, navigate, context, workspaceId });
-  latest.current = { computer, navigate, context, workspaceId };
+  const recordingAt = useMeetingRecordingAt();
+  const state: CoordinatorState = { computer, navigate, context, workspaceId, recordingAt };
+  const latest = useRef(state);
+  latest.current = state;
 
   useEffect(() => {
     const bridge = desktopCapability("appShots")?.appShots;
     if (!bridge) return;
-    return bridge.onCapture((result: DesktopAppShotResult) => {
+    const stopCaptures = bridge.onCapture((result: DesktopAppShotResult) => {
       const current = latest.current;
       if (!result.ok) {
         if (result.code === "permission" && result.permission) {
@@ -264,21 +270,45 @@ export function AppShotCoordinator({ workspaceId }: { workspaceId: string }) {
         }
         return;
       }
-      if (current.context.clientConfig.fileUploads.enabled !== true) {
-        toast.error("This server doesn't accept attachments, so the app-shot can't be added.");
-        return;
+      if (result.meeting) {
+        // The meeting recording when the shortcut was pressed, even if it has
+        // stopped since: never one started while the window was being read.
+        const meeting = current.recordingAt(Date.parse(result.shot.capturedAt));
+        if (meeting) {
+          const { shot } = result;
+          const at = result.meeting.positionMilliseconds;
+          void import("./app-shot-meeting").then(({ addShotToMeeting }) =>
+            addShotToMeeting({
+              base: current.context.client,
+              bridge,
+              shot,
+              meeting,
+              positionMilliseconds: at,
+              toChat: () => toChatIfAllowed(latest.current, shot),
+            }),
+          );
+          return;
+        }
+        // The app saw a recording this page didn't: a chat takes it.
+        bridge.meetingImage?.({
+          kind: "failed",
+          message: "This window wasn't recording that meeting.",
+        });
       }
-      const { shot } = result;
-      void connectedBrowserProfiles(current, shot).then((profiles) => {
-        const delivery: AppShotDelivery = {
-          image: new File([new Uint8Array(shot.image)], appShotFileName(shot), {
-            type: shot.mimeType,
-          }),
-          capture: appShotCaptureFrom(shot, current.computer, profiles),
-        };
-        attachOrOpenChat(current, delivery);
-      });
+      toChatIfAllowed(current, result.shot);
     });
+    const stopMoves = bridge.onSendToChat?.(
+      (imageId) =>
+        void import("./app-shot-meeting").then(({ moveShotToChat }) =>
+          moveShotToChat(latest.current.context.client, imageId, (shot) =>
+            toChatIfAllowed(latest.current, shot),
+          ),
+        ),
+    );
+    return () => {
+      stopCaptures();
+      stopMoves?.();
+    };
   }, []);
 
   return null;
@@ -289,6 +319,30 @@ interface CoordinatorState {
   navigate: ReturnType<typeof useNavigate>;
   context: ReturnType<typeof useAppContext>;
   workspaceId: string;
+  recordingAt: (at: number) => { recordingId: string; workspaceId: string } | null;
+}
+
+/** The capture into a composer, when the server takes attachments; false when it doesn't. */
+function toChatIfAllowed(current: CoordinatorState, shot: DesktopAppShot): boolean {
+  if (current.context.clientConfig.fileUploads.enabled !== true) {
+    toast.error("This server doesn't accept attachments, so the app-shot can't be added.");
+    return false;
+  }
+  sendShotToChat(current, shot);
+  return true;
+}
+
+/** The capture into a composer, with the browser profiles it can continue in. */
+function sendShotToChat(current: CoordinatorState, shot: DesktopAppShot): void {
+  void connectedBrowserProfiles(current, shot).then((profiles) => {
+    const delivery: AppShotDelivery = {
+      image: new File([new Uint8Array(shot.image)], appShotFileName(shot), {
+        type: shot.mimeType,
+      }),
+      capture: appShotCaptureFrom(shot, current.computer, profiles),
+    };
+    attachOrOpenChat(current, delivery);
+  });
 }
 
 /**

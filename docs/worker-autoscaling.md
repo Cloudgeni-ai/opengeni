@@ -328,10 +328,16 @@ Tests run actual Helm rendering/schema validation and official promtool
 **2.55.1 and 3.5.0** on the **rendered** dedicated rules, not an
 extracted/reimplemented expression. All semantic, completion, identity,
 pairing and expiry fixtures run on both engines.
-Linux x64 can download checksum-verified pinned test binaries; other platforms
-provide `OPENGENI_HELM`, `OPENGENI_PROMTOOL_2_55_1` and
-`OPENGENI_PROMTOOL_3_5_0`. The remaining chart checks use `OPENGENI_PROMTOOL`
-or PATH. Versioned compatibility checks never substitute a generic PATH
+The pinned test binaries and their official archive digests live in
+`deploy/helm/opengeni/test/test-tools.json`. CI installs them before any test
+runs, through `.github/actions/test-tools` (digest-verified, cached per
+manifest), and exports `OPENGENI_PROMTOOL`, `OPENGENI_PROMTOOL_2_55_1` and
+`OPENGENI_PROMTOOL_3_5_0`; on a CI runner a test that finds its tool unset
+fails instead of downloading it. Locally, Linux x64 downloads and verifies the
+same pinned archives on first use; other platforms provide `OPENGENI_HELM`,
+`OPENGENI_PROMTOOL_2_55_1` and `OPENGENI_PROMTOOL_3_5_0`. The remaining chart
+checks use `OPENGENI_PROMTOOL` or PATH. Versioned compatibility checks never
+substitute a generic PATH
 binary for a pinned engine, and verify the reported versions. Tests
 must not silently skip Prometheus evaluation. These are local source proofs,
 not a production/staging deployment or recovery acceptance result.

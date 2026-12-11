@@ -13,7 +13,7 @@ import {
 } from "@opengeni/db";
 import { errorMessage } from "@opengeni/contracts/values";
 import { HTTPException } from "hono/http-exception";
-import { readDelivery, sha256Hex } from "./delivery-intake";
+import { bodyDigestDedupe, readDelivery, sha256Hex } from "./delivery-intake";
 import { eventMatchesTrigger } from "./matching";
 
 /**
@@ -284,7 +284,7 @@ export async function recordSlackEvent(input: {
       workspaceId: target.workspaceId,
       sourceId: target.sourceId,
       ...outcome,
-      dedupeKey: eventId ? `slack:${eventId}` : `sha256:${bodySha256}`,
+      ...(eventId ? { dedupeKey: `slack:${eventId}` } : bodyDigestDedupe(bodySha256)),
       body: input.body,
       bodyBytes: input.body.byteLength,
       bodySha256,

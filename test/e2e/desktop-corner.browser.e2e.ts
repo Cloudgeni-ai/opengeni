@@ -255,10 +255,12 @@ describe("the desktop window bar", () => {
       });
     }
     // And the web app is unchanged: 24px past the rail below 1024px, then the
-    // centred column with its 32px inset.
+    // centred column with its 32px inset. Content pages keep a stable scrollbar
+    // gutter, so with classic scrollbars the column centres beside it whether
+    // or not the page scrolls (where it sat on a scrolling page before).
     expect(title.get("browser-900-collapsed")!.x).toBe(80);
     expect(title.get("browser-900-expanded")!.x).toBe(312);
-    expect(title.get("browser-1280-collapsed")!.x).toBe(188);
+    expect(title.get("browser-1280-collapsed")!.x).toBe(183);
     expect(title.get("browser-1280-expanded")!.x).toBe(320);
   }, 240_000);
 

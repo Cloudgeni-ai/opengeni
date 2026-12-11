@@ -2,7 +2,7 @@
  * An agent's triggers in words (docs/agents.md, When it works): each trigger
  * as one readable sentence ("When an issue in acme/api gets the label bug"),
  * whose access it runs with ("Runs as you"), who may switch or remove it, and
- * the outcome-first choices of Add trigger with the sentence that confirms
+ * the outcome-first choices of Add automation with the sentence that confirms
  * one. Raw event names stay in the details (`agentTriggerDetails`). Pure.
  */
 import type {
@@ -18,7 +18,11 @@ import {
 
 import { automationScheduleWords } from "../../../components/automations/automation-model";
 import type { OpenGeniText } from "../../../messages/runtime";
-import { AGENT_TRIGGER_REPOSITORY_FIELD } from "./agent-trigger-model";
+import {
+  AGENT_TRIGGER_REPOSITORY_FIELD,
+  githubMentionSays,
+  waitsForGitHubMention,
+} from "./agent-trigger-model";
 
 /* ----------------------------------------------------------------------------
    One trigger, whatever it was saved or suggested as.
@@ -132,10 +136,21 @@ function listenWords(listen: AgentTriggerListen, context: AgentTriggerSentenceCo
   const types = [...listen.eventTypes].sort();
   const has = (type: string) => types.includes(type);
   const repositories = conditionValue(listen.conditions, AGENT_TRIGGER_REPOSITORY_FIELD);
-  const where = repositories.length > 0 ? ` in ${listWords(repositories)}` : "";
-  const mentionsApp = listen.conditions.some(
-    (condition) => condition.field.trim() === "data.comment.mentions_app",
-  );
+  // The repositories it leaves out (saved before agents had repositories of their own).
+  const leftOut = listen.conditions
+    .filter(
+      (condition) =>
+        condition.field.trim() === AGENT_TRIGGER_REPOSITORY_FIELD &&
+        (condition.op === "not_equals" || condition.op === "not_in"),
+    )
+    .flatMap(repositoryConditionNames);
+  const where =
+    repositories.length > 0
+      ? ` in ${listWords(repositories)}`
+      : leftOut.length > 0
+        ? ` except in ${listWords(leftOut)}`
+        : "";
+  const mentionsApp = waitsForGitHubMention(listen.conditions);
   if (types.length === 1 && has("issues.labeled")) {
     const labels = conditionValue(listen.conditions, "data.label");
     return labels.length > 0
@@ -154,8 +169,16 @@ function listenWords(listen: AgentTriggerListen, context: AgentTriggerSentenceCo
     types.every(
       (type) => type === "issue_comment.created" || type === "pull_request_review_comment.created",
     )
-  )
-    return `someone mentions ${context.agentName} on a pull request${where}`;
+  ) {
+    // The comment has to mention the GitHub App by its own handle, which
+    // GitHub neither suggests nor links: say it, and the name it must add.
+    const handle = context.githubMention?.trim();
+    if (!handle) return `someone mentions ${context.agentName} on a pull request${where}`;
+    const says = githubMentionSays(listen.conditions);
+    return says
+      ? `someone mentions ${handle} and says “${says}” on a pull request${where}`
+      : `someone mentions ${handle} on a pull request${where}`;
+  }
   if (types.length === 1 && has("Issue.create")) return "a Linear issue is created";
   if (types.length === 1 && has("message.posted")) return "someone posts in a Slack channel";
   // The event catalog's own wording for anything else ("A chat stopped with an error").
@@ -171,6 +194,8 @@ function listenWords(listen: AgentTriggerListen, context: AgentTriggerSentenceCo
 export interface AgentTriggerSentenceContext {
   agentName: string;
   now: Date;
+  /** The GitHub App's handle ("@opengeni-ai"), once the workspace's GitHub status is read. */
+  githubMention?: string | null | undefined;
   /** The catalog's description of an event type on a source, once read. */
   eventDescription?: ((sourceId: string, eventType: string) => string | undefined) | undefined;
 }
@@ -195,8 +220,9 @@ export function agentTriggerScheduleWords(
 
 /**
  * One trigger as a sentence: "When an issue in acme/api gets the label bug",
- * "When someone mentions Bug fixer on a pull request", "Every Monday at
- * 09:00 Oslo time, on acme/api". Never a raw event name.
+ * "When someone mentions @opengeni-ai and says “Bug fixer” on a pull
+ * request", "Every Monday at 09:00 Oslo time, on acme/api". Never a raw
+ * event name.
  */
 export function agentTriggerSentence(
   t: OpenGeniText,
@@ -220,6 +246,34 @@ export function agentTriggerDetails(shape: AgentTriggerShape): string | null {
         `${listen.eventTypes.join(", ")}${listen.sourceName ? ` from ${listen.sourceName}` : ""}`,
     )
     .join("; ");
+}
+
+/* ----------------------------------------------------------------------------
+   Repositories: where its GitHub triggers start it.
+   -------------------------------------------------------------------------- */
+
+/**
+ * The repositories (`owner/name`) a saved repository condition names, for the
+ * trigger's sentence. Only values that can be a repository's name, exactly as
+ * saved: one with a stray space matches no repository on the server, so
+ * "except in acme/api" would claim an exclusion that never happens.
+ */
+export function repositoryConditionNames(condition: Condition): string[] {
+  return repositoryConditionValues(condition).filter(
+    (name) => !/\s/u.test(name) && /^[^/]+\/[^/]+$/u.test(name),
+  );
+}
+
+/**
+ * The values a saved repository condition compares with, exactly as saved.
+ * The server compares them as they are (a trailing space matters), so this
+ * decides what a condition lets through and what a save keeps.
+ */
+export function repositoryConditionValues(condition: Condition): string[] {
+  const raw = condition.value;
+  return (Array.isArray(raw) ? raw : [raw]).filter(
+    (entry): entry is string => typeof entry === "string",
+  );
 }
 
 /* ----------------------------------------------------------------------------
@@ -256,11 +310,12 @@ export interface AgentTriggerViewer {
  * What this viewer may do with one trigger, as the server allows it: its
  * owner switches and removes it; an admin may switch someone else's shared
  * one but never removes it. Anyone else sees the switch without changing it.
+ * `removeReason` says why this viewer can't remove it.
  */
 export function agentTriggerAccess(
   task: Pick<ScheduledTask, "ownerSubjectId" | "visibility" | "creatorLocked">,
   viewer: AgentTriggerViewer,
-): { canToggle: boolean; canRemove: boolean; reason: string | null } {
+): { canToggle: boolean; canRemove: boolean; reason: string | null; removeReason: string | null } {
   const own = task.ownerSubjectId == null || task.ownerSubjectId === viewer.subjectId;
   const canToggle =
     viewer.canManage &&
@@ -273,12 +328,19 @@ export function agentTriggerAccess(
     canRemove,
     reason: canToggle
       ? null
-      : "Only whoever added it, or a workspace admin, can turn it off and on.",
+      : task.ownerSubjectId == null
+        ? "Only people who can manage automations can turn it off and on."
+        : "Only whoever added it, or a workspace admin, can turn it off and on.",
+    removeReason: canRemove
+      ? null
+      : !viewer.canManage
+        ? "Only people who can manage automations can remove it."
+        : "Only whoever added it can remove it.",
   };
 }
 
 /* ----------------------------------------------------------------------------
-   Add trigger: outcomes first.
+   Add automation: outcomes first.
    -------------------------------------------------------------------------- */
 
 export const AGENT_TRIGGER_OUTCOMES = [
@@ -290,7 +352,10 @@ export const AGENT_TRIGGER_OUTCOMES = [
 export type AgentTriggerOutcome = (typeof AGENT_TRIGGER_OUTCOMES)[number];
 
 /** What each outcome card says, and whether it listens on GitHub. */
-export function agentTriggerOutcomeCards(agentName: string): {
+export function agentTriggerOutcomeCards(
+  agentName: string,
+  githubMention?: string | null,
+): {
   value: AgentTriggerOutcome;
   title: string;
   description: string;
@@ -318,7 +383,9 @@ export function agentTriggerOutcomeCards(agentName: string): {
     {
       value: "mentioned",
       title: "Someone mentions it",
-      description: `A comment on a pull request that says “${agentName}”.`,
+      description: githubMention?.trim()
+        ? `A comment on a pull request that mentions ${githubMention.trim()} and says “${agentName}”.`
+        : `A comment on a pull request that says “${agentName}”.`,
       github: true,
     },
   ];
@@ -364,6 +431,8 @@ export function agentTriggerConfirmation(input: {
   /** The trigger's sentence, "When a pull request opens in acme/api". */
   sentence: string;
   outcome: AgentTriggerOutcome | "other";
+  /** "workspace": nobody owns it; its runs use only workspace connections. */
+  runAs?: "creator" | "workspace" | undefined;
 }): { headline: string; detail: string } {
   const starts = `${input.agentName} starts ${lowerFirst(input.sentence)}.`;
   const who: Record<AgentTriggerOutcome | "other", string> = {
@@ -374,8 +443,12 @@ export function agentTriggerConfirmation(input: {
     other: "Anything that sends these events can start it.",
   };
   const access =
-    input.outcome === "schedule" || input.outcome === "other"
-      ? "It runs as you and uses your access."
-      : "It runs as you and uses your GitHub access.";
+    input.runAs === "workspace"
+      ? input.outcome === "schedule" || input.outcome === "other"
+        ? "It runs as the workspace."
+        : "It runs as the workspace and uses the workspace's GitHub app."
+      : input.outcome === "schedule" || input.outcome === "other"
+        ? "It runs as you and uses your access."
+        : "It runs as you and uses your GitHub access.";
   return { headline: starts, detail: `${who[input.outcome]} ${access}` };
 }

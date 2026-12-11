@@ -47,6 +47,7 @@ test("every API delivery queue hints when work is inserted", async () => {
     ["slack_interaction_inbox", "slack_interaction"],
     ["slack_interactions", "slack_delivery"],
     ["temporal_schedule_cleanup_outbox", "temporal_schedule_cleanup"],
+    ["workspace_deletion_cleanup_outbox", "workspace_deletion_cleanup"],
   ]);
 });
 

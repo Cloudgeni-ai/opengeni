@@ -90,6 +90,14 @@ type RawDiarization = {
   speakers: Array<{ speaker: number; speechMs: number; embedding: number[] }>;
 };
 
+/** The files our diarizer reads from the models directory. */
+const DIARIZER_FILES = [
+  "sortformer.onnx",
+  "sortformer-mel-filterbank.f32",
+  "sortformer-silence.f32",
+  "embedding.onnx",
+];
+
 /**
  * The configured speaker models, or null when this worker has none. The
  * image's baked directory wins; a fetched copy fills in when it is absent.
@@ -100,15 +108,11 @@ export function recordingSpeakersConfig(settings: {
   voiceInputFfmpegPath: string;
 }): RecordingSpeakersConfig | null {
   const binaryPath = settings.recordingSpeakersBinaryPath;
-  const modelsDir = speakerModelsDirFor(settings.recordingSpeakerModelsDir, [
-    "segmentation.onnx",
-    "embedding.onnx",
-  ]);
+  const modelsDir = speakerModelsDirFor(settings.recordingSpeakerModelsDir, DIARIZER_FILES);
   if (!binaryPath || !modelsDir) return null;
   if (
     !existsSync(binaryPath) ||
-    !existsSync(join(modelsDir, "segmentation.onnx")) ||
-    !existsSync(join(modelsDir, "embedding.onnx"))
+    !DIARIZER_FILES.every((name) => existsSync(join(modelsDir, name)))
   ) {
     return null;
   }
@@ -620,19 +624,15 @@ export function createLocalDiarizer(config: RecordingSpeakersConfig): RecordingD
         [
           "diarize",
           ...(options.speakers
-            ? [
-                "--min-speakers",
-                String(options.speakers),
-                "--max-speakers",
-                String(options.speakers),
-              ]
+            ? ["--speakers", String(options.speakers)]
             : options.maxSpeakers
               ? ["--max-speakers", String(options.maxSpeakers)]
               : []),
         ],
         options.signal,
-        // Windows scanned while the meeting was recorded are not scanned again.
-        options.cache ? [{ flag: "cache-in", name: "windows.bin", contents: options.cache }] : [],
+        // What the scans went through while the meeting was recorded is not
+        // gone through again.
+        options.cache ? [{ flag: "cache-in", name: "scan.bin", contents: options.cache }] : [],
       ).finally(release);
       voiceModel ??= embeddingModelId(config.modelsDir).catch((error: unknown) => {
         voiceModel = null;
@@ -650,10 +650,11 @@ export function createLocalDiarizer(config: RecordingSpeakersConfig): RecordingD
         audio,
         ["diarize", "--scan-only", "true"],
         options.signal,
-        options.cache ? [{ flag: "cache-in", name: "windows.bin", contents: options.cache }] : [],
-        { flag: "cache-out", name: "windows-out.bin" },
+        options.cache ? [{ flag: "cache-in", name: "scan.bin", contents: options.cache }] : [],
+        { flag: "cache-out", name: "scan-out.bin" },
       ).finally(release);
-      if (!output) throw new RecordingSpeakersError("speaker detection kept no windows");
+      if (!output)
+        throw new RecordingSpeakersError("speaker detection kept nothing to resume from");
       return output;
     },
   };

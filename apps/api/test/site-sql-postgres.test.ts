@@ -35,7 +35,6 @@ import {
   dropSiteSqlDatabases,
   siteSqlAudienceRefusal,
   siteSqlLimits,
-  siteSqlSitesOfWorkspace,
   siteSqlTransport,
 } from "../src/site-sql/service";
 
@@ -1806,23 +1805,27 @@ test("a deleted workspace's Site databases are dropped from their Durable Object
   await s.enable(f.owner);
   await s.migrate(f.owner, "init", "CREATE TABLE notes (body TEXT);");
   await s.request(f.owner, "POST", "/execute", { sql: "INSERT INTO notes (body) VALUES ('x')" });
-  const scope = { accountId: f.accountId, workspaceId: f.workspace.id };
-  const sites = await siteSqlSitesOfWorkspace(f.deps as unknown as ApiRouteDeps, scope);
-  expect(sites).toEqual([siteId]);
-  // Nothing to list or drop without a configured gateway.
+  const sites = [siteId];
+  // Nothing to drop without a configured gateway: the cleanup row stays.
   expect(
-    await siteSqlSitesOfWorkspace(
-      { db: db.db, settings: { ...f.settings, sitesGatewaySecret: undefined } },
-      scope,
+    await dropSiteSqlDatabases(
+      { settings: { ...f.settings, sitesGatewaySecret: undefined } },
+      sites,
     ),
-  ).toEqual([]);
+  ).toEqual({ status: "not_configured", dropped: [], failed: [], skipped: [], errors: {} });
   // A gateway that refuses the call leaves the database and reports it.
   const refused = await dropSiteSqlDatabases(
     { settings: { ...f.settings, sitesGatewaySecret: "x".repeat(48) } },
     sites,
     { workspaceId: f.workspace.id },
   );
-  expect(refused).toEqual({ status: "configured", dropped: [], failed: [siteId], skipped: [] });
+  expect(refused).toMatchObject({
+    status: "configured",
+    dropped: [],
+    failed: [siteId],
+    skipped: [],
+  });
+  expect(refused.errors[siteId]).toBeTruthy();
   expect((await s.request(f.owner, "GET", "/inspect")).json.tables).toHaveLength(1);
   const other = crypto.randomUUID();
   const dropped = await dropSiteSqlDatabases({ settings: f.settings }, [...sites, other]);

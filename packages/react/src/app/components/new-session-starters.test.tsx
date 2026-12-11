@@ -71,33 +71,57 @@ test("six always-visible suggestions emit only editable prompt text on explicit 
   }
 });
 
-test("route keeps suggestions below recent sessions and uses the ordinary draft/send boundary", () => {
+test("route keeps a host's suggestions above the composer and uses the ordinary draft/send boundary", () => {
   const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
-  expect(route.indexOf("<NewSessionStarters")).toBeGreaterThan(route.indexOf("<RecentSessions"));
-  expect(route).toContain('data-workspace-scroll-owner="self-managed"');
-  expect(route).toContain("[&_textarea]:min-h-[calc(2lh+1rem)]");
-  expect(route).toContain('querySelector("textarea")?.focus({ preventScroll: true })');
+  // Recent chats sit above the composer; a host's own suggestions go with the
+  // notices, right above the message.
+  expect(route).toContain("<NewChatLayout");
+  expect(route).toContain("<RecentSessions");
+  expect(route).toContain("<NewSessionStarters");
+  expect(route).toContain(".focus({ preventScroll: true })");
   expect(route).toContain("setMessage(prompt)");
   expect(route).toContain("value: message");
   expect(route).toContain("setValue: setMessage");
-  // Visibility and where it runs are setup chips above the message, not "+"
-  // drill-ins or controls under the composer.
+  // Who can see it is an icon in the quiet row above the message; where it
+  // runs is a "+" drill-in.
   expect(route).toContain("<VisibilityMenuBody");
+  expect(route).toContain("<ComposerPrivacyButton");
   expect(route).toContain("<RunsOnMenuBody");
   expect(route).toContain("<ComputeTargetControl");
-  expect(route).toContain("runsOn={runsOnSetup}");
-  expect(route).toContain("visibility={visibilitySetup}");
-  expect(route).not.toMatch(/\n\s+runsOn: \{\n\s+summary: runsOnSummary/);
+  expect(route).toContain("runsOn={null}");
+  expect(route).toMatch(/\n\s+runsOn: \{\n\s+summary: runsOnSetup\.summary/);
+});
+
+test("Opengeni's own Home shows no suggestions; only a host's own starters appear", () => {
+  const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
+  const starters = route.indexOf("<NewSessionStarters");
+  expect(starters).toBeGreaterThan(-1);
+  // The one place suggestions render is gated on a host supplying its own.
+  expect(route.lastIndexOf("hostStarters && hostStarters.length > 0", starters)).toBeGreaterThan(
+    route.lastIndexOf("</NewChatLayout>", starters),
+  );
+  expect(route.match(/<NewSessionStarters/g)).toHaveLength(1);
+});
+
+test("who can see a chat: an icon above the composer on Home, the header chip in an open chat", () => {
+  const home = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
+  const chat = readFileSync(new URL("../routes/session.tsx", import.meta.url), "utf8");
+  const header = readFileSync(new URL("./rail/session-shell.tsx", import.meta.url), "utf8");
+  // Home: the icon-only privacy button sits in the quiet row with Project.
+  expect(home).toContain("<ComposerPrivacyButton");
+  // An open chat keeps its access chip in the title bar, and nothing above its composer.
+  expect(header).toContain("<LazySessionTenancyRouteControl session={session} events={events} />");
+  expect(chat).not.toContain("ComposerPrivacyButton");
 });
 
 test("without the chat list, the new-chat page shows no recent chats or project picker", () => {
   const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
   expect(route).toContain('const chatList = useSessionUiFeature("chatList");');
-  expect(route).toContain("{chatList ? <RecentSessions workspaceId={workspaceId} /> : null}");
-  // The strip still shows Runs on and Visibility; only the project chip goes.
   expect(route).toMatch(
-    /chatList \|\| agentChip \|\| runsOnSetup \|\| visibilitySetup \? \(\s*<SessionSetupStrip/,
+    /chats=\{\s*chatList \? \(\s*<RecentSessions workspaceId=\{workspaceId\}[^>]*\/>\s*\) : null\s*\}/,
   );
+  // The row still shows who can see the chat; only the project chip goes.
+  expect(route).toMatch(/chatList \|\| agentChip \|\| visibilitySetup \? \(\s*<SessionSetupStrip/);
   expect(route).toMatch(/project=\{\s*chatList\s*\?/);
 });
 

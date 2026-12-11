@@ -39,6 +39,16 @@ object_storage = {
   cors_allowed_origins = ["https://opengeni.example.com"]
 }
 
+# Without a network policy engine AKS ignores every Kubernetes NetworkPolicy,
+# including the one that keeps OpenSandbox sandbox Pods off the instance
+# metadata endpoint. Set this before creating a cluster that will run
+# OpenSandbox. On an existing cluster AKS installs the engine by reimaging
+# every node pool at once, so leave it unset until a maintenance window; never
+# switch an installed engine, which replaces the cluster. See README.md.
+# aks = {
+#   network_policy = "calico"
+# }
+
 # Optional dedicated user pool for the OpenSandbox provider. Leave disabled for
 # the default Modal deployment. Scale-to-zero is the ordinary cold-capacity
 # posture; preview/load profiles should set a reviewed hard maximum from their
@@ -54,3 +64,11 @@ sandbox_node_pool = {
   os_disk_size_gb = 128
   os_disk_type    = "Ephemeral"
 }
+
+# Optional private networking (virtual network, private endpoints, private AKS
+# API server). Off by default. See private-networking.tfvars.example and the
+# "Private networking" section of README.md.
+# private_networking = {
+#   enabled = true
+#   aks     = { nodes_in_virtual_network = true }
+# }

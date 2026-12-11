@@ -5,9 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use super::FirecrackerVm;
 use super::api::Api;
+use super::process::Exit;
 use crate::confined::Owned;
 use crate::error::{EngineError, ErrorKind};
 use crate::spec::{Drive, VmSpec};
@@ -20,7 +22,10 @@ use crate::spec::{Drive, VmSpec};
 /// which the VMM answers by syncing the drive's file, so what the guest
 /// made durable survives its host losing power (ADR 47). Firecracker's
 /// default, `Unsafe`, which a read-only drive keeps, offers no flush: a
-/// guest's `fsync` ended in the host's page cache. The host's check for
+/// guest's `fsync` ends in the host's page cache. A scratch drive keeps it
+/// too (ADR 48): nothing on it needs to survive its host losing power, and
+/// work that syncs often, such as an image build syncing each layer, would
+/// otherwise wait for the host's disk on every sync. The host's check for
 /// lost writes around a snapshot syncs through an open file description
 /// of its own, and the kernel reports a writeback error to every
 /// description open before it, so the VMM's own syncs take none from it.
@@ -40,7 +45,7 @@ pub(super) fn drive_config(drive: &Drive, path: &Path) -> Value {
         "path_on_host": path,
         "is_root_device": drive.root,
         "is_read_only": drive.read_only,
-        "cache_type": if drive.read_only { "Unsafe" } else { "Writeback" },
+        "cache_type": if drive.read_only || drive.scratch { "Unsafe" } else { "Writeback" },
         "discard": !drive.read_only,
     })
 }
@@ -86,16 +91,36 @@ pub(super) async fn settled(api: Api) -> Result<(), EngineError> {
 
 /// [`crate::Engine::resize_drives`]: each writable drive of `vm`, started
 /// from `spec`, is opened again at its length now. A refused request
-/// changed nothing.
-pub(super) async fn resize(vm: &FirecrackerVm, spec: &VmSpec) -> Result<(), EngineError> {
+/// changed nothing. What the requests say is worked out at once; they are
+/// sent once the future is polled, which does not borrow the VM.
+pub(super) fn resize(
+    vm: &FirecrackerVm,
+    spec: &VmSpec,
+) -> impl Future<Output = Result<(), EngineError>> + Send + 'static {
     const OP: &str = "resize_drives";
-    for drive in writable(&spec.drives) {
-        let path = vm.inside(OP, &drive.path)?;
-        let at = format!("/drives/{}", drive.id);
-        vm.call(OP, ErrorKind::Transient, "PATCH", &at, &grown(drive, &path))
-            .await?;
+    let requests: Result<Vec<(String, Value)>, EngineError> = writable(&spec.drives)
+        .map(|drive| {
+            let path = vm.inside(OP, &drive.path)?;
+            Ok((format!("/drives/{}", drive.id), grown(drive, &path)))
+        })
+        .collect();
+    let (api, exit): (Api, watch::Receiver<Exit>) = (vm.api.clone(), vm.exit_watch());
+    async move {
+        for (at, body) in requests? {
+            match api.call("PATCH", &at, Some(&body)).await {
+                Ok(_) => {}
+                Err(_) if *exit.borrow() != Exit::Running => {
+                    return Err(EngineError::new(
+                        ErrorKind::MemoryLost,
+                        OP,
+                        "the VMM process has exited",
+                    ));
+                }
+                Err(error) => return Err(EngineError::caused_by(ErrorKind::Transient, OP, error)),
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -109,6 +134,7 @@ mod tests {
             path: PathBuf::from("/srv/vm/disk"),
             root: true,
             read_only,
+            scratch: false,
         };
         assert_eq!(
             grown(&drive(false), Path::new("/disk")),

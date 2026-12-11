@@ -1144,6 +1144,8 @@ test("an agent update reads the agent's current values, so its approval shows wh
       visibility: "workspace",
       editAccess: "creator_and_admins",
       memoryEnabled: false,
+      model: null,
+      reasoningEffort: null,
       toolPermissions: [],
       skills: [],
       instructions: "Build Opengeni.\n\n## Principles\n- Never break production.",

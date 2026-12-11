@@ -1,0 +1,535 @@
+import { expect, test } from "bun:test";
+import type { ReactNode } from "react";
+import type { InboxItem, ListInboxResponse } from "@opengeni/sdk";
+import type { AppContextValue } from "@opengeni/react/app/app-context";
+import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
+
+// Radix portals (the ⋯ menu) decide at import time whether a DOM exists.
+registerDom();
+const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
+  await import("@tanstack/react-router");
+const { AppContext } = await import("@opengeni/react/app/app-context");
+const { inboxRailBadge, inboxStoreFor } = await import("@opengeni/react/app/lib/inbox");
+const { PreferencesPage } = await import("../components/settings/preferences-page");
+const { InboxRoute } = await import("./inbox");
+
+const accountId = "11111111-1111-4111-8111-111111111111";
+const workspaceId = "22222222-2222-4222-8222-222222222222";
+const DAY = 86_400_000;
+
+function item(index: number, fields: Partial<InboxItem> = {}): InboxItem {
+  const at = new Date(Date.now() - (index + 1) * DAY).toISOString();
+  return {
+    id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    workspaceId,
+    // A schedule that starts a chat per run: each run's chat has the schedule's name.
+    sessionId: `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    sessionTitle: "Daily abuse check",
+    kind: "notification",
+    sourceKey: `abuse-${index}`,
+    title: "No abuse found",
+    subtitle: "",
+    body: "Checked 412 new accounts and 38 workspaces. Nothing to block.\n\n- Signups: normal\n- Spend: normal",
+    facts: [],
+    link: null,
+    eventSequence: null,
+    choices: [],
+    urgency: "normal",
+    status: "open",
+    unread: true,
+    snoozedUntil: null,
+    createdAt: at,
+    updatedAt: at,
+    resolvedAt: null,
+    ...fields,
+  };
+}
+
+type Update = { dismissed?: true; snoozedUntil?: string | null; seen?: true };
+
+function fixture(
+  items: InboxItem[],
+  options: {
+    refuse?: Set<string>;
+    hold?: Promise<void>;
+    /** While set, a list read answers with the list as it was when it started, once this settles. */
+    holdRead?: { current: Promise<void> | null };
+  } = {},
+) {
+  const updates: [string, unknown][] = [];
+  let listed = items;
+  let reads = 0;
+  const context = {
+    client: {
+      listInbox: async (): Promise<ListInboxResponse> => {
+        reads += 1;
+        const then = listed;
+        await options.holdRead?.current;
+        return {
+          items: then,
+          unreadCount: then.filter((each) => each.unread).length,
+          needsYouCount: then.filter((each) => each.kind === "question").length,
+        };
+      },
+      updateInboxItem: async (id: string, update: Update) => {
+        updates.push([id, update]);
+        await options.hold;
+        if (options.refuse?.has(id)) throw new Error("refused");
+        if (update.dismissed) listed = listed.filter((each) => each.id !== id);
+        if (update.snoozedUntil !== undefined) {
+          listed = listed.map((each) =>
+            each.id === id ? { ...each, snoozedUntil: update.snoozedUntil ?? null } : each,
+          );
+        }
+        return { ok: true };
+      },
+      getInboxSettings: async () => ({
+        tidyPolicy: "own_sessions",
+        pausedGoals: false,
+        replies: true,
+        timeSensitiveNeedsYou: false,
+      }),
+      listWorkspaceMembers: async () => [],
+      getMemberNotifications: async () => ({ allowOthers: false }),
+      getAgentLearningSettings: async () => {
+        throw new Error("not in this test");
+      },
+    },
+    accessKeyVersion: 0,
+    authSession: null,
+    accessContext: {
+      mode: "managed",
+      subjectId: "user:owner",
+      defaultAccountId: accountId,
+      defaultWorkspaceId: workspaceId,
+      workspaceGrants: [],
+      accountGrants: [],
+    },
+    workspaces: [{ id: workspaceId, accountId, name: "Personal" }],
+  } as unknown as AppContextValue;
+  return { context, updates, reads: () => reads };
+}
+
+async function render(context: AppContextValue, page: () => ReactNode, at = "/") {
+  const router = createRouter({
+    routeTree: createRootRoute({ component: page }),
+    history: createMemoryHistory({ initialEntries: [at] }),
+  });
+  const view = await renderComponent(
+    // oxlint-disable-next-line react/jsx-no-constructed-context-values -- one stable fixture created outside React rendering
+    <AppContext.Provider value={context}>
+      <RouterProvider router={router} />
+    </AppContext.Provider>,
+  );
+  return Object.assign(view, { router });
+}
+
+const rows = (container: Element, label: string) =>
+  [...container.querySelectorAll(`ul[aria-label="${label}"] > li`)] as HTMLElement[];
+
+const settle = () => actRun(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+/** Opens a row's ⋯ menu and picks `label`. */
+async function pick(row: HTMLElement, label: string) {
+  const trigger = row.querySelector<HTMLButtonElement>('button[aria-label^="More actions for"]')!;
+  await actRun(() => {
+    trigger.dispatchEvent(
+      new PointerEvent("pointerdown", { button: 0, ctrlKey: false, bubbles: true }),
+    );
+  });
+  await settle();
+  const entry = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (each) => each.textContent?.trim() === label,
+  );
+  expect(entry).toBeDefined();
+  await actRun(() => entry!.click());
+  await settle();
+}
+
+test("a schedule's fourteen daily notes are one row with a count, and one dismiss clears them all", async () => {
+  const daily = Array.from({ length: 14 }, (_, index) => item(index + 1));
+  const question = item(20, {
+    kind: "question",
+    sourceKey: "which-region",
+    title: "Which region should we use?",
+    sessionTitle: "Staging cluster",
+    body: "",
+    unread: false,
+  });
+  const research = item(0, { sessionTitle: "Research", title: "Research is ready", body: "Done." });
+  const { context, updates } = fixture([research, ...daily, question]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const notes = rows(view.container, "From your agents");
+    expect(notes).toHaveLength(2);
+    expect(notes[0]!.textContent).toContain("Research is ready");
+    const grouped = notes[1]!;
+    expect(grouped.textContent).toContain("14 notes");
+    expect(grouped.textContent).toContain("Daily abuse check");
+    // Two rows, but the rail still counts items: the question waits on the person, and
+    // fifteen unread notes are updates.
+    const attention = () => inboxRailBadge(inboxStoreFor(context).snapshot.data);
+    expect(attention()).toEqual({ count: 1, updates: 15 });
+
+    const dismiss = grouped.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Dismiss all 14"]',
+    );
+    expect(dismiss).not.toBeNull();
+    await actRun(() => dismiss!.click());
+    await settle();
+    const dismissed = updates.filter(([, update]) => (update as { dismissed?: true }).dismissed);
+    expect(dismissed.map(([id]) => id).sort()).toEqual(daily.map((each) => each.id).sort());
+    expect(rows(view.container, "From your agents")).toHaveLength(1);
+    expect(rows(view.container, "Needs you")).toHaveLength(1);
+    // All fourteen left the updates with the row.
+    expect(attention()).toEqual({ count: 1, updates: 1 });
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a row of repeats snoozes as one, waits as one row and comes back as one", async () => {
+  const daily = Array.from({ length: 14 }, (_, index) => item(index + 1));
+  const { context, updates } = fixture(daily);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    await pick(rows(view.container, "From your agents")[0]!, "Snooze for 1 hour");
+    const snoozes = updates.filter(([, update]) => (update as Update).snoozedUntil);
+    expect(snoozes.map(([id]) => id).sort()).toEqual(daily.map((each) => each.id).sort());
+    expect(rows(view.container, "From your agents")).toHaveLength(0);
+    const snoozed = rows(view.container, "Snoozed");
+    expect(snoozed).toHaveLength(1);
+    expect(snoozed[0]!.textContent).toContain("14 notes");
+
+    updates.length = 0;
+    await pick(snoozed[0]!, "Unsnooze");
+    expect(updates).toHaveLength(14);
+    expect(updates.every(([, update]) => (update as Update).snoozedUntil === null)).toBe(true);
+    expect(rows(view.container, "From your agents")).toHaveLength(1);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("while a row's notes are being snoozed, its menu offers nothing that could race them", async () => {
+  const daily = Array.from({ length: 14 }, (_, index) => item(index + 1));
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { context, updates } = fixture(daily, { hold });
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    await pick(rows(view.container, "From your agents")[0]!, "Snooze for 1 hour");
+    // The first six are in flight; the row already waits under Snoozed.
+    expect(updates).toHaveLength(6);
+    const [snoozed] = rows(view.container, "Snoozed");
+    const trigger = snoozed!.querySelector<HTMLButtonElement>(
+      'button[aria-label^="More actions for"]',
+    )!;
+    await actRun(() => {
+      trigger.dispatchEvent(
+        new PointerEvent("pointerdown", { button: 0, ctrlKey: false, bubbles: true }),
+      );
+    });
+    await settle();
+    const unsnooze = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (each) => each.textContent?.trim() === "Unsnooze",
+    );
+    expect(unsnooze?.getAttribute("aria-disabled")).toBe("true");
+    await actRun(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    release();
+    await settle();
+    await settle();
+    expect(updates).toHaveLength(14);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a read that started before a row's dismiss can't bring the row back", async () => {
+  const daily = Array.from({ length: 14 }, (_, index) => item(index + 1));
+  const holdRead: { current: Promise<void> | null } = { current: null };
+  const { context, updates, reads } = fixture(daily, { holdRead });
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    let release!: () => void;
+    holdRead.current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // A poll starts and reads the fourteen notes, then waits.
+    void inboxStoreFor(context).refresh();
+    const before = reads();
+    const grouped = rows(view.container, "From your agents")[0]!;
+    await actRun(() =>
+      grouped.querySelector<HTMLButtonElement>('button[aria-label^="Dismiss all 14"]')!.click(),
+    );
+    await settle();
+    expect(updates).toHaveLength(14);
+    expect(rows(view.container, "From your agents")).toHaveLength(0);
+    // The old read lands after the writes, while the next read still waits:
+    // the row stays gone.
+    let releaseNext!: () => void;
+    holdRead.current = new Promise<void>((resolve) => {
+      releaseNext = resolve;
+    });
+    await actRun(() => release());
+    await settle();
+    expect(rows(view.container, "From your agents")).toHaveLength(0);
+    expect(reads()).toBeGreaterThan(before);
+    holdRead.current = null;
+    await actRun(() => releaseNext());
+    await settle();
+    expect(rows(view.container, "From your agents")).toHaveLength(0);
+    expect(inboxStoreFor(context).snapshot.data?.items).toEqual([]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("snoozed notes that come back at different times wait in separate rows", async () => {
+  const soon = new Date(Date.now() + 3_600_000).toISOString();
+  const later = new Date(Date.now() + 2 * DAY).toISOString();
+  const { context } = fixture([
+    item(1, { snoozedUntil: soon }),
+    item(2, { snoozedUntil: later }),
+    item(3, { snoozedUntil: later }),
+  ]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const snoozed = rows(view.container, "Snoozed");
+    expect(snoozed).toHaveLength(2);
+    expect(snoozed.map((row) => row.textContent?.includes("2 notes"))).toEqual([false, true]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a note the server refuses comes back at once, in the same row", async () => {
+  const daily = Array.from({ length: 14 }, (_, index) => item(index + 1));
+  const refused = daily[3]!;
+  const { context, reads } = fixture(daily, { refuse: new Set([refused.id]) });
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const before = reads();
+    const grouped = rows(view.container, "From your agents")[0]!;
+    await actRun(() =>
+      grouped.querySelector<HTMLButtonElement>('button[aria-label^="Dismiss all 14"]')!.click(),
+    );
+    await settle();
+    expect(reads()).toBeGreaterThan(before);
+    const [left] = rows(view.container, "From your agents");
+    expect(left).toBeDefined();
+    expect(left!.textContent).not.toContain("notes ·");
+    expect(inboxStoreFor(context).snapshot.data?.items.map((each) => each.id)).toEqual([
+      refused.id,
+    ]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a schedule's current note counts the earlier runs' notes it replaced, in one count", async () => {
+  const note = item(1, { thread: { key: "schedule:daily-abuse", earlierCount: 13, earlier: [] } });
+  const { context } = fixture([note]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const [row] = rows(view.container, "From your agents");
+    expect(row!.textContent).toContain("14 notes");
+    expect(row!.textContent).not.toContain("earlier");
+    // Only the current note is open, so there is nothing more to dismiss.
+    expect(row!.querySelector('button[aria-label^="Dismiss all"]')).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("one run's two open notes in a schedule's thread count its earlier notes once", async () => {
+  const thread = { key: "schedule:daily-abuse", earlierCount: 3, earlier: [] };
+  const { context } = fixture([item(1, { thread }), item(2, { thread })]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const [row] = rows(view.container, "From your agents");
+    expect(row!.textContent).toContain("5 notes");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a schedule thread past the server's count of 1000 earlier notes reads 1000+", async () => {
+  const thread = { key: "schedule:hourly", earlierCount: 1000, earlier: [] };
+  const { context } = fixture([item(1, { thread })]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const [row] = rows(view.container, "From your agents");
+    expect(row!.textContent).toContain("1000+ notes");
+    expect(row!.textContent).not.toContain("1001");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a note shows two lines, and its whole text and facts are one tap away", async () => {
+  const note = item(1, {
+    sessionTitle: "Deploys",
+    facts: [{ label: "Version", value: "6.48.0" }],
+  });
+  const { context } = fixture([note]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const [row] = rows(view.container, "From your agents");
+    const clamp = row!.querySelector<HTMLElement>('[data-inbox-clamp="2"]');
+    expect(clamp?.className).toContain("line-clamp-2");
+    expect(clamp?.textContent).toContain("Checked 412 new accounts");
+    // Until asked, neither the bullets nor the facts show.
+    expect(row!.querySelector("dl")).toBeNull();
+    expect(row!.querySelector("li li")).toBeNull();
+    const more = row!.querySelector<HTMLButtonElement>('button[aria-label^="More: "]');
+    expect(more?.textContent).toBe("More");
+    await actRun(() => more!.click());
+    expect(more!.getAttribute("aria-expanded")).toBe("true");
+    expect(more!.textContent).toBe("Less");
+    expect(row!.querySelector("dl")?.textContent).toContain("6.48.0");
+    expect(row!.querySelectorAll("li li")).toHaveLength(2);
+    expect(row!.querySelector('[data-inbox-clamp="2"]')).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a short note's link is one tap away, though its text fits in two lines", async () => {
+  const note = item(1, {
+    sessionTitle: "Reports",
+    body: "[Open report](https://example.com/report)",
+  });
+  const { context } = fixture([note]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const [row] = rows(view.container, "From your agents");
+    expect(row!.querySelector("a")).toBeNull();
+    const more = row!.querySelector<HTMLButtonElement>('button[aria-label^="More: "]');
+    expect(more?.textContent).toBe("More");
+    await actRun(() => more!.click());
+    expect(row!.querySelector("a")?.getAttribute("href")).toBe("https://example.com/report");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a long reply opens in place; a short one offers nothing more", async () => {
+  // Happy DOM lays nothing out: a body over 120 characters is taller than its two lines.
+  const heights = {
+    scrollHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight"),
+    clientHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight"),
+  };
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return (this.textContent?.length ?? 0) > 120 ? 120 : 40;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get: () => 40,
+  });
+  const long = item(1, {
+    kind: "reply",
+    sessionTitle: "Landing page copy",
+    title: "Landing page copy",
+    // The inbox keeps a reply's first 600 characters; this one was longer.
+    body: `Here are three shorter hero lines. ${"I'd pick the second one. ".repeat(30)}`.slice(
+      0,
+      600,
+    ),
+  });
+  const short = item(2, {
+    kind: "reply",
+    sessionTitle: "Q4 board deck",
+    title: "Q4 board deck",
+    body: "I tightened the deck to 12 slides.",
+  });
+  const { context, updates } = fixture([long, short]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const [longRow, shortRow] = rows(view.container, "Replies");
+    expect(shortRow!.querySelector('button[aria-label^="More: "]')).toBeNull();
+    const more = longRow!.querySelector<HTMLButtonElement>('button[aria-label^="More: "]');
+    expect(more?.textContent).toBe("More");
+    await actRun(() => more!.click());
+    expect(longRow!.querySelector('[data-inbox-clamp="2"]')).toBeNull();
+    expect(longRow!.textContent).toContain("I'd pick the second one.");
+    // Cut by the inbox: it says so, and the row opens the whole reply.
+    expect(longRow!.textContent).toContain(`${long.body.trimEnd()}…`);
+    // Read in full here, it is read.
+    expect(updates).toContainEqual([long.id, { seen: true }]);
+    expect(updates.some(([id]) => id === short.id)).toBe(false);
+  } finally {
+    await view.unmount();
+    for (const [name, descriptor] of Object.entries(heights)) {
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
+    }
+  }
+});
+
+test("Inbox settings live in Preferences; the Inbox page has no subtitle and one settings icon", async () => {
+  const { context } = fixture([item(1)]);
+  const inbox = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const text = inbox.container.textContent ?? "";
+    expect(text).not.toContain("Questions, updates and billing notices for you.");
+    expect(text).not.toContain("What agents can do");
+    expect(text).not.toContain("Paused goals");
+    expect(inbox.container.querySelectorAll('button[aria-label="Inbox settings"]')).toHaveLength(1);
+    expect(inbox.container.querySelector('[data-slot="page-header-description"]')).toBeNull();
+    // The icon opens Preferences at its Inbox settings.
+    await actRun(() =>
+      inbox.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Inbox settings"]')!
+        .click(),
+    );
+    await settle();
+    const location = inbox.router.state.location;
+    expect(location.pathname).toBe(`/workspaces/${workspaceId}/settings`);
+    expect(location.search).toEqual({ section: "preferences" });
+    expect(location.hash).toBe("inbox");
+  } finally {
+    await inbox.unmount();
+  }
+  const scrolled: Element[] = [];
+  const scrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this);
+  };
+  const preferences = await render(
+    context,
+    () => <PreferencesPage workspaceId={workspaceId} />,
+    "/#inbox",
+  );
+  try {
+    await settle();
+    const section = preferences.container.querySelector("section#inbox");
+    expect(section).not.toBeNull();
+    expect(section!.textContent).toContain("Paused goals");
+    expect(section!.textContent).toContain("Questions and approvals are time-sensitive");
+    expect(preferences.container.textContent).toContain("What agents can do in your inbox");
+    // Opened from the icon, the page starts at its Inbox settings.
+    expect(scrolled.length).toBeGreaterThan(0);
+    expect(scrolled.every((each) => each === section)).toBe(true);
+  } finally {
+    Element.prototype.scrollIntoView = scrollIntoView;
+    await preferences.unmount();
+  }
+  // Someone without an Inbox (an API key's session) sees no Inbox settings.
+  const keyed = fixture([]).context;
+  (keyed as { accessContext: { credential?: string } }).accessContext.credential = "api_key";
+  const without = await render(keyed, () => <PreferencesPage workspaceId={workspaceId} />);
+  try {
+    await settle();
+    expect(without.container.querySelector("section#inbox")).toBeNull();
+  } finally {
+    await without.unmount();
+  }
+});

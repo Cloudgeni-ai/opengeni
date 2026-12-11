@@ -49,7 +49,7 @@ RUN --mount=type=bind,from=lightpanda-assets,target=/lightpanda-assets \
 
 FROM scratch AS chrome-assets
 
-ADD --checksum=sha256:fad824640cf22c30d0107952e4fa725da307e249e3401ffce67106e9229d6c78 https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.107-1_amd64.deb /google-chrome-stable.deb
+ADD --checksum=sha256:5ab9d93f3a84a2b1d9b5f40ef0561a5f67a242c073988054654f97ba2fa98e9a https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_159.0.8154.58-1_amd64.deb /google-chrome-stable.deb
 
 # The pinned rg builds the agent embeds and appends to every command's PATH,
 # with the static musl jq committed under agent/vendor/jq/. Pins equal
@@ -295,7 +295,7 @@ RUN printf '%s  %s\n' \
 
 # Node also trusts roots compiled into its binary (as PEM). Distrust them the same
 # way, natively, for the target architecture's Node (never executed here).
-FROM node:22.22.0-bookworm-slim AS node-target
+FROM node:22.24.0-bookworm-slim AS node-target
 FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS node-runtime
 COPY --from=node-target /usr/local/bin/node /out/node
 RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
@@ -349,7 +349,7 @@ RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},ta
     esac \
     && input="/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE/$TARGETARCH/installation.json" \
     && if [ -f "$input" ]; then \
-      test "$(node --version)" = "v22.22.0"; \
+      test "$(node --version)" = "v22.24.0"; \
       bun install --frozen-lockfile; \
       bun scripts/verify-artifact-runtime-container-inputs.ts \
         --root "/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE" \
@@ -372,21 +372,26 @@ RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},ta
 
 FROM debian:13-slim
 
-ARG TERRAFORM_VERSION=1.13.3
-ARG GLAB_VERSION=1.109.0
+ARG TERRAFORM_VERSION=1.17.3
+ARG GLAB_VERSION=1.125.0
 ARG CHECKOV_VERSION=3.2.526
-ARG UV_VERSION=0.12.18
+# The checkov venv's own pip comes from ensurepip; bring it to the same release
+# as the agent toolchain's pip (OPENGENI_PYTHON_PACKAGES).
+ARG OPENGENI_PIP_VERSION=26.3.1
+ARG UV_VERSION=0.12.24
 # certifi 2026.10.19 drops the compromised emSign ECC Root CA - G3. It is newer
-# than the shared PyPI cutoff, so it alone gets a later one.
-ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6 numpy==2.5.3 matplotlib==3.11.2 pytest==9.1.1 psycopg==3.3.6 psycopg-binary==3.3.6 openpyxl==3.1.5 python-docx==1.2.0 python-pptx==1.0.2 reportlab==5.0.1 pypdf==6.19.0"
+# than the shared PyPI cutoff, so it gets a later one; so do the security
+# releases of pypdf and pip. pip comes only from here: the image installs no
+# Debian python3-pip.
+ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6 numpy==2.5.3 matplotlib==3.11.2 pytest==9.1.1 psycopg==3.3.6 psycopg-binary==3.3.6 openpyxl==3.1.5 python-docx==1.2.0 python-pptx==1.0.2 reportlab==5.0.1 pypdf==6.21.4 pip==26.3.1"
 ARG OPENGENI_PYTHON_EXCLUDE_NEWER=2026-09-25T00:00:00Z
 ARG NOVNC_REF=v1.5.0
 ARG WEBSOCKIFY_REF=v0.12.0
 ARG TTYD_VERSION=1.7.7
 ARG NODE_MAJOR=20
 ARG TARGETARCH
-ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.129-1~deb13u1
-ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261204T021637Z
+ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
 
 # noninteractive + a fixed TZ on EVERY apt layer (mandatory — see header).
 ENV DEBIAN_FRONTEND=noninteractive
@@ -403,6 +408,10 @@ ENV LC_ALL=C.UTF-8
 # docker/sandbox.Dockerfile: GNU time (`/usr/bin/time -v`), zip, iproute2
 # (ss, ip), binutils (strings, objdump, readelf), bc and patch. The last build
 # step (docker/check-default-commands.sh) proves every default command is present.
+# The base image's own packages (libc, OpenSSL, util-linux, ...) are upgraded
+# first to the current Debian security releases, so every rebuild of this
+# layer ships the base system's fixes too, not only those of the packages
+# installed below.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
     printf '%s\n' \
@@ -410,13 +419,16 @@ RUN set -eux; \
       > /etc/apt/sources.list.d/opengeni-chromium-snapshot.list; \
     base_packages=" \
         bash ca-certificates coreutils curl gpg git jq openssh-client poppler-utils postgresql-client \
-        fuse3 procps rclone ripgrep unzip wget python3 python3-pip python3-venv python-is-python3 \
+        fuse3 procps rclone ripgrep unzip wget python3 python3-venv python-is-python3 \
         apt-transport-https net-tools netcat-openbsd sudo util-linux uuid-runtime xxd file \
         bc binutils iproute2 patch time zip \
     "; \
     for attempt in 1 2 3; do \
         rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
-        apt-get update && apt-get install -y --no-install-recommends $base_packages && break; \
+        apt-get update \
+        && apt-get upgrade -y --with-new-pkgs \
+        && apt-get install -y --no-install-recommends $base_packages \
+        && break; \
         if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
     done; \
     rm -rf /var/lib/apt/lists/*; \
@@ -430,9 +442,15 @@ RUN set -eux; \
 # Its C++ headers (49 MB) only build native addons, and this image has no C
 # compiler; node-gyp downloads matching headers itself when one is added.
 # dpkg leaves them out, and the exclude file is removed at the end of the step.
+# The npm bundled with Node 20 is no longer updated, so dpkg leaves it out too
+# and the npm of the pinned Node 22 release (node-target), which supports
+# Node 20, is copied in near the end of the image. That exclude is removed as
+# well: NodeSource's nodejs package deletes /usr/lib/node_modules/npm before
+# every install, so a later nodejs install in a box brings its own npm.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
     printf '%s\n' 'path-exclude=/usr/include/node/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
+    printf '%s\n' 'path-exclude=/usr/lib/node_modules/npm/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-npm; \
     mkdir -p -m 755 /etc/apt/keyrings; \
     curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
         | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg; \
@@ -446,7 +464,9 @@ RUN set -eux; \
     done; \
     rm -rf /var/lib/apt/lists/*; \
     rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
+    rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-npm; \
     test ! -e /usr/include/node/node.h; \
+    test ! -e /usr/lib/node_modules/npm/package.json; \
     node --version
 
 # ---- Layer 2: DESKTOP STACK (X server + DE + pixel server + computer-use + record) ----
@@ -546,12 +566,12 @@ RUN --mount=type=bind,from=chrome-assets,source=/google-chrome-stable.deb,target
     bash -n /usr/local/bin/opengeni-browser; \
     # (ii) make the wrapper the XFCE default WebBrowser so exo-open --launch WebBrowser
     #      (the panel/menu "Web Browser") resolves to it instead of debian-sensible-browser.
-    #      Write helpers.rc both system-wide (/etc/xdg) and into the /workspace skel so a
-    #      HOME=/workspace session picks it up. The up-script also re-asserts the HOME copy.
+    #      Write helpers.rc system-wide (/etc/xdg); opengeni-desktop-up writes the
+    #      HOME=/workspace copy at session start. Nothing is baked into /workspace: on
+    #      overlayfs a directory from an image layer cannot be renamed (EXDEV), which
+    #      the workspace restore swap does.
     install -d -m 0755 /etc/xdg/xfce4; \
     printf '[Default]\nWebBrowser=opengeni-browser\n' > /etc/xdg/xfce4/helpers.rc; \
-    install -d -m 0755 /workspace/.config/xfce4; \
-    printf '[Default]\nWebBrowser=opengeni-browser\n' > /workspace/.config/xfce4/helpers.rc; \
     # (iii) repoint the debian x-www-browser / sensible-browser alternatives at the
     #       wrapper too, so even the fallback chain is container-safe.
     update-alternatives --install /usr/bin/x-www-browser  x-www-browser  /usr/local/bin/opengeni-browser 250; \
@@ -591,11 +611,18 @@ RUN --mount=type=bind,from=chrome-assets,source=/google-chrome-stable.deb,target
 # ---- Layer 6: terraform / checkov / gh (desktop intentionally excludes Azure CLI) ----
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
-    case "${arch}" in amd64) tfa="amd64" ;; arm64|aarch64) tfa="arm64" ;; *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; esac; \
-    curl -fsSLo /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_${tfa}.zip"; \
-    unzip /tmp/terraform.zip -d /usr/local/bin; rm /tmp/terraform.zip; terraform version
+    case "${arch}" in \
+      amd64) tfa="amd64"; expected="c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510" ;; \
+      arm64|aarch64) tfa="arm64"; expected="f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db" ;; \
+      *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
+    esac; \
+    curl --retry 5 --retry-all-errors --retry-delay 2 -fsSLo /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_${tfa}.zip"; \
+    echo "$expected  /tmp/terraform.zip" | sha256sum -c -; \
+    unzip /tmp/terraform.zip -d /usr/local/bin; rm /tmp/terraform.zip; \
+    test "$(terraform version -json | jq -r .terraform_version)" = "${TERRAFORM_VERSION}"
 RUN set -eux; \
     python3 -m venv /opt/checkov; \
+    /opt/checkov/bin/pip install --no-cache-dir "pip==${OPENGENI_PIP_VERSION}"; \
     /opt/checkov/bin/pip install --no-cache-dir "checkov==${CHECKOV_VERSION}"; \
     # Bytecode for the bundled libraries' own test suites, which checkov never imports.
     find /opt/checkov -name '*.pyc' \( -path '*/tests/*' -o -path '*/test/*' \) -delete; \
@@ -618,17 +645,20 @@ RUN set -eux; \
 # with its matching psycopg-binary wheel (exactly what `psycopg[binary]` resolves
 # to on CPython), which bundles its own libpq, so Postgres access never depends
 # on the distro libpq that postgresql-client pulls in.
+# uv verifies TLS against the system's CA store (system-certs) instead of the
+# roots built into the uv binary, which still trust the distrusted emSign ECC
+# Root CA - G3 that the system store no longer has.
 # The office smoke writes and reads back a real DOCX, XLSX, PPTX and PDF, so an
 # image that cannot make the files agents are asked for never ships.
 RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-export-smoke.py \
     set -eux; \
     printf '[global]\nbreak-system-packages = true\nroot-user-action = ignore\ncache-dir = /var/cache/pip\n' > /etc/pip.conf; \
     install -d -m 0755 /etc/uv; \
-    printf 'cache-dir = "/var/cache/uv"\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
+    printf 'cache-dir = "/var/cache/uv"\nsystem-certs = true\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) uv_arch="x86_64"; expected="89eadd7c76fc063887959510d5ba0ab1264dfd5f1143b925ddb73021a40acf16" ;; \
-      arm64|aarch64) uv_arch="aarch64"; expected="afb6291f3f0a6b4521fc67b947822506c41dde5b60d2189dd8f3695b2ac8c9e7" ;; \
+      amd64) uv_arch="x86_64"; expected="b4dfaef47d491a7296981f8374a4595f55dbf84e8937c8ecd2983574d8bb3da6" ;; \
+      arm64|aarch64) uv_arch="aarch64"; expected="5231be65f496304623895dacdbf1de8504fec90303684bdf05805aa34414dd21" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     uv_dir="uv-${uv_arch}-unknown-linux-gnu"; \
@@ -642,10 +672,12 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     rm -rf "$archive" "/tmp/${uv_dir}"; \
     test "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}"; \
     test "$(uv cache dir)" = /var/cache/uv; \
-    test "$(python3 -m pip cache dir)" = /var/cache/pip; \
     uv pip install --system --no-cache --compile-bytecode --only-binary :all: \
       --exclude-newer "${OPENGENI_PYTHON_EXCLUDE_NEWER}" \
-      --exclude-newer-package certifi=2026-10-21T00:00:00Z ${OPENGENI_PYTHON_PACKAGES}; \
+      --exclude-newer-package certifi=2026-10-21T00:00:00Z \
+      --exclude-newer-package pypdf=2026-10-29T00:00:00Z \
+      --exclude-newer-package pip=2026-12-11T00:00:00Z ${OPENGENI_PYTHON_PACKAGES}; \
+    test "$(python3 -m pip cache dir)" = /var/cache/pip; \
     python3 -m pip install --no-cache-dir --no-index --dry-run ${OPENGENI_PYTHON_PACKAGES}; \
     python3 -c 'import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot, numpy, pandas, psycopg, pytest, requests'; \
     python3 /tmp/office-export-smoke.py; \
@@ -670,11 +702,39 @@ RUN set -eux; \
     done; \
     rm -rf /var/lib/apt/lists/*; \
     gh --version
+
+# Docker Engine, with Compose and Buildx, as in docker/sandbox.Dockerfile, so
+# an agent can run a project's own containers inside its box. A deployment
+# with the desktop on boots this image for every compute chat. The engine is
+# not started at boot: docker/opengeni-docker, installed ahead of the CLI as
+# /usr/local/bin/docker with the source files below, starts it on the first
+# docker command that needs it. Where it cannot run (gVisor on Modal), that
+# command fails at once with the engine's own log.
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
+    packages="docker.io docker-cli docker-compose docker-buildx"; \
+    for attempt in 1 2 3; do \
+        rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
+        apt-get update \
+        && apt-get install -y --download-only --no-install-recommends $packages \
+        && break; \
+        if [ "$attempt" = "3" ]; then exit 1; fi; \
+        sleep $((attempt * 5)); \
+    done; \
+    apt-get install -y --no-install-recommends $packages; \
+    rm -rf /var/lib/apt/lists/*; \
+    dockerd --version; \
+    containerd --version; \
+    runc --version; \
+    /usr/bin/docker --version; \
+    /usr/bin/docker compose version; \
+    /usr/bin/docker buildx version
+
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) glab_arch="amd64"; expected="67b4a8557727a058f44e0839babdcf214ea6f6f829062cf0bae02f7b25814e5d" ;; \
-      arm64|aarch64) glab_arch="arm64"; expected="288155229b7a0824aaca5fbdc36000d0c41fe5d8b4a4c3cbe9908e75f4e4ec2e" ;; \
+      amd64) glab_arch="amd64"; expected="c7325f14e408be26fcc1ba5f7a7f71f02c1a20aa3ac6018a57fb04901ea5549a" ;; \
+      arm64|aarch64) glab_arch="arm64"; expected="1b0ed76664cff16a3d183413931f75601d3054869c24dee6d528f930fec8c9b3" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     archive="/tmp/glab_${GLAB_VERSION}_linux_${glab_arch}.tar.gz"; \
@@ -702,6 +762,12 @@ RUN set -eux; \
 # Terraform, Checkov, GitHub CLI, and ttyd across source revisions.
 # The builder still pins every byte and runs real DOCX/XLSX/PPTX plus PNG/WebP
 # smoke probes before this copy, and the final image still doctors that runtime.
+# The desktop's Node 20 uses the npm of the pinned Node 22 release; it sits
+# here so a Node bump leaves the stable toolchain layers above cached.
+COPY --from=node-target /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm
+RUN set -eux; \
+    npm --version; \
+    npx --version
 COPY --from=artifact-runtime-builder /opt/opengeni/artifact-runtime /opt/opengeni/artifact-runtime
 RUN set -eux; \
     if [ -f /opt/opengeni/artifact-runtime/installation.json ]; then \
@@ -722,6 +788,7 @@ COPY docker/desktop/opengeni-browserd-up.sh    /usr/local/bin/opengeni-browserd-
 COPY docker/desktop/opengeni-browserd-down.sh  /usr/local/bin/opengeni-browserd-down
 COPY docker/desktop/opengeni-record.sh        /usr/local/bin/opengeni-record
 COPY docker/opengeni-git-askpass              /usr/local/bin/opengeni-git-askpass
+COPY --chmod=0755 docker/opengeni-docker      /usr/local/bin/docker
 COPY packages/ogtool/package.json             /opt/opengeni/ogtool/package.json
 COPY --from=browserd-build /src/packages/ogtool/dist/bin/ogtool.cjs /opt/opengeni/ogtool/bin/ogtool.cjs
 COPY --from=browserd-build /out/opengeni-browserd /usr/local/bin/opengeni-browserd
@@ -776,6 +843,12 @@ RUN set -eux; \
     bash -n /usr/local/bin/opengeni-terminal-down; \
     bash -n /usr/local/bin/opengeni-browserd-up; \
     bash -n /usr/local/bin/opengeni-browserd-down; \
+    sh -n /usr/local/bin/docker; \
+    test "$(command -v docker)" = /usr/local/bin/docker; \
+    test "$(docker --version)" = "$(/usr/bin/docker --version)"; \
+    printf '#!/bin/sh\nexec /usr/local/bin/docker compose "$@"\n' >/usr/local/bin/docker-compose; \
+    chmod 0755 /usr/local/bin/docker-compose; \
+    test "$(command -v docker-compose)" = /usr/local/bin/docker-compose; \
     sha256sum -c /usr/local/share/opengeni/browserd-SHA256SUMS; \
     bash -n /usr/local/bin/opengeni-record
 
@@ -783,6 +856,12 @@ RUN set -eux; \
 # docker/sandbox.Dockerfile): anything a deployment, user or repository sets wins.
 RUN git config --system user.name "Opengeni Agent" \
     && git config --system user.email agent@opengeni.invalid
+
+# The image leaves /workspace empty: the desktop startup script writes HOME's
+# files, and a cold restore swaps every /workspace entry for the archive's.
+RUN if [ -d /workspace ] && [ -n "$(ls -A /workspace)" ]; then \
+        echo "desktop image must not bake files into /workspace:" >&2; ls -A /workspace >&2; exit 1; \
+    fi
 
 # Last build step: every default command an agent may reach for is present
 # and runs (docker/check-default-commands.sh), so a regression fails the build.

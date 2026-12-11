@@ -100,6 +100,9 @@ serviceAccount:
   name: ""
   # For Amazon Bedrock on EKS, set eks.amazonaws.com/role-arn here (IRSA) or
   # use an EKS Pod Identity association (docs/amazon-bedrock.md).
+  # With IRSA the pods name their STS session after the release's full name
+  # (one stable principal for the pod role); set config.AWS_ROLE_SESSION_NAME
+  # to choose another name, or "" to let the AWS SDK name its own sessions.
   annotations: {}
   automountServiceAccountToken: false
 
@@ -205,8 +208,33 @@ config:
   # dedicated setupAccountIngress to remain enabled so the request cannot fall
   # through the ordinarily logged/traced primary Ingress.
   OPENGENI_ORGANIZATION_USER_SETUP_QUERY_EDGE_SANITIZATION_CONFIRMED: "false"
+  # Email (invitations, verification, password reset, notices) goes through
+  # Resend by default (OPENGENI_RESEND_API_KEY in the runtime Secret). To send
+  # through your own SMTP relay instead, so no message leaves for a third-party
+  # email service, set these here and put OPENGENI_SMTP_PASSWORD (when the
+  # relay wants a login) in the runtime Secret, never in values. The chart sets
+  # them on every pod; the API is the process that sends. See "Email delivery
+  # over SMTP" in docs/deployment.md.
+  # OPENGENI_MANAGED_EMAIL_DELIVERY: smtp
+  # OPENGENI_SMTP_HOST: smtp-relay.mail.svc.cluster.local
+  # OPENGENI_SMTP_PORT: "587"            # default: 465 implicit, 587 starttls, 25 none
+  # OPENGENI_SMTP_TLS_MODE: starttls     # implicit | starttls | none
+  # OPENGENI_SMTP_USERNAME: opengeni
+  # OPENGENI_EMAIL_FROM: "Example <no-reply@example.com>"
+  # A relay certificate signed by a private CA: base64 -w0 ca.pem
+  # OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: ""
   # See docs/deployment.md.
   OPENGENI_BILLING_MODE: disabled
+  # OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED (default "true", unset here): set
+  # "false" so the API and workers never contact skills.sh or api.github.com
+  # for public Skill search, preview, import or repository sync. Skills
+  # uploaded directly and the built-in library still work.
+  # OPENGENI_REMOTE_IMAGE_FETCH_ENABLED (default "true", unset here): set
+  # "false" so the API never fetches an image from another host for the
+  # console (the image proxy, sidebar link icons, custom MCP server icons).
+  # The console shows its own fallback; the browser still loads images only
+  # from the origins its Content-Security-Policy lists.
+  # See docs/deployment.md "Outbound lookups".
   # OPENGENI_PAID_HOSTED_TOOLS_CREDIT_BILLING (default "true", unset here): with
   # credit billing active, hosted web search and OpenAI hosted image generation
   # cost credit on turns whose model Opengeni pays for. Set "false" to restore
@@ -217,6 +245,15 @@ config:
   # products) use the organization's own connected subscriptions. Only for an
   # operator who owns the subscriptions it connects and accepts its provider's
   # terms. See docs/deployment.md.
+  # OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED (default "true", unset here): set
+  # "false" so the API never contacts the public MCP registry
+  # (registry.modelcontextprotocol.io). Capabilities then offers only the stored
+  # catalog and configured connections.
+  # OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED (default "true", unset here): set
+  # "false" so the API never asks the release host (github.com by default) for
+  # the newest desktop release. A pinned OPENGENI_DESKTOP_STABLE_VERSION is
+  # still served; without one, the /desktop routes answer 404.
+  # See docs/deployment.md "Outbound lookups".
   # The offer and both new resource charges require separate operator activation.
   OPENGENI_VERIFIED_SIGNUP_TRIAL_CREDITS_ENABLED: "false"
   OPENGENI_SANDBOX_WARM_BILLING_MODE: usage_only
@@ -254,7 +291,7 @@ config:
   # control worker whose image has no baked copy fetches it in the
   # background and checks every file against its pinned sha256; turn workers
   # never fetch. Point it at a mirror for air-gapped clusters, or set `none`.
-  OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT: ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7
+  OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT: ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:0287043cbcf213230746edea7400052d68a2568f8c73eb065e1ba43c5b284134
 
 # Digest-pinned Modal Computer/Browser box. Defaults to Opengeni's public image
 # and overwrites config.OPENGENI_MODAL_IMAGE_REF. Override it with another image
@@ -287,6 +324,8 @@ secret:
   # Provide Better Auth, Resend, Stripe, GitHub App, model-provider, database,
   # NATS, Temporal, sandbox, and object-storage secrets through this secret or
   # an ExternalSecret. Never commit real secrets in values.
+  # With OPENGENI_MANAGED_EMAIL_DELIVERY=smtp, OPENGENI_SMTP_PASSWORD belongs
+  # here and OPENGENI_RESEND_API_KEY must be absent.
   # OPENGENI_OPENROUTER_API_KEY enables the deployment-managed reviewed
   # OpenRouter catalog. It belongs here, never in config or catalog JSON.
   # OPENGENI_OPPER_API_KEY likewise enables the reviewed Opper catalog
@@ -488,6 +527,62 @@ worker:
       limits:
         cpu: "4"
         memory: 2Gi
+    # The speaker models cache. A control worker whose image has no baked
+    # copy (the default worker image) downloads the pinned 794 MB artifact
+    # (config.OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT) into this volume once
+    # per pod, so a restarted container reuses it. mountPath must equal the
+    # image's OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR. The limit holds two
+    # copies, as while a damaged one is replaced; past it Kubernetes evicts
+    # the pod. The pod requests that much ephemeral storage unless
+    # resources names its own ephemeral-storage request or limit.
+    speakerModelsCache:
+      enabled: true
+      mountPath: /var/cache/opengeni/speaker-models
+      sizeLimit: 2Gi
+    # With networkPolicy.egress on, control workers may also reach the speaker
+    # models registry over HTTPS: ghcr.io and its blob host
+    # pkg-containers.githubusercontent.com. A NetworkPolicy matches addresses,
+    # not names, so these are GitHub's published ranges for them
+    # (https://api.github.com/meta "packages", and the 185.199.108.0/22 and
+    # 2606:50c0::/32 content hosts). Replace them with a mirror's, or turn
+    # this off when your own egress rules already allow it.
+    speakerModelsEgress:
+      enabled: true
+      cidrs:
+        - 140.82.112.33/32
+        - 140.82.112.34/32
+        - 140.82.113.33/32
+        - 140.82.113.34/32
+        - 140.82.114.33/32
+        - 140.82.114.34/32
+        - 140.82.121.33/32
+        - 140.82.121.34/32
+        - 192.30.255.164/31
+        - 4.149.173.80/28
+        - 4.207.215.240/28
+        - 4.208.26.196/32
+        - 4.209.112.0/28
+        - 4.225.11.196/32
+        - 4.228.31.152/32
+        - 4.237.22.32/32
+        - 4.249.131.167/32
+        - 20.26.156.211/32
+        - 20.27.177.117/32
+        - 20.29.134.18/32
+        - 20.87.245.1/32
+        - 20.175.192.150/32
+        - 20.199.39.231/32
+        - 20.200.245.241/32
+        - 20.205.243.164/32
+        - 20.207.73.86/32
+        - 20.217.135.1/32
+        - 20.233.83.147/32
+        - 20.250.119.73/32
+        - 48.202.248.34/32
+        - 48.204.201.9/32
+        - 172.182.252.136/32
+        - 185.199.108.0/22
+        - 2606:50c0::/32
     podDisruptionBudget:
       enabled: true
       minAvailable: 1
@@ -1700,7 +1795,8 @@ selfhosted:
   natsCalloutUser: auth
   # Agents refuse control requests that are not signed with
   # OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY (runtime Secret; the API and workers
-  # sign whenever it is set). auto: same rule as nats.authCallout.xkey. Agents
+  # sign whenever it is set). auto: once NATS least privilege runs (the rule of
+  # nats.authCallout.xkey) and every API and worker pod holds the key. Agents
   # learn the key at enrollment and credential renewal.
   controlSignatures: auto
 
@@ -1884,15 +1980,24 @@ computeControl:
   # shrinkAfterSeconds is how long the group must have more spare than it
   # needs, and since it last grew or lost a host, before the leader drains
   # a host to remove it (--scale-shrink-after-s; 0 never shrinks it). Unset,
-  # the service's default of 30 minutes holds. rotateAfterSeconds is how
-  # long a host may run before the leader replaces it with a new one from
-  # the group's template, one at a time (--scale-rotate-after-s; unset or 0
-  # never). Other --scale-* flags go in extraArgs.
+  # the service's default of 30 minutes holds. shrinkToTarget true lets the
+  # group shrink as soon as the hosts left would keep its spare after
+  # budgeting one more sandbox of the largest size per host left (a margin
+  # for the group, not room kept on each host), so it can reach min even
+  # at one host (--scale-shrink-to-target); false, the default, shrinks
+  # only with a whole host's worth beyond that, which two hosts no larger
+  # than a new one never have while any spare is kept (min: 2 keeps two
+  # hosts whatever their sizes).
+  # rotateAfterSeconds is how long a host may run before the leader replaces
+  # it with a new one from the group's template, one at a time
+  # (--scale-rotate-after-s; unset or 0 never). Other --scale-* flags go in
+  # extraArgs.
   scaling:
     hostMemoryMib: 0
     min: 1
     max: 10
     shrinkAfterSeconds: null
+    shrinkToTarget: false
     rotateAfterSeconds: null
   # The E2B-compatible front door (compute/docs/adr/0019): E2B's REST API and
   # the sandboxes' envd behind it, on a port of its own of the pods and of

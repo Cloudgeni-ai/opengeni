@@ -7,6 +7,7 @@ import {
   CreateBillingPortalResponse,
   CapabilityCatalogResponse,
   evaluateWorkspaceModelPolicy,
+  modelAllowlistAllows,
   ClientConfig,
   ClientModel,
   WorkspaceModelCatalogResponse,
@@ -3241,6 +3242,62 @@ describe("open-suffix run-state sentinel", () => {
 });
 
 describe("evaluateWorkspaceModelPolicy", () => {
+  test("newer versions count only on a list that includes them, and every list must pass", () => {
+    const exact = { allowedModels: ["codex/gpt-6.1-sol"] };
+    const newer = { allowedModels: ["codex/gpt-6.1-sol"], includeNewerModels: true };
+    const predecessors = ["codex/gpt-6.1-sol", "codex/gpt-6-sol"];
+    expect(modelAllowlistAllows({ allowedModels: null }, "any/model")).toBe(true);
+    expect(modelAllowlistAllows(exact, "codex/gpt-6.1-sol")).toBe(true);
+    expect(modelAllowlistAllows(exact, "codex/gpt-6.2-sol", predecessors)).toBe(false);
+    expect(modelAllowlistAllows(newer, "codex/gpt-6.2-sol", predecessors)).toBe(true);
+    expect(modelAllowlistAllows(newer, "codex/gpt-6.2-sol")).toBe(false);
+    expect(modelAllowlistAllows(newer, "codex/gpt-6.2-astra", ["codex/gpt-6-astra"])).toBe(false);
+    // The predecessors are read only when an opted-in list needs them.
+    let reads = 0;
+    const lazy = () => {
+      reads += 1;
+      return predecessors;
+    };
+    expect(modelAllowlistAllows(exact, "codex/gpt-6.2-sol", lazy)).toBe(false);
+    expect(modelAllowlistAllows(newer, "codex/gpt-6.1-sol", lazy)).toBe(true);
+    expect(reads).toBe(0);
+    expect(modelAllowlistAllows(newer, "codex/gpt-6.2-sol", lazy)).toBe(true);
+    expect(reads).toBe(1);
+
+    const candidate = {
+      providerId: "codex-subscription",
+      modelId: "codex/gpt-6.2-sol",
+      chargesCredits: false,
+      predecessorModelIds: predecessors,
+    };
+    // The flat fields alone: exact unless the policy includes newer versions.
+    expect(evaluateWorkspaceModelPolicy({ allowedProviders: null, ...exact }, candidate)).toEqual({
+      allowed: false,
+      reason: "model",
+    });
+    expect(evaluateWorkspaceModelPolicy({ allowedProviders: null, ...newer }, candidate)).toEqual({
+      allowed: true,
+    });
+    // Layered lists decide instead, and every one must pass: an exact
+    // workspace list stays exact under an organization that includes newer.
+    const layered = (workspace: typeof exact | typeof newer) => ({
+      allowedProviders: null,
+      allowedModels: ["codex/gpt-6.1-sol"],
+      modelAllowlists: [newer, workspace],
+    });
+    expect(evaluateWorkspaceModelPolicy(layered(exact), candidate)).toEqual({
+      allowed: false,
+      reason: "model",
+    });
+    expect(evaluateWorkspaceModelPolicy(layered(newer), candidate)).toEqual({ allowed: true });
+    expect(
+      evaluateWorkspaceModelPolicy(
+        { ...layered(newer), modelAllowlists: [newer, { allowedModels: null }] },
+        candidate,
+      ),
+    ).toEqual({ allowed: true });
+  });
+
   test("no policy allows everything", () => {
     expect(
       evaluateWorkspaceModelPolicy(null, {

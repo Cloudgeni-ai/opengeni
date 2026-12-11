@@ -1,5 +1,152 @@
 # @opengeni/documents
 
+## 6.51.1
+
+### Patch Changes
+
+- Updated dependencies [0509f23]
+  - @opengeni/db@6.51.1
+  - @opengeni/config@6.51.1
+  - @opengeni/contracts@6.51.1
+  - @opengeni/network@6.51.1
+  - @opengeni/storage@6.51.1
+
+## 6.51.0
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/db@6.51.0
+  - @opengeni/config@6.51.0
+  - @opengeni/storage@6.51.0
+  - @opengeni/network@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/db@6.50.0
+  - @opengeni/storage@6.50.0
+  - @opengeni/network@6.50.0
+
+## 6.49.0
+
+### Patch Changes
+
+- Updated dependencies [3d9c709]
+- Updated dependencies [af6bda6]
+- Updated dependencies [b628998]
+- Updated dependencies [5591d7f]
+- Updated dependencies [2e865cf]
+- Updated dependencies [996731f]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [290c776]
+- Updated dependencies [953fc78]
+- Updated dependencies [90ac6e1]
+- Updated dependencies [0f58430]
+- Updated dependencies [7b47ff1]
+- Updated dependencies [30c013a]
+- Updated dependencies [9333683]
+  - @opengeni/db@6.49.0
+  - @opengeni/storage@6.49.0
+  - @opengeni/config@6.49.0
+  - @opengeni/network@6.49.0
+  - @opengeni/contracts@6.49.0
+
+## 6.48.0
+
+### Patch Changes
+
+- ddbba18: A self-hosted deployment without `OPENGENI_PUBLIC_BASE_URL` no longer hands out Connected Machine commands that point at the hosted Opengeni service. The install scripts it serves (`/install.sh`, `/install.ps1`) default to the address the request reached, and the `connected_machine_enroll_token` and `sandbox_provision` tools refuse with a message naming the setting instead of returning a command for `app.opengeni.ai`. Deployments that set the public base URL behave as before. The control worker also says once which endpoint Knowledge text is embedded by, and its warning for a missing embedding credential now names the settings to set. With Azure OpenAI as the built-in chat provider signed in without a key (managed, workload or deployment identity) and no embedding settings, document embeddings are now unavailable instead of sending text that Azure could only refuse.
+- Updated dependencies [0c0b9a0]
+- Updated dependencies [dd30ab6]
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [548c7ae]
+- Updated dependencies [f26c15a]
+- Updated dependencies [4fda5d2]
+- Updated dependencies [424ac05]
+- Updated dependencies [c5a00a6]
+- Updated dependencies [de9c5ad]
+- Updated dependencies [5a0d37d]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [d715ccd]
+- Updated dependencies [f9a27de]
+- Updated dependencies [a69cd98]
+- Updated dependencies [9ffd844]
+- Updated dependencies [f19ce96]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [b0080ef]
+- Updated dependencies [594b996]
+- Updated dependencies [a766240]
+- Updated dependencies [92930e6]
+- Updated dependencies [b0c8da1]
+- Updated dependencies [66a28db]
+- Updated dependencies [87623c4]
+- Updated dependencies [5d37061]
+- Updated dependencies [d7731b7]
+- Updated dependencies [17e669e]
+- Updated dependencies [4ca4974]
+- Updated dependencies [5dedc89]
+- Updated dependencies [845d1f0]
+- Updated dependencies [26600c1]
+- Updated dependencies [57b4c48]
+- Updated dependencies [0b2aac1]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [d950066]
+- Updated dependencies [01ca9c3]
+- Updated dependencies [a7f4851]
+- Updated dependencies [b5244bb]
+- Updated dependencies [91630b3]
+- Updated dependencies [967a523]
+- Updated dependencies [9c839d3]
+- Updated dependencies [a5b202d]
+- Updated dependencies [fa0866b]
+- Updated dependencies [56e03d6]
+- Updated dependencies [749d0ed]
+- Updated dependencies [580f8b7]
+- Updated dependencies [5d2c26a]
+- Updated dependencies [096b167]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [6aa4a07]
+- Updated dependencies [9737669]
+- Updated dependencies [e3095ae]
+- Updated dependencies [e9e310a]
+- Updated dependencies [21d4bbf]
+- Updated dependencies [8397eb4]
+- Updated dependencies [ab0d8c2]
+- Updated dependencies [23de966]
+- Updated dependencies [3b66823]
+- Updated dependencies [d28199f]
+- Updated dependencies [b68265e]
+- Updated dependencies [a5df33a]
+- Updated dependencies [e700b61]
+- Updated dependencies [2882ee9]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [b623a30]
+- Updated dependencies [3d4986c]
+- Updated dependencies [062843d]
+  - @opengeni/config@6.48.0
+  - @opengeni/contracts@6.48.0
+  - @opengeni/db@6.48.0
+  - @opengeni/network@6.48.0
+  - @opengeni/storage@6.48.0
+
 ## 6.47.0
 
 ### Patch Changes

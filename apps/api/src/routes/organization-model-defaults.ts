@@ -89,14 +89,19 @@ export function registerOrganizationModelDefaultsRoutes(app: Hono, deps: ApiRout
                   }),
               ...(patch.modelPolicy === undefined
                 ? {}
-                : {
-                    modelPolicy: {
-                      allowedProviders: patch.modelPolicy?.allowedProviders ?? null,
-                      allowedModels: patch.modelPolicy?.allowedModels
-                        ? [...new Set(patch.modelPolicy.allowedModels.map(canonical))]
-                        : null,
-                    },
-                  }),
+                : patch.modelPolicy === null
+                  ? // Allowing every model also clears the newer-versions choice.
+                    { modelPolicy: null }
+                  : {
+                      modelPolicy: {
+                        allowedProviders: patch.modelPolicy.allowedProviders ?? null,
+                        allowedModels: patch.modelPolicy.allowedModels
+                          ? [...new Set(patch.modelPolicy.allowedModels.map(canonical))]
+                          : null,
+                        // Omitted keeps the saved choice.
+                        includeNewerModels: patch.modelPolicy.includeNewerModels,
+                      },
+                    }),
               ...(patch.modelCompactionThresholds === undefined
                 ? {}
                 : { modelCompactionThresholds: patch.modelCompactionThresholds }),

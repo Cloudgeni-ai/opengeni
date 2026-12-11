@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { testSettings } from "@opengeni/testing/settings";
 import {
   ControlRequest,
   ControlResponse,
@@ -14,6 +15,9 @@ import {
   ComputeSandboxSession,
   ComputeWakeGate,
   ComputeWakingControlRpc,
+  computeSandboxSizeOf,
+  establishedSandboxSizeBilling,
+  type ComputeCreateShape,
   MockAgentResponder,
   NatsControlRpc,
   SandboxConfigError,
@@ -41,7 +45,10 @@ import {
   resolveComputeProviderBinding,
 } from "../src/sandbox";
 import { COMPUTE_ORPHAN_SWEEP_LIMIT } from "../src/sandbox/compute/orphans";
-import { COMPUTE_BINDING_FAILURE_CACHE_MS } from "../src/sandbox/providers/compute";
+import {
+  COMPUTE_BINDING_FAILURE_CACHE_MS,
+  computeProvider,
+} from "../src/sandbox/providers/compute";
 import {
   AGENT_UNRESPONSIVE_DETAIL_KEY,
   AGENT_UNRESPONSIVE_MACHINE_DETAIL_KEY,
@@ -99,6 +106,9 @@ class FakeControlService {
   failCreates: number[] = [];
   /** Refuse the next create as invalid with this message. */
   refuseCreate: string | null = null;
+  /** Refuse every create asking for more memory than this, as no host has
+   *  room for it (`503 no_capacity`). */
+  maxPlaceableMemoryMib: number | null = null;
   /** Make the sandbox but never answer a create (every attempt is a 504). */
   loseCreateAnswers = false;
   /** Fail request lookups and deletes (the control service is unreachable for cleanup). */
@@ -186,6 +196,15 @@ class FakeControlService {
             const message = this.refuseCreate;
             this.refuseCreate = null;
             return Response.json({ code: "invalid", message }, { status: 400 });
+          }
+          if (
+            this.maxPlaceableMemoryMib !== null &&
+            Number(body.memory_mib) > this.maxPlaceableMemoryMib
+          ) {
+            return Response.json(
+              { code: "no_capacity", message: "no host has room" },
+              { status: 503 },
+            );
           }
           if (body.template && !this.template(body.template)) {
             return Response.json(
@@ -637,6 +656,9 @@ function setup(
     unresponsiveRecoveryMs?: number;
     diskMib?: number;
     template?: string;
+    /** Create at this shape, falling back to `standardShape` (the large size). */
+    shape?: ComputeCreateShape;
+    standardShape?: ComputeCreateShape;
   } = {},
 ) {
   const control = new FakeControlService();
@@ -657,8 +679,8 @@ function setup(
     gateway: GATEWAY,
     image: "registry.test/compute:1",
     desktop: options.desktop ?? false,
-    vcpus: 2,
-    memoryMib: 4096,
+    ...(options.shape ?? { vcpus: 2, memoryMib: 4096 }),
+    ...(options.standardShape ? { standardShape: options.standardShape } : {}),
     ...(options.diskMib !== undefined ? { diskMib: options.diskMib } : {}),
     ...(options.template !== undefined ? { template: options.template } : {}),
     readyTimeoutMs: options.readyTimeoutMs ?? 2_000,
@@ -744,6 +766,161 @@ describe("compute sandbox client", () => {
       (r) => r.method === "POST" && r.path === "/v1/sandboxes",
     );
     expect(creates).toHaveLength(1);
+  });
+
+  describe("the large size", () => {
+    const large = { vcpus: 8, memoryMib: 16_384, memoryRequestMib: 8192, diskMib: 65_536 };
+    const standard = { vcpus: 4, memoryMib: 8192, memoryRequestMib: 4096 };
+    const createBodies = (control: FakeControlService) =>
+      control.requests
+        .filter((r) => r.method === "POST" && r.path === "/v1/sandboxes")
+        .map((r) => r.body as Record<string, unknown>);
+
+    test("a large create asks for the large shape and records the box as large", async () => {
+      const { control, client } = setup({ shape: large, standardShape: standard });
+      const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+      expect(createBodies(control)).toEqual([
+        expect.objectContaining({
+          vcpus: 8,
+          memory_mib: 16_384,
+          memory_request_mib: 8192,
+          disk_mib: 65_536,
+        }),
+      ]);
+      expect(session.state.sandboxSize).toBe("large");
+      expect(computeSandboxSizeOf(session.state)).toBe("large");
+      // The box records the shape it was made at, which its warm time is priced from.
+      expect(session.state.sandboxShape).toEqual({ vcpus: 8, memoryMib: 16_384 });
+      // The size and shape survive the lease envelope, so a resumed box keeps them.
+      const serialized = await client.serializeSessionState(session.state);
+      expect(serialized.sandboxSize).toBe("large");
+      expect(serialized.sandboxShape).toEqual({ vcpus: 8, memoryMib: 16_384 });
+      const restored = await client.deserializeSessionState(JSON.parse(JSON.stringify(serialized)));
+      expect(restored.sandboxSize).toBe("large");
+      expect(restored.sandboxShape).toEqual({ vcpus: 8, memoryMib: 16_384 });
+      const resumed = await client.resumeExact(restored);
+      expect(computeSandboxSizeOf(resumed.state)).toBe("large");
+    });
+
+    test("a large create no host has room for falls back to the standard shape", async () => {
+      const { control, plane, client } = setup({ shape: large, standardShape: standard });
+      control.maxPlaceableMemoryMib = 8192;
+      const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+      const bodies = createBodies(control);
+      const largeAttempts = bodies.filter((body) => body.memory_mib === 16_384);
+      const standardAttempts = bodies.filter((body) => body.memory_mib === 8192);
+      expect(largeAttempts.length).toBeGreaterThanOrEqual(1);
+      expect(standardAttempts).toHaveLength(1);
+      expect(standardAttempts[0]).toMatchObject({ vcpus: 4, memory_request_mib: 4096 });
+      expect("disk_mib" in standardAttempts[0]!).toBe(false);
+      // The fallback is a new request on a new enrollment: a request id is
+      // never reused with another body.
+      expect(standardAttempts[0]!.request_id).not.toBe(largeAttempts[0]!.request_id);
+      expect(session.state.enrollmentId).toBe(standardAttempts[0]!.request_id);
+      expect(plane.created).toHaveLength(2);
+      expect(session.state.sandboxSize).toBeUndefined();
+      expect(session.state.sandboxShape).toBeUndefined();
+      expect(computeSandboxSizeOf(session.state)).toBe("standard");
+      const serialized = await client.serializeSessionState(session.state);
+      expect("sandboxSize" in serialized).toBe(false);
+      expect(control.boxes.size).toBe(1);
+    });
+
+    test("the provider falls back to the standard shape with a longer large disk", () => {
+      const settings = testSettings({
+        sandboxBackend: "compute",
+        computeApiUrl: "http://compute.test:8080",
+        computeApiKey: "k",
+        computeVcpus: 4,
+        computeMemoryMib: 8192,
+        computeDiskMib: 20_480,
+        computeLargeVcpus: 8,
+        computeLargeMemoryMib: 16_384,
+        computeLargeDiskMib: 40_960,
+        sandboxSize: "large",
+      });
+      const built = computeProvider.build({ settings, environment: {} } as never) as unknown as {
+        options: { vcpus: number; diskMib?: number; standardShape?: Record<string, unknown> };
+      };
+      expect(built.options).toMatchObject({ vcpus: 8, diskMib: 40_960 });
+      expect(built.options.standardShape).toMatchObject({
+        vcpus: 4,
+        memoryMib: 8192,
+        diskMib: 40_960,
+      });
+      // A standard box has no fallback, and keeps the standard disk.
+      const plain = computeProvider.build({
+        settings: { ...settings, sandboxSize: "standard" },
+        environment: {},
+      } as never) as unknown as { options: { diskMib?: number; standardShape?: unknown } };
+      expect(plain.options.diskMib).toBe(20_480);
+      expect(plain.options.standardShape).toBeUndefined();
+    });
+
+    test("a large shape the control service refuses falls back to the standard shape", async () => {
+      const { control, client } = setup({ shape: large, standardShape: standard });
+      control.refuseCreate = "memory_mib is more than a host has";
+      const session = await client.create(undefined, { opengeniCreateIdentity: identity });
+      expect(createBodies(control).map((body) => body.memory_mib)).toEqual([16_384, 8192]);
+      expect(computeSandboxSizeOf(session.state)).toBe("standard");
+    });
+
+    test("a standard create never retries at another shape", async () => {
+      const { control, client } = setup({ shape: standard });
+      control.refuseCreate = "memory_mib is more than a host has";
+      await expect(
+        client.create(undefined, { opengeniCreateIdentity: identity }),
+      ).rejects.toBeInstanceOf(ComputeControlError);
+      expect(createBodies(control)).toHaveLength(1);
+    });
+
+    test("only a large compute box is billed as large", () => {
+      const settings = testSettings({
+        computeVcpus: 4,
+        computeMemoryMib: 8192,
+        computeLargeVcpus: 8,
+        computeLargeMemoryMib: 16_384,
+      });
+      expect(
+        establishedSandboxSizeBilling(settings, {
+          backendId: "compute",
+          sessionState: { sandboxSize: "large" },
+          session: {},
+        }),
+      ).toEqual({ size: "large", warmRateFactor: 2 });
+      // Priced from the box's recorded shape: switching the large size off, or
+      // changing it, while a large box runs keeps that box's factor.
+      const off = testSettings({ computeVcpus: 4, computeMemoryMib: 8192 });
+      const recorded = {
+        backendId: "compute",
+        sessionState: { sandboxSize: "large", sandboxShape: { vcpus: 8, memoryMib: 16_384 } },
+        session: {},
+      } as const;
+      expect(establishedSandboxSizeBilling(off, recorded)).toEqual({
+        size: "large",
+        warmRateFactor: 2,
+      });
+      expect(
+        establishedSandboxSizeBilling(
+          { ...settings, computeLargeVcpus: 16, computeLargeMemoryMib: 32_768 },
+          recorded,
+        ),
+      ).toEqual({ size: "large", warmRateFactor: 2 });
+      expect(
+        establishedSandboxSizeBilling(settings, {
+          backendId: "compute",
+          sessionState: {},
+          session: { state: {} },
+        }),
+      ).toEqual({ size: "standard", warmRateFactor: 1 });
+      expect(
+        establishedSandboxSizeBilling(settings, {
+          backendId: "modal",
+          sessionState: { sandboxSize: "large" },
+          session: {},
+        }),
+      ).toEqual({ size: "standard", warmRateFactor: 1 });
+    });
   });
 
   test("create makes the enrollment, names the agent in the init and waits for it", async () => {

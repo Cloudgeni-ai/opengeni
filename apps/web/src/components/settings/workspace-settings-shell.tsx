@@ -46,6 +46,7 @@ function isSubPage(section: WorkspaceSettingsSection, search: Record<string, unk
   if (section === "access") return Boolean(search.view);
   if (section === "general") return search.view === "agent-defaults" || search.view === "meetings";
   if (section === "developer") return Boolean(search.view || search.webhook);
+  if (section === "cloud") return Boolean(search.cloud);
   return false;
 }
 

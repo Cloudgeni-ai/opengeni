@@ -192,6 +192,20 @@ describe("schedule templates", () => {
         daysOfWeek: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
       }),
     );
+    expect(request).not.toHaveProperty("runAs");
+    // Runs as: The workspace reaches the request only when chosen.
+    expect(
+      createRequestFromDraft(
+        { ...draft, runAs: "workspace" },
+        { now: NOW, learningScope: "workspace" },
+      ),
+    ).toMatchObject({ runAs: "workspace" });
+    expect(
+      createRequestFromDraft(
+        { ...draft, runAs: "creator" },
+        { now: NOW, learningScope: "workspace" },
+      ),
+    ).not.toHaveProperty("runAs");
   });
 });
 

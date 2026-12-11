@@ -61,6 +61,8 @@ export function SessionWorkspace(props: {
   /** The landing tab id (the app defaults to its Run tab). */
   initialTab?: string | undefined;
   openTabRequest?: { tab: string; requestId: number } | null | undefined;
+  /** One tool at a time from a list (the calm workbench); see `SandboxWorkspace`. */
+  launcher?: boolean | undefined;
   collapsed: boolean;
   onCollapsedChange: (collapsed: boolean) => void;
   mobileLeadingControl?: ReactNode | undefined;
@@ -152,6 +154,7 @@ export function SessionWorkspace(props: {
       onActiveTabChange={rememberActiveTab}
       onStripEmptied={forgetActiveTab}
       openTabRequest={props.openTabRequest}
+      {...(props.launcher ? { launcher: true } : {})}
       {...(props.pullRequest ? { pullRequest: props.pullRequest } : {})}
       {...(props.onOpenPullRequest ? { onOpenPullRequest: props.onOpenPullRequest } : {})}
       initialFilePath={navigation.filePath}

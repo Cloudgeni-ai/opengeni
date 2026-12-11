@@ -84,13 +84,8 @@ describe("unified session tool picker", () => {
       await act(async () => {
         await import("./components/session-connectors-menu-body");
       });
-      const customize = container.querySelector<HTMLButtonElement>(
-        'button[role="switch"][aria-label="Customize connectors"]',
-      )!;
-      expect(container.querySelector('button[role="switch"][aria-label="Linear"]')).toBeNull();
-      // The read-only state is spoken text, not an aria-label on a plain span.
-      expect(container.textContent).toContain("Linear, off for this session");
-      await act(async () => customize.click());
+      // Every connector is a switch; no separate Customize step.
+      expect(container.querySelector('[aria-label="Customize connectors"]')).toBeNull();
       const linear = container.querySelector<HTMLButtonElement>(
         'button[role="switch"][aria-label="Linear"]',
       )!;
@@ -102,9 +97,8 @@ describe("unified session tool picker", () => {
       expect(latest.mcpServerIds.has("linear")).toBe(false);
       expect(latest.mcpServerIds.has("files")).toBe(true);
       expect([...latest.firstPartyToolIds]).toEqual(["session_get"]);
-      expect(
-        container.querySelectorAll('button[role="switch"][aria-label="Customize connectors"]'),
-      ).toHaveLength(1);
+      // Turning one customized the chat; "Use workspace defaults" goes back.
+      expect(container.querySelector('[aria-label="Use workspace defaults"]')).not.toBeNull();
     } finally {
       await act(async () => root.unmount());
       container.remove();

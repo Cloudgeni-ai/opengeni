@@ -41,6 +41,17 @@ describe("composer trailing action", () => {
     expect(composerTrailingMode({ ...idle, paused: true })).toBe("resume");
     expect(composerTrailingMode({ ...idle, running: true, canPause: false })).toBe("call");
   });
+
+  test("while it runs, the one trailing button is Stop until the person types, then Send", () => {
+    const running = { ...idle, running: true, canStop: true };
+    expect(composerTrailingMode(running)).toBe("stop");
+    // Typing makes it Send (the message queues); clearing brings Stop back.
+    expect(composerTrailingMode({ ...running, value: "also this" })).toBe("send");
+    expect(composerTrailingMode({ ...running, value: "" })).toBe("stop");
+    // Stop never pauses, and a pause applied elsewhere still offers Resume.
+    expect(composerTrailingMode({ ...running, canPause: false })).toBe("stop");
+    expect(composerTrailingMode({ ...running, paused: true })).toBe("resume");
+  });
 });
 
 describe("composer alternate send", () => {

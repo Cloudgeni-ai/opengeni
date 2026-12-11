@@ -611,7 +611,19 @@ to hosts that offer them; other pools' teams reach none.
   leader's drain, so a new leader goes on with it, and when it took a
   host back as too slow, so a new leader leaves that host be too. With
   the chart, `computeControl.scaling.shrinkAfterSeconds` sets
-  `--scale-shrink-after-s`. A host of the group
+  `--scale-shrink-after-s`. By default the group has more spare than it
+  needs when, with one host gone, it still keeps a whole new host's worth
+  beyond its target, which two hosts no larger than a new one never have
+  while any spare is kept, so such a group never shrinks below two (set
+  `--scale-min=2` to keep two hosts whatever their sizes). With
+  `--scale-shrink-to-target`
+  (`computeControl.scaling.shrinkToTarget: true`) it shrinks as soon as
+  the hosts left would keep the target after budgeting one more sandbox
+  of the largest size per host left (a margin for the group, not room
+  kept on each host), so it can reach `--scale-min=1`; the group a
+  shrink leaves never grows at once, and growing is unchanged.
+  Either way, memory
+  idle sandboxes hold counts as spare. A host of the group
   that you drain yourself (or drain again while the leader drains it)
   is yours: the leader removes it only with
   `--scale-adopt-drained-after-s` set (off by default). The leader logs
@@ -793,6 +805,21 @@ to hosts that offer them; other pools' teams reach none.
   awake is refused as `busy` unless the body has `"awake": true`; one
   woken again each time it is handed off answers `unavailable`, and
   asking again is safe.
+- **Growing a disk where it runs.** `POST /v1/sandboxes/<id>/grow-disk`
+  with `{"disk_mib"}` makes the disk at least that long without handing
+  the sandbox off (ADR 49): its host books and lengthens the disk, tells
+  a running VM, and the guest grows its file system live; a sleeping
+  sandbox wakes on the longer disk, and one with no owner takes it at
+  its next wake. A host busy with a step for it answers `409 busy`; one
+  whose disk fits the length only after disk relief frees idle copies
+  or caches waits for that within the request; one whose disk cannot
+  take the length answers `503 no_capacity`, and a host from
+  before this `503 unavailable`; nothing moves, and asking again later is
+  safe. Opengeni asks for about 8 GiB more whenever a sandbox's agent reports
+  under 2 GiB free, up to `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` (32768
+  MiB by default; `0` turns it off). Grown disks show in
+  `opengeni_compute_disk_growth_total{outcome}` on the API and
+  `grow_disk` in the hosts' request metrics.
 - **Removing a host.** Drain it to zero, then delete the machine (on GCP,
   `gcloud compute instance-groups managed delete-instances` so the group
   does not replace it). Never delete a host that still owns sandboxes: the
@@ -1132,7 +1159,9 @@ before users move to compute from Modal:
   alone), so a host of many large, mostly empty disks fits fewer sandboxes
   than its free space suggests. Writes outside the agent (logs, other
   programs on the volume) are not booked: keep `--disk-reserve-mib` above
-  them and alert on free space early, for example below 20 %.
+  them and above 3% of the disk, where `OpenGeniComputeHostDiskLow` judges
+  raw available space (below). Available space alone is not a shortage:
+  relief keeps the disk full of cache.
   A sleeping sandbox's disk holds little more than its files use: the guest
   trims its file system's free runs of 1 MiB or more before every pause, so
   space it freed comes back to the volume
@@ -1368,8 +1397,15 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   `OpenGeniComputeNoCapacity` still alerts on sustained actual fleet refusals;
   host alarms and unhealthy-sandbox alerts remain.
   `compute_fleet_host_disk_available_bytes` measures the state filesystem's
-  available bytes before bookings and reserve. `OpenGeniComputeHostDiskLow`
-  alerts when this falls below 10% of that filesystem for 15 minutes.
+  available bytes before bookings and reserve. Hosts keep idle copies,
+  templates and images as cache and free them on demand (disk relief,
+  below), so a disk full of cache is not low. `OpenGeniComputeHostDiskLow`
+  alerts after 15 minutes with available plus reclaimable under 10% of
+  the filesystem (a host that reports no reclaimable bytes counts none), or
+  available alone under 3%, below the default 5% reserve: relief is not
+  keeping up, or unbooked writes eat the reserve. Then check the host's
+  `compute.disk.freed` events and what relief cannot free (awake sandboxes,
+  copies saved only on the host); don't delete its cache by hand.
   Monitor any separate backing filesystem independently: this reading covers
   the state volume only.
   Total filesystem size is part of the host description sampled at agent

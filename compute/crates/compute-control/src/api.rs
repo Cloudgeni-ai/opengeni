@@ -24,6 +24,13 @@
 //!   from its disk there, ending its running programs. A host from before
 //!   that hands it off as a resize does, even awake. A host busy with it,
 //!   as one handing it off, is answered `409 busy` with why.
+//! - `POST /v1/sandboxes/{id}/grow-disk` with `{"disk_mib": N}` makes its
+//!   disk at least that long where it is, running or asleep, keeping
+//!   everything in it running: its guest grows its file system as it runs
+//!   (ADR 49). Nothing is moved: a host busy with it is answered `409
+//!   busy`, one whose disk has no room for it `503 no_capacity`, and one
+//!   from before this `503 unavailable`; ask again later. A disk already
+//!   that long is left as it is.
 //! - `GET /v1/sandboxes/{id}/connect/{port}` with `Upgrade: compute-stream`
 //!   turns the connection into a byte stream to the guest port.
 //! - `POST /v1/sandboxes/{id}/templates`, `GET /v1/templates` and `GET` and
@@ -420,6 +427,14 @@ pub struct ResizeBody {
     pub awake: bool,
 }
 
+/// A disk growth where the sandbox is.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrowDiskBody {
+    /// The least length its disk is to have, in MiB.
+    pub disk_mib: u32,
+}
+
 /// A drain.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -473,6 +488,7 @@ async fn create<S: Store>(
     let init = body.init.clone();
     let config = SandboxConfig {
         disk_mib: body.disk_mib,
+        scratch_disk: false,
         reach: Vec::new(),
         vcpus: body.vcpus,
         memory_mib: body.memory_mib,
@@ -706,6 +722,20 @@ async fn restart<S: Store>(
     Ok(Json(SandboxView::of(service, row)))
 }
 
+async fn grow_disk<S: Store>(
+    State(api): State<Api<S>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<GrowDiskBody>,
+) -> Result<Json<SandboxView>, ApiError> {
+    let team = api.team(&headers).await?;
+    let service = &api.0.service;
+    let row = service
+        .grow_disk(&team, parse_id(&id)?, body.disk_mib)
+        .await?;
+    Ok(Json(SandboxView::of(service, row)))
+}
+
 async fn connect<S: Store>(
     State(api): State<Api<S>>,
     Path((id, port)): Path<(String, u32)>,
@@ -854,6 +884,7 @@ pub fn router<S: Store>(
         .route("/v1/sandboxes/{id}/move", post(move_to::<S>))
         .route("/v1/sandboxes/{id}/resize", post(resize::<S>))
         .route("/v1/sandboxes/{id}/restart", post(restart::<S>))
+        .route("/v1/sandboxes/{id}/grow-disk", post(grow_disk::<S>))
         .route("/v1/sandboxes/{id}/connect/{port}", get(connect::<S>))
         .route(
             "/v1/sandboxes/{id}/templates",

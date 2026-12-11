@@ -36,6 +36,13 @@ export type UseSessionReadAcknowledgementInput = {
    * a phone the screen is focused and the app in the foreground.
    */
   active: boolean;
+  /**
+   * The newest event sequence the person has actually seen, when the host
+   * knows it (a phone timeline scrolled up to older messages): nothing newer
+   * is acknowledged, so a reply that arrives off screen stays unread.
+   * Omitted: everything delivered while `active`.
+   */
+  seenThrough?: number | undefined;
 };
 
 /** Delay before the single retry of a transient failure. */
@@ -65,11 +72,14 @@ function isPermanentRejection(error: unknown): boolean {
  * acknowledgement for that session until the component remounts.
  */
 export function useSessionReadAcknowledgement(input: UseSessionReadAcknowledgementInput): void {
-  const { client, workspaceId, sessionId, events, active } = input;
+  const { client, workspaceId, sessionId, events, active, seenThrough } = input;
   const session =
     input.session && (input.session.id ?? sessionId) === sessionId ? input.session : null;
   const attentionThrough = useMemo(() => sessionAttentionReadThroughSequence(events), [events]);
-  const { readThrough, unread } = readAcknowledgementFrontier(session, attentionThrough);
+  const frontier = readAcknowledgementFrontier(session, attentionThrough);
+  const unread = frontier.unread;
+  const readThrough =
+    seenThrough === undefined ? frontier.readThrough : Math.min(frontier.readThrough, seenThrough);
   const hasSession = session !== null;
   /** The frontier currently being acknowledged or already acknowledged. */
   const receipt = useRef<string | null>(null);

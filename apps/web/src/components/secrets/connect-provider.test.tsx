@@ -154,6 +154,31 @@ describe("Keeper setup that saved its device but didn't finish", () => {
 });
 
 describe("Bitwarden setup refusals", () => {
+  test("a cloud secret store never offers a personal connection that can't succeed", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <ConnectProviderPage
+            provider="awssecretsmanager"
+            owners={["user"]}
+            organizationName="Acme"
+            onClose={() => undefined}
+            actions={{} as Actions}
+          />
+        </TooltipProvider>,
+      ),
+    );
+    await flush();
+    expect(container.querySelector('input[name="stores"]')).toBeNull();
+    expect(button("Connect")).toBeUndefined();
+    expect(container.textContent).toContain("manages the workspace's secrets");
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
   async function submitBitwarden(error: OpenGeniApiError) {
     const sent: unknown[] = [];
     const container = document.createElement("div");

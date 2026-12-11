@@ -517,6 +517,12 @@ const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   // Refused realtime negotiations (apps/api codex-realtime.ts): the provider's
   // HTTP status for the failed request.
   "providerStatus",
+  // Model requests that ended without a response (worker "model request did
+  // not complete"): how many stream events arrived, how many were model
+  // output, and milliseconds since the last output. Counts only.
+  "streamEvents",
+  "streamProgressEvents",
+  "msSinceProgress",
 ]);
 
 /** Opaque correlation fields require both a reviewed name and a closed value
@@ -612,6 +618,12 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   // provider error fields, and the provider call parameters with their source.
   // Never a provider response body, credential, account or request content.
   ["realtimeStage", /^(?:request|config|call)$/],
+  // Model requests that ended without a response: the closed timeout class,
+  // the closed transport label, and the provider protocol's last stream event
+  // type name (for example `response.output_item.added`). Never event data.
+  ["timeoutClass", /^(?:connect|headers|idle_stream|progress_stream|whole_request)$/],
+  ["transport", /^(?:http|websocket_new|websocket_reused|websocket_incremental)$/],
+  ["lastStreamEventType", /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$|^\[DONE\]$/],
   [
     "realtimeSetupPhase",
     /^(?:owner|candidates|lease|history|token|config|fence|provider_call|release)$/,
@@ -964,14 +976,70 @@ export const FULL_HEAP_WALK_DEFAULT_METRICS = [
   "nodejs_heap_space_size_available_bytes",
 ] as const;
 
-export function dropFullHeapWalkMetrics(
+/**
+ * Default metrics Bun cannot measure. Bun implements
+ * `process._getActiveHandles()`, `process._getActiveRequests()` and
+ * `process.getActiveResourcesInfo()` as empty lists, so the handle, request
+ * and resource gauges read a constant 0 however many sockets, timers and
+ * requests are live, and `process.memoryUsage().heapTotal`, which the heap
+ * total gauge reads, is about a megabyte while the heap holds hundreds. A
+ * constant that looks like a measurement is worse than no series. The real
+ * heap stays available from `nodejs_heap_size_used_bytes`.
+ */
+export const BUN_UNMEASURED_DEFAULT_METRICS = [
+  "nodejs_active_handles",
+  "nodejs_active_handles_total",
+  "nodejs_active_requests",
+  "nodejs_active_requests_total",
+  "nodejs_active_resources",
+  "nodejs_active_resources_total",
+  "nodejs_heap_size_total_bytes",
+] as const;
+
+/**
+ * The default heap series kept on Bun. prom-client sets them only from the
+ * `collect` of `nodejs_heap_size_total_bytes`, so once that gauge is dropped
+ * they would read their initial 0 forever; each is replaced by a gauge of the
+ * same name and help that reads its own value.
+ */
+const KEPT_DEFAULT_HEAP_SERIES = [
+  {
+    name: "nodejs_heap_size_used_bytes",
+    help: "Process heap size used from Node.js in bytes.",
+    read: (usage: NodeJS.MemoryUsage) => usage.heapUsed,
+  },
+  {
+    name: "nodejs_external_memory_bytes",
+    help: "Node.js external memory size in bytes.",
+    read: (usage: NodeJS.MemoryUsage) => usage.external,
+  },
+] as const;
+
+/** Remove the default metrics that are costly or meaningless on Bun. */
+export function dropBunUnsuitableDefaultMetrics(
   registry: Registry,
   prefix: string,
   runtime: { bun?: string | undefined } = process.versions,
 ): void {
   if (!runtime.bun) return;
-  for (const name of FULL_HEAP_WALK_DEFAULT_METRICS) {
+  for (const name of [...FULL_HEAP_WALK_DEFAULT_METRICS, ...BUN_UNMEASURED_DEFAULT_METRICS]) {
     registry.removeSingleMetric(`${prefix}${name}`);
+  }
+  for (const { name, help, read } of KEPT_DEFAULT_HEAP_SERIES) {
+    const fullName = `${prefix}${name}`;
+    if (!registry.getSingleMetric(fullName)) continue;
+    registry.removeSingleMetric(fullName);
+    registry.registerMetric(
+      new Gauge({
+        name: fullName,
+        help,
+        registers: [],
+        collect() {
+          const value = read(process.memoryUsage());
+          if (Number.isFinite(value)) this.set(value);
+        },
+      }),
+    );
   }
 }
 
@@ -1040,7 +1108,7 @@ export class Observability {
     });
     if (settings.observabilityMetricsEnabled) {
       collectDefaultMetrics({ register: this.registry, prefix: "opengeni_" });
-      dropFullHeapWalkMetrics(this.registry, "opengeni_");
+      dropBunUnsuitableDefaultMetrics(this.registry, "opengeni_");
       this.setGauge({
         name: "opengeni_build_info",
         help: "Opengeni build information.",
@@ -1947,6 +2015,9 @@ function boundedMetricEnum(allowed: ReadonlySet<string>, value: string): string 
 
 const WORKFLOW_WAKE_ADMISSION_BLOCKERS = new Set([
   "pending_agent_steer",
+  "pending_approval_response",
+  "pending_compaction",
+  "pending_goal_continuation",
   "pending_prompt_turn",
   "pending_quiescence",
   "pending_machine_input",
@@ -2488,14 +2559,18 @@ const MANAGED_EMAIL_KINDS = new Set([
 ]);
 const MANAGED_EMAIL_ERROR_CLASS_PATTERN = /^[a-z0-9_-]{1,64}$/;
 const MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+// The SMTP transport's own Message-ID: a digest of the delivery key at the
+// deployment's sender domain, never a recipient or provider-supplied value.
+const MANAGED_EMAIL_MESSAGE_ID_PATTERN = /^<og\.[0-9a-f]{40}@[a-z0-9.-]{1,253}>$/;
 const MANAGED_EMAIL_SENDER_DOMAIN_PATTERN =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "ManagedEmailDeliveryError") return {};
   // The delivery's bounded outcome, the provider's identifier-shaped error name
-  // (its HTTP status travels as `status`) and the deployment's own sender
-  // domain. Recipients, bodies, links and provider message text never cross.
+  // (its HTTP status or SMTP reply code travels as `status`), the deployment's
+  // own sender domain and the SMTP transport's own digest-shaped Message-ID.
+  // Recipients, bodies, links and provider message text never cross.
   const {
     deliveryOutcome,
     deliveryErrorClass,
@@ -2503,6 +2578,7 @@ function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes)
     emailProvider,
     providerErrorName,
     senderDomain,
+    emailMessageId,
     builtInSender,
   } = attributes;
   return {
@@ -2514,7 +2590,10 @@ function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes)
       ? { deliveryErrorClass }
       : {}),
     ...(typeof emailKind === "string" && MANAGED_EMAIL_KINDS.has(emailKind) ? { emailKind } : {}),
-    ...(emailProvider === "resend" || emailProvider === "ses" || emailProvider === "none"
+    ...(emailProvider === "resend" ||
+    emailProvider === "ses" ||
+    emailProvider === "smtp" ||
+    emailProvider === "none"
       ? { emailProvider }
       : {}),
     ...(typeof providerErrorName === "string" &&
@@ -2523,6 +2602,9 @@ function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes)
       : {}),
     ...(typeof senderDomain === "string" && MANAGED_EMAIL_SENDER_DOMAIN_PATTERN.test(senderDomain)
       ? { senderDomain }
+      : {}),
+    ...(typeof emailMessageId === "string" && MANAGED_EMAIL_MESSAGE_ID_PATTERN.test(emailMessageId)
+      ? { emailMessageId }
       : {}),
     ...(typeof builtInSender === "boolean" ? { builtInSender } : {}),
   };

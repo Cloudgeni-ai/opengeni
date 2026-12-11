@@ -34,6 +34,8 @@ import {
   deploymentSandboxBackend,
   hostSandboxBackendRefused,
   parseExposedPorts,
+  sandboxShapeWarmRateFactor,
+  sandboxSizeWarmRateFactor,
 } from "@opengeni/config";
 export type { WorkspaceArchiveSpool, VerifiedHostWorkspaceArchive } from "./archive-spool";
 export {
@@ -147,7 +149,11 @@ import { normalizeProtocolJsonValue } from "../protocol-json";
 import { sandboxCommandExitCode, sandboxCommandStillRunning } from "./command-result";
 import { parseExecBannerSessionId } from "./exec-banner";
 import type { ExposedPortEndpoint } from "./stream-port";
-import type { ComputeCreateIdentity } from "./compute/session";
+import {
+  computeSandboxShapeOf,
+  computeSandboxSizeOf,
+  type ComputeCreateIdentity,
+} from "./compute/session";
 import { errorMessage, isRecord } from "@opengeni/contracts/values";
 
 // Re-export the config-owned environment/port helpers from the leaf so the
@@ -259,6 +265,8 @@ export {
 export {
   ensureModalRegistryImage,
   deleteModalCheckpointSnapshot,
+  MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
+  ModalCheckpointBindingFencedError,
   inspectModalSandboxLifecycle,
   isModalTaskExecStartPreDispatchUnavailableError,
   isModalCommandStartOutcomeUnknownError,
@@ -403,6 +411,7 @@ export {
   BrowserControlUnsupportedError,
   ComputerFrameEvidenceMismatchError,
   decodeComputerControlFrameMetadataHeader,
+  isMissingBrowserControllerSession,
   provisionBrowserControlClient,
   validateComputerControlFrameEvidence,
   type BrowserControlPlacementSession,
@@ -436,6 +445,7 @@ export {
 // workspace/manifest and is activated atomically per session generation.
 export {
   RunCredentialValidationError,
+  RUN_CREDENTIAL_FILES_DIRECTORY,
   normalizeRunCredentialsResolution,
   runCredentialRoot,
   runCredentialPointerFile,
@@ -499,6 +509,13 @@ export {
   type CredentialEnvironment,
   type CredentialEnvironmentResult,
 } from "./credential-profile-delivery";
+export { mergeGitConfigEnvironment } from "./git-config-environment";
+export {
+  GITHUB_GATEWAY_REQUEST_ENV,
+  githubGatewayRequestEnvironment,
+  takeGitHubGatewayRequest,
+  type GitHubGatewayRequest,
+} from "./selfhosted/github-gateway";
 
 // Attempt-specific Codemode token routing. The manifest retains one stable
 // legacy pointer for warm-box env parity; every command selects the hashed
@@ -784,9 +801,11 @@ export {
   ComputeSandboxSession,
   ComputeWakeGate,
   ComputeWakingControlRpc,
+  computeSandboxSizeOf,
   deleteComputeBox,
   wakeComputeSandboxOnNoResponders,
   type ComputeCreateIdentity,
+  type ComputeCreateShape,
   type ComputeSessionState,
   type ComputeTurnDeps,
   type UnresponsiveComputeMachine,
@@ -1496,6 +1515,32 @@ export type EstablishedSandboxSession = {
   /** Exact durable archive revision verified byte-for-byte after hydration. */
   restoredArchive?: WorkspaceArchiveDescriptor;
 };
+
+/** The size of the box a spawner established, and how its warm time is
+ * metered and priced: a large compute box counts as `warmRateFactor` standard
+ * boxes, from the shape it was created with (so it keeps its factor if the
+ * large size is switched off while it runs). Every other box, including a
+ * large request that fell back, is standard. */
+export function establishedSandboxSizeBilling(
+  settings: Parameters<typeof sandboxShapeWarmRateFactor>[0],
+  established: Pick<EstablishedSandboxSession, "backendId" | "sessionState" | "session">,
+): { size: "standard" | "large"; warmRateFactor: number } {
+  if (established.backendId !== "compute") return { size: "standard", warmRateFactor: 1 };
+  const states = [
+    established.sessionState,
+    (established.session as { state?: unknown } | null)?.state,
+  ];
+  if (!states.some((state) => computeSandboxSizeOf(state) === "large")) {
+    return { size: "standard", warmRateFactor: 1 };
+  }
+  const shape = states.map(computeSandboxShapeOf).find((found) => found !== null) ?? null;
+  return {
+    size: "large",
+    warmRateFactor: shape
+      ? sandboxShapeWarmRateFactor(settings, shape)
+      : sandboxSizeWarmRateFactor(settings),
+  };
+}
 
 /**
  * Terminate an SDK-managed provider session through the declared sandbox
@@ -2320,15 +2365,17 @@ async function establishAdmittedSandboxSession(
 
   // The manifest the box is CREATED with. Its `environment` must equal the
   // environment the agent declares for this run (buildManifest's `environment`),
-  // because the SDK injects this box NON-OWNED and then applies the agent's
-  // manifest as a provided-session delta — `applyManifestToProvidedSession`
-  // throws on ANY environment delta (validateNoEnvironmentDelta). The client's
+  // because the SDK injects this box NON-OWNED and a live box keeps the
+  // environment it was created with (the SDK never applies an environment delta
+  // to a provided session; Opengeni's agents-core patch keeps the live one
+  // instead of refusing the run), so the agent's manifest describes the box only
+  // when they match. Lazy directory recording also needs them equal. The client's
   // constructor `env` materializes the RUNTIME env but does NOT populate
   // `manifest.environment` (a bare create() yields `new Manifest()` with an empty
   // environment), so the manifest env must be set here explicitly. `root` is left
   // to default to "/workspace" to match buildManifest's declared root (the
   // root-delta guard). The caller threads `opts.environment` = the SAME object
-  // passed to runtime.buildAgent, so current==target and the delta is empty.
+  // passed to runtime.buildAgent, so current==target.
   const createManifest = { environment };
 
   // The serialized provider state the box was last persisted as. The envelope

@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
-import { attachedBrowserViewer } from "../attached-browser-viewer";
+import { attachedBrowserUnavailableError, attachedBrowserViewer } from "../attached-browser-viewer";
 import { computerCursorIdentity } from "./computer-cursor-identity";
 import {
   assertEphemeralBrowserCreateEnabled,
@@ -215,6 +215,7 @@ import {
   exposedPortEndpointFromUrl,
   buildSelfhostedBackendSession,
   ensureDisplayStack,
+  isMissingBrowserControllerSession,
   mintStreamToken,
   NatsControlRpc,
   NatsOpStreamTransport,
@@ -4143,12 +4144,12 @@ export function registerBrowserSessionRoutes(
       });
       if (device.state !== "connected") {
         unavailable("disconnected");
-        throw new BrowserSessionStateError("Attached browser is disconnected");
+        throw attachedBrowserUnavailableError("disconnected");
       }
       const enrollment = await getLiveEnrollmentConnection(deps.db, viewer, device.enrollmentId);
       if (!enrollment || enrollment.status !== "active" || !enrollment.connectionInstanceId) {
         unavailable("machine_unavailable");
-        throw new BrowserSessionStateError("Attached browser machine is unavailable");
+        throw attachedBrowserUnavailableError("machine_unavailable");
       }
       if (!enrollment.workspaceRoot) {
         unavailable("no_workspace_root");
@@ -6398,16 +6399,6 @@ function isDefiniteBrowserControllerFailure(error: unknown): boolean {
     error instanceof BrowserControlRequestError &&
     !error.error.retryable &&
     error.error.code !== "outcome_unknown"
-  );
-}
-
-function isMissingBrowserControllerSession(error: unknown): boolean {
-  if (!(error instanceof BrowserControlRequestError)) return false;
-  if (error.status === 401 && error.error.code === "permission_denied") return true;
-  return (
-    error.status === 404 &&
-    error.error.code === "resource_not_found" &&
-    ["browser session not found", "browser session is not active"].includes(error.error.message)
   );
 }
 

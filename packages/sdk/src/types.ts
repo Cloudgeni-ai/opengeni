@@ -1223,6 +1223,14 @@ export type ConnectionMetadata = {
    */
   label?: string | null | undefined;
   /**
+   * Who this connection is signed in as: the account's email or name (and its
+   * team or workspace, where one is named), read from the connection's
+   * metadata: sign-ins record it from the provider, and connections created
+   * through the API carry what their creator supplied. Null when no user is
+   * named. Display only, not proof of identity. Absent from older servers.
+   */
+  accountLabel?: string | null | undefined;
+  /**
    * Whether this OAuth MCP account can be told apart from another account of
    * the same service: `verified` (its account is known), `reconnect` (sign in
    * again once before adding another), or `single` (the service doesn't say
@@ -1780,6 +1788,18 @@ export type ConnectionResponse = {
 
 export type ListConnectionsResponse = {
   connections: ConnectionMetadata[];
+};
+
+/**
+ * How many things in a workspace need the reading person, each counting only
+ * what they may fix: `connections` whose sign-in stopped working (their own,
+ * plus shared ones when they manage connections), and `automations` they can
+ * act on that paused themselves, were flagged for failing, or whose newest run
+ * failed. Tolerate new keys.
+ */
+export type WorkspaceAttentionCounts = {
+  connections: number;
+  automations: number;
 };
 
 export type ConnectionOwnership = "workspace" | "personal";
@@ -2445,6 +2465,12 @@ export type Session = {
    */
   requiresActionSince?: string | null | undefined;
   /**
+   * Only on rows of a `scheduledRuns: "group"` page: this row stands for
+   * `count` runs of its automation (itself included) that match the page and
+   * the caller's access. `truncated` makes `count` a lower bound.
+   */
+  scheduledRuns?: { count: number; truncated?: true | undefined } | undefined;
+  /**
    * When the agent started waiting on a still-open connection card (connect,
    * reconnect or more access) in this chat; null or absent when none is open.
    * While the session is idle it needs the person, as an approval does.
@@ -2517,6 +2543,7 @@ export type SessionListEntry = Pick<
   | "archiveVersion"
   | "treeStats"
   | "requiresActionSince"
+  | "scheduledRuns"
   | "awaitingConnectionSince"
   | "admissionBlock"
   | "createdAt"
@@ -2524,6 +2551,11 @@ export type SessionListEntry = Pick<
 > & {
   displayTitle: string;
   renameSeed: string;
+  /**
+   * The automation named in `metadata.scheduledTaskId`. On a
+   * `scheduledRuns: "group"` page, set only for chats the scheduler started
+   * for that automation (its runs); null for any other chat.
+   */
   scheduledTaskId: string | null;
   siteOrigin: { siteId: string; title: string } | null;
   /**
@@ -2631,6 +2663,13 @@ export type SessionListResponse<S extends ChatSession = Session> = {
   siteGroups?: SiteConversationGroup[];
   /** True when Site rows beyond the server bound were omitted. */
   siteGroupsTruncated?: true;
+  /**
+   * Receipt for `scheduledRuns: "group"`: runs of one automation are one row
+   * and the cursor pages by rows. Absent from older servers, which list every run.
+   */
+  scheduledRuns?: "group";
+  /** Receipt for the `scheduledTaskId` filter; absent from older servers. */
+  scheduledTaskId?: string;
   sessions: S[];
   nextCursor: string | null;
 };
@@ -3344,6 +3383,8 @@ type SessionEventListCommonOptions = {
    * option ignore it and return exact outputs.
    */
   toolOutputs?: "preview";
+  /** Stop this read when the caller stops waiting for it. */
+  signal?: AbortSignal | undefined;
 };
 
 /**
@@ -4108,6 +4149,13 @@ export type ScheduledTaskStatus = "active" | "paused";
 
 export type ScheduledTaskRunMode = "new_session_per_run" | "reusable_session" | "existing_session";
 
+/**
+ * Whose authority a new schedule runs with: `creator` (the person who saves
+ * it owns it, the default) or `workspace` (nobody owns it; its runs use only
+ * workspace connections and secrets).
+ */
+export type ScheduledTaskRunAs = "creator" | "workspace";
+
 export type ScheduledTaskOverlapPolicy = "allow_concurrent" | "skip" | "buffer_one" | "steer";
 
 export type ScheduledTaskDayOfWeek =
@@ -4347,8 +4395,36 @@ export type ScheduledTask = {
   accountPlan?: ScheduledTaskAccountPlan | undefined;
   /** Read-only: why it paused itself, or why its owner was told its runs keep failing. */
   blocker?: ScheduledTaskBlocker | undefined;
+  /**
+   * Read-only: its recent run history. On get, update, pause and resume; on
+   * the list with `include: ["runSummary"]`. Null when it could not be read;
+   * absent when not asked for, and from older servers.
+   */
+  runSummary?: ScheduledTaskRunSummary | null | undefined;
   /** Read-only: its event triggers and event run policy; absent without event triggers. */
   events?: ScheduledTaskEvents | undefined;
+};
+
+/** A run as an automation's run summary names it. */
+export type ScheduledTaskRunSummaryRun = {
+  id: string;
+  status: ScheduledTaskRunStatus;
+  triggerType: ScheduledTaskTriggerType;
+  firedAt: string;
+  completedAt: string | null;
+  /** The run's stable reason code when it failed or was skipped. */
+  error: string | null;
+};
+
+/**
+ * An automation's recent run history: counts over its newest finished runs
+ * (at most 20; success rate is `succeeded / (succeeded + failed)`), its newest
+ * run of any status, and its newest failed run among its recent runs.
+ */
+export type ScheduledTaskRunSummary = {
+  recent: { total: number; succeeded: number; failed: number; skipped: number };
+  lastRun: ScheduledTaskRunSummaryRun | null;
+  lastFailure: ScheduledTaskRunSummaryRun | null;
 };
 
 /**
@@ -4429,12 +4505,32 @@ export type ScheduledTaskAccountPlanAccount = {
 export type ScheduledTaskAccountPlanConnector = {
   id: string;
   name: string;
+  /** The domain it reaches, such as `contoso.crm4.dynamics.com`; never a URL. Absent from older servers. */
+  address?: string | undefined;
+  /**
+   * Whether a run starting now could use it: `ready`, `signed_out` (an account
+   * a run would use stopped working; see `signedOutAccounts`),
+   * `pin_unavailable` (a pinned account is gone) or `not_connected`. Tolerate
+   * new values. Absent from older servers.
+   */
+  state?: "ready" | "signed_out" | "pin_unavailable" | "not_connected" | (string & {}) | undefined;
   /** `default`: the owner's current accounts at each run. `pinned`: only the accounts a person chose. */
   mode: "default" | "pinned";
   /** Accounts a run would use if it started now; empty when none can be used. */
   accounts: ScheduledTaskAccountPlanAccount[];
   /** Pinned accounts that can no longer be used; always empty in `default` mode. */
   unavailablePins: Array<{ connectionId: string }>;
+  /** Accounts a run would use but whose sign-in stopped working. Absent from older servers. */
+  signedOutAccounts?: ScheduledTaskAccountPlanSignedOutAccount[] | undefined;
+};
+
+/** An account a run would use whose sign-in stopped working; signing in again fixes it. */
+export type ScheduledTaskAccountPlanSignedOutAccount = {
+  connectionId: string;
+  label: string;
+  scope: "personal" | "shared";
+  /** `needs_reauth`: someone must sign in again. Readers tolerate new values. */
+  status: "needs_reauth" | (string & {});
 };
 
 /**
@@ -5171,6 +5267,13 @@ export type WorkspaceModelCatalogModel = ClientModel & {
    * every model, and from older servers. Ignores the credit switch.
    */
   organizationAllowed?: boolean | undefined;
+  /**
+   * The older models on the same route this model is a newer version of,
+   * nearest first, as the catalog declares them. A model list that includes
+   * newer models and lists one of them allows this model too. Absent when
+   * none, and from older servers.
+   */
+  newerVersionOf?: string[] | undefined;
   availability: ModelAvailabilityV1;
 };
 
@@ -5423,8 +5526,19 @@ export type ConnectedModelListPricing = {
  * shares, such as an Azure deployment's base model, or an explicit rate.
  */
 export type ConnectedModelListPrice =
-  | { basis: "model"; modelId: string }
+  | {
+      basis: "model";
+      modelId: string;
+      /**
+       * Azure OpenAI deployments only: how the deployment is deployed, which
+       * sets its price. Global Standard is the catalogue rate; Data Zone
+       * Standard costs more; Regional Standard has no verified rate for most
+       * models. Absent means Global Standard.
+       */
+      azureDeployment?: ConnectedModelAzureDeployment | undefined;
+    }
   | { basis: "custom"; pricing: ConnectedModelListPricing };
+export type ConnectedModelAzureDeployment = "global" | "data_zone_us" | "data_zone_eu" | "regional";
 export type OrganizationProviderCustomModel = WorkspaceGatewayCustomModel & {
   /** `chat` or (OpenAI and Azure OpenAI only) `embedding`. */
   kind?: OrganizationCustomModelKind | undefined;
@@ -5593,6 +5707,12 @@ export type WorkspaceModelAccessPolicy = {
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
   /**
+   * Whether a listed model also allows its newer versions on the same route
+   * (`newerVersionOf` on catalog models). Absent from older servers; treat as
+   * false.
+   */
+  includeNewerModels?: boolean | undefined;
+  /**
    * Where the policy comes from: the workspace's own, the organization's
    * default it follows, or no restriction. Absent from older servers.
    */
@@ -5604,6 +5724,7 @@ export type WorkspaceModelAccessPolicy = {
   organization?: {
     allowedProviders: string[] | null;
     allowedModels: string[] | null;
+    includeNewerModels?: boolean | undefined;
   } | null;
   /**
    * The workspace's credit switch (its `allowCreditModels` setting). False
@@ -5628,6 +5749,11 @@ export type OrganizationModelDefaults = {
   sessionDefaults: { model: string; reasoningEffort: ReasoningEffort } | null;
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
+  /**
+   * Whether a listed model also allows its newer versions on the same route.
+   * Absent from older servers; treat as false.
+   */
+  includeNewerModels?: boolean | undefined;
   modelCompactionThresholds: Record<string, number>;
   /** Voice settings by realtime model id, for workspaces without their own. */
   realtimeVoice: Record<string, RealtimeVoiceSettings>;
@@ -5650,6 +5776,8 @@ export type UpdateOrganizationModelDefaultsRequest = {
     | {
         allowedProviders?: string[] | null | undefined;
         allowedModels?: string[] | null;
+        /** Omitted keeps the saved choice. */
+        includeNewerModels?: boolean | undefined;
       }
     | null
     | undefined;
@@ -6046,6 +6174,11 @@ export type GrantSessionAdminAccessRequest = {
 export type UpdateWorkspaceModelAccessPolicyRequest = {
   allowedProviders?: string[] | null | undefined;
   allowedModels?: string[] | null | undefined;
+  /**
+   * True: a listed model also allows its newer versions on the same route.
+   * Omitted keeps the saved choice.
+   */
+  includeNewerModels?: boolean | undefined;
 };
 
 /**
@@ -6590,10 +6723,33 @@ export type ClientConfig = {
   /** Whether people can connect their own computers; absent on older servers. */
   connectedMachines?: boolean | undefined;
   /**
+   * Whether this deployment offers public Skill search and import (skills.sh
+   * and GitHub); false when the operator turned it off, absent on older
+   * servers (available).
+   */
+  publicSkillSources?: boolean | undefined;
+  /**
+   * Whether the API fetches images from other hosts for the console (the image
+   * proxy and sidebar link icons); false when the operator turned it off,
+   * absent on older servers (available).
+   */
+  remoteImageFetch?: boolean | undefined;
+  /**
    * Whether this deployment can export an editable artifact as an Office file;
    * absent on older servers.
    */
   artifactExport?: boolean | undefined;
+  /**
+   * Whether people can search the public MCP registry from Capabilities; false
+   * when the operator turned it off, absent on older servers (available).
+   */
+  mcpRegistryDiscovery?: boolean | undefined;
+  /**
+   * Whether this deployment serves the desktop app downloads and installer at
+   * /desktop; false when the operator turned the release lookup off without
+   * pinning a version, absent on older servers (available).
+   */
+  desktopDownloads?: boolean | undefined;
   /**
    * The Chrome extension people add to connect their own Chrome, and its
    * Chrome Web Store page; absent on older servers (Opengeni Browser).
@@ -6703,6 +6859,12 @@ export type ClientConfig = {
    * the webhook intake and event runs. Omitted by older servers.
    */
   eventTriggers?: { enabled: boolean } | undefined;
+  /**
+   * Present on servers that accept `runAs: "workspace"` when a schedule is
+   * created. Older servers ignore the field and make the person who saves it
+   * the owner, so offer the choice only when this is set.
+   */
+  scheduledTaskRunAsWorkspace?: true | undefined;
   /** Agent configuration rollout and per-capability availability. */
   agentConfig?: ClientAgentConfig | undefined;
   productAccessMode: ProductAccessMode;
@@ -7450,6 +7612,21 @@ export type Workspace = {
   updatedAt: string;
 };
 
+/**
+ * One page of the caller's workspaces, newest first. Pass `nextCursor` back
+ * as `cursor` for the next page; null means there are no more.
+ */
+export type WorkspaceListPage = {
+  workspaces: Workspace[];
+  nextCursor: string | null;
+};
+
+export type WorkspaceListPageOptions = {
+  /** Workspaces per page, 1 to 200; the API's default is 100. */
+  limit?: number;
+  cursor?: string;
+};
+
 export type WorkspaceDefaultExecutionTarget =
   | { kind: "managed" }
   | { kind: "machine"; targetSandboxId: string };
@@ -8030,6 +8207,39 @@ export type InboxItem = {
    * another member's private session: show no session link then.
    */
   sessionAvailable?: boolean;
+  /**
+   * Whether the item waits on the person: a question, an approval, a paused
+   * goal, or a connection card the agent waits on. Absent from older servers;
+   * `inboxEntryNeedsYou(item)` gives the same answer.
+   */
+  needsYou?: boolean;
+  /**
+   * For a note from a schedule: the notes it replaced. Each run's note
+   * replaces the previous runs' (only the current one stays open, counts and
+   * alerts the phone); the earlier ones stay in their chats and are listed
+   * here. Null or absent otherwise.
+   */
+  thread?: InboxItemThread | null;
+};
+
+/** The earlier notes a schedule's current note replaced, newest first (at most 20). */
+export type InboxItemThread = {
+  /** The schedule the notes come from, as `schedule:<task id>`. */
+  key: string;
+  /**
+   * How many notes the thread replaced in all, up to 1000 (1000 means 1000
+   * or more). Every open note of the thread carries the same total: count
+   * it once per thread.
+   */
+  earlierCount: number;
+  earlier: Array<{
+    id: string;
+    title: string;
+    subtitle: string;
+    sessionId: string | null;
+    eventSequence: number | null;
+    createdAt: string;
+  }>;
 };
 
 /** The member an agent notified the person for. */
@@ -8083,6 +8293,13 @@ export type ListInboxResponse = {
   needsYouCount: number;
   /** Open, unsnoozed, unread items of any kind. */
   unreadCount: number;
+  /**
+   * What the open, unsnoozed items and notices ask of the person, counted by
+   * `inboxAttention`: `needsYou` waits on them (read or not), `updates` are
+   * unread notes, replies and notices. Billing notices are not counted.
+   * Absent from older servers.
+   */
+  attention?: { needsYou: number; updates: number };
 };
 
 /** The person's own attention on an item; answering happens in the session. */
@@ -8771,6 +8988,8 @@ export type SessionSystemUpdatePayload =
       waitTurnId: string;
       deadlineAt: string;
       reason: string;
+      /** Present when a person's message was answered after the wait began. */
+      answeredPerson?: { turnId: string; messageAt: string; finishedAt: string } | undefined;
       [key: string]: unknown;
     }
   | {
@@ -9188,6 +9407,14 @@ export type CreateAgentScheduledTaskRequest = {
    * A workspace admin can still pause it. Set once at creation.
    */
   creatorLocked?: boolean | undefined;
+  /**
+   * `workspace` makes a schedule nobody owns: its runs use only workspace
+   * connections and secrets and can't notify anyone, and anyone who can
+   * manage automations may change it. Omitted or `creator`: the person who
+   * saves it owns it. Only a signed-in person (or a key or service) may
+   * choose it. Set once at creation.
+   */
+  runAs?: ScheduledTaskRunAs | undefined;
 };
 
 /** @deprecated Integration Knowledge sync was removed; servers refuse this with 410. It goes in the next SDK major. */
@@ -9216,6 +9443,8 @@ export type CreateSessionScheduledTaskRequest = {
   metadata?: Record<string, unknown> | undefined;
   /** Lock the task to its creator; see the agent-task request. */
   creatorLocked?: boolean | undefined;
+  /** `workspace` makes a schedule nobody owns; see the agent-task request. */
+  runAs?: ScheduledTaskRunAs | undefined;
 };
 
 export type CreateScheduledTaskRequest =
@@ -9755,6 +9984,11 @@ export type FileAccess = {
   whoCanOpen: string;
 };
 
+/** A long text pasted into the composer and sent as a file: its line count. */
+export type PastedTextInfo = {
+  lines: number;
+};
+
 /**
  * An app-shot: a screenshot of another app's window, sent from a desktop app,
  * with the window it shows and the text the window exposed. Stored with the
@@ -9818,6 +10052,8 @@ export type FileAsset = {
   access?: FileAccess | undefined;
   /** A screenshot sent as an app-shot: the window it shows and what it said. */
   appShot?: AppShotCapture | undefined;
+  /** A long text the person pasted, sent as a file: how many lines it had. */
+  pastedText?: PastedTextInfo | undefined;
 };
 
 export type UpdateFileVisibilityRequest = {
@@ -10091,6 +10327,8 @@ export type CreateFileUploadRequest = {
   sha256?: string | undefined;
   /** The upload is an app-shot (images only). */
   appShot?: AppShotCapture | undefined;
+  /** The upload is a long pasted text (text files only), with its line count. */
+  pastedText?: PastedTextInfo | undefined;
 };
 
 export type CreateFileUploadResponse = {
@@ -10159,6 +10397,8 @@ export type UploadFileInput = {
   signal?: AbortSignal | undefined;
   /** The upload is an app-shot (images only): the window it shows and what it said. */
   appShot?: AppShotCapture | undefined;
+  /** The upload is a long pasted text (text files only), with its line count. */
+  pastedText?: PastedTextInfo | undefined;
 };
 
 // --- Documents -------------------------------------------------------------------
@@ -11389,6 +11629,11 @@ export type GitHubAppInfo = {
   appId: string | null;
   clientId: string | null;
   appSlug: string | null;
+  /**
+   * What to write in a pull request or issue comment to mention the GitHub
+   * App ("@opengeni-ai"). Null without a configured App. Older servers omit it.
+   */
+  mentionHandle?: string | null | undefined;
   /** Fresh OAuth-first existing-installation discovery and install entry point. */
   installUrl: string | null;
   /** Compatibility alias for installUrl. */
@@ -11831,6 +12076,10 @@ export type WorkspaceInsightsSnapshot = {
   liveWarm: InsightsLiveWarmLease[];
   floor: InsightsFloorSession[];
   selfhostedEnabled: boolean;
+  /** Whether a session here can ask for a large compute sandbox; warm time
+   * then counts a large one as that many standard ones. Absent from older
+   * servers, which offer none. */
+  largeSandboxOffered?: boolean | undefined;
   machinesOnline: number;
   workspaceCreditUsd: number;
   priorWorkspaceCreditUsd: number;

@@ -291,6 +291,25 @@ export class ComputeControlClient {
     );
   }
 
+  /** Make the sandbox's disk at least `diskMib` MiB long where it is, keeping
+   * everything in it running: its guest grows its file system as it runs
+   * (compute ADR 49). A disk already that long is left as it is. Asked once:
+   * `busy`, `no_capacity` and `unavailable` mean its host cannot now, and
+   * nothing was moved; ask again later. */
+  async growDisk(
+    sandboxId: string,
+    diskMib: number,
+    options: { timeoutMs?: number } = {},
+  ): Promise<ComputeSandboxView> {
+    return await this.request<ComputeSandboxView>(
+      "POST",
+      `/v1/sandboxes/${encodeURIComponent(sandboxId)}/grow-disk`,
+      { disk_mib: diskMib },
+      options.timeoutMs,
+      1,
+    );
+  }
+
   /** The team's sandboxes whose metadata holds every given pair. */
   async list(metadata: Record<string, string> = {}): Promise<ComputeSandboxView[]> {
     const query = new URLSearchParams(metadata).toString();
