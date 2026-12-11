@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 // The stock sandbox and desktop images take security fixes from their pins
 // and from Debian, so a CVE refresh is a pin bump plus a rebuild.
@@ -43,9 +44,11 @@ describe("sandbox and desktop image security refresh", () => {
       // apt-get update succeeds when an index fails to download, so a missing
       // trixie-security index must fail the attempt, or the step could succeed,
       // and be cached, without the upgrades. Only that index is required: the
-      // snapshot source may be down while live trixie-security serves all.
+      // snapshot source may be down while live trixie-security serves all. A
+      // timed-out download can leave a matching file in lists/partial/, so
+      // only finished top-level index files count.
       const securityIndexCheck = firstApt!.indexOf(
-        "&& test -n \"$(find /var/lib/apt/lists -name 'deb.debian.org_debian-security_dists_trixie-security_main_binary-*_Packages*' -print -quit)\"",
+        "&& test -n \"$(find /var/lib/apt/lists -maxdepth 1 -type f -name 'deb.debian.org_debian-security_dists_trixie-security_main_binary-*_Packages*' -print -quit)\"",
       );
       expect(securityIndexCheck).toBeGreaterThan(firstApt!.indexOf("apt-get update"));
       expect(upgrade).toBeGreaterThan(securityIndexCheck);
@@ -58,6 +61,40 @@ describe("sandbox and desktop image security refresh", () => {
       // Every Debian source stays on trixie.
       for (const source of dockerfile.matchAll(/\bdeb \[[^\]]*\] (\S+) (\S+)/gu)) {
         if (source[1]!.includes("debian")) expect(source[2]).toMatch(/^trixie(?:-security)?$/u);
+      }
+    }
+  });
+
+  test("accept only a finished top-level trixie-security index", async () => {
+    const { sandbox, desktop } = await readDockerfiles();
+    for (const dockerfile of [sandbox, desktop]) {
+      const guard = dockerfile.match(/test -n "\$\(find \/var\/lib\/apt\/lists [^"]*\)"/u)?.[0];
+      expect(guard).toBeDefined();
+      const lists = await mkdtemp(join(tmpdir(), "apt-lists-"));
+      try {
+        const run = () =>
+          Bun.spawnSync(["sh", "-c", guard!.replaceAll("/var/lib/apt/lists", lists)]).exitCode;
+        const index =
+          "deb.debian.org_debian-security_dists_trixie-security_main_binary-amd64_Packages.lz4";
+        // Only another source's index: fail.
+        await writeFile(
+          join(
+            lists,
+            "snapshot.debian.org_archive_debian-security_20261210T000000Z_dists_trixie-security_main_binary-amd64_Packages.lz4",
+          ),
+          "",
+        );
+        expect(run()).not.toBe(0);
+        // Only an unfinished download in partial/: fail.
+        await mkdir(join(lists, "partial"));
+        await writeFile(join(lists, "partial", index), "");
+        await writeFile(join(lists, "partial", `${index}.FAILED`), "");
+        expect(run()).not.toBe(0);
+        // The finished index: pass.
+        await writeFile(join(lists, index), "");
+        expect(run()).toBe(0);
+      } finally {
+        await rm(lists, { recursive: true, force: true });
       }
     }
   });

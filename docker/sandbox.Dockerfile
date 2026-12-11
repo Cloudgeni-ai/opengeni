@@ -490,7 +490,7 @@ RUN set -eux; \
     for attempt in 1 2 3; do \
         rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
         apt-get update \
-        && test -n "$(find /var/lib/apt/lists -name 'deb.debian.org_debian-security_dists_trixie-security_main_binary-*_Packages*' -print -quit)" \
+        && test -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -name 'deb.debian.org_debian-security_dists_trixie-security_main_binary-*_Packages*' -print -quit)" \
         && apt-get upgrade -y --with-new-pkgs \
         && apt-get install -y --download-only --no-install-recommends \
             $packages \
