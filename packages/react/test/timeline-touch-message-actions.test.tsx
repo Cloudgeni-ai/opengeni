@@ -247,3 +247,32 @@ test("on touch a finished turn that ends on a progress note keeps that note's ro
     await view.unmount();
   }
 });
+
+test("on touch a live note doesn't take the row without rolling summaries, or when it shows an image", async () => {
+  pointer("coarse");
+  for (const [text, rolling] of [
+    ["Checking the logs", false],
+    ["Here is the chart so far ![chart](https://example.com/chart.png)", true],
+  ] as const) {
+    sequence = 400;
+    const events = [
+      ...exchange("turn-m1", "First question", "Earlier answer"),
+      event("user.message", { text: "Next question" }, null),
+      event("turn.started", {}, "turn-m2"),
+      event(
+        "agent.message.completed",
+        { text, messageId: "turn-m2-note", phase: "commentary" },
+        "turn-m2",
+      ),
+    ];
+    const view = await renderComponent(
+      <MessageTimeline events={events} turnSummary={{ rolling }} />,
+    );
+    try {
+      await flush(50);
+      expect(foldedOnTouch(footerOf(view.container, "Earlier answer"))).toBe(false);
+    } finally {
+      await view.unmount();
+    }
+  }
+});

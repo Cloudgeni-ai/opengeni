@@ -32,7 +32,7 @@ import {
 } from "./timeline-search";
 import { GenieLoadingOptionsContext, type GenieLoadingOptions } from "../timeline/genie-loading";
 import { useTimelinePauses } from "../timeline/use-timeline-pauses";
-import { latestReplyId } from "../timeline/latest-reply";
+import { latestReplyId } from "../app/lib/latest-reply";
 import { ChildSessionLink } from "./child-session-link";
 import { useStartupDetails } from "../timeline/startup-preference";
 import { compactionPresentation } from "../timeline/compaction-copy";
@@ -777,6 +777,7 @@ export function MessageTimeline({
       (item) => item.kind !== "auth-needed" || shouldRenderAuthNeeded(item),
     );
   }, [items, events, shouldRenderAuthNeeded, agentSignals, showPurchasePrompts, t]);
+  const latestAgentMessageId = useMemo(() => latestReplyId(resolvedItems), [resolvedItems]);
   const searchItem = searchTarget
     ? resolvedItems.find((item) => isTimelineSearchTarget(item, searchTarget))
     : undefined;
@@ -1268,10 +1269,6 @@ export function MessageTimeline({
   useLayoutEffect(() => {
     liveNoteIdsByWorkRef.current = liveNoteIdsByWork;
   }, [liveNoteIdsByWork]);
-  const latestAgentMessageId = useMemo(
-    () => latestReplyId(resolvedItems, new Set([...liveNoteIdsByWork.values()].flat())),
-    [resolvedItems, liveNoteIdsByWork],
-  );
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(resolvedItems), [resolvedItems]);
   const skillTitles = useMemo(() => knownSkillTitles(resolvedItems), [resolvedItems]);
   // By value, so a new timeline with the same unloaded turns re-renders no rows.

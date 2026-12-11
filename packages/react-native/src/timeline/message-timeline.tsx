@@ -49,8 +49,6 @@ import {
   sessionStatusItemDisplayStatus,
   timelineGroupContainsPresentedImage,
   timelineGroupIndexAtSequence,
-  latestReplyId,
-  liveNoteIds,
   type TurnSummaryFacetConfiguration,
   type TurnSummaryLiveMarkState,
 } from "@opengeni/react/timeline-model";
@@ -117,6 +115,7 @@ import {
 } from "./turn";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
+import { latestReplyId } from "@opengeni/react/app/lib/latest-reply";
 import { resolveAgentSignals, type AgentSignals } from "@opengeni/react/session-agents-model";
 import { TurnStepsLoader } from "./turn-steps";
 import { useNativeTimelineMessages } from "./messages";
@@ -300,10 +299,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // The latest reply keeps its actions row (copy, feedback, time) once it has
   // finished; every other message shows it when tapped, so the reading column
   // stays quiet. The web timeline does the same on touch screens.
-  const latestReply = useMemo(
-    () => latestReplyId(items, liveNoteIds(groups)) ?? undefined,
-    [items, groups],
-  );
+  const latestReply = useMemo(() => latestReplyId(items) ?? undefined, [items]);
   const unloadedStepTurns = useMemo(() => timelineTurnsWithUnloadedSteps(items), [items]);
   const sources = useMemo(() => annotationSources(items), [items]);
   useNativeTextAnnotation(sources, props.onAnnotate);
