@@ -113,6 +113,9 @@ export function TimelineAnnotationSelection({
 }) {
   const t = useOpenGeniText();
   const [candidate, setCandidate] = useState<SelectionCandidate | null>(null);
+  // The keydown listener reads whether the bubble is open without re-binding.
+  const candidateOpenRef = useRef(false);
+  candidateOpenRef.current = candidate !== null;
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const initialSelectionObservedRef = useRef(false);
   const pointerOriginRef = useRef<"unset" | "inside" | "outside">("unset");
@@ -165,7 +168,11 @@ export function TimelineAnnotationSelection({
       setCandidate(null);
     };
     const onDocumentKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setCandidate(null);
+      if (event.key !== "Escape") return;
+      // Escape here only dismisses the bubble; marking it handled keeps it
+      // from also stopping the chat's run.
+      if (candidateOpenRef.current) event.preventDefault();
+      setCandidate(null);
     };
     const onSelectionChange = () => {
       if (buttonRef.current && document.activeElement === buttonRef.current) return;

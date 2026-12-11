@@ -11892,9 +11892,9 @@ const WorkspaceControlReason = /* @__PURE__ */ defineSchema(() =>
 export const SessionControlRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({
     action: z
-      .enum(["pause", "resume", "cancel"])
+      .enum(["pause", "resume", "cancel", "stop"])
       .describe(
-        "pause stops the session and its sub-sessions until resume. cancel ends them for good and can't be undone; use pause to stop work you may want back.",
+        "stop ends what the session and its sub-sessions are doing now; nothing starts again until a new message. pause stops them until resume. cancel ends them for good and can't be undone; use pause to stop work you may want back.",
       ),
     reason: WorkspaceControlReason.optional(),
     clientEventId: SessionOperationKey,

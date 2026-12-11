@@ -282,8 +282,13 @@ test("workspace default machine saves once and schedules show its current name",
       .getByRole("textbox", { name: "Ask anything" })
       .fill("Check the workspace default machine.");
     await savedDraft;
-    // Where a new chat runs is the Runs on chip above the message.
-    await page.getByRole("button", { name: "Runs on: Build Mac" }).waitFor();
+    // Where a new chat runs is the Runs on row in the + menu.
+    await page.getByRole("button", { name: "More composer actions" }).click();
+    await page
+      .getByRole("menuitem", { name: /^Runs on/ })
+      .filter({ hasText: "Build Mac" })
+      .waitFor();
+    await page.keyboard.press("Escape");
     expect(state.draft?.options).toMatchObject({ targetSandboxId: machineId });
     await page.screenshot({ path: `${evidence}/new-chat-default-machine.png` });
     await page.goto(`${baseUrl}/workspaces/${siblingId}/automations/new`);

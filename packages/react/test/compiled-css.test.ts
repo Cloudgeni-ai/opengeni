@@ -149,6 +149,28 @@ describe("compiled CSS contract", () => {
     });
     expect(hidden).toBe(true);
   });
+  test("phone dictation never hides its own controls in the trailing actions", () => {
+    // Dictation sits with the trailing actions beside Send. While it records
+    // or needs attention on a phone, the rules that clear that group for it
+    // must spare the dictation control itself.
+    const hidingRules: string[] = [];
+    parsed.walkRules((rule) => {
+      if (!/data-footer-transcription-(capturing|attention)/.test(rule.selector)) return;
+      if (!rule.selector.includes(".og-composer-actions")) return;
+      rule.walkDecls("display", (decl) => {
+        if (decl.value === "none") hidingRules.push(rule.selector);
+      });
+    });
+    expect(hidingRules.length).toBeGreaterThan(0);
+    for (const selector of hidingRules) {
+      for (const part of selector.split(/,(?![^(]*\))/)) {
+        const spared = part.includes("capturing]")
+          ? "[data-transcription-capturing]"
+          : "[data-transcription-attention]";
+        expect(part, part).toContain(spared);
+      }
+    }
+  });
   test("resets embedded controls before utilities without resetting host controls", () => {
     const reset = compiled.indexOf(".og-root :where(button, input, textarea, select)");
     expect(reset).toBeGreaterThan(-1);
