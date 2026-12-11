@@ -10,7 +10,7 @@ import {
   type ConnectTransport,
 } from "@opengeni/connect";
 import type { ChatClient } from "@opengeni/sdk";
-import { integrationDefinitionIdFromCapabilityId } from "@opengeni/contracts";
+import { integrationDefinitionIdFromCapabilityId } from "@opengeni/contracts/integration-capability-id";
 import { organizationAppApproval, type OrganizationAppApproval } from "@opengeni/contracts/connect";
 import type { OpenGeniBrowserClient as OpenGeniClient } from "@opengeni/sdk/browser";
 import { useEffect, useRef, useState } from "react";

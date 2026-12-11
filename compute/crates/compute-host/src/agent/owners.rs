@@ -109,6 +109,7 @@ impl Command {
             | Self::Touch { id, .. }
             | Self::Sleep { id, .. }
             | Self::Restart { id, .. }
+            | Self::GrowDisk { id, .. }
             | Self::Capture { id, .. }
             | Self::Hold { id, .. }
             | Self::Unhold { id, .. }
@@ -134,6 +135,7 @@ impl Command {
             | Self::Remove { reply, .. }
             | Self::Sleep { reply, .. }
             | Self::Restart { reply, .. }
+            | Self::GrowDisk { reply, .. }
             | Self::Unhold { reply, .. }
             | Self::Check { reply, .. }
             | Self::Adopt { reply, .. }

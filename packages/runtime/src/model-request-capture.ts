@@ -1,5 +1,6 @@
 import { rememberPreparedModelRequest } from "./prepared-compaction-request";
 import { streamWithPreemption } from "./model-preemption";
+import { resolvePromptEpoch, type PromptEpochResolver } from "./prompt-epoch";
 import { cloneRequestValue } from "./request-clone";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Model, ModelProvider, ModelRequest, StreamEvent } from "@openai/agents";
@@ -34,6 +35,12 @@ export type ModelCallLifecycle = {
    * short. Read once per request, when it starts streaming.
    */
   modelPreemption?: () => AbortSignal | undefined;
+  /**
+   * The session's prompt epoch (see `prompt-epoch.ts`): every request sends
+   * the epoch's system instructions and tool descriptions instead of a fresh
+   * render.
+   */
+  promptEpoch?: PromptEpochResolver;
 };
 const modelCallLifecycle = new AsyncLocalStorage<ModelCallLifecycle>();
 
@@ -50,6 +57,15 @@ export async function beforeModelRequest(
 export function modelResponseSettlement(event: StreamEvent): Promise<void> | undefined {
   if (event.type !== "response_done") return undefined;
   return modelCallLifecycle.getStore()?.onModelResponse?.(event);
+}
+
+/**
+ * The request with its session's prompt epoch applied. Call it after every
+ * request filter and before `rememberPreparedModelRequest`, so compaction
+ * checkpoints extend exactly the prefix ordinary requests sent.
+ */
+export async function applyPromptEpoch(request: ModelRequest): Promise<ModelRequest> {
+  return await resolvePromptEpoch(request, modelCallLifecycle.getStore()?.promptEpoch);
 }
 
 /** Stream one model request so that a Steer can preempt it (see streamWithPreemption). */
@@ -180,17 +196,19 @@ export class ModelRequestCaptureModel implements Model {
 
   async getResponse(request: ModelRequest) {
     await beforeModelRequest("model_entry");
-    rememberPreparedModelRequest(request);
-    void notifyModelRequestCapture(request);
-    return this.inner.getResponse(request);
+    const prepared = await applyPromptEpoch(request);
+    rememberPreparedModelRequest(prepared);
+    void notifyModelRequestCapture(prepared);
+    return this.inner.getResponse(prepared);
   }
 
   async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
     await beforeModelRequest("model_entry");
-    rememberPreparedModelRequest(request);
-    void notifyModelRequestCapture(request);
-    for await (const event of streamPreemptibleModelRequest(request, (prepared) =>
-      this.inner.getStreamedResponse(prepared),
+    const prepared = await applyPromptEpoch(request);
+    rememberPreparedModelRequest(prepared);
+    void notifyModelRequestCapture(prepared);
+    for await (const event of streamPreemptibleModelRequest(prepared, (preemptible) =>
+      this.inner.getStreamedResponse(preemptible),
     )) {
       const settlement = modelResponseSettlement(event);
       void settlement?.catch(() => undefined);

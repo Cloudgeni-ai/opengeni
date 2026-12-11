@@ -11,6 +11,7 @@ import {
   ActivityIcon,
   BarChart3Icon,
   CircleUserRoundIcon,
+  CloudIcon,
   CodeIcon,
   ContainerIcon,
   GaugeIcon,
@@ -55,6 +56,7 @@ import {
 import { WorkspaceSwitcherMenu } from "@/components/rail/workspace-switcher";
 import { insightsTabSearch } from "@/lib/insights-search-keys";
 import { thisComputerSettingsAvailable } from "@/lib/this-computer-page";
+import { accessContextHasInbox } from "@opengeni/contracts";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { isPersonalWorkspace } from "@opengeni/react/app/lib/managed-self-context";
@@ -120,6 +122,11 @@ export const WORKSPACE_SETTINGS_COPY: Record<
     description: () =>
       "For products built on Opengeni: tell your backend what happens here, and give runs credentials from it.",
   },
+  cloud: {
+    title: "Cloud identities",
+    description: ({ workspace }) =>
+      `Agents in ${workspace} work in your AWS, Azure and Google Cloud accounts as these identities, with no keys stored.`,
+  },
   learning: {
     title: "Agent learning",
     description: () => "What agents can change on their own, and what waits for your OK.",
@@ -144,6 +151,7 @@ const SECTION_ICONS = {
   learning: GraduationCapIcon,
   "api-keys": KeyRoundIcon,
   developer: CodeIcon,
+  cloud: CloudIcon,
   mine: CircleUserRoundIcon,
   preferences: PaletteIcon,
 } as const;
@@ -357,7 +365,10 @@ export function useSettingsRail(input: {
           context.managedSelfContext,
         );
         const section =
-          nextPersonal && (location.section === "api-keys" || location.section === "developer")
+          nextPersonal &&
+          (location.section === "api-keys" ||
+            location.section === "developer" ||
+            location.section === "cloud")
             ? "general"
             : location.section;
         void navigate({
@@ -444,6 +455,7 @@ export function useSettingsRail(input: {
       searchOnly.push({
         id: tab.id,
         label: tab.searchLabel ?? tab.label,
+        ...(tab.searchKeywords ? { keywords: tab.searchKeywords } : {}),
         icon: tab.icon,
         link: tab.link,
         location: `${scope} · ${place.label}`,
@@ -484,15 +496,20 @@ export function useSettingsRail(input: {
     // Nobody administers a Personal workspace, so its API keys and Developer
     // pages could only say they aren't available. Budgets apply to shared
     // workspaces only, so a Personal workspace has no Your usage either.
+    // Cloud identities are for workspace admins only (canReadInsights).
     const lists = (section: WorkspaceSettingsSection) =>
       interfaceListsSettingsSection(simplified, section) &&
-      (!personal || (section !== "api-keys" && section !== "developer" && section !== "usage"));
+      (section !== "cloud" || canReadInsights) &&
+      (!personal ||
+        (section !== "api-keys" &&
+          section !== "developer" &&
+          section !== "usage" &&
+          section !== "cloud"));
     const settingsTab = (section: WorkspaceSettingsSection, label?: string) =>
       lists(section)
         ? {
             id: `workspace:${section}`,
             label: label ?? WORKSPACE_SETTINGS_COPY[section].title,
-            searchLabel: WORKSPACE_SETTINGS_COPY[section].title,
             icon: SECTION_ICONS[section],
             link: (
               <Link
@@ -522,12 +539,15 @@ export function useSettingsRail(input: {
       const tab = settingsTab(section);
       return tab ? [tab] : [];
     };
+    const usageTab = settingsTab("usage", "Your usage");
     const ownItems = [
       ...row("general"),
       ...row("access"),
       ...placeRow(
+        // Spend leads, so the Usage row opens it; Your usage (a person's limit
+        // and the budget) stays a tab, and section=usage links still open it.
+        // Members can't open Insights, so for them Your usage leads.
         settingsPlace("Usage", SECTION_ICONS.usage, [
-          settingsTab("usage", "Your usage"),
           listsInsights && {
             id: `workspace:${insights}`,
             label: "Spend",
@@ -558,6 +578,13 @@ export function useSettingsRail(input: {
               />
             ),
           },
+          // Behind Spend, "spend" and "cost" find the Usage row, not Your usage.
+          listsInsights
+            ? usageTab && {
+                ...usageTab,
+                searchKeywords: ["budget", "limit", "monthly", "your usage"],
+              }
+            : usageTab,
         ]),
         "Workspace",
         searchOnly,
@@ -582,6 +609,7 @@ export function useSettingsRail(input: {
     ];
     const runtimeItems = [
       ...[runtimeTab(secretsPage)].filter((tab) => tab !== null),
+      ...row("cloud"),
       ...placeRow(
         settingsPlace("Machines", machinesPage.icon, [
           runtimeTab(machinesPage),
@@ -696,6 +724,8 @@ export function useSettingsRail(input: {
                 search={{ section: "preferences" }}
               />
             ),
+            // Preferences shows Inbox settings only to someone with an Inbox.
+            ...(accessContextHasInbox(context.accessContext) ? {} : { withoutTopics: ["Inbox"] }),
           },
         ]
       : []),
@@ -814,6 +844,8 @@ export function useSettingsRail(input: {
         return organizationName ? `Organization · ${organizationName}` : "Organization";
       }
       if (!workspaceName) return "Workspace";
+      // A Personal workspace is usually named just that: say it once.
+      if (personal && workspaceName === "Personal workspace") return workspaceName;
       return `${personal ? "Personal workspace" : "Workspace"} · ${workspaceName}`;
     },
   };

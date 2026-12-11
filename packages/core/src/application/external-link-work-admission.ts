@@ -6,6 +6,7 @@ import {
   getExternalLinkTurnSnapshot,
   getSessionTurnForAttempt,
   type Database,
+  type MembershipFenceMode,
 } from "@opengeni/db";
 import {
   externalActorContinuationForAuthorization,
@@ -30,15 +31,19 @@ function snapshotFor(authorization: AccessGrantAuthorization | undefined) {
 }
 
 /** Closure is created only from the access resolver's object-identity proof.
- * JSON metadata and an ordinary named native subject can never enter it. */
+ * JSON metadata and an ordinary named native subject can never enter it.
+ * `membershipFence` is how its recheck holds the organization-membership
+ * fence (default exclusive; see MembershipFenceMode). */
 export function prepareExternalLinkTurnAdmission(
   authorization: AccessGrantAuthorization | undefined,
+  options: { membershipFence?: MembershipFenceMode } = {},
 ) {
   const snapshot = snapshotFor(authorization);
   if (!snapshot || !authorization) return undefined;
   const workspaceId = authorization.grant.workspaceId;
   const accountId = authorization.grant.accountId;
-  const commit = externalContinuationCommitAuthorizer(authorization)!;
+  const membershipFence = options.membershipFence ?? "exclusive";
+  const commit = externalContinuationCommitAuthorizer(authorization, { membershipFence })!;
   return async (tx: Database, sessionId: string, turnId: string) => {
     await commit(tx);
     await captureExternalLinkTurnAuthority(tx, {
@@ -47,6 +52,7 @@ export function prepareExternalLinkTurnAdmission(
       sessionId,
       turnId,
       snapshot,
+      membershipFence,
     });
   };
 }

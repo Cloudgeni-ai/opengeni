@@ -27,10 +27,12 @@
 import {
   registerLiveRecordingCapture,
   useRecorder,
+  useRecordingsClient,
   type UseRecorderResult,
 } from "@opengeni/react/recordings";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -43,10 +45,24 @@ import {
 import { AppState } from "react-native";
 import { useNativeRecorderPlatform, type NativeRecorderPlatformOptions } from "../recordings";
 import { AudioImportError } from "./audio-files";
+import type { PendingMeetingPhoto } from "./meeting-photo-queue";
+import {
+  meetingPhotoQueue,
+  meetingPhotoSender,
+  takeMeetingPhoto,
+  type MeetingPhotoResult,
+} from "./meeting-photos";
 
 export type MeetingRecorder = UseRecorderResult & {
   /** Recordings whose upload finished while the app was open, newest last. */
   finished: readonly string[];
+  /** Photos taken during meetings that their meetings don't have yet, oldest first. */
+  photos: readonly PendingMeetingPhoto[];
+  /**
+   * Take a photo for the meeting being recorded, pinned to this moment. Null
+   * when nothing is recording or the server can't keep meeting images.
+   */
+  takePhoto: (() => Promise<MeetingPhotoResult>) | null;
 };
 
 type RecorderStore = {
@@ -56,6 +72,8 @@ type RecorderStore = {
   /** Stop showing this recorder, unless another has replaced it already. */
   release: (recorder: UseRecorderResult) => void;
   markFinished: (recordingId: string) => void;
+  setPhotos: (photos: readonly PendingMeetingPhoto[]) => void;
+  setTakePhoto: (takePhoto: MeetingRecorder["takePhoto"]) => void;
   /** In the background the screens hear nothing; back in front they get the latest. */
   setForeground: (foreground: boolean) => void;
 };
@@ -63,6 +81,8 @@ type RecorderStore = {
 function createRecorderStore(): RecorderStore {
   let recorder: UseRecorderResult | null = null;
   let finished: readonly string[] = [];
+  let photos: readonly PendingMeetingPhoto[] = [];
+  let takePhoto: MeetingRecorder["takePhoto"] = null;
   let snapshot: MeetingRecorder | null = null;
   let foreground = true;
   let stale = false;
@@ -73,7 +93,7 @@ function createRecorderStore(): RecorderStore {
       return;
     }
     stale = false;
-    snapshot = recorder ? { ...recorder, finished } : null;
+    snapshot = recorder ? { ...recorder, finished, photos, takePhoto } : null;
     for (const listener of listeners) listener();
   };
   return {
@@ -94,6 +114,16 @@ function createRecorderStore(): RecorderStore {
     },
     markFinished: (recordingId) => {
       finished = [...finished.filter((id) => id !== recordingId), recordingId];
+      publish();
+    },
+    setPhotos: (next) => {
+      if (next === photos) return;
+      photos = next;
+      publish();
+    },
+    setTakePhoto: (next) => {
+      if (next === takePhoto) return;
+      takePhoto = next;
       publish();
     },
     setForeground: (next) => {
@@ -249,7 +279,88 @@ function RecorderHost({
   });
   // A host for another account may already have published its own recorder.
   useEffect(() => () => store.release(published.current), [store]);
+  useMeetingPhotos({ store, scope: ownerId, client, workspaceId, recorder });
   return null;
+}
+
+/** Wait this long before sending photos again after a send failed (no network, say). */
+const PHOTO_RETRY_MILLISECONDS = 30_000;
+
+/**
+ * The account's waiting photos for the screens, sent with its client: at
+ * once, whenever one is taken, when the app is back in front, and again a
+ * while after a failure. While a meeting records, `takePhoto` adds one to it.
+ */
+function useMeetingPhotos({
+  store,
+  scope,
+  client,
+  workspaceId,
+  recorder,
+}: {
+  store: RecorderStore;
+  scope: string | undefined;
+  client: object | undefined;
+  workspaceId: string | undefined;
+  recorder: UseRecorderResult;
+}): void {
+  const recordings = useRecordingsClient({
+    ...(client ? { client } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+  });
+  const queue = useMemo(() => meetingPhotoQueue(scope), [scope]);
+  const send = useMemo(() => meetingPhotoSender(recordings.client), [recordings.client]);
+  const foreground = useAppInForeground();
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const publish = () => store.setPhotos(queue.photos());
+    publish();
+    return queue.subscribe(publish);
+  }, [queue, store]);
+
+  useEffect(() => {
+    if (!send || !foreground) return;
+    let stopped = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const run = () => {
+      void queue.send(send).then((done) => {
+        if (done || stopped || retry) return;
+        retry = setTimeout(() => setAttempt((count) => count + 1), PHOTO_RETRY_MILLISECONDS);
+      });
+    };
+    run();
+    let waiting = queue.photos().length;
+    const unsubscribe = queue.subscribe(() => {
+      const count = queue.photos().length;
+      if (count > waiting) run();
+      waiting = count;
+    });
+    return () => {
+      stopped = true;
+      clearTimeout(retry);
+      unsubscribe();
+    };
+  }, [queue, send, foreground, attempt]);
+
+  const latest = useRef(recorder);
+  latest.current = recorder;
+  const live = recorder.state === "recording" || recorder.state === "paused";
+  const recordingId = live ? recorder.recordingId : null;
+  const takePhoto = useCallback(
+    async () =>
+      await takeMeetingPhoto({
+        ...(scope ? { scope } : {}),
+        workspaceId: recordings.workspaceId,
+        recordingId: recordingId!,
+        // The moment the button was pressed, not when the camera closes.
+        positionMilliseconds: latest.current.elapsedMilliseconds,
+      }),
+    [scope, recordings.workspaceId, recordingId],
+  );
+  const offered = recordingId && send ? takePhoto : null;
+  useLayoutEffect(() => store.setTakePhoto(offered), [store, offered]);
+  useEffect(() => () => store.setTakePhoto(null), [store]);
 }
 
 /** The live recorder, or null outside a {@link MeetingRecorderProvider} or before it is ready. */

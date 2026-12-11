@@ -9,6 +9,10 @@
  * transition, runs the next turn, and compares the two requests. A transition
  * that legitimately starts a new prefix (compaction replaces the history) is
  * still held to an unchanged system prompt and tool list.
+ *
+ * The chat keeps prompt epochs (docs/prompt-epochs.md): a change that only
+ * rewords the system prompt or a tool description waits for the next epoch,
+ * so these cases hold only for what the request appends or adds.
  */
 import { describe, expect, test } from "bun:test";
 import { storedToolResultView } from "@opengeni/runtime";
@@ -117,6 +121,11 @@ export const TRANSITIONS: readonly Transition[] = [
   { name: "the last Skill is removed", after: { skills: [] } },
   { name: "workspace governance changes", after: { governance: "Write in plain Norwegian." } },
   { name: "the agent's instructions are edited", after: { agentInstructions: "Ship carefully." } },
+  {
+    name: "the session's instructions are edited",
+    after: { sessionInstructions: "Track the migration and its rollback." },
+  },
+  { name: "the session's instructions are removed", after: { sessionInstructions: null } },
   { name: "the chat gets a title", before: { titled: false }, after: { titled: true } },
   { name: "the chat is switched to work unattended", after: { unattendedNow: true } },
   { name: "the workspace turns off agent questions", after: { humanInputEnabled: false } },
@@ -142,11 +151,9 @@ const ACCEPTED_CHANGES: Readonly<Record<string, string>> = {
   // compute (#3516), so attaching or detaching a machine changes both.
   "a Connected Machine is attached": "background-command tools follow compute",
   "the Connected Machine is detached": "background-command tools follow compute",
-  // request_human_input follows the workspace setting at each turn.
+  // request_human_input follows the workspace setting at each turn. Its
+  // system-prompt clause stays as the epoch sent it; the tool itself does not.
   "the workspace turns off agent questions": "request_human_input follows the setting",
-  // A learning mode set to Off drops its save guidance from the system prompt
-  // (prompt-tool-availability.ts).
-  "the workspace turns Knowledge learning off": "learning modes render into the system prompt",
 };
 
 /** How a case is expected to end: passing, a known break or an accepted change. */
@@ -263,6 +270,28 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("an edit of the session's instructions reaches the next request as an appended item", async () => {
+      // Responses wires send the system prompt as the conversation's first item.
+      const systemPrompt = (request: CapturedRequest) =>
+        request.prefix.system === "null" ? request.prefix.items[0]! : request.prefix.system;
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Start." });
+      const edited = "Track the migration and its rollback.";
+      await chat.turn({ ...INITIAL_STATE, sessionInstructions: edited }, MESSAGE);
+      const previous = chat.requests.at(-2)!;
+      const next = chat.requests.at(-1)!;
+      expect(prefixBreaks(previous, next)).toEqual([]);
+      expect(systemPrompt(next)).toContain(INITIAL_STATE.sessionInstructions!);
+      expect(systemPrompt(next)).not.toContain(edited);
+      expect(next.prefix.items.join("\n")).toContain(edited);
+      // Compaction folds it into the next epoch's system prompt.
+      chat.compact();
+      await chat.turn({ ...INITIAL_STATE, sessionInstructions: edited }, MESSAGE);
+      const compacted = chat.requests.at(-1)!;
+      expect(systemPrompt(compacted)).toContain(edited);
+      expect(systemPrompt(compacted)).not.toContain(INITIAL_STATE.sessionInstructions!);
+      expect(compacted.prefix.items.join("\n")).not.toContain("<opengeni_session_instructions>");
+    }, 60_000);
     test("a new child capacity explanation appends without changing a delivered notice", async () => {
       const chat = prefixChat(wire);
       const before =

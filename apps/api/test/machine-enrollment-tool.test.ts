@@ -6,7 +6,12 @@ import {
 } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
-import type { ApiRouteDeps } from "@opengeni/core";
+import {
+  CONNECTED_MACHINE_BASE_URL_UNSET_MESSAGE,
+  connectedMachineCommandBaseUrl,
+  provisionSandbox,
+  type ApiRouteDeps,
+} from "@opengeni/core";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 
 const name = "connected_machine_enroll_token";
@@ -112,6 +117,36 @@ test("enrollment tool fails without signing configuration", async () => {
   await expect(
     setup({ enrollmentSigningSecret: undefined, delegationSecret: undefined })!.handler({}, {}),
   ).rejects.toThrow("enrollment credential plane is not configured");
+});
+
+// A self-hosted deployment must never hand out a command that installs from, or
+// enrolls against, the hosted service.
+test("without a public base URL the tools refuse instead of naming the hosted service", async () => {
+  // Refused before a token is minted: the missing signing secret is never reached.
+  const refusal = setup({
+    publicBaseUrl: undefined,
+    enrollmentSigningSecret: undefined,
+    delegationSecret: undefined,
+  })!.handler({}, {});
+  await expect(refusal).rejects.toThrow(CONNECTED_MACHINE_BASE_URL_UNSET_MESSAGE);
+  await expect(setup({ publicBaseUrl: undefined })!.handler({}, {})).rejects.toThrow(
+    "OPENGENI_PUBLIC_BASE_URL",
+  );
+  expect(CONNECTED_MACHINE_BASE_URL_UNSET_MESSAGE).not.toContain("app.opengeni.ai");
+
+  // sandbox_provision's own command, with nothing read from the database first.
+  await expect(
+    provisionSandbox(
+      { db: {} as never, settings: testSettings({ publicBaseUrl: undefined }) },
+      { accountId: grant.accountId, workspaceId: grant.workspaceId } as never,
+      { kind: "selfhosted" },
+    ),
+  ).rejects.toThrow(CONNECTED_MACHINE_BASE_URL_UNSET_MESSAGE);
+
+  expect(() => connectedMachineCommandBaseUrl({ publicBaseUrl: undefined })).toThrow();
+  expect(connectedMachineCommandBaseUrl({ publicBaseUrl: "https://control.example.test//" })).toBe(
+    "https://control.example.test",
+  );
 });
 
 test("screen-control tool is open to agents with the same machine permission", () => {

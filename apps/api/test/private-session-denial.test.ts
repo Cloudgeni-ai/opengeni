@@ -158,6 +158,7 @@ test("another member's private session is indistinguishable from a missing one",
     ["POST", "/control", { action: "pause", clientEventId: crypto.randomUUID() }],
     ["PUT", "/composer-draft", { text: "draft" }],
     ["GET", "/model-context"],
+    ["GET", "/details"],
     ["GET", "/tool-reviews/synthetic-approval"],
     ["GET", "/tool-reviews/synthetic-approval/details?actionDigest=" + "a".repeat(64)],
     ["GET", "/background-commands"],
@@ -191,7 +192,7 @@ test("another member's private session is indistinguishable from a missing one",
     expect({ route, absent }).toEqual({ route, absent: 404 });
   }
   // The owner still reaches it, and the other member still reaches shared work.
-  for (const suffix of ["", "/queue", "/composer-draft"]) {
+  for (const suffix of ["", "/queue", "/composer-draft", "/details"]) {
     const own = await f.app.request(
       `/v1/workspaces/${f.workspace.id}/sessions/${f.session.id}${suffix}`,
       { headers: f.owner },

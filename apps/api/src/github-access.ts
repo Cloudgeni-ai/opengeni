@@ -37,6 +37,8 @@ import type {
   GitHubAppWebhookPort,
   GitHubWebhookRedeliveryPort,
 } from "@opengeni/core";
+import { errorMessage } from "@opengeni/contracts/values";
+import { HTTPException } from "hono/http-exception";
 import {
   createGitHubRepositoryCatalog,
   type GitHubRepositoryCatalog,
@@ -487,6 +489,25 @@ export function isTransientGitHubRepositoryListFailure(error: unknown): boolean 
     return error.status === 408 || error.status === 429 || error.status >= 500;
   }
   return true;
+}
+
+/**
+ * A GitHub outage (5xx, rate limit, timeout, network) stays a 502 that clients
+ * may retry. GitHub refusing the installation (401, 403, 404) is not an outage:
+ * it is a 409 that asks for a reconnect, so background reads stop retrying it.
+ */
+export function githubRepositoryListRouteError(error: unknown): HTTPException {
+  if (error instanceof GitHubAppConfigurationError) {
+    return new HTTPException(409, {
+      message: JSON.stringify({ message: error.message, missing: error.missing }),
+    });
+  }
+  if (error instanceof GitHubAppApiError && !isTransientGitHubRepositoryListFailure(error)) {
+    return new HTTPException(409, {
+      message: "GitHub no longer grants access to this installation; reconnect GitHub",
+    });
+  }
+  return new HTTPException(502, { message: errorMessage(error) });
 }
 
 function repositoryCatalogFor(deps: ApiRouteDeps): GitHubRepositoryCatalog {

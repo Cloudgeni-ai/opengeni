@@ -246,7 +246,8 @@ describe("app actions in a chat", () => {
     });
 
     // A scheduled or other unattended turn in the same chat has nobody to ask.
-    await shared!.admin`update session_turns set source = 'schedule' where id = ${turn.turnId}`;
+    await shared!
+      .admin`update session_turns set source = 'scheduled_task' where id = ${turn.turnId}`;
     expect(await resolveSessionAppActionAuthority(db, key)).toEqual({
       kind: "unavailable",
       reason: "no_person_present",

@@ -362,6 +362,10 @@ describe("workspace GitHub repositories", () => {
       headers: await headers(workspace),
     });
     expect(status.status).toBe(200);
+    // A platform deployment keeps the App's setup facts back, but says how to mention it.
+    const info = (await status.json()) as { appSlug: string | null; mentionHandle: string | null };
+    expect(info.appSlug).toBeNull();
+    expect(info.mentionHandle).toBe("@opengeni");
     await settleGitHubInstallationRepositorySyncs();
     expect(github.listCalls).toBe(1);
     expect(

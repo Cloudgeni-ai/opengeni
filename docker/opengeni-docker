@@ -1,0 +1,253 @@
+#!/bin/sh
+# `docker` on the sandbox images (docker/sandbox.Dockerfile and
+# docker/desktop.Dockerfile), installed as /usr/local/bin/docker ahead of the
+# Docker CLI in /usr/bin.
+#
+# A sandbox has no service manager, so nothing starts the Docker Engine at
+# boot, and a daemon an agent starts with `dockerd &` ends with that command's
+# shell. The first docker command that needs the local engine starts it here,
+# in a session of its own so it outlives the command, and every later one
+# finds it running. A box that never runs docker never pays for the engine.
+#
+# The engine starts with a clean environment (PATH and any proxy settings
+# only), from /, with no descriptor of the caller's beyond its log, so
+# per-command secrets never reach the long-lived daemon and a caller reading
+# a pipe is never held open by it. Nothing is started when the command names
+# another engine (DOCKER_HOST other than the local socket, DOCKER_CONTEXT,
+# -H/--host, -c/--context, or a current context other than the default), when the CLI only prints its own
+# version or help, or when the caller cannot write the engine's run directory
+# (dockerd needs root); the CLI then runs as it would without this file.
+#
+# `docker-compose` is a shim to `docker compose`, so it starts the engine
+# too. Programs that talk to the socket themselves (testcontainers, the
+# Docker SDKs) find it once any docker command has run, such as
+# `docker info`.
+#
+# Where the engine cannot run (an unprivileged container, gVisor, a kernel
+# without the features it needs), the command fails at once with the engine's own
+# last log lines instead of the CLI's "Is the docker daemon running?".
+#
+# Containers on Docker's bridges (docker0, br-*) do not reach the desktop's
+# unauthenticated services on this box (x11vnc 5900, noVNC 6080, ttyd 7681):
+# before the engine starts, connections from those bridges to the ports are
+# refused. Providers reach 6080 and 7681 through their own tunnels, so those
+# still listen on every IPv4 interface. Nothing else from containers to the
+# box is blocked, and a container on the host's network is not fenced.
+set -u
+
+cli="${OPENGENI_DOCKER_CLI:-/usr/bin/docker}"
+dockerd="${OPENGENI_DOCKERD:-/usr/sbin/dockerd}"
+run_dir="${OPENGENI_DOCKER_RUN_DIR:-/var/run}"
+log="${OPENGENI_DOCKERD_LOG:-/var/log/opengeni-dockerd.log}"
+wait_seconds="${OPENGENI_DOCKERD_WAIT_SECONDS:-60}"
+# The ports the desktop's start scripts listen on: x11vnc and noVNC
+# (docker/desktop/opengeni-desktop-up.sh) and ttyd (opengeni-terminal-up.sh).
+# The runtime always starts them on these. A port the image's own settings
+# name (OPENGENI_DESKTOP_STREAM_PORT, OPENGENI_TERMINAL_STREAM_PORT) is
+# fenced as well, never instead.
+desktop_ports="5900 6080 7681"
+socket="$run_dir/docker.sock"
+pidfile="$run_dir/opengeni-dockerd.pid"
+lock="$run_dir/opengeni-dockerd.lock"
+# The log is started afresh past this length, keeping the one before.
+log_limit=1048576
+
+run_cli() {
+  exec "$cli" "$@"
+}
+
+[ -x "$cli" ] || {
+  echo "docker: the Docker CLI ($cli) is not installed" >&2
+  exit 127
+}
+
+case "${1:-} ${2:-}" in
+  " " | "-v "* | "--version "* | "-h "* | "--help "* | "help "* | "completion "* | "context "* | \
+    "compose version" | "compose --version" | "buildx version") run_cli "$@" ;;
+esac
+if [ ! -x "$dockerd" ] || [ ! -w "$run_dir" ]; then
+  run_cli "$@"
+fi
+# Whether a host or context names the local engine: the default context or
+# the local socket by any path (/run is /var/run on these images).
+is_local() {
+  case "$1" in
+    default | "unix://$socket") return 0 ;;
+    unix://*)
+      [ "$(readlink -f -- "${1#unix://}" 2>/dev/null)" = "$(readlink -f -- "$socket" 2>/dev/null)" ]
+      ;;
+    *) return 1 ;;
+  esac
+}
+[ -z "${DOCKER_HOST:-}" ] || is_local "$DOCKER_HOST" || run_cli "$@"
+case "${DOCKER_CONTEXT:-}" in
+  "" | default) ;;
+  *) run_cli "$@" ;;
+esac
+# Global options come before the command; a target named there is not ours.
+names_other_engine() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -H | --host | -c | --context)
+        [ "$#" -gt 1 ] && is_local "$2" || return 0
+        shift
+        ;;
+      --host=* | --context=* | -H=* | -c=*) is_local "${1#*=}" || return 0 ;;
+      -H?*) is_local "${1#-H}" || return 0 ;;
+      -c?*) is_local "${1#-c}" || return 0 ;;
+      # Global options whose value is the next argument.
+      --config | -l | --log-level | --tlscacert | --tlscert | --tlskey) shift ;;
+      -*) ;;
+      *) return 1 ;;
+    esac
+    [ "$#" -gt 0 ] && shift
+  done
+  return 1
+}
+if names_other_engine "$@"; then
+  run_cli "$@"
+fi
+config="${DOCKER_CONFIG:-${HOME:-/root}/.docker}/config.json"
+if [ -f "$config" ] && grep -Eq '"currentContext"[[:space:]]*:[[:space:]]*"[^"]' "$config" &&
+  ! grep -Eq '"currentContext"[[:space:]]*:[[:space:]]*"default"' "$config"; then
+  run_cli "$@"
+fi
+
+# The engine this file started runs: its recorded process is alive and is
+# still that engine (a pid the system gave to another process is not).
+engine_alive() {
+  [ -s "$pidfile" ] || return 1
+  pid="$(cat "$pidfile" 2>/dev/null)" || return 1
+  case "$pid" in "" | *[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "--host unix://$socket"
+}
+
+engine_answers() {
+  [ -S "$socket" ] && "$cli" --host "unix://$socket" version >/dev/null 2>&1
+}
+
+# The steady state: the engine this file started runs and listens, or, with
+# none of ours recorded, an engine started by hand answers on the socket.
+if engine_alive && [ -S "$socket" ]; then
+  run_cli "$@"
+fi
+if [ ! -e "$pidfile" ] && engine_answers; then
+  run_cli "$@"
+fi
+
+# Waits for the engine to answer; fails at once if it stopped.
+engine_ready() {
+  waited=0
+  while :; do
+    if engine_answers; then
+      return 0
+    fi
+    if [ -s "$pidfile" ] && ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+      rm -f "$pidfile"
+      echo "docker: the Docker Engine could not start in this sandbox. Its last log lines ($log):" >&2
+      tail -n 20 "$log" >&2 2>/dev/null
+      return 1
+    fi
+    if [ "$waited" -ge "$((wait_seconds * 5))" ]; then
+      echo "docker: the Docker Engine did not answer within ${wait_seconds}s; see $log" >&2
+      return 1
+    fi
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+}
+
+# Refuses connections from Docker's bridges to the desktop's ports, adding
+# each rule only when it is missing (the engine never removes them). One rule
+# per port: compute's kernel has no multiport match. Every rule is tried; a
+# tool that fails (compute has no IPv6 filter table; gVisor has no firewall,
+# nor an engine) gets one line in the engine's log, which keeps the engine's
+# own failure in the lines a failed command shows.
+fence_desktop() {
+  PATH="$PATH:/usr/sbin:/sbin"
+  ports="$desktop_ports"
+  for extra in "${OPENGENI_DESKTOP_STREAM_PORT:-}" "${OPENGENI_TERMINAL_STREAM_PORT:-}"; do
+    case " $ports " in *" $extra "*) continue ;; esac
+    case "$extra" in
+      "") ;;
+      *[!0-9]* | ??????* | 0*)
+        echo "opengeni-docker: ignored the desktop port setting \"$extra\", not a port number" >>"$log"
+        ;;
+      *)
+        if [ "$extra" -le 65535 ]; then
+          ports="$ports $extra"
+        else
+          echo "opengeni-docker: ignored the desktop port setting \"$extra\", not a port number" >>"$log"
+        fi
+        ;;
+    esac
+  done
+  for tables in iptables ip6tables; do
+    command -v "$tables" >/dev/null 2>&1 || continue
+    failed=""
+    for bridge in docker0 br-+; do
+      for port in $ports; do
+        set -- INPUT -i "$bridge" -p tcp --dport "$port" -j REJECT --reject-with tcp-reset
+        "$tables" -w -C "$@" 2>/dev/null && continue
+        error="$("$tables" -w -I "$@" 2>&1 >/dev/null)" || failed="${failed:-${error:-failed}}"
+      done
+    done
+    if [ -n "$failed" ]; then
+      echo "opengeni-docker: $tables could not fence the desktop's ports: $(printf '%s\n' "$failed" | tail -n 1)" >>"$log"
+    fi
+  done
+}
+
+start_engine() {
+  # Another docker command started it, and may have stopped waiting for it.
+  if engine_alive; then
+    engine_ready
+    return
+  fi
+  # No engine of ours runs. One started by hand may own the socket; a
+  # socket nothing answers on is stale.
+  rm -f "$pidfile"
+  if engine_answers; then
+    return 0
+  fi
+  rm -f "$socket"
+  if [ -f "$log" ] && [ "$(wc -c <"$log")" -gt "$log_limit" ]; then
+    mv -f "$log" "$log.1"
+  fi
+  : >>"$log" 2>/dev/null || log=/dev/null
+  fence_desktop
+  env -i \
+    PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} \
+    ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} \
+    ${NO_PROXY:+NO_PROXY="$NO_PROXY"} \
+    ${http_proxy:+http_proxy="$http_proxy"} \
+    ${https_proxy:+https_proxy="$https_proxy"} \
+    ${no_proxy:+no_proxy="$no_proxy"} \
+    setsid bash -c '
+      cd /
+      # Every descriptor the caller had beyond the three standard ones,
+      # which already point at the log, closes: an open pipe would keep the
+      # caller waiting for as long as the engine runs.
+      for fd in $(ls /proc/$$/fd 2>/dev/null); do
+        [ "$fd" -gt 2 ] 2>/dev/null && eval "exec $fd>&-" 2>/dev/null
+      done
+      # Not the caller'"'"'s limits: the open-files limits systemd gives
+      # Docker 25 and later (dockerd raises its own to the hard limit, and
+      # containers start at 1024) and the out-of-memory score Debian'"'"'s
+      # docker.service gives it.
+      ulimit -Sn 1024 2>/dev/null
+      ulimit -Hn 524288 2>/dev/null
+      echo -500 >/proc/self/oom_score_adj 2>/dev/null
+      echo $$ >"$1"
+      exec "$2" --host "unix://$3" --log-level warn
+    ' opengeni-dockerd "$pidfile" "$dockerd" "$socket" </dev/null >>"$log" 2>&1 9>&- &
+  engine_ready
+}
+
+(
+  flock 9 || exit 1
+  start_engine
+) 9>>"$lock" || exit 1
+run_cli "$@"

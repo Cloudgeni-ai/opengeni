@@ -71,7 +71,14 @@ schedule rejects them. The agent schedule tools do not offer these fields.
 
 With `overlapPolicy: "skip"`, a `new_session_per_run` occurrence is skipped
 (`scheduled_session_not_idle`) while the chat of the task's previous run is
-still working, so a slow run is never doubled up.
+still working, so a slow run is never doubled up. When that chat is paused
+(directly, through an ancestor or by the workspace) with its run unfinished,
+for example parked recovering for Resume, the skip is recorded as
+`scheduled_previous_run_paused` instead: it does not clear by itself, so the
+schedule's owner is told on the first such skip, once (the blocker notice is
+deduplicated across fires and withdrawn when a later run succeeds). The
+schedule keeps its place and runs again once that chat is resumed and its run
+finishes, or the run is stopped.
 
 ## Editing messages and destinations
 
@@ -165,6 +172,77 @@ the chats it starts are not offered `notify_user`, `notification_withdraw`,
 `inbox_tidy` or `call_user`, and keep that exact tool list rather than
 following the defaults at each turn. An app that wants its users notified
 creates their schedules as them (`asUser`), which makes them the owner.
+
+### Runs as: The workspace
+
+A signed-in person can make an ownerless schedule too, so it keeps running
+after they leave the workspace. On create, `runAs: "workspace"` (default
+`"creator"`) is accepted from the same signed-in people who may refresh
+access (`isSignedInSchedulePerson`: the canonical managed cookie session, a
+verified external owning user, or the built-in local human) when they hold
+`scheduled_tasks:manage`. Agents and other callers acting for a person get
+403; the field is not in the agents' `scheduled_tasks_create` tool. For a key,
+service or delegated bearer, whose schedules are ownerless already, it changes
+nothing. It is refused (422) in a Personal workspace, whose connections are
+the person's own, and for someone whose member usage allowance has a ceiling
+(runs nobody owns count only against the workspace allowance), unless they
+are a workspace admin, who can change their own allowance. Clients
+offer the choice only when the server's client config has
+`scheduledTaskRunAsWorkspace: true`, and the web app checks that the created
+schedule really has no owner (an older server ignores the field), removing it
+again if not (or pausing it and saying so when it can't be removed). The
+choice is made once, at creation. `scheduled-task:` is a reserved
+service-initiator prefix.
+
+Such a schedule is ownerless like a key's (`ownerSubjectId` null, service
+authority, workspace connections and secrets only, nobody notified, editable
+by anyone with `scheduled_tasks:manage`). Its creator is a service subject of
+its own, `scheduled-task:<taskId>`, labelled with the person's name, so no
+lookup that falls back to the creator (machines, Sandbox Environments,
+personal resource authority, subscription pools, connector accounts, personal
+knowledge, Your GitHub) can resolve that person's own resources. An
+`audit_events` row (`scheduled_task.created_as_workspace`) records who set it
+up. Its runs never get more Opengeni permissions than that person held: when
+they lack some of the defaults, the held ones are frozen as the task's creator
+policy (`firstPartyMcpPermissions`), also when only tools were chosen. A run
+in an existing chat uses that chat's permissions, so such a schedule may post
+only into a chat whose permissions stay within its own (422 otherwise, at
+creation and when an edit moves it). The chat's permissions can be widened
+later, so each run checks them again and is refused
+(`scheduled_authority_unavailable`) while they go beyond. The web app creates
+it paused and turns it on only after the response shows nobody owns it, so an
+older server that ignored the choice never starts a run as the person. If
+the server refuses to turn it on (for example an agent's setup isn't
+finished), the paused schedule is removed and that reason shown, as at
+creation; if the answer is lost, the saved schedule is read back and shown
+rather than offering Save again. During a rolling deploy, turning it on
+through an API replica from before this change records the person as the
+revision's authority; its runs are then refused (they never run as that
+person) until it is turned off and on again on an updated replica.
+
+An edit by anyone who manages it, a person or their agent, keeps it under
+that service subject: the editor is never recorded as the revision's
+authority (runs of an ownerless schedule are refused when that authority names
+someone), and no editor's linked-account snapshot is attached to it. Someone
+whose member usage allowance has a ceiling, and who isn't a workspace admin,
+can't change, turn back on or run (Run now) any schedule nobody owns, its runs
+being counted only against the workspace allowance; renaming and pausing stay
+open to them; this applies to ownerless schedules keys made as well. A person
+or their agent changing what a schedule made as the workspace does (anything
+beyond renaming, pausing or resuming it) also needs every Opengeni permission
+its runs get (its frozen `firstPartyMcpPermissions`, or the defaults), or 403,
+so a manager holding fewer can't steer runs that hold more. Keys and services,
+and schedules keys made, keep the existing rule.
+
+Options that need a person's own authority are refused with 422, at creation
+and when a later edit would add them: Only me, a post into an Only me or
+personal-memory chat, `creatorLocked`, Your GitHub repositories, personal
+memory or Agent learning, a personal Connected Machine or Sandbox Environment,
+personal connector pins (no person's accounts are resolved for it) and private
+event sources. Anything personal a run still meets (a chat on someone's own
+machine, say) is refused at run admission, which needs a person for it.
+Converting an existing schedule between You and The workspace is not
+supported.
 
 A creator may lock a schedule with `creatorLocked: true` when creating it.
 Only the same creator subject can then change, run or delete it;
@@ -302,6 +380,26 @@ surfaces are not listed), it says:
   (`shared`). Empty when none can be used; the run then goes without that
   connector.
 - `unavailablePins`: pinned accounts that can no longer be used.
+- `address`: the domain the connector reaches (its connection's provider
+  domain, such as `contoso.crm4.dynamics.com`), so two connectors of one
+  service can be told apart. Only a plain domain is ever sent, never a URL,
+  since some URLs carry keys.
+- `state`: the one thing that explains the connector. `ready`; `signed_out`
+  (an account a run would use stopped working: its sign-in expired, was
+  revoked at the provider or could not be refreshed, status `needs_reauth`);
+  `pin_unavailable` (a pinned account is gone for another reason);
+  `not_connected`. A signed-out pin wins over a pin that is simply gone. In
+  `default` mode the connector is `ready` whenever any account works, even
+  beside a signed-out one (still named in `signedOutAccounts`). Readers
+  tolerate new values.
+- `signedOutAccounts`: those signed-out accounts, labelled like `accounts`:
+  in `default` mode every one of the owner's (and shared ones) for the
+  connector, in `pinned` mode only pinned ones. They are found with the same
+  server, ownership and exact-reference rules as binding, but they are never
+  bound and never select credentials.
+
+`address`, `state` and `signedOutAccounts` are absent from older servers;
+clients fall back to reading `accounts` and `unavailablePins`.
 
 It is computed at read time from the owner's live connections with the same
 resolution a run uses, so what it shows is what the next run gets. For a
@@ -312,6 +410,48 @@ advisory: a failure omits the field and never fails the read.
 The schedule page shows it as an Accounts section. A pin that can no longer
 be used offers "Use current accounts", which sends the remaining pins with the
 page's `expectedExecutionDigest`; a working pin changes only in the editor.
+A row names its connector, with its address when another connector in the
+plan has the same name ("Microsoft Dynamics · contoso.crm4.dynamics.com"). A
+signed-out one names the account and says "Signed out" once. It offers
+Reconnect, which opens Connections, when the viewer can sign that account in
+again (their own always, a shared one with `connections:write`); a signed-out
+pin also keeps "Use current accounts" for the owner who can edit.
+
+## Run history on each automation
+
+A single automation's get, update, pause and resume responses add a read-only
+`runSummary`; the list adds it only when asked with `include=runSummary`
+(`listScheduledTasks(workspaceId, { include: ["runSummary"] })`), so readers
+that don't show run history don't pay for it. It is read for the whole page in
+one statement from the run records: `recent` counts the newest 20 finished
+runs (`succeeded`, `failed`, `skipped`; the success rate is
+`succeeded / (succeeded + failed)`), `lastRun` is the newest run of any status,
+and `lastFailure` the newest failed run among those counted runs. Each run
+names its `status`, `triggerType`, `firedAt`, `completedAt` and stable `error`
+reason code, as the runs list does; never its session. Like blockers it is
+advisory: a failed read sends `runSummary: null` and never fails the read.
+
+The Automations list asks for it and takes Last run from it instead of reading
+each automation's runs; a failed newest run explains itself on hover. Only
+when the field is absent (an older server) does the list read each
+automation's newest run; a `null` summary leaves Last run unknown until the
+next poll, so a struggling database gets no extra load.
+
+## Counts of what needs the person
+
+`GET /v1/workspaces/:workspaceId/attention-counts` returns
+`{ connections, automations }`, each counting only what the reader may fix:
+`connections` whose sign-in stopped working (`needs_reauth`), the person's own
+wherever in the organization they were added (with `connections:personal`)
+plus the workspace's shared ones (with `connections:write`): the same list as
+the in-app "needs reconnecting" notice. `automations` counts the ones they own
+(or, for a service with `scheduled_tasks:manage`, ownerless ones) that paused
+themselves or were flagged as blocked (the same condition `blocker` uses), or
+that are active and whose newest finished run failed; a run still in progress
+doesn't clear it. Automations only waiting on a person or with an unusable
+pinned account are not counted; the access attention list names those. A
+permission the reader lacks counts as zero. Readers tolerate new keys. Where
+the counts are shown is still a design decision, so no page places them yet.
 
 ## The refresh is a new explicit human action
 

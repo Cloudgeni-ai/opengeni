@@ -35,11 +35,13 @@ export function meetingSummaryPrompt(input: {
       ? `Write the notes for ${meeting} (meeting id ${input.recordingId}). Its transcript is ready.`
       : `Write the notes for ${meeting} (meeting id ${input.recordingId}) again. Its transcript was made again, and its notes were written from the earlier transcript.`,
     "",
-    `Read the whole meeting with meeting_read and meetingId ${input.recordingId}, following nextCursor until it is null. Its details list each speaker's label, and personId for a person from the workspace, the notes people took during it (notepad) and the written-up notes with their revision. ${
+    `Read the whole meeting with meeting_read, meetingId ${input.recordingId} and images true, following nextCursor until it is null. Its details list each speaker's label, and personId for a person from the workspace, the notes people took during it (notepad) and the written-up notes with their revision. ${
       replaces === null
         ? "If that revision is above 0, someone already wrote notes: stop without changing anything."
         : `If that revision is not ${replaces}, someone changed the notes since: stop without changing anything. Otherwise write them from this transcript alone; the earlier notes may be wrong about what was said and by whom.`
     }`,
+    "",
+    "Images are screenshots and photos people added at moments of the meeting. Use what each shows, and the text of its window, where it matters to what was said at that moment.",
     "",
     "Write the notes in Markdown, in this order:",
     "1. A one-paragraph overview: what the meeting was about and where it ended up.",

@@ -27,17 +27,59 @@ not start this organization-wide scan; embedding hosts own background jobs.
   to zero emits only `exhausted`; a subsequent zero after a low warning emits the
   exhausted warning. Settings changes apply at the next sample, without discarding
   crossing state.
-- Unusual spend: gross settled negative usage in the last hour is at least $10
-  **and** at least 5 times the hourly average in the preceding seven days,
-  excluding the current hour. At least 24 hours of preceding ledger history is
-  required (25 hours including the current hour). Shorter-than-seven-day history
-  uses its actual duration, with zero-spend hours included. Funding, plan expiry,
-  refunds, and dispute holds/releases are excluded, even if negative. Refunds do
-  not cancel the fact that usage occurred. This is an explainable spending alert,
-  not fraud detection.
+- Unusual spend: gross settled negative usage in the last hour is at least $20
+  **and** at least twice the busiest hour of the preceding seven days, excluding
+  the current hour. The busiest hour is the most spent in any 60 minutes of that
+  week (a running one-hour sum over its spend entries), not a clock-aligned hour,
+  so a burst split across two clock hours still counts whole. It is compared
+  with the busiest hour rather than the average one: idle nights and weekends
+  pull an average far below an ordinary working hour, and the earlier average
+  rule ($10 and 5 times the average hour) alerted on routine heavy use. At least
+  24 hours of preceding ledger history is required (25 hours including the
+  current hour). Funding, plan expiry, refunds, and dispute holds/releases are
+  excluded, even if negative. Refunds do not cancel the fact that usage occurred.
+  This is an explainable spending alert, not fraud detection.
+- Organizations are sampled in turns (see below), so samples can be many minutes
+  apart, while a runaway stays unusual only until it becomes the week's busiest
+  hour (about an hour and a half). Each sample therefore judges every hour that
+  ended since the previous sample (at most an hour back), including the moment
+  an old peak leaves its week, and the hour ending now, each against the
+  busiest hour of the seven days before it (ending where that hour begins).
+  Judged hours end at a whole millisecond, the precision of the usage link.
+  The notice reports the latest unusual one and is dated at that hour's end:
+  `lastHourSpendMicros` is that hour, `baselineHourlySpendMicros` the busiest
+  hour before it, and the email's top spending and the inbox's usage link show
+  exactly that hour. An hour judged late also needs 24 hours of history before
+  it began, and must end after the cooldown.
 - Unusual spend sends once per sustained incident. It must recover below the rule
   and at least 24 hours must pass since the last notice before another can send.
-  A new incident beginning during the cooldown becomes eligible when it ends.
+  A new incident that is still unusual when the cooldown ends is reported then.
+  One that started during the cooldown usually isn't, because by then it has
+  become the week's busiest hour.
+- Organization owners and admins can turn the unusual-spend alert off per
+  organization, with the same organization-administration authority as other
+  organization settings (an API key or agent acting for them needs
+  `account:admin`; keys granted `billing:manage` can too). The low-balance
+  threshold still needs `billing:manage`, so admins can't change it
+  (`unusual_spend_alerts_enabled`, migration
+  `1900_billing_unusual_spend_alert_switch.sql`). It is on by default, including
+  for organizations whose settings row predates the switch. While it is off no
+  `unusual_spend` notice is created and the hour is not read; low-balance,
+  exhausted, top-up and cap notices are unaffected. Turning it back on during an
+  unusual hour reports that hour at the next sample (subject to the 24-hour
+  cooldown). A notice created before the switch was turned off is still
+  delivered.
+- The sample reads the oldest ledger entry and the hours since the previous
+  sample through the `(account_id, created_at)` ledger index. It searches for
+  funding only until funding is first seen (the `funded` latch); an account
+  that is never funded, for example one paying only bring-your-own-key fees,
+  is still searched every sample, as before. The week is read only when one of
+  those hours could be unusual and a notice could follow (alert on, a day of
+  history, at least $20, at least twice the hour before them, and not in the
+  cooldown without an open incident). Even then, unless an incident is
+  already open, it is first scanned newest hour first and stops at an hour
+  over half the biggest new one, which rules them all out; only a real spike
+  reads the whole week.
 
 Each deployment replica walks a keyset page of 50 organizations per minute.
 The account/credit fences plus persisted sample time make concurrent evaluations
@@ -95,8 +137,14 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
 ## API, SDK and top-up integration
 
 - `GET /v1/billing/alerts?accountId=<uuid>` requires existing `billing:read`.
+  It returns `{ accountId, lowBalanceThresholdMicros, unusualSpendAlertsEnabled }`.
+  Servers from before the switch omit `unusualSpendAlertsEnabled`; clients treat
+  that as on and the web app hides the switch.
 - `PUT /v1/billing/alerts` requires `billing:manage`, with
-  `{ accountId, lowBalanceThresholdMicros }`; returns those current settings.
+  `{ accountId, lowBalanceThresholdMicros?, unusualSpendAlertsEnabled? }`, and
+  changes only the settings it names: a client that sends only the threshold
+  (as every client before the switch did) leaves the switch as it is. It
+  returns the current settings.
 - `GET /v1/billing/notifications?accountId=<uuid>` returns
   `{ notifications: BillingCreditNotification[] }`, newest 100 for the current
   authorized human recipient. `POST /v1/billing/notifications/:notificationId/read`
@@ -131,19 +179,50 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   organization usage view `?section=insights&view=credits` ("See usage"); a
   spike adds `&at=<UTC instant>` so the view lists the hour before it. Manage
   billing stays a quiet second action, and emails list both links.
+- `POST /v1/billing/notifications/:notificationId/dismiss` (same account query,
+  `billing:read`) dismisses that notice and every earlier notice of the same
+  kind for that person, plus the earlier notices it ended (credits added end a
+  failed top-up or low credits; a low, non-zero balance ends used-up credits;
+  used-up credits end low credits), so they never return
+  (`dismissed_at` on their delivery row, migration
+  `1930_billing_notice_dismissal.sql`), and marks them read. Dismissed notices
+  leave the listing above and the inbox; a later notice of that kind still
+  arrives. Other recipients and email delivery are unaffected.
 - Existing `GET /v1/inbox` adds optional `billingNotifications`; these are not
   fabricated chat items. Workspace-filtered reads omit organization notices.
   Existing chat unread/needs-you counts keep their historical meaning.
-- The web Inbox renders these in a separate Billing section for the current
-  organization's authorized owner/admin. Unread billing notices contribute to
-  the rail's attention badge, not chat counts. Manage billing validates an
-  accessible same-organization destination; it and the row's Mark as read menu
-  acknowledge through the billing SDK. Failed acknowledgements stay unread.
-  The workspace-only view omits billing, and identity/credential/grant changes
-  retire the old inbox cache and its pending responses.
+- The web Inbox shows only notices that are still current
+  (`currentBillingNotices` in `@opengeni/react`): a spending spike and credits
+  added for 24 hours; low credits and a reached top-up limit for 7 days;
+  a failed top-up and used-up credits until a later notice ends them. A notice
+  a later one ended (as listed for dismissal above) stops showing at once. The
+  listing APIs and email are unchanged; nothing is deleted.
+- `GET /v1/inbox` also leaves out notices whose state the server knows is over.
+  Used-up and low credits show only for the current incident: while the
+  organization's latest per-minute balance check still finds it so (a manual
+  purchase, plan refill or grant creates no notice of its own), and only the
+  newest crossing, unless a later notice ended it. A failed top-up stops
+  showing once a later credit purchase went through.
+  `GET /v1/billing/notifications` still lists every undismissed notice.
+- The web Inbox shows these to the current organization's authorized
+  owner/admin as ordinary inbox rows, with repeats of one kind collapsed into
+  one row (the latest copy and date, and a count). A failed top-up or used-up
+  credits (blocking) sit at the top of Needs you while the person can act on
+  them there (purchase prompts shown, a same-organization billing destination).
+  Every other notice sits in a Billing section last, below replies. Rows are
+  read once shown, like an agent's note. A usage notice opens its usage view
+  ("See usage", also the row itself) with Manage billing as a quiet second
+  action; other notices open billing, after validating an accessible
+  same-organization destination. Every row has an always-visible dismiss
+  button (no hover needed, touch-sized on phones); dismissing a row dismisses
+  its latest notice, which covers the earlier repeats. Each row adds one to the
+  rail's attention badge while unread, or while it sits in Needs you; chat
+  counts are unchanged. The workspace-only view omits billing, and
+  identity/credential/grant changes retire the old inbox cache and its pending
+  responses.
 - SDK: `getBillingAlertSettings`, `updateBillingAlertSettings`,
   `listBillingCreditNotifications`, `markBillingCreditNotificationRead`,
-  `getBillingCreditDailySpend`.
+  `getBillingCreditDailySpend`, `dismissBillingCreditNotification`.
 - Contracts are root-exported and available at
   `@opengeni/contracts/billing-credit-notifications`; the credit spend read's
   schemas are at `@opengeni/contracts/billing-credit-spend`, so pages that only
@@ -159,6 +238,11 @@ with different kind/details fails. Kinds are `low_balance`, `exhausted`,
 `availableBalanceMicros`, with optional `amountMicros`,
 `lowBalanceThresholdMicros`, `lastHourSpendMicros`, `baselineHourlySpendMicros`.
 All amounts use USD micro-units; no card/provider-error payload is accepted.
+For `unusual_spend`, `baselineHourlySpendMicros` is the hour the last hour was
+compared with: the busiest hour of the previous seven days (notices from before
+the busiest-hour rule hold the average hour). The email shows it as the busiest
+hour. Details stay strict and unchanged in shape, so older servers still read
+new notices.
 
 Events have names `billing.credits.<kind>` and the same stable ID/details as the
 notification. They are retained and exposed through the billing-authorized

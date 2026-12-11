@@ -35,7 +35,10 @@ function client(overrides: Partial<CreditProtectionClient> = {}): CreditProtecti
       accountId,
       lowBalanceThresholdMicros: 10_000_000,
     }),
-    updateBillingAlertSettings: async (value) => value,
+    updateBillingAlertSettings: async (value) => ({
+      lowBalanceThresholdMicros: 10_000_000,
+      ...value,
+    }),
     getBillingAutoTopUp: async ({ accountId }) => auto(accountId),
     updateBillingAutoTopUp: async (value) => ({ ...auto(value.accountId), ...value }),
     createBillingAutoTopUpSetupSession: async () => ({ url: "https://checkout.stripe.com/test" }),
@@ -84,6 +87,146 @@ async function change(label: string, value: string) {
 function apiFailure(status: number) {
   return Object.assign(new Error(`Opengeni API ${status}: Unavailable.`), { status });
 }
+
+const unusualSwitch = () => document.querySelector<HTMLButtonElement>('button[role="switch"]');
+
+test("the unusual-spending switch saves only itself and keeps the threshold", async () => {
+  let stored = {
+    accountId: "org-a",
+    lowBalanceThresholdMicros: 25_000_000,
+    unusualSpendAlertsEnabled: true,
+  };
+  const update = mock(
+    async (value: Parameters<CreditProtectionClient["updateBillingAlertSettings"]>[0]) => {
+      stored = { ...stored, ...value };
+      return stored;
+    },
+  );
+  await mount(
+    panel(
+      client({
+        getBillingAlertSettings: async () => stored,
+        updateBillingAlertSettings: update,
+      }),
+    ),
+  );
+  expect(document.body.textContent).toContain("Unusual spending");
+  expect(unusualSwitch()?.getAttribute("aria-checked")).toBe("true");
+  await act(async () => unusualSwitch()!.click());
+  expect(update.mock.calls).toEqual([[{ accountId: "org-a", unusualSpendAlertsEnabled: false }]]);
+  expect(unusualSwitch()?.getAttribute("aria-checked")).toBe("false");
+  expect(
+    document.querySelector<HTMLInputElement>('input[aria-label="Notify below (USD)"]')?.value,
+  ).toBe("25");
+  // Saving the threshold sends only the threshold and leaves the switch off.
+  await change("Notify below (USD)", "30");
+  await click("Save alert threshold");
+  expect(update.mock.calls[1]).toEqual([
+    { accountId: "org-a", lowBalanceThresholdMicros: 30_000_000 },
+  ]);
+  expect(unusualSwitch()?.getAttribute("aria-checked")).toBe("false");
+});
+
+test("the switch and the threshold saved together both apply, one after the other", async () => {
+  let stored = {
+    accountId: "org-a",
+    lowBalanceThresholdMicros: 10_000_000,
+    unusualSpendAlertsEnabled: true,
+  };
+  const releases: (() => void)[] = [];
+  const update = mock(
+    (value: Parameters<CreditProtectionClient["updateBillingAlertSettings"]>[0]) =>
+      new Promise<typeof stored>((resolve) => {
+        releases.push(() => {
+          stored = { ...stored, ...value };
+          resolve(stored);
+        });
+      }),
+  );
+  await mount(
+    panel(
+      client({ getBillingAlertSettings: async () => stored, updateBillingAlertSettings: update }),
+    ),
+  );
+  // The threshold's save is still pending when the switch is clicked.
+  await change("Notify below (USD)", "30");
+  await click("Save alert threshold");
+  await act(async () => unusualSwitch()!.click());
+  expect(update.mock.calls).toEqual([
+    [{ accountId: "org-a", lowBalanceThresholdMicros: 30_000_000 }],
+  ]);
+  await act(async () => releases[0]!());
+  expect(update.mock.calls[1]).toEqual([{ accountId: "org-a", unusualSpendAlertsEnabled: false }]);
+  await act(async () => releases[1]!());
+  expect(stored).toMatchObject({
+    lowBalanceThresholdMicros: 30_000_000,
+    unusualSpendAlertsEnabled: false,
+  });
+  expect(unusualSwitch()?.getAttribute("aria-checked")).toBe("false");
+  expect(
+    document.querySelector<HTMLInputElement>('input[aria-label="Notify below (USD)"]')?.value,
+  ).toBe("30");
+  expect(document.body.textContent).not.toContain("Couldn't save");
+});
+
+test("an admin changes the unusual-spending switch while the threshold stays read-only", async () => {
+  const update = mock(
+    async (value: Parameters<CreditProtectionClient["updateBillingAlertSettings"]>[0]) => ({
+      accountId: value.accountId,
+      lowBalanceThresholdMicros: 10_000_000,
+      unusualSpendAlertsEnabled: value.unusualSpendAlertsEnabled ?? true,
+    }),
+  );
+  await mount(
+    panel(
+      client({
+        getBillingAlertSettings: async ({ accountId }) => ({
+          accountId,
+          lowBalanceThresholdMicros: 10_000_000,
+          unusualSpendAlertsEnabled: true,
+        }),
+        updateBillingAlertSettings: update,
+      }),
+      "org-a",
+      { canManageAlerts: false, canManageUnusualSpendAlerts: true },
+    ),
+  );
+  expect(document.querySelector('input[aria-label="Notify below (USD)"]')).toBeNull();
+  await act(async () => unusualSwitch()!.click());
+  expect(update.mock.calls).toEqual([[{ accountId: "org-a", unusualSpendAlertsEnabled: false }]]);
+  expect(unusualSwitch()?.getAttribute("aria-checked")).toBe("false");
+});
+
+test("the unusual-spending switch is read-only without billing management and hidden on older servers", async () => {
+  const update = mock(async () => {
+    throw new Error("not allowed");
+  });
+  await mount(
+    panel(
+      client({
+        getBillingAlertSettings: async ({ accountId }) => ({
+          accountId,
+          lowBalanceThresholdMicros: 10_000_000,
+          unusualSpendAlertsEnabled: false,
+        }),
+        updateBillingAlertSettings: update,
+      }),
+      "org-a",
+      { canManageAlerts: false },
+    ),
+  );
+  expect(unusualSwitch()?.getAttribute("aria-checked")).toBe("false");
+  await act(async () => unusualSwitch()!.click());
+  expect(update).not.toHaveBeenCalled();
+  await act(async () => root?.unmount());
+  root = undefined;
+  document.body.replaceChildren();
+  // A server from before the switch returns no value: no switch to show.
+  await mount(panel(client()));
+  expect(document.body.textContent).toContain("Notify below");
+  expect(document.body.textContent).not.toContain("Unusual spending");
+  expect(unusualSwitch()).toBeNull();
+});
 
 test("a disabled auto-top-up endpoint does not hide working alert settings", async () => {
   await mount(

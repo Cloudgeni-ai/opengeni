@@ -90,8 +90,9 @@ use crate::step::{DiskWatch, take_written};
 /// Version of the template layout; a change rebuilds every template. 3:
 /// drives take discards. 4: writable drives pass the guest's flushes on
 /// (ADR 47). A template's clones get either only from a template booted
-/// with it, since a restore keeps its device's features.
-const FORMAT: u32 = 4;
+/// with it, since a restore keeps its device's features. 5: a shape says
+/// whether its disk is scratch (ADR 48), and its template boots so.
+const FORMAT: u32 = 5;
 /// The inputs file in a template's directory.
 const INPUTS: &str = "template.json";
 /// The file in a template VM's directory naming the ordinal it runs as.
@@ -626,6 +627,7 @@ impl Pool {
                 vcpus: shape.vcpus,
                 memory_mib: shape.memory_mib,
                 image: shape.image,
+                scratch_disk: shape.scratch_disk,
                 state: match entry {
                     Entry::Ready(_) => TemplateState::Ready,
                     Entry::Building => TemplateState::Building,
@@ -638,7 +640,14 @@ impl Pool {
                 filling: 0,
             })
             .collect();
-        all.sort_by_key(|status| (status.vcpus, status.memory_mib, status.image));
+        all.sort_by_key(|status| {
+            (
+                status.vcpus,
+                status.memory_mib,
+                status.image,
+                status.scratch_disk,
+            )
+        });
         all
     }
 }
@@ -768,6 +777,11 @@ fn template_vm(
         cpu_weight: shape.cpu_weight(),
         boot_args: sources.boot_args.clone(),
         network: sources.networked.then(|| Isolated::new(name).vm_network()),
+        // Every sandbox restored from the template keeps the drive this VM
+        // boots with, flush feature and all, so the shape decides it. Its
+        // disk is synced on the host before the template is published
+        // either way.
+        scratch_disk: shape.scratch_disk,
     }
     .spec();
     (paths, spec)

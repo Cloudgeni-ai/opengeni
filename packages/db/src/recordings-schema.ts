@@ -67,6 +67,8 @@ export const recordingEventTypeValues = [
   "recording.speakers.updated",
   // Migration 0954.
   "recording.notes.updated",
+  // Migration 1918.
+  "recording.images.updated",
   "recording.deleted",
 ] as const;
 export const recordingDiarizationValues = ["provider", "ours", "tracks", "none"] as const;
@@ -520,6 +522,43 @@ export const recordingShares = pgTable(
     index("recording_shares_recording_workspace_idx").on(
       table.recordingWorkspaceId,
       table.recordingId,
+    ),
+  ],
+);
+
+// Migration 1918. Images pinned to a moment of a meeting; their bytes are in
+// object storage at `objectKey`, pending until the API confirmed the upload.
+export const recordingImageSourceValues = ["camera", "screenshot", "upload"] as const;
+export const recordingImageStateValues = ["pending", "uploaded"] as const;
+export const recordingImages = pgTable(
+  "recording_images",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    recordingId: uuid("recording_id").notNull(),
+    id: uuid("id").notNull(),
+    positionMilliseconds: integer("position_milliseconds").notNull(),
+    capturedAt: timestamp("captured_at", { withTimezone: true }).notNull(),
+    source: text("source", { enum: recordingImageSourceValues }).notNull(),
+    mimeType: text("mime_type").notNull(),
+    byteLength: integer("byte_length").notNull(),
+    sha256: text("sha256").notNull(),
+    width: integer("width"),
+    height: integer("height"),
+    context: jsonb("context").$type<Record<string, unknown>>(),
+    objectKey: text("object_key").notNull(),
+    state: text("state", { enum: recordingImageStateValues }).notNull().default("pending"),
+    createdBySubjectId: text("created_by_subject_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    uploadedAt: timestamp("uploaded_at", { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.recordingId, table.id] }),
+    uniqueIndex("recording_images_object_key_uq").on(table.objectKey),
+    index("recording_images_recording_idx").on(
+      table.workspaceId,
+      table.recordingId,
+      table.positionMilliseconds,
     ),
   ],
 );

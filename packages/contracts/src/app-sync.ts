@@ -27,6 +27,22 @@ export const APP_SYNC_DEFAULT_PAGES = 10;
 export const APP_SYNC_MAX_COLUMNS = 100;
 
 /**
+ * The tool a shared sync names to run its own app's server code
+ * (docs/app-server-code.md) instead of a connected tool: the agent tool
+ * `app_server_run`, with `path` and optionally `method`, `headers` and `body`
+ * as arguments. The sync reads records from that tool's answer.
+ */
+export const APP_SYNC_SERVER_CODE_TOOL = { serverId: "opengeni", toolName: "app_server_run" };
+
+/** Whether a sync's tool is its app's own server code. */
+export function isAppSyncServerCodeTool(tool: { serverId: string; toolName: string }): boolean {
+  return (
+    tool.serverId === APP_SYNC_SERVER_CODE_TOOL.serverId &&
+    tool.toolName === APP_SYNC_SERVER_CODE_TOOL.toolName
+  );
+}
+
+/**
  * `shared` runs on the owner's connection and fills data everyone in the App
  * shares. `personal` runs once per person who opted in, on that person's own
  * connection, and fills only their own records of a `per_viewer` collection.

@@ -38,7 +38,7 @@ import {
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const RUN_ID = crypto.randomUUID();
 // Signup first asks how to use Opengeni; these flows take the cloud path.
-const USE_CASE_HEADING = "What do you do?";
+const USE_CASE_HEADING = "How will you use Opengeni?";
 // The model-access step leads with credits the organization already holds, or
 // the included default model when the deployment provides one, otherwise it
 // asks how to power chats.
@@ -356,7 +356,7 @@ async function signUpAndVerify(page: Page, input: { name: string; email: string 
   expect(verificationUrl.startsWith(`${publicOrigin}/v1/auth/verify-email?`)).toBe(true);
   await page.goto(verificationUrl, { waitUntil: "domcontentloaded" });
   const authOrOnboarding = page
-    .getByRole("heading", { name: /^(Sign in|What do you do\?)$/ })
+    .getByRole("heading", { name: /^(Sign in|How will you use Opengeni\?)$/ })
     .first();
   await authOrOnboarding.waitFor();
   if ((await authOrOnboarding.textContent())?.trim() === "Sign in") {
@@ -510,7 +510,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
         response.request().method() === "POST" &&
         new URL(response.url()).pathname === "/v1/auth/organization-onboarding",
     );
-    await page.getByRole("button", { name: /^Software engineer/ }).click();
+    await page.getByRole("button", { name: /^For engineering/ }).click();
     const setupResponse = await setupSettled;
     expect(setupResponse.ok()).toBe(true);
     expect(setupResponse.request().postDataJSON()).toMatchObject({
@@ -1240,9 +1240,9 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
       .waitFor();
     await settleDocumentAnimations(alternatePage);
     // Audit the modal invitation dialog, not the new-session page it covers.
-    // That page keeps loading behind the modal: its composer and starter
-    // suggestions stay disabled (and exempt) until the new-session draft
-    // resolves, then fade from 50% to full opacity. axe does not treat a
+    // That page keeps loading behind the modal: its composer
+    // stays disabled (and exempt) until the new-session draft
+    // resolves, then fades from 50% to full opacity. axe does not treat a
     // Radix modal's aria-hidden background as inactive, and it drops fixed
     // layers such as the 50% backdrop from its contrast stack, so a scan that
     // overlaps that fade reports covered, unreachable text as low contrast.
@@ -1335,29 +1335,25 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
         })}`,
       );
     }
-    // The post-reset landing is the new-session page. Its starter suggestions
-    // mount disabled while the new-session draft loads and then fade from 50%
-    // to full opacity, so audit the settled page rather than a scan that
-    // overlaps that fade.
-    const postResetStarters = registeredPage.locator(
-      'section[aria-label="Starter suggestions"] button',
-    );
-    let postResetStarterStates: boolean[] = [];
+    // The post-reset landing is the new-session page. Its composer mounts
+    // disabled while the new-session draft loads and then fades from 50% to
+    // full opacity, so audit the settled page rather than a scan that overlaps
+    // that fade.
+    const postResetComposer = registeredPage.locator(".og-composer textarea").first();
+    let postResetComposerDisabled: boolean | null = null;
     await waitFor(
       async () => {
-        postResetStarterStates = await postResetStarters.evaluateAll((buttons) =>
-          buttons.map((button) => (button as HTMLButtonElement).disabled),
-        );
-        return (
-          postResetStarterStates.length > 0 && postResetStarterStates.every((disabled) => !disabled)
-        );
+        postResetComposerDisabled = (await postResetComposer.count())
+          ? await postResetComposer.isDisabled()
+          : null;
+        return postResetComposerDisabled === false;
       },
       {
         timeoutMs: 20_000,
         intervalMs: 50,
         describe: () =>
           JSON.stringify({
-            starterDisabledStates: postResetStarterStates,
+            composerDisabled: postResetComposerDisabled,
             url: registeredPage.url(),
           }),
       },
@@ -1480,7 +1476,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
     const email = `onboarding-embed-${RUN_ID}@example.test`;
     await signUpAndVerify(page, { name: "Onboarding Builder", email });
     await page.getByRole("heading", { name: USE_CASE_HEADING }).waitFor();
-    await page.getByRole("button", { name: "Adding agents to your own product?" }).click();
+    await page.getByRole("button", { name: "Opengeni inside your product" }).click();
     await page.getByLabel("Organization name").fill("Onboarding Product Org");
     await page.getByRole("button", { name: "Create organization" }).click();
     await page.getByRole("heading", { name: MODEL_ACCESS_HEADING }).waitFor();

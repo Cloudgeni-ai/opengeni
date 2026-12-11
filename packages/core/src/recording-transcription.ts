@@ -265,7 +265,7 @@ export type RecordingDiarizer = {
       maxSpeakers?: number | undefined;
       /** Exactly this many speakers, when known. */
       speakers?: number | undefined;
-      /** Windows `scan` already went through, reused rather than scanned again. */
+      /** What `scan` already went through, reused rather than gone through again. */
       cache?: Uint8Array | null | undefined;
       /** How long the audio is, for setting aside the memory it takes. */
       durationMilliseconds?: number | undefined;

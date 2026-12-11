@@ -163,8 +163,8 @@ export function useQueuedPromptRecall({
         queue.snapshot?.version,
       )
     : false;
-  const live = useRef({ queue, composer, subjectId });
-  live.current = { queue, composer, subjectId };
+  const live = useRef({ queue, composer, subjectId, enabled });
+  live.current = { queue, composer, subjectId, enabled };
   // Each waiting press re-checks live state after every commit, and is
   // cancelled on unmount.
   const settleWaiters = useRef(new Set<SettleWaiter>());
@@ -177,15 +177,11 @@ export function useQueuedPromptRecall({
       for (const waiter of [...waiters]) waiter.cancel();
     };
   }, []);
-  const supported =
-    enabled &&
-    composer !== undefined &&
-    composer.draftPersistence !== "disabled" &&
-    queue.recallTurn !== undefined;
+  const supported = enabled && canRecallIntoDraft(composer) && queue.recallTurn !== undefined;
   const recall = useCallback(async (): Promise<QueuedPromptRecallOutcome> => {
     let current = live.current;
     let target = current.composer;
-    if (!target || target.draftPersistence === "disabled" || !current.queue.recallTurn) {
+    if (!current.enabled || !canRecallIntoDraft(target) || !current.queue.recallTurn) {
       return "unavailable";
     }
     if (target.draftLoading || target.hasDraftContent()) return "unavailable";
@@ -198,7 +194,7 @@ export function useQueuedPromptRecall({
       if (!settled) return "unavailable";
       current = live.current;
       target = current.composer;
-      if (!target || target.draftPersistence === "disabled") return "unavailable";
+      if (!current.enabled || !canRecallIntoDraft(target)) return "unavailable";
       if (target.draftLoading || target.hasDraftContent()) return "unavailable";
       const trackedTurnIds = new Set(
         [...tracked.values()].filter((turnId): turnId is string => turnId !== null),
@@ -223,7 +219,8 @@ export function useQueuedPromptRecall({
     if (!turn) return "unavailable";
     const result = await recallTurn(turn.id, { expectedDraftRevision: target.draftRevision });
     if (result.status === "recalled") {
-      const latest = live.current.composer ?? target;
+      const { composer: latest, enabled: stillEnabled } = live.current;
+      if (!stillEnabled || !canRecallIntoDraft(latest)) return "unavailable";
       // Text typed while the withdraw was in flight may not have reached the
       // server draft yet; keep it after the recalled prompt instead of losing it.
       const typedMeanwhile = latest.value;
@@ -280,10 +277,23 @@ function inFlightQueueSends(
 
 type SettleWaiter = { check: () => void; cancel: () => void };
 
+function canRecallIntoDraft<T extends Pick<ComposerState, "draftPersistence">>(
+  composer: T | undefined,
+): composer is T {
+  return (
+    composer !== undefined &&
+    composer.draftPersistence !== "disabled" &&
+    composer.draftPersistence !== "local"
+  );
+}
+
 type LiveRecallState = {
   current: {
     queue: Pick<UseTurnQueueResult, "queue" | "snapshot">;
-    composer: Pick<ComposerState, "hasDraftContent" | "optimisticMessages"> | undefined;
+    composer:
+      | Pick<ComposerState, "hasDraftContent" | "optimisticMessages" | "draftPersistence">
+      | undefined;
+    enabled: boolean;
   };
 };
 
@@ -311,8 +321,9 @@ function waitForTrackedSends(
     const waiter: SettleWaiter = {
       cancel: () => finish(false),
       check: () => {
-        const { composer, queue } = live.current;
-        if (!composer || composer.hasDraftContent()) return finish(false);
+        const { composer, queue, enabled } = live.current;
+        if (!enabled || !canRecallIntoDraft(composer) || composer.hasDraftContent())
+          return finish(false);
         const messages = composer.optimisticMessages ?? [];
         if (messages.some((message) => !known.has(message.clientEventId))) return finish(false);
         const queuedTurnIds = new Set(queue.queue.map((turn) => turn.id));

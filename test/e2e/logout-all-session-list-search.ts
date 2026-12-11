@@ -48,13 +48,15 @@ const LOGOUT_ALL_SESSION_LIST_READS: readonly ReadShape[] = [
     },
   },
   // The current rail root page: totals for the hierarchy, pins read separately.
-  // Since #5556 it nests Site conversations under their Site rows.
+  // Since #5556 it nests Site conversations under their Site rows, and since
+  // #8504 it folds an automation's runs into one row.
   {
     required: { ...ACTIVE_ROOTS, ...SUMMARY, limit: ROOT_LIMITS },
     optional: {
       includeTotals: ["true"],
       includePinned: ["false"],
       siteConversations: ["group"],
+      scheduledRuns: ["group"],
     },
   },
   // The current Default project window.
@@ -66,6 +68,7 @@ const LOGOUT_ALL_SESSION_LIST_READS: readonly ReadShape[] = [
       channelId: ["null"],
       includePinned: ["false"],
     },
+    optional: { scheduledRuns: ["group"] },
   },
 ];
 

@@ -41,6 +41,8 @@ export type OrganizationSettingsAccess = {
   administeredWorkspaceIds: readonly string[];
   canReadBilling: boolean;
   canManageBilling: boolean;
+  /** The unusual-spend alert switch: billing managers, and the owner or an admin. */
+  canManageUnusualSpendAlerts: boolean;
   /** Recurring card charges require the directly signed-in organization owner. */
   canManageAutomaticTopUp: boolean;
   canManageOrganizationKnowledge: boolean;
@@ -75,6 +77,7 @@ export function organizationSettingsAccess(input: {
     canManageBilling || hasAccountPermission(accessContext, accountId, "billing:read");
   // Organization Knowledge: the owner or an admin.
   const canManageOrganizationKnowledge = canAdministerOrganization(input);
+  const canManageUnusualSpendAlerts = canManageBilling || canManageOrganizationKnowledge;
   const accountGrant =
     accessContext.accountGrants.find((grant) => grant.accountId === accountId) ?? null;
   const canManageOwnerLevelApiKeys = hasAccountPermission(
@@ -178,6 +181,7 @@ export function organizationSettingsAccess(input: {
     administeredWorkspaceIds,
     canReadBilling,
     canManageBilling,
+    canManageUnusualSpendAlerts,
     canManageAutomaticTopUp,
     canManageOrganizationKnowledge,
     canManageOrganizationApiKeys,

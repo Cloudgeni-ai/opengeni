@@ -26,6 +26,8 @@ await og.createScheduledTask(workspaceId, {
 
 Manage tasks with `listScheduledTasks`, `updateScheduledTask`, `pauseScheduledTask`, `resumeScheduledTask`, `triggerScheduledTask`, and `deleteScheduledTask`.
 
+A task an API key creates has no owner: its runs use workspace connections and secrets only, and anyone who can manage automations may change it. A task created as a user (`asUser`) belongs to that user and runs with their accounts. A signed-in person can choose the first kind in the app with Runs as: The workspace (`runAs: "workspace"` on create).
+
 To continue an existing conversation, schedule a message for that session:
 
 ```ts
@@ -56,13 +58,13 @@ Runs in a new chat (`new_session_per_run`) never wait, so the choice only matter
 
 A scheduled task can also run when something happens: give it `events`, and each event that matches one of its triggers starts a run. Events come from an **event source**:
 
-| Source                                           | Events come from                                                                                                                                                                              |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `{ kind: "mcp", serverId }`                      | An MCP connection whose server offers [MCP Events](https://modelcontextprotocol.io). Opengeni subscribes while an automation listens.                                                         |
-| `{ kind: "webhook", adapter: "standard" }`       | Your backend, signed with [Standard Webhooks](https://www.standardwebhooks.com). Opengeni generates the secret.                                                                               |
-| `{ kind: "webhook", adapter: "custom", format }` | Any other app's webhooks, read as `format` describes: how they are signed, where the event type is, and whether one delivery holds several events. Linear, Sentry and Tailscale have presets. |
-| `{ kind: "github" }`, `{ kind: "slack" }`        | The deployment's GitHub App or Slack bot, set up automatically. The Slack bot can be installed in the workspace or shared with it by the organization.                                        |
-| `{ kind: "gmail" }`                              | A person's Gmail connection, read while an automation listens.                                                                                                                                |
+| Source                                           | Events come from                                                                                                                                                                                             |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `{ kind: "mcp", serverId }`                      | An MCP connection whose server offers [MCP Events](https://modelcontextprotocol.io). Opengeni subscribes while an automation listens.                                                                        |
+| `{ kind: "webhook", adapter: "standard" }`       | Your backend, signed with [Standard Webhooks](https://www.standardwebhooks.com). Opengeni generates the secret.                                                                                              |
+| `{ kind: "webhook", adapter: "custom", format }` | Any other app's webhooks, read as `format` describes: how they are signed, where the event type is, and whether one delivery holds several events. Linear, Sentry, Tailscale and Azure Monitor have presets. |
+| `{ kind: "github" }`, `{ kind: "slack" }`        | The deployment's GitHub App or Slack bot, set up automatically. The Slack bot can be installed in the workspace or shared with it by the organization.                                                       |
+| `{ kind: "gmail" }`                              | A person's Gmail connection, read while an automation listens.                                                                                                                                               |
 
 Event triggers are on when `clientConfig.eventTriggers.enabled` is true (`OPENGENI_EVENT_TRIGGERS_ENABLED` on the deployment).
 
@@ -103,7 +105,7 @@ An app with its own webhook format needs no code: describe the format on a `cust
 - `ed25519`: the app's signature, checked with its public key as the secret. It also takes `signedContent`.
 - `url_token`: for apps that can't sign. The secret goes in the address as `?token=<secret>`, and it must be at least 24 letters, digits, `-`, `_`, `.` or `~`.
 
-The other fields are dot paths into each event, or headers. `summary`, `subject`, `url`, `actor`, `eventId` and `occurredAt` also take a list of paths, where the first with text wins. `type` can join `parts`, `freshness` refuses old deliveries, and `actorKind` says which actors are people. `eventId` can also join `parts` with a `separator`: an alert's `status`, `fingerprint` and `startsAt` name one firing episode, so an alert sent again runs automations once, and an event missing a part has no id. Linear, Sentry and Tailscale have presets that Automations and agents offer by name. Agents add webhook sources with the `event_sources_create_webhook` tool. Tailscale, spelled out:
+The other fields are dot paths into each event, or headers. `summary`, `subject`, `url`, `actor`, `eventId` and `occurredAt` also take a list of paths, where the first with text wins. `type` can join `parts`, `freshness` refuses old deliveries, and `actorKind` says which actors are people. `eventId` can also join `parts` with a `separator`: an alert's `status`, `fingerprint` and `startsAt` name one firing episode, so an alert sent again runs automations once, and an event missing a part has no id. Linear, Sentry, Tailscale and Azure Monitor have presets that Automations and agents offer by name. Agents add webhook sources with the `event_sources_create_webhook` tool. Tailscale, spelled out:
 
 ```ts
 const { source } = await og.createEventSource(workspaceId, {
@@ -125,6 +127,62 @@ const { source } = await og.createEventSource(workspaceId, {
 // Paste source.webhookUrl into the app, then its secret:
 await og.updateEventSource(workspaceId, source.id, { signingSecret: tailscaleWebhookSecret });
 ```
+
+Azure Monitor action groups can't sign a webhook, so the `azure-monitor` preset is a `url_token` format: the secret travels in the address. It reads alerts in the [common alert schema](https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-common-schema), which metric, log search and activity log alerts share:
+
+```ts
+import { randomBytes } from "node:crypto";
+
+const secret = randomBytes(24).toString("hex"); // at least 24 URL-safe characters
+const { source } = await og.createEventSource(workspaceId, {
+  kind: "webhook",
+  adapter: "custom",
+  name: "Production alerts",
+  visibility: "workspace",
+  signingSecret: secret,
+  format: {
+    preset: "azure-monitor",
+    signature: { scheme: "url_token" },
+    type: { path: "data.essentials.monitorCondition" },
+    eventId: {
+      parts: [
+        { path: "data.essentials.alertId" },
+        { path: "data.essentials.monitorCondition" },
+        { path: "data.essentials.firedDateTime" },
+      ],
+    },
+    occurredAt: ["data.essentials.resolvedDateTime", "data.essentials.firedDateTime"],
+    summary: ["data.essentials.description", "data.essentials.alertRule"],
+    subject: "data.essentials.alertRule",
+    url: [
+      "data.essentials.investigationLink",
+      "data.alertContext.LinkToFilteredSearchResultsUI",
+      "data.alertContext.LinkToSearchResults",
+    ],
+  },
+});
+// In the alert rule's action group, add a Webhook action (not Secure webhook) with this URL
+// and turn on "Enable the common alert schema":
+const actionUrl = `${source.webhookUrl}?token=${secret}`;
+
+await og.createScheduledTask(workspaceId, {
+  name: "Look into severe alerts",
+  schedule: { type: "manual" },
+  runMode: "new_session_per_run",
+  agentConfig: { prompt: "Find out why the alert in the event fired and report what you found." },
+  events: {
+    triggers: [
+      {
+        sourceId: source.id,
+        eventTypes: ["Fired"], // add "Resolved" to also run when the alert clears
+        conditions: [{ field: "data.data.essentials.severity", op: "in", value: ["Sev0", "Sev1"] }],
+      },
+    ],
+  },
+});
+```
+
+The event type is the alert's monitor condition, `Fired` or `Resolved`. An alert in one state runs automations once, however often Azure sends it, and its resolution is a separate event. A resolved alert's time is when it resolved for metric alerts and when it fired for others, since Azure sends a resolved time only for metric alerts. Azure retries a call only when it answers 408, 429, 503 or 504 or the connection fails; any other failure, such as a wrong secret (401) or an alert without the common alert schema (400), loses that alert, and after a failed call Azure stops calling the URL for 15 minutes, so alerts in that window are lost too. Check the source's delivery log after the action group's **Test**. The whole alert is the event's data, so conditions read it under `data.data`: `data.data.essentials.severity` (`Sev0` most severe to `Sev4`), `signalType`, `monitoringService`, and with `contains`, one whole entry of `alertTargetIDs` or `configurationItems`. Each run gets the alert rule, its description, the time and an excerpt of the data that keeps `data.essentials` (severity, monitor condition, target resource IDs, fired time) for typical alerts; when the run says its data was cut, the agent reads the stored event. The secret is a bearer token: anyone who can read the action group can read it, so set a new one on the source and in the action's URL when that access changes.
 
 - `events.once: true` finishes the task after its first run, for "tell me when this happens". A once-task that continues a chat belongs to it: archiving that chat with Pause removes the task if it has not run yet.
 - `events.maxRunsPerHour` (default 30) holds back a burst; held events are batched into the next run, and the owner is told once.

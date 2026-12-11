@@ -81,6 +81,8 @@ export type {
   AgentSlackIntroResponse,
   AgentSummary,
   AgentSkillRef,
+  AgentRepository,
+  AgentRepositoryInput,
   AgentTemplate,
   AgentTemplateTrigger,
   AgentToolPermission,
@@ -699,6 +701,9 @@ export type {
   ModelContextTokenCounts,
   ModelContextTool,
   ModelContextToolVisibility,
+  SessionContextPartId,
+  SessionDetailsKnowledgeScope,
+  SessionDetailsResponse,
   SessionModelContextResponse,
 } from "./model-context";
 export {
@@ -849,9 +854,18 @@ export type { WorkspaceControlStreamTransport } from "./workspace-control-stream
 export { streamWorkspaceInteractionRevisions } from "./interaction-revision-stream";
 export type { WorkspaceInteractionRevisionStreamTransport } from "./interaction-revision-stream";
 export { parseWorkspaceLiveEvent, streamWorkspaceLiveEvents } from "./workspace-live-stream";
+export {
+  inboxAttention,
+  inboxBadgeCount,
+  inboxEntryNeedsYou,
+  inboxHasUpdates,
+  inboxResponseAttention,
+  type InboxAttention,
+} from "./inbox-attention";
 export type {
   WorkspaceAppBadgesChangedEvent,
   WorkspaceDraftsChangedEvent,
+  WorkspaceInboxChangedEvent,
   WorkspaceLiveEvent,
   WorkspaceSessionListEvent,
   WorkspaceLiveStreamOptions,
@@ -1308,6 +1322,7 @@ export type {
   OrganizationCompatibleEndpointModel,
   SetOrganizationCompatibleEndpointModelReasoningRequest,
   ConnectedModelListPricing,
+  ConnectedModelAzureDeployment,
   ConnectedModelListPrice,
   SetOrganizationCustomModelListPriceRequest,
   SetWorkspaceModelKeyListPriceRequest,
@@ -1455,6 +1470,7 @@ export type {
   InboxItemKind,
   InboxItemSender,
   InboxItemServerQuestion,
+  InboxItemThread,
   InboxSettings,
   MemberNotificationsSetting,
   SessionInboxMute,
@@ -1496,6 +1512,7 @@ export type {
   CreateCheckoutResponse,
   CreateDocumentBaseRequest,
   AppShotCapture,
+  PastedTextInfo,
   CreateFileUploadRequest,
   CreateFileUploadResponse,
   CreateGitHubAppManifestRequest,
@@ -1624,6 +1641,7 @@ export type {
   ListApiKeysResponse,
   ListOrganizationSessionsOptions,
   ListConnectionsResponse,
+  WorkspaceAttentionCounts,
   ListSlackUserLinkAccessRequestsResponse,
   ListWorkspaceMemberCandidatesResponse,
   ListWorkspaceMembersResponse,
@@ -1685,6 +1703,9 @@ export type {
   ScheduledTaskAccountPlan,
   ScheduledTaskAccountPlanAccount,
   ScheduledTaskAccountPlanConnector,
+  ScheduledTaskAccountPlanSignedOutAccount,
+  ScheduledTaskRunSummary,
+  ScheduledTaskRunSummaryRun,
   ScheduledTaskToolPolicy,
   ScheduledTaskAgentConfig,
   ScheduledTaskAgentConfigInput,
@@ -1695,6 +1716,7 @@ export type {
   ScheduledTaskRun,
   ScheduledTaskRunAccessFailure,
   ScheduledTaskRunMode,
+  ScheduledTaskRunAs,
   ScheduledTaskRunStatus,
   ScheduledTaskAction,
   KnowledgeSourceSyncLimits,

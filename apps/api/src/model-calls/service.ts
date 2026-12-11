@@ -10,6 +10,7 @@ import {
 import {
   codexUpstreamModelSlugs,
   creditBillingActive,
+  policyPredecessorIdsForModel,
   organizationDirectModelIdPrefix,
   organizationDirectModelProviderOf,
   resolveModelProvider,
@@ -592,6 +593,7 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
           modelId: model.id,
           chargesCredits:
             creditBillingActive(settings) && model.billing.metering === "opengeni_credits",
+          predecessorModelIds: () => policyPredecessorIdsForModel(settings, model.id),
         }).allowed
       )
         throw modelNotFound(modelId);

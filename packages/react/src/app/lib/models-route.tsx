@@ -37,6 +37,13 @@ export type ModelsProvider =
  */
 export const CLAUDE_CODE_API_STEP = "claude_code_api";
 
+/**
+ * Google Vertex AI is not a provider of its own either: it is an
+ * OpenAI-compatible endpoint at a Vertex AI address that signs in with a
+ * Google service account key, connected on its own step.
+ */
+export const GOOGLE_VERTEX_STEP = "google_vertex";
+
 export type ModelsView =
   | "connect"
   | "connect-workspace"
@@ -44,6 +51,8 @@ export type ModelsView =
   | `connect-org:${ModelsProvider}`
   | `connect:${typeof CLAUDE_CODE_API_STEP}`
   | `connect-org:${typeof CLAUDE_CODE_API_STEP}`
+  | `connect:${typeof GOOGLE_VERTEX_STEP}`
+  | `connect-org:${typeof GOOGLE_VERTEX_STEP}`
   | "allowed-models"
   | "compaction"
   | "account-rule-locks"
@@ -75,6 +84,8 @@ const VIEWS: ReadonlySet<string> = new Set<ModelsView>([
   ...PROVIDERS.map((provider) => `connect-org:${provider}` as const),
   `connect:${CLAUDE_CODE_API_STEP}` as const,
   `connect-org:${CLAUDE_CODE_API_STEP}` as const,
+  `connect:${GOOGLE_VERTEX_STEP}` as const,
+  `connect-org:${GOOGLE_VERTEX_STEP}` as const,
   "allowed-models",
   "compaction",
   "account-rule-locks",
@@ -150,17 +161,23 @@ export function accountKey(
 }
 
 /** The provider a connect step is for, and whether it connects for the organization. */
-export function connectStepOf(
-  view: ModelsView | undefined,
-): { provider: ModelsProvider; organization: boolean; claudeCodeApi?: true } | null {
+export function connectStepOf(view: ModelsView | undefined): {
+  provider: ModelsProvider;
+  organization: boolean;
+  claudeCodeApi?: true;
+  vertexAi?: true;
+} | null {
   if (!view) return null;
   const organization = view.startsWith("connect-org:");
   if (!organization && !view.startsWith("connect:")) return null;
   const name = view.slice(organization ? "connect-org:".length : "connect:".length);
   // Claude Code (API key) is the Anthropic API-key step with an introduction.
-  return name === CLAUDE_CODE_API_STEP
-    ? { provider: "anthropic", organization, claudeCodeApi: true }
-    : { provider: name as ModelsProvider, organization };
+  if (name === CLAUDE_CODE_API_STEP)
+    return { provider: "anthropic", organization, claudeCodeApi: true };
+  // Google Vertex AI is a compatible endpoint with its own fields.
+  if (name === GOOGLE_VERTEX_STEP)
+    return { provider: "openai_compatible", organization, vertexAi: true };
+  return { provider: name as ModelsProvider, organization };
 }
 
 /**
@@ -204,7 +221,13 @@ export function organizationModelsSearch(input: {
     account: key && !key.organization ? accountKey(key.provider, key.id, true) : input.account,
     view:
       step && !step.organization
-        ? `connect-org:${step.claudeCodeApi ? CLAUDE_CODE_API_STEP : step.provider}`
+        ? `connect-org:${
+            step.claudeCodeApi
+              ? CLAUDE_CODE_API_STEP
+              : step.vertexAi
+                ? GOOGLE_VERTEX_STEP
+                : step.provider
+          }`
         : input.view,
   };
 }

@@ -133,6 +133,9 @@ const GRANTEE: Record<VaultProviderId, string> = {
   protonpass: "This token",
   keeper: "This application",
   bitwarden: "This account",
+  awssecretsmanager: "The workspace's AWS role",
+  azurekeyvault: "The workspace's Azure identity",
+  gcpsecretmanager: "The workspace's GCP identity",
   external: "Your service",
 };
 

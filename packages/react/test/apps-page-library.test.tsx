@@ -23,7 +23,10 @@ afterEach(async () => {
   mounted = null;
 });
 
-async function render(loading: boolean) {
+async function render(
+  loading: boolean,
+  options: { baseKind?: "site"; q?: string; emptyAction?: React.ReactNode } = {},
+) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -34,11 +37,13 @@ async function render(loading: boolean) {
         <ArtifactLibrary
           workspaceId={WORKSPACE_ID}
           items={[]}
-          filters={{ q: "", kind: "site", status: "active", sort: "updated" } as never}
+          filters={{ q: options.q ?? "", kind: "site", status: "active", sort: "updated" } as never}
+          baseKind={options.baseKind}
           onFiltersChange={() => undefined}
           loading={loading}
           onRetry={() => undefined}
           empty={{ title: "No apps yet", description: "Ask an agent to make one." }}
+          emptyAction={options.emptyAction}
           lead={<div data-lead="">Ready-made</div>}
           listTitle="Your apps"
         />
@@ -62,4 +67,27 @@ test("with no apps yet, Your apps says so under Ready-made", async () => {
   const text = container.textContent ?? "";
   expect(text.indexOf("Ready-made")).toBeLessThan(text.indexOf("Your apps"));
   expect(text.indexOf("Your apps")).toBeLessThan(text.indexOf("No apps yet"));
+});
+
+test("the Apps page's first run is its empty state with the create action, no toolbar", async () => {
+  const container = await render(false, {
+    baseKind: "site",
+    emptyAction: <button type="button">New app</button>,
+  });
+  const toolbar = container.querySelector("input[aria-label='Search artifacts by title']")!;
+  expect(toolbar.closest(".hidden")).not.toBeNull();
+  const text = container.textContent ?? "";
+  expect(text).toContain("No apps yet");
+  expect(text).toContain("Ask an agent to make one.");
+  expect(text).not.toContain("No sites");
+  expect([...container.querySelectorAll("button")].some((b) => b.textContent === "New app")).toBe(
+    true,
+  );
+});
+
+test("an Apps search with no results keeps the toolbar and offers Clear search", async () => {
+  const container = await render(false, { baseKind: "site", q: "zzz" });
+  const toolbar = container.querySelector("input[aria-label='Search artifacts by title']")!;
+  expect(toolbar.closest(".hidden")).toBeNull();
+  expect(container.textContent).toContain("Clear search");
 });

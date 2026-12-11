@@ -24,11 +24,12 @@ import { useAppContext } from "../../app-context";
 import { useRail } from "../../components/rail/rail-context";
 import { requestConversationFind } from "../conversation-find-event";
 import { desktopBridge, desktopCapability } from "../desktop";
-import { useNavigate, usePage, useRouterState } from "../navigation";
+import { useNavigate, usePage, useRouterState, useStringifySearch } from "../navigation";
 import { requestSessionSearch } from "../session-search-route";
 import { requestSessionComposerFocus } from "../session-focus";
 import { useSessionUiFeature } from "../session-ui-features";
 import { useUiEventTarget } from "../ui-events";
+import { useWorkbench } from "../workbench";
 import { t } from "../console-text";
 import { isPersonalWorkspace, navigableWorkspaces } from "../managed-self-context";
 import { workspacesByOrganization } from "../org";
@@ -46,7 +47,6 @@ import {
 } from "./chat-switcher";
 import {
   applicableChords,
-  chordAccelerator,
   chordAriaKeys,
   chordLabel,
   currentPlatform,
@@ -54,7 +54,6 @@ import {
   matchesChord,
   type ActionSurface,
   type Chord,
-  type ChordPlatform,
 } from "./chords";
 import { copyLink } from "../copy-link";
 import { useChatOperations } from "./chat-operations";
@@ -67,6 +66,8 @@ import {
   appActions,
   actionTitle,
   findAction,
+  menuChord,
+  menuOwnedChord,
   type ActionEnv,
   type AppAction,
   type WorkspaceChoice,
@@ -128,20 +129,6 @@ function insideOtherOverlay(target: EventTarget | null): boolean {
   return Boolean(overlay && !overlay.closest("[data-og-command-menu],[data-og-shortcut-sheet]"));
 }
 
-/** The chord the desktop menu bar shows and owns for an action. */
-function menuOwnedChord(action: AppAction, platform: ChordPlatform): Chord | undefined {
-  // ⌥ chords stay with the page: a menu would take ⌥↑ from the composer's caret.
-  // Formatting keys stay with the page too, so ⌘B can still bold rich text.
-  return applicableChords(action.chords, "desktop", platform).find(
-    (chord) => (!chord.alt || chord.mod) && !chord.formatting,
-  );
-}
-
-function menuChord(action: AppAction, platform: ChordPlatform): string | null {
-  const chord = menuOwnedChord(action, platform);
-  return chord ? chordAccelerator(chord) : null;
-}
-
 function insideCommandMenu(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest("[data-og-command-menu]"));
 }
@@ -191,6 +178,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
   const app = useAppContext();
   const rail = useRail();
   const navigate = useNavigate();
+  const stringifySearch = useStringifySearch();
   const page = usePage();
   const ops = useChatOperations();
   const uiEvents = useUiEventTarget("document");
@@ -209,10 +197,22 @@ export function ActionsProvider(props: { children: ReactNode }) {
   const routeMeetingId = /\/meetings\/([^/]+)/.exec(pathname)?.[1] ?? null;
   const meetingOnScreen = useMeetingOnScreen(uiEvents);
   const toggleModelPicker = useComposerModelPicker(uiEvents);
-  const currentChat =
+  // With two chats side by side, chat actions act on the one the person
+  // works in (lib/workbench.tsx).
+  const workbench = useWorkbench();
+  const sideChat =
+    workbench?.sideShown &&
+    workbench.focused === "side" &&
+    workbench.sideSession &&
+    workbench.sideSession.id === workbench.layout.side?.sessionId &&
+    workbench.sideSession.workspaceId === workspaceId
+      ? workbench.sideSession
+      : null;
+  const pageChat =
     app.session && app.session.id === routeChatId && app.session.workspaceId === workspaceId
       ? app.session
       : null;
+  const currentChat = sideChat ?? pageChat;
 
   // Every workspace open to the person, in the workspace picker's order (so
   // not a Personal one the organization turned off, unless the person is in it).
@@ -237,7 +237,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
     currentChat !== null &&
     app.clientConfig.auth.mode === "managedSession" &&
     app.authSession !== null &&
-    Boolean(app.session?.tenancy) &&
+    Boolean(currentChat?.tenancy) &&
     hasWorkspacePermission(app.accessContext, workspaceId, "sessions:create");
 
   // Meetings record where a host mounts the recorder, in a browser that can;
@@ -408,6 +408,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       surface,
       platform,
       currentChat,
+      pageChat,
       currentSiteId: routeSiteId,
       ops,
       chatList,
@@ -441,6 +442,28 @@ export function ActionsProvider(props: { children: ReactNode }) {
       },
       findInChat: () => requestConversationFind(uiEvents),
       searchMessages: (query) => requestSessionSearch(windowEvents, workspaceId, undefined, query),
+      openMessage: (match, query, options) => {
+        const search = {
+          find: query,
+          matchSequence: match.sequence,
+          matchOffset: match.messageMatchOffset,
+          searchOrigin: "session-search" as const,
+        };
+        if (options?.newTab) {
+          window.open(
+            `${ops.linkTo({ id: match.sessionId, workspaceId })}${stringifySearch(search)}`,
+            "_blank",
+            "noopener",
+          );
+          return;
+        }
+        rail.setDrawerOpen(false);
+        void navigate({
+          to: "/workspaces/$workspaceId/sessions/$sessionId",
+          params: { workspaceId, sessionId: match.sessionId },
+          search,
+        });
+      },
       renameCurrentChat: () => uiEvents.dispatchEvent(new Event(RENAME_CURRENT_CHAT_EVENT)),
       forkCurrentChat: () => uiEvents.dispatchEvent(new Event(FORK_CURRENT_CHAT_EVENT)),
       openCommandMenu: () => openCommandMenu(),
@@ -459,6 +482,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       subjectId,
       platform,
       currentChat,
+      pageChat,
       routeSiteId,
       routeChatId,
       ops,
@@ -475,6 +499,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       rail,
       openChatForTyping,
       navigate,
+      stringifySearch,
       page,
       uiEvents,
       windowEvents,

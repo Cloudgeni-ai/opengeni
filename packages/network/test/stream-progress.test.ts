@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SseProgressScanner } from "../src/stream-progress";
+import { isModelOutputStreamEventType, SseProgressScanner } from "../src/stream-progress";
 
 const encode = (text: string) => new TextEncoder().encode(text);
 
@@ -34,6 +34,75 @@ describe("SseProgressScanner", () => {
     ).toBe(true);
     expect(scanner.push(encode(`data: {"choices":[{"delta":{"content":"x"}}]}\n\n`))).toBe(true);
     expect(scanner.push(encode(`data: [DONE]\n\n`))).toBe(true);
+  });
+
+  test("structural and unknown events carry no model output and are not progress", () => {
+    const scanner = new SseProgressScanner();
+    for (const type of [
+      "response.created",
+      "response.output_item.added",
+      "response.content_part.added",
+      "response.content_part.done",
+      "response.reasoning_summary_part.added",
+      "response.reasoning_summary_part.done",
+      "codex.rate_limits",
+      "response.provider_status",
+      "message_start",
+      "content_block_start",
+    ]) {
+      expect(scanner.push(encode(`data: {"type":"${type}","sequence_number":1}\n\n`))).toBe(false);
+    }
+    // An event name alone types the event too.
+    expect(scanner.push(encode(`event: response.output_item.added\ndata: {"x":1}\n\n`))).toBe(
+      false,
+    );
+    expect(scanner.evidence()).toEqual({
+      events: 11,
+      progressEvents: 0,
+      lastEventType: "response.output_item.added",
+    });
+  });
+
+  test("content deltas, finished items and the end of a response are progress in every wire format", () => {
+    for (const type of [
+      "response.output_text.delta",
+      "response.refusal.delta",
+      "response.reasoning_summary_text.delta",
+      "response.reasoning_text.delta",
+      "response.function_call_arguments.delta",
+      "response.custom_tool_call_input.delta",
+      "response.image_generation_call.partial_image",
+      "response.output_item.done",
+      "response.completed",
+      "response.incomplete",
+      "response.failed",
+      "error",
+      "content_block_delta",
+      "message_delta",
+      "content_block_stop",
+      "message_stop",
+    ]) {
+      expect(isModelOutputStreamEventType(type)).toBe(true);
+    }
+    for (const type of ["response.in_progress", "ping", "keepalive", "deltas", "redelta"]) {
+      expect(isModelOutputStreamEventType(type)).toBe(false);
+    }
+  });
+
+  test("evidence counts events and keeps the latest type, bounded", () => {
+    const scanner = new SseProgressScanner();
+    scanner.push(encode(`data: {"type":"response.output_text.delta","delta":"a"}\n\n`));
+    scanner.push(encode(`: comment\n\ndata: {"type":"response.in_progress"}\n\n`));
+    expect(scanner.evidence()).toEqual({
+      events: 2,
+      progressEvents: 1,
+      lastEventType: "response.in_progress",
+    });
+    // Untyped data (a chat completion chunk) is progress and has no type.
+    scanner.push(encode(`data: {"choices":[]}\n\n`));
+    expect(scanner.evidence()).toEqual({ events: 3, progressEvents: 2 });
+    scanner.push(encode(`event: ${"e".repeat(300)}\ndata: {}\n\n`));
+    expect(scanner.evidence().lastEventType).toHaveLength(128);
   });
 
   test("comments and keepalive pings are not progress", () => {

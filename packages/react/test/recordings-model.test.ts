@@ -14,11 +14,14 @@ import {
   formatClock,
   formatDuration,
   groupTranscriptTurns,
+  interleaveAtMoments,
   interleaveUnrecordedMarks,
   languageName,
   meetingHereStatus,
   meetingPhase,
   meetingStatusLabel,
+  meetingInterrupted,
+  meetingNeverArrived,
   meetingTitle,
   meetingUploadFailure,
   microphoneSilenceWatch,
@@ -167,6 +170,29 @@ describe("meetingPhase", () => {
   test("a failed version or recording is failed", () => {
     expect(meetingPhase(recordingWith("failed", version("failed"))).kind).toBe("failed");
     expect(meetingPhase(recordingWith("failed", null)).kind).toBe("failed");
+  });
+
+  test("a meeting whose device never came back is interrupted, and says whether any audio arrived", () => {
+    const ended = (errorCode: string) => ({ ...recordingWith("failed", null), errorCode });
+    const partly = meetingPhase(ended("capture_interrupted"));
+    expect(partly).toMatchObject({ kind: "failed", errorCode: "capture_interrupted" });
+    expect([meetingInterrupted(partly), meetingNeverArrived(partly)]).toEqual([true, false]);
+    expect(meetingStatusLabel(partly)).toEqual({ label: "Interrupted", tone: "danger" });
+    const nothing = meetingPhase(ended("no_audio_received"));
+    expect([meetingInterrupted(nothing), meetingNeverArrived(nothing)]).toEqual([true, true]);
+    expect(transcriptErrorText("capture_interrupted")).toContain("transcribe the part that did");
+    expect(transcriptErrorText("no_audio_received")).toContain("None of this meeting's audio");
+    // Transcribing what arrived and failing shows that version's error instead.
+    const rerun = meetingPhase({
+      ...ended("capture_interrupted"),
+      transcript: version("failed"),
+    });
+    expect(rerun).toMatchObject({ kind: "failed", errorCode: null });
+    expect(meetingInterrupted(rerun)).toBe(false);
+    expect(meetingStatusLabel(meetingPhase(recordingWith("failed", version("failed"))))).toEqual({
+      label: "Transcript failed",
+      tone: "danger",
+    });
   });
 });
 
@@ -385,6 +411,9 @@ describe("fixing a failed transcript", () => {
     expect(transcriptErrorText("allowance_exhausted")).toContain("allowance");
     expect(transcriptErrorText("monthly_model_cost_limit")).toContain("monthly spending limit");
     expect(transcriptErrorText("timed_out")).toContain("took too long");
+    expect(transcriptErrorText("speaker_models_unavailable")).toContain(
+      "models that tell speakers apart",
+    );
     expect(transcriptErrorText("superseded")).toBe(
       "Replaced by a newer transcript before it finished.",
     );
@@ -721,4 +750,34 @@ test("a quiet room's own noise is sound, not silence", () => {
   // About -100 dBFS of room noise, as RMS x 4.
   expect(watch(0.00004, 500)).toBe("heard");
   expect(watch(0, 10_000)).toBe("heard");
+});
+
+test("images go into the transcript at their moments, and turns break there", () => {
+  const segments = [
+    segment(0, 0, 4_000, "speaker_0"),
+    segment(1, 5_000, 9_000, "speaker_0"),
+    segment(2, 12_000, 15_000, "speaker_1"),
+  ];
+  const images = [
+    { id: "late", positionMilliseconds: 90_000 },
+    { id: "middle", positionMilliseconds: 5_000 },
+    { id: "first", positionMilliseconds: 0 },
+  ];
+  // One speaker's two segments would be one turn; the image at 0:05 splits it.
+  const turns = groupTranscriptTurns(
+    segments,
+    undefined,
+    images.map((image) => image.positionMilliseconds),
+  );
+  const items = turns.map((turn) => ({ kind: "turn" as const, turn }));
+  const order = interleaveAtMoments(items, images).map((row) =>
+    row.kind === "moment" ? row.entry.id : row.kind === "turn" ? row.turn.key : row.mark.key,
+  );
+  // An image goes before the turn starting at its moment; one after every turn ends it.
+  expect(order).toEqual(["first", 0, "middle", 1, 2, "late"]);
+  expect(interleaveAtMoments([], images).map((row) => row.kind)).toEqual([
+    "moment",
+    "moment",
+    "moment",
+  ]);
 });

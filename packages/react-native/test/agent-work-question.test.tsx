@@ -175,6 +175,8 @@ mock.module("react-native", () => {
     useWindowDimensions: () => ({ width: 390, height: 844, fontScale }),
   };
 });
+// Connection marks draw SVG logos through react-native-svg's CSS-aware renderer.
+mock.module("react-native-svg/css", () => ({ SvgCss: () => null, SvgCssUri: () => null }));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
@@ -675,7 +677,58 @@ test("layout and programmatic momentum keep the answer start; a reader's scroll 
     expect(scrollOffsets).toHaveLength(count);
     // Sending resumes answer-start following rather than tail following.
     await view.rerender(<MessageTimeline events={events} followLatestSignal={1} />);
+    expect(scrollOffsets).toHaveLength(count + 1);
     expect(scrollOffsets.at(-1)).toBe(24);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("opting out of own-send follow keeps the native reading position and manual jump", async () => {
+  sequence = 0;
+  scrollOffsets.length = 0;
+  const events = [event("user.message", { text: "Plan a garden afternoon." })];
+  const view = await renderComponent(<MessageTimeline events={events} followOwnSend={false} />);
+  try {
+    const readerScroll: Scroll = {
+      nativeEvent: {
+        contentOffset: { y: 400 },
+        contentSize: { height: 2000 },
+        layoutMeasurement: { height: 500 },
+      },
+    };
+    await act(async () => {
+      scrollProps.onLayout({ nativeEvent: { layout: { y: 0, height: 500 } } });
+      promptLayout!({ nativeEvent: { layout: { y: 36, height: 124 } } });
+      scrollProps.onContentSizeChange(390, 2000);
+      scrollProps.onScrollBeginDrag();
+      scrollProps.onScroll(readerScroll);
+      scrollProps.onScrollEndDrag(readerScroll);
+    });
+    const count = scrollOffsets.length;
+    await view.rerender(
+      <MessageTimeline events={events} followLatestSignal={1} followOwnSend={false} />,
+    );
+    await act(async () => scrollProps.onContentSizeChange(390, 2100));
+    expect(scrollOffsets).toHaveLength(count);
+
+    // Re-enabling the option does not replay the send that already happened.
+    await view.rerender(<MessageTimeline events={events} followLatestSignal={1} />);
+    expect(scrollOffsets).toHaveLength(count);
+
+    const jump = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Jump to latest"]',
+    );
+    expect(jump).not.toBeNull();
+    await act(async () => jump!.click());
+    expect(scrollOffsets.at(-1)).toBe(1600);
+
+    await view.rerender(
+      <MessageTimeline events={events} followLatestSignal={2} followOwnSend={false} />,
+    );
+    expect(scrollOffsets.at(-1)).toBe(1600);
+    await act(async () => scrollProps.onContentSizeChange(390, 2200));
+    expect(scrollOffsets.at(-1)).toBe(1700);
   } finally {
     await view.unmount();
   }

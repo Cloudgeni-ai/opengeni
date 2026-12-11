@@ -58,6 +58,7 @@ import {
   type McpToolReference,
 } from "./mcp-model-tool-name";
 import {
+  applyPromptEpoch,
   beforeModelRequest,
   modelResponseSettlement,
   notifyModelRequestCapture,
@@ -82,7 +83,7 @@ import {
 /** Provider-contained progressive-disclosure strategy for one resolved turn. */
 export type LazyToolTransport = "codex_native" | "openai_native" | "generic_dispatch";
 
-const TOOL_SEARCH_NAME = "tool_search";
+export const TOOL_SEARCH_NAME = "tool_search";
 const TOOL_LIST_NAME = "tool_list";
 const TOOL_INVOKE_NAME = "tool_invoke";
 /** How deep each keyword ranking reaches when it is fused with a meaning ranking. */
@@ -909,11 +910,40 @@ function unavailableToolResult(
   });
 }
 
+/**
+ * One authorized tool set as {@link LazyToolRuntime.refresh} classified it.
+ * Never changed after it is built: a refresh replaces it whole, so a search
+ * that started on it keeps one consistent pool and index across its awaits
+ * (the meaning ranking, the decision model, the catalog lookup) while MCP
+ * servers finishing preparation replace the tool set underneath it.
+ */
+class ToolCatalog {
+  private searchIndex: ToolSearchIndex | undefined;
+  /** Ranks the tools every request already carries, for alreadyAvailableNotice. */
+  private visibleIndex: ToolSearchIndex | undefined;
+
+  constructor(
+    readonly tools: readonly Tool[],
+    readonly functionTools: ReadonlyMap<string, Tool>,
+    readonly searchableToolNames: ReadonlySet<string>,
+  ) {}
+
+  /** This catalog's searchable pool's index, built on first use. */
+  searchIndexFor(pool: readonly Tool[]): ToolSearchIndex {
+    return (this.searchIndex ??= new ToolSearchIndex(pool));
+  }
+
+  visibleIndexFor(visible: readonly Tool[]): ToolSearchIndex {
+    return (this.visibleIndex ??= new ToolSearchIndex(visible));
+  }
+}
+
 /** Shared live registry populated from the exact tool snapshot prepared by Runner. */
 export class LazyToolRuntime {
   readonly wrappedAgents = new WeakSet<object>();
   readonly wrappedModels = new WeakMap<Model, Model>();
-  private currentTools: Tool[] = [];
+  /** The current authorized tool set; replaced whole by {@link refresh}. */
+  private catalog = new ToolCatalog([], new Map(), new Set());
   /**
    * The disclosure hook of a tool whose model call makes other tools
    * available (AttemptToolDefinition.discloses, such as a Skill read loading
@@ -922,10 +952,8 @@ export class LazyToolRuntime {
   callDisclosure?: (
     toolName: string,
   ) => ((args: Record<string, unknown>) => Promise<readonly string[]>) | undefined;
-  private readonly functionTools = new Map<string, Tool>();
   /** Function tools the current response's native tool search returned, by name. */
   private readonly issuedTools = new Map<string, Tool>();
-  private readonly searchableToolNames = new Set<string>();
   private readonly originalToolLoaders = new WeakMap<
     object,
     (runContext: unknown) => Promise<Tool[]>
@@ -938,9 +966,6 @@ export class LazyToolRuntime {
   private routerWasExposed: boolean;
   /** `list_models` and `privacy_facts` are searchable rather than in every request. */
   private readonly rarelyUsedToolsSearchable: boolean;
-  private searchIndex: ToolSearchIndex | undefined;
-  /** Ranks the tools every request already carries, for alreadyAvailableNotice. */
-  private visibleIndex: ToolSearchIndex | undefined;
   /** Whether a search this turn already named the person's connected accounts. */
   private connectedAccountsNamed = false;
   /**
@@ -1139,7 +1164,7 @@ export class LazyToolRuntime {
     // Pending servers are genuinely deferred, even before tools/list completes.
     this.routerWasExposed ||=
       !this.conditionalRouter ||
-      this.searchableToolNames.size > 0 ||
+      this.catalog.searchableToolNames.size > 0 ||
       (this.pendingPreparationDefers &&
         this.hasPendingPreparation() &&
         this.pendingMcpServerIds.size > 0);
@@ -1258,16 +1283,13 @@ export class LazyToolRuntime {
         );
       }
     }
-    this.currentTools = tools;
-    this.searchIndex = undefined;
-    this.visibleIndex = undefined;
-    this.functionTools.clear();
-    this.searchableToolNames.clear();
+    const functionTools = new Map<string, Tool>();
+    const searchableToolNames = new Set<string>();
     const modelServerIds = this.modelMcpServerIds();
     const firstRequestMcpToolNames = this.firstRequestMcpToolNames();
     for (const tool of tools) {
       if (!isFunctionTool(tool)) continue;
-      this.functionTools.set(tool.name, tool);
+      functionTools.set(tool.name, tool);
       if (ALWAYS_VISIBLE_BASE_TOOL_NAMES.has(tool.name)) continue;
       if (!this.rarelyUsedToolsSearchable && isRarelyUsedRuntimeToolName(tool.name)) continue;
       if (this.toolResultReaderListed && tool.name === TOOL_RESULT_READ_TOOL_NAME) continue;
@@ -1302,13 +1324,16 @@ export class LazyToolRuntime {
         // schemas, hide behind search on every transport; the base set stays
         // in the first request.
         tool.deferLoading = false;
-        this.searchableToolNames.add(tool.name);
+        searchableToolNames.add(tool.name);
       }
     }
+    // A new catalog object, never the old one changed in place: a search
+    // already running keeps answering from the catalog it started with.
+    this.catalog = new ToolCatalog(tools, functionTools, searchableToolNames);
   }
 
   shouldHideSerializedTool(tool: SerializedTool): boolean {
-    if (tool.type === "function") return this.searchableToolNames.has(tool.name);
+    if (tool.type === "function") return this.catalog.searchableToolNames.has(tool.name);
     return (
       tool.type === "hosted_tool" &&
       tool.providerData?.type === "tool_search" &&
@@ -1323,22 +1348,22 @@ export class LazyToolRuntime {
     // remembered raw name binds through resolveMissingFunctionTool instead.
     return tools.filter((tool) => {
       if (!isFunctionTool(tool)) return true;
-      return !this.searchableToolNames.has(tool.name);
+      return !this.catalog.searchableToolNames.has(tool.name);
     });
   }
 
   resolveFunctionTool(name: string): Tool | undefined {
-    return this.functionTools.get(name);
+    return this.catalog.functionTools.get(name);
   }
 
   /** Model names of every authorized function tool, deferred ones included. */
   knownFunctionToolNames(): string[] {
-    return [...this.functionTools.keys()];
+    return [...this.catalog.functionTools.keys()];
   }
 
   /** True for a tool disclosed through search rather than sent on every request. */
   isDeferredFunctionTool(name: string): boolean {
-    return this.searchableToolNames.has(name);
+    return this.catalog.searchableToolNames.has(name);
   }
 
   inspectSearchableTools(): ReadonlyArray<{
@@ -1353,8 +1378,8 @@ export class LazyToolRuntime {
       parameters: unknown;
       strict?: boolean;
     }> = [];
-    for (const name of [...this.searchableToolNames].sort()) {
-      const tool = this.functionTools.get(name);
+    for (const name of [...this.catalog.searchableToolNames].sort()) {
+      const tool = this.catalog.functionTools.get(name);
       if (!tool || !isFunctionTool(tool)) continue;
       tools.push({
         name: tool.name,
@@ -1421,7 +1446,7 @@ export class LazyToolRuntime {
     if (!offersSearch) return null;
     request.signal?.throwIfAborted();
     await this.ensurePrepared();
-    const pool = this.searchableTools(this.currentTools).filter(
+    const pool = this.searchableTools(this.catalog.tools).filter(
       (tool): tool is Tool & { name: string } => isFunctionTool(tool),
     );
     const offered = new Set(
@@ -1475,9 +1500,9 @@ export class LazyToolRuntime {
    * first listed wins, so a tie goes to the connector's default account
    * whatever order its accounts' servers were listed in.
    */
-  private searchableTools(tools: readonly Tool[]): Tool[] {
+  private searchableTools(tools: readonly Tool[], catalog: ToolCatalog = this.catalog): Tool[] {
     const searchable = tools.filter(
-      (tool) => isFunctionTool(tool) && this.searchableToolNames.has(tool.name),
+      (tool) => isFunctionTool(tool) && catalog.searchableToolNames.has(tool.name),
     );
     const accounts = this.connectedAccounts?.();
     if (!accounts?.size) return searchable;
@@ -1501,11 +1526,11 @@ export class LazyToolRuntime {
   }
 
   /** Function tools every request carries: search never loads them. */
-  private visibleTools(): Tool[] {
-    return this.currentTools.filter(
+  private visibleTools(catalog: ToolCatalog): Tool[] {
+    return catalog.tools.filter(
       (tool) =>
         isFunctionTool(tool) &&
-        !this.searchableToolNames.has(tool.name) &&
+        !catalog.searchableToolNames.has(tool.name) &&
         !this.controlTools.includes(tool),
     );
   }
@@ -1515,16 +1540,17 @@ export class LazyToolRuntime {
    * query, those it names or clearly matches among the visible tools.
    */
   private alreadyAvailable(query: string, names: readonly string[] | undefined): string[] {
-    const visible = this.visibleTools().filter(isFunctionTool);
+    const catalog = this.catalog;
+    const visible = this.visibleTools(catalog).filter(isFunctionTool);
     if (!visible.length) return [];
     if (names !== undefined)
       return visible.filter((tool) => names.includes(tool.name)).map((tool) => tool.name);
     if (!query.trim()) return [];
-    this.visibleIndex ??= new ToolSearchIndex(visible);
     return [
       ...new Set([
         ...toolsNamedInQuery(visible, query).map((tool) => tool.name),
-        ...this.visibleIndex
+        ...catalog
+          .visibleIndexFor(visible)
           .strongMatches(query)
           .filter(isFunctionTool)
           .map((tool) => tool.name),
@@ -1544,14 +1570,14 @@ export class LazyToolRuntime {
   }
 
   search(rawArguments: unknown): Tool[] {
-    return searchToolPool(this.searchableTools(this.currentTools), rawArguments);
+    return searchToolPool(this.searchableTools(this.catalog.tools), rawArguments);
   }
 
   /** Compact discovery has no schema byte exclusions and discloses no companions. */
   matches(rawArguments: unknown): Tool[] {
-    const tools = this.searchableTools(this.currentTools);
-    this.searchIndex ??= new ToolSearchIndex(tools);
-    return rankToolPool(tools, rawArguments, this.searchIndex);
+    const catalog = this.catalog;
+    const tools = this.searchableTools(catalog.tools, catalog);
+    return rankToolPool(tools, rawArguments, catalog.searchIndexFor(tools));
   }
 
   searchDisclosure(rawArguments: unknown): Record<string, unknown>[] {
@@ -1571,7 +1597,7 @@ export class LazyToolRuntime {
     rawArguments?: unknown,
   ): Promise<Record<string, unknown>[]> {
     if (isInteractionEntryToolName(toolName)) {
-      return interactionEntryCompanions(toolName, this.searchableTools(this.currentTools))
+      return interactionEntryCompanions(toolName, this.searchableTools(this.catalog.tools))
         .map((tool) => modelVisibleToolDefinition(tool))
         .filter((definition): definition is Record<string, unknown> => definition !== null);
     }
@@ -1609,7 +1635,7 @@ export class LazyToolRuntime {
       : [];
     // A short name several servers share loads one of them; the others stay
     // reachable as unloaded alternatives under their full names.
-    const pool = names ? this.searchableTools(this.currentTools).filter(isFunctionTool) : [];
+    const pool = names ? this.searchableTools(this.catalog.tools).filter(isFunctionTool) : [];
     const suggestions = [
       ...new Set([
         ...(names ?? [])
@@ -1705,14 +1731,22 @@ export class LazyToolRuntime {
       });
       return { result, query, names: parsed.names };
     }
-    const pool = this.searchableTools(this.currentTools);
-    this.searchIndex ??= new ToolSearchIndex(pool);
-    const { named, near, onlyNames } = this.namesInQuery(pool.filter(isFunctionTool), query);
-    const strong = this.searchIndex
+    // One catalog for the whole decision: a refresh during the awaits below
+    // (MCP servers finishing preparation on a first turn) replaces the
+    // runtime's catalog, not this one.
+    const catalog = this.catalog;
+    const pool = this.searchableTools(catalog.tools, catalog);
+    const index = catalog.searchIndexFor(pool);
+    const { named, near, onlyNames } = this.namesInQuery(
+      catalog,
+      pool.filter(isFunctionTool),
+      query,
+    );
+    const strong = index
       .strongMatches(query)
       .filter(isFunctionTool)
       .map((t) => t.name);
-    const strongest = this.searchIndex
+    const strongest = index
       .strongestMatches(query, STRONGEST_PER_REQUEST)
       .filter(isFunctionTool)
       .map((t) => t.name);
@@ -1732,7 +1766,7 @@ export class LazyToolRuntime {
       named.length ||
       setup.length < 2 ||
       owners.some((owner) => integrationNamedIn(query, owner)) ||
-      (strong.length > 0 && !mayNameUninstalledIntegration(query, this.searchIndex))
+      (strong.length > 0 && !mayNameUninstalledIntegration(query, index))
         ? Promise.resolve({ named: [] })
         : this.connectableIntegrations(
             query,
@@ -1755,7 +1789,7 @@ export class LazyToolRuntime {
       : await this.meaningRankings(pool.filter(isFunctionTool), query, signal);
     const ranked = await this.rankedSearch(
       rawArguments,
-      { query, limit, named, near, onlyNames, strongest, meaning },
+      { catalog, index, query, limit, named, near, onlyNames, strongest, meaning },
       setupFor,
       signal,
     );
@@ -1816,10 +1850,11 @@ export class LazyToolRuntime {
    * search words remain.
    */
   private namesInQuery(
+    catalog: ToolCatalog,
     pool: (Tool & { name: string })[],
     query: string,
   ): { named: string[]; near: string[]; onlyNames: boolean } {
-    const resolve = this.referenceResolver();
+    const resolve = this.referenceResolver(catalog);
     const lookup = (token: string) => {
       const exact = resolve(token);
       if (exact) return exact;
@@ -1883,11 +1918,12 @@ export class LazyToolRuntime {
    * candidates yet. Curated integrations route between their tools this way.
    */
   private toolsNamedByCandidates(
+    catalog: ToolCatalog,
     pool: (Tool & { name: string })[],
     candidates: readonly Tool[],
     max: number,
   ): Tool[] {
-    const resolve = this.referenceResolver();
+    const resolve = this.referenceResolver(catalog);
     const present = new Set(candidates.map((tool) => (tool as { name: string }).name));
     const byName = new Map(pool.map((tool) => [tool.name, tool]));
     const added: Tool[] = [];
@@ -2142,9 +2178,11 @@ export class LazyToolRuntime {
    * one and names the others. Undefined for a model name itself and for a
    * name no tool answers to.
    */
-  private referenceResolver(): (name: string) => string[] | undefined {
+  private referenceResolver(
+    catalog: ToolCatalog = this.catalog,
+  ): (name: string) => string[] | undefined {
     const pool = new Set(
-      this.searchableTools(this.currentTools)
+      this.searchableTools(catalog.tools, catalog)
         .filter(isFunctionTool)
         .map((tool) => tool.name),
     );
@@ -2193,6 +2231,9 @@ export class LazyToolRuntime {
   private async rankedSearch(
     rawArguments: unknown,
     search: {
+      /** The catalog the search started on; every ranking reads this one. */
+      catalog: ToolCatalog;
+      index: ToolSearchIndex;
       query: string;
       limit: number;
       named: readonly string[];
@@ -2206,11 +2247,12 @@ export class LazyToolRuntime {
     setupFor: (chosen: readonly string[]) => Promise<string[]>,
     signal?: AbortSignal,
   ): Promise<GenericSearchMarker> {
-    const { query, limit, named, near, onlyNames, strongest, meaning } = search;
+    const { catalog, index, query, limit, named, near, onlyNames, strongest, meaning } = search;
     const clauses = searchClauses(query);
     const units = searchUnits(query);
     const keywordRanking = (clause: string, depth: number) =>
-      this.searchIndex!.rank(clause, depth)
+      index
+        .rank(clause, depth)
         .filter(isFunctionTool)
         .map((t) => t.name);
     // Each request's keyword ranking fused with its sentences' meaning
@@ -2276,7 +2318,7 @@ export class LazyToolRuntime {
     // Wider recall than the model-facing result page, not an execution quota:
     // tools the query names, the top candidates for each of its requests, and
     // tools those candidates' own descriptions point to.
-    const pool = this.searchableTools(this.currentTools).filter(isFunctionTool);
+    const pool = this.searchableTools(catalog.tools, catalog).filter(isFunctionTool);
     const byName = new Map(pool.map((tool) => [tool.name, tool]));
     const depth = Math.max(TOOL_SELECTION_POLICY.candidates, limit);
     const ranked = recall(depth)
@@ -2286,7 +2328,12 @@ export class LazyToolRuntime {
       ...new Set([...[...named, ...near].flatMap((name) => byName.get(name) ?? []), ...ranked]),
     ];
     candidates.push(
-      ...this.toolsNamedByCandidates(pool, candidates, TOOL_SELECTION_POLICY.pointedCandidates),
+      ...this.toolsNamedByCandidates(
+        catalog,
+        pool,
+        candidates,
+        TOOL_SELECTION_POLICY.pointedCandidates,
+      ),
     );
     if (!candidates.length) {
       const companions = await setupFor([]);
@@ -2522,7 +2569,7 @@ export class LazyToolRuntime {
     if (!filter) return output;
     const listed = JSON.parse(output) as Record<string, unknown>;
     if (listed.total !== 0) return output;
-    const pool = this.searchableTools(this.currentTools).filter(isFunctionTool);
+    const pool = this.searchableTools(this.catalog.tools).filter(isFunctionTool);
     const connectable = await this.connectableIntegrations(
       filter,
       this.integrationOwners(pool.map((tool) => tool.name)),
@@ -2558,7 +2605,7 @@ export class LazyToolRuntime {
       typeof args.limit === "number" && Number.isFinite(args.limit)
         ? Math.max(1, Math.min(40, Math.floor(args.limit)))
         : 20;
-    const authorizedTools = [...new Set(this.searchableTools(this.currentTools))]
+    const authorizedTools = [...new Set(this.searchableTools(this.catalog.tools))]
       .filter(isFunctionTool)
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     // A prefix also matches the name after the server separator and the
@@ -2768,11 +2815,11 @@ export class LazyToolRuntime {
    * (isFormerMcpToolName) is `name`, when exactly one had it.
    */
   currentNameOfFormerTool(name: string): string | undefined {
-    if (this.functionTools.has(name)) return undefined;
+    if (this.catalog.functionTools.has(name)) return undefined;
     const matches = [...this.mcpToolReferences().values()].filter(
       (reference) =>
         reference.wireName !== name &&
-        this.functionTools.has(reference.wireName) &&
+        this.catalog.functionTools.has(reference.wireName) &&
         isFormerMcpToolName(reference.registryId, reference.toolName, name),
     );
     return matches.length === 1 ? matches[0]!.wireName : undefined;
@@ -3508,7 +3555,7 @@ class LazyToolModel implements Model {
     const opening = await this.openingToolLoad(request);
     if (opening) return opening;
     await beforeModelRequest("model_entry");
-    const prepared = prepareLazyToolRequest(request, this.runtime);
+    const prepared = await applyPromptEpoch(prepareLazyToolRequest(request, this.runtime));
     rememberPreparedModelRequest(prepared);
     void notifyModelRequestCapture(prepared);
     const response = await this.inner.getResponse(prepared);
@@ -3538,7 +3585,7 @@ class LazyToolModel implements Model {
       return;
     }
     await beforeModelRequest("model_entry");
-    const prepared = prepareLazyToolRequest(request, this.runtime);
+    const prepared = await applyPromptEpoch(prepareLazyToolRequest(request, this.runtime));
     rememberPreparedModelRequest(prepared);
     void notifyModelRequestCapture(prepared);
     let responseStartedPreparation = false;

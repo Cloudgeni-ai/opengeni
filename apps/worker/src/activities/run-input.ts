@@ -186,6 +186,8 @@ export type TurnInputOptions = {
   workspaceSaveNote?: string;
   /** The managed sandbox stopped since the model's last output (see `unseenSandboxStopNote`). */
   sandboxStopNote?: string;
+  /** The chat asked for a large sandbox but has a standard one (see `STANDARD_SIZE_SANDBOX_NOTE`). */
+  sandboxSizeNote?: string;
   /** The chat's attendance differs from how it started (see `attendanceChangeNote`). */
   attendanceNote?: string;
   /**
@@ -950,6 +952,7 @@ export async function turnInput(
     options.workspaceRecoveryNote,
     options.workspaceSaveNote,
     options.sandboxStopNote,
+    options.sandboxSizeNote,
     options.attendanceNote,
   );
   if (trigger.type === "user.message") {
@@ -1049,6 +1052,11 @@ export function reducedWorkspaceSaveNote(save: {
   const paths = `${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
   return `Workspace note: this workspace was last saved at ${save.capturedAt} without these folders, which can be rebuilt: ${paths}. If they are missing, reinstall dependencies or rebuild before relying on them.`;
 }
+
+/** Turn notice while a chat that asked for a large sandbox runs in a standard
+ * one: the large size could not be had when its box was created. */
+export const STANDARD_SIZE_SANDBOX_NOTE =
+  "Sandbox note: this chat asked for a large sandbox, but its sandbox has the standard size because the large size was unavailable when it was created.";
 
 /** Turn notice after the chat's managed sandbox stopped since the model's last
  * output: its replacement starts from the saved /workspace, so what the model

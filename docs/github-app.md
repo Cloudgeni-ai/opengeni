@@ -21,6 +21,13 @@ checks.
   whose installation is currently verified active by GitHub.
 - `bound`: at least one audited workspace binding is currently active.
 
+The same response carries `mentionHandle`: what a pull request or issue
+comment writes to mention the App (`@<slug>`), or null when the App is not
+configured. It is public, so platform deployments return it while `appSlug`
+stays null there. GitHub neither suggests nor links an App's handle, so the
+agent pages show it wherever a trigger waits for a mention
+([agents.md](agents.md)).
+
 Stored rows remain visible for audit and unlink with lifecycle `active`,
 `suspended`, `deleted`, or `unverified`. Only `active` rows can enumerate
 repositories. Provider failure, malformed provider identity, or a legacy row

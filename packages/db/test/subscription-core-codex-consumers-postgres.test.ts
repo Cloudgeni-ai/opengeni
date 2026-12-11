@@ -14,7 +14,6 @@ import {
   claimSessionWorkForAttempt,
   createSession,
   deliverSubscriptionCoreCodexWake,
-  enqueueSessionTurn,
   designateSubscriptionCoreCodexApps,
   ensureManagedAccessForUser,
   getSubscriptionCoreCodexAppsSettings,
@@ -37,6 +36,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { encryptEnvironmentValue } from "../src/environment-crypto";
 
@@ -229,7 +229,7 @@ async function ownedSession(org: Org, workspaceId: string): Promise<string> {
 
 async function queuedTurn(org: Org, workspaceId: string, sessionId: string): Promise<string> {
   const turn = await withSessionRlsActorContext({ subjectId: org.ownerSubjectId }, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId: org.accountId,
       workspaceId,
       sessionId,

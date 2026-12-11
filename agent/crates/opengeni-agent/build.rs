@@ -7,11 +7,19 @@ const EMBEDDED_RUNTIME_INPUTS: [&str; 2] = [
     "OPENGENI_EMBEDDED_BROWSERD",
     "OPENGENI_EMBEDDED_COMPUTER_NATIVE",
 ];
+/// The passt release of the static pasta committed in `agent/vendor/pasta`
+/// (`scripts/build-static-pasta.sh`).
+const PASTA_VERSION: &str = "2026_12_04.a39d958";
+/// The names pasta and its license notice get in the helper generation. The
+/// executable's name must contain "pasta": passt chooses its mode by it.
+const PASTA_FILE: &str = "pasta";
+const PASTA_NOTICE_FILE: &str = "pasta-NOTICE.txt";
 
 fn main() {
     embed_shell_tools();
     println!("cargo:rustc-check-cfg=cfg(opengeni_embedded_runtime)");
     println!("cargo:rustc-check-cfg=cfg(opengeni_embedded_cua)");
+    println!("cargo:rustc-check-cfg=cfg(opengeni_embedded_pasta)");
     println!("cargo:rerun-if-env-changed=OPENGENI_EMBEDDED_CUA_RUNTIME");
     for name in EMBEDDED_RUNTIME_INPUTS {
         println!("cargo:rerun-if-env-changed={name}");
@@ -57,11 +65,61 @@ fn main() {
         );
         println!("cargo:rustc-cfg=opengeni_embedded_cua");
     }
+    let pasta = embedded_pasta();
+    if let Some(pasta) = &pasta {
+        for path in [&pasta.executable, &pasta.notice] {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+        println!(
+            "cargo:rustc-env=OPENGENI_EMBEDDED_PASTA={}",
+            pasta.executable.display()
+        );
+        println!(
+            "cargo:rustc-env=OPENGENI_EMBEDDED_PASTA_NOTICE={}",
+            pasta.notice.display()
+        );
+        println!("cargo:rustc-cfg=opengeni_embedded_pasta");
+    }
     write_runtime_digests(
         std::path::Path::new(&configured[0].1),
         std::path::Path::new(&configured[1].1),
+        pasta.as_ref(),
         cua.as_deref(),
     );
+}
+
+/// The committed static pasta for this target and its license notice.
+struct EmbeddedPasta {
+    executable: std::path::PathBuf,
+    notice: std::path::PathBuf,
+}
+
+/// Managed Linux browsers run in their own network namespace through pasta,
+/// which most machines don't have, so a Linux runtime carries its own: the
+/// static build committed in `agent/vendor/pasta` for x86_64 and aarch64.
+/// Other targets embed none.
+fn embedded_pasta() -> Option<EmbeddedPasta> {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+        return None;
+    }
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH");
+    if !matches!(arch.as_str(), "x86_64" | "aarch64") {
+        return None;
+    }
+    let root = std::path::PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"))
+        .join("../../vendor/pasta");
+    let pasta = EmbeddedPasta {
+        executable: root.join(format!("pasta-{PASTA_VERSION}-{arch}-linux-musl")),
+        notice: root.join("NOTICE"),
+    };
+    for path in [&pasta.executable, &pasta.notice] {
+        assert!(
+            path.is_file(),
+            "a Linux interaction runtime embeds {}; build it with scripts/build-static-pasta.sh",
+            path.display()
+        );
+    }
+    Some(pasta)
 }
 
 /// Writes `embedded_runtime_digests.rs` into `OUT_DIR`: the name of the
@@ -71,10 +129,12 @@ fn main() {
 /// 230 MB in a release, at all. The generation is the digest the agent
 /// computed itself before: the length and bytes of browserd and
 /// computer-native, then the length and name, and the length and bytes, of
-/// each CUA asset in the manifest's order.
+/// pasta and its notice where embedded, then of each CUA asset in the
+/// manifest's order.
 fn write_runtime_digests(
     browserd: &std::path::Path,
     computer_native: &std::path::Path,
+    pasta: Option<&EmbeddedPasta>,
     cua: Option<&std::path::Path>,
 ) {
     let read = |path: &std::path::Path| {
@@ -89,14 +149,24 @@ fn write_runtime_digests(
         generation.update(&bytes);
         helpers.push(*blake3::hash(&bytes).as_bytes());
     }
-    let mut assets = Vec::new();
-    for (name, path) in cua.map(cua_manifest_entries).unwrap_or_default() {
-        let bytes = read(&path);
+    let mut named = |name: &str, path: &std::path::Path| {
+        let bytes = read(path);
         generation.update(&(name.len() as u64).to_le_bytes());
         generation.update(name.as_bytes());
         generation.update(&(bytes.len() as u64).to_le_bytes());
         generation.update(&bytes);
-        assets.push((name, *blake3::hash(&bytes).as_bytes()));
+        *blake3::hash(&bytes).as_bytes()
+    };
+    let pasta = pasta.map(|pasta| {
+        (
+            named(PASTA_FILE, &pasta.executable),
+            named(PASTA_NOTICE_FILE, &pasta.notice),
+        )
+    });
+    let mut assets = Vec::new();
+    for (name, path) in cua.map(cua_manifest_entries).unwrap_or_default() {
+        let digest = named(&name, &path);
+        assets.push((name, digest));
     }
     let generation = generation.finalize().to_hex();
     let mut source = format!(
@@ -117,6 +187,17 @@ fn write_runtime_digests(
         writeln!(source, "    ({name:?}, {digest:?}),").expect("write to a String");
     }
     source.push_str("];\n");
+    if let Some((executable, notice)) = pasta {
+        write!(
+            source,
+            "/// The digests of the embedded pasta and its notice (build.rs).\n\
+             #[cfg(opengeni_embedded_pasta)]\n\
+             pub(crate) const PASTA_DIGEST: [u8; 32] = {executable:?};\n\
+             #[cfg(opengeni_embedded_pasta)]\n\
+             pub(crate) const PASTA_NOTICE_DIGEST: [u8; 32] = {notice:?};\n"
+        )
+        .expect("write to a String");
+    }
     let out = std::path::PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     std::fs::write(out.join("embedded_runtime_digests.rs"), source)
         .expect("write the embedded runtime's digests");

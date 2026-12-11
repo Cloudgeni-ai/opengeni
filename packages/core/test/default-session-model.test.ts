@@ -35,6 +35,8 @@ import {
   loadWorkspaceClaudeSubscriptionReadiness,
   resolveDefaultSessionModel,
   resolveDefaultSessionModelForSelections,
+  selectAgentSessionModel,
+  withAgentReasoningEffort,
   selectDefaultSessionModel,
 } from "../src/default-session-model";
 import { createSessionForRequest } from "../src/domain/sessions";
@@ -175,6 +177,182 @@ function decide(
     creditsAvailable: state.credits === true,
   });
 }
+
+describe("lists that include newer versions keep their derived default", () => {
+  // A catalog whose newer Codex versions supersede older ones, in either order:
+  // a newer version listed first must not become the derived default.
+  function newerCatalog(order: "newer-first" | "older-first") {
+    const base = hostedSettings();
+    const capabilities = configuredModels(withCodexCatalogProvider(base))[0]!.capabilities;
+    const codexModel = (slug: string, supersedes?: string) => ({
+      id: `codex/${slug}`,
+      upstreamModelId: slug,
+      label: slug,
+      capabilities,
+      ...(supersedes ? { supersedes: `codex/${supersedes}` } : {}),
+    });
+    const models = [
+      codexModel("gpt-6.2-astra", "gpt-6-astra"),
+      codexModel("gpt-6.1-sol"),
+      codexModel("gpt-6-astra"),
+    ];
+    return applyModelCatalogDocument(base, {
+      schemaVersion: 1,
+      builtInModels: ["gpt-6-sol"],
+      codexModels: order === "newer-first" ? models : models.toReversed(),
+    });
+  }
+  const astraOnly = (includeNewerModels: boolean): WorkspaceModelPolicyContract => ({
+    allowedProviders: null,
+    allowedModels: ["codex/gpt-6-astra"],
+    includeNewerModels,
+  });
+
+  for (const order of ["newer-first", "older-first"] as const) {
+    test(`the listed model stays the default (${order})`, () => {
+      const settings = newerCatalog(order);
+      const exact = decide(settings, { codex: true, policy: astraOnly(false) });
+      const newer = decide(settings, { codex: true, policy: astraOnly(true) });
+      expect(exact).toMatchObject({ model: "codex/gpt-6-astra", source: "subscription" });
+      expect(newer).toEqual(exact);
+      // The newer version is allowed and marked, so pickers still offer it.
+      const astra62 = selections(settings, { codex: true, policy: astraOnly(true) }).find(
+        (selection) => selection.model.id === "codex/gpt-6.2-astra",
+      );
+      expect(astra62).toMatchObject({
+        policyAllowed: true,
+        allowedOnlyAsNewerVersion: true,
+        newerVersionOf: ["codex/gpt-6-astra"],
+      });
+    });
+  }
+
+  test("a newer version becomes the default only when nothing listed can run", () => {
+    const settings = newerCatalog("newer-first");
+    const catalog = selections(settings, { codex: true, policy: astraOnly(true) }).map(
+      (selection) =>
+        selection.model.id === "codex/gpt-6-astra"
+          ? {
+              ...selection,
+              credentialReadiness: {
+                ...selection.credentialReadiness,
+                status: "not_ready" as const,
+              },
+              availability: {
+                status: "unavailable" as const,
+                selectable: false as const,
+                reason: "credential_not_ready" as const,
+                checkedAt: null,
+              },
+            }
+          : selection,
+    );
+    expect(
+      selectDefaultSessionModel({
+        settings,
+        selections: catalog,
+        workspaceDefaults: null,
+        creditsAvailable: false,
+      }),
+    ).toMatchObject({ model: "codex/gpt-6.2-astra", source: "subscription" });
+  });
+});
+
+describe("an agent's own model", () => {
+  const settings = testSettings({});
+  const choose = (agent: { model: string | null; reasoningEffort: string | null } | null) =>
+    selectAgentSessionModel({ settings, selections: selections(settings), agent });
+
+  test("comes with its reasoning level, or the model's own default", () => {
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: "low" })).toEqual({
+      model: "gpt-5.6-sol",
+      reasoningEffort: "low",
+      source: "agent",
+    });
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: null })?.reasoningEffort).toBe("high");
+    // A level the model doesn't offer comes down to one it does; a stored
+    // value that is no level at all reads as none.
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: "minimal" })?.reasoningEffort).toBe(
+      "high",
+    );
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: "loud" })?.reasoningEffort).toBe("high");
+  });
+
+  test("its reasoning level alone goes with the workspace default model", () => {
+    const resolved = {
+      model: "scripted-model",
+      reasoningEffort: "high",
+      source: "deployment",
+    } as const;
+    const withLevel = (agent: { reasoningEffort: string | null } | null) =>
+      withAgentReasoningEffort(resolved, { settings, selections: selections(settings), agent });
+    expect(withLevel({ reasoningEffort: "low" })).toEqual({ ...resolved, reasoningEffort: "low" });
+    // A level above what the model offers comes down to its highest.
+    const medium = selections(settings).map((selection) => ({
+      ...selection,
+      model: {
+        ...selection.model,
+        capabilities: {
+          ...selection.model.capabilities,
+          reasoning: {
+            ...selection.model.capabilities.reasoning,
+            efforts: ["low" as const, "medium" as const],
+          },
+        },
+      },
+    }));
+    expect(
+      withAgentReasoningEffort(resolved, {
+        settings,
+        selections: medium,
+        agent: { reasoningEffort: "xhigh" },
+      }).reasoningEffort,
+    ).toBe("medium");
+    // A level below everything the model offers keeps the level the work
+    // would have had: the workspace's, not the model's own default (high).
+    const workspaceLow = { ...resolved, reasoningEffort: "low" } as const;
+    expect(
+      withAgentReasoningEffort(workspaceLow, {
+        settings,
+        selections: selections(settings),
+        agent: { reasoningEffort: "minimal" },
+      }),
+    ).toBe(workspaceLow);
+    // No agent, no level, or a stored value that is no level: unchanged.
+    expect(withLevel(null)).toBe(resolved);
+    expect(withLevel({ reasoningEffort: null })).toBe(resolved);
+    expect(withLevel({ reasoningEffort: "loud" })).toBe(resolved);
+    // A default model the catalog doesn't list is left alone.
+    const unlisted = { ...resolved, model: "no-such-model" };
+    expect(
+      withAgentReasoningEffort(unlisted, {
+        settings,
+        selections: selections(settings),
+        agent: { reasoningEffort: "low" },
+      }),
+    ).toBe(unlisted);
+  });
+
+  test("is skipped when there is none or the workspace can't select it", () => {
+    expect(choose(null)).toBeNull();
+    expect(choose({ model: null, reasoningEffort: "low" })).toBeNull();
+    expect(choose({ model: "no-such-model", reasoningEffort: null })).toBeNull();
+    // A subscription model nobody connected.
+    const codexSettings = testSettings({ codexSubscriptionEnabled: true });
+    const codexModel = selections(codexSettings).find(
+      (selection) => !selection.availability.selectable,
+    );
+    if (codexModel) {
+      expect(
+        selectAgentSessionModel({
+          settings: codexSettings,
+          selections: selections(codexSettings),
+          agent: { model: codexModel.model.id, reasoningEffort: null },
+        }),
+      ).toBeNull();
+    }
+  });
+});
 
 describe("default model precedence", () => {
   test("neither a subscription nor credits keeps the free deployment default", () => {

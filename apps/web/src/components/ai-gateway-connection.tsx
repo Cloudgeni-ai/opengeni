@@ -45,6 +45,7 @@ import {
   ModelsFormPage,
   NOT_IN_USE,
   ProviderTile,
+  type ModelProviderId,
   useModelsListLabel,
 } from "@opengeni/react/app/components/models/models-ui";
 import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
@@ -368,6 +369,8 @@ export type ProviderPresentation = Pick<
 > & {
   /** OpenAI, Azure OpenAI and OpenAI-compatible endpoints use this view at organization scope only. */
   provider: ProviderConnectionConfig["provider"] | "openai" | "azure_openai" | "openai_compatible";
+  /** The logo shown for it when that differs from its provider (Vertex AI is a compatible endpoint). */
+  mark?: ModelProviderId | undefined;
   /** Where the key is billed, for the page's aside. */
   billedTo: string;
   analyticsAction?: AnalyticsAction | undefined;
@@ -1144,7 +1147,7 @@ export function ProviderConnectionRow({
   if (status.status === "loading") return <ListRowSkeleton count={1} />;
   return (
     <ListRow
-      leading={<ProviderTile provider={config.provider} size="lg" />}
+      leading={<ProviderTile provider={config.mark ?? config.provider} size="lg" />}
       title={config.title}
       meta={[
         scope,
@@ -1536,7 +1539,7 @@ export function ReplaceKeyDialog({
       open={open}
       onOpenChange={onOpenChange}
       size="sm"
-      leading={<ProviderTile provider={config.provider} />}
+      leading={<ProviderTile provider={config.mark ?? config.provider} />}
       title={
         config.provider === "claude_subscription"
           ? "Replace Claude setup token"
@@ -1895,7 +1898,7 @@ export function ProviderConnectionPage({
     );
   const header = (
     <DetailPageHeader
-      leading={<ProviderTile provider={config.provider} />}
+      leading={<ProviderTile provider={config.mark ?? config.provider} />}
       title={config.title}
       chips={
         status.status === "loading" ? null : (
@@ -2153,7 +2156,7 @@ export function ProviderConnectPage({
     <ModelsFormPage
       connectStep
       backLabel={state.connected ? config.title : listLabel}
-      headerAside={<ProviderTile provider={config.provider} />}
+      headerAside={<ProviderTile provider={config.mark ?? config.provider} />}
       title={
         state.connected
           ? credential.choices.length > 1

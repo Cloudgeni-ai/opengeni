@@ -65,6 +65,8 @@ describe("custom API control center diagnostics", () => {
       "view=page&limit=4&parentSessionId=null&projection=summary&sortBy=updatedAt&archiveStatus=active&includePinned=false&includeTotals=true",
       "view=page&limit=1&projection=summary&pinsOnly=true",
       "view=page&limit=4&parentSessionId=null&projection=summary&sortBy=updatedAt&archiveStatus=active&includeTotals=true&includePinned=false&siteConversations=group",
+      "view=page&limit=4&parentSessionId=null&projection=summary&sortBy=updatedAt&archiveStatus=active&scheduledRuns=group&includePinned=false&includeTotals=true&siteConversations=group",
+      "view=page&limit=4&parentSessionId=null&projection=summary&sortBy=updatedAt&archiveStatus=active&scheduledRuns=group&includePinned=false",
       "view=page&limit=1&projection=summary&pinsOnly=true&siteConversations=include",
     ]) {
       expect(
@@ -554,7 +556,7 @@ describe("custom API control center browser acceptance", () => {
       await setTheme(page, "dark");
 
       const row = page
-        .getByRole("region", { name: "Connected", exact: true })
+        .getByRole("region", { name: "Your connections", exact: true })
         .locator("button.og-capability-catalog-row")
         .filter({ has: page.locator("strong", { hasText: /^Outlook Mail$/ }) });
       await expectVisible(row);
@@ -674,6 +676,11 @@ function isExpectedSessionPageCancellation(
     // The rail groups Site conversations under their Site and includes them in pins.
     "archiveStatus=active&includePinned=false&limit=4&parentSessionId=null&projection=summary&siteConversations=group&sortBy=updatedAt&view=page",
     "archiveStatus=active&includePinned=false&includeTotals=true&limit=4&parentSessionId=null&projection=summary&siteConversations=group&sortBy=updatedAt&view=page",
+    // The rail folds repeat automation runs into one row per automation.
+    "archiveStatus=active&includePinned=false&limit=4&parentSessionId=null&projection=summary&scheduledRuns=group&sortBy=updatedAt&view=page",
+    "archiveStatus=active&includePinned=false&includeTotals=true&limit=4&parentSessionId=null&projection=summary&scheduledRuns=group&sortBy=updatedAt&view=page",
+    "archiveStatus=active&includePinned=false&limit=4&parentSessionId=null&projection=summary&scheduledRuns=group&siteConversations=group&sortBy=updatedAt&view=page",
+    "archiveStatus=active&includePinned=false&includeTotals=true&limit=4&parentSessionId=null&projection=summary&scheduledRuns=group&siteConversations=group&sortBy=updatedAt&view=page",
     "limit=50&parentSessionId=null&view=page",
     "archivedOnly=true&limit=50&parentSessionId=null&view=page",
     "limit=1&pinsOnly=true&view=page",
@@ -695,7 +702,7 @@ async function openOutlookMailSheet(page: Page) {
   // These fixtures have a connected account; an unhealthy one adds a notice
   // to the same row.
   const row = page
-    .getByRole("region", { name: "Connected", exact: true })
+    .getByRole("region", { name: "Your connections", exact: true })
     .locator("button.og-capability-catalog-row")
     .filter({ has: page.locator("strong", { hasText: /^Outlook Mail$/ }) });
   await expectVisible(row);

@@ -1,7 +1,11 @@
-// The person's inbox, shared by the rail entry and the Inbox page. One poll
-// (30 s, faster while the page is open, and on focus) keeps both in step;
-// any action refreshes immediately.
-import { accessContextHasInbox } from "@opengeni/contracts";
+// The person's inbox, shared by the rail entry and the Inbox page. The live
+// stream's "your inbox changed" hint, one poll (30 s, faster while the page
+// is open, and on focus) keep both in step; any action refreshes immediately.
+import {
+  accessContextHasInbox,
+  inboxBadgeCount,
+  inboxResponseAttention,
+} from "@opengeni/contracts";
 import type { ChatClient } from "@opengeni/sdk";
 import type {
   BillingCreditNotification,
@@ -10,12 +14,20 @@ import type {
   ListInboxResponse,
   OpenGeniClient,
 } from "@opengeni/sdk";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { toast } from "./toast";
 
 import { useAppContext, type AppContextValue } from "../app-context";
+import { OpenGeniContext } from "../../session-context";
 import { userErrorText } from "../../ui/api-error";
-import { inboxBillingAccountIds } from "./inbox-billing";
+import {
+  billingNoticesDismissedWith,
+  currentBillingNotices,
+  groupBillingNotices,
+  inboxBillingAccountIds,
+  type BillingNoticeGroup,
+} from "./inbox-billing";
+import { desktopBridge } from "./desktop";
 import { MOUNT_READ_REUSE_MS } from "../../lib/mount-read-reuse";
 import { appViewerKey } from "./viewer-key";
 
@@ -44,7 +56,12 @@ type InboxState = {
 };
 
 type InboxClient = Pick<ChatClient<OpenGeniClient>, "listInbox"> &
-  Partial<Pick<ChatClient<OpenGeniClient>, "markBillingCreditNotificationRead">>;
+  Partial<
+    Pick<
+      ChatClient<OpenGeniClient>,
+      "markBillingCreditNotificationRead" | "dismissBillingCreditNotification"
+    >
+  >;
 
 const EMPTY: InboxState = { data: null, error: null, loading: true };
 const NO_INBOX: InboxState = { data: null, error: null, loading: false };
@@ -87,6 +104,15 @@ export class InboxStore {
   private readsStarted = 0;
   private billingReads = new Map<string, Promise<void>>();
   private readBillingIds = new Set<string>();
+  /**
+   * Items this app marked read (id → the version it read and when), kept read
+   * when a read lands before the server has the change, so the count does not
+   * flicker back and the page does not mark them again. A server copy that
+   * is read, or changed since, ends the entry, as does a minute's wait.
+   */
+  private locallySeen = new Map<string, { updatedAt: string; at: number }>();
+  /** Notices dismissed here; a read that started before the server applied it can't bring them back. */
+  private dismissedBillingIds = new Set<string>();
 
   constructor(private readonly client: InboxClient) {}
 
@@ -108,6 +134,33 @@ export class InboxStore {
     await this.read();
   };
 
+  /** Whether a change was hinted while a read was in flight, which may predate it. */
+  private changedDuringRead = false;
+  /** The live hint revision this store last acted on, shared by every reader. */
+  private hintRevision: number | undefined;
+
+  /** True once per new live hint revision, whichever reader sees it first. */
+  takeHint(revision: number | undefined): boolean {
+    if (revision === undefined || revision === this.hintRevision) return false;
+    const first = this.hintRevision === undefined;
+    this.hintRevision = revision;
+    // The revision a reader mounts with is not a change it has missed.
+    return !first || revision > 0;
+  }
+
+  /**
+   * The inbox changed on the server: read it again. A read already in flight
+   * may have started before the change, so another follows it.
+   */
+  invalidate = (): void => {
+    if (!this.active) return;
+    if (this.inFlight) {
+      this.changedDuringRead = true;
+      return;
+    }
+    void this.read();
+  };
+
   private read(): Promise<readonly InboxEntry[] | null> {
     if (!this.active) return Promise.resolve(null);
     if (this.inFlight) return this.inFlight;
@@ -126,7 +179,11 @@ export class InboxStore {
           this.set({ error: new Error("The inbox response had no items."), loading: false });
           return null;
         }
-        this.set({ data: this.withBillingReads(inboxView(data)), error: null, loading: false });
+        this.set({
+          data: this.withLocalSeen(this.withBillingState(inboxView(data))),
+          error: null,
+          loading: false,
+        });
         this.loadedAt = Date.now();
         // Only the page load's first read, while no later read has started.
         if (this.readsStarted === 1) this.loadRead = { path, items: data.items, at: Date.now() };
@@ -139,6 +196,10 @@ export class InboxStore {
       })
       .finally(() => {
         if (this.inFlight === read) this.inFlight = null;
+        if (this.changedDuringRead && this.inFlight === null) {
+          this.changedDuringRead = false;
+          void this.read();
+        }
       });
     this.inFlight = read;
     return read;
@@ -198,14 +259,31 @@ export class InboxStore {
     this.state = EMPTY;
   }
 
-  private withBillingReads(data: InboxView): InboxView {
+  private withBillingState(data: InboxView): InboxView {
     if (!data.billingNotifications) return data;
     return {
       ...data,
-      billingNotifications: data.billingNotifications.map((notice) =>
-        this.readBillingIds.has(notice.id) ? { ...notice, read: true } : notice,
-      ),
+      billingNotifications: data.billingNotifications
+        .filter((notice) => !this.dismissedBillingIds.has(notice.id))
+        .map((notice) => (this.readBillingIds.has(notice.id) ? { ...notice, read: true } : notice)),
     };
+  }
+
+  private withLocalSeen(data: InboxView): InboxView {
+    if (this.locallySeen.size === 0) return data;
+    const now = Date.now();
+    let kept = false;
+    const items = data.items.map((item) => {
+      const seen = this.locallySeen.get(item.id);
+      if (!seen) return item;
+      if (!item.unread || item.updatedAt !== seen.updatedAt || now - seen.at > LOCAL_SEEN_MS) {
+        this.locallySeen.delete(item.id);
+        return item;
+      }
+      kept = true;
+      return { ...item, unread: false };
+    });
+    return kept ? withCounts(data, items, now) : data;
   }
 
   /** A billing read is recipient/account scoped, never an inbox-item update. */
@@ -222,11 +300,55 @@ export class InboxStore {
         if (!result.ok) throw new Error("The notification could not be marked read.");
         if (!this.active) return;
         this.readBillingIds.add(notice.id);
-        if (this.state.data) this.set({ data: this.withBillingReads(this.state.data) });
+        if (this.state.data) this.set({ data: this.withBillingState(this.state.data) });
       })
       .finally(() => this.billingReads.delete(notice.id));
     this.billingReads.set(notice.id, request);
     return request;
+  };
+
+  /**
+   * Dismisses a row of repeated notices at once: they leave now, and the
+   * server dismisses the latest with every earlier one of its kind and every
+   * earlier one it resolved. A failure brings them back.
+   */
+  dismissBilling = async (notices: BillingCreditNotification[]): Promise<void> => {
+    const latest = notices[0];
+    if (!this.active || !latest) return;
+    const client = this.client;
+    if (!client.dismissBillingCreditNotification)
+      throw new Error("Billing notifications are unavailable.");
+    const shownBefore = this.state.data?.billingNotifications ?? [];
+    const hidden = [
+      ...notices,
+      ...billingNoticesDismissedWith(latest, shownBefore).filter(
+        (notice) => !notices.some((each) => each.id === notice.id),
+      ),
+    ];
+    for (const notice of hidden) this.dismissedBillingIds.add(notice.id);
+    if (this.state.data) this.set({ data: this.withBillingState(this.state.data) });
+    try {
+      const result = await client.dismissBillingCreditNotification(latest.id, {
+        accountId: latest.accountId,
+      });
+      if (!result.ok) throw new Error("The notification could not be dismissed.");
+    } catch (error) {
+      for (const notice of hidden) this.dismissedBillingIds.delete(notice.id);
+      if (this.active) {
+        // Put them back now rather than wait on a refresh that may fail too.
+        const data = this.state.data;
+        if (data?.billingNotifications) {
+          const shown = new Set(data.billingNotifications.map((notice) => notice.id));
+          const restored = [
+            ...data.billingNotifications,
+            ...hidden.filter((notice) => !shown.has(notice.id)),
+          ].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+          this.set({ data: this.withBillingState({ ...data, billingNotifications: restored }) });
+        }
+        void this.refresh();
+      }
+      throw error;
+    }
   };
 
   /** Apply a local change at once (an answered item leaves) before the server confirms. */
@@ -235,20 +357,35 @@ export class InboxStore {
     if (!this.active || !data) return;
     const items = update(data.items);
     const now = Date.now();
-    const awake = items.filter(
-      (item) =>
-        item.sessionId !== null &&
-        (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now),
-    );
-    this.set({
-      data: {
-        ...data,
-        items,
-        needsYouCount: awake.filter((item) => isNeedsYouKind(item.kind)).length,
-        unreadCount: awake.filter((item) => item.unread).length,
-      },
-    });
+    const before = new Map(data.items.map((item) => [item.id, item]));
+    for (const item of items) {
+      const previous = before.get(item.id);
+      if (previous?.unread && !item.unread) {
+        this.locallySeen.set(item.id, { updatedAt: previous.updatedAt, at: now });
+      }
+    }
+    this.set({ data: withCounts(data, items, now) });
   }
+}
+
+/** How long an item this app marked read stays read while the server catches up. */
+const LOCAL_SEEN_MS = 60_000;
+
+/** `data` with `items` and the counts over them. */
+function withCounts(data: InboxView, items: InboxEntry[], now: number): InboxView {
+  const awake = items.filter(
+    (item) =>
+      item.sessionId !== null &&
+      (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now),
+  );
+  return {
+    ...data,
+    items,
+    needsYouCount: awake.filter((item) => isNeedsYouKind(item.kind)).length,
+    unreadCount: awake.filter((item) => item.unread).length,
+    // Kept current only where the server sent it (older servers don't).
+    ...(data.attention ? { attention: inboxResponseAttention({ ...data, items }, now) } : {}),
+  };
 }
 
 const stores = new WeakMap<InboxClient, { identity: string; store: InboxStore }>();
@@ -289,6 +426,14 @@ export function useInbox(
     () => store.snapshot,
     () => EMPTY,
   );
+  // The live stream hints each change to the person's inbox: read it again.
+  const inboxRevision = useContext(OpenGeniContext)?.inboxRevision;
+  useEffect(() => {
+    if (!enabled || !store.takeHint(inboxRevision)) return;
+    // The desktop app's Dock badge follows too.
+    desktopBridge?.inboxChanged?.();
+    if (document.visibilityState !== "hidden") store.invalidate();
+  }, [enabled, inboxRevision, store]);
   useEffect(() => {
     if (!enabled) return;
     const refresh = () => {
@@ -314,21 +459,31 @@ export function useInbox(
   const accountId = workspaces.find((workspace) => workspace.id === options.workspaceId)?.accountId;
   const billingAllowed = accountId && inboxBillingAccountIds(accessContext).includes(accountId);
   // The personal inbox remains cross-workspace. Billing is shown only for the
-  // active organization, never inferred from a workspace viewer's grants.
-  const data = state.data
-    ? {
-        ...state.data,
-        billingNotifications: billingAllowed
-          ? (state.data.billingNotifications?.filter((notice) => notice.accountId === accountId) ??
-            [])
-          : [],
-      }
-    : null;
+  // active organization, never inferred from a workspace viewer's grants. The
+  // view changes only with the store's data, so readers can depend on it. Only
+  // current notices show: each read (polls, focus) drops the ones that passed.
+  const data = useMemo(
+    () =>
+      state.data
+        ? {
+            ...state.data,
+            billingNotifications: billingAllowed
+              ? currentBillingNotices(
+                  state.data.billingNotifications?.filter(
+                    (notice) => notice.accountId === accountId,
+                  ) ?? [],
+                )
+              : [],
+          }
+        : null,
+    [state.data, billingAllowed, accountId],
+  );
   return {
     ...(person ? { ...state, data } : NO_INBOX),
     refresh,
     patchItems,
     markBillingRead: store.markBillingRead,
+    dismissBilling: store.dismissBilling,
   };
 }
 
@@ -362,17 +517,32 @@ export function inboxLinkAppPath(url: string, origin: string): string | null {
   }
 }
 
-/** Rail attention only; API chat counts keep their historical meaning. */
-export function inboxAttentionCount(data: InboxView | ListInboxResponse | null): number {
-  if (!data) return 0;
-  const now = Date.now();
-  return (
-    data.items.filter(
-      (item) =>
-        (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now) &&
-        (isNeedsYouKind(item.kind) || item.unread),
-    ).length + (data.billingNotifications?.filter((notice) => !notice.read).length ?? 0)
-  );
+/**
+ * The rail's Inbox badge, over the listed items and notices (the API's
+ * `attention`) plus the billing notices this view shows (the active
+ * organization's). A row of repeated billing notices is one.
+ *
+ * - `count`, the number: what waits on the person (`inboxBadgeCount`) and the
+ *   billing rows that need them (see billingGroupNeedsYou), read or not, so
+ *   opening the Inbox never lowers it.
+ * - `updates`: unread notes, replies and notices, and unread billing rows that
+ *   don't need the person. They show as a dot, never as a number.
+ *
+ * API chat counts keep their historical meaning.
+ */
+export function inboxRailBadge(
+  data: InboxView | ListInboxResponse | null,
+  billingNeedsYou: (group: BillingNoticeGroup) => boolean = (group) => group.blocking,
+): { count: number; updates: number } {
+  if (!data) return { count: 0, updates: 0 };
+  const attention = inboxResponseAttention(data);
+  let count = inboxBadgeCount(attention);
+  let updates = attention.updates;
+  for (const group of groupBillingNotices(data.billingNotifications ?? [])) {
+    if (billingNeedsYou(group)) count += 1;
+    else if (group.unread) updates += 1;
+  }
+  return { count, updates };
 }
 
 /**
