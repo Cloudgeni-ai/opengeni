@@ -1,5 +1,13 @@
 # @opengeni/events
 
+## 6.51.1
+
+### Patch Changes
+
+- Updated dependencies [0509f23]
+  - @opengeni/db@6.51.1
+  - @opengeni/contracts@6.51.1
+
 ## 6.51.0
 
 ### Patch Changes
