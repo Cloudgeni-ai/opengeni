@@ -444,6 +444,57 @@ describe("production session conditional loading", () => {
     }
   }, 60_000);
 
+  test("another page opened while a warm-up's stylesheets stall opens after a moment", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    const documents: string[] = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "document") documents.push(request.url());
+    });
+    // Agents' warm-up requests never answer; Apps doesn't need them.
+    const stylesheetFetches: Record<string, number> = {};
+    let held!: () => void;
+    const allHeld = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    for (const file of agentsStylesheets) {
+      stylesheetFetches[file] = 0;
+      await page.route(`${baseUrl}/${file}`, async () => {
+        stylesheetFetches[file]! += 1;
+        if (Object.values(stylesheetFetches).every((fetches) => fetches >= 1)) held();
+        await new Promise(() => undefined);
+      });
+    }
+    await installApi(page, baseUrl, {
+      mode: "variables",
+      answers: [],
+      stops: 0,
+      commandReads: 0,
+      fileReads: 0,
+    });
+    try {
+      await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      await allHeld;
+      const started = Date.now();
+      await page.evaluate((path) => {
+        window.history.pushState(null, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, `/workspaces/${workspaceId}/apps`);
+      await page.getByRole("heading", { level: 1, name: "Apps" }).waitFor({ timeout: 10_000 });
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(documents).toHaveLength(1);
+    } catch (error) {
+      throw new Error(`stalled-warmup: ${JSON.stringify({ stylesheetFetches, documents })}`, {
+        cause: error,
+      });
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+
   for (const [opened, outage] of [
     ["agents", "over"],
     ["agents", "ongoing"],

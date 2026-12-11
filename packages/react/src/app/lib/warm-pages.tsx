@@ -27,7 +27,7 @@ type MissedStylesheet = {
 
 let warmupsInFlight = 0;
 /** The warm-up fetching a page's code right now, settled once its misses are kept. */
-let warmupFetch: Promise<unknown> | null = null;
+let warmupFetch: { page: PageImport; done: Promise<unknown> } | null = null;
 const heldFailures = new Set<{ error: unknown }>();
 /** Stylesheet links that failed to load while a warm-up ran. */
 const missedStylesheets = new Set<HTMLLinkElement>();
@@ -176,14 +176,21 @@ export function restoreMissedStylesheets(): Promise<boolean | null> | null {
   const restoring = Promise.all(missed.map(fetchStylesheetAgain)).then((loaded) =>
     loaded.every(Boolean),
   );
+  return briefly(restoring, () => {
+    for (const stylesheet of missed) if (stylesheet.loading) stylesheet.stalled = true;
+  });
+}
+
+/** `promise`, or null once a navigation has waited long enough for it. */
+function briefly<T>(promise: Promise<T>, onLate?: () => void): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const waited = new Promise<null>((resolve) => {
+  const late = new Promise<null>((resolve) => {
     timer = setTimeout(() => {
-      for (const stylesheet of missed) if (stylesheet.loading) stylesheet.stalled = true;
+      onLate?.();
       resolve(null);
     }, RESTORE_WAIT_MS);
   });
-  return Promise.race([restoring, waited]).finally(() => clearTimeout(timer));
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -203,7 +210,9 @@ export function warmablePageImport<T>(
   const load = async (): Promise<T> => {
     const warming = warmupFetch;
     const module = await importer();
-    await warming;
+    // Its own warm-up in full, as Vite waits for a page's stylesheets; another
+    // page's only briefly.
+    if (warming) await (warming.page === load ? warming.done : briefly(warming.done));
     if (stillMissing.size === 0) return module;
     const own = ownMisses.get(load) ?? [];
     const mayShare = warming !== null || sharingPages.has(load);
@@ -310,10 +319,11 @@ export function warmAppPages(
         else if (stillMissing.size > 0) sharingPages.add(page.load);
         return loaded;
       });
-    warmupFetch = fetched;
+    const current = { page: page.load, done: fetched };
+    warmupFetch = current;
     void fetched
       .then((loaded) => {
-        if (warmupFetch === fetched) warmupFetch = null;
+        if (warmupFetch === current) warmupFetch = null;
         return loaded && stillMissing.size === 0 ? page.page.preload?.() : undefined;
       })
       .catch((error: unknown) => {
