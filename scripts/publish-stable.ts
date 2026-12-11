@@ -3,9 +3,12 @@
  * Publish the committed lockstep versions as `latest`. Unlike the full
  * release pipeline this only builds and publishes the npm packages; a version
  * that is already on npm is skipped, so a rerun finishes a partial publish.
+ * Versions lower than npm's current `latest` are published as `backfill` and
+ * never retag `latest` (see `npm-latest-guard.ts`).
  */
 import { spawnSync } from "node:child_process";
 
+import { LATEST_DIST_TAG, registryLatest, releaseDistTag } from "./npm-latest-guard";
 import { releaseContractPackages, topologicallySortedPackages } from "./publishable-workspaces";
 import { publishUnscopedFirst } from "./publish-unscoped-first";
 import { sharedLockstepVersion } from "./release/lockstep-version";
@@ -22,25 +25,36 @@ function published(name: string, version: string): boolean {
   return result.status === 0 && result.stdout.trim() === version;
 }
 
-export function main(): void {
+export async function main(): Promise<void> {
   if (!process.env.NODE_AUTH_TOKEN) throw new Error("NODE_AUTH_TOKEN is required");
   const packages = topologicallySortedPackages(releaseContractPackages());
   const version = sharedLockstepVersion(packages);
-  process.stdout.write(`Publishing ${packages.length} packages at ${version} as latest\n`);
   run("bun", ["run", "build:packages"]);
   run("bun", ["scripts/publish-closure-guard.ts"]);
   run("bun", ["scripts/rewrite-workspace-deps.ts", "--strip-dev-dependencies"]);
   run("bun", ["scripts/rewrite-entry-points.ts"]);
   // The unscoped CLI is best-effort: a refused write warns and never fails this run.
-  publishUnscopedFirst();
+  await publishUnscopedFirst();
+  // Read npm latest right before the scoped writes, not before the build, so a
+  // publication that finished meanwhile is seen.
+  const tag = await releaseDistTag(
+    packages,
+    (name) => registryLatest(name),
+    (message) => process.stdout.write(`${message}\n`),
+  );
+  process.stdout.write(`Publishing ${packages.length} packages at ${version} as ${tag}\n`);
   for (const pkg of packages) {
     if (published(pkg.name, pkg.version)) {
+      if (tag !== LATEST_DIST_TAG) {
+        process.stdout.write(`${pkg.name}@${pkg.version} already published; latest unchanged\n`);
+        continue;
+      }
       process.stdout.write(`${pkg.name}@${pkg.version} already published; tagging latest\n`);
-      run("npm", ["dist-tag", "add", `${pkg.name}@${pkg.version}`, "latest"]);
+      run("npm", ["dist-tag", "add", `${pkg.name}@${pkg.version}`, LATEST_DIST_TAG]);
       continue;
     }
-    run("npm", ["publish", "--tag", "latest", "--access", "public"], pkg.dir);
+    run("npm", ["publish", "--tag", tag, "--access", "public"], pkg.dir);
   }
 }
 
-if (import.meta.main) main();
+if (import.meta.main) await main();

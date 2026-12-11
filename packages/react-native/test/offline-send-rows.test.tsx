@@ -458,6 +458,12 @@ test("a message that is sending without waiting keeps its usual time row", async
   try {
     const text = view.container.textContent ?? "";
     expect(text).not.toContain("Waiting");
+    expect(view.container.querySelector("[data-testid='message-delivery-waiting']")).toBeNull();
+    // On a phone a message's time row shows once it is tapped.
+    const body = [...view.container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("first"),
+    )!;
+    await act(async () => body.click());
     expect(view.container.querySelector("[data-testid='message-footer-end']")).not.toBeNull();
   } finally {
     await view.unmount();
