@@ -485,6 +485,16 @@ describe("production session conditional loading", () => {
       }, `/workspaces/${workspaceId}/apps`);
       await page.getByRole("heading", { level: 1, name: "Apps" }).waitFor({ timeout: 10_000 });
       expect(Date.now() - started).toBeLessThan(5_000);
+      // The stalled warm-up is waited on once: the next page opens at once.
+      const next = Date.now();
+      await page.evaluate((path) => {
+        window.history.pushState(null, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, `/workspaces/${workspaceId}/plugins`);
+      await page
+        .getByRole("heading", { level: 1, name: "Capabilities" })
+        .waitFor({ timeout: 10_000 });
+      expect(Date.now() - next).toBeLessThan(2_000);
       expect(documents).toHaveLength(1);
     } catch (error) {
       throw new Error(`stalled-warmup: ${JSON.stringify({ stylesheetFetches, documents })}`, {
@@ -504,6 +514,8 @@ describe("production session conditional loading", () => {
     ["settings", "over"],
     // The connection stalls instead: the page still opens after a moment.
     ["plugins", "stalled"],
+    // One stalls and the other keeps failing: the stalled one doesn't hide it.
+    ["plugins", "mixed"],
   ] as const) {
     test(`a page whose stylesheets stayed missing through warming, opened with the outage ${outage} (${opened})`, async () => {
       const context = await browser.newContext({
@@ -531,7 +543,10 @@ describe("production session conditional loading", () => {
           if (outage === "ongoing" || stylesheetFetches[file]! <= failures)
             await route.fulfill({ status: 503, body: "" });
           else if (outage === "stalled") await new Promise(() => undefined);
-          else await route.continue();
+          else if (outage === "mixed") {
+            if (file === agentsStylesheets[0]) await new Promise(() => undefined);
+            else await route.fulfill({ status: 503, body: "" });
+          } else await route.continue();
         });
       }
       await installApi(page, baseUrl, {
@@ -550,7 +565,14 @@ describe("production session conditional loading", () => {
         await retriesExhausted;
         // Let the last idle try settle; nothing more is fetched while idle.
         await page.waitForTimeout(500);
-        expect(Object.values(stylesheetFetches)).toEqual(agentsStylesheets.map(() => failures));
+        // (An app navigation meanwhile may already have fetched them once more.)
+        const before = Object.values(stylesheetFetches);
+        expect(before.every((count) => count === failures || count === failures + 1)).toBe(true);
+        // Opening the page fetches each at most once more.
+        const fetchedOnceMore = () =>
+          Object.values(stylesheetFetches).every(
+            (count, index) => count - before[index]! <= 1 && count >= failures + 1,
+          );
         const reload = page.waitForRequest((request) => request.resourceType() === "document", {
           timeout: 20_000,
         });
@@ -572,14 +594,26 @@ describe("production session conditional loading", () => {
           ).not.toBeNull();
           return;
         }
+        if (outage === "mixed") {
+          await page
+            .getByRole("heading", { level: 1, name: "Capabilities" })
+            .waitFor({ timeout: 15_000 });
+          expect(documents).toHaveLength(1);
+          // The next navigation fetches the failing one again without waiting
+          // on the stalled one, sees it fail, and takes the recovery reload.
+          const reloaded = page.waitForEvent("load", { timeout: 10_000 });
+          await page.evaluate(() => window.history.back());
+          await reload;
+          await reloaded;
+          expect(documents).toHaveLength(2);
+          return;
+        }
         void reload.catch(() => undefined);
         if (outage === "stalled") {
           await page
             .getByRole("heading", { level: 1, name: "Capabilities" })
             .waitFor({ timeout: 10_000 });
-          expect(Object.values(stylesheetFetches)).toEqual(
-            agentsStylesheets.map(() => failures + 1),
-          );
+          expect(fetchedOnceMore()).toBe(true);
           // The stalled fetches aren't waited on again: going back is prompt.
           const started = Date.now();
           await page.evaluate(() => window.history.back());
@@ -608,7 +642,7 @@ describe("production session conditional loading", () => {
           { timeout: 20_000 },
         );
         // Every stylesheet still missing is fetched once more before the page draws.
-        expect(Object.values(stylesheetFetches)).toEqual(agentsStylesheets.map(() => failures + 1));
+        expect(fetchedOnceMore()).toBe(true);
         if (opened === "plugins")
           await page.getByRole("heading", { level: 1 }).first().waitFor({ timeout: 20_000 });
         expect(documents).toHaveLength(1);

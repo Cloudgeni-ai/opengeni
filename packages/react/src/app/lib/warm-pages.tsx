@@ -13,7 +13,6 @@ const STYLESHEET_TRIES = 3;
 /** How long a navigation waits for missed stylesheets fetched again. */
 const RESTORE_WAIT_MS = 2_500;
 
-/** A stylesheet a warm-up missed: its current link and how often it was fetched again. */
 /**
  * A stylesheet a warm-up missed: its current link, how often it was fetched
  * again, the fetch under way, and whether that fetch outlasted a navigation's wait.
@@ -27,7 +26,7 @@ type MissedStylesheet = {
 
 let warmupsInFlight = 0;
 /** The warm-up fetching a page's code right now, settled once its misses are kept. */
-let warmupFetch: { page: PageImport; done: Promise<unknown> } | null = null;
+let warmupFetch: { page: PageImport; done: Promise<unknown>; late: boolean } | null = null;
 const heldFailures = new Set<{ error: unknown }>();
 /** Stylesheet links that failed to load while a warm-up ran. */
 const missedStylesheets = new Set<HTMLLinkElement>();
@@ -170,9 +169,11 @@ function keepMissedStylesheets(whenIdle: (task: () => void) => void): MissedStyl
  */
 export function restoreMissedStylesheets(): Promise<boolean | null> | null {
   if (stillMissing.size === 0) return null;
-  const missed = Array.from(stillMissing);
-  // Fetches that already outlasted one wait aren't waited on again.
-  if (missed.every((stylesheet) => stylesheet.loading && stylesheet.stalled)) return null;
+  // Fetches that already outlasted one wait aren't waited on again; they carry on.
+  const missed = Array.from(stillMissing).filter(
+    (stylesheet) => !(stylesheet.loading && stylesheet.stalled),
+  );
+  if (missed.length === 0) return null;
   const restoring = Promise.all(missed.map(fetchStylesheetAgain)).then((loaded) =>
     loaded.every(Boolean),
   );
@@ -211,8 +212,12 @@ export function warmablePageImport<T>(
     const warming = warmupFetch;
     const module = await importer();
     // Its own warm-up in full, as Vite waits for a page's stylesheets; another
-    // page's only briefly.
-    if (warming) await (warming.page === load ? warming.done : briefly(warming.done));
+    // page's only briefly, and once.
+    if (warming?.page === load) await warming.done;
+    else if (warming && !warming.late)
+      await briefly(warming.done, () => {
+        warming.late = true;
+      });
     if (stillMissing.size === 0) return module;
     const own = ownMisses.get(load) ?? [];
     const mayShare = warming !== null || sharingPages.has(load);
@@ -319,7 +324,7 @@ export function warmAppPages(
         else if (stillMissing.size > 0) sharingPages.add(page.load);
         return loaded;
       });
-    const current = { page: page.load, done: fetched };
+    const current = { page: page.load, done: fetched, late: false };
     warmupFetch = current;
     void fetched
       .then((loaded) => {
