@@ -1,5 +1,13 @@
 # @opengeni/example-chat-quickstart
 
+## 0.0.124
+
+### Patch Changes
+
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+  - @opengeni/sdk@6.52.0
+
 ## 0.0.123
 
 ### Patch Changes

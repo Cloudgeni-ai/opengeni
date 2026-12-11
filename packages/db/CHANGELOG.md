@@ -1,5 +1,39 @@
 # @opengeni/db
 
+## 6.52.0
+
+### Minor Changes
+
+- 79ae8ba: An agent's repositories can be turned off without removing them. On the agent page, every row under When it works and Repositories now has the same ⋯ and switch in the same place, removing an entry for good is in the row's ⋯ menu instead of a trash button beside it, and Repositories adds with the same + on its title as When it works. `SelectMenu` takes `trigger="icon"` to open a combobox from a small + icon button.
+
+  - `enabled` on an agent's repositories (`AgentRepository`, `AgentRepositoryInput`). Absent means on, so existing agents need no migration. A repository that is off stays on the agent, but new chats don't open it and its GitHub triggers don't start for events about it; with every one off they start for none. Like removing one, turning it off doesn't take it out of a chat that already has it. Turning one back on restores it.
+  - `PATCH /agents/:id` with `repositories` takes `enabled` per repository; an item that omits it keeps the state the agent has (a new one is on), so older clients don't turn repositories back on. Turning one on or off is not adding one and needs no GitHub access.
+  - A GitHub trigger that names its own repositories doesn't start for an event about one of the agent's repositories that is off.
+  - Turning on a schedule of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on; the Enable page and the Add automation dialog say so before.
+
+### Patch Changes
+
+- 2eb6fba: A BrowserIdentity now says where its default saved browser opens, in a new `opensOn` field (`{ platform, architecture }`, or null before anything is saved). Chromium encrypts a profile's sign-ins for the operating system that saved it, so a profile saved on Linux x64 cannot open on a macOS arm64 machine. Agents see `opensOn` in `browser_identity` and in workspace-scope `interaction_discover`, so they can pick a matching placement before they try to open the identity.
+- bbf7e3c: Reads and writes of a session's live history name `active` as a bare column, never as a bound `active = $n`, so every plan can use the partial `session_history_items_active_idx`. Once a prepared statement switched to its generic plan, the bound form could not use that index and read every history row the session ever had. A turn start's context channel lookups, which hold the session's write fence, then took seconds to tens of seconds on long-lived sessions, and every write to that session waited for them. A plan test and a source guard keep the predicate in this form.
+- 626b967: Prompt-cache diagnostics have a new warm-miss class, `shared_prefix_only`. It takes misses out of `unexplained` that read part of the prompt from cache, but no more than the session's first call of the same model read. That first call could only read cache other requests wrote, so such a miss reached a cache that held the prefix the session shares with them (tools, system prompt and any common leading items) but none of its own history. This is what happens when many sessions share one cache-routing key and the provider spreads them over its cache. The miss records `sharedPrefixTokens`, and the warm-miss metrics count it under the new class. Requests and their cache keys are unchanged.
+- 42cc004: Readiness reads routines and tables in one fixed order. A routine signature can exist in both the data schema and `opengeni_private`, and the routines query ordered only by name and argument types, so the two rows came back in whichever order the plan produced. The query now also orders by schema and routine id, the `opengeni_subscription_internal` routine query has an order, and the owner-only M3 check looks at a signature in both schemas instead of only the first one it finds. A PostgreSQL test runs the queries under several plans and requires one order.
+- 4c50164: Migration 1989 (rolling) revokes the EXECUTE grants migration 1968 kept for PUBLIC and the application roles on owner trigger functions, and on `opengeni_private.ensure_workspace_session_activity_revision`. Role provisioning no longer grants them. The strict runtime posture check rejects runtime or PUBLIC EXECUTE on an owner trigger function, and running processes report it as degraded. Readiness no longer accepts a plain `search_path=pg_catalog` for owner routines (only `pg_catalog, pg_temp`), and the maintenance-probe routines must pin `pg_catalog, <data schema>, pg_temp`. `RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE` is removed.
+- 989f5d2: The session content collector no longer holds a session's content lock while it reads the session's references. Migration 1988 splits `collect_session_content_garbage_v1` (same signature and grants) into two steps. First, without the lock and in one statement, it lists the unreferenced blobs older than ten minutes (up to the batch) and the row version of every model-context snapshot and tool catalog row it judged them by. Then, only when there are candidates, it takes the lock exclusively (only if it is free, as before) and deletes the candidates that no row changed since then names. A writer that referred to a candidate in between keeps it. On a long session, reading the references took seconds under the lock, and every blob writer and snapshot reader of the session waited for it. Now the lock is held for about as long as one batch's delete, and a session with nothing to collect never takes it and is recorded as collected.
+- 289fba6: Usage-allowance maintenance no longer deadlocks. A maintenance pass handles several due workspaces in one transaction and used to wait for each workspace's allowance lock while holding the earlier ones. Passes run on every API replica and can order the same workspaces differently, so two passes could each hold one workspace and wait for the other's. PostgreSQL then cancelled one of them, and could also cancel an allowance read or change of those workspaces queued behind them, failing a live request. A pass now takes each workspace only if it is free (`pg_try_advisory_xact_lock`, and `FOR KEY SHARE SKIP LOCKED` on the workspace row) and leaves a busy one due for a later pass, so it never waits while holding another workspace. `maintainWorkspaceAllowances` now also counts the workspaces it skipped as busy, so the pump comes back after its short interval. Migration 1990 replaces `maintain_usage_allowances` (rolling, same signature).
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/codemode@6.52.0
+  - @opengeni/codex@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/observability@6.52.0
+  - @opengeni/vaults@6.52.0
+  - @opengeni/network@6.52.0
+  - @opengeni/subscriptions@6.52.0
+  - @opengeni/xai-subscription@6.52.0
+
 ## 6.51.1
 
 ### Patch Changes
