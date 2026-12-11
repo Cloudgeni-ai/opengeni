@@ -2853,6 +2853,17 @@ workflow failures remain visible in Actions. A short deployment-to-publication
 gap is intentional; Site builds can fail during that gap. Full official release
 publication and acceptance evidence remain separate.
 
+Each `publish-packages.yml` run waits for `package-release` approval. When a run
+starts, it cancels older runs of the workflow that are still only waiting for
+that approval, and cancels itself if a newer run already exists, so only the
+newest publication can be approved. Runs past approval are never cancelled;
+their publish jobs run one at a time. Stable publication never moves npm
+`latest` back: versions lower than the current `latest` publish under the
+`backfill` dist-tag (`scripts/npm-latest-guard.ts`). The best-effort unscoped
+`opengeni` CLI is published once, before `changeset publish`; an npm E409 for
+it counts as published only when npm serves that version with the same
+tarball integrity.
+
 `main` is the daily integration branch and remains GitHub's default branch.
 
 Site authoring installs exact registry versions. Stable builds use their source

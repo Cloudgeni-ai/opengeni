@@ -122,7 +122,7 @@
     },
     {
       "path": ".github/workflows/publish-packages.yml",
-      "sha256": "205e790f15dd4c87ddddc85277b7b81051b2d9d9506c9aac2ab5a953e8cca86a"
+      "sha256": "c4c31a2023cc367d2a6b0d459dc235a15964da7cdcbc577a0d0c1c090c0aa1af"
     },
     {
       "path": ".github/workflows/publish-speaker-models.yml",
@@ -1910,6 +1910,12 @@
       "job": "publish",
       "step": "Verify registry dependency exports from packed and published packages",
       "sha256": "7986bbc8ce65680397fe7eaa11add0cbf0778bf62bf0e45fef71547b85d7dc18"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "supersede",
+      "step": "Cancel older publications still waiting for approval",
+      "sha256": "7357045bcc260d4ddad31db108760872bc2c60dbe05986f1ffa3cfc296bdace8"
     },
     {
       "workflow": ".github/workflows/publish-speaker-models.yml",
