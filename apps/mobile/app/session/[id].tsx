@@ -279,10 +279,10 @@ function LiveSession(props: {
   useEffect(() => {
     rememberOpenedSession({ workspaceId: props.workspaceId, sessionId: props.sessionId });
   }, [props.workspaceId, props.sessionId]);
-  // How far this chat has been shown: the newest event it held when the
-  // timeline, after laying it out, had its newest messages in view. Reply
-  // and failure notices, inbox replies and the read marker go only that far;
-  // what arrives while the reader looks at older messages stays unread.
+  // How far this chat has been shown: the newest event of a layout the
+  // timeline measured with its newest messages in view. Reply and failure
+  // notices, inbox replies and the read marker go only that far; what
+  // arrives while the reader looks at older messages stays unread.
   const [shown, setShown] = useState({ sessionId: props.sessionId, sequence: 0 });
   const shownThrough = shown.sessionId === props.sessionId ? shown.sequence : 0;
   const native = useOpenGeniNativeSession({
@@ -307,12 +307,9 @@ function LiveSession(props: {
       ),
     [native.events, props.sessionId],
   );
-  const newestEventRef = useRef(newestEvent);
-  newestEventRef.current = newestEvent;
   const onNewestInView = useCallback(
-    (inView: boolean) => {
-      const sequence = newestEventRef.current;
-      if (!inView || sequence <= 0) return;
+    (inView: boolean, sequence: number | null) => {
+      if (!inView || sequence === null || sequence <= 0) return;
       const sessionId = props.sessionId;
       setShown((current) =>
         current.sessionId !== sessionId
@@ -766,6 +763,7 @@ function LiveSession(props: {
         followOwnSend={false}
         pendingPrompt={pendingPrompt}
         focusSequence={props.focusSequence}
+        throughSequence={newestEvent}
         onNewestInView={onNewestInView}
         client={props.client}
         models={props.models}

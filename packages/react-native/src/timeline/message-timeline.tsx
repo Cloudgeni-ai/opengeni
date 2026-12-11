@@ -227,14 +227,20 @@ export interface NativeMessageTimelineProps extends NativeActivityOptions {
    */
   focusSequence?: number | null | undefined;
   /**
-   * Whether the newest messages are in view, reported after the layout or
-   * scroll that measured it: true each time they are (the end of the content,
-   * the latest answer where the timeline keeps it, or a landing on the newest
-   * row), false once when they leave. A true report comes only after the
-   * content it describes is laid out, so a host can note what it has
-   * shown at that moment and treat what arrives off screen as not yet seen.
+   * The newest event sequence these items reflect. `onNewestInView` reports
+   * it back once the timeline has laid those items out.
    */
-  onNewestInView?: ((inView: boolean) => void) | undefined;
+  throughSequence?: number | undefined;
+  /**
+   * Whether the newest messages are in view, reported after the layout or
+   * scroll that measured it: true each time they are (their end, the latest
+   * answer where the timeline keeps it, or a landing on the newest row),
+   * false once when they leave. `throughSequence` is the one the measured
+   * layout was rendered with (null if the host sets none), never one whose
+   * rows have not been laid out yet, so a host can count exactly that much
+   * as shown and what arrives off screen as not yet seen.
+   */
+  onNewestInView?: ((inView: boolean, throughSequence: number | null) => void) | undefined;
   contentInsetTop?: number | undefined;
   contentInsetBottom?: number | undefined;
   /** Height of host chrome floating over the timeline's bottom edge (a floating composer). */
@@ -330,6 +336,10 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   const newestGroupKey = useRef<string | null>(null);
   newestGroupKey.current = groups.length > 0 ? groupKey(groups[groups.length - 1]!) : null;
   const landedOnNewest = useRef<{ key: string; y: number } | null>(null);
+  // Where the newest row ends, from a marker laid out after it, and the
+  // sequence the laid-out rows were rendered with.
+  const newestEnd = useRef<{ y: number; through: number | null } | null>(null);
+  const throughStamp = props.throughSequence ?? null;
   // "Back to your message": prompt rows' content offsets, read on scroll.
   const promptFrames = useRef(new Map<string, { top: number; bottom: number }>()).current;
   const [questionNav, setQuestionNav] = useState<string | null>(null);
@@ -615,7 +625,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     (inView: boolean) => {
       if (!inView && newestInView.current === false) return;
       newestInView.current = inView;
-      onNewestInView?.(inView);
+      onNewestInView?.(inView, newestEnd.current?.through ?? null);
     },
     [onNewestInView],
   );
@@ -634,12 +644,11 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   }, []);
   // Content that fits the screen, or a landing that leaves the offset where
   // it was, fires no scroll: the layout itself says whether the newest is
-  // seen, once both the viewport and the content are measured.
+  // seen, once both the viewport and the newest row's end are measured.
   const layoutNewestInView = useCallback(() => {
-    if (viewportHeight.current <= 0 || contentHeight.current <= 0) return;
-    reportNewestInView(
-      newestSeen(contentHeight.current - viewportHeight.current - scrollY.current),
-    );
+    const end = newestEnd.current;
+    if (viewportHeight.current <= 0 || end === null) return;
+    reportNewestInView(newestSeen(end.y - viewportHeight.current - scrollY.current));
   }, [newestSeen, reportNewestInView]);
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -649,7 +658,12 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       setShowJump(!empty.current && distance > 240 && (!following.current || !followTail.current));
       const { contentOffset, layoutMeasurement } = event.nativeEvent;
       scrollY.current = contentOffset.y;
-      reportNewestInView(newestSeen(distance));
+      // Measured against the newest row's last layout, not this sample's
+      // content size: rows rendered since then are not in view yet.
+      const end = newestEnd.current;
+      if (end !== null) {
+        reportNewestInView(newestSeen(end.y - layoutMeasurement.height - contentOffset.y));
+      }
       // The reader is approaching the oldest loaded row: fetch the window before it.
       // Momentum after a fling counts too, so this keys on follow, not the drag.
       if (!following.current && contentOffset.y < OLDER_HISTORY_PREFETCH_PX) requestOlder();
@@ -908,6 +922,22 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                         <TimelineGroupView key={key} group={group} context={context} />
                       );
                     })}
+                    {/* Ends where the newest row does (its negative margin
+                        cancels the row gap). Remounted for each newest row or
+                        sequence, so its layout stamps exactly what it measured. */}
+                    <View
+                      key={`newest-end:${throughStamp ?? ""}:${newestGroupKey.current ?? ""}`}
+                      testID="timeline-newest-end"
+                      pointerEvents="none"
+                      style={{ height: 0, marginTop: -ROW_GAP_PX }}
+                      onLayout={(event: LayoutChangeEvent) => {
+                        newestEnd.current = {
+                          y: event.nativeEvent.layout.y,
+                          through: throughStamp,
+                        };
+                        layoutNewestInView();
+                      }}
+                    />
                     {props.trailing}
                   </ScrollView>
                   {pinned && stickyHeaders.get(pinned.key) ? (

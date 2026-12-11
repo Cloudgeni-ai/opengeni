@@ -240,6 +240,17 @@ function buttons(container: HTMLElement): HTMLButtonElement[] {
   return [...container.querySelectorAll("button")];
 }
 
+/** Lay out the marker after the newest row, ending at `y` in the content. */
+async function newestEndsAt(y: number) {
+  await act(async () =>
+    layoutHandlers.get("timeline-newest-end")!({ nativeEvent: { layout: { y, height: 0 } } }),
+  );
+}
+
+async function viewportOf(height: number) {
+  await act(async () => scrollView!.onLayout({ nativeEvent: { layout: { y: 0, height } } }));
+}
+
 test("a message waiting for a connection says so, and the one behind it waits its turn", async () => {
   const view = await renderComponent(
     <MessageTimeline
@@ -280,6 +291,7 @@ test("the timeline says when its newest messages leave view and come back", asyn
     },
   });
   try {
+    await newestEndsAt(2_000);
     await act(async () => scrollView!.onScroll(at(1_200)));
     // Scrolled up to older messages, a little more, then back to the newest.
     await act(async () => scrollView!.onScrollBeginDrag());
@@ -302,8 +314,8 @@ test("a timeline that fits the screen says its newest messages are in view witho
     />,
   );
   try {
-    await act(async () => scrollView!.onLayout({ nativeEvent: { layout: { y: 0, height: 800 } } }));
-    await act(async () => scrollView!.onContentSizeChange(390, 300));
+    await viewportOf(800);
+    await newestEndsAt(300);
     expect(reports).toEqual([true]);
   } finally {
     await view.unmount();
@@ -323,8 +335,8 @@ test("opened at an older message, the viewport laid out before the content says 
     />,
   );
   try {
-    await act(async () => scrollView!.onLayout({ nativeEvent: { layout: { y: 0, height: 800 } } }));
-    await act(async () => scrollView!.onContentSizeChange(390, 5_000));
+    await viewportOf(800);
+    await newestEndsAt(5_000);
     expect(reports).toEqual([false]);
   } finally {
     await view.unmount();
@@ -340,8 +352,8 @@ test("an answer taller than the screen, read from its start where the timeline k
     />,
   );
   try {
-    await act(async () => scrollView!.onContentSizeChange(390, 3_000));
-    await act(async () => scrollView!.onLayout({ nativeEvent: { layout: { y: 0, height: 800 } } }));
+    await newestEndsAt(3_000);
+    await viewportOf(800);
     // The prompt at the top of the screen, its long answer running below it.
     await act(async () =>
       scrollView!.onScroll({
@@ -373,8 +385,8 @@ test("landing on the newest row, taller than the screen, counts as showing the n
     />,
   );
   try {
-    await act(async () => scrollView!.onLayout({ nativeEvent: { layout: { y: 0, height: 800 } } }));
-    await act(async () => scrollView!.onContentSizeChange(390, 5_000));
+    await viewportOf(800);
+    await newestEndsAt(5_000);
     // Not landed yet: the top of a long chat is not its newest.
     expect(reports).toEqual([false]);
     await act(async () =>
@@ -396,6 +408,44 @@ test("landing on the newest row, taller than the screen, counts as showing the n
     await act(async () => scrollView!.onScrollBeginDrag());
     await act(async () => scrollView!.onScroll(at(600)));
     expect(reports.at(-1)).toBe(false);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a reply rendered but not yet laid out is not reported as shown, even by a scroll", async () => {
+  const reports: Array<[boolean, number | null]> = [];
+  const timeline = (through: number, items: TimelineItem[]) => (
+    <MessageTimeline
+      items={items}
+      throughSequence={through}
+      onNewestInView={(inView, sequence) => void reports.push([inView, sequence])}
+    />
+  );
+  const first = userMessage("a", "first", { state: "sending" });
+  const view = await renderComponent(timeline(4, [first]));
+  const at = (offset: number, height: number): Scroll => ({
+    nativeEvent: {
+      contentOffset: { y: offset },
+      contentSize: { height },
+      layoutMeasurement: { height: 800 },
+    },
+  });
+  try {
+    await viewportOf(800);
+    await newestEndsAt(2_000);
+    // The reader stops following 30 px from the end: the newest is in view.
+    await act(async () => scrollView!.onScrollBeginDrag());
+    await act(async () => scrollView!.onScroll(at(1_170, 2_000)));
+    expect(reports.at(-1)).toEqual([true, 4]);
+    // Reply 5 renders below; a scroll sample from the old layout still says 4.
+    await view.rerender(timeline(5, [first, userMessage("b", "reply", { state: "sending" })]));
+    await act(async () => scrollView!.onScroll(at(1_170, 2_000)));
+    expect(reports.at(-1)).toEqual([true, 4]);
+    // Laid out, the reply ends below the screen: not in view.
+    await newestEndsAt(2_600);
+    expect(reports.at(-1)).toEqual([false, 5]);
+    expect(reports.some(([inView, sequence]) => inView && sequence === 5)).toBe(false);
   } finally {
     await view.unmount();
   }
