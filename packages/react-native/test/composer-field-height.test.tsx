@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { act, createElement, useImperativeHandle, type ReactNode, type Ref } from "react";
+import Yoga, { Edge, Errata, Gutter } from "yoga-layout";
 import { registerDom, renderComponent } from "../../react/test/render-hook";
 
 /*
@@ -207,7 +208,8 @@ mock.module("react-native-reanimated", () => ({
 
 registerDom();
 
-const { SessionComposer } = await import("../src/timeline/composer");
+const { SessionComposer, composerAboveEmpty, composerDockRoom } =
+  await import("../src/timeline/composer");
 const { KeyboardLiftColumn, NativeKeyboardFrameProvider, keyboardLiftPadding } =
   await import("../src/timeline/keyboard-frame");
 
@@ -808,6 +810,11 @@ test("an `above` that renders nothing takes no room: the dock starts at the surf
     expect(room()).toEqual([0, 0]);
     await lay(14);
     expect(room()).toEqual([0, 0]);
+    // Rounded to physical pixels at fractional display scales (2.625×, 2.75×).
+    await lay(14.09524);
+    expect(room()).toEqual([0, 0]);
+    await lay(14.18182);
+    expect(room()).toEqual([0, 0]);
     // Room for real content again: the room comes back.
     await lay(40);
     expect(room()).toEqual([6, 8]);
@@ -829,5 +836,52 @@ test("an `above` that renders nothing takes no room: the dock starts at the surf
     expect(dockStyle().paddingTop).toBe(6);
   } finally {
     await home.unmount();
+  }
+});
+
+test("a queue squeezed by the keyboard settles: the dock never flips its room back and forth", () => {
+  // Yoga with the dock's styles, as Fabric lays it out: a capped floating
+  // dock, its keyboard padding, the shrinkable `above` slot holding a 32pt
+  // queue, and the surface. Each pass feeds the slot's laid-out height back
+  // into the composer's decision, as `onLayout` does on a device.
+  function slotHeights(scale: number, cap: number) {
+    const config = Yoga.Config.create();
+    config.setErrata(Errata.Classic);
+    config.setPointScaleFactor(scale);
+    let empty = true;
+    const heights: number[] = [];
+    for (let pass = 0; pass < 8; pass += 1) {
+      const room = composerDockRoom(empty);
+      const dock = Yoga.Node.create(config);
+      dock.setMaxHeight(cap);
+      dock.setPadding(Edge.Bottom, 90);
+      dock.setPadding(Edge.Top, room.paddingTop);
+      dock.setGap(Gutter.All, room.gap);
+      const slot = Yoga.Node.create(config);
+      slot.setFlexShrink(1);
+      slot.setMinHeight(0);
+      const queue = Yoga.Node.create(config);
+      queue.setHeight(32);
+      slot.insertChild(queue, 0);
+      const surface = Yoga.Node.create(config);
+      surface.setHeight(70);
+      dock.insertChild(slot, 0);
+      dock.insertChild(surface, 1);
+      dock.calculateLayout(390, undefined);
+      const height = slot.getComputedHeight();
+      dock.freeRecursive();
+      heights.push(height);
+      empty = composerAboveEmpty(empty, height);
+    }
+    config.free();
+    return heights;
+  }
+  for (const scale of [1, 2, 2.625, 2.75, 3]) {
+    // 10 to 40pt left over the surface, across the 14pt boundary.
+    for (const cap of [170, 174, 174.5, 175, 176, 200]) {
+      const heights = slotHeights(scale, cap);
+      // Settled within two passes: every later pass lays out the same.
+      expect(new Set(heights.slice(2)).size).toBe(1);
+    }
   }
 });
