@@ -22,7 +22,7 @@ ARG RESTIC_SHA256_ARM64=1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618
 # updates Debian has published when it runs. The base's gosu (a Go binary the
 # postgres entrypoint uses to drop root) is removed: this image runs its own
 # entrypoint as uid 1000 and never switches users.
-RUN apt-get update \
+RUN apt-get update --error-on=any \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends bzip2 ca-certificates curl rclone util-linux \
     && case "$TARGETARCH" in \

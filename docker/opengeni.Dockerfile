@@ -130,15 +130,19 @@ COPY docker/normalize-system-layer.sh /normalize-system-layer.sh
 # target-architecture step, so web and the sidecars still build for every
 # architecture without emulation. An uncached build, as every release build
 # is, applies the updates Debian has published when it runs; the same package
-# versions give the same layer digest.
+# versions give the same layer digest. A build the script refuses (an update
+# that would remove a package or delete a file) can pass
+# OPENGENI_DEBIAN_UPDATES=skip to ship the base image's packages as they are.
 FROM debian:${DEBIAN_RELEASE}-slim AS debian-target
 FROM scratch AS debian-updates-script
 COPY docker/debian-updates.sh /debian-updates.sh
 FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS debian-updates
 ARG TARGETARCH
+ARG OPENGENI_DEBIAN_UPDATES=apply
 COPY --from=debian-target / /target/
 RUN --mount=type=bind,from=debian-updates-script,target=/mnt \
-  sh /mnt/debian-updates.sh /target /out "$TARGETARCH"
+  if [ "$OPENGENI_DEBIAN_UPDATES" = skip ]; then mkdir /out; \
+  else sh /mnt/debian-updates.sh /target /out "$TARGETARCH"; fi
 
 # The updates go first, so the account files below stay the authoritative
 # copies.

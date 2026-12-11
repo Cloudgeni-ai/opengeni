@@ -107,6 +107,9 @@ describe("workload image system package contract", () => {
     expect(updates).toContain("ARG TARGETARCH\n");
     expect(updates).toContain("COPY --from=debian-target / /target/\n");
     expect(updates).toContain('sh /mnt/debian-updates.sh /target /out "$TARGETARCH"');
+    // A release can still ship when Debian publishes an update the script refuses.
+    expect(updates).toContain("ARG OPENGENI_DEBIAN_UPDATES=apply\n");
+    expect(updates).toContain('if [ "$OPENGENI_DEBIAN_UPDATES" = skip ]; then mkdir /out;');
     // First, so the bun account files copied after it stay authoritative.
     expect(stage(dockerfile, "server-runtime-base")).toContain(
       "AS server-runtime-base\nCOPY --link --from=debian-updates /out/ /\n",
@@ -117,12 +120,18 @@ describe("workload image system package contract", () => {
     const script = await readFile(resolve(root, "docker/debian-updates.sh"), "utf8");
     expect(script).toContain('"APT::Architecture=$arch"');
     expect(script).toContain("--force-script-chrootless");
-    // Never removes packages, never leaves a half-configured package, and
-    // keeps the base image's linker cache (this machine's ldconfig cannot
-    // read another architecture's libraries).
-    expect(script).toContain("^(Remv|Purg) ");
+    // Fails rather than ship an image that silently misses a fix: an index
+    // that cannot be fetched, a held-back or removed package, a half-configured
+    // package. Keeps the base image's linker cache (this machine's ldconfig
+    // cannot read another architecture's libraries).
+    expect(script).toContain("update -qq --error-on=any");
+    expect(script).toContain("' 0 to remove and 0 not upgraded\\.$'");
     expect(script).toContain('dpkg --root="$root" --audit');
+    // A layer cannot delete files, so an update that deletes one fails instead.
+    expect(script).toContain('comm -23 "$work/before" "$work/after"');
     expect(script).toContain("! -path ./etc/ld.so.cache");
+    // The layer is byte-reproducible: build-time time stamps become the epoch.
+    expect(script).toContain('find "$out" -newermt "@$started" -exec touch -h -d @0 {} +');
   });
 
   test("the backup image takes Debian's updates and ships only what it runs", async () => {

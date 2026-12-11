@@ -7,19 +7,24 @@
 #
 # <target-root> is a copy of the target's base image. apt runs `upgrade` for
 # it: the target's own sources and dpkg database, packages verified against
-# the signed archive, no new or removed packages. Its dpkg installs them into
+# the signed archive. Its dpkg installs them into
 # the copy with --root and --force-script-chrootless, Debian's way of
 # installing a root it cannot chroot into: maintainer scripts run here with
 # DPKG_ROOT pointing at the copy, which the essential packages a slim image
 # consists of support. A script that tries to run a target binary fails the
 # build.
 #
-# Every file the install changed is copied to <out>, except the dynamic
-# linker cache: this machine's ldconfig cannot read another architecture's
-# libraries, and security updates keep every library's name and path, so the
-# base image's cache stays correct. Time stamps the build produced are set to
-# the epoch; package files keep their own, so the same package versions give
-# the same layer bytes.
+# Every file and directory the install changed is copied to <out>, except
+# the dynamic linker cache: this machine's ldconfig cannot read another
+# architecture's libraries, and security updates keep every library's name
+# and path, so the base image's cache stays correct. A layer can add and
+# replace files but not delete them, so an update that deletes a file fails
+# the build. So does one apt holds back (it needs a package the base lacks),
+# an index that cannot be fetched and a package dpkg leaves unconfigured: none
+# of them may ship an image that silently misses a fix. To ship anyway, build
+# with OPENGENI_DEBIAN_UPDATES=skip, which keeps the base image's packages.
+# Time stamps the build produced are set to the epoch; package files keep
+# their own, so the same package versions give the same layer bytes.
 set -eu
 
 root="$1"
@@ -27,16 +32,32 @@ out="$2"
 arch="$3"
 work="$(mktemp -d)"
 
+fail() {
+  echo "debian-updates: $1; build with OPENGENI_DEBIAN_UPDATES=skip to ship the base image's packages unchanged" >&2
+  exit 1
+}
+
+# The paths of <target-root> the comparison and the copy consider: every one
+# except the build-time state dpkg and apt leave behind.
+paths() {
+  (cd "$root" && find . -xdev "$@" \
+    ! -path ./etc/ld.so.cache ! -path ./var/cache/ldconfig ! -path './var/cache/ldconfig/*' \
+    ! -path './var/lib/dpkg/*-old' ! -path './var/lib/dpkg/lock*' ! -path ./var/lib/dpkg/triggers/Lock \
+    ! -path './var/cache/debconf/*-old' ! -path ./var/log ! -path './var/log/*' -print)
+}
+
 set -- -o "Dir::Etc=$root/etc/apt" -o "Dir::State::status=$root/var/lib/dpkg/status" \
   -o "Dir::State::Lists=$work/lists" -o "Dir::Cache=$work/cache" \
   -o "APT::Architecture=$arch" -o "APT::Architectures::=$arch" -o Debug::NoLocking=1
 mkdir -p "$work/lists/partial" "$work/cache/archives/partial" "$work/log" "$out"
-apt-get "$@" update -qq
+# apt fetches as its unprivileged _apt user, as it does in an ordinary RUN.
+chmod 0755 "$work"
+chown _apt:root "$work/lists/partial" "$work/cache/archives/partial"
+apt-get "$@" update -qq --error-on=any || fail "a Debian package index could not be fetched"
 apt-get "$@" -s upgrade >"$work/plan"
-if grep -qE '^(Remv|Purg) ' "$work/plan"; then
-  echo "the upgrade would remove packages:" >&2
-  grep -E '^(Remv|Purg) ' "$work/plan" >&2
-  exit 1
+if ! grep -qE ' 0 to remove and 0 not upgraded\.$' "$work/plan"; then
+  grep -vE '^(Inst|Conf) ' "$work/plan" >&2
+  fail "apt would hold back or remove packages, so the image would miss their updates"
 fi
 if ! grep -q '^Inst ' "$work/plan"; then
   echo "no Debian updates for the base image"
@@ -45,6 +66,7 @@ if ! grep -q '^Inst ' "$work/plan"; then
 fi
 
 started="$(date +%s)"
+paths | LC_ALL=C sort >"$work/before"
 touch "$work/stamp"
 DEBIAN_FRONTEND=noninteractive apt-get "$@" -y \
   -o "DPkg::Options::=--root=$root" -o DPkg::Options::=--force-architecture \
@@ -53,13 +75,24 @@ DEBIAN_FRONTEND=noninteractive apt-get "$@" -y \
 audit="$(dpkg --root="$root" --audit)"
 if [ -n "$audit" ]; then
   echo "$audit" >&2
-  exit 1
+  fail "dpkg left packages unconfigured"
 fi
 
-(cd "$root" && find . -xdev ! -type d -cnewer "$work/stamp" \
-  ! -path ./etc/ld.so.cache ! -path './var/cache/ldconfig/*' \
-  ! -path './var/lib/dpkg/*-old' ! -path './var/lib/dpkg/lock*' ! -path ./var/lib/dpkg/triggers/Lock \
-  ! -path './var/cache/debconf/*-old' ! -path './var/log/*' \
-  -exec cp -a --parents {} "$out/" \;)
+paths | LC_ALL=C sort >"$work/after"
+removed="$(LC_ALL=C comm -23 "$work/before" "$work/after")"
+if [ -n "$removed" ]; then
+  echo "$removed" >&2
+  fail "the updates delete these files, which a layer cannot"
+fi
+
+paths ! -type d -cnewer "$work/stamp" | (cd "$root" && xargs -r -d '\n' cp -a --parents -t "$out/")
+paths -type d -cnewer "$work/stamp" ! -path . | (cd "$out" && xargs -r -d '\n' mkdir -p)
+# Every directory in the layer replaces the target's, so each one takes the
+# target's owner, mode and time stamp, including those mkdir -p created.
+(cd "$out" && find . -mindepth 1 -type d) | while IFS= read -r dir; do
+  chown --reference="$root/$dir" "$out/$dir"
+  chmod --reference="$root/$dir" "$out/$dir"
+  touch -r "$root/$dir" "$out/$dir"
+done
 find "$out" -newermt "@$started" -exec touch -h -d @0 {} +
 rm -rf "$work"
