@@ -779,6 +779,36 @@ describe("the calm workbench header", () => {
     }
   });
 
+  test("a phone-narrow row keeps the panel button: the title gives way, nothing moves into …", async () => {
+    // Every box measures 100px in a 200px row, so the title has less than its
+    // readable width and the header would move parts into "…". The calm header
+    // keeps the panel button, who can see the chat and the model in the row.
+    const proto = HTMLElement.prototype;
+    Object.defineProperty(proto, "getBoundingClientRect", {
+      configurable: true,
+      value: () => new DOMRect(0, 0, 100, 24),
+    });
+    Object.defineProperty(proto, "scrollWidth", { configurable: true, get: () => 500 });
+    Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 200 });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      await act(async () => root.render(render(session, "idle")));
+      expect(container.querySelector('header button[aria-label="Open workspace"]')).not.toBeNull();
+      const row = container.querySelector("[data-session-title-row]");
+      expect(row?.querySelector('[data-testid="session-access-slot"]')).not.toBeNull();
+      expect(row?.querySelector("[data-session-header-model]")).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      // The overrides live on HTMLElement.prototype; removing them restores Element's.
+      delete (proto as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+      delete (proto as { scrollWidth?: unknown }).scrollWidth;
+      delete (proto as { clientWidth?: unknown }).clientWidth;
+    }
+  });
+
   test("the model chip opens the composer's model picker, the one control that changes it", async () => {
     const { useAnnounceComposerModelPicker } =
       await import("../../lib/actions/composer-model-picker");

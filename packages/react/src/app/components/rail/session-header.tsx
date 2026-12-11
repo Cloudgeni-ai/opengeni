@@ -162,12 +162,13 @@ export const CALM_HEADER_MENU_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
 ]);
 
 /**
- * Small quiet items that stay beside the calm header's title at every width:
- * who can see the chat (Only me / Workspace) and what runs it (its agent, or
- * its model when it has none). The title truncates first; they never move
- * into "…", which holds actions only.
+ * What stays in the calm header's row at every width: the small quiet items
+ * beside the title, who can see the chat (Only me / Workspace) and what runs
+ * it (its agent, or its model when it has none), and the panel button. The
+ * title truncates first; they never move into "…", which holds actions only.
  */
 export const CALM_HEADER_PINNED_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
+  "panel",
   "access",
   "agent",
   "model",
@@ -489,8 +490,9 @@ export function SessionHeader({
             className={cn(
               "flex min-w-0 items-center gap-1.5",
               // The title gives way first, down to a few words; the quiet
-              // items beside it shrink only after that.
-              calm && "min-w-20 shrink-[100]",
+              // items beside it shrink only after that. A 320px phone keeps
+              // the title, both items and the panel button in one row.
+              calm && "min-w-16 shrink-[100] sm:min-w-20",
               rename.editing && "flex-1",
             )}
           >

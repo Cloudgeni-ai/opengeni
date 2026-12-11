@@ -10819,6 +10819,11 @@
       max-width: var(--container-xs);
     }
   }
+:where(.og-root).sm\:min-w-20,:where(.og-root) .sm\:min-w-20 {
+    @media (width >= 40rem) {
+      min-width: calc(var(--spacing) * 20);
+    }
+  }
 :where(.og-root).sm\:flex-1,:where(.og-root) .sm\:flex-1 {
     @media (width >= 40rem) {
       flex: 1;
