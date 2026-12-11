@@ -353,8 +353,9 @@ type BrowserPlacement = {
   transport: PlacementBrowserTransport;
   /** Where an attached device's Chrome profile is stored: its machine's
    *  enrollment workspace, which can be another workspace. */
-  attachedDeviceWorkspaceId?: string /** Keep the API-direct request that reached this placement alive for a
-   *  bounded step longer than its remaining time (a browser state transfer). */;
+  attachedDeviceWorkspaceId?: string;
+  /** Keep the API-direct request that reached this placement alive for a
+   *  bounded step longer than its remaining time (a browser state transfer). */
   extendDeadline?: (minimumRemainingMs: number) => void;
 };
 
@@ -3002,6 +3003,7 @@ export function registerBrowserSessionRoutes(
                       adminToken,
                       nativeAuthority: nativeBrowserControllerAuthority(workspaceId, placement),
                       ...(origin ? { allowedOrigins: [origin] } : {}),
+                      ...placementLongRequestOption(placement),
                     }));
                     const linkedComputer = await ensureLinkedComputerController(
                       deps,
@@ -4511,7 +4513,10 @@ export function registerBrowserSessionRoutes(
           ? cachedUrl
           : null,
       createCachedClient: (url) =>
-        new BrowserControlClient(controllerOnlySession(url), { adminToken }),
+        new BrowserControlClient(controllerOnlySession(url), {
+          adminToken,
+          ...placementLongRequestOption(placement),
+        }),
       prepareCachedClient: async (client) => {
         if (origin) await client.addAllowedOrigins([origin]);
       },
@@ -4531,6 +4536,7 @@ export function registerBrowserSessionRoutes(
           adminToken,
           nativeAuthority: nativeBrowserControllerAuthority(workspaceId, placement),
           ...(origin ? { allowedOrigins: [origin] } : {}),
+          ...placementLongRequestOption(placement),
         });
         return client;
       },
@@ -6272,8 +6278,19 @@ async function provisionController(
       adminToken,
       nativeAuthority: nativeBrowserControllerAuthority(record.session.workspaceId, placement),
       ...(origin ? { allowedOrigins: [origin] } : {}),
+      ...placementLongRequestOption(placement),
     })
   ).client;
+}
+
+/** Browser state transfers outlast the client's default limit; let them keep
+ *  the API-direct request that reached this placement alive for their own. */
+function placementLongRequestOption(placement: BrowserPlacement): {
+  beforeLongRequest?: (timeoutMs: number) => void;
+} {
+  return placement.extendDeadline
+    ? { beforeLongRequest: directOperationDeadlineExtender(placement.extendDeadline) }
+    : {};
 }
 
 function connectController(
@@ -6291,9 +6308,7 @@ function connectController(
       placementInstanceId: placement.placementInstanceId,
     }),
     nativeAuthority: nativeBrowserControllerAuthority(record.session.workspaceId, placement),
-    ...(placement.extendDeadline
-      ? { beforeLongRequest: directOperationDeadlineExtender(placement.extendDeadline) }
-      : {}),
+    ...placementLongRequestOption(placement),
   });
 }
 

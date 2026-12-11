@@ -594,6 +594,9 @@ export type ProvisionBrowserControlClientInput = {
   allowedOrigins?: readonly string[];
   port?: number;
   timeoutMs?: number;
+  /** Called before a request whose own limit exceeds the client default (a
+   *  browser state transfer), with that limit. */
+  beforeLongRequest?: (timeoutMs: number) => void;
   /** Native connected-machine sidecar authority. Ignored by image-backed
    * placements, whose browserd is already supervised inside the sandbox image. */
   nativeAuthority?: {
@@ -779,6 +782,7 @@ export async function provisionBrowserControlClient(
         port,
         nativeAuthority: input.nativeAuthority,
         ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+        ...(input.beforeLongRequest ? { beforeLongRequest: input.beforeLongRequest } : {}),
       }),
       server: { port, marker: `agent:${ensured.sidecarGeneration}` },
     };
@@ -820,6 +824,7 @@ export async function provisionBrowserControlClient(
       port: server.port,
       ...(input.nativeAuthority ? { nativeAuthority: input.nativeAuthority } : {}),
       ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+      ...(input.beforeLongRequest ? { beforeLongRequest: input.beforeLongRequest } : {}),
     });
     if (input.allowedOrigins && input.allowedOrigins.length > 0) {
       await client.addAllowedOrigins(input.allowedOrigins);

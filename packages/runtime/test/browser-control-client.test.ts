@@ -3889,4 +3889,46 @@ describe("a long controller request inside an API-direct request", () => {
       server.stop(true);
     }
   });
+
+  test("a client that provisions its own controller tells its owner too", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => failure(503, "unavailable", "controller unavailable"),
+    });
+    const placement = await localPlacement();
+    placement.session.ensureBrowserControl = async () => ({
+      port: server.port!,
+      sidecarGeneration: "native-sidecar-1",
+    });
+    try {
+      const longRequests: number[] = [];
+      const { client } = await provisionBrowserControlClient(placement.session, {
+        adminToken,
+        nativeAuthority: {
+          scopeId: `workspace:attached:${randomUUID()}`,
+          scopeGeneration: "connection-1",
+        },
+        beforeLongRequest: (timeoutMs) => longRequests.push(timeoutMs),
+      });
+      await client
+        .captureState({
+          browserSessionId: randomUUID(),
+          controllerGeneration: "controller-1",
+          operationId: randomUUID(),
+          afterCapture: "restart",
+          objectKey: `workspaces/${randomUUID()}/browser-state/state.ogbs`,
+          dataKey: Buffer.alloc(32, 7),
+          aad: Buffer.from("aad", "utf8"),
+          upload: {
+            url: "https://state.example.test/object?signature=private",
+            requiredHeaders: { "content-type": BROWSER_STATE_ARTIFACT_CONTENT_TYPE },
+            expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          },
+        })
+        .catch(() => undefined);
+      expect(longRequests).toEqual([20 * 60_000]);
+    } finally {
+      server.stop(true);
+    }
+  });
 });

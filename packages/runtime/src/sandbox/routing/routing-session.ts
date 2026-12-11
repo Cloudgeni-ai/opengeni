@@ -285,7 +285,9 @@ export interface RoutingSandboxSessionDeps {
    * (backoff) or refuse the call by throwing, which the caller sees as the
    * operation's error; the provider is not called then. The returned callback
    * receives the call's outcome. A direct request uses it to bound its
-   * provider failures and its overall run time. */
+   * provider failures and its overall run time. `backoff: false` marks a call
+   * made while a durable mutation admission is open, which must not wait
+   * there (it may still be refused). */
   admitProviderCall?: RoutingSandboxProviderCallAdmission;
   /** Wraps each workspace-mutating dispatch, from its durable admission
    * through its provider call to its settlement. A direct request uses it to
@@ -434,6 +436,7 @@ export type RoutingSandboxProviderCallSettle = (
 /** See `RoutingSandboxSessionDeps.admitProviderCall`. */
 export type RoutingSandboxProviderCallAdmission = (
   op: string,
+  options?: { backoff?: boolean },
 ) => Promise<RoutingSandboxProviderCallSettle>;
 
 /** A provider-call admission taken before durable mutation admission, so its
@@ -592,6 +595,11 @@ export class RoutingMutationOutcomeUnknownError extends Error {
     if (scope && !scope.unknown) scope.unknown = this;
   }
 }
+
+/** Set while a dispatch's durable mutation admission is open (its provider
+ * work runs). Provider calls admitted inside it (composite imports' nested
+ * execs, retries) skip the budget's backoff so no wait holds the row open. */
+const openMutationAdmission = new AsyncLocalStorage<true>();
 
 const mutationOutputRejection = new AsyncLocalStorage<{
   error: RoutingMutationOutputRejectedError | null;
@@ -1980,10 +1988,9 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     op: string | null,
     run: (earlyAdmission: EarlyProviderCallAdmission | undefined) => Promise<T>,
   ): Promise<T> {
-    if (op === null || !this.deps.admitProviderCall) return await run(undefined);
-    let settle: RoutingSandboxProviderCallSettle | undefined =
-      await this.deps.admitProviderCall(op);
-    const admitted = settle;
+    const admitted = op === null ? null : await this.admitProviderCall(op);
+    if (!admitted) return await run(undefined);
+    let settle: RoutingSandboxProviderCallSettle | undefined = admitted;
     try {
       return await run({
         take: () => {
@@ -1998,11 +2005,19 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     }
   }
 
+  /** Admit one provider call through the request's budget, if it has one. A
+   * call made while an enclosing durable admission is open does not back off. */
+  private async admitProviderCall(op: string): Promise<RoutingSandboxProviderCallSettle | null> {
+    const admit = this.deps.admitProviderCall;
+    if (!admit) return null;
+    return openMutationAdmission.getStore() ? await admit(op, { backoff: false }) : await admit(op);
+  }
+
   /** Admit one physical provider call that does not go through
    * {@link invokeProviderOperation} (process cancellation and capture helpers),
    * so a direct request's budget counts and bounds it too. */
   private async withProviderCallAdmission<T>(op: string, fn: () => Promise<T>): Promise<T> {
-    const settle = this.deps.admitProviderCall ? await this.deps.admitProviderCall(op) : null;
+    const settle = await this.admitProviderCall(op);
     let outcome: RoutingSandboxOperationObservation["outcome"] = "failed";
     try {
       const result = await fn();
@@ -2264,7 +2279,10 @@ export class RoutingSandboxSession implements RoutableBackendSession {
                         record.durable = true;
                       },
                     },
-                    () => fn(backend.session, backend),
+                    () =>
+                      mutatesWorkspace && this.deps.beforeMutation
+                        ? openMutationAdmission.run(true, () => fn(backend.session, backend))
+                        : fn(backend.session, backend),
                   ),
                 ),
               ),
@@ -2635,8 +2653,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     // Admission runs before the call is timed or observed: a refused call
     // never reached the provider and is no provider failure. A mutating
     // dispatch was admitted before its durable admission already.
-    const settleAdmission =
-      admitted ?? (this.deps.admitProviderCall ? await this.deps.admitProviderCall(op) : null);
+    const settleAdmission = admitted ?? (await this.admitProviderCall(op));
     const startedAt = performance.now();
     let outcome: RoutingSandboxOperationObservation["outcome"] = "failed";
     let materializationFailureReason: MaterializationFailureReason | undefined;

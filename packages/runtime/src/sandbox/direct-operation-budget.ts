@@ -241,8 +241,13 @@ export class DirectSandboxOperationBudget {
    * abandoned, and waits out the backoff after a failure. A refusal arrives
    * only after a short delay, so a caller loop that ignores errors and does
    * not wait cannot spin. The returned callback records the call's outcome.
+   * `backoff: false` skips the wait (not the refusal) for a call made while a
+   * durable mutation admission is open, so no wait holds that row open.
    */
-  admitProviderCall = async (op: string): Promise<DirectOperationProviderCallSettle> => {
+  admitProviderCall = async (
+    op: string,
+    options?: { backoff?: boolean },
+  ): Promise<DirectOperationProviderCallSettle> => {
     const refused = this.abandoned;
     if (refused) {
       await new Promise<void>((resolve) => {
@@ -251,7 +256,7 @@ export class DirectSandboxOperationBudget {
       });
       throw refused;
     }
-    if (this.consecutiveFailures > 0) {
+    if (this.consecutiveFailures > 0 && options?.backoff !== false) {
       const backoffMs = Math.min(
         this.backoffMaxMs,
         this.backoffBaseMs * 2 ** Math.min(this.consecutiveFailures - 1, 20),

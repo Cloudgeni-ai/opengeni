@@ -311,6 +311,27 @@ async function abortable(signal: AbortSignal): Promise<never> {
 }
 
 describe("the failure window", () => {
+  test("a call admitted inside an open mutation admission skips the backoff but not a refusal", async () => {
+    const budget = new DirectSandboxOperationBudget({
+      deadlineMs: 60_000,
+      maxConsecutiveFailures: 2,
+      backoffBaseMs: 2_000,
+      backoffMaxMs: 2_000,
+      refusalDelayMs: 1,
+      failureWindowMs: 0,
+    });
+    (await budget.admitProviderCall("writeFile"))("failed");
+    const startedAt = performance.now();
+    const settle = await budget.admitProviderCall("exec", { backoff: false });
+    expect(performance.now() - startedAt).toBeLessThan(500);
+    settle("failed");
+    expect(budget.abandoned).toMatchObject({ reason: "provider_failures" });
+    await expect(budget.admitProviderCall("exec", { backoff: false })).rejects.toBe(
+      budget.abandoned!,
+    );
+    budget.dispose();
+  });
+
   test("consecutive failures stop the operation only once they span the window", async () => {
     const budget = new DirectSandboxOperationBudget({
       deadlineMs: 60_000,

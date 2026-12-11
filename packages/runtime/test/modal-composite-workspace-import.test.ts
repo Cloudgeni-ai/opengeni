@@ -10,8 +10,10 @@ import {
 } from "../src/sandbox/providers/modal-command-session";
 import {
   RoutingSandboxSession,
+  type RoutingSandboxProviderCallAdmission,
   type RoutingRetainedProcess,
 } from "../src/sandbox/routing/routing-session";
+import { DirectSandboxOperationBudget } from "../src/sandbox/direct-operation-budget";
 
 type Control = Parameters<typeof InstallModalCommandSession>[1];
 
@@ -97,7 +99,7 @@ const forbidden = async () => {
   throw new Error("unexpected Modal command control");
 };
 
-function importFixture() {
+function importFixture(admitProviderCall?: RoutingSandboxProviderCallAdmission) {
   const starts: string[] = [];
   const commands = new Map<string, ModalRouterProviderCommand>();
   const settled: number[] = [];
@@ -144,6 +146,7 @@ function importFixture() {
     defaultResolved: backend,
     readPointer: async () => ({ activeSandboxId: "sb-import", activeEpoch: 0 }),
     resolveActiveBackend: async () => backend,
+    ...(admitProviderCall ? { admitProviderCall } : {}),
     beforeMutation: async () => ({ handle: ++generation }),
     providerCommandHandle: (admission) => (admission as { handle: number } | undefined)?.handle,
     afterMutation: async ({ retainedProcess }) => {
@@ -207,6 +210,52 @@ test("a browser download saves into a Modal sandbox workspace through the routed
     expect(nativeCommands[0]).toContain(CONFINED);
     expect(nativeCommands.some((cmd) => cmd.includes(`rm -f '${stagedPath}'`))).toBeTrue();
   } finally {
+    await sdk.close();
+  }
+});
+
+test("a direct import's nested provider calls never back off while its admission is open", async () => {
+  // A browser download save is one admitted composite mutation whose transfer
+  // runs as nested execs. After an earlier failure in the same request, the
+  // import itself backs off before its durable admission; the nested calls
+  // must not wait again while that admission row is open.
+  const budget = new DirectSandboxOperationBudget({
+    deadlineMs: 60_000,
+    maxConsecutiveFailures: 10,
+    backoffBaseMs: 400,
+    backoffMaxMs: 400,
+    failureWindowMs: 0,
+  });
+  const earlier = await budget.admitProviderCall("writeFile");
+  earlier("failed");
+  const admissions: { op: string; backoff: boolean }[] = [];
+  const admit: RoutingSandboxProviderCallAdmission = async (op, options) => {
+    admissions.push({ op, backoff: options?.backoff !== false });
+    return await budget.admitProviderCall(op, options);
+  };
+  const { sdk, route, starts } = importFixture(admit);
+  const service = new SandboxChannelAService({ session: route, workspaceRoot: "/workspace" });
+  try {
+    await service.importWorkspaceFile({
+      operationId: crypto.randomUUID(),
+      destinationPath: "downloads/report.pdf",
+      overwrite: false,
+      mayReplaceExisting: false,
+      createParents: true,
+      sizeBytes: 3,
+      sha256: "d".repeat(64),
+      source: {
+        url: "https://storage.example.invalid/object",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+    });
+    expect(starts).toHaveLength(1);
+    expect(admissions[0]).toEqual({ op: "importWorkspaceFile", backoff: true });
+    const nested = admissions.slice(1);
+    expect(nested.length).toBeGreaterThan(0);
+    expect(nested.every((admission) => !admission.backoff)).toBeTrue();
+  } finally {
+    budget.dispose();
     await sdk.close();
   }
 });
