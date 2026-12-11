@@ -1471,6 +1471,7 @@ import {
   type SessionRealtimeContinuityEntry,
 } from "./session-realtime-context";
 import * as schema from "./schema";
+import { liveSessionHistoryItem } from "./session-history-live";
 import { isPauseResponseEventType, pauseResponseTrigger } from "./pause-response-trigger";
 export { pauseResponseTrigger } from "./pause-response-trigger";
 import {
@@ -7864,7 +7865,9 @@ export async function recordModelCallFact(
 
 /**
  * The call's prompt-cache observation plus its warm-miss classification
- * against the previous call of the same model in the same session.
+ * against the previous call of the same model in the same session, with the
+ * session's first call of that model as the baseline for the prefix it shares
+ * with other requests.
  */
 async function promptCacheDiagnosticsForCall(
   scopedDb: Database,
@@ -7883,6 +7886,17 @@ async function promptCacheDiagnosticsForCall(
       connectionId: schema.modelCallFacts.connectionId,
       occurredAt: schema.modelCallFacts.occurredAt,
       promptCacheDiagnostics: schema.modelCallFacts.promptCacheDiagnostics,
+      firstCallCachedTokens: sql<number | null>`(
+        select first_call.cached_tokens
+        from model_call_facts first_call
+        where first_call.workspace_id = ${input.workspaceId}
+          and first_call.session_id = ${input.sessionId}
+          and first_call.model = ${input.model}
+          and first_call.occurred_at < ${input.current.occurredAt.toISOString()}::timestamptz
+          and first_call.source_key <> ${input.current.sourceKey}
+        order by first_call.occurred_at asc
+        limit 1
+      )`.mapWith(Number),
     })
     .from(schema.modelCallFacts)
     .where(
@@ -7908,6 +7922,7 @@ async function promptCacheDiagnosticsForCall(
         }
       : null,
     input.current,
+    previous ? { firstCallCachedTokens: previous.firstCallCachedTokens } : null,
   );
   const observation = input.current.observation;
   if (!observation && !warmMiss) return null;
@@ -48886,10 +48901,7 @@ async function readSessionContextChannel(
           scope,
           frozenId !== undefined
             ? eq(schema.sessionHistoryItems.id, frozenId)
-            : and(
-                eq(schema.sessionHistoryItems.active, true),
-                sessionContextChannelItemSql(channel.contentPrefix),
-              ),
+            : and(liveSessionHistoryItem(), sessionContextChannelItemSql(channel.contentPrefix)),
         ),
       )
       .orderBy(desc(schema.sessionHistoryItems.position))
@@ -48906,7 +48918,7 @@ async function readSessionContextChannel(
         frozenId !== undefined
           ? eq(schema.sessionHistoryItems.id, frozenId)
           : and(
-              eq(schema.sessionHistoryItems.active, true),
+              liveSessionHistoryItem(),
               or(
                 sessionContextChannelItemSql(channel.contentPrefix),
                 sessionContextChannelItemSql(update.contentPrefix),
@@ -48923,7 +48935,7 @@ async function readSessionContextChannel(
   if (update.read(lastItem) === null) return { previous: last, previousText: null };
   // A frozen item may be inactive since a compaction; the items between it
   // and its full item were live together, so read them whatever their flag.
-  const live = frozenId === undefined ? eq(schema.sessionHistoryItems.active, true) : undefined;
+  const live = frozenId === undefined ? liveSessionHistoryItem() : undefined;
   const [full] = await tx
     .select(columns)
     .from(schema.sessionHistoryItems)
@@ -49064,7 +49076,7 @@ async function ensureSessionContextSnapshots(
               .where(
                 and(
                   scope,
-                  eq(schema.sessionHistoryItems.active, true),
+                  liveSessionHistoryItem(),
                   eq(schema.sessionHistoryItems.turnId, input.turnId),
                 ),
               )
@@ -49166,7 +49178,7 @@ export async function ensureSessionReasoningConfiguration(
         const scope = and(
           eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
           eq(schema.sessionHistoryItems.sessionId, input.sessionId),
-          eq(schema.sessionHistoryItems.active, true),
+          liveSessionHistoryItem(),
         );
         const controls = await tx
           .select({
@@ -50232,7 +50244,7 @@ export async function getActiveSessionHistoryItems(
         and(
           eq(schema.sessionHistoryItems.workspaceId, workspaceId),
           eq(schema.sessionHistoryItems.sessionId, sessionId),
-          eq(schema.sessionHistoryItems.active, true),
+          liveSessionHistoryItem(),
         ),
       )
       .orderBy(schema.sessionHistoryItems.position);
@@ -50315,7 +50327,7 @@ export async function countActiveSessionHistoryItems(
         and(
           eq(schema.sessionHistoryItems.workspaceId, workspaceId),
           eq(schema.sessionHistoryItems.sessionId, sessionId),
-          eq(schema.sessionHistoryItems.active, true),
+          liveSessionHistoryItem(),
         ),
       );
     return Number(row?.count ?? 0);
@@ -50597,7 +50609,7 @@ export async function applyContextCompaction(
             and(
               eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
               eq(schema.sessionHistoryItems.sessionId, input.sessionId),
-              eq(schema.sessionHistoryItems.active, true),
+              liveSessionHistoryItem(),
             ),
           );
         const requestedTurnIds = [
@@ -51445,7 +51457,7 @@ export async function clearSessionContext(
             and(
               eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
               eq(schema.sessionHistoryItems.sessionId, input.sessionId),
-              eq(schema.sessionHistoryItems.active, true),
+              liveSessionHistoryItem(),
             ),
           )
           .returning({ id: schema.sessionHistoryItems.id });
@@ -97801,7 +97813,7 @@ export async function requestSessionTurnRecovery(
                     eq(schema.sessionHistoryItems.accountId, session.accountId),
                     eq(schema.sessionHistoryItems.workspaceId, workspaceId),
                     eq(schema.sessionHistoryItems.sessionId, input.sessionId),
-                    eq(schema.sessionHistoryItems.active, true),
+                    liveSessionHistoryItem(),
                     inArray(schema.sessionHistoryItems.id, historyItemIds),
                     isNull(schema.sessionHistoryItems.providerArtifactInvalidatedAt),
                     sql`${schema.sessionHistoryItems.item} ->> 'type' in ('reasoning', 'compaction')`,

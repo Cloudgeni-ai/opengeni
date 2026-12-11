@@ -13245,6 +13245,7 @@
       "shape": {
         "$": "object",
         "$.defaultBranch": "string!",
+        "$.enabled": "boolean?",
         "$.fullName": "string!",
         "$.githubInstallationId": "integer!",
         "$.githubRepositoryId": "integer!"
@@ -13257,6 +13258,7 @@
       "shape": {
         "$": "object",
         "$.defaultBranch": "string?",
+        "$.enabled": "boolean?",
         "$.fullName": "string?",
         "$.githubInstallationId": "integer!",
         "$.githubRepositoryId": "integer!"

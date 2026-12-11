@@ -10,8 +10,11 @@ import postgres from "postgres";
 import { bootstrapWorkspace, createDb, type DbClient } from "../src";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import { assertRuntimeDatabasePosture } from "../src/runtime-posture";
-import { postureBeforeMigration, postureThroughMigration } from "./predecessor-runtime-posture";
+import {
+  assertPredecessorRuntimePosture,
+  postureBeforeMigration,
+  postureThroughMigration,
+} from "./predecessor-runtime-posture";
 import { seedPrefixLedgerSession } from "./helpers/prefix-ledger-session";
 
 const migration = "1285_drop_retired_provider_waiters.sql";
@@ -131,7 +134,7 @@ async function assertRolledBack() {
   const [state] = await owned!.admin<{ applied: boolean }[]>`
     select exists(select 1 from schema_migrations where name = ${migration}) as applied`;
   expect(state?.applied).toBe(false);
-  await assertRuntimeDatabasePosture(client!.db, postureBeforeMigration(migration));
+  await assertPredecessorRuntimePosture(client!.db, postureBeforeMigration(migration));
 }
 
 describe.skipIf(!realDatabase)("retired provider capacity-waiter contraction", () => {
@@ -211,9 +214,9 @@ describe.skipIf(!realDatabase)("retired provider capacity-waiter contraction", (
     expect(after.find((routine) => routine.name === "list_continuable_sessions")?.body).toContain(
       "subscription_capacity_waiters",
     );
-    await assertRuntimeDatabasePosture(client!.db, postureThroughMigration(migration));
+    await assertPredecessorRuntimePosture(client!.db, postureThroughMigration(migration));
     await provisionRoles(owned!.adminUrl, { appPassword: owned!.appPassword });
-    await assertRuntimeDatabasePosture(client!.db, postureThroughMigration(migration));
+    await assertPredecessorRuntimePosture(client!.db, postureThroughMigration(migration));
     await applyContract();
     expect(await definitions()).toEqual(after);
   }, 180_000);

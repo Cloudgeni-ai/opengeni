@@ -83,7 +83,22 @@ describe("agents in the browser", () => {
       await section.locator(`[data-agent-repository='${name}']`).waitFor();
     }
     await section.getByText("Every new chat and run opens these.", { exact: false }).waitFor();
-    await section.getByRole("button", { name: "Remove acme/api" }).click();
+    // Switching one off keeps it on the agent; switching it on again restores it.
+    await section.getByRole("switch", { name: "acme/web on" }).click();
+    await section
+      .locator("[data-agent-repository='acme/web'][data-agent-repository-on='false']")
+      .waitFor();
+    await section
+      .getByText("New chats open the ones that are on. Chats that already have one keep it.")
+      .waitFor();
+    await section.getByRole("switch", { name: "acme/web on" }).click();
+    await section
+      .locator("[data-agent-repository='acme/web'][data-agent-repository-on='true']")
+      .waitFor();
+    // Removing is in the row's ⋯, never a button beside the switch.
+    expect(await section.getByRole("button", { name: "Remove acme/api" }).count()).toBe(0);
+    await section.getByRole("button", { name: "More actions for acme/api" }).click();
+    await page.getByRole("menuitem", { name: "Remove" }).click();
     await section.locator("[data-agent-repository='acme/api']").waitFor({ state: "detached" });
     expect(await section.locator("[data-agent-repository]").count()).toBe(1);
     await page.close();

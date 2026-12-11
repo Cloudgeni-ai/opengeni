@@ -10,6 +10,7 @@ import {
   AGENT_INSTRUCTIONS_SOFT_LIMIT,
   AGENT_NAME_MAX_LENGTH,
   AGENT_REPOSITORIES_MAX,
+  agentRepositoryOn,
   githubRepositoryIdOf,
   NEW_AGENT_DEFAULT_INSTRUCTIONS,
   NEW_AGENT_DEFAULT_TOOL_PERMISSIONS,
@@ -131,10 +132,16 @@ export function agentChanges(agent: Agent, values: AgentFormValues): UpdateAgent
   )
     change.memoryEnabled = values.memoryEnabled;
   if (values.visibility !== agent.visibility) change.visibility = values.visibility;
-  // Each repository with its installation: the same one re-added through a
-  // reinstalled GitHub App is a change.
+  // Each repository with its installation and on or off: the same one re-added
+  // through a reinstalled GitHub App is a change, and so is one that was off,
+  // removed and chosen again (on).
   const repositoryPairs = (list: readonly AgentRepository[]) =>
-    list.map((repo) => `${repo.githubRepositoryId}:${repo.githubInstallationId}`).join(",");
+    list
+      .map(
+        (repo) =>
+          `${repo.githubRepositoryId}:${repo.githubInstallationId}:${agentRepositoryOn(repo)}`,
+      )
+      .join(",");
   if (repositoryPairs(values.repositories) !== repositoryPairs(agent.repositories ?? []))
     change.repositories = agentRepositoriesRequest(values.repositories);
   return change;

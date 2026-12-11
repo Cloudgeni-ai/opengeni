@@ -149,4 +149,55 @@ describe("an agent's repositories as they are saved", () => {
     ).toEqual([stored]);
     expect(await agentRepositoriesForSave(async () => catalog, [], [stored], false)).toEqual([]);
   });
+
+  test("each is on or off: off is stored, a save that doesn't say keeps it, on drops the field", async () => {
+    const stored = {
+      fullName: "acme/api",
+      githubRepositoryId: 11,
+      githubInstallationId: 7,
+      defaultBranch: "main",
+    };
+    let reads = 0;
+    const counted = async () => {
+      reads += 1;
+      return catalog;
+    };
+    const ref = { githubRepositoryId: 11, githubInstallationId: 7 };
+    // Turning one off is not adding one: no GitHub access or catalog read needed.
+    const off = await agentRepositoriesForSave(
+      counted,
+      [{ ...ref, enabled: false }],
+      [stored],
+      false,
+    );
+    expect(off).toEqual([{ ...stored, enabled: false }]);
+    expect(reads).toBe(0);
+    // An older client's save that doesn't say keeps it off.
+    expect(await agentRepositoriesForSave(counted, [ref], off)).toEqual(off);
+    // Back on, it is stored as before the switch.
+    expect(await agentRepositoriesForSave(counted, [{ ...ref, enabled: true }], off)).toEqual([
+      stored,
+    ]);
+    // A new one is on unless it says off; the catalog's facts keep its state.
+    expect(
+      await agentRepositoriesForSave(
+        counted,
+        [
+          { ...ref, enabled: false },
+          { githubRepositoryId: 12, githubInstallationId: 7, enabled: false },
+          { githubRepositoryId: 12, githubInstallationId: 7 },
+        ],
+        off,
+      ),
+    ).toEqual([
+      { ...stored, enabled: false },
+      {
+        fullName: "acme/web",
+        githubRepositoryId: 12,
+        githubInstallationId: 7,
+        defaultBranch: "trunk",
+        enabled: false,
+      },
+    ]);
+  });
 });
