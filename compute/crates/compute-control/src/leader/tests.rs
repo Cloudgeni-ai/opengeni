@@ -270,6 +270,35 @@ async fn shrinking_to_the_target_counts_the_largest_host_gone() {
         matches!(rolling.decide(&seen), ScaleDecision::Grow { .. }),
         "{seen:?}"
     );
+    // A new template too small for the largest sandbox: the live hosts
+    // still take it, so their rooms are kept. Three 16 GiB hosts, one
+    // idle and the others with 15 GiB and 1 processor, or 2 GiB and 29,
+    // free: the two left would have no rooms.
+    let small_new = ScalePolicy {
+        host_memory_mib: 3584,
+        ..to_target
+    };
+    let sixteen = |free_gib: u64, free_cpu_millis: u64| GroupHost {
+        memory_mib: 16 * GIB,
+        free_cpu_millis,
+        ..live(free_gib)
+    };
+    let three = [member("hosts-a"), member("hosts-b"), member("hosts-c")];
+    let rolling = hosts(&[
+        ("hosts-a", sixteen(16, 30_000)),
+        ("hosts-b", sixteen(15, 1000)),
+        ("hosts-c", sixteen(2, 29_000)),
+    ]);
+    let seen = Boots::default().count(3, &three, &rolling, BOOTING, &small_new);
+    assert_eq!((seen.rooms, seen.most_rooms), (4, 4), "{seen:?}");
+    assert_eq!(small_new.decide(&seen), ScaleDecision::Hold);
+    let idle = hosts(&[
+        ("hosts-a", sixteen(16, 30_000)),
+        ("hosts-b", sixteen(16, 30_000)),
+        ("hosts-c", sixteen(16, 30_000)),
+    ]);
+    let seen = Boots::default().count(3, &three, &idle, BOOTING, &small_new);
+    assert_eq!(small_new.decide(&seen), ScaleDecision::Shrink, "{seen:?}");
 }
 
 #[tokio::test]

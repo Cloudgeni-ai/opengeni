@@ -99,6 +99,10 @@ pub struct GroupView {
     /// The most processor time in millicores one live host guarantees
     /// now: the most removing one takes away.
     pub most_cpu_millis: u64,
+    /// The most rooms for the largest sandbox one live host has when it
+    /// holds nothing, by its memory and the processor time it guarantees
+    /// now together: none when no live host can take the largest.
+    pub most_rooms: u64,
     /// Rooms on the live hosts for the largest sandbox by memory alone:
     /// [`ScalePolicy::rooms`] of each host's free memory, summed.
     pub memory_rooms: u64,
@@ -273,14 +277,16 @@ impl ScalePolicy {
             rooms: left.rooms.saturating_sub(wakes),
             ..left
         };
-        let (rooms, host_rooms, removed_rooms) = self.rooms_of(&busier);
+        let (rooms, host_rooms, _) = self.rooms_of(&busier);
         self.wanted(&busier) <= left.hosts + left.booting
             && busier.free_memory_mib >= self.target_mib(&busier)
             && self
                 .target_cpu_millis(&busier)
                 .is_none_or(|cpu_target| busier.free_cpu_millis >= cpu_target)
-            // A host too small for the largest sandbox has no rooms to lose.
-            && (host_rooms.max(removed_rooms) == 0 || rooms >= u64::from(self.spare_largest))
+            // Rooms decide nothing only while neither a new host nor any
+            // live one could take the largest sandbox, as while a smaller
+            // template rolls out they may.
+            && (host_rooms.max(view.most_rooms) == 0 || rooms >= u64::from(self.spare_largest))
     }
 
     /// The group `view` describes once one of its live hosts, whichever it
@@ -352,6 +358,11 @@ mod tests {
             free_cpu_millis: cpu_millis,
             host_cpu_millis: 30_000,
             most_cpu_millis: 30_000,
+            most_rooms: if hosts > 0 {
+                POLICY.rooms(100 * 1024, Some(30_000))
+            } else {
+                0
+            },
             memory_rooms: POLICY.rooms(free_memory_mib, None),
             rooms: POLICY.rooms(free_memory_mib, Some(cpu_millis)),
         }
@@ -579,6 +590,7 @@ mod tests {
             view.cpu_millis += HOST_CPU;
             view.free_cpu_millis += free_cpu;
             view.most_cpu_millis = HOST_CPU;
+            view.most_rooms = STAGING.rooms(HOST_MIB, Some(HOST_CPU));
             view.host_cpu_millis = HOST_CPU;
             view.rooms += STAGING.rooms(free, Some(free_cpu));
         }
@@ -801,6 +813,7 @@ mod tests {
             free_cpu_millis: cpu,
             host_cpu_millis: 0,
             most_cpu_millis: cpu,
+            most_rooms: STAGING.rooms(HOST_MIB, Some(cpu)),
             rooms: STAGING.rooms(HOST_MIB, Some(cpu)) + STAGING.rooms(HOST_MIB, Some(0)),
             ..GroupView::default()
         };
@@ -815,10 +828,39 @@ mod tests {
             cpu_millis: 2 * HOST_CPU,
             free_cpu_millis: 2 * HOST_CPU,
             host_cpu_millis: HOST_CPU,
+            most_rooms: STAGING.rooms(HOST_MIB, Some(HOST_CPU)),
             rooms: 2 * STAGING.rooms(HOST_MIB, Some(HOST_CPU)),
             ..recovered(HOST_CPU)
         };
         assert_eq!(TO_TARGET.decide(&both), ScaleDecision::Shrink);
+    }
+
+    /// While a template too small for the largest sandbox rolls out, the
+    /// live hosts may still take it: their rooms are kept, though growing
+    /// could bring none back.
+    #[test]
+    fn to_target_keeps_the_rooms_of_hosts_larger_than_the_new_template() {
+        const GIB: u64 = 1024;
+        let policy = ScalePolicy {
+            host_memory_mib: 3584,
+            max_hosts: 10,
+            ..TO_TARGET
+        };
+        // Three 16 GiB hosts of 30 processors: one idle, one with 15 GiB
+        // and 1 processor free, one with 2 GiB and 29. Only the idle one
+        // has rooms, four; the two left would have none against two.
+        let rolling = [(16 * GIB, 30_000), (15 * GIB, 1000), (2 * GIB, 29_000)];
+        assert_eq!(
+            policy.decide(&sixteens(&policy, 30_000, &rolling)),
+            ScaleDecision::Hold
+        );
+        assert_eq!(sixteens(&policy, 30_000, &rolling[1..]).rooms, 0);
+        // Three idle ones shrink.
+        let idle = [(16 * GIB, 30_000); 3];
+        assert_eq!(
+            policy.decide(&sixteens(&policy, 30_000, &idle)),
+            ScaleDecision::Shrink
+        );
     }
 
     /// A shrink never leaves a group that grows: not while its host drains
@@ -870,6 +912,7 @@ mod tests {
             view.free_cpu_millis += free_cpu;
             view.most_cpu_millis = 30_000;
             view.host_cpu_millis = 30_000;
+            view.most_rooms = view.most_rooms.max(policy.rooms(memory, Some(30_000)));
             view.rooms += policy.rooms(free, Some(free_cpu));
         }
         view
@@ -1008,6 +1051,7 @@ mod tests {
             view.free_cpu_millis += free_cpu;
             view.most_cpu_millis = cpu;
             view.host_cpu_millis = cpu;
+            view.most_rooms = policy.rooms(16 * 1024, Some(cpu));
             view.rooms += policy.rooms(free, Some(free_cpu));
         }
         view
