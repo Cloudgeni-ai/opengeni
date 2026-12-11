@@ -364,9 +364,11 @@ test("closing a chip's panel at the same screen height floats the chips again", 
       this.active = false;
     }
   } as unknown as typeof ResizeObserver;
-  // 180px above the composer, with Activity the only signal.
-  const AVAILABLE = 180;
-  const RAIL = 46;
+  // 160px above the composer, with Activity the only signal: just enough room,
+  // counting the 2px border the row's frame drops along with the rail.
+  const AVAILABLE = 160;
+  const RAIL = 44;
+  const BORDER = 2;
   let layout = { conversation: AVAILABLE, panel: 0, rail: "none" as "none" | "own" | "shared" };
   const relayout = async (next: typeof layout) => {
     layout = next;
@@ -388,12 +390,18 @@ test("closing a chip's panel at the same screen height floats the chips again", 
       (node: HTMLDivElement | null) => {
         if (node)
           Object.defineProperty(node, "offsetHeight", {
-            get: () => layout.panel + (layout.rail === "none" ? 0 : RAIL),
+            get: () => layout.panel + (layout.rail === "none" ? 0 : RAIL + BORDER),
           });
         rowRef(node);
       },
       [rowRef],
     );
+    const attachFrame = useCallback((node: HTMLDivElement | null) => {
+      if (node) {
+        Object.defineProperty(node, "offsetHeight", { get: () => RAIL + BORDER });
+        Object.defineProperty(node, "clientHeight", { get: () => RAIL });
+      }
+    }, []);
     const attachRail = useCallback((node: HTMLDivElement | null) => {
       if (node) Object.defineProperty(node, "offsetHeight", { get: () => RAIL });
     }, []);
@@ -402,10 +410,12 @@ test("closing a chip's panel at the same screen height floats the chips again", 
         <div ref={attachConversation} data-short={String(short)} />
         <div ref={attachRow}>
           {props.rail === "none" ? null : (
-            <div
-              ref={attachRail}
-              {...(props.rail === "own" ? { [FLOATING_RELEASE_ATTRIBUTE]: "" } : {})}
-            />
+            <div ref={attachFrame}>
+              <div
+                ref={attachRail}
+                {...(props.rail === "own" ? { [FLOATING_RELEASE_ATTRIBUTE]: "" } : {})}
+              />
+            </div>
           )}
         </div>
       </>
@@ -420,11 +430,11 @@ test("closing a chip's panel at the same screen height floats the chips again", 
     await relayout({ conversation: AVAILABLE - 100, panel: 100, rail: "none" });
     expect(short(view.container)).toBe("true");
     await view.rerender(<Probe rail="own" />);
-    await relayout({ conversation: AVAILABLE - 100 - RAIL, panel: 100, rail: "own" });
+    await relayout({ conversation: AVAILABLE - 100 - RAIL - BORDER, panel: 100, rail: "own" });
     expect(short(view.container)).toBe("true");
-    // It closes. The chips' own rail still takes 46px, but floating them
-    // gives it back: 134 + 46 = 180, room enough.
-    await relayout({ conversation: AVAILABLE - RAIL, panel: 0, rail: "own" });
+    // It closes. The chips' own rail and the frame's border still take 46px,
+    // but floating them gives both back: 114 + 46 = 160, room enough.
+    await relayout({ conversation: AVAILABLE - RAIL - BORDER, panel: 0, rail: "own" });
     expect(short(view.container)).toBe("false");
     await view.rerender(<Probe rail="none" />);
     await relayout({ conversation: AVAILABLE, panel: 0, rail: "none" });
@@ -435,10 +445,10 @@ test("closing a chip's panel at the same screen height floats the chips again", 
     await view.rerender(<Probe rail="shared" />);
     await relayout({ conversation: 200, panel: 0, rail: "shared" });
     expect(short(view.container)).toBe("false");
-    await relayout({ conversation: AVAILABLE - RAIL, panel: 0, rail: "shared" });
+    await relayout({ conversation: AVAILABLE - RAIL - BORDER, panel: 0, rail: "shared" });
     expect(short(view.container)).toBe("true");
     // The queue leaves without a resize: the mark alone re-measures, and
-    // 134 + 46 is room enough.
+    // 114 + 46 is room enough.
     await view.rerender(<Probe rail="own" />);
     await flush(10);
     expect(short(view.container)).toBe("false");

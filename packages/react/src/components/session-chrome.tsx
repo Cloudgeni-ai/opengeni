@@ -1314,7 +1314,8 @@ function SessionChromeView({
   const floatingGoal = floatingSignals ? signals.find((signal) => signal.id === "goal") : undefined;
   const showFloatingLane = floatingSignals && (floatingGoal !== undefined || hasActivity);
   const rowHasChips = rowSignals.length > 0 || stopping || (hasActivity && !floatingSignals);
-  // In the row only for Goal and Activity: floating them would remove the rail.
+  // In the row only for Goal and Activity: floating them would remove the rail
+  // and the frame's border.
   const railReleasedByFloating =
     !floatingSignals &&
     !stopping &&

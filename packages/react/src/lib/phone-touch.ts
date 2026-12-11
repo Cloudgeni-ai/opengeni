@@ -18,8 +18,8 @@ export const FLOATING_CONTROLS_MIN_VIEWPORT_PX = 160;
 
 /**
  * Marks a part of the status row that exists only because the floating chips
- * sit in it (their own rail): floating them would give its height back to the
- * conversation.
+ * sit in it (their own rail): floating them would give its height, and its
+ * container's border, back to the conversation.
  */
 export const FLOATING_RELEASE_ATTRIBUTE = "data-og-floating-release";
 
@@ -57,7 +57,10 @@ export function useShortOfRoom(
       let released = 0;
       statusRow
         ?.querySelectorAll<HTMLElement>(`[${FLOATING_RELEASE_ATTRIBUTE}]`)
-        .forEach((part) => (released += part.offsetHeight));
+        .forEach((part) => {
+          const frame = part.parentElement;
+          released += part.offsetHeight + (frame ? frame.offsetHeight - frame.clientHeight : 0);
+        });
       setShort(height + released < min);
     };
     measure();
