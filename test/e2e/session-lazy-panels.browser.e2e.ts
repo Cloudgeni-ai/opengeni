@@ -45,7 +45,7 @@ describe("production session conditional loading", () => {
   let workspaceFilesAsset: string;
   let inboxAsset: string;
   let agentsAsset: string;
-  let agentsStylesheet: string;
+  let agentsStylesheets: string[];
   const evidenceDir = `${repoRoot}/.agent/evidence/session-lazy-panels`;
 
   beforeAll(async () => {
@@ -80,7 +80,7 @@ describe("production session conditional loading", () => {
     for (const [key, entry] of Object.entries(manifest))
       if (entry.isEntry || key === "src/routes/session-route.tsx") visit(key);
     expect(eager.has(filesKey)).toBe(false);
-    // A stylesheet only the Agents page brings, which a warm-up fetches.
+    // The stylesheets only the Agents page brings, which a warm-up fetches.
     const eagerCss = new Set([...eager].flatMap((key) => manifest[key]?.css ?? []));
     const agentsGraph = new Set<string>();
     const visitAgents = (key: string) => {
@@ -89,10 +89,15 @@ describe("production session conditional loading", () => {
       for (const dependency of manifest[key]?.imports ?? []) visitAgents(dependency);
     };
     visitAgents("src/routes/agents.tsx");
-    agentsStylesheet = [...agentsGraph]
-      .flatMap((key) => manifest[key]?.css ?? [])
-      .find((file) => !eagerCss.has(file))!;
-    expect(agentsStylesheet).toBeTruthy();
+    agentsStylesheets = [
+      ...new Set(
+        [...agentsGraph]
+          .flatMap((key) => manifest[key]?.css ?? [])
+          .filter((file) => !eagerCss.has(file)),
+      ),
+    ];
+    // More than one, so a blip that fails them all is covered.
+    expect(agentsStylesheets.length).toBeGreaterThan(1);
     // Shared conversation state must not pull the embedded view's optional
     // question/command implementations into the direct session's static graph.
     expect(eager.has(panelKey)).toBe(false);
@@ -271,7 +276,7 @@ describe("production session conditional loading", () => {
     }
   }, 45_000);
 
-  test("a stylesheet a warm-up missed is fetched again, without a reload", async () => {
+  test("stylesheets a warm-up missed are fetched again, without a reload", async () => {
     const context = await browser.newContext({
       viewport: { width: 1280, height: 900 },
       reducedMotion: "reduce",
@@ -281,13 +286,16 @@ describe("production session conditional loading", () => {
     page.on("request", (request) => {
       if (request.resourceType() === "document") documents.push(request.url());
     });
-    let stylesheetFetches = 0;
-    // The Agents page's stylesheet fails once while it warms, as on a blip.
-    await page.route(`${baseUrl}/${agentsStylesheet}`, async (route) => {
-      stylesheetFetches++;
-      if (stylesheetFetches === 1) await route.fulfill({ status: 503, body: "" });
-      else await route.continue();
-    });
+    const stylesheetFetches: Record<string, number> = {};
+    // Every stylesheet of the Agents page fails once while it warms, as on a blip.
+    for (const file of agentsStylesheets) {
+      stylesheetFetches[file] = 0;
+      await page.route(`${baseUrl}/${file}`, async (route) => {
+        stylesheetFetches[file]! += 1;
+        if (stylesheetFetches[file] === 1) await route.fulfill({ status: 503, body: "" });
+        else await route.continue();
+      });
+    }
     await installApi(page, baseUrl, {
       mode: "variables",
       answers: [],
@@ -297,23 +305,24 @@ describe("production session conditional loading", () => {
     });
     try {
       await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
-      // Applied in the end, so the page draws styled on its first visit. (A
-      // failed stylesheet is an empty sheet, so look for its rules.)
+      // All applied in the end, so the page draws styled on its first visit.
+      // (A failed stylesheet is an empty sheet, so look for its rules.)
       await page.waitForFunction(
-        (file) =>
-          Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).some(
-            (link) => link.href.endsWith(`/${file}`) && (link.sheet?.cssRules.length ?? 0) > 0,
+        (files) =>
+          files.every((file) =>
+            Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).some(
+              (link) => link.href.endsWith(`/${file}`) && (link.sheet?.cssRules.length ?? 0) > 0,
+            ),
           ),
-        agentsStylesheet,
+        agentsStylesheets,
         { timeout: 20_000 },
       );
-      expect(stylesheetFetches).toBe(2);
+      expect(Object.values(stylesheetFetches)).toEqual(agentsStylesheets.map(() => 2));
       expect(documents).toHaveLength(1);
     } catch (error) {
-      throw new Error(
-        `stylesheet-refetch: ${JSON.stringify({ agentsStylesheet, stylesheetFetches, documents })}`,
-        { cause: error },
-      );
+      throw new Error(`stylesheet-refetch: ${JSON.stringify({ stylesheetFetches, documents })}`, {
+        cause: error,
+      });
     } finally {
       await context.close();
     }

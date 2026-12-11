@@ -10,11 +10,14 @@ type WarmablePage = {
 const QUIET_MS = 1_500;
 const INPUT_EVENTS = ["pointerdown", "touchstart", "scroll", "wheel", "keydown"] as const;
 const STYLESHEET_TRIES = 3;
-/** Vite's message when a page's stylesheet fails to load. */
-const STYLESHEET_FAILURE = /^Unable to preload CSS for (\S+)$/;
 
 let warmupsInFlight = 0;
 const heldFailures = new Set<{ error: unknown }>();
+/** Stylesheet links that failed to load while a warm-up ran. */
+const missedStylesheets = new Set<HTMLLinkElement>();
+/** Fresh copies already being fetched again, so they are not counted twice. */
+const refetching = new WeakSet<HTMLLinkElement>();
+let watchingStylesheets = false;
 
 /**
  * For a host's failed-lazy-load listener: while a warm-up is fetching a page,
@@ -48,25 +51,47 @@ function claimWarmupFailure(error: unknown): void {
 }
 
 /**
+ * Note each stylesheet that fails while a warm-up runs. Vite reports only the
+ * first of a page's failed stylesheets, so the warm-up's error can't name them
+ * all. Load errors don't bubble, but the capture phase sees them.
+ */
+function watchStylesheets(): void {
+  if (watchingStylesheets || typeof document === "undefined") return;
+  watchingStylesheets = true;
+  document.addEventListener(
+    "error",
+    (event) => {
+      const link = event.target;
+      if (
+        warmupsInFlight > 0 &&
+        link instanceof HTMLLinkElement &&
+        link.rel === "stylesheet" &&
+        !refetching.has(link)
+      ) {
+        missedStylesheets.add(link);
+      }
+    },
+    { capture: true },
+  );
+}
+
+/**
  * Vite asks for each stylesheet once, so one that failed during a warm-up
  * would leave its page unstyled for the visit. Put a fresh copy of its link in
  * place once the browser is online and idle, as Vite would have added it.
  */
-function refetchStylesheet(error: unknown, whenIdle: (task: () => void) => void): void {
-  const url = error instanceof Error ? STYLESHEET_FAILURE.exec(error.message)?.[1] : undefined;
-  if (!url) return;
+function refetchStylesheet(link: HTMLLinkElement, whenIdle: (task: () => void) => void): void {
+  let current = link;
   let tries = 0;
   const later = (task: () => void) => {
     if (navigator.onLine === false) window.addEventListener("online", task, { once: true });
     else whenIdle(task);
   };
   const retry = () => {
-    const failed = Array.from(
-      document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'),
-    ).find((link) => link.href === url);
-    if (!failed) return;
+    if (!current.isConnected) return;
     tries += 1;
-    const fresh = failed.cloneNode() as HTMLLinkElement;
+    const fresh = current.cloneNode() as HTMLLinkElement;
+    refetching.add(fresh);
     fresh.addEventListener(
       "error",
       () => {
@@ -74,7 +99,8 @@ function refetchStylesheet(error: unknown, whenIdle: (task: () => void) => void)
       },
       { once: true },
     );
-    failed.replaceWith(fresh);
+    current.replaceWith(fresh);
+    current = fresh;
   };
   later(retry);
 }
@@ -135,6 +161,7 @@ export function warmAppPages(
   host: WarmHost = browserWarmHost(),
 ): void {
   if (!host.desktop && host.saveData) return;
+  watchStylesheets();
   const warm = (index: number) => {
     const page = pages[index];
     if (!page) return;
@@ -148,10 +175,12 @@ export function warmAppPages(
       .then(() => page.page.preload?.())
       .catch((error: unknown) => {
         claimWarmupFailure(error);
-        refetchStylesheet(error, host.whenIdle);
       })
       .then(() => {
         warmupsInFlight -= 1;
+        const missed = Array.from(missedStylesheets);
+        missedStylesheets.clear();
+        for (const link of missed) refetchStylesheet(link, host.whenIdle);
         host.whenIdle(() => warm(index + 1));
       });
   };
