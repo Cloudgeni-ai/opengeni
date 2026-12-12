@@ -1923,15 +1923,144 @@ test("Spend reads months and partial months exactly as per chat", async () => {
   expect(pending).toEqual(await rawRead());
   await maintain();
   await expectRollupsExact(accountId, [workspaceId]);
-  // Once folded, a month row also holds calls recorded later on days outside
-  // the window, so only "data through" may differ.
-  const strip = (responses: Record<string, unknown>) => {
-    for (const response of Object.values(responses)) {
-      delete (response as { dataThrough?: unknown }).dataThrough;
+  // Once folded, a partial month's row also holds the calls recorded later
+  // on its days outside the window; "data through" still shows none of them.
+  expect(await read()).toEqual(await rawRead());
+}, 600_000);
+
+// Spend reads some edges whole and subtracts what lies outside the window:
+// the last day when nothing follows the window's end that day, a first day
+// whose part before the window is the shorter, and a first partial month
+// whose days before the window are fewer. A subtraction undoes the sums but
+// not the latest recording time, so "data through" is read from the
+// window's rows alone: a call recorded last outside the window, in any of
+// those parts, never shows, for every grouping and filter, folded or not.
+test("data through reads only the window's calls at both edges", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const root = await chat(grant);
+  const child = await chat(grant, { parentSessionId: root });
+  const other = await chat(grant);
+  const privateChat = await chat(grant, { private: true });
+  const project = await withSessionRlsActorContext({ subjectId }, () =>
+    createChannel(client.db, { accountId, workspaceId, name: "Edge project" }),
+  );
+  await shared.admin`update sessions set channel_id = ${project.id}::uuid where id = ${other}::uuid`;
+  const now = new Date();
+  const monthStart = (back: number) => Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - back, 1);
+  // E: the last day of the "last day" window, which ends at 03:30 with
+  // nothing after 04:00 that day. F: the first day of the "first day"
+  // window, which starts at 03:00. M: the partial first month of the
+  // "partial month" window, which starts on its third day at 12:00.
+  const lastDay = monthStart(1) + 9 * DAY;
+  const firstDay = monthStart(2) + 18 * DAY;
+  const partialMonth = monthStart(3);
+  const end = monthStart(1) + 20 * DAY + 12 * HOUR;
+  const spend = async (sessionId: string, at: number, n: number) => {
+    const made = await call(grant, {
+      sessionId,
+      at: new Date(at),
+      provider: n % 4 === 0 ? "anthropic" : "openai",
+      model: `m-${n % 3}`,
+      billing: n % 5 === 0 ? "external" : "opengeni_credits",
+    });
+    await debit(grant, { of: made, at: new Date(at), micros: 10 + n, sessionId });
+  };
+  // A call a day at 13:00 from M on, but none on E after 04:00, and one at
+  // 18:00 on the last day of the other two windows.
+  let n = 0;
+  for (let day = partialMonth; day < monthStart(1) + 25 * DAY; day += DAY) {
+    if (day === lastDay) continue;
+    for (const sessionId of [root, child, other, privateChat]) {
+      n += 1;
+      await spend(sessionId, day + 13 * HOUR, n);
+    }
+  }
+  await spend(other, end + 6 * HOUR, 1);
+  await spend(root, lastDay + 3 * HOUR + 10 * MINUTE, 1);
+  // Recorded last, outside the windows, in this order: E at 03:50 (after
+  // the "last day" window), F at 01:00 (before the "first day" window) and
+  // M's second day (before the "partial month" window).
+  const late = async () => {
+    await spend(root, lastDay + 3 * HOUR + 50 * MINUTE, 1);
+    await spend(child, firstDay + HOUR, 1);
+    await spend(other, partialMonth + DAY + 6 * HOUR, 1);
+  };
+  const iso = (at: number) => new Date(at).toISOString();
+  const windows: Record<string, Record<string, string>> = {
+    lastDay: {
+      range: "custom",
+      from: iso(monthStart(2) + 20 * DAY),
+      to: iso(lastDay + 3.5 * HOUR),
+    },
+    firstDay: { range: "custom", from: iso(firstDay + 3 * HOUR), to: iso(end) },
+    partialMonth: { range: "custom", from: iso(partialMonth + 2 * DAY + 12 * HOUR), to: iso(end) },
+  };
+  const queries: Record<string, Record<string, unknown>> = {
+    model: { groupBy: "model" },
+    provider: { groupBy: "provider" },
+    payer: { groupBy: "payer" },
+    project: { groupBy: "project" },
+    person: { groupBy: "person" },
+    schedule: { groupBy: "schedule" },
+    agent: { groupBy: "agent" },
+    rootSession: { groupBy: "rootSession" },
+    rootFilter: { groupBy: "model", rootSessionId: [root] },
+    projectFilter: { groupBy: "model", projectId: [project.id] },
+    modelFilter: { groupBy: "person", model: ["openai/m-1"] },
+  };
+  const read = async () => {
+    const responses: Record<string, { dataThrough: string | null }> = {};
+    for (const [name, window] of Object.entries(windows)) {
+      for (const [label, query] of Object.entries(queries)) {
+        responses[`${name}/${label}`] = (await withSessionRlsActorContext({ subjectId }, () =>
+          readInsightsUsage(client.db, {
+            accountId,
+            workspaceId,
+            detailsWorkspaceIds: [workspaceId],
+            now,
+            query: InsightsUsageQuery.parse({ ...window, ...query, seriesGroups: true }),
+          }),
+        )) as { dataThrough: string | null };
+      }
     }
     return responses;
   };
-  expect(strip(await read())).toEqual(strip(await rawRead()));
+  const rawRead = async () => {
+    await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = false
+      where account_id = ${accountId}::uuid`;
+    const raw = await read();
+    await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = true
+      where account_id = ${accountId}::uuid`;
+    return raw;
+  };
+  const recorded = async (sessionId: string, at: number) =>
+    (
+      await shared.admin<{ at: Date }[]>`
+        select max(recorded_at) as at from model_call_facts
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid
+          and session_id = ${sessionId}::uuid and occurred_at = ${new Date(at)}`
+    )[0]!.at.toISOString();
+  await maintain();
+  expect(await dayReader(accountId, workspaceId)).toBe(2);
+
+  await late();
+  const pending = await read();
+  expect(pending).toEqual(await rawRead());
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const folded = await read();
+  expect(folded).toEqual(await rawRead());
+  // Each window's latest recording is its own: on E, the call at 03:10 in
+  // the "last day" window and the call at 03:50 in the "first day" window.
+  const inside = await recorded(root, lastDay + 3 * HOUR + 10 * MINUTE);
+  const outside = await recorded(root, lastDay + 3 * HOUR + 50 * MINUTE);
+  expect(inside).not.toBe(outside);
+  for (const label of Object.keys(queries)) {
+    expect([label, folded[`lastDay/${label}`]!.dataThrough]).toEqual([label, inside]);
+  }
+  expect(folded["firstDay/model"]!.dataThrough).toBe(outside);
+  expect(folded["partialMonth/model"]!.dataThrough).toBe(await recorded(child, firstDay + HOUR));
 }, 600_000);
 
 // Spend's day, hour and month boundaries are UTC ones. A calendar interval
