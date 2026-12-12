@@ -218,7 +218,11 @@ jobs:
             aarch64-*) bun_target=bun-linux-arm64; browser_arch=arm64 ;;
             *) echo "unsupported Linux interaction target" >&2; exit 1 ;;
           esac
-          sudo apt-get update
+          # Only the Ubuntu archive is needed. A third-party source on the
+          # runner image (packages.microsoft.com answering 403) fails the
+          # refresh while the Ubuntu lists still update; a package that is
+          # really missing still fails the install below.
+          sudo apt-get update || true
           sudo apt-get install -y --no-install-recommends \
             clang pkg-config libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev libei-dev \
             libwayland-dev libxkbcommon-dev libx11-dev libxi-dev libxtst-dev libxext-dev \

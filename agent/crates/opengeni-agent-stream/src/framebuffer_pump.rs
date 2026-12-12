@@ -94,13 +94,22 @@ pub async fn run_with_interval(
     // server can still be settling right after `desktop_ensure` probed the display)
     // rather than skipping the frame. Only the FIRST run carries `ready`; a reconnect
     // resumes the steady-state loop directly.
+    let first_frame_sent = ready.is_some();
     if let Some(ready) = ready {
         capture_and_forward_first_frame(desktop, channel).await?;
         // The first real frame is now buffered in the relay ring — signal ready.
         let _ = ready.send(());
     }
 
-    let mut ticker = tokio::time::interval(interval);
+    // An interval's first tick is immediate. After the first frame that would
+    // capture and send the same screen again at once, so the next frame is due
+    // one interval later; a reconnect sends a frame straight away.
+    let first_tick = if first_frame_sent {
+        tokio::time::Instant::now() + interval
+    } else {
+        tokio::time::Instant::now()
+    };
+    let mut ticker = tokio::time::interval_at(first_tick, interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {

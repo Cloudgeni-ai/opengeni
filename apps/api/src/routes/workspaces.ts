@@ -113,6 +113,7 @@ import {
   getWorkspaceModelPolicy,
   getWorkspaceModelPolicyLayers,
   getOrganizationModelDefaults,
+  selfModelPickerPreferences,
   deleteWorkspaceModelPolicy,
   grantWorkspaceAccess,
   listWorkspaceMembers,
@@ -168,6 +169,7 @@ import {
   accountScopedApiKeyWorkspaceAuthority,
   organizationWorkspaceInScope,
   hasPermission,
+  managedHumanClientForAccessContext,
   requireAccessContext,
   requireApiKeyDelegationContext,
   requireExplicitPermissionDelegation,
@@ -871,6 +873,14 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       resolvedCatalog.settings,
       grant.accountId,
     ).catch(() => null);
+    // The person's own picker choice; their organization's default applies
+    // without one. Visibility only, so a failed read never fails the catalog.
+    const human = managedHumanClientForAccessContext(await requireAccessContext(c, deps));
+    const ownNewestModelVersionsOnly = human
+      ? selfModelPickerPreferences(deps.db, human.authUserId)
+          .then((preferences) => preferences.newestModelVersionsOnly)
+          .catch(() => null)
+      : Promise.resolve(null);
     const workspaceConnectionsRead = catalogInputs?.then((inputs) => inputs.workspaceConnections);
     // The original promise remains in the catalog batch. On failure the
     // restrictions keep their standalone read rather than mask its error.
@@ -1099,9 +1109,12 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
     c.header("cache-control", "private, no-store");
     return c.json(
-      WorkspaceModelCatalogResponse.parse(
-        withOwnSubscriptionPlan(catalog, selections, await ownSubscriptionPlan),
-      ),
+      WorkspaceModelCatalogResponse.parse({
+        ...withOwnSubscriptionPlan(catalog, selections, await ownSubscriptionPlan),
+        newestModelVersionsOnly:
+          (await ownNewestModelVersionsOnly) ??
+          organizationDefaults.newestModelVersionsOnly === true,
+      }),
     );
   });
 

@@ -109,6 +109,9 @@ export function registerOrganizationModelDefaultsRoutes(app: Hono, deps: ApiRout
               ...(patch.realtimeDefaultModel === undefined
                 ? {}
                 : { realtimeDefaultModel: patch.realtimeDefaultModel }),
+              ...(patch.newestModelVersionsOnly === undefined
+                ? {}
+                : { newestModelVersionsOnly: patch.newestModelVersionsOnly }),
             },
           }),
         ),

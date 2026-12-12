@@ -9,12 +9,13 @@ import {
 /**
  * The native model sheet's rows in the web picker's order. Without purchase
  * prompts (the iOS app), a model the plan doesn't include says so without
- * naming the plan to buy.
+ * naming the plan to buy. With `newestModelVersionsOnly`, older versions are
+ * marked for the sheet to leave out, as on web.
  */
 export function workspacePickerRows(
   t: OpenGeniText,
   models: WorkspaceModelCatalogModel[],
-  options: { showPurchasePrompts: boolean },
+  options: { showPurchasePrompts: boolean; newestModelVersionsOnly?: boolean | undefined },
 ): PickerModelRow[] {
   return sortPickerRows(projectPickerRows(t, models, options));
 }
