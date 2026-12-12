@@ -175,6 +175,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: agent
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
 
       - name: Compile the locked workspace
@@ -203,6 +204,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: agent
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
 
       - name: cargo fmt --check
@@ -264,10 +266,11 @@ jobs:
       # Saved even when the job fails or is cancelled, a time-out included, so
       # the next run resumes the build. Only the unmodified pinned checkout is
       # saved (build-cua-worker.ts refuses any other source), and only a build
-      # with both architectures' workers takes the primary key.
+      # with both architectures' workers takes the primary key. Only main
+      # saves; every other ref restores main's build.
       - name: Check what the CUA worker build left
         id: cua-source
-        if: ${{ always() && steps.cua-build.outputs.cache-hit != 'true' }}
+        if: ${{ always() && github.ref == 'refs/heads/main' && steps.cua-build.outputs.cache-hit != 'true' }}
         run: |
           set -euo pipefail
           revision="$(bun -e 'import { cuaSourceRevision } from "./packages/browserd/scripts/build-cua-worker.ts"; console.log(cuaSourceRevision)')"
@@ -352,6 +355,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: agent
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
 
       # The agent's wire tests run against a real nats-server. They skip where
@@ -444,6 +448,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: agent
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
 
       - name: Build the agent binary

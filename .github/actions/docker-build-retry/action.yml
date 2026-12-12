@@ -2,7 +2,7 @@ name: Docker build with one retry
 description: >-
   Runs docker/build-push-action and, if it fails, runs it once more with the
   same inputs. Image builds fetch from GitHub releases, Debian snapshots and
-  the Actions cache, and any of those can fail for a moment (a corrupt
+  the layer cache, and any of those can fail for a moment (a corrupt
   download fails its checksum, a cache blob goes missing, a mirror answers
   503). The builder keeps the layers the first attempt finished, so the retry
   only redoes what failed. A Dockerfile or source error fails both attempts.
