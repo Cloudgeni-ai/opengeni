@@ -406,15 +406,25 @@ export function useModelPolicyPickerState(props: ModelPolicyPickerProps) {
 
 /**
  * @internal The models a newest-only list keeps beside the current choice:
- * `keepVisible`, and the value the picker started with (per `sessionKey`), so
- * a choice the person moves away from before saving stays in the list.
+ * `keepVisible`, and the value the picker started with once loaded (per
+ * `sessionKey`), so a choice the person moves away from before saving stays
+ * in the list.
  */
 export function useKeptPickerModels(
-  props: Pick<ModelPolicyPickerProps, "model" | "keepVisible" | "sessionKey">,
+  props: Pick<ModelPolicyPickerProps, "model" | "keepVisible" | "sessionKey" | "loading">,
 ): readonly string[] {
-  const [startedWith, setStartedWith] = useState({ key: props.sessionKey, model: props.model });
-  if (startedWith.key !== props.sessionKey) {
-    setStartedWith({ key: props.sessionKey, model: props.model });
+  const loaded = props.loading !== true;
+  const [startedWith, setStartedWith] = useState({
+    key: props.sessionKey,
+    model: props.model,
+    loaded,
+  });
+  if (
+    startedWith.key !== props.sessionKey ||
+    (!startedWith.loaded && (startedWith.model !== props.model || loaded))
+  ) {
+    // The first value seen once loaded.
+    setStartedWith({ key: props.sessionKey, model: props.model, loaded });
   }
   return useMemo(
     () => [...(props.keepVisible ?? []), startedWith.model],

@@ -2889,6 +2889,9 @@ function SessionModelControl({
       }}
       rows={modelCatalog.rows}
       model={context.model}
+      keepVisible={
+        modelCatalog.defaultSelection ? [modelCatalog.defaultSelection.model] : undefined
+      }
       effort={context.reasoningEffort}
       latencyMode={context.latencyMode}
       disabled={disabled}

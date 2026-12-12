@@ -291,6 +291,26 @@ describe("newest model versions only", () => {
     }
   });
 
+  test("a saved default that loads after the picker mounts stays listed after a draft change", async () => {
+    const hook = await renderHook(
+      (props: { model: string; loading: boolean }) =>
+        useKeptPickerModels({ ...props, sessionKey: "settings" }),
+      { model: "codex/gpt-6.3-astra", loading: true },
+    );
+    try {
+      // The saved older default arrives, then the person picks its newer version.
+      await hook.rerender({ model: "codex/gpt-6.1-sol", loading: false });
+      await hook.rerender({ model: "codex/gpt-6.2-sol", loading: false });
+      expect(hook.result.current).toEqual(["codex/gpt-6.1-sol"]);
+      const rows = projectPickerRows(t, CATALOG, { newestModelVersionsOnly: true });
+      expect(
+        newestVersionRows(rows, "codex/gpt-6.2-sol", hook.result.current).map((row) => row.id),
+      ).toContain("codex/gpt-6.1-sol");
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("the select picker follows it too", async () => {
     const container = await mount(
       <ModelPicker
