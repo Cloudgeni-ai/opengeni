@@ -656,7 +656,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     /// Otherwise the adopt is refused as a wake that would wait here for
     /// room is.
     pub(super) fn adopted_room(&mut self, record: &Record) -> Result<Room, HostError> {
-        let (id, size) = (record.id, self.record_size(record));
+        let id = record.id;
+        let size = self.record_size(record).for_fetch(record.image);
         let policy = self
             .sleep_policy(&record.config)
             .map_err(HostError::Invalid)?;
