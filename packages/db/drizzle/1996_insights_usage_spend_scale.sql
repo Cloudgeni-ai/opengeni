@@ -81,7 +81,12 @@
 -- no recording time to the deltas of chats whose move is still queued, and
 -- a move resets the recording time of the rows it takes amounts from (to
 -- their day's start, a month row to its days' latest) when that time may
--- have been the moved amounts'.
+-- have been the moved amounts', before the amounts reach their new rows.
+--
+-- Every day, hour and month boundary is a UTC one whatever the session's
+-- TimeZone: a calendar interval added to a timestamptz counts in that
+-- zone, so days are added as 24 hours and months through UTC wall time
+-- (1977's readers are patched the same way below).
 --
 -- Rolling: new owner-only tables and routines; 1977's routines get new
 -- bodies with the same signatures, owner and grants; Spend's reader gets
@@ -348,6 +353,10 @@ BEGIN
     'DAY', $sql$(date_trunc('day',$P AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')$sql$,
     'HOUR', $sql$(date_trunc('hour',$P AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')$sql$,
     'MONTH', $sql$(date_trunc('month',$P AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')$sql$,
+    -- The next UTC month start after a UTC month start. Calendar intervals
+    -- added to a timestamptz count in the session's TimeZone, so days are
+    -- added as 24 hours and months through UTC wall time.
+    'NEXTMONTH', $sql$((($P AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC')$sql$,
     'ATTRS', (SELECT string_agg('$P.'||c, ',' ORDER BY o) FROM unnest(attrs) WITH ORDINALITY u(c, o)),
     'ATTRNAMES', array_to_string(attrs, ','),
     'ATTRTYPES', attr_types,
@@ -1199,7 +1208,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
         top:=greatest((SELECT max(d.hour) FROM opengeni_private.insights_usage_charge_rollups d
             WHERE d.account_id=a AND d.workspace_id IS NULL AND d.hour<hi),
           (SELECT max(r.day) FROM opengeni_private.insights_usage_day_rollups r WHERE r.account_id=a AND r.workspace_id IS NULL AND r.day<hi));
-        lo:=@DAY(top)@-interval '6 days';
+        lo:=@DAY(top)@-interval '144 hours';
         IF top IS NULL OR(NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_charge_rollups d
               WHERE d.account_id=a AND d.workspace_id IS NULL AND d.hour<lo)
             AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_day_rollups r
@@ -1224,7 +1233,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
           (SELECT max(d.hour) FROM opengeni_private.insights_usage_charge_rollups d
             WHERE d.account_id=a AND d.workspace_id=w AND d.hour<hi),
           (SELECT max(r.day) FROM opengeni_private.insights_usage_day_rollups r WHERE r.account_id=a AND r.workspace_id=w AND r.day<hi));
-        lo:=@DAY(top)@-interval '6 days';
+        lo:=@DAY(top)@-interval '144 hours';
         nth:=(SELECT c.hour FROM opengeni_private.insights_usage_hourly_rollups c
           WHERE c.account_id=a AND c.workspace_id=w AND c.hour<hi AND c.hour>=lo
           ORDER BY c.hour DESC OFFSET greatest(max_rows,1)-1 LIMIT 1);
@@ -1360,7 +1369,9 @@ $create$::text);
   -- recording time may have been the moved amounts' (no later than it) fall
   -- back to their day's start, and the month rows of those axis rows to
   -- their days' latest, so "data through" no longer shows a call that left
-  -- them. Folds only, under the scope's fold lock.
+  -- them. Called before the move's apply, which raises a row the amounts
+  -- reach (also when it is the row they left) to their recording time.
+  -- Folds only, under the scope's fold lock.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_day_settle(a uuid, w uuid,
     moved opengeni_private.insights_usage_root_rollups[]) RETURNS void
@@ -1417,7 +1428,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_settle(a uuid, w u
       UPDATE opengeni_private.insights_usage_axis_rollups r SET recorded_at=(
           SELECT max(d.recorded_at) FROM opengeni_private.insights_usage_axis_rollups d
           WHERE d.account_id=a AND d.workspace_id=w AND d.axis=r.axis AND NOT d.monthly AND d.class_id=r.class_id
-            AND d.start>=r.start AND d.start<r.start+interval '1 month' AND d.priced=r.priced AND d.payer=r.payer
+            AND d.start>=r.start AND d.start<@NEXTMONTH(r.start)@ AND d.priced=r.priced AND d.payer=r.payer
             AND d.provider IS NOT DISTINCT FROM r.provider AND d.model IS NOT DISTINCT FROM r.model
             AND d.value_id IS NOT DISTINCT FROM r.value_id AND d.value_text IS NOT DISTINCT FROM r.value_text)
       WHERE r.ctid=ANY(found) AND r.workspace_id=w AND r.account_id=a AND r.monthly;
@@ -1529,8 +1540,11 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
           ARRAY(SELECT ROW(a,w,g.root,g.day,g.dim,g.provider,g.model,g.payer,g.scheduled_task_id,g.recorded_at,@MCOLS(g)@,
               g.charged_micros,g.debits)::opengeni_private.insights_usage_root_rollups FROM g WHERE g.sign<0 AND g.recorded_at IS NOT NULL)
         INTO applied,settled;
-        PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,applied);
+        -- Settled first: a row the amounts leave and the row they reach can
+        -- be one (an axis row keyed by a value the move keeps), and the
+        -- apply then raises its recording time back to the moved calls'.
         PERFORM opengeni_insights_internal.insights_usage_day_settle(a,w,settled);
+        PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,applied);
         UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=d.id,root_session_id=m.to_root
         FROM unnest(chats) m CROSS JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
           WHERE d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key OFFSET 0) d
@@ -1548,6 +1562,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
           CROSS JOIN LATERAL(SELECT x.* FROM opengeni_private.insights_usage_root_rollups x WHERE x.workspace_id=w
             AND x.account_id=a AND x.root_session_id=m.from_root AND x.dim_id=m.from_dim OFFSET 0) x
           WHERE x.recorded_at IS NOT NULL);
+        -- Settled before the apply, as for chats.
+        PERFORM opengeni_insights_internal.insights_usage_day_settle(a,w,settled);
         PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,ARRAY(
           SELECT ROW(a,w,x.root_session_id,x.day,v.dim,x.provider,x.model,x.payer,x.scheduled_task_id,
               CASE WHEN v.sign>0 THEN x.recorded_at END,@MSIGNROW(x)@,v.sign*x.charged_micros,v.sign*x.debits)
@@ -1558,7 +1574,6 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
           CROSS JOIN LATERAL(SELECT x.* FROM opengeni_private.insights_usage_root_rollups x WHERE x.workspace_id=w
             AND x.account_id=a AND x.root_session_id=m.from_root AND x.dim_id=m.from_dim OFFSET 0) x
           CROSS JOIN LATERAL(VALUES(-1::bigint,m.from_dim),(1::bigint,d.id)) v(sign,dim)));
-        PERFORM opengeni_insights_internal.insights_usage_day_settle(a,w,settled);
         FOREACH mv IN ARRAY sets LOOP
           UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=(SELECT d.id FROM opengeni_private.insights_usage_dims d
             WHERE d.account_id=a AND d.workspace_id=w AND d.attrs_key=mv.attrs_key)
@@ -1850,8 +1865,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
       @OWNER_CHECK@
       keys:=coalesce((SELECT @SCHEMA@.session_private_actor_visible_keys())::text[],'{}');
       -- The same whole days as insights_usage_day_inputs, and the whole UTC
-      -- months among them.
-      first_day:=CASE WHEN lo=@DAY(lo)@ THEN lo ELSE @DAY(lo)@+interval '1 day' END;
+      -- months among them. Every boundary is a UTC one whatever the session's
+      -- TimeZone: days advance by 24 hours, months through UTC wall time.
+      first_day:=CASE WHEN lo=@DAY(lo)@ THEN lo ELSE @DAY(lo)@+interval '24 hours' END;
       last_day:=@DAY(hi)@;
       IF last_day<=first_day THEN first_day:=hi;last_day:=hi; END IF;
       -- A first ragged edge longer than its day's complement: the whole day
@@ -1865,11 +1881,12 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
         -- latest recorded call is the window's.
         IF hi<>last_day AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_hourly_rollups r
             WHERE r.account_id=a AND r.workspace_id=w AND r.hour>=@HOUR(hi)@+interval '1 hour'
-              AND r.hour<last_day+interval '1 day') THEN
-          last_day:=last_day+interval '1 day';
+              AND r.hour<last_day+interval '24 hours') THEN
+          last_day:=last_day+interval '24 hours';
         END IF;
       END IF;
-      m_lo:=CASE WHEN first_day=@MONTH(first_day)@ THEN first_day ELSE @MONTH(first_day)@+interval '1 month' END;
+      m_lo:=@MONTH(first_day)@;
+      IF m_lo<first_day THEN m_lo:=@NEXTMONTH(m_lo)@; END IF;
       m_hi:=@MONTH(last_day)@;
       IF m_hi<=m_lo THEN m_lo:=first_day;m_hi:=first_day; END IF;
       -- The month rows read: the whole months, and the partial month at
@@ -1880,8 +1897,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
         IF first_day<m_lo AND first_day-@MONTH(first_day)@<m_lo-first_day THEN mx_lo:=@MONTH(first_day)@; END IF;
         IF m_hi<last_day AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_axis_rollups r
             WHERE r.workspace_id=w AND r.account_id=a AND r.axis=0 AND NOT r.monthly AND r.start>=last_day
-              AND r.start<m_hi+interval '1 month') THEN
-          mx_hi:=m_hi+interval '1 month';
+              AND r.start<@NEXTMONTH(m_hi)@) THEN
+          mx_hi:=@NEXTMONTH(m_hi)@;
         END IF;
       END IF;
       span:=CASE WHEN want_series THEN '{"span":"window"}'::jsonb ELSE '{}'::jsonb END;
@@ -2516,6 +2533,41 @@ ALTER FUNCTION opengeni_insights_internal.insights_usage_day_inputs(uuid, uuid, 
 ALTER FUNCTION opengeni_insights_internal.insights_usage_day_unassigned(uuid, timestamp with time zone, timestamp with time zone) STABLE;
 ALTER FUNCTION opengeni_insights_internal.insights_usage_amount_inputs(uuid, uuid, timestamp with time zone, timestamp with time zone, text) STABLE;
 ALTER FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(uuid, uuid, text, timestamp with time zone, timestamp with time zone, boolean, boolean, text, text, boolean, boolean) STABLE;
+
+-- 1977's readers take the first whole UTC day after a ragged window start
+-- as that day's start plus interval '1 day'. Added to a timestamptz, a
+-- calendar day counts in the session's TimeZone: on a session in
+-- America/New_York a day across a DST change is 23 or 25 hours, so the
+-- first whole "day" started an hour off a UTC midnight and the window's edge
+-- and its whole days overlapped or left an hour out. A UTC day is always 24
+-- hours. Patched in place at exact anchors (signature, owner, grants,
+-- settings and STABLE kept); a definition that no longer matches fails the
+-- migration.
+DO $utc_days$
+DECLARE
+  routines constant regprocedure[] := ARRAY[
+    'opengeni_insights_internal.insights_usage_day_inputs(uuid,uuid,timestamptz,timestamptz)'::regprocedure,
+    'opengeni_insights_internal.insights_usage_day_payloads(uuid,uuid,text,timestamptz,timestamptz,boolean,boolean,text,text,boolean,boolean)'::regprocedure,
+    'opengeni_insights_internal.insights_usage_day_unassigned(uuid,timestamptz,timestamptz)'::regprocedure];
+  anchor constant text := $old$ELSE(date_trunc('day',lo AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')+interval '1 day' END;$old$;
+  replacement constant text := $new$ELSE(date_trunc('day',lo AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')+interval '24 hours' END;$new$;
+  definition text;
+  i integer;
+BEGIN
+  FOR i IN 1..cardinality(routines) LOOP
+    definition := pg_catalog.pg_get_functiondef(routines[i]);
+    IF (pg_catalog.length(definition) - pg_catalog.length(pg_catalog.replace(definition, anchor, '')))
+      <> pg_catalog.length(anchor) THEN
+      RAISE EXCEPTION 'insights spend scale: % changed near: %', routines[i], anchor;
+    END IF;
+    definition := pg_catalog.replace(definition, anchor, replacement);
+    IF definition ~* $re$interval\s*'[0-9]+\s*(day|days|mon|mons|month|months|week|weeks|year|years)'$re$ THEN
+      RAISE EXCEPTION 'insights spend scale: % still adds a calendar interval', routines[i];
+    END IF;
+    EXECUTE definition;
+  END LOOP;
+END
+$utc_days$;
 
 -- Spend's reader calls the single-pass payloads when the caller sets the
 -- new protocol and the scope's levels are whole, and 1977's otherwise (the

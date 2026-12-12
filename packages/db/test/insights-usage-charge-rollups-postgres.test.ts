@@ -1934,6 +1934,174 @@ test("Spend reads months and partial months exactly as per chat", async () => {
   expect(strip(await read())).toEqual(strip(await rawRead()));
 }, 600_000);
 
+// Spend's day, hour and month boundaries are UTC ones. A calendar interval
+// added to a timestamptz counts in the session's TimeZone: on a session in
+// America/New_York, a UTC day plus interval '1 day' across a DST change
+// ends an hour off midnight, and a UTC month start plus interval '1 month'
+// lands days early (1 March 00:00 UTC is 28 February locally). Read,
+// folded and backfilled on such sessions, across the US spring (8 March
+// 2026) and autumn (1 November 2026) changes and month edges, Spend still
+// reads exactly as per chat, from the levels and from 1977's day rollups.
+test("Spend reads exactly as per chat on a session outside UTC across DST changes and month edges", async () => {
+  const zone = "America/New_York";
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const root = await chat(grant);
+  const child = await chat(grant, { parentSessionId: root });
+  const privateChat = await chat(grant, { private: true });
+  const other = await chat(grant);
+  const chats = [root, child, privateChat, other];
+  const utc = (value: string) => new Date(value);
+  // Days left empty: after the spring window's end (so its last day is read
+  // whole), and in May between the month-edge window's end and 31 May.
+  const empty = new Set(["2026-03-09"]);
+  for (let day = 20; day <= 30; day++) empty.add(`2026-05-${day}`);
+  const times: Date[] = [];
+  for (
+    let at = utc("2026-01-03T03:13:00Z").getTime();
+    at < utc("2026-11-29T00:00:00Z").getTime();
+  ) {
+    if (!empty.has(new Date(at).toISOString().slice(0, 10))) times.push(new Date(at));
+    at += 4 * DAY + 5 * HOUR;
+  }
+  for (const at of [
+    "2026-02-28T23:30:00Z",
+    "2026-03-01T00:30:00Z",
+    "2026-03-07T23:10:00Z",
+    "2026-03-08T00:20:00Z",
+    "2026-03-08T12:00:00Z",
+    "2026-03-08T23:10:00Z",
+    "2026-03-31T23:10:00Z",
+    "2026-04-01T00:10:00Z",
+    "2026-05-19T22:00:00Z",
+    "2026-05-31T23:00:00Z",
+    "2026-10-31T23:10:00Z",
+    "2026-11-01T05:30:00Z",
+    "2026-11-01T23:10:00Z",
+    "2026-11-02T00:40:00Z",
+    "2026-11-02T10:00:00Z",
+  ]) {
+    times.push(utc(at));
+  }
+  // Recorded oldest first, as calls are.
+  times.sort((x, y) => x.getTime() - y.getTime());
+  let n = 0;
+  for (const at of times) {
+    n += 1;
+    const sessionId = chats[n % chats.length]!;
+    const made = await call(grant, {
+      sessionId,
+      at,
+      provider: n % 5 === 0 ? "anthropic" : "openai",
+      model: `m-${n % 3}`,
+    });
+    await debit(grant, { of: made, at, micros: 100 + n, sessionId });
+  }
+
+  // The worker's maintenance, on an owner session in that zone.
+  const zoned = await owner.reserve();
+  const [database] = await shared.admin<{ name: string }[]>`select current_database() as name`;
+  const appRole = decodeURIComponent(new URL(shared.appUrl).username);
+  let reader: ReturnType<typeof createDb> | undefined;
+  try {
+    await zoned.unsafe(`set timezone to '${zone}'`);
+    for (let calls = 0; (await maintainOnce(5_000, zoned)) > 0; calls++) {
+      if (calls > 10_000) throw new Error("charge rollup maintenance did not finish");
+    }
+    await expectRollupsExact(accountId, [workspaceId]);
+    expect(await dayReader(accountId, workspaceId)).toBe(2);
+
+    // Spend's reads, on app sessions in that zone.
+    await shared.admin.unsafe(
+      `alter role "${appRole}" in database "${database!.name}" set timezone to '${zone}'`,
+    );
+    reader = createDb(shared.appUrl, { max: 2, searchPath: shared.schema });
+    const probe = postgres(shared.appUrl, { max: 1, onnotice: () => {} });
+    const [setting] = await probe<{ zone: string }[]>`select current_setting('TimeZone') as zone`;
+    await probe.end();
+    expect(setting!.zone).toBe(zone);
+
+    const stranger = `user:charge-rollups-stranger-${crypto.randomUUID()}`;
+    const now = new Date();
+    const windows: Record<string, Record<string, string>> = {
+      // Ends on the spring change's UTC day, at its latest call.
+      springEnd: { range: "custom", from: "2026-02-15T05:00Z", to: "2026-03-08T23:30Z" },
+      // Starts mid-day on it, ends mid-April.
+      springStart: { range: "custom", from: "2026-03-08T12:30Z", to: "2026-04-20T06:00Z" },
+      autumnEnd: { range: "custom", from: "2026-10-10T07:00Z", to: "2026-11-01T23:30Z" },
+      autumnStart: { range: "custom", from: "2026-11-01T12:30Z", to: "2026-11-25T09:00Z" },
+      // Across the end of March, ending in May with nothing after it but
+      // a call on 31 May.
+      monthEdge: { range: "custom", from: "2026-03-31T22:00Z", to: "2026-05-20T04:00Z" },
+      months: { range: "custom", from: "2026-01-01", to: "2026-11-30" },
+    };
+    const read = async () => {
+      const responses: Record<string, unknown> = {};
+      for (const subject of [subjectId, stranger]) {
+        for (const [name, window] of Object.entries(windows)) {
+          const queries: Record<string, Record<string, unknown>> = {
+            model: { groupBy: "model" },
+            person: { groupBy: "person" },
+            project: { groupBy: "project" },
+            rootSession: { groupBy: "rootSession" },
+            filtered: { groupBy: "model", rootSessionId: [root] },
+          };
+          for (const [label, query] of Object.entries(queries)) {
+            responses[`${subject}/${name}/${label}`] = await withSessionRlsActorContext(
+              { subjectId: subject },
+              () =>
+                readInsightsUsage(reader!.db, {
+                  accountId,
+                  workspaceId,
+                  detailsWorkspaceIds: [workspaceId],
+                  now,
+                  query: InsightsUsageQuery.parse({ ...window, ...query, seriesGroups: true }),
+                }),
+            );
+          }
+        }
+      }
+      return responses;
+    };
+    const rawRead = async () => {
+      await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = false
+        where account_id = ${accountId}::uuid`;
+      const raw = await read();
+      await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = true
+        where account_id = ${accountId}::uuid`;
+      return raw;
+    };
+    const raw = await rawRead();
+    const owned = raw[`${subjectId}/springEnd/model`] as {
+      totals: { calls: number; chargedMicros: number };
+      series: Array<{ start: string }>;
+    };
+    expect(owned.totals.calls).toBeGreaterThan(5);
+    // The day buckets start at UTC midnights.
+    const series = (raw[`${subjectId}/months/model`] as { series: Array<{ start: string }> })
+      .series;
+    expect(series.length).toBe(334);
+    for (const point of series) expect(new Date(point.start).getTime() % DAY).toBe(0);
+    // From the levels.
+    expect(await read()).toEqual(raw);
+    // From 1977's day rollups, as while a scope's levels are backfilled.
+    await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes set levels_ready = false
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    expect(await dayReader(accountId, workspaceId)).toBe(1);
+    expect(await read()).toEqual(raw);
+    await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes set levels_ready = true
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    expect(await dayReader(accountId, workspaceId)).toBe(2);
+  } finally {
+    await shared.admin.unsafe(
+      `alter role "${appRole}" in database "${database!.name}" reset timezone`,
+    );
+    await reader?.close();
+    await zoned.unsafe("reset timezone");
+    zoned.release();
+  }
+}, 600_000);
+
 // A fold pass holds the ledger and the calls against a TRUNCATE until it
 // commits, so one never lands between the fold's reads and writes.
 test("a fold pass keeps a TRUNCATE of the ledger out until it commits", async () => {
@@ -2509,6 +2677,85 @@ test("data through never shows a call of a chat the viewer cannot see once folde
   for (const sessionId of [hiding, root, ...children]) {
     expect(tree.rolled).not.toBe(await recorded(sessionId));
   }
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
+
+// A move resets the recording time of the rows its amounts leave, and the
+// rows they reach take it: settled before the apply, so a row that is both
+// (an axis row of a value the move keeps, such as the model) keeps the
+// moved calls' time. Settled after it, that row fell back to its day's
+// start and "data through" showed too early a time. A large tree's root
+// moves its whole sets; a small one's chat moves alone.
+test("data through stays the latest call's after a large tree or a chat moves to another project", async () => {
+  await maintain();
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const before = await chat(grant);
+  const root = await chat(grant);
+  const tree = [root];
+  for (let i = 0; i < 63; i++) tree.push(await chat(grant, { parentSessionId: root }));
+  const single = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - 2 * DAY) / DAY) * DAY + 3 * HOUR);
+  // Recorded in this order: the tree's root holds the latest call.
+  for (const sessionId of [before, single, ...tree.slice(1), root]) {
+    const made = await call(grant, { sessionId, at });
+    await debit(grant, { of: made, at, micros: 10, sessionId });
+  }
+  await maintain();
+  expect(await dayReader(accountId, workspaceId)).toBe(2);
+  const read = async (groupBy: string) =>
+    (
+      (await withSessionRlsActorContext({ subjectId }, () =>
+        readInsightsUsage(client.db, {
+          accountId,
+          workspaceId,
+          detailsWorkspaceIds: [workspaceId],
+          now: new Date(),
+          query: InsightsUsageQuery.parse({ range: "30d", groupBy }),
+        }),
+      )) as { dataThrough: string | null }
+    ).dataThrough;
+  const groupings = ["model", "provider", "person", "project", "agent", "schedule"];
+  const through = async () => {
+    const rolled: Record<string, number> = {};
+    for (const groupBy of groupings) rolled[groupBy] = new Date((await read(groupBy))!).getTime();
+    await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = false
+      where account_id = ${accountId}::uuid`;
+    const raw: Record<string, number> = {};
+    for (const groupBy of groupings) raw[groupBy] = new Date((await read(groupBy))!).getTime();
+    await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = true
+      where account_id = ${accountId}::uuid`;
+    return { rolled, raw };
+  };
+  const latest = async (sessionId: string) =>
+    (
+      await shared.admin<{ at: Date }[]>`
+        select max(recorded_at) as at from opengeni_private.insights_usage_hourly_rollups
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid and session_id = ${sessionId}::uuid`
+    )[0]!.at.getTime();
+  const first = await through();
+  expect(first.rolled).toEqual(first.raw);
+  expect(first.raw.model).toBe(await latest(root));
+
+  const project = await withSessionRlsActorContext({ subjectId }, () =>
+    createChannel(client.db, { accountId, workspaceId, name: "Moved tree" }),
+  );
+  await shared.admin`update sessions set channel_id = ${project.id}::uuid where id = ${root}::uuid`;
+  await maintain();
+  expect((await levelState(accountId, workspaceId)).trees).toBe(1);
+  const moved = await through();
+  expect(moved.rolled).toEqual(moved.raw);
+  expect(moved.raw.model).toBe(await latest(root));
+
+  // A chat recorded later, alone in its tree, moves to the project too.
+  const late = await call(grant, { sessionId: single, at });
+  await debit(grant, { of: late, at, micros: 10, sessionId: single });
+  await maintain();
+  await shared.admin`update sessions set channel_id = ${project.id}::uuid where id = ${single}::uuid`;
+  await maintain();
+  const alone = await through();
+  expect(alone.rolled).toEqual(alone.raw);
+  expect(alone.raw.model).toBe(await latest(single));
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 

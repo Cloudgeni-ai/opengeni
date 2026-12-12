@@ -153,12 +153,13 @@ function bucketStart(bucket: InsightsUsageBucket, value: SQL): SQL {
     : sql`date_trunc(${bucket},${value} at time zone 'UTC') at time zone 'UTC'`;
 }
 
+/** A bucket's length. A UTC day is 24 hours; interval '1 day' would count in the session's time zone. */
 function bucketStep(bucket: InsightsUsageBucket): SQL {
   return bucket === "five_minutes"
     ? sql`interval '5 minutes'`
     : bucket === "hour"
       ? sql`interval '1 hour'`
-      : sql`interval '1 day'`;
+      : sql`interval '24 hours'`;
 }
 
 function numericTree(value: unknown): void {
