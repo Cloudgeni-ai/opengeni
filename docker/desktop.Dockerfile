@@ -17,6 +17,7 @@
 # blocks the builder forever otherwise.
 
 ARG BUN_VERSION=1.4.5
+ARG NPM_VERSION=11.21.3
 
 # Official release BOM is the headless opengeni-sandbox image. This desktop
 # box is a sibling: `.github/workflows/publish-desktop-image.yml` on main, and
@@ -303,6 +304,17 @@ COPY --from=node-target /usr/local/bin/node /out/node
 RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
   bun /opt/opengeni-docker/distrust-embedded-roots.ts /opt/opengeni-docker/distrusted-roots.pem /out/node
 
+# npm is its own checksum-pinned registry release, not the one bundled with
+# the Node release, so its fixes do not wait for a Node release that bundles
+# them. It is plain JavaScript, so one tarball serves every architecture.
+FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS npm-runtime
+ARG NPM_VERSION
+ADD --checksum=sha256:ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514 https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz /tmp/npm.tgz
+RUN set -eux; \
+    mkdir -p /out/npm; \
+    tar -xzf /tmp/npm.tgz -C /out/npm --strip-components=1 --no-same-owner; \
+    test "$(bun -e 'console.log(require("/out/npm/package.json").version)')" = "${NPM_VERSION}"
+
 # CI passes the verified runtime inputs as this named build context
 # (--build-context artifact-runtime-inputs=<dir>), outside the main context,
 # so every `COPY . .` layer is the same with or without them and CI can build
@@ -397,7 +409,7 @@ ARG CHECKOV_VERSION=3.2.526
 # The checkov venv's own pip comes from ensurepip; bring it to the same release
 # as the agent toolchain's pip (OPENGENI_PYTHON_PACKAGES).
 ARG OPENGENI_PIP_VERSION=26.3.1
-ARG UV_VERSION=0.12.24
+ARG UV_VERSION=0.13.14
 # certifi 2026.10.19 drops the compromised emSign ECC Root CA - G3. It is newer
 # than the shared PyPI cutoff, so it gets a later one; so do the security
 # releases of pypdf and pip. pip comes only from here: the image installs no
@@ -465,10 +477,10 @@ RUN set -eux; \
 # compiler; node-gyp downloads matching headers itself when one is added.
 # dpkg leaves them out, and the exclude file is removed at the end of the step.
 # The npm bundled with Node 20 is no longer updated, so dpkg leaves it out too
-# and the npm of the pinned Node 22 release (node-target), which supports
-# Node 20, is copied in near the end of the image. That exclude is removed as
-# well: NodeSource's nodejs package deletes /usr/lib/node_modules/npm before
-# every install, so a later nodejs install in a box brings its own npm.
+# and npm's own pinned release (npm-runtime), which supports Node 20, is
+# copied in near the end of the image. That exclude is removed as well:
+# NodeSource's nodejs package deletes /usr/lib/node_modules/npm before every
+# install, so a later nodejs install in a box brings its own npm.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
     printf '%s\n' 'path-exclude=/usr/include/node/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
@@ -668,8 +680,11 @@ RUN set -eux; \
 # to on CPython), which bundles its own libpq, so Postgres access never depends
 # on the distro libpq that postgresql-client pulls in.
 # uv verifies TLS against the system's CA store (system-certs) instead of the
-# roots built into the uv binary, which still trust the distrusted emSign ECC
-# Root CA - G3 that the system store no longer has.
+# roots built into the uv binary; that store no longer has the distrusted
+# emSign ECC Root CA - G3.
+# With nothing pinned, uv 0.13 still uses the image's own python3 (the build
+# checks that, and that no UV_PYTHON overrides it); only the Python it
+# downloads when it needs one changed.
 # The office smoke writes and reads back a real DOCX, XLSX, PPTX and PDF, so an
 # image that cannot make the files agents are asked for never ships.
 RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-export-smoke.py \
@@ -679,8 +694,8 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     printf 'cache-dir = "/var/cache/uv"\nsystem-certs = true\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) uv_arch="x86_64"; expected="b4dfaef47d491a7296981f8374a4595f55dbf84e8937c8ecd2983574d8bb3da6" ;; \
-      arm64|aarch64) uv_arch="aarch64"; expected="5231be65f496304623895dacdbf1de8504fec90303684bdf05805aa34414dd21" ;; \
+      amd64) uv_arch="x86_64"; expected="7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595" ;; \
+      arm64|aarch64) uv_arch="aarch64"; expected="491d65a789c851fd4c05d7bcd053086bcfd0c949f4bacf80dff267da2d2b16bc" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     uv_dir="uv-${uv_arch}-unknown-linux-gnu"; \
@@ -694,6 +709,8 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     rm -rf "$archive" "/tmp/${uv_dir}"; \
     test "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}"; \
     test "$(uv cache dir)" = /var/cache/uv; \
+    test -z "${UV_PYTHON:-}"; \
+    test "$(uv python find)" -ef "$(command -v python3)"; \
     uv pip install --system --no-cache --compile-bytecode --only-binary :all: \
       --exclude-newer "${OPENGENI_PYTHON_EXCLUDE_NEWER}" \
       --exclude-newer-package certifi=2026-10-21T00:00:00Z \
@@ -784,11 +801,12 @@ RUN set -eux; \
 # Terraform, Checkov, GitHub CLI, and ttyd across source revisions.
 # The builder still pins every byte and runs real DOCX/XLSX/PPTX plus PNG/WebP
 # smoke probes before this copy, and the final image still doctors that runtime.
-# The desktop's Node 20 uses the npm of the pinned Node 22 release; it sits
-# here so a Node bump leaves the stable toolchain layers above cached.
-COPY --from=node-target /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm
+# The desktop's Node 20 uses npm's pinned release; it sits here so an npm bump
+# leaves the stable toolchain layers above cached.
+ARG NPM_VERSION
+COPY --from=npm-runtime /out/npm /usr/lib/node_modules/npm
 RUN set -eux; \
-    npm --version; \
+    test "$(npm --version)" = "${NPM_VERSION}"; \
     npx --version
 COPY --from=artifact-runtime-builder /opt/opengeni/artifact-runtime /opt/opengeni/artifact-runtime
 RUN set -eux; \
