@@ -610,10 +610,13 @@ impl Pool {
     }
 
     /// The images of the shapes whose templates are kept or being built.
+    /// A failed or deferred build keeps only a retry time, not a template.
+    /// Pinning its image would prevent disk relief from making room for
+    /// the very creates that could retry it.
     pub fn images(&self) -> std::collections::HashSet<ImageId> {
         self.entries
             .iter()
-            .filter(|(_, entry)| !matches!(entry, Entry::Retired))
+            .filter(|(_, entry)| matches!(entry, Entry::Ready(_) | Entry::Building))
             .filter_map(|(shape, _)| shape.image)
             .collect()
     }
