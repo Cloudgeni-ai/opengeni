@@ -367,8 +367,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         checkClient.listWorkspaces(),
         checkClient.getClientConfig().catch(() => null),
       ]);
+      // A passed check counts whichever reload is the latest.
+      const passed = lastPassed.current;
+      if (!passed || passed.token !== activeToken || passed.at < startedAt) {
+        lastPassed.current = { token: activeToken, at: startedAt };
+      }
       if (generation !== reloadGeneration.current) return;
-      lastPassed.current = { token: activeToken, at: startedAt };
       setAccessContext(nextContext);
       setWorkspaces(next);
       if (nextConfig) setConfig(nextConfig);
