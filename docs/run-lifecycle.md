@@ -5158,7 +5158,11 @@ non-empty assistant message and the same text is the turn's newest current
 message, the attempt settles the turn `completed` with that text as `output`
 and does not call the model. A turn whose answer did not commit, whose
 conversation went on after it (a tool call, a steer), a compaction turn and an
-approval or human-input resume run as before. Every final-answer write is also
+approval or human-input resume run as before. So does a turn whose shown
+answer never reached history: a response's `agent.message.completed` commits
+with its usage before the SDK adds the response's items to its history, and
+events never rebuild the conversation, so a worker death between the two
+still runs the model again. Every final-answer write is also
 deduplicated under the session lock that timeline appends take
 (`withoutRepeatedTurnFinalAnswersTx`, in turn-attempt appends and settlement):
 an `agent.message.completed` that is not commentary and repeats the text of the

@@ -111,10 +111,17 @@ and the session's turns, attempts, events, orchestrator row and dispatches.
 
 Known behaviours are reported under `knownFindings` without failing the run
 (`--strict` fails on them). See `RESULTS.md` for each.
-A message answered twice is always a violation: `rerun_after_committed_reply`
-when a recovered attempt ran the model again after the turn's reply was
-committed (the recovered attempt settles the turn with the committed answer
-instead), `reply_committed_twice` otherwise.
+A message answered twice is a violation: `rerun_after_committed_reply` when a
+recovered attempt ran the model again although the turn's reply had reached
+its conversation history (the recovered attempt settles the turn with that
+answer instead), `reply_committed_twice` when it is not a re-run.
+
+- `rerun_before_reply_history`: an attempt's reply was shown
+  (`agent.message.completed` commits with the response's usage) and the
+  attempt died before the reply reached the turn's conversation history (the
+  SDK adds the response's items to its history after that commit). Recovery
+  has no committed answer to settle with, so the next attempt runs the model
+  again and the session shows two replies.
 
 - `wait_timeout_after_failed_wait`: a turn's `wait_for_input` call armed
   the session's wait, but the model saw the call fail (an interrupted
