@@ -434,3 +434,80 @@ async fn flush_custody_round_trip_fails_when_its_connection_ends_first() {
     server.abort();
     let _ = server.await;
 }
+
+#[tokio::test]
+async fn flush_custody_publish_round_trip_fails_when_a_reconnect_loses_the_publication() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("nats://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    // The first connection closes on reading the PUB, before its PING. The
+    // replacement answers every PING and logs what it receives.
+    let server = tokio::spawn(async move {
+        for connection in 0..2 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (read, mut write) = socket.into_split();
+            let mut read = BufReader::new(read);
+            write.write_all(b"INFO {\"server_id\":\"fixture.lossy\",\"version\":\"2.10.0\",\"proto\":1,\"max_payload\":1048576}\r\n").await.unwrap();
+            loop {
+                let mut line = String::new();
+                if read.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                if line == "PING\r\n" {
+                    write.write_all(b"PONG\r\n").await.unwrap();
+                } else if line.starts_with("PUB ") {
+                    if connection == 0 {
+                        break;
+                    }
+                    let subject = line.split_whitespace().nth(1).unwrap().to_string();
+                    let length: usize = line.split_whitespace().last().unwrap().parse().unwrap();
+                    let mut body = vec![0; length + 2];
+                    read.read_exact(&mut body).await.unwrap();
+                    log.lock().unwrap().push(format!("PUB {subject}"));
+                }
+            }
+        }
+    });
+    let client = crate::connect(address).await.unwrap();
+    let error = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.publish_round_trip("fixture.offline", "synthetic".into()),
+    )
+    .await
+    .expect("the receipt ends with its connection")
+    .unwrap_err();
+    assert_eq!(error.kind(), client::PublishFlushErrorKind::Unsettled);
+    // The replacement connection works and answers, but never saw the event.
+    tokio::time::timeout(Duration::from_secs(5), client.round_trip())
+        .await
+        .expect("the replacement connection answers")
+        .unwrap();
+    assert!(seen.lock().unwrap().is_empty());
+    drop(client);
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn flush_custody_publish_round_trip_settles_on_the_answer_behind_its_publication() {
+    let (address, release, seen, server) = gated_pong_server().await;
+    let client = crate::connect(address).await.unwrap();
+    let mut announcement =
+        Box::pin(client.publish_round_trip("fixture.offline", "synthetic".into()));
+    assert!(futures_util::poll!(announcement.as_mut()).is_pending());
+    assert_eq!(logged(&seen, 2).await, ["PUB fixture.offline", "PING"]);
+    assert!(
+        futures_util::poll!(announcement.as_mut()).is_pending(),
+        "a publication round trip settled before the server answered"
+    );
+    release.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), announcement)
+        .await
+        .expect("the receipt settles once the server answers")
+        .unwrap();
+    drop(client);
+    server.abort();
+    let _ = server.await;
+}

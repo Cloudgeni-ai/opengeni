@@ -378,6 +378,10 @@ pub(crate) enum Command {
         message: OutboundMessage,
         observer: oneshot::Sender<()>,
     },
+    PublishRoundTrip {
+        message: OutboundMessage,
+        observer: oneshot::Sender<()>,
+    },
     Request {
         subject: Subject,
         payload: Bytes,
@@ -843,6 +847,12 @@ impl ConnectionHandler {
                 // command, using the ordinary publish validation/statistics.
                 self.handle_command(Command::Publish(message));
                 self.publish_flush_observers.push(observer);
+            }
+            Command::PublishRoundTrip { message, observer } => {
+                // The PUB and its PING go on the same connection, or the
+                // receipt fails with it.
+                self.handle_command(Command::Publish(message));
+                self.handle_command(Command::RoundTrip { observer });
             }
             Command::Unsubscribe { sid, max } => {
                 if let Some(subscription) = self.subscriptions.get_mut(&sid) {

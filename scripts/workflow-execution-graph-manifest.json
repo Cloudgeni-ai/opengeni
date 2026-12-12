@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "7691fc89483cdd500090c0536d99f001d711d628e414f36654f384d78163bb4e"
+      "sha256": "a64685c950cb5d404c5f2083149b8c9e106fa91f9ddfef4fe42aefb7de4dba3c"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -94,7 +94,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "c4393f60ce4a049f7c8735d94a0f61f2386b49e5f9ad08bb8e2a3323a3ac8b22"
+      "sha256": "7bb8ea86136e77189d6cde55b0525afc37af7ccf3ef8f60fb76ef2d6e700f816"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -268,8 +268,8 @@
     {
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "cua-macos",
-      "step": "Check the CUA worker checkout is complete",
-      "sha256": "a512f4a04d239069c7f7f3eb67795b1436b6f0fff3fa962cdb4595440230018e"
+      "step": "Check what the CUA worker build left",
+      "sha256": "57cdbc69c87ab2e7666186599e692ab196250f480b18a6182019832f25d88e97"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",

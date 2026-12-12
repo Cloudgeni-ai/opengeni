@@ -3452,18 +3452,14 @@ impl<P: Platform + 'static> Supervisor<P> {
                 },
             })),
         };
-        if let Err(e) = client
-            .publish(link.events_subject(), event.encode_to_vec().into())
-            .await
-        {
-            warn!(error = %e, "failed to publish going-offline");
-        }
         // A flush only writes the event to the socket, and the connection
         // closes right after this; on Windows, closing right after a flush
-        // has lost the event. The server answers a PING only after handling
-        // everything sent before it. A server that doesn't answer in time
-        // doesn't hold up the stop.
-        match tokio::time::timeout(GOING_OFFLINE_CONFIRMATION, client.round_trip()).await {
+        // has lost the event. The server answers the PING sent right behind
+        // the event, on the same connection, only after handling the event.
+        // A server that doesn't answer in time doesn't hold up the stop.
+        let announcement =
+            client.publish_round_trip(link.events_subject(), event.encode_to_vec().into());
+        match tokio::time::timeout(GOING_OFFLINE_CONFIRMATION, announcement).await {
             Ok(Ok(())) => info!("announced going-offline; closing cleanly"),
             Ok(Err(error)) => warn!(%error, "server did not confirm going-offline; closing"),
             Err(_) => warn!("server did not confirm going-offline in time; closing"),
