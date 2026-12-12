@@ -568,13 +568,14 @@ describe("SDK / contracts parity", () => {
       "selfhosted",
       "opensandbox",
       "compute",
+      "boxd",
     ];
     const contracts = [...ContractSandboxBackend.options].sort();
     const deployment = [...DeploymentSandboxBackend.options].sort();
     const sdk = [...sdkBackends].sort();
     expect(contracts).toEqual(deployment);
     expect(contracts).toEqual(sdk);
-    expect(contracts).toHaveLength(13);
+    expect(contracts).toHaveLength(14);
   });
 
   test("contract-parsed payloads are assignable to SDK types (compile-time)", () => {

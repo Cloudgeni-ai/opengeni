@@ -365,6 +365,35 @@ object storage. A desktop-class image advertises ttyd PTY and
 desktop/recording; native OpenSandbox snapshots and `runAs` stay unavailable.
 See [`deployment.md` § Optional OpenSandbox Kubernetes provider](deployment.md#optional-opensandbox-kubernetes-provider).
 
+### boxd
+
+For [boxd](https://boxd.sh/?ref=opengeni) runs, set `OPENGENI_SANDBOX_BACKEND=boxd`
+and `OPENGENI_BOXD_API_KEY` (create one with `boxd auth keys create <name>`).
+Each sandbox is one isolated boxd machine, a Linux microVM with a persistent
+disk; the API key never enters it. Optional settings:
+
+| Variable | Meaning |
+| --- | --- |
+| `OPENGENI_BOXD_ORG` | The org that owns the machines. Unset: the API key's org. |
+| `OPENGENI_BOXD_REGION` | `fra` or `nyc`. Unset: the boxd default. |
+| `OPENGENI_BOXD_VCPU` | Machine size: `1`, `2`, `4` or `8` vCPUs, with 4 GiB of memory per vCPU. Unset: the org's default size. |
+| `OPENGENI_BOXD_SNAPSHOT` | Start every machine from this boxd snapshot, for example one with your tools installed. The machine keeps the snapshot's size, so this cannot be set together with `OPENGENI_BOXD_VCPU`. |
+| `OPENGENI_BOXD_NAME_PREFIX` | Machine names are this prefix plus 12 hex characters. Default `opengeni-`. |
+
+Commands run to completion with plain pipes (no PTY, so no `write_stdin`), as
+the machine's user with passwordless `sudo`, and the session environment goes
+with every command. Relative paths stay in `/workspace`; absolute paths reach
+the whole machine. Files move through the boxd file API, and `{{secretfile:…}}`
+files are written with mode 0600 through it, never in a command. A stopped or
+hibernated machine is started or woken on the next call. The workspace
+checkpoint is Opengeni's portable `/workspace` tar archive, and an idle drain
+deletes the machine as with other managed backends. Ports are published on
+demand through a named HTTPS proxy per port, `p<port>` on a subdomain of the
+machine's URL, which is public. `runAs`, manifest mounts and the desktop are
+unavailable.
+`packages/runtime/test/boxd-lifecycle-live.test.ts` runs the adapter against
+real boxd when `OPENGENI_LIVE_BOXD=1` and `OPENGENI_BOXD_API_KEY` are set.
+
 ### Document indexing
 
 Document indexing depends on:

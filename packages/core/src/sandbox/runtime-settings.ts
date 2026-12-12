@@ -69,6 +69,7 @@ const SESSION_GROUP_MACHINE_NAMES: Record<ManagedSessionGroupBackend, string> = 
   vercel: "Vercel",
   opensandbox: "OpenSandbox",
   compute: "Opengeni compute",
+  boxd: "boxd",
 };
 
 /** Display name and kind for the session's own managed box. The kind is the

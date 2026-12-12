@@ -32,7 +32,7 @@ export type DependencyMode = z.infer<typeof DependencyMode>;
 export const StorageApi = z.enum(["s3-compatible", "aws-s3", "azure-blob", "gcs"]);
 export type StorageApi = z.infer<typeof StorageApi>;
 
-// Mirror of `@opengeni/contracts` SandboxBackend (13 values; every member is
+// Mirror of `@opengeni/contracts` SandboxBackend (14 values; every member is
 // additive at the end). 3-way enum parity is pinned by the SDK contract-parity
 // test.
 export const SandboxBackend = z.enum([
@@ -49,6 +49,7 @@ export const SandboxBackend = z.enum([
   "selfhosted",
   "opensandbox",
   "compute",
+  "boxd",
 ]);
 export type SandboxBackend = z.infer<typeof SandboxBackend>;
 
@@ -124,6 +125,16 @@ export const SANDBOX_REQUIRED_ENV: Record<SandboxBackend, SandboxEnvBackendSpec>
   blaxel: {
     required: ["OPENGENI_BLAXEL_API_KEY"],
     optional: ["OPENGENI_BLAXEL_IMAGE", "OPENGENI_BLAXEL_REGION"],
+  },
+  boxd: {
+    required: ["OPENGENI_BOXD_API_KEY"],
+    optional: [
+      "OPENGENI_BOXD_ORG",
+      "OPENGENI_BOXD_REGION",
+      "OPENGENI_BOXD_SNAPSHOT",
+      "OPENGENI_BOXD_VCPU",
+      "OPENGENI_BOXD_NAME_PREFIX",
+    ],
   },
   cloudflare: {
     required: ["OPENGENI_CLOUDFLARE_WORKER_URL"],

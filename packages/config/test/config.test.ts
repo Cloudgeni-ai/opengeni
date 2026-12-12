@@ -3396,12 +3396,13 @@ describe("backend-gated sandbox required-credential validation", () => {
     ).toThrow("e2bApiUrl");
   });
 
-  test("runloop/e2b/blaxel/cloudflare each gate their own single credential", () => {
+  test("runloop/e2b/blaxel/cloudflare/boxd each gate their own single credential", () => {
     const cases: Array<[string, string, string]> = [
       ["runloop", "OPENGENI_RUNLOOP_API_KEY", "rk"],
       ["e2b", "OPENGENI_E2B_API_KEY", "ek"],
       ["blaxel", "OPENGENI_BLAXEL_API_KEY", "bk"],
       ["cloudflare", "OPENGENI_CLOUDFLARE_WORKER_URL", "https://worker.example.com"],
+      ["boxd", "OPENGENI_BOXD_API_KEY", "bxk"],
     ];
     for (const [backend, envKey, value] of cases) {
       expect(() => withEnv({ OPENGENI_SANDBOX_BACKEND: backend }, () => getSettings())).toThrow(
@@ -3411,6 +3412,37 @@ describe("backend-gated sandbox required-credential validation", () => {
         withEnv({ OPENGENI_SANDBOX_BACKEND: backend, [envKey]: value }, () => getSettings()),
       ).not.toThrow();
     }
+  });
+
+  test("boxd options parse and reject an unsupported size or name prefix", () => {
+    const base = { OPENGENI_SANDBOX_BACKEND: "boxd", OPENGENI_BOXD_API_KEY: "bxk" };
+    const settings = withEnv(
+      {
+        ...base,
+        OPENGENI_BOXD_ORG: "acme",
+        OPENGENI_BOXD_REGION: "fra",
+        OPENGENI_BOXD_VCPU: "4",
+        OPENGENI_BOXD_NAME_PREFIX: "acme-agent-",
+      },
+      () => getSettings(),
+    );
+    expect(settings).toMatchObject({
+      boxdOrg: "acme",
+      boxdRegion: "fra",
+      boxdVcpu: 4,
+      boxdNamePrefix: "acme-agent-",
+    });
+    expect(() => withEnv({ ...base, OPENGENI_BOXD_VCPU: "3" }, () => getSettings())).toThrow(
+      "boxdVcpu",
+    );
+    expect(() =>
+      withEnv({ ...base, OPENGENI_BOXD_NAME_PREFIX: "Agent_" }, () => getSettings()),
+    ).toThrow("boxdNamePrefix");
+    expect(() =>
+      withEnv({ ...base, OPENGENI_BOXD_SNAPSHOT: "prepared", OPENGENI_BOXD_VCPU: "2" }, () =>
+        getSettings(),
+      ),
+    ).toThrow("cannot be combined with OPENGENI_BOXD_SNAPSHOT");
   });
 
   test("opensandbox requires private API connection data, an immutable image, and object storage when active", () => {
