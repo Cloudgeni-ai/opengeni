@@ -23,8 +23,10 @@ import {
   BrowserControlTransportError,
   BrowserControlUnsupportedError,
   provisionBrowserControlClient,
+  privateFileDecoderCommand,
   type BrowserControlPlacementSession,
 } from "../src/sandbox/browser-control-client";
+import { DirectSandboxOperationBudget } from "../src/sandbox/direct-operation-budget";
 
 const adminToken = `admin.${"a".repeat(48)}`;
 const controlToken = `control.${"c".repeat(48)}`;
@@ -3368,6 +3370,89 @@ describe("agent-native controller transport", () => {
     expect(native.calls.slice(1).every((call) => call.method === "GET")).toBe(true);
     expect(native.execs()).toBe(0);
   });
+
+  test("a request stopped while a send is in flight starts no controller and sends no retry", async () => {
+    const native = nativeSession(
+      () => 1,
+      () => "absent",
+    );
+    const send = native.session.browserControlHttp!;
+    let stopped = false;
+    native.session.browserControlHttp = async (call) => {
+      const outcome = await send(call);
+      // The owner stops (its deadline passes) before the receipt arrives.
+      stopped = true;
+      return outcome;
+    };
+    const client = new BrowserControlClient(native.session, {
+      adminToken,
+      nativeAuthority: authority(),
+      trackRequest: async (request) =>
+        await request(() => {
+          if (stopped) throw new Error("direct operation stopped");
+        }),
+    });
+    await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+      "direct operation stopped",
+    );
+    // Before: the controller was started and the PUT sent again.
+    expect(native.ensures).toHaveLength(0);
+    expect(native.calls).toHaveLength(1);
+  });
+
+  test("provisioning runs as a tracked request: it keeps its owner busy and starts nothing once stopped", async () => {
+    let releaseEnsure!: () => void;
+    const ensureHeld = new Promise<void>((resolve) => {
+      releaseEnsure = resolve;
+    });
+    const native = nativeSession(
+      () => 1,
+      () => "forward",
+    );
+    const ensure = native.session.ensureBrowserControl!;
+    native.session.ensureBrowserControl = async (request) => {
+      await ensureHeld;
+      return await ensure(request);
+    };
+    native.session.writeFile = async () => undefined as never;
+    const budget = new DirectSandboxOperationBudget({ deadlineMs: 30, settleGraceMs: 10 });
+    const caught = await budget
+      .run(
+        async () =>
+          await provisionBrowserControlClient(native.session, {
+            adminToken,
+            nativeAuthority: authority(),
+            trackRequest: budget.trackControllerRequest,
+          }),
+      )
+      .catch((error: unknown) => error);
+    expect(caught).toMatchObject({ reason: "deadline" });
+    // Before: provisioning was not tracked, so a controller start still
+    // running looked like an idle request and its holder was released.
+    const unsettled = budget.unsettledOperation;
+    expect(unsettled).not.toBeNull();
+    releaseEnsure();
+    await unsettled;
+    budget.dispose();
+
+    // Stopped before it starts: no controller start at all.
+    const stopped = nativeSession(
+      () => 1,
+      () => "forward",
+    );
+    stopped.session.writeFile = async () => undefined as never;
+    await expect(
+      provisionBrowserControlClient(stopped.session, {
+        adminToken,
+        nativeAuthority: authority(),
+        trackRequest: async (request) =>
+          await request(() => {
+            throw new Error("direct operation stopped");
+          }),
+      }),
+    ).rejects.toThrow("direct operation stopped");
+    expect(stopped.ensures).toHaveLength(0);
+  });
 });
 
 test("inspects and adopts a preserved working copy with its exact authority, never replaying", async () => {
@@ -3848,4 +3933,356 @@ describe("action request deadlines", () => {
     expect(error).toBeInstanceOf(BrowserControlActionDeadlineError);
     expect(error).toMatchObject({ surface: "computer" });
   });
+});
+
+describe("a long controller request inside an API-direct request", () => {
+  test("tells its owner before it starts, so the owner's deadline covers it", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => failure(503, "unavailable", "controller unavailable"),
+    });
+    try {
+      const longRequests: number[] = [];
+      const client = new BrowserControlClient(
+        {
+          resolveExposedPort: async () => ({ host: "127.0.0.1", port: server.port!, tls: false }),
+        },
+        { adminToken, beforeLongRequest: (timeoutMs) => longRequests.push(timeoutMs) },
+      );
+      // An ordinary request keeps the default timeout and says nothing.
+      await client.addAllowedOrigins(["https://example.test"]).catch(() => undefined);
+      expect(longRequests).toEqual([]);
+      // A state transfer has its own 20-minute limit.
+      await client
+        .captureState({
+          browserSessionId: randomUUID(),
+          controllerGeneration: "controller-1",
+          operationId: randomUUID(),
+          afterCapture: "restart",
+          objectKey: `workspaces/${randomUUID()}/browser-state/state.ogbs`,
+          dataKey: Buffer.alloc(32, 7),
+          aad: Buffer.from("aad", "utf8"),
+          upload: {
+            url: "https://state.example.test/object?signature=private",
+            requiredHeaders: { "content-type": BROWSER_STATE_ARTIFACT_CONTENT_TYPE },
+            expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          },
+        })
+        .catch(() => undefined);
+      expect(longRequests).toEqual([20 * 60_000]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a client that provisions its own controller tells its owner too", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => failure(503, "unavailable", "controller unavailable"),
+    });
+    const placement = await localPlacement();
+    placement.session.ensureBrowserControl = async () => ({
+      port: server.port!,
+      sidecarGeneration: "native-sidecar-1",
+    });
+    try {
+      const longRequests: number[] = [];
+      const { client } = await provisionBrowserControlClient(placement.session, {
+        adminToken,
+        nativeAuthority: {
+          scopeId: `workspace:attached:${randomUUID()}`,
+          scopeGeneration: "connection-1",
+        },
+        beforeLongRequest: (timeoutMs) => longRequests.push(timeoutMs),
+      });
+      await client
+        .captureState({
+          browserSessionId: randomUUID(),
+          controllerGeneration: "controller-1",
+          operationId: randomUUID(),
+          afterCapture: "restart",
+          objectKey: `workspaces/${randomUUID()}/browser-state/state.ogbs`,
+          dataKey: Buffer.alloc(32, 7),
+          aad: Buffer.from("aad", "utf8"),
+          upload: {
+            url: "https://state.example.test/object?signature=private",
+            requiredHeaders: { "content-type": BROWSER_STATE_ARTIFACT_CONTENT_TYPE },
+            expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          },
+        })
+        .catch(() => undefined);
+      expect(longRequests).toEqual([20 * 60_000]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("each controller request runs under its owner, which can refuse it", async () => {
+    let served = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        served += 1;
+        const body = (await request.json()) as { origins: string[] };
+        return success({ origins: body.origins });
+      },
+    });
+    try {
+      let tracked = 0;
+      let refuse = false;
+      const client = new BrowserControlClient(
+        {
+          resolveExposedPort: async () => ({ host: "127.0.0.1", port: server.port!, tls: false }),
+        },
+        {
+          adminToken,
+          trackRequest: async (request) => {
+            if (refuse) throw new Error("direct operation stopped");
+            tracked += 1;
+            return await request(() => undefined);
+          },
+        },
+      );
+      expect(await client.addAllowedOrigins(["https://example.test"])).toEqual([
+        "https://example.test",
+      ]);
+      expect(tracked).toBe(1);
+      expect(served).toBe(1);
+      refuse = true;
+      await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+        "direct operation stopped",
+      );
+      // A refused request never reaches the controller.
+      expect(served).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a request stopped while its endpoint lookup is pending sends nothing", async () => {
+    let served = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        served += 1;
+        const body = (await request.json()) as { origins: string[] };
+        return success({ origins: body.origins });
+      },
+    });
+    try {
+      let stopped = false;
+      const client = new BrowserControlClient(
+        {
+          resolveExposedPort: async () => {
+            // The owner stops (its deadline passes) before the lookup resolves.
+            await Bun.sleep(5);
+            stopped = true;
+            return { host: "127.0.0.1", port: server.port!, tls: false };
+          },
+        },
+        {
+          adminToken,
+          trackRequest: async (request) =>
+            await request(() => {
+              if (stopped) throw new Error("direct operation stopped");
+            }),
+        },
+      );
+      await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+        "direct operation stopped",
+      );
+      // Before: the PUT reached the controller after the request had stopped.
+      expect(served).toBe(0);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a request stopped during the curl fallback's setup starts no further writes", async () => {
+    const writes: string[] = [];
+    const commands: string[] = [];
+    let stopped = false;
+    const client = new BrowserControlClient(
+      {
+        async exec(args) {
+          commands.push(args.cmd);
+          if (args.cmd.includes("install -d")) {
+            // The owner stops while the directory is being created.
+            await Bun.sleep(5);
+            stopped = true;
+            return { exitCode: 0, output: "OPENGENI_BROWSER_CONTROL_CLIENT_OK" };
+          }
+          return { exitCode: 0, output: "" };
+        },
+        async writeFile(input) {
+          writes.push(input.path);
+          return undefined as never;
+        },
+      },
+      {
+        adminToken,
+        trackRequest: async (request) =>
+          await request(() => {
+            if (stopped) throw new Error("direct operation stopped");
+          }),
+      },
+    );
+    await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+      "direct operation stopped",
+    );
+    // Before: the request body and the curl config were still written.
+    expect(writes).toEqual([]);
+    expect(commands.filter((cmd) => cmd.includes("curl --disable"))).toEqual([]);
+  });
+
+  test("a request stopped while the curl fallback reads its result starts no further reads", async () => {
+    const commands: string[] = [];
+    let stopped = false;
+    const ok = { exitCode: 0, output: "OPENGENI_BROWSER_CONTROL_CLIENT_OK" };
+    const client = new BrowserControlClient(
+      {
+        async exec(args) {
+          if (stopped) commands.push(args.cmd);
+          const marker = /OPENGENI_BROWSER_PRIVATE_SIZE_[0-9a-f-]+/.exec(args.cmd)?.[0];
+          if (marker) {
+            // The owner stops while the result's size is being read.
+            await Bun.sleep(5);
+            stopped = true;
+            return { exitCode: 0, stdout: `${marker}1${marker}` };
+          }
+          return ok;
+        },
+        async writeFile() {
+          return undefined as never;
+        },
+      },
+      {
+        adminToken,
+        trackRequest: async (request) =>
+          await request(() => {
+            if (stopped) throw new Error("direct operation stopped");
+          }),
+      },
+    );
+    await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+      "direct operation stopped",
+    );
+    // Only the cleanup runs after the stop. Before: the chunk read went out.
+    expect(commands.filter((cmd) => !cmd.startsWith("rm "))).toEqual([]);
+  });
+
+  test("a decoder that starts after its request stopped never gets the payload", async () => {
+    const stdinWrites: string[] = [];
+    let stopped = false;
+    const client = new BrowserControlClient(
+      {
+        async exec(args) {
+          if (args.cmd.includes("base64")) {
+            // The decoder yields only after the owner stopped.
+            await Bun.sleep(5);
+            stopped = true;
+            return { sessionId: 7 };
+          }
+          return { exitCode: 0, output: "OPENGENI_BROWSER_CONTROL_CLIENT_OK" };
+        },
+        async writeStdin(args) {
+          expect(args.sessionId).toBe(7);
+          stdinWrites.push(args.chars);
+          return "";
+        },
+      },
+      {
+        adminToken,
+        trackRequest: async (request) =>
+          await request(() => {
+            if (stopped) throw new Error("direct operation stopped");
+          }),
+      },
+    );
+    await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+      "direct operation stopped",
+    );
+    // Before: the payload was still streamed to the decoder. Now it only gets
+    // filler of the same length, so its exact-byte read ends.
+    expect(stdinWrites).toHaveLength(1);
+    expect(stdinWrites[0]).toMatch(/^A+$/);
+    expect(stdinWrites[0]!.length % 4).toBe(0);
+  });
+});
+
+describe("the private file decoder in a real shell", () => {
+  const shells = ["sh", "bash"].filter((shell) => Bun.which(shell) !== null);
+
+  async function decoderDir(): Promise<string> {
+    const dir = join(process.env.TMPDIR ?? "/tmp", `opengeni-decoder-${randomUUID()}`);
+    await mkdir(dir, { recursive: true });
+    return dir;
+  }
+
+  for (const shell of shells) {
+    test(`${shell}: a full payload is decoded into the private file`, async () => {
+      const dir = await decoderDir();
+      try {
+        const path = join(dir, "token");
+        const payload = Buffer.from("secret-token\n").toString("base64");
+        const child = Bun.spawn(
+          [
+            shell,
+            "-c",
+            privateFileDecoderCommand({
+              path,
+              encodedLength: payload.length,
+              readLimitSeconds: 30,
+            }),
+          ],
+          { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+        );
+        child.stdin.write(payload);
+        await child.stdin.flush();
+        expect(await child.exited).toBe(0);
+        expect(await new Response(child.stdout).text()).toContain(
+          "OPENGENI_BROWSER_CONTROL_CLIENT_OK",
+        );
+        expect(await readFile(path, "utf8")).toBe("secret-token\n");
+        expect((await stat(path)).mode & 0o777).toBe(0o600);
+        await expect(stat(`${path}.b64`)).rejects.toThrow();
+        child.stdin.end();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    test(`${shell}: a decoder that never gets its input ends on its own`, async () => {
+      const dir = await decoderDir();
+      // An unusual length makes this decoder's reader findable by its argv.
+      const encodedLength = 4 * 7919;
+      try {
+        const path = join(dir, "token");
+        const child = Bun.spawn(
+          [shell, "-c", privateFileDecoderCommand({ path, encodedLength, readLimitSeconds: 1 })],
+          { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+        );
+        // stdin stays open and nothing is written, as when the writer stopped
+        // or its write failed.
+        const exited = await Promise.race([
+          child.exited,
+          Bun.sleep(10_000).then(() => "still waiting" as const),
+        ]);
+        // Before: the reader waited on stdin until the box stopped.
+        expect(exited).not.toBe("still waiting");
+        expect(exited).not.toBe(0);
+        expect(await new Response(child.stdout).text()).not.toContain(
+          "OPENGENI_BROWSER_CONTROL_CLIENT_OK",
+        );
+        await Bun.sleep(1_500);
+        const processes = Bun.spawnSync(["ps", "-eo", "args"]).stdout.toString();
+        expect(processes).not.toContain(`count=${encodedLength}`);
+        await expect(stat(`${path}.b64`)).rejects.toThrow();
+        child.stdin.end();
+        child.kill();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }, 20_000);
+  }
 });

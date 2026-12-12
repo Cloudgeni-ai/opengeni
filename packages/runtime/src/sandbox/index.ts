@@ -435,6 +435,7 @@ export {
   type ComputerControlFrame,
   type ComputerControlFrameMetadata,
   type ComputerFrameEvidenceMismatchReason,
+  type ControllerRequestTracker,
   type ExpectedComputerFrameEvidence,
   type ProvisionBrowserControlClientInput,
   type ProvisionBrowserControlClientResult,
@@ -609,6 +610,7 @@ export {
 export { SynchronousCommandOutcomeUnknownError } from "./synchronous-command";
 export {
   SandboxChannelAService,
+  WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS,
   ChannelAPartialMutationError,
   ChannelAValidationError,
   ChannelASymlinkPathError,
@@ -903,6 +905,8 @@ export {
   type RoutingSandboxFirstOperationPhaseObservation,
   type RoutingSandboxOperationObservation,
   type RoutingSandboxOperationObserver,
+  type RoutingSandboxProviderCallAdmission,
+  type RoutingSandboxMutationTracker,
   type RoutingSandboxCaptureWaitObserver,
   type RoutingSandboxPhaseOutcome,
   type RoutingSandboxWaitObservation,
@@ -912,6 +916,14 @@ export {
   type RoutingSandboxSessionDeps,
   type RoutingTransitionEvent,
 } from "./routing/routing-session";
+export {
+  DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS,
+  DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES,
+  DirectSandboxOperationBudget,
+  SandboxDirectOperationAbandonedError,
+  type DirectOperationAbandonReason,
+  type DirectOperationBudgetOptions,
+} from "./direct-operation-budget";
 export {
   makeActiveBackendResolver,
   ActiveBackendUnresolvableError,

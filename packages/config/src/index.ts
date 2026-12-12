@@ -2563,6 +2563,29 @@ const SettingsSchema = z.object({
   // (a liveness/reaper cadence), this bounds how long one turn waits for capacity
   // or provider creation before surfacing a clear turn.failed error.
   sandboxWarmingTimeoutMs: z.coerce.number().int().positive().default(600_000),
+  // Hard limit on one API-direct sandbox operation (Files, Git, Terminal,
+  // Browser, Computer), counted from when it starts its provider work. Past it
+  // the request answers 503 and gives up its lease holder, so a provider that
+  // stops answering can never hold a sandbox indefinitely. Above the bounded
+  // steps a direct operation runs (terminal exec at most 120 s; Browser and
+  // Computer actions at most 20 minutes). File transfers and browser state
+  // transfers extend it to their own limits. At most 2^31-1 ms (the timer
+  // limit).
+  sandboxDirectOperationDeadlineMs: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(2_147_483_647)
+    .default(1_800_000),
+  // How long consecutive provider failures must last before an API-direct
+  // operation stops on them (once there are at least 10). A shorter outage,
+  // which a terminal command's own wait is built to ride out, never stops it.
+  sandboxDirectOperationFailureWindowMs: z.coerce
+    .number()
+    .int()
+    .nonnegative()
+    .max(2_147_483_647)
+    .default(120_000),
   // Request-scoped workspace control-prefix budget: how long one HTTP-originated
   // session/workspace mutation (Send, Steer, Pause/Resume/Cancel, queue
   // move/edit/delete, composer draft, settings narrowing, quiescent tree
@@ -7760,6 +7783,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     sandboxLeaseTtlMs: optional("OPENGENI_SANDBOX_LEASE_TTL_MS"),
     sandboxLeaseWarmingTtlMs: optional("OPENGENI_SANDBOX_LEASE_WARMING_TTL_MS"),
     sandboxWarmingTimeoutMs: optional("OPENGENI_SANDBOX_WARMING_TIMEOUT_MS"),
+    sandboxDirectOperationDeadlineMs: optional("OPENGENI_SANDBOX_DIRECT_OPERATION_DEADLINE_MS"),
+    sandboxDirectOperationFailureWindowMs: optional(
+      "OPENGENI_SANDBOX_DIRECT_OPERATION_FAILURE_WINDOW_MS",
+    ),
     workspaceControlLockTimeoutMs: optional("OPENGENI_WORKSPACE_CONTROL_LOCK_TIMEOUT_MS"),
     rigSetupTimeoutMs: optional("OPENGENI_RIG_SETUP_TIMEOUT_MS"),
     rigProviderImageSnapshotTimeoutMs: optional("OPENGENI_RIG_PROVIDER_IMAGE_SNAPSHOT_TIMEOUT_MS"),
