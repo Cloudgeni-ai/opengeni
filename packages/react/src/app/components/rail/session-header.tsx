@@ -40,8 +40,8 @@ import {
   CalendarClockIcon,
   CopyIcon,
   GaugeIcon,
+  KeyRoundIcon,
   LinkIcon,
-  LockIcon,
   MoreHorizontalIcon,
   PanelRightCloseIcon,
   PanelRightOpenIcon,
@@ -143,12 +143,15 @@ const SUBSCRIPTION_RAILS: ReadonlySet<BillingClass> = new Set([
  * chat's account and model, then Share, the panel and "…". The header says
  * nothing about the chat's state: the sidebar, the conversation and the
  * composer already do. Find keeps its key and sits in "…"; the machine is
- * under the composer's + > Runs on and in the panel's Details.
+ * under the composer's + > Runs on and in the panel's Details. Clearing a
+ * saved access key is an action, so it sits in "…" too (with a key, never a
+ * lock: the lock beside the title means Only me).
  */
 export const CALM_HEADER_MENU_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
   "machine",
   "find",
   "status",
+  "accessKey",
 ]);
 
 /**
@@ -708,7 +711,7 @@ export function SessionHeader({
             aria-label="Clear access key"
             className="pointer-coarse:size-11"
           >
-            <LockIcon className="size-4" />
+            <KeyRoundIcon className="size-4" />
           </Button>
         ) : null}
         {calm ? (
@@ -955,7 +958,7 @@ export function SessionHeader({
             ) : null}
             {keyAuthRequired && inMenu("accessKey") ? (
               <DropdownMenuItem onSelect={onForgetAccessKey}>
-                <LockIcon />
+                <KeyRoundIcon />
                 Clear access key
               </DropdownMenuItem>
             ) : null}
