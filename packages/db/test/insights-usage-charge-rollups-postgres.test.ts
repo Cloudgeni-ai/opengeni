@@ -265,13 +265,16 @@ async function levelDifference(accountId: string, workspaceId: string) {
       join opengeni_private.insights_usage_dims k on k.id = c.dim_id
       where (select kept from levels)
     ), trees as (
-      select root_session_id from opengeni_private.insights_usage_root_trees
-      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid and built
+      -- Built trees, and the trees a backfill is building from the days it
+      -- has built (held_from on).
+      select root_session_id, case when built then '-infinity' else held_from end as held_from
+      from opengeni_private.insights_usage_root_trees
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid and (built or held_from is not null)
     ), pairs as (
       select 'tree' as level, to_jsonb(x) as row, 1 as side from (
         select root_session_id, 1 as calls from opengeni_private.insights_usage_root_trees
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid
-          and not (built and (select kept from levels))) x
+          and not ((built or held_from is not null) and (select kept from levels))) x
       union all
       select 'tree', to_jsonb(x), -1 from (
         select root_session_id, 1 as calls from opengeni_private.insights_usage_chat_dims
@@ -286,10 +289,11 @@ async function levelDifference(accountId: string, workspaceId: string) {
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) x
       union all
       select 'root', to_jsonb(x), -1 from (
-        select root_session_id, day, dim_id, provider, model, payer, scheduled_task_id, sum(calls)::bigint as calls,
-          sum(output)::bigint as output, sum("listMicros")::bigint as "listMicros",
-          sum(charged_micros)::bigint as charged_micros, sum(debits)::bigint as debits
-        from chats where root_session_id in (select root_session_id from trees) group by 1, 2, 3, 4, 5, 6, 7) x
+        select c.root_session_id, c.day, c.dim_id, c.provider, c.model, c.payer, c.scheduled_task_id,
+          sum(c.calls)::bigint as calls, sum(c.output)::bigint as output, sum(c."listMicros")::bigint as "listMicros",
+          sum(c.charged_micros)::bigint as charged_micros, sum(c.debits)::bigint as debits
+        from chats c join trees t on t.root_session_id = c.root_session_id and c.day >= t.held_from
+        group by 1, 2, 3, 4, 5, 6, 7) x
       union all
       select 'rank', to_jsonb(x), 1 from (
         select root_session_id, day, class_id, priced, payer, calls, "listMicros", charged_micros, debits
@@ -345,7 +349,7 @@ async function forgetDayRollups(accountId: string) {
     );
   }
   await shared.admin`update opengeni_private.insights_usage_root_trees set built = false
-    where account_id = ${accountId}::uuid`;
+    , held_from = null where account_id = ${accountId}::uuid`;
 }
 
 /**
@@ -417,6 +421,20 @@ async function workspace(): Promise<Grant> {
     operationId: crypto.randomUUID(),
   });
   return { accountId, workspaceId: grant.workspaceId!, subjectId };
+}
+
+/** A member of the grant's workspace who is not its owner. */
+async function member(grant: Grant): Promise<string> {
+  const subjectId = `user:charge-rollups-member-${crypto.randomUUID()}`;
+  const personal = crypto.randomUUID();
+  await shared.admin`insert into workspaces (id, account_id, name)
+    values (${personal}::uuid, ${grant.accountId}::uuid, 'Personal')`;
+  await shared.admin`insert into organization_memberships (account_id, subject_id, role, status, personal_workspace_id)
+    values (${grant.accountId}::uuid, ${subjectId}, 'member', 'active', ${personal}::uuid)`;
+  await shared.admin`insert into workspace_memberships (account_id, workspace_id, subject_id, role, permissions)
+    values (${grant.accountId}::uuid, ${grant.workspaceId}::uuid, ${subjectId}, 'member',
+      opengeni_private.workspace_member_role_permissions('member'))`;
+  return subjectId;
 }
 
 async function chat(grant: Grant, options: { parentSessionId?: string; private?: boolean } = {}) {
@@ -2118,6 +2136,7 @@ async function spendFuzz(seed: number): Promise<number> {
   const grant = await workspace();
   const { accountId, workspaceId, subjectId } = grant;
   const stranger = `user:charge-rollups-stranger-${crypto.randomUUID()}`;
+  const colleague = await member(grant);
   const roots = [await chat(grant), await chat(grant), await chat(grant)];
   const chats = [...roots, await chat(grant, { private: true })];
   for (let i = 0; i < 3; i++) chats.push(await chat(grant, { parentSessionId: roots[i % 2]! }));
@@ -2320,9 +2339,14 @@ async function spendFuzz(seed: number): Promise<number> {
     ) => {
       const responses: Record<string, unknown> = {};
       for (const [index, item] of plan.entries()) {
-        for (const subject of [subjectId, stranger]) {
-          responses[`${index}/${subject === subjectId ? "owner" : "stranger"}`] =
-            await withSessionRlsActorContext({ subjectId: subject }, () =>
+        for (const [viewer, subject] of [
+          ["owner", subjectId],
+          ["member", colleague],
+          ["stranger", stranger],
+        ] as const) {
+          responses[`${index}/${viewer}`] = await withSessionRlsActorContext(
+            { subjectId: subject },
+            () =>
               readInsightsUsage(reader.db, {
                 accountId,
                 workspaceId: item.scope,
@@ -2334,16 +2358,16 @@ async function spendFuzz(seed: number): Promise<number> {
                   seriesGroups: true,
                 }),
               }),
-            );
+          );
           reads += 1;
         }
       }
       return responses;
     };
-    const checkpoint = async (step: number) => {
+    const checkpoint = async (step: number, windows?: object[]) => {
       const plan: Array<{ window: object; query: object; scope: string | null }> = [];
-      for (let w = 0; w < 3; w++) {
-        const chosen = window();
+      for (let w = 0; w < (windows?.length ?? 3); w++) {
+        const chosen = windows?.[w] ?? window();
         for (const query of queries()) plan.push({ window: chosen, query, scope: workspaceId });
         plan.push({ window: chosen, query: { groupBy: "model" }, scope: null });
       }
@@ -2482,8 +2506,40 @@ async function spendFuzz(seed: number): Promise<number> {
       if (step === steps / 2) await checkpoint(step);
     }
     await checkpoint(steps);
+    // Two shared chats of one attribute set with calls of one day, provider
+    // and model, the later one recorded last; then that chat is made
+    // private. Viewers who no longer see it read the other call's time, not
+    // an earlier one (its rows lost their recording time).
+    const twins = [await chat(grant), await chat(grant)];
+    const probeAt = Math.floor((now.getTime() - 2 * DAY) / DAY) * DAY + 5 * HOUR;
+    for (const [i, sessionId] of twins.entries()) {
+      const at = new Date(probeAt + i * MINUTE);
+      const one = await call(grant, { sessionId, at, provider: "openai", model: "m-probe" });
+      made.push(one.id);
+      const [stamp] = await shared.admin<{ at: Date }[]>`
+        select recorded_at as at from model_call_facts where id = ${one.id}::uuid`;
+      ever.push({ at: at.getTime(), recorded: stamp!.at.getTime() });
+      await debit(grant, { of: one, at, micros: 11, sessionId });
+    }
     await foldAll();
-    await checkpoint(steps + 1);
+    await transitionSessionVisibility(client.db, {
+      workspaceId,
+      sessionId: twins[1]!,
+      actorSubjectId: subjectId,
+      targetVisibility: "user_private",
+      expectedAuthorityEpoch: 1,
+      operationKey: `fuzz-probe-${twins[1]}`,
+    });
+    lowered = true;
+    await foldAll();
+    const probeWindow = {
+      range: "custom" as const,
+      from: new Date(probeAt - 3 * HOUR).toISOString(),
+      to: new Date(now.getTime()).toISOString(),
+    };
+    await checkpoint(steps + 1, [{ range: "30d" }, probeWindow]);
+    await foldAll();
+    await checkpoint(steps + 2);
   } finally {
     if (zone !== "UTC") {
       await shared.admin.unsafe(
@@ -3196,12 +3252,147 @@ test("a backfill that turns the levels on marks the large trees among existing c
   }
 }, 300_000);
 
+// The trees marked when a scope's levels turn on (a backfill's first step,
+// or a fold that crosses the threshold) can hold a workspace's whole
+// history. Their backfill builds them a step's days at a time, bounded as
+// its other levels are (by max_rows), and Spend reads them per chat until
+// they are built: exact at every step. Built in one step, a busy
+// workspace's trees outgrew a step's time and array limits.
+test("the levels build large trees a step's days at a time and read exactly meanwhile", async () => {
+  await maintain();
+  const small = postgres(shared.ownerUrl, {
+    max: 1,
+    connection: { search_path: shared.schema, "opengeni.insights_usage_level_hours": "100000" },
+    onnotice: () => {},
+  });
+  try {
+    const grant = await workspace();
+    const { accountId, workspaceId, subjectId } = grant;
+    const root = await chat(grant);
+    const tree = [root];
+    for (let i = 0; i < 64; i++) tree.push(await chat(grant, { parentSessionId: root }));
+    const loose = await chat(grant);
+    const now = new Date();
+    const start = Math.floor((now.getTime() - 14 * DAY) / DAY) * DAY;
+    // Every chat of the tree has calls, on 12 days.
+    for (const [i, sessionId] of [...tree, loose, loose].entries()) {
+      const at = new Date(start + (i % 12) * DAY + (1 + (i % 20)) * HOUR);
+      const made = await call(grant, { sessionId, at, model: `m-${i % 3}` });
+      await debit(grant, { of: made, at, micros: 10 + i, sessionId });
+    }
+    // Folded below the threshold: no levels, no trees.
+    for (let calls = 0; (await maintainOnce(5_000, small)) > 0; calls++) {
+      if (calls > 10_000) throw new Error("maintenance did not finish");
+    }
+    expect((await levelState(accountId, workspaceId)).trees).toBe(0);
+    const tracked = async () =>
+      (
+        await shared.admin<{ built: boolean; held: boolean }[]>`
+          select t.built, to_jsonb(t) ->> 'held_from' is not null as held
+          from opengeni_private.insights_usage_root_trees t
+          where t.account_id = ${accountId}::uuid and t.workspace_id = ${workspaceId}::uuid
+            and t.root_session_id = ${root}::uuid`
+      )[0];
+    const read = async () => {
+      const responses: Record<string, unknown> = {};
+      for (const [index, query] of [
+        { groupBy: "model" },
+        { groupBy: "rootSession" },
+        { groupBy: "model", rootSessionId: [root] },
+        { groupBy: "project", rootSessionId: [root] },
+      ].entries()) {
+        responses[index] = await withSessionRlsActorContext({ subjectId }, () =>
+          readInsightsUsage(client.db, {
+            accountId,
+            workspaceId,
+            detailsWorkspaceIds: [workspaceId],
+            now,
+            query: InsightsUsageQuery.parse({ range: "30d", seriesGroups: true, ...query }),
+          }),
+        );
+      }
+      return responses;
+    };
+    const rawRead = async () => {
+      await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = false
+        where account_id = ${accountId}::uuid`;
+      const raw = await read();
+      await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = true
+        where account_id = ${accountId}::uuid`;
+      return raw;
+    };
+    // Steps of a few hourly rows (a day or two) until the tree is built;
+    // after each, the tree's root rollups are exact from the days built,
+    // and Spend reads exactly.
+    const build = async () => {
+      let steps = 0;
+      for (; (await tracked())?.built !== true; steps++) {
+        if (steps > 100) throw new Error("the tree was not built");
+        await maintainOnce(4);
+        if (steps === 0) expect(await tracked()).toEqual({ built: false, held: true });
+        // The other levels are whole once the backfill ends.
+        expect(
+          (await levelDifference(accountId, workspaceId)).filter(
+            (row) => row.level === "root" || row.level === "tree",
+          ),
+        ).toEqual([]);
+        expect(await read()).toEqual(await rawRead());
+      }
+      return steps;
+    };
+
+    // A backfill's first step turns the levels on (as at the release that
+    // grants the folds).
+    await forgetDayRollups(accountId);
+    await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+      set ready = false, backfilled_from = null, levels = false, levels_ready = false, levels_from = null,
+        level_hours = null
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    expect(await build()).toBeGreaterThan(3);
+    await expectRollupsExact(accountId, [workspaceId]);
+    expect(await tracked()).toEqual({ built: true, held: false });
+
+    // A fold that crosses the threshold turns them on: below it again
+    // first, then a fold with a call at the suite's threshold.
+    await forgetDayRollups(accountId);
+    await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+      set levels = false, levels_ready = false, levels_from = null, level_hours = null
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+      set ready = false, backfilled_from = null
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    for (let calls = 0; (await maintainOnce(5_000, small)) > 0; calls++) {
+      if (calls > 10_000) throw new Error("maintenance did not finish");
+    }
+    expect(await levelState(accountId, workspaceId)).toMatchObject({ ready: true, levels: false });
+    const made = await call(grant, { sessionId: tree[3]!, at: new Date(now.getTime() - 2 * HOUR) });
+    await debit(grant, { of: made, at: made.at, micros: 7, sessionId: tree[3]! });
+    await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false)`;
+    expect(await levelState(accountId, workspaceId)).toMatchObject({
+      levels: true,
+      levelsReady: false,
+    });
+    expect(await tracked()).toEqual({ built: false, held: true });
+    // A call folded mid-build reaches the days built (and Spend) exactly.
+    const late = await call(grant, { sessionId: tree[7]!, at: new Date(now.getTime() - 3 * HOUR) });
+    await debit(grant, { of: late, at: late.at, micros: 9, sessionId: tree[7]! });
+    expect(await build()).toBeGreaterThan(3);
+    await expectRollupsExact(accountId, [workspaceId]);
+    expect(await dayReader(accountId, workspaceId)).toBe(2);
+    expect(await read()).toEqual(await rawRead());
+  } finally {
+    await small.end();
+  }
+}, 600_000);
+
 // "Data through" is the latest recording time of the calls a viewer sees as
-// items. Once folded it never takes a call of a chat the viewer cannot see,
-// and is never later than the per-chat read's: a move takes the recording
-// time out of the rows it leaves (they fall back to their day's start), so
-// a chat made private, or a tree whose root was, stops counting.
-test("data through never shows a call of a chat the viewer cannot see once folded", async () => {
+// items. A move never lowers a row's recording time (as 1977 and a delete
+// do not), so once a chat is made private, or a tree whose root was, a
+// viewer who no longer sees it reads a time no earlier than the per-chat
+// read's and no later than the latest call recorded. Reset to their day's
+// start, the rows it left showed an earlier time than the per-chat read
+// when they kept other calls.
+test("data through stays between the per-chat read and the latest call once a chat is made private", async () => {
   await maintain();
   const grant = await workspace();
   const { accountId, workspaceId } = grant;
@@ -3214,7 +3405,8 @@ test("data through never shows a call of a chat the viewer cannot see once folde
   ];
   const hiding = await chat(grant);
   const at = new Date(Math.floor((Date.now() - 2 * DAY) / DAY) * DAY + 3 * HOUR);
-  // Recorded in this order, so the chat made private holds the latest call.
+  // Recorded in this order, so the chat made private holds the latest call,
+  // and the second latest is in the same rows.
   for (const sessionId of [shown, root, ...children, hiding]) {
     const made = await call(grant, { sessionId, at });
     await debit(grant, { of: made, at, micros: 10, sessionId });
@@ -3263,11 +3455,11 @@ test("data through never shows a call of a chat the viewer cannot see once folde
   await maintain();
   const hidden = await through();
   expect(hidden.raw).toBe(await recorded(children[1]!));
-  expect(hidden.rolled).toBeLessThanOrEqual(hidden.raw);
-  expect(hidden.rolled).not.toBe(await recorded(hiding));
+  expect(hidden.rolled).toBeGreaterThanOrEqual(hidden.raw);
+  expect(hidden.rolled).toBeLessThanOrEqual(await recorded(hiding));
 
   // A tree whose root is made private, with a call recorded while its chats
-  // move one fold at a time: none of the tree's calls count.
+  // move one fold at a time.
   await transitionSessionVisibility(client.db, {
     workspaceId,
     sessionId: root,
@@ -3284,10 +3476,8 @@ test("data through never shows a call of a chat the viewer cannot see once folde
   }
   const tree = await through();
   expect(tree.raw).toBe(await recorded(shown));
-  expect(tree.rolled).toBeLessThanOrEqual(tree.raw);
-  for (const sessionId of [hiding, root, ...children]) {
-    expect(tree.rolled).not.toBe(await recorded(sessionId));
-  }
+  expect(tree.rolled).toBeGreaterThanOrEqual(tree.raw);
+  expect(tree.rolled).toBeLessThanOrEqual(await recorded(children[0]!));
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 

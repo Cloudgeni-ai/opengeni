@@ -76,12 +76,14 @@
 -- consecutive failure halves the scope's batch, so a batch too large for
 -- the call's time shrinks until it fits.
 --
--- "Data through" (the latest recording time of the visible items) never
--- takes a call of a chat the viewer cannot see once folded: a fold gives
--- no recording time to the deltas of chats whose move is still queued, and
--- a move resets the recording time of the rows it takes amounts from (to
--- their day's start, a month row to its days' latest) when that time may
--- have been the moved amounts', before the amounts reach their new rows.
+-- "Data through" (the latest recording time of the visible items) is
+-- never earlier than the per-chat read's: a row's recording time is never
+-- lowered. A move leaves it on the rows its amounts leave (as 1977 and a
+-- delete do) and adds it to the rows they reach, so after a move or a
+-- delete it can be later than the per-chat read's, never later than the
+-- latest call recorded in the window. A fold gives no recording time to
+-- the deltas of chats whose move is still queued: their move adds it under
+-- the chats' current sets.
 --
 -- Every day, hour and month boundary is a UTC one whatever the session's
 -- TimeZone: a calendar interval added to a timestamptz counts in that
@@ -177,11 +179,18 @@ COMMENT ON TABLE opengeni_private.insights_usage_root_rollups IS
 -- are built from its chats' folded amounts at the end of that fold or
 -- backfill step. A tree that shrinks again stays built (its root rollups
 -- stay exact).
+-- The trees marked when a scope's levels turn on (a backfill's first step,
+-- or a fold that crosses the threshold) are built by that scope's backfill
+-- instead, one step's days at a time (held_from: its root rollups are
+-- exact from that day on, and writers keep only those days), so no step
+-- reads more than its own rows whatever the trees' size. Reads take a tree
+-- per chat until it is built.
 CREATE TABLE opengeni_private.insights_usage_root_trees (
     account_id uuid NOT NULL,
     workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
     root_session_id uuid NOT NULL,
     built boolean NOT NULL,
+    held_from timestamp with time zone,
     PRIMARY KEY (workspace_id, account_id, root_session_id)
 );
 COMMENT ON TABLE opengeni_private.insights_usage_root_trees IS
@@ -839,7 +848,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_axis_apply(a uuid, w u
       END IF;
       IF gone IS NOT NULL THEN
         -- Each month finds its row by the table's key (a lateral) and is
-        -- updated by row id alone, as the settle's month rows are.
+        -- updated by row id alone (a TID scan whatever the statistics).
         found:=ARRAY(SELECT x.ctid FROM unnest(gone) m
           CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_axis_rollups r
             WHERE r.workspace_id=w AND r.account_id=a AND r.axis=m.axis AND r.monthly AND r.start=m.start AND r.class_id=m.class_id
@@ -925,8 +934,10 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_rank_apply(a uuid, w u
 $create$::text);
 
   -- Adds root rollup deltas of one workspace to the root rollups of its
-  -- built large trees (the deltas of other roots are not kept); rows left
-  -- empty are deleted. Folds and steps only, under the scope's fold lock.
+  -- built large trees, and of trees its backfill is building for the days
+  -- it has built (the deltas of other roots and days are not kept); rows
+  -- left empty are deleted. Folds and steps only, under the scope's fold
+  -- lock.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_root_apply(a uuid, w uuid,
     deltas opengeni_private.insights_usage_root_rollups[]) RETURNS void
@@ -942,8 +953,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_root_apply(a uuid, w u
           SELECT a AS account_id,w AS workspace_id,d.root_session_id,d.day,d.dim_id,d.provider,d.model,d.payer,d.scheduled_task_id,
             max(d.recorded_at) AS recorded_at,@MSUMAS(d)@,sum(d.charged_micros)::bigint AS charged_micros,sum(d.debits)::bigint AS debits
           FROM unnest(deltas) d
-          WHERE d.root_session_id IN(SELECT t.root_session_id FROM opengeni_private.insights_usage_root_trees t
-            WHERE t.workspace_id=w AND t.account_id=a AND t.built)
+          WHERE EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees t
+            WHERE t.workspace_id=w AND t.account_id=a AND t.root_session_id=d.root_session_id
+              AND(t.built OR d.day>=t.held_from))
           GROUP BY d.root_session_id,d.day,d.dim_id,d.provider,d.model,d.payer,d.scheduled_task_id
           HAVING NOT(@MSUMZERO(d)@ AND sum(d.charged_micros)=0 AND sum(d.debits)=0) OR max(d.recorded_at) IS NOT NULL),
         applied AS(
@@ -1022,9 +1034,10 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_root_trees_grow(a uuid
 $create$::text);
 
   -- Builds the root rollups of the workspace's large trees marked since
-  -- the last build, from their recorded chats' folded amounts. Called where
-  -- every taken queue row is applied (the end of a fold or backfill step),
-  -- so the folded amounts are exactly what the other levels hold.
+  -- the last build as they reached the threshold (not the ones its backfill
+  -- builds), from their recorded chats' folded amounts. Called where every
+  -- taken queue row is applied (the end of a fold or backfill step), so the
+  -- folded amounts are exactly what the other levels hold.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_root_trees_build(a uuid, w uuid) RETURNS void
     LANGUAGE plpgsql
@@ -1035,7 +1048,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_root_trees_build(a uui
     BEGIN
       @OWNER_CHECK@
       marked:=ARRAY(SELECT t.root_session_id FROM opengeni_private.insights_usage_root_trees t
-        WHERE t.workspace_id=w AND t.account_id=a AND NOT t.built ORDER BY 1);
+        WHERE t.workspace_id=w AND t.account_id=a AND NOT t.built AND t.held_from IS NULL ORDER BY 1);
       IF cardinality(marked)=0 THEN RETURN; END IF;
       UPDATE opengeni_private.insights_usage_root_trees t SET built=true
       WHERE t.workspace_id=w AND t.account_id=a AND t.root_session_id=ANY(marked);
@@ -1184,7 +1197,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_calls_f
             IF seen>=t THEN
               -- The scope stays ready and reads its day rollups while its
               -- levels alone are backfilled; its large trees are marked now
-              -- and built below.
+              -- and built by that backfill, a step's days at a time.
               UPDATE opengeni_private.insights_usage_day_rollup_scopes s
                 SET levels=true,levels_ready=false,levels_from=NULL,level_hours=NULL
                 WHERE s.account_id=a AND s.workspace_id=w;
@@ -1192,6 +1205,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_calls_f
                 SELECT c.root_session_id FROM opengeni_private.insights_usage_chat_dims c
                 WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id IS NOT NULL
                 GROUP BY c.root_session_id HAVING count(*)>=@TREE@));
+              UPDATE opengeni_private.insights_usage_root_trees t SET held_from='infinity'
+              WHERE t.workspace_id=w AND t.account_id=a AND NOT t.built AND t.held_from IS NULL;
             ELSE
               UPDATE opengeni_private.insights_usage_day_rollup_scopes s SET level_hours=seen
                 WHERE s.account_id=a AND s.workspace_id=w;
@@ -1266,12 +1281,17 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
         -- sets that already exist (folds create them before a scope is
         -- ready, as at the release that grants these folds); the chat sets
         -- it creates itself mark their trees as they are made. The trees
-        -- are built at the end of the step.
+        -- it marks here are built by the backfill, a step's days at a time
+        -- (the steps go back from the latest day, so a tree's root rollups
+        -- are exact from its held_from on); the others at the end of the
+        -- step that marks them, from their chats.
         IF done_from IS NULL AND lv THEN
           PERFORM opengeni_insights_internal.insights_usage_root_trees_grow(a,w,ARRAY(
             SELECT c.root_session_id FROM opengeni_private.insights_usage_chat_dims c
             WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id IS NOT NULL
             GROUP BY c.root_session_id HAVING count(*)>=@TREE@));
+          UPDATE opengeni_private.insights_usage_root_trees t SET held_from='infinity'
+          WHERE t.workspace_id=w AND t.account_id=a AND NOT t.built AND t.held_from IS NULL;
         END IF;
       END IF;
       hi:=coalesce(done_from,'infinity');
@@ -1401,22 +1421,40 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
               FROM opengeni_private.insights_usage_root_ranks r WHERE r.workspace_id=w AND r.account_id=a AND r.day>=lo AND r.day<hi) x
           GROUP BY x.day,x.root,x.class_id,x.priced,x.payer
           HAVING sum(x.calls)<>0 OR sum(x."listMicros")<>0 OR sum(x.charged_micros)<>0 OR sum(x.debits)<>0));
+        -- The root rollups of [lo,hi): of the built trees, and of the trees
+        -- this backfill builds whose rows are exact from hi on (they keep
+        -- the days from lo on now, and are built once lo is the start).
+        UPDATE opengeni_private.insights_usage_root_trees b SET held_from=lo
+          WHERE b.workspace_id=w AND b.account_id=a AND NOT b.built AND b.held_from<=hi;
         PERFORM opengeni_insights_internal.insights_usage_root_apply(a,w,ARRAY(
           SELECT ROW(a,w,x.root_session_id,x.day,x.dim_id,x.provider,x.model,x.payer,x.scheduled_task_id,max(x.recorded_at),
               @MSUM(x)@,sum(x.charged_micros)::bigint,sum(x.debits)::bigint)::opengeni_private.insights_usage_root_rollups
           FROM(SELECT t.root_session_id,t.day,t.dim_id,t.provider,t.model,t.payer,t.scheduled_task_id,t.recorded_at,
                 NULL::timestamptz AS held,@MCOLS(t)@,t.charged_micros,t.debits FROM unnest(target) t
               WHERE t.root_session_id IN(SELECT b.root_session_id FROM opengeni_private.insights_usage_root_trees b
-                WHERE b.workspace_id=w AND b.account_id=a AND b.built)
+                WHERE b.workspace_id=w AND b.account_id=a AND(b.built OR b.held_from<=hi))
             UNION ALL SELECT r.root_session_id,r.day,r.dim_id,r.provider,r.model,r.payer,r.scheduled_task_id,NULL,r.recorded_at,
                 @MNEG(r)@,-r.charged_micros,-r.debits
               FROM opengeni_private.insights_usage_root_trees b CROSS JOIN LATERAL(SELECT r.*
                 FROM opengeni_private.insights_usage_root_rollups r WHERE r.workspace_id=w AND r.account_id=a
                   AND r.root_session_id=b.root_session_id AND r.day>=lo AND r.day<hi OFFSET 0) r
-              WHERE b.workspace_id=w AND b.account_id=a AND b.built) x
+              WHERE b.workspace_id=w AND b.account_id=a AND(b.built OR b.held_from<=hi)) x
           GROUP BY x.root_session_id,x.day,x.dim_id,x.provider,x.model,x.payer,x.scheduled_task_id
           HAVING NOT(@MSUMZERO(x)@ AND sum(x.charged_micros)=0 AND sum(x.debits)=0)
             OR max(x.recorded_at)>coalesce(max(x.held),'-infinity')));
+        -- At the start, they are built. One the backfill could not reach
+        -- (exact only from after hi, which no step marks) is built from its
+        -- chats instead.
+        IF lo='-infinity' THEN
+          DELETE FROM opengeni_private.insights_usage_root_rollups r
+            WHERE r.ctid=ANY(ARRAY(SELECT x.ctid FROM opengeni_private.insights_usage_root_trees b
+              CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_root_rollups r WHERE r.workspace_id=w
+                AND r.account_id=a AND r.root_session_id=b.root_session_id OFFSET 0) x
+              WHERE b.workspace_id=w AND b.account_id=a AND NOT b.built AND b.held_from>'-infinity'));
+          UPDATE opengeni_private.insights_usage_root_trees b
+            SET built=(b.held_from='-infinity'),held_from=NULL
+            WHERE b.workspace_id=w AND b.account_id=a AND NOT b.built AND b.held_from IS NOT NULL;
+        END IF;
         PERFORM opengeni_insights_internal.insights_usage_root_trees_build(a,w);
       END IF;
       IF only_levels THEN
@@ -1431,81 +1469,6 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
       END IF;
       IF NOT FOUND THEN RAISE EXCEPTION 'Insights day rollup scope changed during a backfill step' USING ERRCODE='40001'; END IF;
       RETURN lo;
-    END
-    $fn$;
-$create$::text);
-
-  -- After a move took amounts out of some rows (moved: their keys per
-  -- recorded root, with the latest recording time moved), the rows whose
-  -- recording time may have been the moved amounts' (no later than it) fall
-  -- back to their day's start, and the month rows of those axis rows to
-  -- their days' latest, so "data through" no longer shows a call that left
-  -- them. Called before the move's apply, which raises a row the amounts
-  -- reach (also when it is the row they left) to their recording time.
-  -- Folds only, under the scope's fold lock.
-  bodies := bodies || ($create$
-CREATE FUNCTION opengeni_insights_internal.insights_usage_day_settle(a uuid, w uuid,
-    moved opengeni_private.insights_usage_root_rollups[]) RETURNS void
-    LANGUAGE plpgsql
-    SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
-    SET jit TO 'off'
-    AS $fn$
-    DECLARE axes opengeni_private.insights_usage_axis_rollups[];found tid[];
-    BEGIN
-      @OWNER_CHECK@
-      IF moved IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(moved) m WHERE m.recorded_at IS NOT NULL) THEN RETURN; END IF;
-      -- Each moved key finds its own rows by the table's key (a lateral),
-      -- and they are updated by row id alone (a TID scan, as the applies
-      -- delete emptied rows): no plan joins the workspace's rows against
-      -- the moved keys or reads them for the workspace's key, whatever the
-      -- statistics. The rows were found in this call, under the scope's
-      -- fold lock, so no other writer changes them in between.
-      found:=ARRAY(SELECT x.ctid FROM(SELECT m.day,m.dim_id,m.provider,m.model,m.payer,m.scheduled_task_id,max(m.recorded_at) AS mx
-          FROM unnest(moved) m WHERE m.recorded_at IS NOT NULL GROUP BY 1,2,3,4,5,6) m
-        CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_day_rollups r
-          WHERE r.account_id=a AND r.workspace_id=w AND r.day=m.day AND r.dim_id=m.dim_id AND r.provider IS NOT DISTINCT FROM m.provider
-            AND r.model IS NOT DISTINCT FROM m.model AND r.payer=m.payer AND r.scheduled_task_id IS NOT DISTINCT FROM m.scheduled_task_id
-            AND r.recorded_at>r.day AND r.recorded_at<=m.mx OFFSET 0) x);
-      UPDATE opengeni_private.insights_usage_day_rollups r SET recorded_at=r.day
-      WHERE r.ctid=ANY(found) AND r.recorded_at>r.day;
-      IF NOT opengeni_insights_internal.insights_usage_day_levels(a,w) THEN RETURN; END IF;
-      found:=ARRAY(SELECT x.ctid FROM(SELECT m.root_session_id,m.day,m.dim_id,m.provider,m.model,m.payer,m.scheduled_task_id,
-            max(m.recorded_at) AS mx
-          FROM unnest(moved) m WHERE m.recorded_at IS NOT NULL AND m.root_session_id IS NOT NULL GROUP BY 1,2,3,4,5,6,7) m
-        CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_root_rollups r
-          WHERE r.workspace_id=w AND r.account_id=a AND r.root_session_id=m.root_session_id AND r.day=m.day AND r.dim_id=m.dim_id
-            AND r.provider IS NOT DISTINCT FROM m.provider AND r.model IS NOT DISTINCT FROM m.model AND r.payer=m.payer
-            AND r.scheduled_task_id IS NOT DISTINCT FROM m.scheduled_task_id AND r.recorded_at>r.day AND r.recorded_at<=m.mx
-          OFFSET 0) x);
-      UPDATE opengeni_private.insights_usage_root_rollups r SET recorded_at=r.day
-      WHERE r.ctid=ANY(found) AND r.recorded_at>r.day;
-      axes:=ARRAY(SELECT ROW(a,w,x.axis,false,x.day,x.class_id,x.priced,x.payer,x.provider,x.model,x.value_id,x.value_text,
-          max(x.recorded_at),@MZERO()@,0::bigint,0::bigint)::opengeni_private.insights_usage_axis_rollups
-        FROM(SELECT @AXES(m)@ FROM unnest(moved) m JOIN opengeni_private.insights_usage_dims k ON k.id=m.dim_id
-          CROSS JOIN @AXISN()@ WHERE m.recorded_at IS NOT NULL) x
-        GROUP BY x.axis,x.day,x.class_id,x.priced,x.payer,x.provider,x.model,x.value_id,x.value_text);
-      found:=ARRAY(SELECT x.ctid FROM unnest(axes) m
-        CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_axis_rollups r
-          WHERE r.workspace_id=w AND r.account_id=a AND r.axis=m.axis AND NOT r.monthly AND r.start=m.start AND r.class_id=m.class_id
-            AND r.priced=m.priced AND r.payer=m.payer AND r.provider IS NOT DISTINCT FROM m.provider
-            AND r.model IS NOT DISTINCT FROM m.model AND r.value_id IS NOT DISTINCT FROM m.value_id
-            AND r.value_text IS NOT DISTINCT FROM m.value_text AND r.recorded_at>r.start AND r.recorded_at<=m.recorded_at OFFSET 0) x);
-      UPDATE opengeni_private.insights_usage_axis_rollups r SET recorded_at=r.start
-      WHERE r.ctid=ANY(found) AND NOT r.monthly AND r.recorded_at>r.start;
-      found:=ARRAY(SELECT x.ctid FROM(SELECT m.axis,@MONTH(m.start)@ AS start,m.class_id,m.priced,m.payer,m.provider,m.model,
-            m.value_id,m.value_text,max(m.recorded_at) AS mx FROM unnest(axes) m GROUP BY 1,2,3,4,5,6,7,8,9) m
-        CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_axis_rollups r
-          WHERE r.workspace_id=w AND r.account_id=a AND r.axis=m.axis AND r.monthly AND r.start=m.start AND r.class_id=m.class_id
-            AND r.priced=m.priced AND r.payer=m.payer AND r.provider IS NOT DISTINCT FROM m.provider
-            AND r.model IS NOT DISTINCT FROM m.model AND r.value_id IS NOT DISTINCT FROM m.value_id
-            AND r.value_text IS NOT DISTINCT FROM m.value_text AND r.recorded_at<=m.mx OFFSET 0) x);
-      UPDATE opengeni_private.insights_usage_axis_rollups r SET recorded_at=(
-          SELECT max(d.recorded_at) FROM opengeni_private.insights_usage_axis_rollups d
-          WHERE d.account_id=a AND d.workspace_id=w AND d.axis=r.axis AND NOT d.monthly AND d.class_id=r.class_id
-            AND d.start>=r.start AND d.start<@NEXTMONTH(r.start)@ AND d.priced=r.priced AND d.payer=r.payer
-            AND d.provider IS NOT DISTINCT FROM r.provider AND d.model IS NOT DISTINCT FROM r.model
-            AND d.value_id IS NOT DISTINCT FROM r.value_id AND d.value_text IS NOT DISTINCT FROM r.value_text)
-      WHERE r.ctid=ANY(found) AND r.monthly;
     END
     $fn$;
 $create$::text);
@@ -1531,7 +1494,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
     DECLARE bound bigint;n integer;taken bigint[];differing bigint;lim integer:=greatest(max_rows,1);
       chats opengeni_private.insights_usage_day_move[];sets opengeni_private.insights_usage_day_move[];
       chat_ids uuid[];rr record;
-      applied opengeni_private.insights_usage_root_rollups[];settled opengeni_private.insights_usage_root_rollups[];
+      applied opengeni_private.insights_usage_root_rollups[];
     BEGIN
       @OWNER_CHECK@
       SELECT max(q.id) INTO bound FROM(SELECT x.id FROM opengeni_private.insights_usage_attr_changes x
@@ -1612,14 +1575,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
             GROUP BY x.sign,x.root,x.day,x.dim,x.provider,x.model,x.payer,x.scheduled_task_id)
         SELECT ARRAY(SELECT ROW(a,w,g.root,g.day,g.dim,g.provider,g.model,g.payer,g.scheduled_task_id,
               CASE WHEN g.sign>0 THEN g.recorded_at END,@MCOLS(g)@,g.charged_micros,g.debits)::opengeni_private.insights_usage_root_rollups
-            FROM g),
-          ARRAY(SELECT ROW(a,w,g.root,g.day,g.dim,g.provider,g.model,g.payer,g.scheduled_task_id,g.recorded_at,@MCOLS(g)@,
-              g.charged_micros,g.debits)::opengeni_private.insights_usage_root_rollups FROM g WHERE g.sign<0 AND g.recorded_at IS NOT NULL)
-        INTO applied,settled;
-        -- Settled first: a row the amounts leave and the row they reach can
-        -- be one (an axis row keyed by a value the move keeps), and the
-        -- apply then raises its recording time back to the moved calls'.
-        PERFORM opengeni_insights_internal.insights_usage_day_settle(a,w,settled);
+            FROM g)
+        INTO applied;
         PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,applied);
         UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=d.id,root_session_id=m.to_root
         FROM unnest(chats) m CROSS JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
@@ -1634,9 +1591,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
         -- key by root, its moving sets picked from them by array position)
         -- and its chats once, by its root: never a pass of a root's rows per
         -- set (the key's day precedes its set), nor of the workspace's rows,
-        -- whatever the statistics. The signed deltas are taken from the rows
-        -- before the settle resets their recording times, so the rows they
-        -- reach keep the moved calls' latest time.
+        -- whatever the statistics.
         WITH r AS MATERIALIZED(SELECT m.from_root AS root,array_agg(m.from_dim ORDER BY m.from_dim) AS froms,
               array_agg(d.id ORDER BY m.from_dim) AS tos
             FROM unnest(sets) m CROSS JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
@@ -1649,13 +1604,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
         SELECT ARRAY(SELECT ROW(a,w,s.root_session_id,s.day,v.dim,s.provider,s.model,s.payer,s.scheduled_task_id,
               CASE WHEN v.sign>0 THEN s.recorded_at END,@MSIGNROW(s)@,v.sign*s.charged_micros,v.sign*s.debits)
               ::opengeni_private.insights_usage_root_rollups
-            FROM src s CROSS JOIN LATERAL(VALUES(-1::bigint,s.dim_id),(1::bigint,s.to_dim)) v(sign,dim)),
-          ARRAY(SELECT ROW(a,w,s.root_session_id,s.day,s.dim_id,s.provider,s.model,s.payer,s.scheduled_task_id,s.recorded_at,
-              @MCOLS(s)@,s.charged_micros,s.debits)::opengeni_private.insights_usage_root_rollups
-            FROM src s WHERE s.recorded_at IS NOT NULL)
-        INTO applied,settled;
-        -- Settled before the apply, as for chats.
-        PERFORM opengeni_insights_internal.insights_usage_day_settle(a,w,settled);
+            FROM src s CROSS JOIN LATERAL(VALUES(-1::bigint,s.dim_id),(1::bigint,s.to_dim)) v(sign,dim))
+        INTO applied;
         PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,applied);
         FOR rr IN SELECT m.from_root AS root,array_agg(m.from_dim ORDER BY m.from_dim) AS froms,
             array_agg(d.id ORDER BY m.from_dim) AS tos
@@ -2632,7 +2582,6 @@ REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_chat_sets_of(uu
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_level_due(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_reader(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_axis_apply(uuid, uuid, opengeni_private.insights_usage_axis_rollups[]) FROM PUBLIC;
-REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_settle(uuid, uuid, opengeni_private.insights_usage_root_rollups[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_classify(uuid, uuid, bigint[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_root_parts(uuid, uuid, uuid[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_apply_levels(uuid, uuid, opengeni_private.insights_usage_day_rollups[]) FROM PUBLIC;
