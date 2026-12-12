@@ -6,6 +6,19 @@
 /** Extra seconds a stdin read gets on top of its caller's own wait. */
 export const BOUNDED_STDIN_READ_MARGIN_SECONDS = 60;
 
+/**
+ * A fresh staging directory for one transfer to `targetPath`: a short random
+ * name in the target's own directory. The name never includes the target's
+ * basename, so a target whose name is near the filesystem's component limit
+ * still stages.
+ */
+export function stdinStagingDirectory(targetPath: string): string {
+  const slash = targetPath.lastIndexOf("/");
+  const name = `.opengeni-stdin-${crypto.randomUUID()}`;
+  if (slash < 0) return name;
+  return `${targetPath.slice(0, slash)}/${name}`;
+}
+
 /** Read limit for a payload the caller delivers with its first stdin write:
  * the caller's wait plus a margin, plus one second per 64 KiB so a large
  * payload copied byte by byte still finishes. */

@@ -4220,6 +4220,35 @@ describe("the private file decoder in a real shell", () => {
   }
 
   for (const shell of shells) {
+    test(`${shell}: a target whose name is near the 255-byte limit still decodes`, async () => {
+      const dir = await decoderDir();
+      try {
+        // Before: staging appended a 41-byte suffix to this name, past the limit.
+        const path = join(dir, "t".repeat(215));
+        const payload = Buffer.from("secret-token\n").toString("base64");
+        const child = Bun.spawn(
+          [
+            shell,
+            "-c",
+            privateFileDecoderCommand({
+              path,
+              encodedLength: payload.length,
+              readLimitSeconds: 30,
+            }),
+          ],
+          { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+        );
+        child.stdin.write(payload);
+        await child.stdin.flush();
+        expect(await child.exited).toBe(0);
+        expect(await readFile(path, "utf8")).toBe("secret-token\n");
+        expect(await readdir(dir)).toEqual(["t".repeat(215)]);
+        child.stdin.end();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
     test(`${shell}: a neighbouring <path>.b64 file is never staged into or removed`, async () => {
       const dir = await decoderDir();
       try {

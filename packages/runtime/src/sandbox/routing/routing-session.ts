@@ -102,7 +102,11 @@ import {
   type RemoteOperationObservation,
 } from "../op-correlation";
 import { withSandboxProviderOperation } from "../provider-operation-gate";
-import { boundedStdinReadLimitSeconds, boundedStdinReadToFile } from "../bounded-stdin-read";
+import {
+  boundedStdinReadLimitSeconds,
+  boundedStdinReadToFile,
+  stdinStagingDirectory,
+} from "../bounded-stdin-read";
 import { isCallerPathRejection, isReadOnlyPathProbeMiss } from "../operation-purpose";
 import {
   clearSecretFilesCommand,
@@ -4007,7 +4011,7 @@ async function streamSecretFile(
   const temporary = `${file.path}.partial-${crypto.randomUUID()}`;
   // A fresh directory per transfer: staging never writes into or removes
   // anything it did not create.
-  const staging = `${temporary}.stdin`;
+  const staging = stdinStagingDirectory(file.path);
   const read = boundedStdinReadToFile({
     directory: staging,
     length: payload.length,
@@ -4124,7 +4128,7 @@ async function streamPlacementPrivateFile(
   const payload = Buffer.from(bytes).toString("base64");
   // A fresh directory per transfer: staging never writes into or removes
   // anything it did not create (for example a neighbouring `<path>.b64`).
-  const staging = `${input.path}.${crypto.randomUUID()}.stdin`;
+  const staging = stdinStagingDirectory(input.path);
   const read = boundedStdinReadToFile({
     directory: staging,
     length: payload.length,

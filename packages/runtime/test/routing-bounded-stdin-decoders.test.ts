@@ -141,6 +141,36 @@ describe("routing-session stdin decoders when writeStdin fails", () => {
       "__OPENGENI_PLACEMENT_PRIVATE_WRITE_OK__",
     );
   }, 30_000);
+
+  test("a placement-private file whose name is near the 255-byte limit still stages", async () => {
+    const { backend, spawned } = failingStdinBackend("exec");
+    // Before: staging appended a 41-byte suffix to this name, past the limit.
+    const path = `${placementRoot}/${"g".repeat(215)}`;
+    const content = "signed-url-is-private";
+    await expect(
+      routingFor(backend, "docker").writePlacementPrivate({
+        path,
+        content,
+        createParents: true,
+      }),
+    ).rejects.toThrow("provider writeStdin failed");
+    expect(spawned).toHaveLength(1);
+    // Deliver the payload the provider's write would have carried.
+    const decoder = spawned[0]!;
+    const stdin = decoder.stdin as import("bun").FileSink;
+    stdin.write(Buffer.from(content).toString("base64"));
+    await stdin.flush();
+    expect(await exitWithin(decoder, 20_000)).toBe(0);
+    expect(await new Response(decoder.stdout as ReadableStream).text()).toContain(
+      "__OPENGENI_PLACEMENT_PRIVATE_WRITE_OK__",
+    );
+    expect(readFileSync(path, "utf8")).toBe(content);
+    // The staging directory is gone.
+    expect(
+      readdirSync(placementRoot).filter((name) => name.startsWith(".opengeni-stdin-")),
+    ).toEqual([]);
+    stdin.end();
+  }, 30_000);
 });
 
 describe("bounded stdin read in a real shell", () => {

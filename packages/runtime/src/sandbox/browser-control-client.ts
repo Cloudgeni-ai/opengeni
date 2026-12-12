@@ -119,7 +119,7 @@ import {
   type EnsureBrowserControlServerResult,
 } from "./browser-control-server";
 import { parseExecResponseBanner } from "./exec-banner";
-import { boundedStdinReadToFile } from "./bounded-stdin-read";
+import { boundedStdinReadToFile, stdinStagingDirectory } from "./bounded-stdin-read";
 import { controllerStreamRequest, parseControllerStreamResponse } from "./browser-control-stream";
 import type { BrowserControlHttpCall, BrowserControlHttpOutcome } from "./browser-control-http";
 import {
@@ -4267,7 +4267,7 @@ export function privateFileDecoderCommand(input: {
   const target = shellQuote(input.path);
   // A fresh directory per transfer: staging never writes into or removes
   // anything it did not create.
-  const staging = `${input.path}.${crypto.randomUUID()}.stdin`;
+  const staging = stdinStagingDirectory(input.path);
   const read = boundedStdinReadToFile({
     directory: staging,
     length: positiveSafeInteger(input.encodedLength, "encoded length"),
