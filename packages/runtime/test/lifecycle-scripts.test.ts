@@ -2624,9 +2624,14 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       const home = join(root, "home");
       mkdirSync(home, { recursive: true });
       const base = { HOME: home, PATH: `${bin}:${process.env.PATH}` };
+      // The sign-in directory and login-shell profile stay inside this test's root.
+      const azLogin = azureCliLoginCommand({
+        configDirectory: join(root, "azure-cli"),
+        profileDirectory: join(root, "profile.d"),
+      });
 
       // SP creds, NO subscription id: must exit 0 (az login passes --allow-no-subscriptions)
-      const noSub = runScript(azureCliLoginCommand(), {
+      const noSub = runScript(azLogin, {
         ...base,
         ARM_CLIENT_ID: "cid",
         ARM_CLIENT_SECRET: "sec",
@@ -2635,7 +2640,7 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       expect(noSub.status).toBe(0);
 
       // with subscription id: still 0
-      const withSub = runScript(azureCliLoginCommand(), {
+      const withSub = runScript(azLogin, {
         ...base,
         ARM_CLIENT_ID: "cid",
         ARM_CLIENT_SECRET: "sec",
@@ -2645,7 +2650,7 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       expect(withSub.status).toBe(0);
 
       // no creds at all: no-op, exit 0
-      expect(runScript(azureCliLoginCommand(), base).status).toBe(0);
+      expect(runScript(azLogin, base).status).toBe(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

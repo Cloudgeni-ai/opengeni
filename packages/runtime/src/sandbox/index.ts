@@ -531,6 +531,17 @@ export {
   type CodemodeTokenOwner,
 } from "./codemode-token";
 
+// The Azure CLI sign-in of the `azure` preparation profile lives outside the
+// workspace; the agent's commands select it off-manifest.
+export {
+  SANDBOX_AZURE_CLI_CONFIG_DIR,
+  azureCliConfigEnvironmentLine,
+  azureCliLoginCommand,
+  withAzureCliConfigClient,
+  withAzureCliConfigEnvironment,
+  withAzureCliConfigSession,
+} from "./azure-cli-config";
+
 // Platform credential files (Git tokens, Codemode bearer) live outside the
 // workspace; commands on older boxes select that directory off-manifest.
 export {

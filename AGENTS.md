@@ -751,7 +751,7 @@ selected independently: explicit Sandbox Environment base images are disabled, a
 images optimize cold create without replacing the deployment-owned logical base.
 See `docs/capabilities.md`, `docs/skills-lifecycle.md`, and `docs/rigs.md`.
 
-When the `azure` sandbox preparation profile is enabled and ARM/AZURE service-principal variables are allowed into the sandbox, the worker pre-authenticates normal Azure CLI inside the sandbox with `az login --service-principal` before the agent starts. There is no custom `opengeni-azure-login` helper.
+When the `azure` sandbox preparation profile is enabled and ARM/AZURE service-principal variables are allowed into the sandbox, the worker pre-authenticates normal Azure CLI inside the sandbox with `az login --service-principal` before the agent starts. There is no custom `opengeni-azure-login` helper. That sign-in (the Azure CLI's plain-text service principal secret and token cache) is kept outside the workspace, in `/tmp/opengeni-azure-cli` on the box (`packages/runtime/src/sandbox/azure-cli-config.ts`): a managed sandbox's HOME is its workspace, so the CLI's default `$HOME/.azure` would be saved in every workspace archive and restored into later boxes. `AZURE_CONFIG_DIR` is not a manifest variable (a live box rejects a changed manifest environment); the hook sets it for itself, each agent command selects the directory when the hook created it on that box, and an already set `AZURE_CONFIG_DIR` outside the workspace wins (one inside it is refused). Never sign the platform's service principal in under `$HOME`, and never run or select any of this on a Connected Machine.
 
 Sandbox preparation is controlled by:
 

@@ -1,0 +1,508 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import {
+  SANDBOX_AZURE_CLI_CONFIG_DIR,
+  azureCliConfigEnvironmentLine,
+  azureCliLoginCommand,
+  withAzureCliConfigClient,
+  withAzureCliConfigEnvironment,
+  withAzureCliConfigSession,
+} from "../src/sandbox/azure-cli-config";
+import {
+  RoutingSandboxSession,
+  withCodemodeTokenSession,
+  type ActivePointer,
+  type RoutableBackendSession,
+} from "../src/sandbox";
+import { isolatedGitEnvironment } from "./isolated-git-home-fixture";
+
+// Every script here runs on the host against an isolated temporary HOME and a
+// stub `az`: no real Azure CLI, no real sign-in, nothing outside `root`.
+
+const CLIENT_ID = "00000000-0000-4000-8000-000000000001";
+const TENANT_ID = "00000000-0000-4000-8000-000000000002";
+const FAKE_SECRET = "fake-secret-for-tests";
+
+describe("Azure CLI sign-in directory", () => {
+  let root: string;
+  let workspace: string;
+  let configDirectory: string;
+  let profileDirectory: string;
+  let azLog: string;
+  let bin: string;
+
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "opengeni-azure-cli-")));
+    // A managed sandbox's HOME is its workspace.
+    workspace = join(root, "workspace");
+    configDirectory = join(root, "box-tmp", "opengeni-azure-cli");
+    profileDirectory = join(root, "profile.d");
+    azLog = join(root, "az.log");
+    bin = join(root, "bin");
+    for (const directory of [workspace, join(root, "box-tmp"), profileDirectory, bin]) {
+      mkdirSync(directory, { recursive: true });
+    }
+    // A stand-in for the Azure CLI: records each call with the directory it
+    // was pointed at, keeps "signed in" as a file in that directory (as the
+    // real CLI does), and writes a fake secret store on login.
+    writeFileSync(
+      join(bin, "az"),
+      [
+        "#!/bin/sh",
+        'dir="${AZURE_CONFIG_DIR:-$HOME/.azure}"',
+        'printf \'%s|%s %s\\n\' "$dir" "$1" "$2" >> "$AZ_LOG"',
+        'case "$1 $2" in',
+        '  "account show") [ -f "$dir/azureProfile.json" ] ;;',
+        '  "login --service-principal")',
+        '    mkdir -p "$dir"',
+        "    printf '{}' > \"$dir/azureProfile.json\"",
+        '    printf \'%s\' "$*" > "$dir/service_principal_entries.json" ;;',
+        "  *) exit 0 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function environment(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+    return isolatedGitEnvironment({
+      HOME: workspace,
+      PATH: `${bin}:${process.env.PATH}`,
+      AZ_LOG: azLog,
+      AZURE_CONFIG_DIR: undefined,
+      AZURE_CLIENT_ID: undefined,
+      AZURE_CLIENT_SECRET: undefined,
+      AZURE_TENANT_ID: undefined,
+      AZURE_SUBSCRIPTION_ID: undefined,
+      ARM_CLIENT_ID: CLIENT_ID,
+      ARM_CLIENT_SECRET: FAKE_SECRET,
+      ARM_TENANT_ID: TENANT_ID,
+      ARM_SUBSCRIPTION_ID: undefined,
+      ...overrides,
+    });
+  }
+
+  function run(
+    script: string,
+    options: { cwd?: string; env?: Record<string, string | undefined> } = {},
+  ): { status: number; output: string } {
+    const child = Bun.spawnSync(["sh", "-c", script], {
+      cwd: options.cwd ?? workspace,
+      env: environment(options.env),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return {
+      status: child.exitCode,
+      output: `${child.stdout.toString()}${child.stderr.toString()}`,
+    };
+  }
+
+  function loginCommand(): string {
+    return azureCliLoginCommand({ configDirectory, profileDirectory });
+  }
+
+  function azCalls(): string[] {
+    return existsSync(azLog) ? readFileSync(azLog, "utf8").trim().split("\n") : [];
+  }
+
+  /** The sign-in an earlier release left in the workspace. */
+  function writeLegacySignIn(clientId = CLIENT_ID): string {
+    const legacy = join(workspace, ".azure");
+    mkdirSync(join(legacy, "cliextensions", "mine"), { recursive: true });
+    writeFileSync(
+      join(legacy, "service_principal_entries.json"),
+      JSON.stringify([{ client_id: clientId, tenant: TENANT_ID, client_secret: FAKE_SECRET }]),
+    );
+    writeFileSync(join(legacy, "msal_token_cache.json"), '{"AccessToken":{}}');
+    writeFileSync(join(legacy, "msal_http_cache.bin"), "cache");
+    writeFileSync(join(legacy, "azureProfile.json"), '{"subscriptions":[]}');
+    writeFileSync(join(legacy, "config"), "[defaults]\nlocation = westeurope\n");
+    writeFileSync(join(legacy, "cliextensions", "mine", "extension.py"), "# mine\n");
+    writeFileSync(join(legacy, "notes.txt"), "kept\n");
+    return legacy;
+  }
+
+  test("the default directory is on the box, outside the workspace", () => {
+    expect(SANDBOX_AZURE_CLI_CONFIG_DIR).toBe("/tmp/opengeni-azure-cli");
+    expect(azureCliLoginCommand()).toContain("azure_config_dir='/tmp/opengeni-azure-cli'");
+    expect(azureCliLoginCommand()).toContain("/etc/profile.d/opengeni-azure-cli.sh");
+    expect(() => azureCliLoginCommand({ configDirectory: "relative" })).toThrow("absolute");
+    expect(() => azureCliConfigEnvironmentLine("/")).toThrow("root");
+  });
+
+  test("signs in under a private directory and writes nothing into the workspace", () => {
+    const result = run(loginCommand());
+    expect(result).toEqual({ status: 0, output: "" });
+    expect(azCalls()).toEqual([`${configDirectory}|login --service-principal`]);
+    expect(statSync(configDirectory).mode & 0o777).toBe(0o700);
+    expect(existsSync(join(configDirectory, "service_principal_entries.json"))).toBe(true);
+    expect(existsSync(join(workspace, ".azure"))).toBe(false);
+    // The marker names the sign-in without holding the secret.
+    const marker = readFileSync(join(configDirectory, "opengeni-sign-in"), "utf8");
+    expect(marker).toMatch(/^[0-9a-f]{64}\n$/u);
+    expect(marker).not.toContain(FAKE_SECRET);
+    expect(statSync(join(configDirectory, "opengeni-sign-in")).mode & 0o077).toBe(0);
+  });
+
+  test("a second turn on the same box does not sign in again", () => {
+    expect(run(loginCommand()).status).toBe(0);
+    writeFileSync(azLog, "");
+    expect(run(loginCommand()).status).toBe(0);
+    expect(azCalls()).toEqual([`${configDirectory}|account show`]);
+  });
+
+  test("a replaced box starts without the directory and signs in again", () => {
+    expect(run(loginCommand()).status).toBe(0);
+    // Only the workspace survives a restore; the box's own disk does not.
+    rmSync(configDirectory, { recursive: true });
+    writeFileSync(azLog, "");
+    expect(run(loginCommand()).status).toBe(0);
+    expect(azCalls()).toEqual([`${configDirectory}|login --service-principal`]);
+  });
+
+  test("a rotated secret signs in again on a box that was already signed in", () => {
+    expect(run(loginCommand()).status).toBe(0);
+    writeFileSync(azLog, "");
+    expect(run(loginCommand(), { env: { ARM_CLIENT_SECRET: "rotated-fake-secret" } }).status).toBe(
+      0,
+    );
+    expect(azCalls()).toEqual([`${configDirectory}|login --service-principal`]);
+    expect(readFileSync(join(configDirectory, "service_principal_entries.json"), "utf8")).toContain(
+      "rotated-fake-secret",
+    );
+  });
+
+  test("selects the subscription in the same directory", () => {
+    expect(run(loginCommand(), { env: { ARM_SUBSCRIPTION_ID: "sub" } }).status).toBe(0);
+    expect(azCalls().at(-1)).toBe(`${configDirectory}|account set`);
+  });
+
+  test("refuses a directory someone else placed there", () => {
+    const elsewhere = join(root, "elsewhere");
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, configDirectory);
+    const result = run(loginCommand());
+    expect(result.status).toBe(1);
+    expect(result.output).toContain("is not a directory owned by this user");
+    expect(azCalls()).toEqual([]);
+    expect(existsSync(join(elsewhere, "service_principal_entries.json"))).toBe(false);
+  });
+
+  test("an explicit AZURE_CONFIG_DIR in the box environment is used as given", () => {
+    const chosen = join(root, "chosen");
+    expect(run(loginCommand(), { env: { AZURE_CONFIG_DIR: chosen } }).status).toBe(0);
+    expect(azCalls()).toEqual([`${chosen}|login --service-principal`]);
+    expect(existsSync(configDirectory)).toBe(false);
+  });
+
+  test("does nothing without a service principal", () => {
+    expect(
+      run(loginCommand(), {
+        env: { ARM_CLIENT_ID: undefined, ARM_CLIENT_SECRET: undefined, ARM_TENANT_ID: undefined },
+      }),
+    ).toEqual({ status: 0, output: "" });
+    expect(azCalls()).toEqual([]);
+    expect(existsSync(configDirectory)).toBe(false);
+  });
+
+  describe("sign-in an earlier release left in the workspace", () => {
+    test("removes the platform's sign-in files and keeps everything else", () => {
+      const legacy = writeLegacySignIn();
+      expect(run(loginCommand()).status).toBe(0);
+      for (const name of [
+        "service_principal_entries.json",
+        "msal_token_cache.json",
+        "msal_http_cache.bin",
+        "azureProfile.json",
+      ]) {
+        expect(existsSync(join(legacy, name))).toBe(false);
+      }
+      expect(readFileSync(join(legacy, "config"), "utf8")).toContain("westeurope");
+      expect(readFileSync(join(legacy, "notes.txt"), "utf8")).toBe("kept\n");
+      expect(existsSync(join(legacy, "cliextensions", "mine", "extension.py"))).toBe(true);
+      // The new sign-in went to the box directory, not back into the workspace.
+      expect(azCalls()).toEqual([`${configDirectory}|login --service-principal`]);
+    });
+
+    test("removes it even when the Azure CLI is missing", () => {
+      const legacy = writeLegacySignIn();
+      rmSync(join(bin, "az"));
+      // A PATH that cannot hold an `az`: links to the few tools the script
+      // runs and nothing else. `/usr/bin` itself is not safe to name here,
+      // because a host or CI runner may have the real Azure CLI installed there.
+      const tools = join(root, "tools");
+      mkdirSync(tools);
+      for (const name of [
+        "sh",
+        "mkdir",
+        "chmod",
+        "cat",
+        "grep",
+        "rm",
+        "pwd",
+        "printf",
+        "sha256sum",
+        "shasum",
+      ]) {
+        const found = Bun.which(name);
+        if (found) symlinkSync(found, join(tools, name));
+      }
+      expect(existsSync(join(tools, "az"))).toBe(false);
+      const result = run(loginCommand(), { env: { PATH: tools } });
+      expect(result.status).toBe(127);
+      expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(false);
+    });
+
+    test("leaves a sign-in with a different service principal alone", () => {
+      const legacy = writeLegacySignIn("11111111-1111-4111-8111-111111111111");
+      expect(run(loginCommand()).status).toBe(0);
+      expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(true);
+      expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(true);
+      expect(existsSync(join(legacy, "azureProfile.json"))).toBe(true);
+    });
+
+    test("leaves a person's own sign-in without a service principal store alone", () => {
+      const legacy = writeLegacySignIn();
+      rmSync(join(legacy, "service_principal_entries.json"));
+      expect(run(loginCommand()).status).toBe(0);
+      expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(true);
+      expect(existsSync(join(legacy, "azureProfile.json"))).toBe(true);
+    });
+
+    test("never touches a home directory that is not the workspace", () => {
+      // The `local` backend: HOME is the developer's own home directory and
+      // the hook runs in a separate workspace directory.
+      const legacy = writeLegacySignIn();
+      const elsewhere = join(root, "local-workspace");
+      mkdirSync(elsewhere);
+      expect(run(loginCommand(), { cwd: elsewhere }).status).toBe(0);
+      expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(true);
+      expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(true);
+      // Nor does it install the login-shell selection on that machine.
+      expect(existsSync(join(profileDirectory, "opengeni-azure-cli.sh"))).toBe(false);
+    });
+
+    test("refuses a directory the box environment selected inside the workspace", () => {
+      // The sign-in would go back into workspace archives: the hook stops
+      // before signing in and leaves the operator's directory as it is.
+      const legacy = writeLegacySignIn();
+      const selectedLegacy = run(loginCommand(), { env: { AZURE_CONFIG_DIR: legacy } });
+      expect(selectedLegacy.status).toBe(1);
+      expect(selectedLegacy.output).toContain("is inside the workspace");
+      expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(true);
+      expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(true);
+      // Another directory inside the workspace is refused too. The earlier
+      // release's copy in `.azure` is not the selected directory, so it is
+      // still cleaned up first.
+      const elsewhere = run(loginCommand(), {
+        env: { AZURE_CONFIG_DIR: join(workspace, "azure-elsewhere") },
+      });
+      expect(elsewhere.status).toBe(1);
+      expect(elsewhere.output).toContain("is inside the workspace");
+      expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(false);
+      expect(azCalls()).toEqual([]);
+    });
+
+    test("removes a sign-in from Azure CLI releases before 2.30", () => {
+      const legacy = writeLegacySignIn();
+      rmSync(join(legacy, "service_principal_entries.json"));
+      writeFileSync(
+        join(legacy, "accessTokens.json"),
+        JSON.stringify([{ servicePrincipalId: CLIENT_ID, accessToken: FAKE_SECRET }]),
+      );
+      expect(run(loginCommand()).status).toBe(0);
+      expect(existsSync(join(legacy, "accessTokens.json"))).toBe(false);
+      expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(false);
+      expect(readFileSync(join(legacy, "notes.txt"), "utf8")).toBe("kept\n");
+    });
+
+    test("does not follow a linked .azure directory", () => {
+      const legacy = writeLegacySignIn();
+      const moved = join(root, "moved-azure");
+      Bun.spawnSync(["mv", legacy, moved]);
+      symlinkSync(moved, legacy);
+      expect(run(loginCommand()).status).toBe(0);
+      expect(existsSync(join(moved, "service_principal_entries.json"))).toBe(true);
+    });
+  });
+
+  describe("commands the agent runs", () => {
+    const probe = "printf '%s' \"${AZURE_CONFIG_DIR:-unset}\"";
+
+    test("select the directory once the hook created it", () => {
+      expect(run(loginCommand()).status).toBe(0);
+      expect(run(withAzureCliConfigEnvironment(probe, configDirectory)).output).toBe(
+        configDirectory,
+      );
+      // The real CLI reads the same variable, so `az` sees the hook's sign-in.
+      writeFileSync(azLog, "");
+      expect(run(withAzureCliConfigEnvironment("az account show", configDirectory)).status).toBe(0);
+      expect(azCalls()).toEqual([`${configDirectory}|account show`]);
+    });
+
+    test("keep the Azure CLI default where the hook never ran", () => {
+      // A Connected Machine, or a box whose hook did not run: no directory.
+      expect(run(withAzureCliConfigEnvironment(probe, configDirectory)).output).toBe("unset");
+    });
+
+    test("never follow a link at the directory's path", () => {
+      const elsewhere = join(root, "elsewhere");
+      mkdirSync(elsewhere);
+      symlinkSync(elsewhere, configDirectory);
+      expect(run(withAzureCliConfigEnvironment(probe, configDirectory)).output).toBe("unset");
+    });
+
+    test("keep a directory the command's environment already names", () => {
+      expect(run(loginCommand()).status).toBe(0);
+      expect(
+        run(withAzureCliConfigEnvironment(probe, configDirectory), {
+          env: { AZURE_CONFIG_DIR: "/somewhere/else" },
+        }).output,
+      ).toBe("/somewhere/else");
+    });
+
+    test("login shells get the same selection from the profile directory", () => {
+      expect(run(loginCommand()).status).toBe(0);
+      const profile = join(profileDirectory, "opengeni-azure-cli.sh");
+      expect(readFileSync(profile, "utf8")).toBe(
+        `${azureCliConfigEnvironmentLine(configDirectory)}\n`,
+      );
+      expect(run(`. '${profile}'\n${probe}`).output).toBe(configDirectory);
+    });
+
+    test("the session decorator prefixes exec and execCommand only", async () => {
+      const calls: Array<{ method: string; cmd: string; rest: unknown[] }> = [];
+      const session = {
+        marker: "kept",
+        exec: async (args: { cmd: string }, ...rest: unknown[]) => {
+          calls.push({ method: "exec", cmd: args.cmd, rest });
+          return "exec-result";
+        },
+        execCommand: async (args: { cmd: string; workdir?: string }) => {
+          calls.push({ method: "execCommand", cmd: args.cmd, rest: [args.workdir] });
+          return "command-result";
+        },
+        other(this: { marker: string }) {
+          return this.marker;
+        },
+      };
+      const decorated = withAzureCliConfigSession(session);
+      expect(await decorated.exec({ cmd: "az group list" }, "extra")).toBe("exec-result");
+      expect(await decorated.execCommand({ cmd: "true", workdir: "/workspace" })).toBe(
+        "command-result",
+      );
+      expect(decorated.other()).toBe("kept");
+      expect(calls).toEqual([
+        { method: "exec", cmd: withAzureCliConfigEnvironment("az group list"), rest: ["extra"] },
+        {
+          method: "execCommand",
+          cmd: withAzureCliConfigEnvironment("true"),
+          rest: ["/workspace"],
+        },
+      ]);
+      expect(calls[0]?.cmd.split("\n")).toEqual([azureCliConfigEnvironmentLine(), "az group list"]);
+    });
+
+    test("a session that is not a managed box's selects nothing unless direct", async () => {
+      const commands: string[] = [];
+      const session = {
+        exec: async (args: { cmd: string }) => {
+          commands.push(args.cmd);
+        },
+      };
+      await withAzureCliConfigSession(session, { direct: false }).exec({ cmd: "az account show" });
+      expect(commands).toEqual(["az account show"]);
+    });
+
+    test("through a routing session, only commands that land on a managed box select it", async () => {
+      // A turn that starts on a Connected Machine and moves to a managed box,
+      // then back: the real routing proxy decides per command where it lands.
+      let pointer: ActivePointer = { activeSandboxId: "machine", activeEpoch: 1 };
+      const landed: Array<{ backend: string; cmd: string }> = [];
+      const backend = (name: string): RoutableBackendSession => ({
+        exec: async (args: unknown) => {
+          landed.push({ backend: name, cmd: String((args as { cmd: string }).cmd) });
+          return { stdout: name, exitCode: 0 };
+        },
+        execCommand: async (args: unknown) => {
+          landed.push({ backend: name, cmd: String((args as { cmd: string }).cmd) });
+          return name;
+        },
+      });
+      const machine = backend("machine");
+      const managed = backend("managed");
+      const routing = new RoutingSandboxSession({
+        readPointer: async () => ({ ...pointer }),
+        resolveActiveBackend: async (route) =>
+          route.activeSandboxId === "machine"
+            ? { session: machine, sandboxId: "machine", kind: "selfhosted" }
+            : { session: managed, sandboxId: null, kind: "modal" },
+      });
+      // Another decorator between the two, as on a real turn.
+      const between = withCodemodeTokenSession(routing, "/tmp/opengeni-credentials/codemode-token");
+      // `direct: false`: the turn started on the machine.
+      const session = withAzureCliConfigSession(between, { direct: false });
+
+      await session.execCommand({ cmd: "az account show" });
+      pointer = { activeSandboxId: null, activeEpoch: 2 };
+      await session.execCommand({ cmd: "az account show" });
+      await session.exec({ cmd: "az group list" });
+      pointer = { activeSandboxId: "machine", activeEpoch: 3 };
+      await session.exec({ cmd: "az group list" });
+
+      expect(landed.map((entry) => entry.backend)).toEqual([
+        "machine",
+        "managed",
+        "managed",
+        "machine",
+      ]);
+      const selects = (cmd: string) => cmd.split("\n").includes(azureCliConfigEnvironmentLine());
+      expect(landed.map((entry) => selects(entry.cmd))).toEqual([false, true, true, false]);
+      // The agent's own command still ends the script.
+      expect(landed[1]!.cmd.endsWith("\naz account show")).toBe(true);
+    });
+
+    test("the client decorator covers created and resumed sessions once", async () => {
+      const commands: string[] = [];
+      const session = {
+        exec: async (args: { cmd: string }) => {
+          commands.push(args.cmd);
+        },
+      };
+      const client = withAzureCliConfigClient({
+        backendId: "docker",
+        create: async () => session,
+        resume: async () => session,
+      } as never) as unknown as {
+        backendId: string;
+        create: () => Promise<typeof session>;
+        resume: () => Promise<typeof session>;
+      };
+      expect(client.backendId).toBe("docker");
+      const created = await client.create();
+      const resumed = await client.resume();
+      expect(resumed).toBe(created);
+      await resumed.exec({ cmd: "az account show" });
+      expect(commands).toEqual([withAzureCliConfigEnvironment("az account show")]);
+    });
+  });
+});
