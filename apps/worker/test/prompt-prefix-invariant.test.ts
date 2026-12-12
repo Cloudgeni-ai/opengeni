@@ -257,6 +257,11 @@ async function runTransition(wire: Wire, transition: Transition) {
   return prefixBreaks(chat.requests[transitioned - 1]!, chat.requests[transitioned]!, transition);
 }
 
+// Responses wires send the system prompt as the conversation's first item.
+function systemPrompt(request: CapturedRequest) {
+  return request.prefix.system === "null" ? request.prefix.items[0]! : request.prefix.system;
+}
+
 for (const wire of WIRES) {
   describe(`${wire.name}: a request repeats the previous request's prefix`, () => {
     for (const transition of TRANSITIONS) {
@@ -270,10 +275,18 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("material gaps are covered once in the stable system prompt, not per turn", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Check the integration." });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const previous = chat.requests.at(-2)!;
+      const next = chat.requests.at(-1)!;
+      expect(prefixBreaks(previous, next)).toEqual([]);
+      const rule = "If a gap or substitution changes what the user can rely on";
+      expect(systemPrompt(next)).toContain(rule);
+      expect([next.prefix.system, ...next.prefix.items].join("\n").split(rule)).toHaveLength(2);
+    }, 60_000);
     test("an edit of the session's instructions reaches the next request as an appended item", async () => {
-      // Responses wires send the system prompt as the conversation's first item.
-      const systemPrompt = (request: CapturedRequest) =>
-        request.prefix.system === "null" ? request.prefix.items[0]! : request.prefix.system;
       const chat = prefixChat(wire);
       await chat.turn(INITIAL_STATE, { kind: "message", text: "Start." });
       const edited = "Track the migration and its rollback.";
