@@ -4579,14 +4579,23 @@ describe("API component integration", () => {
     ).rejects.toThrow("Choose an existing chat");
     expect(await listScheduledTasks(dbClient.db, grant.workspaceId)).toEqual(beforeMissingIntent);
     expect(workflow.synced).toHaveLength(0);
-    await expect(
-      callMcpTool(mcp, "scheduled_tasks_create", {
+    // A create whose schedule was not registered is undone and answered as a
+    // tool error that says nothing was saved.
+    expect(
+      await callMcpTool(mcp, "scheduled_tasks_create", {
         name: failedCreateName,
         schedule: { type: "interval", everySeconds: 3600 },
         runMode: "new_session_per_run",
         agentConfig: { prompt: "inspect" },
       }),
-    ).rejects.toThrow("temporal unavailable");
+    ).toMatchObject({
+      error: {
+        code: "internal_error",
+        message: "The schedule could not be registered, so the change was not saved.",
+        retryable: true,
+        details: { code: "scheduled_task_scheduler_error" },
+      },
+    });
     expect(
       (await listScheduledTasks(dbClient.db, grant.workspaceId)).some(
         (task) => task.name === failedCreateName,
