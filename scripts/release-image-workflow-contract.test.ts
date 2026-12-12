@@ -2755,12 +2755,15 @@ ${parser}`,
     expect(ci).not.toContain("type=gha");
     // Only a main push holds GHCR credentials in the image jobs, so no other
     // ref can write the shared layer caches or the canary images.
-    for (const jobName of [...new Set(imageSteps.map(({ jobName }) => jobName)), "desktop-image"]) {
-      const logins = (parsed.jobs[jobName]!.steps as Array<{ uses?: string; if?: string }>).filter(
+    for (const imageJob of [
+      ...new Set(imageSteps.map(({ jobName }) => jobName)),
+      "desktop-image",
+    ]) {
+      const logins = (parsed.jobs[imageJob]!.steps as Array<{ uses?: string; if?: string }>).filter(
         (step) => step.uses?.startsWith("docker/login-action@"),
       );
-      expect(logins, jobName).toHaveLength(1);
-      expect(logins[0]!.if, jobName).toBe(
+      expect(logins, imageJob).toHaveLength(1);
+      expect(logins[0]!.if, imageJob).toBe(
         "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
       );
     }
