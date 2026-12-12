@@ -353,7 +353,7 @@ export async function readInsightsUsage(
   // Each window is its own statement with its own timeout: combining both raw
   // scans in one statement exhausted its timeout before the current-period
   // dashboard could finish at staging's data volume.
-  // Day buckets of ready workspaces read pre-summed rollups (1977, 1996),
+  // Day buckets of ready workspaces read pre-summed rollups (1977, 1997),
   // grouped or filtered by root chat too, so no window reads per chat.
   // The day rollups sum their visible rows per day, payer and only the
   // attributes this read groups or filters by, and list the filter options
@@ -382,7 +382,7 @@ export async function readInsightsUsage(
   ]
     .sort()
     .join(",");
-  // The single-pass rollup read (1996) is told what Spend asks for: it ranks
+  // The single-pass rollup read (1997) is told what Spend asks for: it ranks
   // the groups, returns window rows for the groups and totals and per-day
   // series rows only for the chart's largest groups and the rest.
   const fine = (
