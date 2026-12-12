@@ -1,4 +1,5 @@
 import {
+  CODEX_REALTIME_CONTEXT_APPEND_MAX_BYTES,
   encodeCodexRealtimeV3DelegationContextAppend,
   encodeCodexRealtimeV3SessionContextAppend,
   parseCodexRealtimeV3Event,
@@ -854,6 +855,13 @@ function sendOutbound(
           : undefined;
   const delegationOutcome =
     (entry.kind === "delegation_result" || entry.kind === "error") && entry.delegationItemId;
+  // A call opening is one invitation to speak. If the details span appends,
+  // send them all silently before a short cue, not a cue per partial sentence.
+  const splitOpening =
+    entry.kind === "session_update" &&
+    entry.payload.source === "agent_call" &&
+    payloadChannel === "speakable" &&
+    utf8ByteLength(text) > CODEX_REALTIME_CONTEXT_APPEND_MAX_BYTES;
   const messages =
     delegationOutcome && delegationLive
       ? encodeCodexRealtimeV3DelegationContextAppend({
@@ -868,9 +876,16 @@ function sendOutbound(
           })
         : encodeCodexRealtimeV3SessionContextAppend({
             text,
-            channel: payloadChannel,
+            channel: splitOpening ? undefined : payloadChannel,
           });
   for (const message of messages) events.send(JSON.stringify(message));
+  if (splitOpening) {
+    for (const cue of encodeCodexRealtimeV3SessionContextAppend({
+      text: "Open the call now using the details just provided.",
+      channel: "speakable",
+    }))
+      events.send(JSON.stringify(cue));
+  }
 }
 
 function sendDelegationProgress(
