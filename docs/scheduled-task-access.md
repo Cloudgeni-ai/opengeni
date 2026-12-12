@@ -660,9 +660,12 @@ go forward. Clock schedules (interval and calendar) handle both:
   hourly schedule therefore gives one run, under every overlap policy and in
   whatever order Temporal starts the missed fires; the next fire on time runs
   as usual. A retry of the fire that ran runs again.
-- **Once when the clocks go back.** A calendar fire records its local time to
-  the minute; a second fire at the same local minute (02:30 occurring twice)
-  is merged into the first.
+- **Once when the clocks go back.** A calendar fire records the local time,
+  to the minute, of the occurrence it belongs to: the schedule's time on the
+  nearest local day. A second fire of the same occurrence is merged into the
+  first, both when 02:30 occurs twice and when Temporal fires a schedule again
+  at another time that night (01:30 in Europe/Oslo fires again at 02:30 summer
+  time).
 - **At the next valid minute when the clocks go forward.** The API writes each
   calendar schedule's Temporal spec with an extra fire for each coming day its
   local time is skipped, at the first minute after the skip (02:30 in

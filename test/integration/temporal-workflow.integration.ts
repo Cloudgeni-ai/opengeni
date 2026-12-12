@@ -3386,6 +3386,151 @@ describe("Temporal workflow integration", () => {
     }
   }, 180_000);
 
+  test("a scheduled fire whose chat is cancelled before the run's bind is skipped, not failed", async () => {
+    // The engine's fire workflow runs the real dispatch activity; a person
+    // cancels the target chat after the run was admitted and before it is
+    // bound. The occurrence is skipped as session_cancelled: the fire
+    // completes, the schedule stays active and its owner is not told their
+    // access changed.
+    const { createControlActivities } = await import("../../apps/worker/src/activities-control");
+    const { CreateScheduledTaskRequest } = await import("@opengeni/contracts");
+    const { createValidatedScheduledTask } = await import("@opengeni/core");
+    const dbModule = await import("@opengeni/db");
+    const { spyOn } = await import("bun:test");
+    const { acquireSharedTestDatabase } = await import("@opengeni/testing/shared-pg");
+    const { MemoryEventBus } = await import("@opengeni/testing/fakes");
+    const { testSettings } = await import("@opengeni/testing/settings");
+    const shared = await acquireSharedTestDatabase("scheduled-cancelled-target-workflow");
+    if (!shared) throw new Error("Real PostgreSQL is required");
+    const db = dbModule.createDb(shared.appUrl);
+    const requireSession = dbModule.requireSession;
+    const spy = spyOn(dbModule, "requireSession");
+    try {
+      const settings = testSettings({ databaseUrl: shared.appUrl, sandboxBackend: "none" });
+      const [account] = await shared.admin<{ id: string }[]>`
+        insert into managed_accounts (name) values ('scheduled cancelled target') returning id`;
+      const [workspace] = await shared.admin<{ id: string }[]>`
+        insert into workspaces (account_id, name) values (${account!.id}, 'Team') returning id`;
+      await shared.admin`insert into workspace_inference_controls (workspace_id, account_id)
+        values (${workspace!.id}, ${account!.id})`;
+      const accountId = account!.id;
+      const workspaceId = workspace!.id;
+      const subjectId = `api_key:${crypto.randomUUID()}`;
+      const target = await dbModule.createSession(db.db, {
+        accountId,
+        workspaceId,
+        initialMessage: "Daily brief",
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+        createdBy: { kind: "subject", subjectId },
+      });
+      const task = await createValidatedScheduledTask({
+        settings,
+        db: db.db,
+        objectStorage: null,
+        grant: {
+          accountId,
+          workspaceId,
+          subjectId,
+          principalKind: "api_key",
+          permissions: [
+            "workspace:read",
+            "scheduled_tasks:manage",
+            "scheduled_tasks:run",
+            "sessions:read",
+            "sessions:create",
+            "sessions:control",
+          ],
+        },
+        payload: CreateScheduledTaskRequest.parse({
+          name: "Daily brief",
+          schedule: { type: "calendar", hour: 7, minute: 0, timeZone: "UTC" },
+          runMode: "existing_session",
+          overlapPolicy: "allow_concurrent",
+          targetSessionId: target.id,
+          agentConfig: { prompt: "Write the brief" },
+        }),
+      });
+      // The dispatcher reads the chat again after the run was admitted; the
+      // person's cancel commits right after that read, before the bind.
+      let cancelled = false;
+      spy.mockImplementation(async (...args: Parameters<typeof dbModule.requireSession>) => {
+        const session = await requireSession(...args);
+        if (!cancelled && args[2] === target.id) {
+          const [admitted] = await shared.admin<{ count: number }[]>`
+              select count(*)::int as count from scheduled_task_runs
+              where task_id = ${task.id}::uuid and status = 'queued'`;
+          if (admitted!.count > 0) {
+            cancelled = true;
+            await dbModule.withWorkspaceSubjectSessionActivityRls(
+              db.db,
+              workspaceId,
+              subjectId,
+              (scoped) =>
+                dbModule.mutateSessionControlInTransaction(scoped, {
+                  accountId,
+                  workspaceId,
+                  sessionId: target.id,
+                  action: "cancel",
+                  actor: { type: "human", subjectId },
+                  operationKey: crypto.randomUUID(),
+                }),
+            );
+          }
+        }
+        return session;
+      });
+      const bus = new MemoryEventBus();
+      const activities = createControlActivities({ db: db.db, bus, settings });
+      const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+      const worker =
+        backend === "postgres"
+          ? await postgresJobWorker(
+              orchestratorDatabase!,
+              activities as unknown as Record<string, (...args: any[]) => Promise<unknown>>,
+            )
+          : await Worker.create({
+              connection: nativeConnection,
+              taskQueue,
+              workflowsPath: workflowDefinitionsPath,
+              activities,
+            });
+      const run = worker.run();
+      try {
+        const workflowId = `${task.temporalScheduleId}-workflow-2027-01-04T07:00:00Z`;
+        const fire = await sessionClient(connection).workflow.start("scheduledTaskFireWorkflow", {
+          taskQueue,
+          workflowId,
+          args: [{ accountId, workspaceId, taskId: task.id, triggerType: "scheduled" }],
+        });
+        await fire.result();
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+      expect(cancelled).toBe(true);
+      const runs = await dbModule.listScheduledTaskRuns(db.db, workspaceId, task.id);
+      expect(runs.map((entry) => ({ status: entry.status, error: entry.error }))).toEqual([
+        { status: "skipped", error: "session_cancelled" },
+      ]);
+      // The fire itself neither pauses the schedule nor tells the owner their
+      // access changed (the blocker review later handles the cancelled chat).
+      expect((await dbModule.getScheduledTask(db.db, workspaceId, task.id))?.status).toBe("active");
+      const notices = await shared.admin`
+        select 1 from opengeni_private.inbox_items
+        where source_key like ${`scheduled-task-blocker:${task.id}:%`}`;
+      expect(notices.length).toBe(0);
+    } finally {
+      spy.mockRestore();
+      await db.close();
+      await shared.release();
+    }
+  }, 180_000);
+
   test(
     "workflow-wake dispatcher delegates one bounded canonical outbox sweep",
     async () => {

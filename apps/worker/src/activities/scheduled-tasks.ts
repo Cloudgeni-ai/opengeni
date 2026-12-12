@@ -169,7 +169,7 @@ import {
   agentMemoryGuidance,
   agentRunAdmissionDenial,
   fundedBillingOrigin,
-  scheduledTaskLocalMinute,
+  scheduledTaskCalendarOccurrence,
   scheduledTaskNextCalendarFire,
   scheduledTaskWorkspaceRunSubjectId,
   workspaceRunTargetExceedsCeiling,
@@ -381,8 +381,11 @@ async function claimClockFire(
     taskId: task.id,
     firedAt,
     nextFireAt: scheduledClockNextFireAt(schedule, firedAt),
+    // The occurrence, not the fire's own local minute: Temporal's extra fires
+    // around a clock change (Oslo 01:30 again at 02:30 summer time) belong
+    // to the occurrence that already ran.
     localTime:
-      schedule.type === "calendar" ? scheduledTaskLocalMinute(firedAt, schedule.timeZone) : null,
+      schedule.type === "calendar" ? scheduledTaskCalendarOccurrence(schedule, firedAt) : null,
   });
   if (schedule.type === "calendar" && claim.temporalSpecStale) {
     // The spec lacks this schedule's coming spring-forward fires: the API

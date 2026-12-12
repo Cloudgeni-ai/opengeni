@@ -14,7 +14,7 @@ export type ScheduledTaskFireClaim = {
   /**
    * False when the fire is not run: a fire at the same or a later time
    * already ran, the fire was already due when a catch-up run started, or a
-   * calendar schedule fired again at the same local minute (clocks went back).
+   * calendar schedule fired again for the same occurrence (clocks went back).
    */
   runs: boolean;
   /** The task's Temporal spec should be written again by the API. */
@@ -33,9 +33,11 @@ export type ScheduledTaskFireClaim = {
  * Temporal starts it in. A fire that ran keeps its claim, so a retry of the
  * same fire runs again.
  *
- * `localTime` (calendar schedules) is the fire's local wall time to the
- * minute: Temporal matches a local time twice on the night clocks go back,
- * and the second match is the same fire.
+ * `localTime` (calendar schedules) is the local wall time, to the minute, of
+ * the schedule occurrence the fire belongs to: Temporal matches a local time
+ * twice on the night clocks go back, and fires some schedules again at
+ * another minute that night (Oslo 01:30 at 02:30 summer time); a later fire
+ * of the same occurrence is the same fire.
  */
 export async function claimScheduledTaskFire(
   db: Database,

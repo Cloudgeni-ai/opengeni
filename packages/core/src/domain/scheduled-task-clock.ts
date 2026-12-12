@@ -90,6 +90,39 @@ export function scheduledTaskLocalMinute(instant: Date, timeZone: string): strin
 }
 
 /**
+ * Which occurrence of a calendar schedule a fire belongs to, as that
+ * occurrence's local wall time to the minute (like `scheduledTaskLocalMinute`):
+ * the schedule's local time on the local day nearest the fire, at its first
+ * instant, or for a time the clocks skip, the first minute after the skip.
+ *
+ * For an on-time fire this is its own local minute. Temporal also fires
+ * around a clock change at instants that are not the schedule's local time:
+ * 01:30 in Europe/Oslo fires again at 02:30 summer time on the night clocks
+ * go back, and a skipped time can fire both at the first minute after the
+ * skip and later. Those fires belong to the same occurrence, so the fire
+ * claim merges them into the run that already happened.
+ */
+export function scheduledTaskCalendarOccurrence(
+  schedule: { timeZone: string; hour: number; minute: number },
+  firedAt: Date,
+): string {
+  const scheduledMs = (schedule.hour * 60 + schedule.minute) * MINUTE_MS;
+  const firedMs = firedAt.getTime();
+  const firedDayMs = Math.floor(wallClockMs(firedMs, schedule.timeZone) / DAY_MS) * DAY_MS;
+  let nearestMs = firedMs;
+  let nearestDistance = Number.POSITIVE_INFINITY;
+  for (const day of [-1, 0, 1]) {
+    const instantMs = wallTimeInstantMs(firedDayMs + day * DAY_MS + scheduledMs, schedule.timeZone);
+    const distance = Math.abs(instantMs - firedMs);
+    if (distance < nearestDistance) {
+      nearestMs = instantMs;
+      nearestDistance = distance;
+    }
+  }
+  return scheduledTaskLocalMinute(new Date(nearestMs), schedule.timeZone);
+}
+
+/**
  * The instant a calendar schedule fires next after one of its fires: its
  * local time on the next local day it runs on. A local time the clocks go
  * back over fires at its first instant; one they skip fires at the first

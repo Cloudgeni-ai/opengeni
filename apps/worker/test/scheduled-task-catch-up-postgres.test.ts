@@ -218,6 +218,50 @@ test("a local time the clocks go back over runs once", async () => {
   expect(await runCount(task)).toBe(2);
 }, 180_000);
 
+test("Temporal's extra fires on a clock-change night run once a day", async () => {
+  // Real Temporal fires Oslo 01:30 at 01:30 summer time and again an hour
+  // later (02:30 summer time) on 31 October 2027.
+  const oslo = await syncTask({ type: "calendar", timeZone: "Europe/Oslo", hour: 1, minute: 30 });
+  expect(await fire(oslo, new Date("2027-10-30T23:30:00Z"))).toMatchObject({
+    action: "handed_off",
+  });
+  expect(await fire(oslo, new Date("2027-10-31T00:30:00Z"))).toEqual({
+    action: "blocked",
+    reason: "scheduled_fire_merged",
+  });
+  expect(await fire(oslo, new Date("2027-11-01T00:30:00Z"))).toMatchObject({
+    action: "handed_off",
+  });
+  expect(await runCount(oslo)).toBe(2);
+
+  // Lord Howe skips 02:00-02:30 on 3 October 2027: the spec's spring-forward
+  // fire at 02:30 runs and Temporal's own match at 02:45 is the same run.
+  const lordHowe = await syncTask({
+    type: "calendar",
+    timeZone: "Australia/Lord_Howe",
+    hour: 2,
+    minute: 15,
+  });
+  expect(await fire(lordHowe, new Date("2027-10-02T15:30:00Z"))).toMatchObject({
+    action: "handed_off",
+  });
+  expect(await fire(lordHowe, new Date("2027-10-02T15:45:00Z"))).toEqual({
+    action: "blocked",
+    reason: "scheduled_fire_merged",
+  });
+  expect(await runCount(lordHowe)).toBe(1);
+
+  // Oslo 02:00 fires only at its second copy (02:00 winter time): it runs.
+  const osloTwo = await syncTask({ type: "calendar", timeZone: "Europe/Oslo", hour: 2, minute: 0 });
+  expect(await fire(osloTwo, new Date("2027-10-30T00:00:00Z"))).toMatchObject({
+    action: "handed_off",
+  });
+  expect(await fire(osloTwo, new Date("2027-10-31T01:00:00Z"))).toMatchObject({
+    action: "handed_off",
+  });
+  expect(await runCount(osloTwo)).toBe(2);
+}, 180_000);
+
 test("a calendar fire asks for its Temporal spec to be written again until it is", async () => {
   const task = await syncTask({ type: "calendar", timeZone: "Europe/Oslo", hour: 2, minute: 30 });
   const outbox = async () =>
