@@ -2845,6 +2845,8 @@ export const SITE_BROWSER_RUNTIME: string = [
   "return this.requestJson(\"GET\",\"/v1/me/appearance\")}",
   "updateAppearance(request){",
   "return this.requestJson(\"PUT\",\"/v1/me/appearance\",request)}",
+  "getModelPickerPreferences(){",
+  "return this.requestJson(\"GET\",\"/v1/me/model-picker\")}",
   "updateModelPickerPreferences(request){",
   "return this.requestJson(\"PUT\",\"/v1/me/model-picker\",request)}",
   "constructor(options){",

@@ -8,6 +8,7 @@ let effective = false;
 let saved: unknown[] = [];
 let invalidated: string[][] = [];
 let failSave = false;
+let own: boolean | null = null;
 
 const client = {
   updateModelPickerPreferences: async (body: unknown) => {
@@ -31,6 +32,7 @@ mock.module("@opengeni/react/app/lib/shared-query", () => ({
   invalidateSharedQueries: async (_client: unknown, keys: string[]) => {
     invalidated.push(keys);
   },
+  useSharedQuery: () => ({ data: { newestModelVersionsOnly: own } }),
 }));
 const toasts: string[] = [];
 mock.module("sonner", () => ({ toast: { error: (text: string) => toasts.push(text) } }));
@@ -51,6 +53,7 @@ beforeEach(() => {
   saved = [];
   invalidated = [];
   failSave = false;
+  own = null;
   toasts.length = 0;
 });
 
@@ -74,7 +77,23 @@ describe("NewestModelVersionsRow", () => {
     expect(control.getAttribute("aria-checked")).toBe("true");
     await act(async () => control.click());
     expect(saved).toEqual([{ newestModelVersionsOnly: false }]);
-    expect(invalidated).toEqual([["model-settings", "workspace-catalog"]]);
+    expect(invalidated).toEqual([
+      ["model-settings", "workspace-catalog"],
+      ["model-settings", "model-picker-preferences"],
+    ]);
+    // Following the organization: no way back to offer.
+    expect(document.body.textContent).not.toContain("Use organization default");
+  });
+
+  test("a person with their own choice can follow the organization again", async () => {
+    own = false;
+    await render();
+    const reset = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Use organization default",
+    );
+    if (!reset) throw new Error("the reset link did not render");
+    await act(async () => reset.click());
+    expect(saved).toEqual([{ newestModelVersionsOnly: null }]);
   });
 
   test("a failed save says so and keeps the shown state", async () => {

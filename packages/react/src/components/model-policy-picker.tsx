@@ -70,8 +70,8 @@ export type ModelPolicyPickerProps = {
   model: string;
   /**
    * Models the list keeps beside `model` while it shows only the newest
-   * versions: the saved value when `model` is an unsaved draft. The value the
-   * picker started with (per `sessionKey`) is always kept too.
+   * versions: the saved value when `model` is an unsaved draft. Without it,
+   * the value the picker started with (per `sessionKey`) is kept.
    */
   keepVisible?: readonly string[] | undefined;
   effort: ReasoningEffort;
@@ -406,9 +406,9 @@ export function useModelPolicyPickerState(props: ModelPolicyPickerProps) {
 
 /**
  * @internal The models a newest-only list keeps beside the current choice:
- * `keepVisible`, and the value the picker started with once loaded (per
- * `sessionKey`), so a choice the person moves away from before saving stays
- * in the list.
+ * `keepVisible` when the caller names the saved value, otherwise the value
+ * the picker started with once loaded (per `sessionKey`), so a choice the
+ * person moves away from before saving stays in the list.
  */
 export function useKeptPickerModels(
   props: Pick<ModelPolicyPickerProps, "model" | "keepVisible" | "sessionKey" | "loading">,
@@ -426,8 +426,9 @@ export function useKeptPickerModels(
     // The first value seen once loaded.
     setStartedWith({ key: props.sessionKey, model: props.model, loaded });
   }
+  // A caller that names the saved value knows best; it replaces the start.
   return useMemo(
-    () => [...(props.keepVisible ?? []), startedWith.model],
+    () => props.keepVisible ?? [startedWith.model],
     [props.keepVisible, startedWith.model],
   );
 }

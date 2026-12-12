@@ -1689,10 +1689,15 @@ export class OpenGeniClient {
   }
 
   /**
-   * Saves the signed-in person's own model picker choice, the same in every
-   * organization; null follows their organization's default again. Workspace
-   * model catalogs report the result as `newestModelVersionsOnly`.
+   * The signed-in person's own model picker choice, the same in every
+   * organization; null follows their organization's default. Workspace model
+   * catalogs report the result as `newestModelVersionsOnly`.
    */
+  getModelPickerPreferences(): Promise<ModelPickerPreferences> {
+    return this.requestJson("GET", "/v1/me/model-picker");
+  }
+
+  /** Saves the person's own choice; null follows their organization's default again. */
   updateModelPickerPreferences(
     request: UpdateModelPickerPreferencesRequest,
   ): Promise<ModelPickerPreferences> {

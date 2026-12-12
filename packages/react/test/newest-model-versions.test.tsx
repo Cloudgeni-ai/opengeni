@@ -275,17 +275,25 @@ describe("newest model versions only", () => {
   );
 
   test("the picker keeps the model it started with after the choice moves to a newer one", async () => {
-    const hook = await renderHook(
-      (props: { model: string; sessionKey: string }) =>
-        useKeptPickerModels({ ...props, keepVisible: ["codex/gpt-6-astra"] }),
-      { model: "codex/gpt-6.1-sol", sessionKey: "chat-1" },
-    );
+    type Props = { model: string; sessionKey: string; keepVisible?: readonly string[] };
+    const hook = await renderHook((props: Props) => useKeptPickerModels(props), {
+      model: "codex/gpt-6.1-sol",
+      sessionKey: "chat-1",
+    } as Props);
     try {
       await hook.rerender({ model: "codex/gpt-6.2-sol", sessionKey: "chat-1" });
-      expect(hook.result.current).toEqual(["codex/gpt-6-astra", "codex/gpt-6.1-sol"]);
+      expect(hook.result.current).toEqual(["codex/gpt-6.1-sol"]);
       // Another chat starts again from its own value.
       await hook.rerender({ model: "codex/gpt-6.3-astra", sessionKey: "chat-2" });
-      expect(hook.result.current).toEqual(["codex/gpt-6-astra", "codex/gpt-6.3-astra"]);
+      expect(hook.result.current).toEqual(["codex/gpt-6.3-astra"]);
+      // A saved value the caller names replaces the start, so after saving a
+      // replacement the old default leaves the list.
+      await hook.rerender({
+        model: "codex/gpt-6.2-sol",
+        sessionKey: "chat-2",
+        keepVisible: ["codex/gpt-6.2-sol"],
+      });
+      expect(hook.result.current).toEqual(["codex/gpt-6.2-sol"]);
     } finally {
       await hook.unmount();
     }
