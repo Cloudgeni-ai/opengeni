@@ -15,9 +15,14 @@
  * when a model writes one as plain text), cut short, or still streaming at the
  * end of the text. Ordinary words such as "cite" and "excited" stay.
  *
- * Use this where an answer is shown or delivered to a person, never on stored
- * history or on text sent to a model: an earlier model request must keep its
- * bytes. It is its own module so code that only cleans links does not load it.
+ * Model history keeps the handles exactly as the provider wrote them: an
+ * earlier model request must keep its bytes, and a Responses connection only
+ * continues a response whose output comes back unchanged. Everything else is
+ * Opengeni's own record of the message, so the handles leave it where it is
+ * written, together with the search's link tracking (`provider-answer-text`).
+ * Surfaces that show an answer still remove them with
+ * {@link withoutProviderCitationHandles}, for events stored before that.
+ * It is its own module so code that only cleans links does not load it.
  */
 
 const PROVIDER_CITATION_HANDLE =
@@ -40,9 +45,57 @@ function mayHoldHandle(text: string): boolean {
  */
 export function withoutProviderCitationHandles(text: string): string {
   if (!mayHoldHandle(text)) return text;
-  return text
-    .replace(PROVIDER_CITATION_HANDLE, "")
-    .replace(UNFINISHED_PROVIDER_CITATION_HANDLE, "")
+  return removeHandles(text, true);
+}
+
+/**
+ * Complete handles, plain-text ones and stray delimiters removed, and with
+ * `atEnd` one still being written at the end too.
+ */
+function removeHandles(text: string, atEnd: boolean): string {
+  const complete = text.replace(PROVIDER_CITATION_HANDLE, "");
+  return (atEnd ? complete.replace(UNFINISHED_PROVIDER_CITATION_HANDLE, "") : complete)
     .replace(PROVIDER_CITATION_DELIMITER, "")
     .replace(BARE_PROVIDER_CITATION_HANDLE, "");
+}
+
+/**
+ * A handle is a few dozen characters. An opening delimiter with no end after
+ * this many is not a handle being written, and is not held back any longer.
+ */
+const MAX_HELD_HANDLE_CHARS = 512;
+
+/**
+ * Citation handles removed from one message's text as it streams in
+ * fragments. A handle can be split across fragments, so the end of the text
+ * that could still become part of one is held back until the next fragment
+ * shows what follows: an opened handle that has not closed yet, and the spaces
+ * or line breaks right before the end, which belong to a handle that may come
+ * next. Everything else is released at once. Joined, the released fragments
+ * are the message without its handles; whatever is still held when the
+ * message completes is dropped, because the completed text replaces it.
+ */
+export class ProviderCitationHandleStream {
+  #held = "";
+
+  /** The part of the text so far that can be shown now, cleaned. */
+  push(fragment: string): string {
+    const text = this.#held + fragment;
+    if (!this.#held && !mayHoldHandle(text) && !/\s$/u.test(text)) return fragment;
+    const split = heldFrom(text);
+    this.#held = text.slice(split);
+    // What is released never ends in a handle still being written.
+    return removeHandles(text.slice(0, split), false);
+  }
+}
+
+/** Where the part of the text that must wait for the next fragment starts. */
+function heldFrom(text: string): number {
+  const open = text.lastIndexOf("\u{E200}");
+  let start =
+    open > text.lastIndexOf("\u{E201}") && text.length - open <= MAX_HELD_HANDLE_CHARS
+      ? open
+      : text.length;
+  while (start > 0 && /\s/u.test(text[start - 1]!)) start -= 1;
+  return start;
 }

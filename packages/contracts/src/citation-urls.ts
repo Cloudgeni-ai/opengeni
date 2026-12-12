@@ -12,6 +12,9 @@
  *
  * Use them where an answer is shown or delivered, never on stored history or
  * on text sent to a model: an earlier model request must keep its bytes.
+ * Session events lose the tracking where they are written
+ * (`provider-answer-text`), with {@link ProviderTrackingStream} for text that
+ * streams in fragments.
  */
 
 import { splitMarkdownCode } from "./markdown-code";
@@ -112,6 +115,62 @@ function count(text: string, character: string): number {
   let n = 0;
   for (const c of text) if (c === character) n += 1;
   return n;
+}
+
+/** A URL's start, as {@link HTTP_URL_CANDIDATE} finds it. */
+const HTTP_URL_START = /https?:\/\//giu;
+/** What ends a URL candidate. */
+const URL_CANDIDATE_END = /[\s<>"'`[\]{}|\\^]/u;
+/** A query this long that has not ended is not held back any longer. */
+const MAX_HELD_QUERY_CHARS = 2048;
+/** How far back released text is searched for the start of the URL a fragment continues. */
+const URL_START_LOOKBACK_CHARS = 4096;
+
+/**
+ * Hosted-search tracking removed from one message's text as it streams in
+ * fragments. A link can be split across fragments, so the query of a URL that
+ * has not ended yet is held back until a character that ends the URL arrives;
+ * everything else is released at once. Joined, the released fragments are
+ * {@link withoutProviderTrackingInText} of the whole text, code kept as
+ * written. Whatever is still held when the message completes is dropped,
+ * because the completed text replaces it.
+ */
+export class ProviderTrackingStream {
+  /** Everything released so far, as received. */
+  #released = "";
+  #held = "";
+
+  /** The part of the text so far that can be shown now, cleaned. */
+  push(fragment: string): string {
+    const text = this.#held + fragment;
+    const split = queryHeldFrom(this.#released, text);
+    this.#held = text.slice(split);
+    const region = text.slice(0, split);
+    const before = this.#released;
+    this.#released += region;
+    // A query is released whole, so tracking to remove lies inside the region.
+    if (!region.includes("utm_source=")) return region;
+    // Whether a link is code depends on the text before it, so the region is
+    // cleaned in place: what the whole text so far adds to what came before.
+    const cleanedBefore = withoutProviderTrackingInText(before);
+    const cleaned = withoutProviderTrackingInText(this.#released);
+    return cleaned.startsWith(cleanedBefore) ? cleaned.slice(cleanedBefore.length) : region;
+  }
+}
+
+/**
+ * Where the part of the text that must wait for the next fragment starts: the
+ * query of a URL that has not ended, whose start may lie in released text.
+ */
+function queryHeldFrom(released: string, text: string): number {
+  const lookback = released.slice(-URL_START_LOOKBACK_CHARS);
+  const window = lookback + text;
+  let start = -1;
+  for (const match of window.matchAll(HTTP_URL_START)) start = match.index;
+  if (start < 0 || URL_CANDIDATE_END.test(window.slice(start))) return text.length;
+  const query = window.indexOf("?", start) - lookback.length;
+  if (query < 0 || text.length - query > MAX_HELD_QUERY_CHARS) return text.length;
+  return query;
 }
 
 function isProviderSource(part: string): boolean {

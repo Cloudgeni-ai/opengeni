@@ -142,6 +142,10 @@
       "types": "./src/provider-citation-handles.ts",
       "default": "./src/provider-citation-handles.ts"
     },
+    "./provider-answer-text": {
+      "types": "./src/provider-answer-text.ts",
+      "default": "./src/provider-answer-text.ts"
+    },
     "./no-reply": {
       "types": "./src/no-reply.ts",
       "default": "./src/no-reply.ts"

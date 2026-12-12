@@ -23,6 +23,7 @@ export * from "./secret-value";
 export * from "./citation-urls";
 export * from "./claude-cite-tags";
 export * from "./provider-citation-handles";
+export * from "./provider-answer-text";
 export * from "./machine-access";
 export * from "./no-reply";
 export * from "./connection-card-notice";
