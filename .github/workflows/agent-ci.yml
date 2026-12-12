@@ -70,7 +70,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - name: Install desktop and native build dependencies
         run: |
-          sudo apt-get update
+          # Only the Ubuntu archive is needed. A third-party source on the
+          # runner image (packages.microsoft.com answering 403) fails the
+          # refresh while the Ubuntu lists still update; a package that is
+          # really missing still fails the install below.
+          sudo apt-get update || true
           sudo apt-get install -y --no-install-recommends \
             xvfb xauth dbus-x11 at-spi2-core xfwm4 xterm x11vnc python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 \
             clang pkg-config libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev libei-dev \
@@ -353,7 +357,11 @@ jobs:
 
       - name: Install minisign (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y minisign
+        # A failed third-party source must not stop the refresh (see the
+        # desktop dependencies step); a missing package still fails install.
+        run: |
+          sudo apt-get update || true
+          sudo apt-get install -y minisign
 
       - name: Install minisign (macOS)
         if: runner.os == 'macOS'
