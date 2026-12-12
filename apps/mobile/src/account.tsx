@@ -352,6 +352,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     tokenInUse.current = { accountId, token: activeToken };
   }, [accountId, activeToken]);
+  // The last check the server accepted: a slower, older check's 401 for the
+  // same token doesn't overrule it.
+  const lastPassed = useRef<{ token: string; at: number } | null>(null);
   const models = useMemo(() => config?.models ?? [], [config]);
 
   const reload = useCallback(async () => {
@@ -365,6 +368,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         checkClient.getClientConfig().catch(() => null),
       ]);
       if (generation !== reloadGeneration.current) return;
+      lastPassed.current = { token: activeToken, at: startedAt };
       setAccessContext(nextContext);
       setWorkspaces(next);
       if (nextConfig) setConfig(nextConfig);
@@ -389,6 +393,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         latest: generation === reloadGeneration.current,
         tokenInUse:
           tokenInUse.current.accountId === accountId && tokenInUse.current.token === activeToken,
+        newerCheckPassed:
+          lastPassed.current?.token === activeToken && lastPassed.current.at > startedAt,
       });
       if (next === "signOut") {
         updateAccount(accountId, { signedOut: true });
