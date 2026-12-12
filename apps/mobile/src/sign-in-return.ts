@@ -232,8 +232,8 @@ export function readsLaunchTap(status: AccountStatus): boolean {
  * A tapped notification waiting for its account to switch in. It opens once
  * that account is in, as a tap for the account in use does (noted, so a saved
  * sign-in that turns out expired opens it again after signing back in). One
- * that lands signed out waits for its sign-in; one that waited too long is
- * dropped.
+ * that lands signed out waits for its sign-in; one that waited too long, or
+ * that a newer tap superseded, is dropped.
  */
 export function settleSwitchedTap(
   targetAccountId: string,
@@ -241,8 +241,9 @@ export function settleSwitchedTap(
   status: AccountStatus,
   at: number,
   now: number,
+  isLatest: () => boolean,
 ): "wait" | "open" | "signIn" | "drop" {
-  if (now - at > REQUEST_WAITS_MS) return "drop";
+  if (now - at > REQUEST_WAITS_MS || !isLatest()) return "drop";
   if (activeId !== targetAccountId) return "wait";
   if (status === "signedOut") return "signIn";
   return status === "ready" ? "open" : "wait";

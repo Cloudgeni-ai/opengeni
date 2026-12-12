@@ -729,12 +729,17 @@ export function pushPresentation(
 const handledResponses = new Set<string>();
 let launchResponseHandled = false;
 /** A tapped notification waiting for its account to finish switching in. */
-let pendingOpen: { accountId: string; data: PushData; at: number } | null = null;
+let pendingOpen: {
+  accountId: string;
+  data: PushData;
+  at: number;
+  isLatest: () => boolean;
+} | null = null;
 /**
  * Taps that arrived before the saved accounts loaded, routed once they have
  * (kept here: the routing remounts whenever the account changes).
  */
-let heldResponses: Notifications.NotificationResponse[] = [];
+let heldResponses: { response: Notifications.NotificationResponse; isLatest: () => boolean }[] = [];
 
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
@@ -801,7 +806,7 @@ export function NotificationRouting() {
       const subjectId = data.subjectId ?? null;
       const where = notificationAccount(subjectId, accounts, account?.id ?? null);
       if (where.kind === "switch") {
-        pendingOpen = { accountId: where.id, data, at: Date.now() };
+        pendingOpen = { accountId: where.id, data, at: Date.now(), isLatest };
         switchAccount(where.id);
         return;
       }
@@ -840,6 +845,7 @@ export function NotificationRouting() {
       status,
       target.at,
       Date.now(),
+      target.isLatest,
     );
     if (next === "wait") return;
     pendingOpen = null;
@@ -867,43 +873,57 @@ export function NotificationRouting() {
   useEffect(() => {
     statusRef.current = status;
   }, [status]);
-  // A tap that arrives before the saved accounts load waits for them, so it
-  // is routed to the account it names rather than against an empty list.
-  const respond = useCallback((response: Notifications.NotificationResponse) => {
-    if (!readsLaunchTap(statusRef.current)) {
-      heldResponses.push(response);
-      return;
-    }
-    const id = response.notification.request.identifier;
-    const action = response.actionIdentifier;
-    const key = notificationTapKey({ identifier: id, date: response.notification.date, action });
-    if (handledResponses.has(key)) return;
-    handledResponses.add(key);
-    // Nothing should open this tap again: not a later launch, not a remount.
-    Notifications.clearLastNotificationResponse();
-    // From here on a newer tap supersedes this one, even mid-action.
-    const isLatest = beginTap();
-    const data = response.notification.request.content.data as PushData;
-    if (action === APPROVE_ACTION || action === DENY_ACTION || action === REPLY_ACTION) {
-      // Settled from the notification: confirm quietly, or open the session when
-      // the action needs more than a button (several open, a full form).
-      void afterTapAction(
-        actOnNotification(clientRef.current, data, action, response.userText),
-        isLatest,
-        () => openRef.current(data, isLatest),
-      )
-        .then(async (settled) => {
-          if (!settled) return;
-          await Notifications.dismissNotificationAsync(id).catch(() => undefined);
-          const readStartedAt = Date.now();
-          const inbox = await clientRef.current.listInbox().catch(() => null);
-          if (inbox) await syncInboxBadge({ ...inbox, readStartedAt }, subjectRef.current);
-        })
-        .catch(() => undefined);
-      return;
-    }
-    openRef.current(data, isLatest);
-  }, []);
+  const handle = useCallback(
+    (response: Notifications.NotificationResponse, isLatest: () => boolean) => {
+      const id = response.notification.request.identifier;
+      const action = response.actionIdentifier;
+      const data = response.notification.request.content.data as PushData;
+      if (action === APPROVE_ACTION || action === DENY_ACTION || action === REPLY_ACTION) {
+        // Settled from the notification: confirm quietly, or open the session when
+        // the action needs more than a button (several open, a full form).
+        void afterTapAction(
+          actOnNotification(clientRef.current, data, action, response.userText),
+          isLatest,
+          () => openRef.current(data, isLatest),
+        )
+          .then(async (settled) => {
+            if (!settled) return;
+            await Notifications.dismissNotificationAsync(id).catch(() => undefined);
+            const readStartedAt = Date.now();
+            const inbox = await clientRef.current.listInbox().catch(() => null);
+            if (inbox) await syncInboxBadge({ ...inbox, readStartedAt }, subjectRef.current);
+          })
+          .catch(() => undefined);
+        return;
+      }
+      openRef.current(data, isLatest);
+    },
+    [],
+  );
+  const respond = useCallback(
+    (response: Notifications.NotificationResponse) => {
+      const key = notificationTapKey({
+        identifier: response.notification.request.identifier,
+        date: response.notification.date,
+        action: response.actionIdentifier,
+      });
+      if (handledResponses.has(key)) return;
+      handledResponses.add(key);
+      // Nothing should open this tap again: not a later launch, not a remount.
+      Notifications.clearLastNotificationResponse();
+      // From its arrival a newer tap supersedes this one: while it waits for
+      // the accounts, runs its action or waits for an account switch.
+      const isLatest = beginTap();
+      // A tap that arrives before the saved accounts load waits for them, so
+      // it is routed to the account it names rather than against an empty list.
+      if (!readsLaunchTap(statusRef.current)) {
+        heldResponses.push({ response, isLatest });
+        return;
+      }
+      handle(response, isLatest);
+    },
+    [handle],
+  );
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener(respond);
     return () => subscription.remove();
@@ -913,8 +933,8 @@ export function NotificationRouting() {
     if (!readsLaunchTap(status) || heldResponses.length === 0) return;
     const held = heldResponses;
     heldResponses = [];
-    for (const response of held) respond(response);
-  }, [respond, status]);
+    for (const each of held) handle(each.response, each.isLatest);
+  }, [handle, status]);
 
   useEffect(() => {
     if (launchResponseHandled || !readsLaunchTap(status)) return;

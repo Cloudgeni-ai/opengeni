@@ -233,11 +233,12 @@ test("a link that waited too long for a sign-in is dropped", () => {
 });
 
 test("a tap that switches to an account whose saved sign-in expired opens after signing back in", () => {
+  const latest = () => true;
   // B in use; the tap for A switches to it.
-  expect(settleSwitchedTap("a", "b", "ready", 0, 1)).toBe("wait");
-  expect(settleSwitchedTap("a", "a", "loading", 0, 1)).toBe("wait");
+  expect(settleSwitchedTap("a", "b", "ready", 0, 1, latest)).toBe("wait");
+  expect(settleSwitchedTap("a", "a", "loading", 0, 1, latest)).toBe("wait");
   // A is in: the chat opens at once (even offline), noted for A.
-  expect(settleSwitchedTap("a", "a", "ready", 0, 1)).toBe("open");
+  expect(settleSwitchedTap("a", "a", "ready", 0, 1, latest)).toBe("open");
   const noted = { path: "/session/s1", turnedAway: false, subjectId: "sa", at: 1 };
   // A's saved sign-in turns out expired: its check answers 401, A is signed out.
   let step = settleRequested(noted, "ready", as(A), 2);
@@ -248,10 +249,21 @@ test("a tap that switches to an account whose saved sign-in expired opens after 
   expect(settleRequested(step.requested, "ready", as(A), 4).open).toBeNull();
   expect(settleRequested(step.requested, "ready", as(A, 4), 5).open).toBe("/session/s1");
   // A switch that lands signed out waits for A's sign-in.
-  expect(settleSwitchedTap("a", "a", "signedOut", 0, 1)).toBe("signIn");
+  expect(settleSwitchedTap("a", "a", "signedOut", 0, 1, latest)).toBe("signIn");
   // A tap whose switch never landed is dropped once it is stale.
-  expect(settleSwitchedTap("a", "c", "ready", 0, REQUEST_WAITS_MS + 1)).toBe("drop");
-  expect(settleSwitchedTap("a", "a", "ready", 0, REQUEST_WAITS_MS + 1)).toBe("drop");
+  expect(settleSwitchedTap("a", "c", "ready", 0, REQUEST_WAITS_MS + 1, latest)).toBe("drop");
+  expect(settleSwitchedTap("a", "a", "ready", 0, REQUEST_WAITS_MS + 1, latest)).toBe("drop");
+});
+
+test("a newer tap, even an action that opens nothing, supersedes a tap waiting for its account", () => {
+  // A tap for A waits for the switch to A.
+  const forA = beginTap();
+  expect(settleSwitchedTap("a", "b", "ready", 0, 1, forA)).toBe("wait");
+  // A newer approve settles quietly, never opening a chat.
+  void afterTapAction(Promise.resolve(true), beginTap(), () => {});
+  // A lands: the superseded tap opens nothing and leaves nothing to replay.
+  expect(settleSwitchedTap("a", "a", "ready", 0, 1, forA)).toBe("drop");
+  expect(settleSwitchedTap("a", "a", "signedOut", 0, 1, forA)).toBe("drop");
 });
 
 test("a notification action that falls back to its chat after a newer tap opens nothing", async () => {
