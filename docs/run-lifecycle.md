@@ -5241,7 +5241,7 @@ inventory now also starts `sandboxIdleCheckpointSweepWorkflow` (fixed id
 `opengeni-sandbox-idle-checkpoints-v1`) on the lifecycle queue. It is a separate
 workflow type so the drain workflow's command history does not change across a
 rolling deploy. Its DB-only inventory
-(`opengeni_private.list_idle_checkpoint_candidates`, migrations 0680 and 1994)
+(`opengeni_private.list_idle_checkpoint_candidates`, migrations 0680 and 1997)
 lists warm Modal boxes where:
 
 - at least one holder keeps the box warm (a zero-holder box belongs to its drain),
