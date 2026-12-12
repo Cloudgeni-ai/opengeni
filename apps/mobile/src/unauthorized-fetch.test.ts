@@ -152,3 +152,13 @@ test("a refusal of a token no longer in use changes nothing", () => {
   expect(checks.failed(check, { unauthorized: true, tokenInUse: false })).toBe("ignore");
   expect(checks.isLatest(check)).toBe(true);
 });
+
+test("a late pass for another account doesn't hide this account's newer pass", () => {
+  const checks = accountChecks(() => 0);
+  // A, then B, then back to A: A's second check passes, then B's late one.
+  const firstA = checks.begin("a");
+  const b = checks.begin("b");
+  expect(checks.passed(checks.begin("a"))).toBe(true);
+  expect(checks.passed(b)).toBe(false);
+  expect(checks.failed(firstA, refused)).toBe("ignore");
+});

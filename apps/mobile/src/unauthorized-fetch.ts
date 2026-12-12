@@ -124,21 +124,21 @@ export interface AccountChecks {
  */
 export function accountChecks(now: () => number = Date.now): AccountChecks {
   let latest = 0;
-  let lastPassed: { token: string; id: number } | null = null;
+  // The newest passed check of each token (a late pass for one account never
+  // hides another's).
+  const lastPassed = new Map<string, number>();
   return {
     begin(token) {
       latest += 1;
       return { id: latest, token, at: now() };
     },
     passed(check) {
-      if (!lastPassed || lastPassed.token !== check.token || lastPassed.id < check.id) {
-        lastPassed = { token: check.token, id: check.id };
-      }
+      if ((lastPassed.get(check.token) ?? 0) < check.id) lastPassed.set(check.token, check.id);
       return check.id === latest;
     },
     failed(check, failure) {
       if (!failure.unauthorized) return check.id === latest ? "retry" : "ignore";
-      const newerPassed = lastPassed?.token === check.token && lastPassed.id > check.id;
+      const newerPassed = (lastPassed.get(check.token) ?? 0) > check.id;
       if (!failure.tokenInUse || newerPassed) return "ignore";
       latest += 1;
       return "signOut";
