@@ -4596,7 +4596,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
-      "organization_large_compute_boxes_v1(uuid, uuid)",
       "workspace_content_garbage_candidates_v1(integer)",
       "collect_workspace_content_garbage_v1(uuid, integer)",
     ]);

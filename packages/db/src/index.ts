@@ -54494,9 +54494,6 @@ export async function claimSandboxSizeFallbackNote(
   );
 }
 
-const ORGANIZATION_LARGE_COMPUTE_BOXES_ROUTINE =
-  "opengeni_private.organization_large_compute_boxes_v1(uuid,uuid)";
-
 type OrganizationLargeComputeBoxes = {
   /** How many large boxes run or start. */
   boxes: number;
@@ -54510,81 +54507,21 @@ type OrganizationLargeComputeBoxes = {
  * spawner recorded once it established the box, before then by the size the
  * admission granted), except a sleeping box no turn holds (migration 1574),
  * so sleeping boxes don't hold the organization's large slots. Every one of
- * them is also a running box (organization_warm_sandbox_counts_v1). A box
- * weighs the factor its spawner recorded (the one its warm time is metered
- * at), and `factor` while it starts. Through the organization-wide definer
- * (migration 1982) once it is granted, which counts boxes only, so each
- * weighs `factor`; until then each workspace is read in its own RLS context,
- * nested in the caller's transaction (each restores the caller's scope). */
+ * them is also a running box (organization_warm_sandbox_counts_v1). One
+ * organization-wide count (migration 1982, granted by 1996) under the
+ * organization lock; it counts boxes only, so each weighs `factor`. */
 async function organizationLargeComputeBoxes(
   tx: Database,
   input: { accountId: string; excludeLeaseId: string; factor: number },
 ): Promise<OrganizationLargeComputeBoxes> {
   const factor = Number.isFinite(input.factor) && input.factor > 1 ? input.factor : 1;
-  // A separate statement: EXECUTE is checked when a statement starts.
-  const [grant] = await rawRows<{ granted: boolean | null }>(
+  const [row] = await rawRows<{ boxes: string | number | null }>(
     tx,
-    sql`select has_function_privilege(to_regprocedure(${ORGANIZATION_LARGE_COMPUTE_BOXES_ROUTINE})::oid, 'EXECUTE')
-      as granted`,
+    sql`select opengeni_private.organization_large_compute_boxes_v1(
+      ${input.accountId}::uuid, ${input.excludeLeaseId}::uuid) as boxes`,
   );
-  // Migration 1982 creates the definer withheld; a later migration grants it.
-  if (grant?.granted === true) {
-    const [row] = await rawRows<{ boxes: string | number | null }>(
-      tx,
-      sql`select opengeni_private.organization_large_compute_boxes_v1(
-        ${input.accountId}::uuid, ${input.excludeLeaseId}::uuid) as boxes`,
-    );
-    const boxes = Number(row?.boxes ?? 0);
-    return { boxes, extraWeight: boxes * (factor - 1) };
-  }
-  const workspaces = await withRlsContext(
-    tx,
-    { accountId: input.accountId, workspaceId: null },
-    async (scoped) =>
-      await rawRows<{ id: string }>(
-        scoped,
-        sql`select id from workspaces where account_id = ${input.accountId}::uuid order by id`,
-      ),
-    undefined,
-    "none",
-  );
-  const total: OrganizationLargeComputeBoxes = { boxes: 0, extraWeight: 0 };
-  for (const workspace of workspaces) {
-    const part = await withRlsContext(
-      tx,
-      { accountId: input.accountId, workspaceId: workspace.id },
-      async (scoped) => {
-        const [row] = await rawRows<{ boxes: string | number; extra: string | number | null }>(
-          scoped,
-          sql`select count(*) as boxes,
-              coalesce(sum(greatest(1, case
-                when lease.resume_state -> 'opengeniWarmBilling' ? 'sizeRecorded'
-                  and jsonb_typeof(lease.resume_state #> '{opengeniWarmBilling,warmRateFactor}') = 'number'
-                then (lease.resume_state #>> '{opengeniWarmBilling,warmRateFactor}')::float8
-                else ${factor}::float8
-              end) - 1), 0) as extra
-            from sandbox_leases lease
-            where lease.account_id = ${input.accountId}::uuid
-              and lease.workspace_id = ${workspace.id}::uuid
-              and lease.id <> ${input.excludeLeaseId}::uuid
-              and lease.backend = 'compute'
-              and lease.liveness in ('warming', 'warm', 'draining')
-              -- A sleeping compute box no turn holds runs nothing (migration 1574).
-              and not (lease.compute_asleep_since is not null and lease.turn_holders = 0)
-              and case when lease.resume_state -> 'opengeniWarmBilling' ? 'sizeRecorded'
-                then lease.resume_state #>> '{opengeniWarmBilling,sandboxSize}' = 'large'
-                else lease.resume_state #>> '{opengeniWarmBilling,sizeAdmitted}' = 'large'
-              end`,
-        );
-        return { boxes: Number(row?.boxes ?? 0), extraWeight: Number(row?.extra ?? 0) };
-      },
-      undefined,
-      "none",
-    );
-    total.boxes += part.boxes;
-    total.extraWeight += part.extraWeight;
-  }
-  return total;
+  const boxes = Number(row?.boxes ?? 0);
+  return { boxes, extraWeight: boxes * (factor - 1) };
 }
 
 /** organizationLargeComputeBoxes in a savepoint, so a read that fails leaves
