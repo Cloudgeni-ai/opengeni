@@ -5,8 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { attest } from "sigstore";
 import libnpmpublish from "libnpmpublish";
-import { canarySourceStatement, signCanarySource } from "./canary-source-provenance";
 import {
+  CANARY_SIGN_ATTEMPTS,
+  canarySourceStatement,
+  signCanarySource,
+} from "./canary-source-provenance";
+import {
+  CANARY_WRITE_ATTEMPTS,
   freezeCanaryCohort,
   publishCanaryArtifact,
   publishPreparedCanaries,
@@ -70,7 +75,7 @@ test.each([
         waits.push(ms);
       });
       expect(calls).toBe(3);
-      expect(waits).toEqual([1_000, 2_000]);
+      expect(waits).toEqual([2_000, 4_000]);
       expect(payloads).toEqual(
         Array(3).fill(Buffer.from(JSON.stringify(canarySourceStatement(manifest, packed, env)))),
       );
@@ -125,7 +130,7 @@ test.each([
   }
 });
 
-test("exhausted signing has no npm intent; recovered signing never retries an unknown npm write", async () => {
+test("exhausted signing has no npm intent; recovered signing resends only its own signed write", async () => {
   const directory = mkdtempSync(join(tmpdir(), "canary-sign-custody-"));
   try {
     for (const exhausted of [true, false]) {
@@ -149,6 +154,7 @@ test("exhausted signing has no npm intent; recovered signing never retries an un
       let signs = 0,
         writes = 0,
         preparations = 0;
+      const waits: number[] = [];
       const error = tlogFailure({ code: "ECONNRESET" });
       const operation = publishPreparedCanaries(
         cohort,
@@ -179,20 +185,29 @@ test("exhausted signing has no npm intent; recovered signing never retries an un
             async () => {},
           );
         },
+        "canary",
+        {
+          sleep: async (ms) => {
+            waits.push(ms);
+          },
+        },
       );
       if (exhausted) await expect(operation).rejects.toBe(error);
       else await expect(operation).rejects.toThrow("write outcome is unknown");
-      expect(signs).toBe(exhausted ? 3 : 2);
-      expect(writes).toBe(exhausted ? 0 : 1);
+      expect(signs).toBe(exhausted ? CANARY_SIGN_ATTEMPTS : 2);
+      // A resend reuses the one signed bundle; npm showed the version absent each time.
+      expect(writes).toBe(exhausted ? 0 : CANARY_WRITE_ATTEMPTS);
+      expect(waits).toEqual(exhausted ? [] : [5_000, 15_000, 45_000]);
       expect(preparations).toBe(1); // No later package is signed or published.
       const events = readdirSync(custodyDirectory)
         .filter((file) => file.endsWith(".json"))
+        .sort()
         .map((file) => JSON.parse(readFileSync(join(custodyDirectory, file), "utf8")));
       expect(events.filter((event) => event.kind === "WRITE_INTENT")).toHaveLength(
         exhausted ? 0 : 1,
       );
       expect(events.filter((event) => event.kind === "WRITE_UNKNOWN")).toHaveLength(
-        exhausted ? 0 : 1,
+        exhausted ? 0 : CANARY_WRITE_ATTEMPTS,
       );
       expect(
         events.some(
@@ -200,7 +215,9 @@ test("exhausted signing has no npm intent; recovered signing never retries an un
         ),
       ).toBe(false);
       if (!exhausted) {
-        expect(events.find((event) => event.kind === "WRITE_UNKNOWN").noReplay).toBe(true);
+        expect(
+          events.filter((event) => event.kind === "WRITE_UNKNOWN").map((event) => event.noReplay),
+        ).toEqual([false, false, false, true]);
         expect(events.find((event) => event.kind === "PROVENANCE_PREPARED").meaning).toBe(
           "SIGNED_INPUT_NOT_REGISTRY_WRITE_ACCEPTANCE",
         );
@@ -294,9 +311,7 @@ test("exhausted later signing preserves earlier acknowledgement without completi
     expect(writes).toEqual(["@opengeni/sdk"]);
     expect(signs).toEqual([
       "@opengeni/sdk",
-      "@opengeni/react",
-      "@opengeni/react",
-      "@opengeni/react",
+      ...Array<string>(CANARY_SIGN_ATTEMPTS).fill("@opengeni/react"),
     ]);
     const events = readdirSync(receiptDirectory)
       .filter((file) => file.endsWith(".json"))

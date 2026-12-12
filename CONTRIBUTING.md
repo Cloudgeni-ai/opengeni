@@ -187,14 +187,16 @@ retained in `canary-source-provenance-<source_sha>` and linked by byte count and
 SHA-256 from the V2 custody records before write intent. They are signing evidence,
 not registry acceptance. Sanitized write diagnostics never change `WRITE_UNKNOWN`.
 
-Ancestor source signing permits at most three complete attestation attempts for
-allowlisted transient Rekor transport/HTTP failures, with 1s then 2s backoff and
+Ancestor source signing permits at most six complete attestation attempts for
+allowlisted transient Rekor transport/HTTP failures, with backoff from 2s doubling
+to 30s and
 the existing 30s per-request timeout. This includes a reset while reading a
 successful HTTP response body, outside Sigstore's own HTTP retry boundary.
 An uncertain Rekor append may already exist; a fresh signature for the identical
 statement may add another log entry. Only the returned, retained bundle passes
 through official verification before npm PUT. Identity, certificate, evidence and
-permanent HTTP failures are not retried. npm writes still have zero retries;
+permanent HTTP failures are not retried. npm writes are resent only as described
+below;
 exhausted signing stops before that package's write intent, without undoing
 earlier acknowledgements or making an incomplete cohort reconcilable. After a
 controller repair, the lifecycle owner may dispatch the normally merged current
@@ -215,19 +217,34 @@ Git cannot establish fails before any write.
 
 All archives are packed and frozen before the first write. Each topological
 publication retains an intent and a positive library HTTP acknowledgement before
-the next write; write retries are disabled. Acknowledgements are not independent
-signed-byte acceptance. An uncertain write stops without replay. Bounded safe
+the next write; the library's own HTTP retries are disabled. Acknowledgements are
+not independent signed-byte acceptance.
+
+A write whose outcome is uncertain (timeout, 5xx, 429, transport or Rekor error)
+is resent at most three times, after 5s, 15s and 45s, and each resend is the same
+frozen archive under the same version. That version is unique to the workflow run
+and attempt, so a resend is idempotent: npm either accepts it or answers that it
+already holds the version. Before each resend the publisher rereads the registry:
+an identical served archive counts as the write (`WRITE_PRESENT`), a different
+archive or a moved stable tag fails. A version conflict on a resend while npm does
+not serve the version yet also counts as `WRITE_PRESENT`; `confirm` still requires
+every version served with this archive's integrity, canary tag and provenance.
+A conflict on the first write, a definitive refusal (401/403, `EUSAGE`, a failed
+trust root) or exhausted resends stop with the write unknown. Each failed attempt
+records `WRITE_UNKNOWN` with its attempt and sanitized diagnostic, and each resend
+`WRITE_RETRY`. A cohort with resent writes is not eligible for receipt-only
+reconciliation. Bounded safe
 receipts survive ordinary workflow failure, retained per attempt as
 `canary-publication-receipts-<source_sha>-<attempt>`; a lost runner can still lose
 its artifact. Existing versions are never repaired in place.
 
 npm accepts each write with `202 Accepted` and processes it afterwards; the version
-is unreadable until then. That usually takes 3-10 minutes and has taken more than
-18 minutes for the largest archives. The `publish` job therefore ends after the
+is unreadable until then. That usually takes 5-25 minutes for the largest archives
+and once took 55 minutes (December 2026). The `publish` job therefore ends after the
 acknowledged write phase and hands its frozen cohort (names, versions, previous
 `latest`, SHA-512 integrity) to the credential-free `confirm` job as a job output.
 `confirm` polls each still-invisible version with backoff (5s doubling to one
-minute) for one 30-minute window, treating timeouts, 429 and 5xx as "not yet".
+minute) for one 90-minute window, treating timeouts, 429 and 5xx as "not yet".
 Once every version has been seen it rereads the complete cohort, preserving the
 latest, archive integrity, canary tag and provenance checks, and only then uploads
 `site-package-versions-<source_sha>`. A canary tag already moved to a later canary

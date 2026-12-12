@@ -34,6 +34,7 @@ import {
   releaseDistTag,
   type ReleaseDistTag,
 } from "./npm-latest-guard";
+import { isNpmDefinitiveRefusalText, isNpmVersionConflictText } from "./npm-publish-outcome";
 import {
   OPENGENI_CLI_PACKAGE_NAME,
   publishableWorkspacePackages,
@@ -75,9 +76,7 @@ export class NpmPublishError extends Error {
 /** Whether npm refused the publish because this version already exists or is staged. */
 export function isVersionConflict(error: unknown): boolean {
   const text = error instanceof NpmPublishError ? `${error.message}\n${error.output}` : "";
-  return /\bE409\b|\bEPUBLISHCONFLICT\b|cannot publish over (?:the )?previously (?:published|staged) version/iu.test(
-    text,
-  );
+  return isNpmVersionConflictText(text);
 }
 
 /**
@@ -87,7 +86,7 @@ export function isVersionConflict(error: unknown): boolean {
  */
 export function isDefinitiveRefusal(error: unknown): boolean {
   const text = error instanceof NpmPublishError ? error.output : "";
-  return /\bE40[0-4]\b|\bENEEDAUTH\b|\bEOTP\b/u.test(text);
+  return isNpmDefinitiveRefusalText(text);
 }
 
 function errorMessage(error: unknown): string {

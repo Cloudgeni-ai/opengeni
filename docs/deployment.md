@@ -2933,8 +2933,8 @@ the signed provenance names both; the run's head SHA is not the package source.
 Select the source-named artifact from the successful canonical publisher run.
 The artifact is uploaded by the run's credential-free `confirm` job once npm serves
 every accepted version. npm processes accepted writes asynchronously, sometimes for
-more than 18 minutes; if `confirm` fails because a version is still invisible after
-its 30-minute window, re-run that failed job. It publishes nothing and completes
+close to an hour; if `confirm` fails because a version is still invisible after
+its 90-minute window, re-run that failed job. It publishes nothing and completes
 the same run.
 Environment approval and ordinary image/CI/deployment checks remain mandatory.
 Split-source failed receipts use V2 and cannot use the existing V1 receipt-only
