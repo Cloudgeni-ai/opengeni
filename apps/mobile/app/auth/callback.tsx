@@ -1,5 +1,5 @@
-import { router } from "expo-router";
-import { useEffect } from "react";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback } from "react";
 
 /**
  * `opengeni://auth/callback` is the sign-in browser's return address. The
@@ -10,9 +10,13 @@ import { useEffect } from "react";
  * is nowhere to go back to.
  */
 export default function AuthCallback() {
-  useEffect(() => {
-    if (router.canGoBack()) router.back();
-    else router.replace("/");
-  }, []);
+  // Once navigation is ready (as Redirect waits), so a cold start by this
+  // link goes back to Home rather than stacking a second one.
+  useFocusEffect(
+    useCallback(() => {
+      if (router.canGoBack()) router.back();
+      else router.replace("/");
+    }, []),
+  );
   return null;
 }
