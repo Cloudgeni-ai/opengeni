@@ -11205,12 +11205,13 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   private async pressKey(
     state: TargetState,
     key: ParsedKey,
-    pace: () => Promise<void> = async () => undefined,
+    pace: KeyEventPacer = (send) => send(),
   ): Promise<void> {
     // Each modifier goes down as its own key first and comes up last, as a
     // person presses it: pages that track physical keys (remote-desktop
     // viewers sending scancodes) only see a modifier that was pressed. pace
-    // runs before each event; a release after a failure is not delayed.
+    // spaces each event from the previous one; a release after a failure is
+    // not delayed.
     const modifiers = MODIFIER_KEYS.filter((modifier) => (key.modifiers & modifier.bit) !== 0);
     const pressed: (typeof MODIFIER_KEYS)[number][] = [];
     let held = 0;
@@ -11233,38 +11234,41 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         // have reached the page.
         pressed.push(modifier);
         held |= modifier.bit;
-        await pace();
-        await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
-          type: "keyDown",
-          key: modifier.key,
-          code: modifier.code,
-          modifiers: held,
-          windowsVirtualKeyCode: modifier.keyCode,
-          location: 1,
-        });
+        await pace(() =>
+          this.sendActionTarget(state, "Input.dispatchKeyEvent", {
+            type: "keyDown",
+            key: modifier.key,
+            code: modifier.code,
+            modifiers: held,
+            windowsVirtualKeyCode: modifier.keyCode,
+            location: 1,
+          }),
+        );
       }
       keyDown = true;
-      await pace();
-      await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
-        type: "keyDown",
-        key: key.key,
-        code: key.code,
-        modifiers: key.modifiers,
-        windowsVirtualKeyCode: key.keyCode,
-        ...(key.text ? { text: key.text, unmodifiedText: key.text } : {}),
-        ...(/Macintosh|Mac OS/u.test(this.userAgent) && key.modifiers === 4 && key.code === "KeyA"
-          ? { commands: ["selectAll"] }
-          : {}),
-      });
-      await pace();
-      await this.sendActionTarget(state, "Input.dispatchKeyEvent", {
-        ...keyUp,
-        windowsVirtualKeyCode: key.keyCode,
-      });
+      await pace(() =>
+        this.sendActionTarget(state, "Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key: key.key,
+          code: key.code,
+          modifiers: key.modifiers,
+          windowsVirtualKeyCode: key.keyCode,
+          ...(key.text ? { text: key.text, unmodifiedText: key.text } : {}),
+          ...(/Macintosh|Mac OS/u.test(this.userAgent) && key.modifiers === 4 && key.code === "KeyA"
+            ? { commands: ["selectAll"] }
+            : {}),
+        }),
+      );
+      await pace(() =>
+        this.sendActionTarget(state, "Input.dispatchKeyEvent", {
+          ...keyUp,
+          windowsVirtualKeyCode: key.keyCode,
+        }),
+      );
       keyDown = false;
       while (pressed.length) {
-        await pace();
-        await releaseModifier(pressed.pop()!);
+        const modifier = pressed.pop()!;
+        await pace(() => releaseModifier(modifier));
       }
     } catch (error) {
       // Release whatever may be down, so no key stays held on the page (a
@@ -13869,13 +13873,26 @@ export const AFTER_KEY_EFFECTS_EXPRESSION = `new Promise((resolve) => {
   requestAnimationFrame(() => setTimeout(done, 0));
 })`;
 
-/** Returns a wait that keeps successive calls at least intervalMs apart. */
-export function keyEventPacer(intervalMs: number): () => Promise<void> {
+/** Sends one key event, spaced from the one before. */
+export type KeyEventPacer = <T>(send: () => Promise<T>) => Promise<T>;
+
+/**
+ * Returns a pacer that starts each send at least intervalMs after the
+ * previous send finished. Input.dispatchKeyEvent finishes once the page has
+ * handled the event, so the page, too, sees the events at least intervalMs
+ * apart. Spacing the sends' starts instead does not: an event the page
+ * handles late lands close to the next one.
+ */
+export function keyEventPacer(intervalMs: number): KeyEventPacer {
   let last = Number.NEGATIVE_INFINITY;
-  return async () => {
+  return async (send) => {
     const wait = last + intervalMs - performance.now();
     if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.ceil(wait)));
-    last = performance.now();
+    try {
+      return await send();
+    } finally {
+      last = performance.now();
+    }
   };
 }
 
