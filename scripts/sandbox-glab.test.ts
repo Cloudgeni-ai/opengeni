@@ -84,6 +84,7 @@ describe("docker/opengeni-glab", () => {
         "while IFS='=' read -r key value; do",
         '  case "$key" in host) host="$value" ;; path) path="$value" ;; esac',
         "done",
+        `printf '%s|%s\\n' "$host" "\${path:-}" >>${JSON.stringify(join(home, "helper.log"))}`,
         'case "$host|${path:-}" in',
         "  'gitlab.corp.test|acme/app.git') printf 'username=oauth2\\npassword=corp-token\\n' ;;",
         "  'gitlab.ports.test:8443|acme/app.git') printf 'username=oauth2\\npassword=port-token\\n' ;;",
@@ -109,6 +110,8 @@ describe("docker/opengeni-glab", () => {
             transport: "direct_token",
             repositories: [
               { uri: "https://gitlab.corp.test/acme/app.git", mountPath: "/workspace/app" },
+              { uri: "https://gitlab.corp.test/acme/lib.git", mountPath: "/workspace/lib" },
+              { uri: "https://gitlab.corp.test/acme/web.git", mountPath: "/workspace/web" },
             ],
           },
           {
@@ -322,9 +325,36 @@ describe("docker/opengeni-glab", () => {
     // A host the command names comes before the origin's.
     remotes({ origin: "https://gitlab.corp.test/acme/app.git" });
     expect(named(["api", "--hostname", "evil.test", "user"], "corp-token", repo)).toBe("unset");
-    expect(named(["mr", "list", "-R", "acme/other"], "corp-token", repo)).toBe(
+    expect(named(["mr", "list", "-R", "https://evil.test/acme/app"], "corp-token", repo)).toBe(
+      "unset",
+    );
+    expect(named(["mr", "list", "-R", "gitlab.com/acme/app"], "corp-token", repo)).toBe("unset");
+    // OWNER/REPO, and GROUP/NAMESPACE/REPO whose first part isn't a host
+    // Git holds the token for, are projects on the origin's host.
+    for (const value of [
+      "acme/other",
+      "group/sub/project",
+      "my.group/sub/project",
+      "evil.test/a/b",
+    ]) {
+      expect({ value, host: named(["mr", "list", "-R", value], "corp-token", repo) }).toEqual({
+        value,
+        host: "https://gitlab.corp.test",
+      });
+    }
+    remotes({ origin: "https://evil.test/acme/app.git" });
+    expect(named(["mr", "list", "-R", "gitlab.corp.test/acme/app"], "corp-token", repo)).toBe(
       "https://gitlab.corp.test",
     );
+  });
+
+  test("asks Git once per binding, not once per repository", () => {
+    const log = join(home, "helper.log");
+    remotes({ origin: "https://gitlab.corp.test/acme/app.git" });
+    writeFileSync(log, "");
+    expect(glab({ GITLAB_TOKEN: "unknown-token" }).host).toBe("unset");
+    // The host itself, then one of the corp binding's three repositories.
+    expect(readFileSync(log, "utf8")).toBe("gitlab.corp.test|\ngitlab.corp.test|acme/app.git\n");
   });
 
   test("trusts neither askpass nor the repository's own Git config", () => {
@@ -357,6 +387,16 @@ describe("docker/opengeni-glab", () => {
     } finally {
       git(repo, "config", "--unset-all", "credential.helper");
     }
+    // A helper that answers with the token from the environment vouches for
+    // nothing.
+    expect(
+      glab({
+        GITLAB_TOKEN: "corp-token",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "credential.helper",
+        GIT_CONFIG_VALUE_0: '!f() { echo username=x; echo "password=$GITLAB_TOKEN"; }; f',
+      }).host,
+    ).toBe("unset");
   });
 
   test("runs the release binary with the caller's arguments and exit status", () => {

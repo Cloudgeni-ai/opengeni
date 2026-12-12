@@ -117,6 +117,12 @@ Rules that hold across the table:
   each binding file, so a multi-day turn sees current credentials without model
   action or manifest mutation and a failed sibling refresh cannot overwrite it;
   broker route changes require a newer admitted turn.
+  glab 1.126 and later send a token only to a host they are told about. On the
+  stock images, `glab` (`docker/opengeni-glab`) sets `GITLAB_HOST` to the host
+  the command names, else to the `origin` remote's host, and only when Git
+  already uses the same token for that host. Anywhere else, for example with
+  a profile's own `GITLAB_TOKEN` for a self-managed GitLab, set `GITLAB_HOST`
+  yourself, and set `GITLAB_SUBFOLDER` for a GitLab under a subpath.
 - **Credential profiles are per command and opt-in.** A profile stores names
   and vault references only. Each command's variables are resolved through the
   attempt's secret resolver (vault policy, per-use approval and audit apply)

@@ -11,11 +11,11 @@
 #
 # When no host is set, this names a host in GITLAB_HOST: the one the command
 # itself names (`--hostname HOST`, or a `-R`/`--repo` URL or HOST/OWNER/REPO),
-# else the host of the repository's `origin` remote. It does so only when
-# Git, as configured on this box, gives the very same token for that host:
-# the token of a GitLab credential bound to a repository there, or the
-# credential store's entry for that host. A token is never sent to a host it
-# was not given for:
+# else the host of the repository's `origin` remote. It names a host only
+# when Git, as configured on this box, already uses the very same token for
+# it: the token of a GitLab credential bound to a repository there, or the
+# credential store's entry for that host. It never names a host for a token
+# Git doesn't hold for that host:
 #
 # - A host or repository already set (GITLAB_HOST, GITLAB_URI, GL_HOST,
 #   GITLAB_REPO), CI auto-login, GITLAB_API_HOST or JOB_TOKEN: glab runs
@@ -24,7 +24,10 @@
 # - No host named and no `origin` remote (for example outside a repository),
 #   or a host that isn't a plain DNS name or address: glab runs unchanged.
 # - Askpass and the repository's own Git config don't count: the token Git
-#   would send is asked for from /, with prompts and askpass off.
+#   would send is asked for from /, with prompts and askpass off and the
+#   token variables unset, so a helper that echoes them can't vouch either.
+#
+# With no host named, glab itself still uses its default host, gitlab.com.
 #
 # The API is reached over HTTPS on the remote's host and port (the port of an
 # SSH remote is SSH's, so it is dropped). A GitLab under a subpath keeps
@@ -67,7 +70,9 @@ opengeni_glab_remote_authority() {
 }
 
 # The host[:port] the command line names itself: `--hostname HOST` (glab api)
-# or a `-R`/`--repo` that is a URL or HOST/OWNER/REPO, or nothing.
+# or a `-R`/`--repo` that is a URL ("url HOST") or HOST/OWNER/REPO ("bare
+# HOST", which glab reads as GROUP/NAMESPACE/REPO unless HOST is its host),
+# or nothing.
 opengeni_glab_named_authority() {
   next=""
   for arg do
@@ -80,20 +85,18 @@ opengeni_glab_named_authority() {
     if [ -z "$value" ]; then
       case "$arg" in
         --) return 0 ;;
-        --hostname) next=hostname ;;
+        --hostname) next=hostname && continue ;;
         --hostname=*) value="${arg#--hostname=}" && value="https://${value#*://}" ;;
-        -R | --repo) next=repo ;;
+        -R | --repo) next=repo && continue ;;
         --repo=*) value="${arg#--repo=}" ;;
         -R?*) value="${arg#-R}" && value="${value#=}" ;;
+        *) continue ;;
       esac
-      [ -n "$value" ] || continue
     fi
     case "$value" in
-      *://* | *:*) ;;
-      */*/*) value="https://${value%%/*}/" ;;
-      *) return 0 ;;
+      *://* | *:*) printf 'url %s\n' "$(opengeni_glab_remote_authority "$value")" ;;
+      */*/*) printf 'bare %s\n' "$(opengeni_glab_remote_authority "https://${value%%/*}/")" ;;
     esac
-    opengeni_glab_remote_authority "$value"
     return 0
   done
 }
@@ -105,31 +108,40 @@ opengeni_glab_git_password() {
   [ -z "$2" ] || request="$(printf '%s\npath=%s' "$request" "$2")"
   answer="$(
     printf '%s\n\n' "$request" |
-      (cd / && unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE &&
+      (cd / && unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE \
+        GITLAB_TOKEN GITLAB_ACCESS_TOKEN OAUTH_TOKEN &&
         GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' SSH_ASKPASS='' git credential fill 2>/dev/null)
   )" || return 0
   printf '%s\n' "$answer" | sed -n 's/^password=//p' | head -n 1
 }
 
 # Succeeds when Git gives the token $2 for the host $1: the store's entry for
-# the host, or the credential of a GitLab binding's repository on it.
+# the host, or the credential of a GitLab binding's repository on it (one
+# repository per binding: a binding has one token).
 opengeni_glab_token_is_for_host() {
   host="$1"
   token="$2"
   [ "$(opengeni_glab_git_password "$host" "")" = "$token" ] && return 0
   inventory="${OPENGENI_GIT_BINDINGS_FILE:-${HOME:-/workspace}/.opengeni/git-bindings.json}"
   [ -r "$inventory" ] && command -v jq >/dev/null 2>&1 || return 1
-  uris="$(jq -r '.bindings[]? | select(.provider == "gitlab" and .transport != "git_http_broker") | .repositories[]?.uri | strings' "$inventory" 2>/dev/null)" || return 1
-  while IFS= read -r uri; do
+  repositories="$(jq -r '.bindings[]? | select(.provider == "gitlab" and .transport != "git_http_broker") | (.credentialBindingId | tostring) as $id | .repositories[]?.uri | strings | "\(.) \($id)"' "$inventory" 2>/dev/null)" || return 1
+  checked="
+"
+  while IFS=' ' read -r uri id; do
     case "$uri" in https://*) ;; *) continue ;; esac
+    case "$checked" in *"
+$id
+"*) continue ;; esac
     [ "$(opengeni_glab_remote_authority "$uri")" = "$host" ] || continue
     path="${uri#https://*/}"
     path="${path%/}"
     case "$path" in "" | *[!A-Za-z0-9._~/%+-]*) continue ;; esac
+    checked="$checked$id
+"
     [ "$(opengeni_glab_git_password "$host" "$path")" = "$token" ] && return 0
-  done <<OPENGENI_GLAB_URIS
-$uris
-OPENGENI_GLAB_URIS
+  done <<OPENGENI_GLAB_REPOSITORIES
+$repositories
+OPENGENI_GLAB_REPOSITORIES
   return 1
 }
 
@@ -141,7 +153,20 @@ opengeni_glab_host() {
   [ -n "$token" ] || token="${OAUTH_TOKEN:-}"
   [ -n "$token" ] || return 0
   command -v git >/dev/null 2>&1 || return 0
-  host="$(opengeni_glab_named_authority "$@")"
+  named="$(opengeni_glab_named_authority "$@")"
+  host="${named#* }"
+  case "$host" in gitlab.com | gitlab.com:*) return 0 ;; esac
+  case "$named" in
+    "bare "?*)
+      # HOST/OWNER/REPO when glab is told HOST, else GROUP/NAMESPACE/REPO on
+      # the origin's host.
+      if opengeni_glab_token_is_for_host "$host" "$token"; then
+        printf 'https://%s\n' "$host"
+        return 0
+      fi
+      host=""
+      ;;
+  esac
   if [ -z "$host" ]; then
     origin="$(git remote get-url origin 2>/dev/null)" || return 0
     host="$(opengeni_glab_remote_authority "$origin")"
