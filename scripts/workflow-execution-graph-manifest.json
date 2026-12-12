@@ -34,19 +34,19 @@
     },
     {
       "path": ".github/workflows/ci-browser-acceptance.yml",
-      "sha256": "39fda014fa65ff82c8132aa0b3b06354f2ec39829a9abac47c191e5f882693f6"
+      "sha256": "dedd2f19ac8322730467edd868c427d5c447b29b8d0ca1070e6a7756deca880b"
     },
     {
       "path": ".github/workflows/ci-e2e-shards.yml",
-      "sha256": "fe4e6080ac7a380d8982f59582a296d0d877f665eacf27c9766d0204f2106945"
+      "sha256": "48aa3eb2babc719ad9723fb8d96c9beaeb54cb001681c2145f62eef8142fbfea"
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "2b957134838adca8de01fff2879452e2efc066b8d8664a954c3a1035f2531783"
+      "sha256": "8286a2beb703fed7b36c331a1d8bb54b5dac6f85dc4b29651af4f56842d90450"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
-      "sha256": "cc60ef49de1b9e9653aa8cc022e4e1b696c5791c691052d5d2c46ba2f606ca27"
+      "sha256": "79e62308e7addd3147835abe9a6c5c874ac7e6fe4dac5933c09e9ebbd94b35fa"
     },
     {
       "path": ".github/workflows/compute-ci.yml",
@@ -54,7 +54,7 @@
     },
     {
       "path": ".github/workflows/compute-release.yml",
-      "sha256": "b103537b899f7ad71406acd9aec66bd92bb5f82af67872b9e3752a3373cd7463"
+      "sha256": "327be8b115bf15a8928526ca044ed9a60b51806568741e6c4ba1344a426650cd"
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
@@ -66,7 +66,7 @@
     },
     {
       "path": ".github/workflows/local-startup.yml",
-      "sha256": "60c22ac3970326806705e046e266ad867a758f936c1adb6b916f9b021d37c457"
+      "sha256": "6116a294acb71bdffef3a3c60beebe300f7bce526f2f5f5512673b57e456cdf2"
     },
     {
       "path": ".github/workflows/main-approval-superseded.yml",
@@ -94,7 +94,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "b7ede2ce4514cf89a8c05074d17174e346b7d4e1eebb4758e337e65dd5813a60"
+      "sha256": "b62ba31ef7e5e6a2e3b12ed3bcc9637c6c6b1e2b15ba5af554b0c303d5f85ccb"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -204,11 +204,11 @@
   "actions": [
     {
       "path": ".github/actions/docker-build-retry/action.yml",
-      "sha256": "02305616a377277af507215b08212bbfdeba9a454887fd585d084067a51601bc"
+      "sha256": "e64d9b8e71e655f301023088ab1d46329c894f476ba9ce8cf8274f963e539fe9"
     },
     {
       "path": ".github/actions/playwright-browsers/action.yml",
-      "sha256": "1ff633b9f3a758c0e8e23b6693f72cac6528b85635bffbc3f147df225cde97fd"
+      "sha256": "c0b2c176f2afc8fa1848903c735c504937d3f432bd3b6da6099b45cf0c7be33a"
     },
     {
       "path": ".github/actions/public-oci-login/action.yml",
@@ -220,7 +220,7 @@
     },
     {
       "path": ".github/actions/test-tools/action.yml",
-      "sha256": "f2efbe1d8b86efaebb994107acdb49e659b5641cb0bed261d73217250ece2e3c"
+      "sha256": "a730ac2be22fbf0075ed1e2f8827bff9f6889cb91360a0a92f36c4768fd2e17b"
     }
   ],
   "generatedLocalTargets": [
