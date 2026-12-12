@@ -3,6 +3,7 @@ import { ActiveBackendUnresolvableError, SelfhostedControlError } from "@opengen
 import { HTTPException } from "hono/http-exception";
 import {
   activeRouteUnavailableError,
+  otherChatRouteRefusal,
   wrongInteractionPlacementMessage,
   wrongPlacementInsteadOfOffline,
 } from "../src/routes/interaction-placement-message";
@@ -33,6 +34,41 @@ describe("wrong interaction placement message", () => {
 });
 
 describe("wrong placement instead of offline", () => {
+  // A child given its parent's Desktop on the parent's personal machine, while
+  // the child itself works elsewhere: its request takes the parent's route,
+  // which refuses the child's attempt. The machine is connected, so the child
+  // must hear how to get there, not that the machine is offline.
+  const refusal = (overrides: Partial<Parameters<typeof otherChatRouteRefusal>[0]> = {}) =>
+    otherChatRouteRefusal({
+      callerSessionId: "child-chat",
+      routeSessionId: "parent-chat",
+      agentAttempt: true,
+      machineSandboxId: requested,
+      machineConnected: async () => true,
+      ...overrides,
+    });
+
+  test("an agent refused on another chat's route to a connected machine is told to move there", async () => {
+    const answered = await refusal();
+    expect(answered).toBeInstanceOf(HTTPException);
+    expect(answered?.status).toBe(422);
+    expect(answered?.message).toBe(wrongInteractionPlacementMessage(requested));
+  });
+
+  test("the offline answer stays for its own chat's route, a person, or a machine that is not connected", async () => {
+    expect(await refusal({ callerSessionId: "parent-chat" })).toBeNull();
+    expect(await refusal({ callerSessionId: undefined })).toBeNull();
+    expect(await refusal({ agentAttempt: false })).toBeNull();
+    expect(await refusal({ machineConnected: async () => false })).toBeNull();
+    expect(
+      await refusal({
+        machineConnected: async () => {
+          throw new Error("lookup failed");
+        },
+      }),
+    ).toBeNull();
+  });
+
   test("an offline current machine elsewhere becomes the wrong-placement answer", async () => {
     const answered = await wrongPlacementInsteadOfOffline(
       offline(),

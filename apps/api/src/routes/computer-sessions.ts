@@ -1799,14 +1799,12 @@ export function registerComputerSessionRoutes(
       let sourceSession: Session | null = sourceRead.value;
       if (record.session.placement?.kind === "connected_machine") {
         const machineId = record.session.placement.sandboxId;
-        // Another agent chat that now works on the Desktop's machine (a
-        // child given the Desktop by its parent, say) reaches it by its own
-        // route when the chat that opened it has moved elsewhere.
+        // Another agent chat that works on the Desktop's machine (a child
+        // given the Desktop by its parent, say) reaches it by its own route,
+        // even while the chat that opened it works there too.
         const callerId = agentCallerSessionId(grant);
         const caller =
-          sourceSession?.activeSandboxId !== machineId &&
-          callerId !== null &&
-          callerId !== record.sourceSessionId
+          callerId !== null && callerId !== record.sourceSessionId
             ? await requireSourceSession(deps, workspaceId, callerId)
             : null;
         const routed = connectedInteractionRouteSession(machineId, sourceSession, caller);
