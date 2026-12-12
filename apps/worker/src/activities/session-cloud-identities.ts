@@ -1,0 +1,112 @@
+import type { Settings } from "@opengeni/config";
+import {
+  agentCloudIdentitiesFrom,
+  sessionSlackAgent,
+  type AgentCloudIdentities,
+  type Session,
+} from "@opengeni/contracts";
+import { getSessionAgentChain, type Database } from "@opengeni/db";
+import { workspaceAwsRoleResolver } from "./aws-role-run-credentials";
+import {
+  workspaceCloudIdentityResolvers,
+  type CloudIdentityResolverDeps,
+} from "./cloud-identity-run-credentials";
+import type { CloudIdentityResolver } from "./cloud-identity-resolver";
+
+/** One cloud identity a session's commands receive. */
+export type SessionCloudIdentityResolver = {
+  cloud: "aws" | "azure" | "gcp";
+  /** Notices name this domain. */
+  providerDomain: string;
+  /** Plain name of the material, for notices. */
+  label: string;
+  resolver: CloudIdentityResolver;
+};
+
+/**
+ * The cloud identities a session's agents chose: per cloud, the nearest agent
+ * that names one (its own, then each chat above it, so workers use their
+ * parent's choice). Empty for a chat with no agent above it, which uses the
+ * workspace defaults without reading anything. `session`, when given, skips
+ * the read for such chats.
+ */
+export async function sessionCloudIdentityChoices(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    session?: Pick<Session, "id" | "agentId" | "rootSessionId" | "metadata"> | undefined;
+  },
+): Promise<AgentCloudIdentities> {
+  const session = input.session;
+  if (
+    session &&
+    !session.agentId &&
+    session.rootSessionId === session.id &&
+    sessionSlackAgent(session.metadata) === null
+  ) {
+    return {};
+  }
+  const agents = await getSessionAgentChain(db, {
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+  });
+  const choices: AgentCloudIdentities = {};
+  for (const agent of agents) {
+    const chosen = agentCloudIdentitiesFrom(agent.cloudIdentities);
+    for (const cloud of ["aws", "azure", "gcp"] as const) {
+      if (!choices[cloud] && chosen[cloud]) choices[cloud] = chosen[cloud];
+    }
+  }
+  return choices;
+}
+
+/**
+ * The session's cloud identities (AWS role, Azure and GCP identity) as
+ * run-credential resolvers: one per cloud at most, its agent's choice or the
+ * workspace default. A turn's resolution and the renewal for its background
+ * commands after the turn both come from here, so they always deliver the
+ * same identities.
+ */
+export async function sessionCloudIdentityResolvers(
+  db: Database,
+  settings: Settings,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    session?: Pick<Session, "id" | "agentId" | "rootSessionId" | "metadata"> | undefined;
+  },
+  /** Azure and GCP exchange seams. */
+  deps: CloudIdentityResolverDeps = {},
+): Promise<SessionCloudIdentityResolver[]> {
+  const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
+  // Unreadable choices fall back to the defaults: the session still gets an
+  // identity, as before agents could choose one.
+  const choices = await sessionCloudIdentityChoices(db, input).catch(
+    (): AgentCloudIdentities => ({}),
+  );
+  const groups = await Promise.all([
+    workspaceAwsRoleResolver(db, settings, scope, { identityId: choices.aws ?? null }).then((aws) =>
+      aws
+        ? [
+            {
+              cloud: "aws" as const,
+              providerDomain: "aws.amazon.com",
+              label: "AWS role keys",
+              resolver: aws,
+            },
+          ]
+        : [],
+    ),
+    workspaceCloudIdentityResolvers(db, settings, scope, deps, choices).then((found) =>
+      found.map(({ cloud, resolver }) => ({
+        cloud,
+        providerDomain: cloud === "azure" ? "azure.microsoft.com" : "cloud.google.com",
+        label: cloud === "azure" ? "Azure identity token" : "GCP identity token",
+        resolver,
+      })),
+    ),
+  ]);
+  return groups.flat();
+}

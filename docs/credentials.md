@@ -187,6 +187,46 @@ workspace admin. A workspace whose identity an organization's
 an organization owner or admin to change or remove that cloud's identity,
 because every workspace the store is linked into reads through it.
 
+### More than one identity per cloud
+
+A workspace can have several identities of one cloud, such as "Azure
+read-only" and "Azure admin". Each has a name, and one per cloud is the
+cloud's default: ordinary chats and automations without an agent use it, and
+an [agent can choose another](agents.md#starts-when-can-use-memory-and-skills)
+in its Can use. A chat uses exactly one identity per cloud. All of them trust
+the same subject (`workspace:<workspace id>`), so the values to paste into the
+cloud are the same for each; only what the cloud grants each identity
+differs. This is not a security boundary: any chat or agent in the workspace
+may use any of its identities. Use a separate workspace to keep an identity
+from others.
+
+`GET …/cloud-identities` keeps returning each cloud's default as `aws`,
+`azure` and `gcp`, and adds `identities`: every identity (`id`, `cloud`,
+`name`, `default`, and the cloud's fields), each cloud's default first. The
+per-cloud routes (`PUT`, `DELETE` and `POST …/verify` on
+`…/cloud-identities/<cloud>`) act on the default, as before. Per identity:
+
+- `POST …/cloud-identities/<cloud>` adds one (`name`, the cloud's fields, and
+  `default: true` to make it the default). A cloud's first identity is its
+  default. AWS roles added this way use the workspace token unless the body
+  says `"federation": "external_id"`.
+- `PUT …/cloud-identities/<cloud>/<identityId>` changes what the body names
+  (`name`, any of the cloud's fields, `enabled`, `default: true`), with
+  `expectedUpdatedAt` as above.
+- `DELETE …/cloud-identities/<cloud>/<identityId>` removes one. The default
+  can't be removed while its cloud has another identity (409): make another
+  the default first.
+- `POST …/cloud-identities/<cloud>/<identityId>/verify` checks one.
+
+The SDK adds `createWorkspaceCloudIdentity`, `updateWorkspaceCloudIdentity`
+and `removeWorkspaceCloudIdentity`, and `verifyWorkspaceCloudIdentity` takes an
+optional identity id. Changing the default, or removing an agent's chosen
+identity, applies to running chats at their next renewal. The database keeps
+one default per cloud with `workspace_cloud_identities_default_uq` and
+`workspace_aws_roles_default_uq` (migrations `1999` to `2001`). Until the
+release after the one that adds them drops the older one-identity-per-cloud
+indexes, adding a second identity of a cloud answers 409.
+
 The deployment needs only `OPENGENI_PUBLIC_BASE_URL` (and the credential
 encryption key every deployment has). AWS and Azure fetch the discovery
 document and keys from the internet, so those two paths must be reachable from
@@ -236,7 +276,14 @@ metadata service), on every managed-sandbox turn in the workspace:
   removed. The secret-free wrapper sits beside it, or under
   `$HOME/.opengeni/run-credential-bin/` on a box that mounts `/tmp` noexec. A
   command that sets its own `AZURE_CONFIG_DIR`, or a person's own `az login`
-  as another identity or `az logout`, keeps its own sign-in. Implementation:
+  as another identity or `az logout`, keeps its own sign-in. A box whose
+  image has no Azure CLI (the desktop image) gets it on the first `az`
+  command: the wrapper installs a pinned `azure-cli` from PyPI with the box's
+  `uv` (or `pip`) into `/var/cache/opengeni/azure-cli` (or a private
+  directory under `/var/tmp` for a non-root user), outside the workspace,
+  once per box, and puts it last on `PATH` so the box's CLI wrapper still
+  runs first. The install gives up after 180 seconds with the reason on
+  stderr, and a failure is retried after a minute. Implementation:
   `packages/runtime/src/sandbox/azure-cli-sign-in.ts`.
 - **GCP**: `GOOGLE_APPLICATION_CREDENTIALS` and
   `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` name a workload identity federation
@@ -253,6 +300,20 @@ one minute before it expires work as described for AWS roles below; each
 cloud renews on its own schedule. Disabling or deleting an identity stops new
 tokens at the next renewal; tokens already exchanged stay valid until they
 expire (at most an hour).
+
+A background command (`exec_command` with `background: true`) that is still
+running when its turn ends keeps the Azure and GCP identity files. At turn end
+the worker leaves only those files on the box (new commands get no
+credentials) and starts a renewal on the control worker's
+`-background-credentials-v1` queue
+(`apps/worker/src/workflows/background-command-credentials.ts`). It checks at
+least every two minutes whether a background command of the chat still runs on
+that exact box, renews the files with the chat's identities when due, and
+removes them once none runs or the identity is disabled or deleted. It never
+starts or replaces a box, writes nothing while the box is being captured or
+rotated, and stops when the chat moves to another box or a later turn writes
+its own credentials. AWS keys are not renewed after the turn: a background
+process keeps the keys it started with until they expire.
 
 ### AWS
 

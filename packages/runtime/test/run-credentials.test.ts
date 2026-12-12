@@ -7,11 +7,18 @@ import {
   RunCredentialValidationError,
   clearRunCredentials,
   clearRunCredentialsForAttempt,
+  materializeBackgroundRunCredentials,
   materializeRunCredentials,
   normalizeRunCredentialsResolution,
+  renewableRunCredentialMaterial,
   runCredentialRoot,
   withRunCredentialsSession,
 } from "../src/sandbox";
+import {
+  AZURE_CLI_ON_DEMAND_CACHE_DIRECTORIES,
+  AZURE_CLI_ON_DEMAND_EXCLUDE_NEWER,
+  AZURE_CLI_ON_DEMAND_VERSION,
+} from "../src/sandbox/azure-cli-sign-in";
 import { createSandboxClientForBackend } from "../src/index";
 
 setDefaultTimeout(30_000);
@@ -900,6 +907,420 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       }
     },
   );
+
+  // A box whose image has no Azure CLI: a PATH of the commands the wrappers
+  // use, none of them az, behind the box's own CLI wrapper, which runs the
+  // next az on PATH, and a stand-in for uv whose "installed" Python runs the
+  // fake az for `-m azure.cli`.
+  async function withoutAzureCli(session: LiveLocalSession, sessionId: string, fakeAz: string) {
+    const directory = `/tmp/opengeni-no-az-${sessionId}`;
+    const tools = `${directory}/tools`;
+    const forward = `${directory}/forward`;
+    const cache = `${directory}/cache`;
+    const log = `${directory}/uv.log`;
+    const commands =
+      "sh cat chmod cksum cp cut date dirname env find flock grep head id ls mkdir mv readlink rm sha256sum sleep stat tail timeout touch tr wc";
+    const prepared = await session.exec({
+      cmd: [
+        `mkdir -p ${tools} ${forward} ${directory}/bin`,
+        `for name in ${commands}; do found="$(command -v "$name")" && ln -s "$found" ${directory}/bin/"$name" || exit 1; done`,
+        // As the box's CLI wrapper ends (CLI_WRAPPER_EXEC_REAL_TOOL_LINES).
+        `cat > ${forward}/az <<'SH'`,
+        "#!/bin/sh",
+        'tool="${0##*/}"',
+        'self_real="$(readlink -f "$0")"',
+        "IFS=:",
+        'for dir in $PATH; do [ -x "$dir/$tool" ] && [ "$(readlink -f "$dir/$tool")" != "$self_real" ] && exec "$dir/$tool" "$@"; done',
+        "printf '%s\\n' \"$tool: real command not found on PATH\" >&2",
+        "exit 127",
+        "SH",
+        `chmod 0755 ${forward}/az`,
+        `cat > ${tools}/uv <<'SH'`,
+        "#!/bin/sh",
+        `printf '%s\\n' "$*" >> ${log}`,
+        'for last in "$@"; do :; done',
+        'case "$1" in',
+        "  venv)",
+        '    mkdir -p "$last/bin"',
+        `    printf '%s\\n' '#!/bin/sh' '[ -e "$(dirname -- "$0")/../installed" ] || exit 1' 'shift 4' 'exec ${fakeAz} "$@"' > "$last/bin/python"`,
+        '    chmod 0755 "$last/bin/python"',
+        "    ;;",
+        "  pip)",
+        '    sleep "${FAKE_UV_SECONDS:-0}"',
+        '    [ -z "${FAKE_UV_FAILURE:-}" ] || { echo "$FAKE_UV_FAILURE" >&2; exit 1; }',
+        '    while [ "$1" != --python ]; do shift; done',
+        '    touch "$(dirname -- "$2")/../installed"',
+        "    ;;",
+        "esac",
+        "SH",
+        `chmod 0755 ${tools}/uv`,
+      ].join("\n"),
+    });
+    expect(prepared.exitCode).toBe(0);
+    const clean = `${directory}/bin`;
+    // The run credentials' az wrapper stays first, then the box's CLI
+    // wrapper, then uv and the box's own commands, none of them az.
+    const command = (args: string, prefix = "") =>
+      `export OPENGENI_AZURE_CLI_CACHE=${cache}; ${prefix ? `${prefix}; ` : ""}PATH="\${PATH%%:*}:${forward}:${tools}:${clean}"; timeout 30 az ${args}`;
+    const az = async (chat: string, args: string, prefix = "") =>
+      await withRunCredentialsSession(session, chat).exec({ cmd: command(args, prefix) });
+    const uvCalls = async () =>
+      (await session.exec({ cmd: `cat ${log} 2>/dev/null || :` })).stdout
+        .split("\n")
+        .filter(Boolean);
+    return { directory, cache, command, az, uvCalls };
+  }
+
+  test("a box without the Azure CLI installs it on first use, once, outside the workspace, for later chats too", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const { fakeDirectory, azure, calls, signIns } = await installFakeAz(session, sessionId);
+    const { directory, cache, az, uvCalls } = await withoutAzureCli(
+      session,
+      sessionId,
+      `${fakeDirectory}/az`,
+    );
+    await materializeRunCredentials(session as never, azure("token-one"), {
+      sessionId,
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+    });
+    // Nothing is installed before a command runs az, nor without the identity.
+    expect(await uvCalls()).toEqual([]);
+    const noIdentity = await az(sessionId, "version", "unset AZURE_FEDERATED_TOKEN_FILE");
+    expect(noIdentity.exitCode).toBe(127);
+    expect(noIdentity.stderr).toBe("az: real command not found on PATH\n");
+    expect(await uvCalls()).toEqual([]);
+
+    const first = await az(sessionId, "version");
+    expect(first.exitCode).toBe(0);
+    expect(first.stderr).toContain(
+      `installing azure-cli ${AZURE_CLI_ON_DEMAND_VERSION} from PyPI, once for this box (up to 180 seconds)`,
+    );
+    const installs = await uvCalls();
+    expect(installs).toHaveLength(2);
+    expect(installs[0]).toStartWith(`venv --quiet --python python3 ${cache}/.stage-`);
+    expect(installs[1]).toStartWith("pip install --quiet --no-cache --python ");
+    expect(installs[1]).toEndWith(
+      ` --index-url https://pypi.org/simple --exclude-newer ${AZURE_CLI_ON_DEMAND_EXCLUDE_NEWER} azure-cli==${AZURE_CLI_ON_DEMAND_VERSION}`,
+    );
+    // Checked once before it is moved in, then the command itself.
+    expect(await calls()).toEqual(["version --output none --only-show-errors", "version", ""]);
+
+    // The installed CLI signs in from the token file like any other, and
+    // later commands reuse it without installing again.
+    const signedIn = await az(sessionId, "account show");
+    expect(signedIn.stdout).toBe("signed-in:token-one");
+    expect(signedIn.stderr).toBe("");
+    expect(await signIns()).toHaveLength(1);
+    expect(await uvCalls()).toHaveLength(2);
+    const installed = await session.exec({
+      cmd: `stat -c %a ${cache}; test -x ${cache}/${AZURE_CLI_ON_DEMAND_VERSION}/bin/az; echo $?; ls -A ${cache} | grep -c stage || :`,
+    });
+    expect(installed.stdout.trim().split("\n")).toEqual(["700", "0", "0"]);
+    expect((await session.exec({ cmd: `cat ${directory}/uv.log` })).stdout).not.toContain(
+      "token-one",
+    );
+
+    // It is per box, not per chat: it outlives the chat's credentials.
+    await clearRunCredentials(session as never, sessionId);
+    const nextChat = crypto.randomUUID();
+    await materializeRunCredentials(session as never, azure("token-two"), {
+      sessionId: nextChat,
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+    });
+    const later = await az(nextChat, "account show");
+    expect(later.stdout).toBe("signed-in:token-two");
+    expect(later.stderr).toBe("");
+    expect(await uvCalls()).toHaveLength(2);
+    // Boxes keep it outside the workspace, so archives and snapshots never
+    // carry it.
+    expect(AZURE_CLI_ON_DEMAND_CACHE_DIRECTORIES).not.toContain("/workspace");
+    expect(AZURE_CLI_ON_DEMAND_CACHE_DIRECTORIES).not.toContain("HOME");
+    await clearRunCredentials(session as never, nextChat);
+    await session.exec({ cmd: `rm -rf ${directory} ${fakeDirectory}` });
+  });
+
+  test("an Azure CLI install that fails or stalls ends the command with the reason, then waits a minute to retry", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const { fakeDirectory, azure, calls } = await installFakeAz(session, sessionId);
+    const { directory, cache, az, uvCalls } = await withoutAzureCli(
+      session,
+      sessionId,
+      `${fakeDirectory}/az`,
+    );
+    await materializeRunCredentials(session as never, azure("token-one"), {
+      sessionId,
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+    });
+    const failed = await az(
+      sessionId,
+      "group list",
+      "export FAKE_UV_FAILURE='network unreachable'",
+    );
+    expect(failed.exitCode).toBe(127);
+    expect(failed.stderr).toContain(
+      "az: Opengeni could not install the Azure CLI: network unreachable\nInstall it with: python3 -m pip install azure-cli\n",
+    );
+    expect(await uvCalls()).toHaveLength(2);
+    // Within the minute it repeats why instead of trying again.
+    const repeated = await az(sessionId, "group list");
+    expect(repeated.exitCode).toBe(127);
+    expect(repeated.stderr).toContain("network unreachable");
+    expect(await uvCalls()).toHaveLength(2);
+
+    // After it, it tries again; an install that stalls gives up at the deadline.
+    const aged = `touch -d '2 minutes ago' ${cache}/.install-failed-${AZURE_CLI_ON_DEMAND_VERSION}`;
+    await session.exec({ cmd: aged });
+    const started = Date.now();
+    const stalled = await az(
+      sessionId,
+      "group list",
+      "export FAKE_UV_SECONDS=20 OPENGENI_AZURE_CLI_INSTALL_SECONDS=2",
+    );
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(stalled.exitCode).toBe(127);
+    expect(stalled.stderr).toContain("(up to 2 seconds)");
+    expect(stalled.stderr).toContain(
+      "az: Opengeni could not install the Azure CLI: it did not finish within 2 seconds.",
+    );
+    expect(await uvCalls()).toHaveLength(4);
+    // Nothing partial is left to run, and the command never ran.
+    const left = await session.exec({ cmd: `ls -A ${cache}` });
+    expect(left.stdout.trim().split("\n").sort()).toEqual([
+      `.install-failed-${AZURE_CLI_ON_DEMAND_VERSION}`,
+      ".install.lock",
+    ]);
+    expect(await calls()).not.toContain("group list");
+
+    await session.exec({ cmd: aged });
+    const recovered = await az(sessionId, "group list");
+    expect(recovered.exitCode).toBe(0);
+    expect(await calls()).toContain("group list");
+    await clearRunCredentials(session as never, sessionId);
+    await session.exec({ cmd: `sleep 1; rm -rf ${directory} ${fakeDirectory}` });
+  });
+
+  test("two first az commands at once install the Azure CLI once", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const { fakeDirectory, azure } = await installFakeAz(session, sessionId);
+    const { directory, command, uvCalls } = await withoutAzureCli(
+      session,
+      sessionId,
+      `${fakeDirectory}/az`,
+    );
+    await materializeRunCredentials(session as never, azure("token-one"), {
+      sessionId,
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+    });
+    const both = await withRunCredentialsSession(session, sessionId).exec({
+      cmd: [
+        `(${command("version", "export FAKE_UV_SECONDS=2")}) >/dev/null 2>&1 & first=$!`,
+        `(${command("account show", "export FAKE_UV_SECONDS=2")}) 2>/dev/null & second=$!`,
+        'wait "$first"; first=$?',
+        'wait "$second"; printf "|%s|%s" "$first" "$?"',
+      ].join("\n"),
+    });
+    expect(both.stdout).toBe("signed-in:token-one|0|0");
+    expect((await uvCalls()).filter((line) => line.startsWith("pip "))).toHaveLength(1);
+    await clearRunCredentials(session as never, sessionId);
+    await session.exec({ cmd: `rm -rf ${directory} ${fakeDirectory}` });
+  });
+
+  test("a background command keeps reading renewed identity files after its turn, until they are withdrawn", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const scratch = `/tmp/opengeni-background-credentials-${sessionId}`;
+    const generation = (token: string) =>
+      normalizeRunCredentialsResolution(
+        resolution({
+          environment: { AZURE_CLIENT_ID: "client-a", PROVIDER_TOKEN: `provider-${token}` },
+          files: [
+            { path: "azure/federated-token.jwt", content: token, mode: "0400", renewable: true },
+            { path: "kubernetes/config", content: "cluster: first\n", mode: "0400" },
+          ],
+          fileEnvironment: {
+            AZURE_FEDERATED_TOKEN_FILE: "azure/federated-token.jwt",
+            KUBECONFIG: "kubernetes/config",
+          },
+        }),
+        expected,
+      );
+    const options = { sessionId, attemptId, executionGeneration: 1 };
+    await materializeRunCredentials(session as never, generation("turn-token"), {
+      ...options,
+      pruneOtherAttempts: true,
+    });
+    const wrapped = withRunCredentialsSession(session, sessionId);
+    // A command the turn left running in the background: it reads the token
+    // file its environment names, as a cloud SDK does on every refresh.
+    const started = await wrapped.exec({
+      cmd: [
+        `mkdir -p ${scratch}`,
+        `setsid sh -c 'while :; do cat "$AZURE_FEDERATED_TOKEN_FILE" > ${scratch}/seen.next 2>/dev/null || printf missing > ${scratch}/seen.next; mv -f ${scratch}/seen.next ${scratch}/seen; sleep 0.1; done' >/dev/null 2>&1 < /dev/null &`,
+        `echo $! > ${scratch}/pid`,
+      ].join("\n"),
+    });
+    expect(started.exitCode ?? 0).toBe(0);
+    const seen = async (want: string) => {
+      const deadline = Date.now() + 10_000;
+      let last = "";
+      while (Date.now() < deadline) {
+        last = (await session.exec({ cmd: `cat ${scratch}/seen 2>/dev/null || :` })).stdout;
+        if (last === want) return last;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return last;
+    };
+    try {
+      expect(await seen("turn-token")).toBe("turn-token");
+
+      // The turn ends: only the renewable identity files stay, for the
+      // background command; new commands start without credentials.
+      const narrowed = renewableRunCredentialMaterial(generation("handoff-token"));
+      expect(narrowed).toMatchObject({
+        environment: {},
+        fileEnvironment: { AZURE_FEDERATED_TOKEN_FILE: "azure/federated-token.jwt" },
+        authNeeded: [],
+      });
+      expect(narrowed!.files.map((file) => file.path)).toEqual(["azure/federated-token.jwt"]);
+      expect(await materializeBackgroundRunCredentials(session as never, narrowed!, options)).toBe(
+        "written",
+      );
+      expect(await seen("handoff-token")).toBe("handoff-token");
+      const fresh = await wrapped.exec({
+        cmd: `printf '%s|%s' "\${PROVIDER_TOKEN-unset}" "\${AZURE_FEDERATED_TOKEN_FILE-unset}"`,
+      });
+      expect(fresh.stdout).toBe("unset|unset");
+      const layout = await session.exec({
+        cmd: `test -e ${root}/current; echo $?; find ${root}/versions -mindepth 1 -maxdepth 1 | wc -l; find ${root}/live/files -type f | sort`,
+      });
+      expect(layout.stdout.trim().split("\n")).toEqual([
+        "1",
+        "1",
+        `${root}/live/files/azure/federated-token.jwt`,
+      ]);
+
+      // Renewal after the turn.
+      expect(
+        await materializeBackgroundRunCredentials(
+          session as never,
+          renewableRunCredentialMaterial(generation("renewed-token"))!,
+          options,
+        ),
+      ).toBe("written");
+      expect(await seen("renewed-token")).toBe("renewed-token");
+
+      // Withdrawal once no background command needs it.
+      await clearRunCredentialsForAttempt(session as never, options);
+      expect(await seen("missing")).toBe("missing");
+      const cleared = await session.exec({
+        cmd: `test -e ${root}/live; echo $?; find ${root}/versions -mindepth 1 -maxdepth 1 | wc -l`,
+      });
+      expect(cleared.stdout.trim().split("\n")).toEqual(["1", "0"]);
+      // Nothing to renew any more: a later renewal never brings it back.
+      expect(
+        await materializeBackgroundRunCredentials(
+          session as never,
+          renewableRunCredentialMaterial(generation("late-token"))!,
+          options,
+        ),
+      ).toBe("superseded");
+      expect(await seen("missing")).toBe("missing");
+    } finally {
+      await session.exec({ cmd: `kill $(cat ${scratch}/pid) 2>/dev/null; rm -rf ${scratch}` });
+      await clearRunCredentials(session as never, sessionId);
+    }
+  });
+
+  test("a successor attempt's generation always wins over a background renewal", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const first = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    const successor = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 2 };
+    const generation = (token: string) =>
+      normalizeRunCredentialsResolution(
+        resolution({
+          environment: { TOKEN: token },
+          files: [{ path: "gcp/subject-token.jwt", content: token, mode: "0400", renewable: true }],
+          fileEnvironment: { GOOGLE_TOKEN_FILE: "gcp/subject-token.jwt" },
+        }),
+        expected,
+      );
+    const readLive = async () =>
+      (await session.exec({ cmd: `cat ${root}/live/files/gcp/subject-token.jwt` })).stdout;
+    await materializeRunCredentials(session as never, generation("first-turn"), first);
+    expect(
+      await materializeBackgroundRunCredentials(
+        session as never,
+        renewableRunCredentialMaterial(generation("first-background"))!,
+        first,
+      ),
+    ).toBe("written");
+    expect(await readLive()).toBe("first-background");
+
+    // The next turn provisions its own generation.
+    await materializeRunCredentials(session as never, generation("successor-turn"), {
+      ...successor,
+      pruneOtherAttempts: true,
+    });
+    expect(
+      await materializeBackgroundRunCredentials(
+        session as never,
+        renewableRunCredentialMaterial(generation("stale-background"))!,
+        first,
+      ),
+    ).toBe("superseded");
+    expect(await readLive()).toBe("successor-turn");
+    const wrapped = withRunCredentialsSession(session, sessionId);
+    expect((await wrapped.exec({ cmd: `printf '%s' "$TOKEN"` })).stdout).toBe("successor-turn");
+    // The superseded write left no staging folder or generation behind.
+    const versions = await session.exec({
+      cmd: `ls -A ${root}/versions | grep -c ${first.attemptId} || :`,
+    });
+    expect(versions.stdout.trim()).toBe("0");
+    // The first attempt's withdrawal leaves the successor alone.
+    await clearRunCredentialsForAttempt(session as never, first);
+    expect(await readLive()).toBe("successor-turn");
+    expect((await wrapped.exec({ cmd: `printf '%s' "$TOKEN"` })).stdout).toBe("successor-turn");
+    await clearRunCredentials(session as never, sessionId);
+  });
+
+  test("a background generation keeps the Azure CLI signed in and its withdrawal signs it out", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const { fakeDirectory, azure } = await installFakeAz(session, sessionId);
+    const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    await materializeRunCredentials(session as never, azure("token-one"), options);
+    await session.exec({
+      cmd: `mkdir -p ${root}/azure-cli/profiles && touch ${root}/azure-cli/signed-in`,
+    });
+    expect(
+      await materializeBackgroundRunCredentials(
+        session as never,
+        renewableRunCredentialMaterial(azure("token-two"))!,
+        options,
+      ),
+    ).toBe("written");
+    const kept = await session.exec({
+      cmd: `test -e ${root}/azure-cli/signed-in; echo $?; test -x ${root}/bin/az; echo $?`,
+    });
+    expect(kept.stdout.trim().split("\n")).toEqual(["0", "0"]);
+    await clearRunCredentialsForAttempt(session as never, options);
+    const removed = await session.exec({ cmd: `test -e ${root}/azure-cli; echo $?` });
+    expect(removed.stdout.trim()).toBe("1");
+    await clearRunCredentials(session as never, sessionId);
+    await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
+  });
 
   test("material without an Azure federated token leaves az and PATH alone", async () => {
     const session = await makeBox();

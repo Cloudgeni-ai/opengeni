@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { Agent, AgentTemplate } from "@opengeni/sdk";
 import { OpenGeniProvider } from "@opengeni/react";
 import { AppContext } from "@opengeni/react/app/app-context";
-import { AgentPage } from "@opengeni/react/app/components/agents/agent-page";
+import { AgentPage, AgentSettingsPage } from "@opengeni/react/app/components/agents/agent-page";
 import { AgentsPage } from "@opengeni/react/app/components/agents/agents-page";
 import { ReadyMadeAgentPreview } from "@opengeni/react/app/components/agents/ready-made-agent-preview";
 import { Button } from "@opengeni/react/ui/button";
@@ -19,12 +19,13 @@ const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 const NOW = Date.now();
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 
-type View = "list" | "preview" | "agent";
+type View = "list" | "preview" | "agent" | "settings";
 
 const VIEWS: { value: View; label: string }[] = [
   { value: "list", label: "Agents list" },
   { value: "preview", label: "Ready-made preview" },
   { value: "agent", label: "Agent page" },
+  { value: "settings", label: "Agent settings" },
 ];
 
 const github = (why: string, required = true) => ({
@@ -549,6 +550,29 @@ function fixtureClient() {
     }),
     getGitHubApp: async () => ({ status: "bound" }),
     catalogAssetUrl: (path: string) => path,
+    listAgentCloudIdentities: async () => [
+      {
+        id: "c1a2b3c4-0000-4000-8000-000000000001",
+        cloud: "azure",
+        name: "Azure read-only",
+        default: true,
+        enabled: true,
+      },
+      {
+        id: "c1a2b3c4-0000-4000-8000-000000000002",
+        cloud: "azure",
+        name: "Azure admin",
+        default: false,
+        enabled: true,
+      },
+      {
+        id: "c1a2b3c4-0000-4000-8000-000000000003",
+        cloud: "aws",
+        name: "AWS",
+        default: true,
+        enabled: true,
+      },
+    ],
     createAgentFromTemplate: async () => {
       throw new Error("Fixture: adding is not simulated here.");
     },
@@ -640,6 +664,8 @@ export default function AgentsJobCardSection() {
                 onBack={() => setView("list")}
                 onAdded={() => setView("agent")}
               />
+            ) : view === "settings" ? (
+              <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={REVIEWER.id} />
             ) : (
               <AgentPage workspaceId={WORKSPACE_ID} agentId={REVIEWER.id} />
             )}

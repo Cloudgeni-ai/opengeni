@@ -1,0 +1,216 @@
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import type { RunCredentialsRequest } from "@opengeni/contracts";
+import {
+  bootstrapWorkspace,
+  createAgent,
+  createDb,
+  createSession,
+  createWorkspaceCloudIdentity,
+  deleteWorkspaceCloudIdentity,
+  generateOrganizationIdentityKey,
+  updateWorkspaceCloudIdentity,
+  upsertWorkspaceCloudIdentity,
+  type DbClient,
+} from "@opengeni/db";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { testSettings } from "@opengeni/testing/settings";
+import {
+  sessionCloudIdentityChoices,
+  sessionCloudIdentityResolvers,
+} from "../src/activities/session-cloud-identities";
+
+setDefaultTimeout(60_000);
+
+const TENANT = "11111111-2222-3333-4444-555555555555";
+const settings = testSettings({
+  publicBaseUrl: "https://opengeni.example",
+  environmentsEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
+});
+
+let shared: SharedTestDatabase | null = null;
+let client: DbClient;
+let scope: { accountId: string; workspaceId: string };
+let subjectId: string;
+
+beforeAll(async () => {
+  shared = await acquireSharedTestDatabase("session-cloud-identities");
+  if (!shared) throw new Error("Real PostgreSQL is required");
+  client = createDb(shared.appUrl);
+  // The release after this one drops the one-identity-per-cloud index; until
+  // then a second identity of a cloud is refused. Test the state after it.
+  await shared.admin`drop index if exists workspace_cloud_identities_workspace_cloud_uq`;
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "test",
+    accountExternalId: crypto.randomUUID(),
+    accountName: "Clouds",
+    workspaceExternalSource: "test",
+    workspaceExternalId: crypto.randomUUID(),
+    workspaceName: "Clouds",
+    subjectId: "user:owner",
+  });
+  const grant = access.workspaceGrants[0]!;
+  scope = { accountId: grant.accountId, workspaceId: grant.workspaceId! };
+  subjectId = grant.subjectId;
+  const key = generateOrganizationIdentityKey(settings);
+  await shared.admin`insert into organization_identity_issuers
+    (account_id, key_id, algorithm, public_jwk, private_key_encrypted, created_by_subject_id)
+    values (${scope.accountId}::uuid, ${key.keyId}, ${key.algorithm},
+      ${shared.admin.json(key.publicJwk as never)}, ${key.privateKeyEncrypted}, 'user:owner')`;
+}, 180_000);
+
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+}, 60_000);
+
+async function agentChoosing(cloudIdentities: Record<string, string>) {
+  const { agent } = await createAgent(client.db, scope, {
+    visibility: "workspace",
+    ownerSubjectId: null,
+    name: `Agent ${crypto.randomUUID().slice(0, 8)}`,
+    description: "",
+    avatar: { kind: "emoji", emoji: "☁️", hue: 200 },
+    instructions: "",
+    memoryEnabled: false,
+    origin: "app",
+    sourceSessionId: null,
+    createdBySubjectId: subjectId,
+    maxPerWorkspace: 500,
+    cloudIdentities,
+  });
+  return agent.id;
+}
+
+async function chat(agentId?: string) {
+  return await createSession(client.db, {
+    ...scope,
+    initialMessage: "Check the cloud",
+    resources: [],
+    tools: [],
+    metadata: {},
+    createdBy: { kind: "subject", subjectId },
+    subjectId,
+    model: testSettings().openaiModel,
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+    ...(agentId ? { agent: { id: agentId, subjectId } } : {}),
+  });
+}
+
+/** The Azure app a session's run signs in as. */
+async function azureClientOf(sessionId: string): Promise<string | undefined> {
+  const fetch = (async () =>
+    Response.json({
+      access_token: "azure",
+      expires_in: 3600,
+    })) as unknown as typeof globalThis.fetch;
+  const resolvers = await sessionCloudIdentityResolvers(
+    client.db,
+    settings,
+    { ...scope, sessionId },
+    { fetch },
+  );
+  const azure = resolvers.filter((found) => found.providerDomain === "azure.microsoft.com");
+  expect(azure).toHaveLength(1);
+  const result = await azure[0]!.resolver({
+    ...scope,
+    sessionId,
+    purpose: "provision",
+    forceRefresh: false,
+  } as unknown as RunCredentialsRequest);
+  if (result.status !== "ok") throw new Error(`expected a token: ${JSON.stringify(result)}`);
+  return result.environment?.AZURE_CLIENT_ID;
+}
+
+describe("a session's cloud identity", () => {
+  let readOnly: string;
+  let admin: string;
+
+  test("the workspace's existing identity stays the default", async () => {
+    const existing = await upsertWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      settings: { tenantId: TENANT, clientId: "read-only-app" },
+      enabled: true,
+      createdBySubjectId: "user:owner",
+    });
+    readOnly = existing.id;
+    expect(existing.isDefault).toBe(true);
+    const second = await createWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      name: "Azure admin",
+      settings: { tenantId: TENANT, clientId: "admin-app" },
+      createdBySubjectId: "user:owner",
+    });
+    admin = second.id;
+    expect(second.isDefault).toBe(false);
+    // The legacy write still changes the default only.
+    const again = await upsertWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      settings: { tenantId: TENANT, clientId: "read-only-app" },
+      createdBySubjectId: "user:owner",
+    });
+    expect(again.id).toBe(readOnly);
+  });
+
+  test("a chat without an agent uses the default without reading agents", async () => {
+    const session = await chat();
+    expect(
+      await sessionCloudIdentityChoices(client.db, { ...scope, sessionId: session.id, session }),
+    ).toEqual({});
+    expect(await azureClientOf(session.id)).toBe("read-only-app");
+  });
+
+  test("an agent's chat uses the identity its agent chose", async () => {
+    const agentId = await agentChoosing({ azure: admin });
+    const session = await chat(agentId);
+    expect(
+      await sessionCloudIdentityChoices(client.db, { ...scope, sessionId: session.id }),
+    ).toEqual({ azure: admin });
+    expect(await azureClientOf(session.id)).toBe("admin-app");
+  });
+
+  test("a choice whose identity was removed falls back to the default", async () => {
+    const gone = await createWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      name: "Temporary",
+      settings: { tenantId: TENANT, clientId: "temporary-app" },
+      createdBySubjectId: "user:owner",
+    });
+    const agentId = await agentChoosing({ azure: gone.id });
+    expect(
+      await deleteWorkspaceCloudIdentity(client.db, scope, "azure", undefined, {
+        identityId: gone.id,
+      }),
+    ).toBe(true);
+    const session = await chat(agentId);
+    expect(await azureClientOf(session.id)).toBe("read-only-app");
+  });
+
+  test("the default can't be removed while the cloud has other identities", async () => {
+    await expect(
+      deleteWorkspaceCloudIdentity(client.db, scope, "azure", undefined, { identityId: readOnly }),
+    ).rejects.toThrow();
+  });
+
+  test("a new default applies to chats without an agent", async () => {
+    const updated = await updateWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      identityId: admin,
+      makeDefault: true,
+    });
+    expect(updated.isDefault).toBe(true);
+    expect(await azureClientOf((await chat()).id)).toBe("admin-app");
+    // The previous default is now an ordinary identity, so it can go.
+    expect(
+      await deleteWorkspaceCloudIdentity(client.db, scope, "azure", undefined, {
+        identityId: readOnly,
+      }),
+    ).toBe(true);
+  });
+});

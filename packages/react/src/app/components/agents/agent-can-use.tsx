@@ -2,12 +2,15 @@
  * The agent page's Can use (docs/agents.md): Allow, Ask first or Block per
  * tool in its chats, for any connection. Only connections with a rule are
  * listed, each with its logo; Add connection picks a connection (or one of its
- * tools) and a choice. Each change saves on its own.
+ * tools) and a choice. A cloud with more than one workspace identity also
+ * gets a row choosing the one its chats use. Each change saves on its own.
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { PlusIcon } from "lucide-react";
 import type {
   Agent,
+  AgentCloudIdentities,
+  AgentCloudIdentityChoice,
   AgentToolPermission,
   AgentToolPermissionRule,
   CapabilityCatalogItem,
@@ -267,7 +270,10 @@ export function AddCanUseRule({
 }) {
   const [key, setKey] = useState<string | null>(null);
   const [tool, setTool] = useState(ALL_TOOLS);
-  const [tools, setTools] = useState<{ key: string; rows: CanUseTool[] } | null>(null);
+  const [tools, setTools] = useState<{
+    key: string;
+    rows: CanUseTool[];
+  } | null>(null);
   const connection = connections.find((entry) => entry.key === key);
   const loadToolsRef = useRef(loadTools);
   loadToolsRef.current = loadTools;
@@ -276,7 +282,11 @@ export function AddCanUseRule({
     let live = true;
     loadToolsRef.current(connection).then(
       (listed) =>
-        live && setTools({ key: connection.key, rows: canUseTools(connection.key, listed) }),
+        live &&
+        setTools({
+          key: connection.key,
+          rows: canUseTools(connection.key, listed),
+        }),
       () => live && setTools({ key: connection.key, rows: [] }),
     );
     return () => {
@@ -340,9 +350,21 @@ export function AddCanUseRule({
           placeholder="Choose"
           disabled={disabled}
           options={[
-            { value: "allow", label: "Allow", description: "Run without asking." },
-            { value: "ask", label: "Ask first", description: "Review each action before it runs." },
-            { value: "block", label: "Block", description: "Do not run this action." },
+            {
+              value: "allow",
+              label: "Allow",
+              description: "Run without asking.",
+            },
+            {
+              value: "ask",
+              label: "Ask first",
+              description: "Review each action before it runs.",
+            },
+            {
+              value: "block",
+              label: "Block",
+              description: "Do not run this action.",
+            },
           ]}
           onValueChange={(permission) =>
             onAdd(
@@ -362,6 +384,80 @@ export function AddCanUseRule({
   );
 }
 
+const CLOUD_NAMES: Record<AgentCloudIdentityChoice["cloud"], string> = {
+  aws: "AWS",
+  azure: "Azure",
+  gcp: "Google Cloud",
+};
+const WORKSPACE_DEFAULT = "default";
+
+/** The agent's choices with `cloud` set to `identityId`, or back to the default. */
+export function withAgentCloudIdentity(
+  current: AgentCloudIdentities,
+  cloud: AgentCloudIdentityChoice["cloud"],
+  identityId: string | null,
+): AgentCloudIdentities {
+  const next = { ...current };
+  if (identityId) next[cloud] = identityId;
+  else delete next[cloud];
+  return next;
+}
+
+/**
+ * One row per cloud with more than one identity: the one this agent's chats
+ * (and the chats they start) use. Clouds with one identity need no choice.
+ */
+function CloudIdentityRows({
+  identities,
+  chosen,
+  disabled,
+  onChange,
+}: {
+  identities: readonly AgentCloudIdentityChoice[];
+  chosen: AgentCloudIdentities;
+  disabled: boolean;
+  onChange: (cloud: AgentCloudIdentityChoice["cloud"], identityId: string | null) => void;
+}) {
+  const clouds = (["aws", "azure", "gcp"] as const).filter(
+    (cloud) => identities.filter((identity) => identity.cloud === cloud).length > 1,
+  );
+  return clouds.map((cloud) => {
+    const ofCloud = identities.filter((identity) => identity.cloud === cloud);
+    const fallback = ofCloud.find((identity) => identity.default);
+    const own = ofCloud.find((identity) => identity.id === chosen[cloud]);
+    return (
+      <SettingRow
+        key={cloud}
+        data-agent-cloud-identity={cloud}
+        label={CLOUD_NAMES[cloud]}
+        controlWidth="select"
+        control={
+          <SelectMenu
+            aria-label={`${CLOUD_NAMES[cloud]} identity`}
+            name={`cloud-identity-${cloud}`}
+            size="sm"
+            value={own?.id ?? WORKSPACE_DEFAULT}
+            disabled={disabled}
+            options={[
+              {
+                value: WORKSPACE_DEFAULT,
+                label: "Workspace default",
+                ...(fallback ? { description: fallback.name } : {}),
+              },
+              ...ofCloud.map((identity) => ({
+                value: identity.id,
+                label: identity.name,
+                ...(identity.enabled ? {} : { description: "Paused" }),
+              })),
+            ]}
+            onValueChange={(value) => onChange(cloud, value === WORKSPACE_DEFAULT ? null : value)}
+          />
+        }
+      />
+    );
+  });
+}
+
 export function AgentCanUse({
   agent,
   workspaceId,
@@ -376,6 +472,7 @@ export function AgentCanUse({
   const { client } = useAppContext();
   const saveAgent = useAgentSave(agent, workspaceId);
   const [catalog, setCatalog] = useState<CapabilityCatalogItem[] | null>(null);
+  const [cloudIdentities, setCloudIdentities] = useState<AgentCloudIdentityChoice[]>([]);
   const [adding, setAdding] = useState(false);
   useEffect(() => {
     let live = true;
@@ -383,6 +480,13 @@ export function AgentCanUse({
       (response) => live && setCatalog(response.items),
       () => live && setCatalog([]),
     );
+    // Without them (an older server or client, or none) there is nothing to choose.
+    Promise.resolve()
+      .then(() => client.listAgentCloudIdentities(workspaceId))
+      .then(
+        (identities) => live && setCloudIdentities(identities),
+        () => undefined,
+      );
     return () => {
       live = false;
     };
@@ -403,11 +507,12 @@ export function AgentCanUse({
   const loadTools = async (connection: CanUseConnection): Promise<ListedTool[]> => {
     const lists = await Promise.all(
       connection.itemIds.map((id) =>
-        client
-          .getConnectorToolPermissions(workspaceId, id)
-          .then((response) =>
-            response.tools.map((tool) => ({ name: tool.name, title: tool.title })),
-          ),
+        client.getConnectorToolPermissions(workspaceId, id).then((response) =>
+          response.tools.map((tool) => ({
+            name: tool.name,
+            title: tool.title,
+          })),
+        ),
       ),
     );
     // A github.com rule also covers Opengeni's own GitHub tools.
@@ -421,10 +526,14 @@ export function AgentCanUse({
   const [saving, setSaving] = useState(false);
   const save = async (
     edit: (rules: readonly AgentToolPermissionRule[]) => AgentToolPermissionRule[],
-  ) => {
+  ) =>
+    saveChange((current) => ({
+      toolPermissions: edit(current.toolPermissions),
+    }));
+  const saveChange = async (change: Parameters<typeof saveAgent>[0]) => {
     setSaving(true);
     try {
-      onSaved(await saveAgent((current) => ({ toolPermissions: edit(current.toolPermissions) })));
+      onSaved(await saveAgent(change));
       return true;
     } catch (error) {
       onError(error);
@@ -479,6 +588,20 @@ export function AgentCanUse({
           }
         />
       ) : null}
+      <CloudIdentityRows
+        identities={cloudIdentities}
+        chosen={agent.cloudIdentities ?? {}}
+        disabled={!canEdit || saving}
+        onChange={(cloud, identityId) =>
+          void saveChange((current) => ({
+            cloudIdentities: withAgentCloudIdentity(
+              current.cloudIdentities ?? {},
+              cloud,
+              identityId,
+            ),
+          }))
+        }
+      />
     </DetailSection>
   );
 }

@@ -1,10 +1,11 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
 import { type Database, withRlsContext } from "./database";
 import { workspaceAwsRoles } from "./schema";
 import {
   updatedAtIs,
   withBoundedRead,
   WorkspaceCloudIdentityChangedError,
+  WorkspaceCloudIdentityDefaultInUseError,
 } from "./workspace-cloud-identities";
 import type { WorkspaceIntegrationScope } from "./workspace-integrations";
 
@@ -19,16 +20,18 @@ export class WorkspaceAwsRoleFederationChangedError extends Error {
 }
 
 /**
- * The workspace's AWS role. With `timeoutMs`, PostgreSQL ends each statement
- * at that bound, tenancy-lock wait included, so a read its caller gave up on
+ * The workspace's default AWS role, or the one with `identityId` (null when
+ * it is gone). With `timeoutMs`, PostgreSQL ends each statement at that
+ * bound, tenancy-lock wait included, so a read its caller gave up on
  * releases its connection. Pass the root database handle with it: the bound
  * applies to the transaction it opens.
  */
 export async function getWorkspaceAwsRole(
   db: Database,
   scope: WorkspaceIntegrationScope,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; identityId?: string | null } = {},
 ): Promise<WorkspaceAwsRoleRow | null> {
+  const identityId = options.identityId ?? null;
   const read = (handle: Database) =>
     withRlsContext(handle, scope, async (scopedDb) => {
       const [row] = await scopedDb
@@ -38,6 +41,9 @@ export async function getWorkspaceAwsRole(
           and(
             eq(workspaceAwsRoles.accountId, scope.accountId),
             eq(workspaceAwsRoles.workspaceId, scope.workspaceId),
+            identityId
+              ? eq(workspaceAwsRoles.id, identityId)
+              : eq(workspaceAwsRoles.isDefault, true),
           ),
         )
         .limit(1);
@@ -46,10 +52,38 @@ export async function getWorkspaceAwsRole(
   return withBoundedRead(db, options.timeoutMs, read);
 }
 
+/** Every AWS role of the workspace: the default first, then the rest oldest first. */
+export async function listWorkspaceAwsRoles(
+  db: Database,
+  scope: WorkspaceIntegrationScope,
+  options: { timeoutMs?: number } = {},
+): Promise<WorkspaceAwsRoleRow[]> {
+  return withBoundedRead(db, options.timeoutMs, (handle) =>
+    withRlsContext(handle, scope, (scopedDb) =>
+      scopedDb
+        .select()
+        .from(workspaceAwsRoles)
+        .where(
+          and(
+            eq(workspaceAwsRoles.accountId, scope.accountId),
+            eq(workspaceAwsRoles.workspaceId, scope.workspaceId),
+          ),
+        )
+        .orderBy(
+          desc(workspaceAwsRoles.isDefault),
+          asc(workspaceAwsRoles.createdAt),
+          asc(workspaceAwsRoles.id),
+        ),
+    ),
+  );
+}
+
 /**
- * Create or replace the workspace's AWS role. `externalId` is used only when
- * the row is created; an existing row keeps its external ID, so a customer's
- * trust policy never has to change when the role settings do.
+ * Create or replace the workspace's default AWS role (what `PUT /aws-role`
+ * and `PUT /cloud-identities/aws` have always done with the workspace's
+ * single role). `externalId` is used only when the row is created; an
+ * existing row keeps its external ID, so a customer's trust policy never has
+ * to change when the role settings do.
  */
 export async function upsertWorkspaceAwsRole(
   db: Database,
@@ -87,13 +121,16 @@ export async function upsertWorkspaceAwsRole(
       durationSeconds: input.durationSeconds ?? null,
       enabled: input.enabled ?? true,
       ...(input.federation ? { federation: input.federation } : {}),
+      isDefault: true,
       createdBySubjectId: input.createdBySubjectId,
     };
     if (input.expectedUpdatedAt === null) {
+      // Any unique conflict means the workspace already has its default role
+      // (or, while the one-role index remains, any role).
       const [created] = await scopedDb
         .insert(workspaceAwsRoles)
         .values(values)
-        .onConflictDoNothing({ target: workspaceAwsRoles.workspaceId })
+        .onConflictDoNothing()
         .returning();
       if (!created) throw new WorkspaceCloudIdentityChangedError();
       return { row: created, created: true };
@@ -115,6 +152,7 @@ export async function upsertWorkspaceAwsRole(
           and(
             eq(workspaceAwsRoles.accountId, input.accountId),
             eq(workspaceAwsRoles.workspaceId, input.workspaceId),
+            eq(workspaceAwsRoles.isDefault, true),
             updatedAtIs(workspaceAwsRoles.updatedAt, input.expectedUpdatedAt),
             ...(input.onlyIfFederation
               ? [eq(workspaceAwsRoles.federation, input.onlyIfFederation)]
@@ -129,7 +167,10 @@ export async function upsertWorkspaceAwsRole(
       .insert(workspaceAwsRoles)
       .values(values)
       .onConflictDoUpdate({
+        // The default-only index is the arbiter (with the one-role index too,
+        // while it remains: both name the same row).
         target: workspaceAwsRoles.workspaceId,
+        targetWhere: sql`is_default`,
         set: {
           roleArn: input.roleArn,
           region: input.region,
@@ -155,21 +196,174 @@ export async function deleteWorkspaceAwsRole(
   scope: WorkspaceIntegrationScope,
   /** Delete only this saved version; otherwise throw `WorkspaceCloudIdentityChangedError`. */
   expectedUpdatedAt?: Date,
+  /**
+   * The role to remove; the default when omitted. A default with other roles
+   * left is refused (`WorkspaceCloudIdentityDefaultInUseError`).
+   */
+  options: { identityId?: string } = {},
 ): Promise<boolean> {
   return withRlsContext(db, scope, async (scopedDb) => {
-    const deleted = await scopedDb
-      .delete(workspaceAwsRoles)
+    const workspace = and(
+      eq(workspaceAwsRoles.accountId, scope.accountId),
+      eq(workspaceAwsRoles.workspaceId, scope.workspaceId),
+    );
+    const [current] = await scopedDb
+      .select({ id: workspaceAwsRoles.id, isDefault: workspaceAwsRoles.isDefault })
+      .from(workspaceAwsRoles)
       .where(
         and(
-          eq(workspaceAwsRoles.accountId, scope.accountId),
-          eq(workspaceAwsRoles.workspaceId, scope.workspaceId),
+          workspace,
+          options.identityId
+            ? eq(workspaceAwsRoles.id, options.identityId)
+            : eq(workspaceAwsRoles.isDefault, true),
           expectedUpdatedAt
             ? updatedAtIs(workspaceAwsRoles.updatedAt, expectedUpdatedAt)
             : undefined,
         ),
       )
+      .for("update");
+    if (!current) {
+      if (expectedUpdatedAt) throw new WorkspaceCloudIdentityChangedError();
+      return false;
+    }
+    if (current.isDefault) {
+      const [other] = await scopedDb
+        .select({ id: workspaceAwsRoles.id })
+        .from(workspaceAwsRoles)
+        .where(and(workspace, ne(workspaceAwsRoles.id, current.id)))
+        .limit(1);
+      if (other) throw new WorkspaceCloudIdentityDefaultInUseError();
+    }
+    const deleted = await scopedDb
+      .delete(workspaceAwsRoles)
+      .where(and(workspace, eq(workspaceAwsRoles.id, current.id)))
       .returning({ id: workspaceAwsRoles.id });
-    if (expectedUpdatedAt && deleted.length === 0) throw new WorkspaceCloudIdentityChangedError();
     return deleted.length > 0;
+  });
+}
+
+/**
+ * Add another AWS role. The workspace's first role is always its default;
+ * `makeDefault` makes a later one the default in the same write.
+ */
+export async function createWorkspaceAwsRole(
+  db: Database,
+  input: WorkspaceIntegrationScope & {
+    name?: string | null | undefined;
+    roleArn: string;
+    externalId: string;
+    region: string | null;
+    durationSeconds?: number | null | undefined;
+    enabled?: boolean | undefined;
+    federation: "external_id" | "web_identity";
+    makeDefault?: boolean | undefined;
+    createdBySubjectId: string | null;
+  },
+): Promise<WorkspaceAwsRoleRow> {
+  return withRlsContext(db, input, async (scopedDb) => {
+    const workspace = and(
+      eq(workspaceAwsRoles.accountId, input.accountId),
+      eq(workspaceAwsRoles.workspaceId, input.workspaceId),
+    );
+    let isDefault = true;
+    if (input.makeDefault) {
+      await scopedDb
+        .update(workspaceAwsRoles)
+        .set({ isDefault: false, updatedAt: sql`now()` })
+        .where(and(workspace, eq(workspaceAwsRoles.isDefault, true)));
+    } else {
+      const [existing] = await scopedDb
+        .select({ id: workspaceAwsRoles.id })
+        .from(workspaceAwsRoles)
+        .where(workspace)
+        .limit(1);
+      isDefault = !existing;
+    }
+    const [created] = await scopedDb
+      .insert(workspaceAwsRoles)
+      .values({
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        name: input.name ?? null,
+        roleArn: input.roleArn,
+        externalId: input.externalId,
+        region: input.region,
+        durationSeconds: input.durationSeconds ?? null,
+        enabled: input.enabled ?? true,
+        federation: input.federation,
+        isDefault,
+        createdBySubjectId: input.createdBySubjectId,
+      })
+      .returning();
+    return created!;
+  });
+}
+
+/**
+ * Change one AWS role: what is given, at the version the caller read.
+ * `makeDefault` makes it the default (the previous default stays, as an
+ * ordinary role), in the same write. Its external ID never changes.
+ */
+export async function updateWorkspaceAwsRole(
+  db: Database,
+  input: WorkspaceIntegrationScope & {
+    identityId: string;
+    name?: string | null | undefined;
+    roleArn?: string | undefined;
+    region?: string | null | undefined;
+    durationSeconds?: number | null | undefined;
+    enabled?: boolean | undefined;
+    federation?: "external_id" | "web_identity" | undefined;
+    makeDefault?: boolean | undefined;
+    /** Otherwise throw `WorkspaceCloudIdentityChangedError`. */
+    expectedUpdatedAt?: Date | undefined;
+  },
+): Promise<WorkspaceAwsRoleRow> {
+  return withRlsContext(db, input, async (scopedDb) => {
+    const workspace = and(
+      eq(workspaceAwsRoles.accountId, input.accountId),
+      eq(workspaceAwsRoles.workspaceId, input.workspaceId),
+    );
+    const target = and(
+      workspace,
+      eq(workspaceAwsRoles.id, input.identityId),
+      input.expectedUpdatedAt
+        ? updatedAtIs(workspaceAwsRoles.updatedAt, input.expectedUpdatedAt)
+        : undefined,
+    );
+    if (input.makeDefault) {
+      const [current] = await scopedDb
+        .select({ id: workspaceAwsRoles.id })
+        .from(workspaceAwsRoles)
+        .where(target)
+        .for("update");
+      if (!current) throw new WorkspaceCloudIdentityChangedError();
+      await scopedDb
+        .update(workspaceAwsRoles)
+        .set({ isDefault: false, updatedAt: sql`now()` })
+        .where(
+          and(
+            workspace,
+            eq(workspaceAwsRoles.isDefault, true),
+            ne(workspaceAwsRoles.id, input.identityId),
+          ),
+        );
+    }
+    const [updated] = await scopedDb
+      .update(workspaceAwsRoles)
+      .set({
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.roleArn !== undefined ? { roleArn: input.roleArn } : {}),
+        ...(input.region !== undefined ? { region: input.region } : {}),
+        ...(input.durationSeconds !== undefined ? { durationSeconds: input.durationSeconds } : {}),
+        ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        ...(input.federation !== undefined ? { federation: input.federation } : {}),
+        ...(input.makeDefault ? { isDefault: true } : {}),
+        updatedAt: sql`now()`,
+      })
+      .where(target)
+      .returning();
+    if (!updated) throw new WorkspaceCloudIdentityChangedError();
+    return updated;
   });
 }

@@ -134,6 +134,7 @@ import type {
   SetupConnectionRequest,
   SetupConnectionRequestResponse,
   AgentReadinessListResponse,
+  ListAgentCloudIdentitiesResponse,
   DeleteAgentResponse,
   ListAgentChatsResponse,
   ListAgentRevisionsResponse,
@@ -9240,6 +9241,20 @@ export class OpenGeniClient {
       `/v1/workspaces/${workspaceId}/setup-connection-requests`,
       request,
     );
+  }
+
+  /**
+   * The workspace's cloud identities an agent can choose in its Can use
+   * (`cloudIdentities`), by name. Any member can read them.
+   */
+  async listAgentCloudIdentities(
+    workspaceId: string,
+  ): Promise<ListAgentCloudIdentitiesResponse["identities"]> {
+    const response = await this.requestJson<ListAgentCloudIdentitiesResponse>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/agents/cloud-identities`,
+    );
+    return response.identities;
   }
 
   /** Readiness of every agent the caller can see, read in one request (the Agents list). */

@@ -308,6 +308,10 @@ async function prepareRunCredentialsObserved(
     },
   );
   renewals.runMcpCredentials = runMcpCredentials;
+  if (runCredentialResolver?.backgroundCloudIdentities) {
+    renewals.backgroundCloudIdentities = () =>
+      runCredentialResolver.backgroundCloudIdentities?.() ?? null;
+  }
   runMcpCredentials.replace(initialRunCredentialMaterial);
   let currentRunCredentialMaterial = initialRunCredentialMaterial;
   if (initialRunCredentialMaterial) {

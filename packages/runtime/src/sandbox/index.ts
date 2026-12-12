@@ -451,6 +451,8 @@ export {
   runCredentialRoot,
   runCredentialPointerFile,
   materializeRunCredentials,
+  materializeBackgroundRunCredentials,
+  renewableRunCredentialMaterial,
   clearRunCredentials,
   clearRunCredentialsForAttempt,
   withRunCredentialEnvironment,

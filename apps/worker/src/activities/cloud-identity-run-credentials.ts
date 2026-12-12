@@ -34,6 +34,25 @@ const READ_TIMEOUT_MS = 10_000;
 export type CloudIdentityResolverDeps = CloudIdentityResolverOptions & CloudExchangeTransport;
 
 /**
+ * The session's identity of `cloud`: the chosen one while it exists (even
+ * paused, so pausing it withdraws its material), otherwise the cloud's
+ * default. Read again at each renewal, so a changed default or a removed
+ * choice applies to running sessions.
+ */
+async function readIdentity(
+  db: Database,
+  scope: { accountId: string; workspaceId: string },
+  cloud: "azure" | "gcp",
+  identityId: string | null,
+  timeoutMs: number,
+): Promise<WorkspaceCloudIdentityRow | null> {
+  const chosen = identityId
+    ? await getWorkspaceCloudIdentity(db, scope, cloud, { timeoutMs, identityId })
+    : null;
+  return chosen ?? (await getWorkspaceCloudIdentity(db, scope, cloud, { timeoutMs }));
+}
+
+/**
  * Azure: the Opengeni workspace token as a federated token file, the way AKS
  * workload identity delivers one. Azure SDKs (DefaultAzureCredential /
  * WorkloadIdentityCredential) and Terraform's azurerm provider (ARM_* with
@@ -47,12 +66,13 @@ function azureAdapter(
   settings: Settings,
   scope: { accountId: string; workspaceId: string },
   deps: CloudIdentityResolverDeps,
+  identityId: string | null,
 ): CloudIdentityAdapter<WorkspaceCloudIdentityRow> {
   const trust = workspaceCloudIdentityTrust(settings, scope);
   return {
     providerDomain: "azure.microsoft.com",
-    read: ({ timeoutMs }) => getWorkspaceCloudIdentity(db, scope, "azure", { timeoutMs }),
-    fingerprint: (row) => JSON.stringify(["azure", row.settings]),
+    read: ({ timeoutMs }) => readIdentity(db, scope, "azure", identityId, timeoutMs),
+    fingerprint: (row) => JSON.stringify(["azure", row.id, row.settings]),
     resource: (row) => azureIdentitySettings(row).clientId,
     readFailureMessage: (name) =>
       `Opengeni could not read the workspace's Azure identity settings (${name}). It tries again shortly.`,
@@ -108,12 +128,13 @@ function gcpAdapter(
   settings: Settings,
   scope: { accountId: string; workspaceId: string },
   deps: CloudIdentityResolverDeps,
+  identityId: string | null,
 ): CloudIdentityAdapter<WorkspaceCloudIdentityRow> {
   const trust = workspaceCloudIdentityTrust(settings, scope);
   return {
     providerDomain: "cloud.google.com",
-    read: ({ timeoutMs }) => getWorkspaceCloudIdentity(db, scope, "gcp", { timeoutMs }),
-    fingerprint: (row) => JSON.stringify(["gcp", row.settings]),
+    read: ({ timeoutMs }) => readIdentity(db, scope, "gcp", identityId, timeoutMs),
+    fingerprint: (row) => JSON.stringify(["gcp", row.id, row.settings]),
     resource: (row) => {
       const gcp = gcpIdentitySettings(row);
       return gcp.serviceAccountEmail ?? gcp.workloadIdentityProvider;
@@ -171,14 +192,17 @@ function gcpAdapter(
 }
 
 /**
- * The workspace's Azure and GCP identities as run-credential resolvers, one
- * per enabled identity. One bounded read when the workspace has none.
+ * The session's Azure and GCP identities as run-credential resolvers: per
+ * cloud, the one `chosen` names (its agent's choice) while it exists,
+ * otherwise the workspace default, and none when that identity is paused.
+ * One bounded read when the workspace has none.
  */
 export async function workspaceCloudIdentityResolvers(
   db: Database,
   settings: Settings,
   scope: { accountId: string; workspaceId: string },
   deps: CloudIdentityResolverDeps = {},
+  chosen: { azure?: string | undefined; gcp?: string | undefined } = {},
 ): Promise<{ cloud: "azure" | "gcp"; resolver: CloudIdentityResolver }[]> {
   let rows: WorkspaceCloudIdentityRow[];
   try {
@@ -191,20 +215,25 @@ export async function workspaceCloudIdentityResolvers(
     return [];
   }
   const resolvers: { cloud: "azure" | "gcp"; resolver: CloudIdentityResolver }[] = [];
-  for (const row of rows.filter((candidate) => candidate.enabled)) {
+  for (const cloud of ["azure", "gcp"] as const) {
+    const ofCloud = rows.filter((candidate) => candidate.cloud === cloud);
+    const choice = ofCloud.find((candidate) => candidate.id === chosen[cloud]);
+    const row = choice ?? ofCloud.find((candidate) => candidate.isDefault);
+    if (!row?.enabled) continue;
+    const identityId = choice ? choice.id : null;
     const adapter =
-      row.cloud === "azure"
-        ? azureAdapter(db, settings, scope, deps)
-        : gcpAdapter(db, settings, scope, deps);
+      cloud === "azure"
+        ? azureAdapter(db, settings, scope, deps, identityId)
+        : gcpAdapter(db, settings, scope, deps, identityId);
     // GCP makes two exchanges in a row (STS, then impersonation).
     const attemptTimeoutMs =
-      deps.attemptTimeoutMs ?? (row.cloud === "gcp" ? GCP_ATTEMPT_TIMEOUT_MS : undefined);
+      deps.attemptTimeoutMs ?? (cloud === "gcp" ? GCP_ATTEMPT_TIMEOUT_MS : undefined);
     const resolver = await createCloudIdentityResolver(adapter, {
       ...deps,
       // The longer GCP attempt never stretches the settings read.
       ...(attemptTimeoutMs ? { attemptTimeoutMs, readTimeoutMs: READ_TIMEOUT_MS } : {}),
     });
-    if (resolver) resolvers.push({ cloud: row.cloud, resolver });
+    if (resolver) resolvers.push({ cloud, resolver });
   }
   return resolvers;
 }

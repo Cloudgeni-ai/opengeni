@@ -3302,6 +3302,13 @@ image updates. Admission locks and checks provider identity; replacements and
 capture/rotation bypasses are forbidden. New work enforces the deployment image.
 See `docs/run-lifecycle.md` for rotation and capture ordering.
 
+Background commands still running at turn end keep their attempt's renewable
+Azure/GCP identity files. The finalizer writes a narrowed generation (in-box
+compare-and-set, so a successor attempt's generation wins) and starts one
+workflow per attempt on `-background-credentials-v1` (control worker). It
+renews them on the exact leased box until no background command runs there,
+then removes them ([credentials.md](credentials.md#cloud-identities)).
+
 Retained Modal commands own authenticated task-router byte offsets. Output/cursor
 commit atomically under expected-cursor fences; losing readers reread without
 duplicating output or settling uncaptured tails. Router credentials remain in

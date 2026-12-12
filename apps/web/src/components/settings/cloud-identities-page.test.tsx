@@ -102,6 +102,7 @@ const client = {
       return current;
     }
     if (method === "POST" && path.endsWith("/verify")) return verify;
+    if (/\/cloud-identities\/(aws|azure|gcp)(\/[0-9a-f-]{36})?$/u.test(path)) return current;
     throw new Error(`unexpected ${method} ${path}`);
   }),
 };
@@ -286,7 +287,7 @@ describe("Settings > Cloud identities", () => {
     );
     // One quiet Remove icon on the title line; Resume sits on the Paused notice.
     expect(view.querySelector('button[aria-label^="More actions"]')).toBeNull();
-    expect(view.querySelector('button[aria-label="Remove the AWS identity"]')).not.toBeNull();
+    expect(view.querySelector('button[aria-label="Remove AWS"]')).not.toBeNull();
     const resume = Array.from(view.querySelectorAll("button")).find(
       (button) => button.textContent === "Resume",
     );
@@ -369,7 +370,7 @@ describe("Settings > Cloud identities", () => {
     expect(current.azure).toBeNull();
     expect(calls.some((call) => call.method === "POST")).toBe(false);
     // The form starts over: a second click can't set it up again unseen.
-    expect(view.textContent).toContain("Someone removed the Azure identity meanwhile.");
+    expect(view.textContent).toContain("Someone removed this Azure identity meanwhile.");
     expect(Array.from(view.querySelectorAll("input")).every((input) => input.value === "")).toBe(
       true,
     );
@@ -406,7 +407,7 @@ describe("Settings > Cloud identities", () => {
     const values = Array.from(view.querySelectorAll("input")).map((input) => input.value);
     expect(values).toContain("55555555-5555-4555-8555-555555555555");
     expect(values).not.toContain("44444444-4444-4444-8444-444444444444");
-    expect(view.textContent).toContain("Someone changed the Azure identity meanwhile.");
+    expect(view.textContent).toContain("Someone changed this Azure identity meanwhile.");
   });
 
   test("setting up a cloud never replaces one another admin set up meanwhile", async () => {
@@ -480,9 +481,7 @@ describe("Settings > Cloud identities", () => {
       updatedAt: "2026-12-10T12:00:00.000Z",
     };
     current = identities({ azure: replacement });
-    const remove = view.querySelector(
-      'button[aria-label="Remove the Azure identity"]',
-    ) as HTMLButtonElement;
+    const remove = view.querySelector('button[aria-label="Remove Azure"]') as HTMLButtonElement;
     await act(async () => remove.click());
     await flush();
     const confirm = Array.from(
@@ -559,6 +558,63 @@ describe("Settings > Cloud identities", () => {
     expect(
       provider!.compareDocumentPosition(principal) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  test("several identities of a cloud: each named, one default, each with its own page", async () => {
+    const READ_ONLY = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const ADMIN = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const azure = (current as { azure: Record<string, unknown> }).azure;
+    current = {
+      ...identities(),
+      identities: [
+        { ...azure, cloud: "azure", id: READ_ONLY, name: "Azure read-only", default: true },
+        {
+          ...azure,
+          clientId: "44444444-4444-4444-8444-444444444444",
+          cloud: "azure",
+          id: ADMIN,
+          name: "Azure admin",
+          default: false,
+        },
+      ],
+    } as typeof current;
+    const opened: unknown[] = [];
+    const list = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        onOpen={(cloud, identity) => opened.push([cloud, identity])}
+      />,
+    );
+    const text = list.textContent ?? "";
+    expect(text).toContain("Azure read-only");
+    expect(text).toContain("Default");
+    expect(text).toContain("Azure admin");
+    expect(list.querySelector('button[aria-label="Add another Azure identity"]')).not.toBeNull();
+    const row = Array.from(list.querySelectorAll("button")).find((candidate) =>
+      candidate.textContent?.includes("Azure admin"),
+    );
+    await act(async () => row?.click());
+    expect(opened).toEqual([["azure", ADMIN]]);
+
+    const page = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        identity={ADMIN}
+        onOpen={() => undefined}
+      />,
+    );
+    const name = page.querySelector('input[placeholder="Azure read-only"]') as HTMLInputElement;
+    expect(name.value).toBe("Azure admin");
+    expect(page.querySelector('button[aria-label="Default"]')).not.toBeNull();
+    await type(name, "Azure admin (prod)");
+    await act(async () => submitButton(page).click());
+    await flush();
+    const put = calls.find((call) => call.method === "PUT");
+    expect(put?.path).toBe(`/v1/workspaces/${workspaceId}/cloud-identities/azure/${ADMIN}`);
+    expect(put?.body).toMatchObject({ name: "Azure admin (prod)", expectedUpdatedAt: timestamp });
   });
 
   test("someone who isn't a workspace admin is told who can", async () => {

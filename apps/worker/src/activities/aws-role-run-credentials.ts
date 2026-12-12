@@ -48,6 +48,11 @@ export type WorkspaceAwsRoleResolverDeps = {
   attemptTimeoutMs?: number;
   /** Test seam: the Opengeni workspace token for `web_identity` roles. */
   mintToken?: (input: { sessionId: string }) => Promise<{ token: string; expiresAt: Date }>;
+  /**
+   * The role the session's agent chose. Used while it exists (even paused, so
+   * pausing it withdraws the keys); otherwise the workspace's default role.
+   */
+  identityId?: string | null | undefined;
 };
 
 const DEFAULT_DURATION_SECONDS = 3600;
@@ -95,7 +100,10 @@ export async function workspaceAwsRoleResolver(
     {
       providerDomain: "aws.amazon.com",
       read: async ({ timeoutMs }) => {
-        const row = await getRole(db, scope, { timeoutMs });
+        const chosen = deps.identityId
+          ? await getRole(db, scope, { timeoutMs, identityId: deps.identityId })
+          : null;
+        const row = chosen ?? (await getRole(db, scope, { timeoutMs }));
         // An external-ID role needs the deployment's own AWS identity, which
         // the operator opts in to; a web identity role needs none.
         if (row && row.federation !== "web_identity" && !externalIdEnabled) {
@@ -105,6 +113,7 @@ export async function workspaceAwsRoleResolver(
       },
       fingerprint: (row) =>
         JSON.stringify([
+          row.id,
           row.roleArn,
           row.externalId,
           row.region,

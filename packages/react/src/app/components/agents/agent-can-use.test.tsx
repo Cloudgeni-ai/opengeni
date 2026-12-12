@@ -10,6 +10,8 @@ GlobalRegistrator.register({ url: "https://example.test" });
   true;
 
 const updates: unknown[] = [];
+const cloudUpdates: unknown[] = [];
+const AZURE_ADMIN = "22222222-2222-4222-8222-222222222222";
 const toolReads: string[] = [];
 const asset = (path: string | null) => (path ? `/assets/${path}` : null);
 function item(
@@ -65,7 +67,38 @@ const context = {
         ),
       };
     },
-    updateAgent: async (_workspace: string, _id: string, patch: { toolPermissions: unknown }) => {
+    listAgentCloudIdentities: async () => [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        cloud: "azure",
+        name: "Azure read-only",
+        default: true,
+        enabled: true,
+      },
+      {
+        id: AZURE_ADMIN,
+        cloud: "azure",
+        name: "Azure admin",
+        default: false,
+        enabled: true,
+      },
+      {
+        id: "33333333-3333-4333-8333-333333333333",
+        cloud: "aws",
+        name: "AWS",
+        default: true,
+        enabled: true,
+      },
+    ],
+    updateAgent: async (
+      _workspace: string,
+      _id: string,
+      patch: { toolPermissions?: unknown; cloudIdentities?: unknown },
+    ) => {
+      if (patch.cloudIdentities !== undefined) {
+        cloudUpdates.push(patch.cloudIdentities);
+        return { ...agent, cloudIdentities: patch.cloudIdentities };
+      }
       updates.push(patch.toolPermissions);
       return { ...agent, toolPermissions: patch.toolPermissions };
     },
@@ -96,7 +129,12 @@ describe("Can use connections", () => {
   test("one per rule key with the picker's logo, plus Opengeni's own GitHub tools", () => {
     const connections = canUseConnections(catalog, asset);
     expect(
-      connections.map(({ key, name, logo, itemIds }) => ({ key, name, logo, itemIds })),
+      connections.map(({ key, name, logo, itemIds }) => ({
+        key,
+        name,
+        logo,
+        itemIds,
+      })),
     ).toEqual([
       {
         key: "mail.example",
@@ -105,7 +143,12 @@ describe("Can use connections", () => {
         itemIds: ["mail", "mail-2"],
       },
       { key: "chat.example", name: "Chat", logo: null, itemIds: ["chat"] },
-      { key: "server-docs", name: "Docs server", logo: null, itemIds: ["docs"] },
+      {
+        key: "server-docs",
+        name: "Docs server",
+        logo: null,
+        itemIds: ["docs"],
+      },
       {
         key: "github.com",
         name: "GitHub",
@@ -124,7 +167,11 @@ describe("Can use connections", () => {
     );
     expect(ruled.map(({ key, name, logo }) => ({ key, name, logo }))).toEqual([
       { key: "mail.example", name: "Mail", logo: "/assets/mail.svg" },
-      { key: "tickets.example", name: "tickets.example", logo: "/assets/tickets.svg" },
+      {
+        key: "tickets.example",
+        name: "tickets.example",
+        logo: "/assets/tickets.svg",
+      },
       { key: "*", name: "Every connection", logo: null },
     ]);
   });
@@ -227,8 +274,16 @@ describe("AgentCanUse", () => {
     const ruledAgent = {
       ...agent,
       toolPermissions: [
-        { connector: "github.com", tool: "merge_pull_request", permission: "block" },
-        { connector: "github.com", tool: "pull_request_merge", permission: "block" },
+        {
+          connector: "github.com",
+          tool: "merge_pull_request",
+          permission: "block",
+        },
+        {
+          connector: "github.com",
+          tool: "pull_request_merge",
+          permission: "block",
+        },
       ],
     } as unknown as Agent;
     await act(async () =>
@@ -249,8 +304,16 @@ describe("AgentCanUse", () => {
     await pick("GitHub: Merge pull request", "Ask first");
     expect(updates).toEqual([
       [
-        { connector: "github.com", tool: "pull_request_merge", permission: "ask" },
-        { connector: "github.com", tool: "merge_pull_request", permission: "ask" },
+        {
+          connector: "github.com",
+          tool: "pull_request_merge",
+          permission: "ask",
+        },
+        {
+          connector: "github.com",
+          tool: "merge_pull_request",
+          permission: "ask",
+        },
       ],
     ]);
   });
@@ -277,10 +340,39 @@ describe("AgentCanUse", () => {
     expect(updates).toEqual([
       [
         ...agent.toolPermissions,
-        { connector: "github.com", tool: "pull_request_merge", permission: "block" },
-        { connector: "github.com", tool: "merge_pull_request", permission: "block" },
+        {
+          connector: "github.com",
+          tool: "pull_request_merge",
+          permission: "block",
+        },
+        {
+          connector: "github.com",
+          tool: "merge_pull_request",
+          permission: "block",
+        },
       ],
     ]);
+  });
+
+  test("a cloud with more than one identity offers its default or a named one", async () => {
+    cloudUpdates.length = 0;
+    await act(async () =>
+      root.render(
+        <AgentCanUse
+          agent={agent}
+          workspaceId="ws"
+          onSaved={() => undefined}
+          onError={() => undefined}
+        />,
+      ),
+    );
+    await settle();
+    const rows = [...container.querySelectorAll("[data-agent-cloud-identity]")];
+    // AWS has one identity: nothing to choose.
+    expect(rows.map((row) => row.getAttribute("data-agent-cloud-identity"))).toEqual(["azure"]);
+    expect(rows[0]!.textContent).toContain("Workspace default");
+    await pick("Azure identity", "Azure admin");
+    expect(cloudUpdates).toEqual([{ azure: AZURE_ADMIN }]);
   });
 });
 
@@ -320,7 +412,11 @@ describe("Can use tool names", () => {
         label: "Open a pull request",
         names: ["pull_request_create", "create_pull_request"],
       },
-      { key: "brand_new_tool", label: "Brand new tool", names: ["brand_new_tool"] },
+      {
+        key: "brand_new_tool",
+        label: "Brand new tool",
+        names: ["brand_new_tool"],
+      },
     ]);
     // Two tools with one name say which each is.
     expect(
@@ -330,16 +426,32 @@ describe("Can use tool names", () => {
     ).toEqual(["Send (post)", "Send (send)"]);
     // Elsewhere the same names are separate tools.
     expect(canUseTools("other.example", [{ name: "merge_pull_request" }])).toEqual([
-      { key: "merge_pull_request", label: "Merge pull request", names: ["merge_pull_request"] },
+      {
+        key: "merge_pull_request",
+        label: "Merge pull request",
+        names: ["merge_pull_request"],
+      },
     ]);
   });
 
   test("a row shows its one rule, Mixed when its names differ, and sets or clears every name", () => {
     const [merge] = canUseTools("github.com", [{ name: "merge_pull_request" }]);
     const rules = [
-      { connector: "github.com", tool: "merge_pull_request", permission: "allow" },
-      { connector: "github.com", tool: "pull_request_merge", permission: "ask" },
-      { connector: "other.example", tool: "pull_request_merge", permission: "block" },
+      {
+        connector: "github.com",
+        tool: "merge_pull_request",
+        permission: "allow",
+      },
+      {
+        connector: "github.com",
+        tool: "pull_request_merge",
+        permission: "ask",
+      },
+      {
+        connector: "other.example",
+        tool: "pull_request_merge",
+        permission: "block",
+      },
     ] as const;
     // Never a stricter choice than one name has: differing or partial rules are Mixed.
     expect(canUseToolPermission(rules, "github.com", merge!)).toBe("mixed");
@@ -354,8 +466,16 @@ describe("Can use tool names", () => {
     expect(canUseToolPermission([], "github.com", merge!)).toBeUndefined();
     expect(withAgentToolRules(rules, "github.com", merge!.names, "block")).toEqual([
       rules[2],
-      { connector: "github.com", tool: "pull_request_merge", permission: "block" },
-      { connector: "github.com", tool: "merge_pull_request", permission: "block" },
+      {
+        connector: "github.com",
+        tool: "pull_request_merge",
+        permission: "block",
+      },
+      {
+        connector: "github.com",
+        tool: "merge_pull_request",
+        permission: "block",
+      },
     ]);
     expect(withAgentToolRules(rules, "github.com", merge!.names, null)).toEqual([rules[2]]);
   });

@@ -858,6 +858,21 @@ whole.
   then Allow, Ask first or Block. Rules for connections not listed (another
   person's, or not set up yet) still show, named by their key, and can be
   changed or removed.
+- **Cloud identities** (`cloudIdentities`, migration `1999`:
+  `agents.cloud_identities`): for each cloud whose workspace has more than one
+  [cloud identity](credentials.md#more-than-one-identity-per-cloud), Can use
+  shows a row to pick **Workspace default** or one of them by name
+  (`{ aws?, azure?, gcp? }`, identity ids; `{}` by default, and older servers
+  return none). A chat uses exactly one identity per cloud: the nearest
+  agent's choice (its own agent, then each chat above it, so workers use their
+  agent's choice), else the workspace default. A choice must name an identity
+  of that cloud in the agent's workspace (otherwise 400); a choice whose
+  identity was later removed is kept, so other edits still save, and its chats
+  use the default meanwhile. `GET /agents/cloud-identities` (`sessions:read`;
+  SDK `listAgentCloudIdentities`) lists the workspace's identities by name,
+  each cloud's default first, with no cloud settings. This is a convenience,
+  not a security boundary: anyone who can edit an agent can pick any of the
+  workspace's identities, and a separate workspace is the boundary.
 - **Memory**: **Learn from chats** plus the entries of the agent's
   Memory collection, each editable and removable (Knowledge entry save and
   archive).
