@@ -238,6 +238,26 @@ async fn concurrent_creates_of_one_image_share_its_fetch() {
     assert_eq!(images_in(&dir.path().join("rootfs")), 1);
 }
 
+/// A create checks for a local copy before asking the store for its size.
+/// A keep already fetching the image must finish before that check can miss.
+#[tokio::test]
+async fn a_local_lookup_joins_an_earlier_fetch_but_not_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, image) = stored(dir.path(), b"an image").await;
+    let cache = Cache::open(dir.path().join("rootfs"), WEEK, Ownership::detached()).unwrap();
+    // Queue both on the image's FIFO work lock, in that order.
+    let gate = cache.locks(image).work.lock_owned().await;
+    let mut fetch = std::pin::pin!(cache.get(image, &store));
+    assert!(futures::poll!(&mut fetch).is_pending());
+    let mut lookup = std::pin::pin!(cache.hold(image));
+    assert!(futures::poll!(&mut lookup).is_pending());
+    drop(gate);
+    let held = fetch.await.unwrap();
+    let local = lookup.await.expect("the fetched image is here");
+    assert_eq!(local.path, held.path);
+    assert_eq!(fs::read(&local.path).unwrap(), b"an image");
+}
+
 /// Creates of one image copy it at the same time: none waits for another
 /// to finish its copy, an agent's first check of a kept image included.
 #[tokio::test]

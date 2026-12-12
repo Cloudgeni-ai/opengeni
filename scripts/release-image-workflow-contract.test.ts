@@ -733,17 +733,19 @@ describe("release image workflow contract", () => {
         readFile(resolve(root, path), "utf8"),
         readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8"),
       ]);
-      const stageStart = dockerfile.indexOf("AS browserd-source-build");
-      const stageEnd = dockerfile.indexOf("\nFROM ", stageStart);
+      const manifestStart = dockerfile.indexOf("AS workspace-manifests");
+      const stageStart = dockerfile.indexOf("\nFROM ", manifestStart);
+      const manifests = dockerfile.slice(manifestStart, stageStart);
+      const stageEnd = dockerfile.indexOf("\nFROM ", stageStart + 1);
       const stage = dockerfile.slice(stageStart, stageEnd);
       const frozenInstall = stage.indexOf("bun install --frozen-lockfile");
-      const patchCopy = stage.indexOf("COPY patches patches");
       const treeCopy = stage.indexOf("COPY . .");
 
-      expect(stageStart).toBeGreaterThan(-1);
+      expect(manifestStart).toBeGreaterThan(-1);
+      expect(manifests).toContain("COPY patches patches");
+      expect(manifests).not.toContain("COPY . .");
+      expect(stage).toStartWith("\nFROM workspace-manifests AS browserd-source-build\n");
       expect(frozenInstall).toBeGreaterThan(-1);
-      expect(patchCopy).toBeGreaterThan(-1);
-      expect(patchCopy).toBeLessThan(frozenInstall);
       expect(treeCopy).toBeGreaterThan(frozenInstall);
       const installRun = stage.lastIndexOf("\nRUN ", frozenInstall);
       expect(installRun).toBeGreaterThan(-1);
@@ -754,7 +756,7 @@ describe("release image workflow contract", () => {
           source.slice(0, end).matchAll(/^COPY (\S+\/package\.json) \S+\/package\.json$/gmu),
           (match) => match[1]!,
         ).sort();
-      const sandboxStaged = staged(stage, frozenInstall);
+      const sandboxStaged = staged(manifests, manifests.length);
       const workloadStaged = staged(
         workload,
         workload.indexOf("RUN bun install --frozen-lockfile"),
@@ -2633,42 +2635,42 @@ ${parser}`,
       {
         jobName: "api-image",
         name: "Build API image",
-        fingerprint: "09dff88e2e7ada304aca1f38deb1369d4d804db465b864869f10606d1d2985f6",
+        fingerprint: "bbe389aea6a778c1bde3bb8199ae41448d2534b89056468ed8d19aaebdefa020",
       },
       {
         jobName: "worker-image",
         name: "Build worker image",
-        fingerprint: "663cf5ac4b5881cc714a81cbc8a3c8a4be8650f104d66d7dced8d4a747608676",
+        fingerprint: "babcb4ccc8e913886b06a4466e6621d5db8b96ed463d90e2a0dae79f7975d389",
       },
       {
         jobName: "web-image",
         name: "Build web image",
-        fingerprint: "92d03771a123b20f8ecbe7f3514de1297aaa74c0bd543a497bcefe75a8cb3af7",
+        fingerprint: "d37125364ee0158b27625122a7572776289a8750531324e86360b42ea039242e",
       },
       {
         jobName: "artifact-materializer-image",
         name: "Build artifact materializer image",
-        fingerprint: "1d50037a6d2b8f6aa5ce047530a3623ddd3c1e2d99c80e60665d0fcc815983fd",
+        fingerprint: "d48fd8d6def9eef0220db58e7accfcca977aa6e78bd55c3b3fe33292e3e49656",
       },
       {
         jobName: "artifact-outbox-dispatcher-image",
         name: "Build artifact outbox dispatcher image",
-        fingerprint: "c4d7039330eee5f39db1bdd6656375e98af5987f57784ec247f97a0df63a0296",
+        fingerprint: "3d945a5aed73e7c4461e8fc92a7b725eb85925a8933d270ab8c9618afbf15318",
       },
       {
         jobName: "app-runtime-image",
         name: "Build app runtime image",
-        fingerprint: "5dd61ed97d396b6db8309dcaaf28e4ef8619ea7f9dcdca140209ae35db0e45ea",
+        fingerprint: "225da07a50ce4420f5684f97e60b01f32fcf66c4deff230dcaa7942968c99bce",
       },
       {
         jobName: "relay-image",
         name: "Build relay image",
-        fingerprint: "581a68697d8364b519a87099411898b15520eeda56c8b13ca628ac6e6025d444",
+        fingerprint: "35c0c7574eb22b5b48262b4fc562316b9d91b48ca2c86cd1ef0246700b537d54",
       },
       {
         jobName: "sandbox-image",
         name: "Build headless sandbox image",
-        fingerprint: "9116995b607a2ea26ca2e12ed76fe026e64a0cbf3ac4ab319e92943b8fbc66f1",
+        fingerprint: "429a234263c44d6b89dacd4ee71a2a9589241c245b3725b928fd52af0376f021",
       },
     ]);
 
@@ -2717,26 +2719,29 @@ ${parser}`,
       expect(wait.run).toEndWith('--path "$RUNNER_TEMP/artifact-runtime"');
     }
 
-    const expectedCacheScopes = new Map([
-      ["Build API image", "opengeni-ci-api"],
-      ["Build worker image", "opengeni-ci-worker"],
-      ["Build artifact materializer image", "opengeni-ci-artifact-materializer"],
-      ["Build artifact outbox dispatcher image", "opengeni-ci-artifact-outbox-dispatcher"],
-      ["Build app runtime image", "opengeni-ci-app-runtime"],
-      ["Build web image", "opengeni-ci-web"],
-      ["Build relay image", "opengeni-ci-relay"],
-      ["Build headless sandbox image", "opengeni-ci-sandbox"],
+    // Layer caches live in each role's public GHCR package, written only by a
+    // main push, so they never count against the repository's Actions cache.
+    const expectedCachePackages = new Map([
+      ["Build API image", "opengeni-api"],
+      ["Build worker image", "opengeni-worker"],
+      ["Build artifact materializer image", "opengeni-artifact-materializer"],
+      ["Build artifact outbox dispatcher image", "opengeni-artifact-outbox-dispatcher"],
+      ["Build app runtime image", "opengeni-app-runtime"],
+      ["Build web image", "opengeni-web"],
+      ["Build relay image", "opengeni-relay"],
+      ["Build headless sandbox image", "opengeni-sandbox"],
     ]);
     const hasCompleteCacheContract = (
       steps: Array<{ name: string; step: { with: Record<string, string> } }>,
     ) =>
       steps.every(({ name, step }) => {
-        const scope = expectedCacheScopes.get(name);
+        const pkg = expectedCachePackages.get(name);
+        const ref = `ghcr.io/cloudgeni-ai/${pkg}:ci-buildcache`;
         return (
-          scope !== undefined &&
-          step.with["cache-from"] === `type=gha,scope=${scope}` &&
+          pkg !== undefined &&
+          step.with["cache-from"] === `type=registry,ref=${ref}` &&
           step.with["cache-to"] ===
-            `\${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=${scope},ignore-error=true' || '' }}`
+            `\${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=registry,ref=${ref},mode=min,image-manifest=true,oci-mediatypes=true,ignore-error=true' || '' }}`
         );
       });
 
@@ -2746,7 +2751,23 @@ ${parser}`,
     expect(hasCompleteCacheContract(missingExporter)).toBe(false);
     const unconditionalPullRequestExporter = structuredClone(imageSteps);
     unconditionalPullRequestExporter[0]!.step.with["cache-to"] =
-      "type=gha,mode=min,scope=opengeni-ci-api,ignore-error=true";
+      "type=registry,ref=ghcr.io/cloudgeni-ai/opengeni-api:ci-buildcache,mode=min,image-manifest=true,oci-mediatypes=true,ignore-error=true";
     expect(hasCompleteCacheContract(unconditionalPullRequestExporter)).toBe(false);
+    // No workflow image build may return to the Actions cache.
+    expect(ci).not.toContain("type=gha");
+    // Only a main push holds GHCR credentials in the image jobs, so no other
+    // ref can write the shared layer caches or the canary images.
+    for (const imageJob of [
+      ...new Set(imageSteps.map(({ jobName }) => jobName)),
+      "desktop-image",
+    ]) {
+      const logins = (parsed.jobs[imageJob]!.steps as Array<{ uses?: string; if?: string }>).filter(
+        (step) => step.uses?.startsWith("docker/login-action@"),
+      );
+      expect(logins, imageJob).toHaveLength(1);
+      expect(logins[0]!.if, imageJob).toBe(
+        "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+      );
+    }
   });
 });
