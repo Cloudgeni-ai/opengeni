@@ -2747,6 +2747,22 @@ test("data through stays the latest call's after a large tree or a chat moves to
   expect(moved.rolled).toEqual(moved.raw);
   expect(moved.raw.model).toBe(await latest(root));
 
+  // The newest call on a child: its set moves whole with the root's, and
+  // the rows it reaches keep that call's time (its deltas are taken before
+  // the settle resets the rows it leaves).
+  const child = tree[5]!;
+  const newest = await call(grant, { sessionId: child, at });
+  await debit(grant, { of: newest, at, micros: 10, sessionId: child });
+  await maintain();
+  const again = await withSessionRlsActorContext({ subjectId }, () =>
+    createChannel(client.db, { accountId, workspaceId, name: "Moved tree again" }),
+  );
+  await shared.admin`update sessions set channel_id = ${again.id}::uuid where id = ${root}::uuid`;
+  await maintain();
+  const childMoved = await through();
+  expect(childMoved.rolled).toEqual(childMoved.raw);
+  expect(childMoved.raw.model).toBe(await latest(child));
+
   // A chat recorded later, alone in its tree, moves to the project too.
   const late = await call(grant, { sessionId: single, at });
   await debit(grant, { of: late, at, micros: 10, sessionId: single });
@@ -3033,5 +3049,190 @@ test("a whole-set move reads each set's own rows whatever the statistics", async
     }
   }
   await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
+
+// One large root whose chats hold many attribute sets (here 64, by owner).
+// The root rollups' key orders a root's rows by day before set, so looking
+// one set up reads the root's whole key range: a move (and the reader's swap
+// of queued sets) that looked each set up on its own rescanned the root once
+// per set. Each now reads each moving root's rows once, with statistics
+// taken before any of them. A btree filters a set inside the index, so the
+// rescans show as index scans and index blocks, not rows.
+test("a root with many attribute sets moves reading its rows once", async () => {
+  await maintain();
+  const tables = [
+    "opengeni_private.insights_usage_root_rollups",
+    "opengeni_private.insights_usage_dims",
+    "opengeni_private.insights_usage_chat_dims",
+  ];
+  for (const table of tables) {
+    await shared.admin.unsafe(`alter table ${table} set (autovacuum_enabled = false)`);
+    await shared.admin.unsafe(`analyze ${table}`);
+  }
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const fillers = 20_000;
+  try {
+    const root = await chat(grant);
+    const tree = [root];
+    for (let i = 0; i < 63; i++) tree.push(await chat(grant, { parentSessionId: root }));
+    // Each child its own owner, so its own attribute set. Set before any of
+    // its calls exist, past the authority guard (a test-only shortcut).
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      for (const [i, sessionId] of tree.slice(1).entries()) {
+        await tx`update sessions set owner_subject_id = ${`user:many-sets-${i}`}
+          where id = ${sessionId}::uuid`;
+      }
+    });
+    const days = 24;
+    const first = Math.floor((Date.now() - 2 * DAY) / DAY) * DAY + 3 * HOUR;
+    for (let d = 0; d < days; d++) {
+      const at = new Date(first - d * 15 * DAY);
+      for (const sessionId of tree) {
+        const made = await call(grant, { sessionId, at });
+        await debit(grant, { of: made, at, micros: 7, sessionId });
+      }
+    }
+    await maintain();
+    await expectRollupsExact(accountId, [workspaceId]);
+    const [shape] = await shared.admin<{ rows: number; sets: number }[]>`
+      select count(*)::int as rows, count(distinct dim_id)::int as sets
+      from opengeni_private.insights_usage_root_rollups
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid
+        and root_session_id = ${root}::uuid`;
+    expect(shape!.sets).toBe(64);
+    expect(shape!.rows).toBe(64 * days);
+    // Root rollups of other roots of the workspace, recorded after the
+    // statistics: a pass of the workspace's rows would read them.
+    await shared.admin`
+      insert into opengeni_private.insights_usage_root_rollups
+      select (jsonb_populate_record(null::opengeni_private.insights_usage_root_rollups,
+        to_jsonb(r) || jsonb_build_object('root_session_id', gen_random_uuid()))).*
+      from (select * from opengeni_private.insights_usage_root_rollups
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid limit 1) r
+      cross join generate_series(1, ${fillers})`;
+    const project = await withSessionRlsActorContext({ subjectId }, () =>
+      createChannel(client.db, { accountId, workspaceId, name: "Many sets" }),
+    );
+    await shared.admin`update sessions set channel_id = ${project.id}::uuid where id = ${root}::uuid`;
+    type Read = { rows: number; blocks: number; scans: number };
+    const reads = async (statement: (tx: postgres.TransactionSql) => Promise<unknown>) => {
+      const [row] = await owner.begin(async (tx) => {
+        await statement(tx);
+        return tx<{ rows: string; blocks: string; scans: string }[]>`
+          select (coalesce(t.seq_tup_read, 0) + coalesce(t.idx_tup_fetch, 0))::text as rows,
+            (select coalesce(sum(pg_stat_get_xact_blocks_fetched(i.indexrelid)), 0)
+              from pg_index i where i.indrelid = t.relid)::text as blocks,
+            coalesce(t.idx_scan, 0)::text as scans
+          from pg_stat_xact_user_tables t where t.relid = ${tables[0]!}::regclass`;
+      });
+      return {
+        rows: Number(row!.rows),
+        blocks: Number(row!.blocks),
+        scans: Number(row!.scans),
+      } as Read;
+    };
+    // Spend's read while the move is queued swaps the root's sets.
+    const reading = await reads(async (tx) => {
+      await tx`select set_config('opengeni.insights_usage_day_protocol', '2', true)`;
+      // As the runtime sets on each transaction (sessions' policies need it).
+      await tx`select set_config('opengeni.session_variable_set_attachments_v1', '1', true)`;
+      // Whole days only (lo = first_day, hi = last_day): no edge scans.
+      const lo = new Date(Math.floor((first - 365 * DAY) / DAY) * DAY);
+      const hi = new Date(Math.floor((first + DAY) / DAY) * DAY);
+      await tx`select count(*) from opengeni_insights_internal.insights_usage_day_extra(
+        ${accountId}::uuid, ${workspaceId}::uuid, ${lo}::timestamptz, ${hi}::timestamptz,
+        ${lo}::timestamptz, ${hi}::timestamptz)`;
+    });
+    const moving = await reads(
+      (tx) => tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(1000, false)`,
+    );
+    console.log("many sets: root rows", shape!.rows, "read", JSON.stringify({ reading, moving }));
+    const [moves] = await shared.admin<{ rows: number }[]>`
+      select count(*)::int as rows from opengeni_private.insights_usage_attr_changes
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    expect(moves!.rows).toBe(0);
+    // The read: no pass of the workspace's root rollups, and a few scans of
+    // the root's range, not one per set (64).
+    expect(reading.rows).toBeLessThan(fillers);
+    expect(reading.scans).toBeLessThan(64);
+    expect(reading.blocks).toBeLessThan(shape!.rows / 4);
+    // The move: its writes look up the rows they touch (about 3 per root row
+    // here); looking each set up on its own added 2 scans per set (128).
+    expect(moving.scans).toBeLessThan(3 * shape!.rows + 32);
+  } finally {
+    await shared.admin`delete from opengeni_private.insights_usage_root_rollups r
+      where r.account_id = ${accountId}::uuid and r.workspace_id = ${workspaceId}::uuid
+        and not exists (select 1 from sessions s where s.id = r.root_session_id)`;
+    for (const table of tables) {
+      await shared.admin.unsafe(`alter table ${table} reset (autovacuum_enabled)`);
+      await shared.admin.unsafe(`analyze ${table}`);
+    }
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
+
+// A fold or backfill step skipped because another pass holds the scope
+// (its advisory lock) proves nothing about the scope's batch, so it does
+// not count toward winning back a halving: only a fold that took work or a
+// step that advanced does.
+test("attempts skipped while another pass holds the scope do not win back its batch", async () => {
+  await maintain();
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const sessionId = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  const charge = async () => {
+    const made = await call(grant, { sessionId, at });
+    await debit(grant, { of: made, at, micros: 19, sessionId });
+  };
+  await charge();
+  await maintain();
+  const backoff = async () =>
+    (
+      await shared.admin<{ failures: number; wins: number }[]>`
+        select failures, wins from opengeni_private.insights_usage_fold_backoff
+        where account_id = ${accountId}::uuid and workspace_key = ${workspaceId}::uuid`
+    )[0];
+  const halved = async () => {
+    await shared.admin`insert into opengeni_private.insights_usage_fold_backoff
+        (account_id, workspace_key, failures, wins, retry_at, last_error)
+      values (${accountId}::uuid, ${workspaceId}::uuid, 1, 0, now() - interval '1 second', 'test')
+      on conflict (account_id, workspace_key) do update set failures = 1, wins = 0,
+        retry_at = now() - interval '1 second'`;
+  };
+  const holder = await owner.reserve();
+  try {
+    await holder`select pg_advisory_lock(opengeni_insights_internal.insights_usage_charge_fold_lock(
+      ${accountId}::uuid, ${workspaceId}::uuid))`;
+    // Folds: the scope has queued work, but another pass holds it.
+    await charge();
+    await halved();
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false)`;
+    }
+    expect(await queued(accountId)).toBeGreaterThan(0);
+    expect(await backoff()).toEqual({ failures: 1, wins: 0 });
+    // Backfill steps: the scope is being backfilled, but another pass
+    // holds it.
+    await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes set ready = false
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, true)`;
+    }
+    expect(await backoff()).toEqual({ failures: 1, wins: 0 });
+  } finally {
+    await holder`select pg_advisory_unlock_all()`;
+    holder.release();
+  }
+  // Released: the fold and the step advance, and each counts.
+  await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false)`;
+  expect(await backoff()).toEqual({ failures: 1, wins: 1 });
+  await maintain();
+  await shared.admin`delete from opengeni_private.insights_usage_fold_backoff
+    where account_id = ${accountId}::uuid and workspace_key = ${workspaceId}::uuid`;
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
