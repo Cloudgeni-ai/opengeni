@@ -270,8 +270,21 @@ Replay: `bun test/fault-injection/run.ts --scenario netcut --seed 308 --iteratio
 
 ## Findings reported, not fixed
 
-1. **`rerun_after_committed_reply`** (reported as a known finding, not a
-   failure; Temporal has the same semantics). An attempt commits its final
+1. **`rerun_after_committed_reply`** (fixed after these runs when the reply
+   reached conversation history; now a violation). The recovered attempt
+   reads the turn's committed answer (`readCommittedTurnFinalAnswer`,
+   packages/db) and settles the turn with it instead of running the model
+   again (apps/worker/src/activities/agent-turn/claim.ts), and a repeated
+   final answer is not appended twice (`withoutRepeatedTurnFinalAnswersTx`).
+   Regression tests: test/integration/worker-restart.integration.ts
+   ("database loss after the reply was committed ...", both engines) and
+   packages/db/test/session-turn-final-answer.test.ts. Still open, reported
+   as the known finding `rerun_before_reply_history`: the response's
+   `agent.message.completed` commits with its usage before the SDK adds the
+   response's items to its history, so a worker death between the two leaves
+   a shown reply that conversation history does not have, and recovery runs
+   the model again (2 times in the short profile with seed 1). Original
+   finding: Temporal had the same semantics. An attempt commits its final
    reply (`agent.message.completed`) and is then interrupted before the turn
    settles: a session pause, a lost lease, or a worker death (a kill, or a
    connection reset during finalization). Recovery closes the attempt

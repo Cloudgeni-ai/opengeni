@@ -288,10 +288,15 @@ export class InvariantChecker {
   /**
    * Two committed replies for one message. A reply committed by an attempt
    * that was then interrupted before the turn settled (pause, lease loss,
-   * worker death), followed by a newer attempt's reply, is a turn that re-ran
-   * from its committed history: fencing held (each reply belongs to the
-   * attempt that was current when it was written), but the model ran twice.
-   * That is reported as a known finding; anything else is a violation.
+   * worker death), followed by a newer attempt's reply, is a turn that re-ran.
+   * When the interrupted attempt's reply reached the turn's conversation
+   * history, the recovered attempt must settle the turn with it
+   * (apps/worker/src/activities/agent-turn/claim.ts), so a re-run is a
+   * violation (`rerun_after_committed_reply`). A reply that was shown but
+   * never reached history (the attempt died between the response's commit and
+   * its history checkpoint) leaves recovery nothing to settle with; that
+   * re-run is a known finding (`rerun_before_reply_history`). Anything else is
+   * `reply_committed_twice`.
    */
   private async reportDoubleReply(
     key: string,
@@ -353,18 +358,49 @@ export class InvariantChecker {
       }
     }
     const reasons = rerun ? await this.recoveryReasons(replyTurnId) : [];
+    const answeredInHistory = rerun
+      ? await this.repliesInHistory(
+          replyTurnId,
+          ordered.slice(0, -1).map((reply) => /ACK \S+ (\S+)/u.exec(reply.text)?.[1] ?? ""),
+        )
+      : false;
+    const kind = !rerun
+      ? "reply_committed_twice"
+      : answeredInHistory
+        ? "rerun_after_committed_reply"
+        : "rerun_before_reply_history";
     this.report({
       invariant: "no_double_execution",
-      kind: rerun ? "rerun_after_committed_reply" : "reply_committed_twice",
+      kind,
       key,
       sessionId,
       turnId: replyTurnId,
       detail: `message ${key} has ${nonces.size} committed replies from turns ${[...new Set(ordered.map((reply) => reply.turn_id))].join(", ")} and attempts ${[...new Set(ordered.map((reply) => reply.attempt_id))].join(", ")}${rerun ? ` (the first attempt was interrupted after committing its reply: ${reasons.join(", ") || "no recovery event"})` : ""}`,
       from,
       to,
-      evidence: { replies: ordered, attempts: attemptsByTurn.get(replyTurnId) ?? [], reasons },
-      ...(rerun ? { known: "turn re-run after its reply was committed" } : {}),
+      evidence: {
+        replies: ordered,
+        attempts: attemptsByTurn.get(replyTurnId) ?? [],
+        reasons,
+        answeredInHistory,
+      },
+      ...(kind === "rerun_before_reply_history"
+        ? { known: "turn re-run after its reply was shown but before it reached history" }
+        : {}),
     });
+  }
+
+  /** Whether any of these replies (by nonce) is in the turn's conversation history. */
+  private async repliesInHistory(turnId: string, nonces: string[]): Promise<boolean> {
+    const wanted = nonces.filter((nonce) => nonce.length > 0);
+    if (wanted.length === 0) return false;
+    const rows = await this.sql<Array<{ found: boolean }>>`
+      select exists (
+        select 1 from session_history_items
+        where turn_id = ${turnId}::uuid
+          and item::text like any (${wanted.map((nonce) => `%${nonce}%`)}::text[])
+      ) as found`;
+    return rows[0]?.found === true;
   }
 
   private async recoveryReasons(turnId: string): Promise<string[]> {
