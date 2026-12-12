@@ -1,7 +1,7 @@
 import { PurchasePresentationProvider } from "@opengeni/react/app/lib/purchase-presentation";
 import { useRetainedReads } from "@opengeni/react/session";
 import { OpenGeniNativePendingSends, OpenGeniReactNativeProvider } from "@opengeni/react-native";
-import { Stack, router } from "expo-router";
+import { Stack, router, usePathname } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef } from "react";
 import { ActivityIndicator, Platform, View } from "react-native";
@@ -19,7 +19,7 @@ import { AppKeyboardProvider } from "@/keyboard-frame";
 import { MeetingRecorderProvider } from "@/meetings";
 import { SessionsDrawerBackdrop, SessionsDrawerHost } from "@/sessions-drawer";
 import { NotificationRouting, notifyUnsentMessage } from "@/notifications";
-import { settleNotedRequest, subscribeRequested } from "@/sign-in-return";
+import { settleNotedRequest, subscribeRequested, whileSigningIn } from "@/sign-in-return";
 import { canOpenLabRoutes } from "@/store-review";
 
 // A link opened from outside lands on its screen with Home underneath, so Back works.
@@ -83,9 +83,13 @@ function SignInReturn() {
   const { status, account, accessCheckedAt, reload } = useAccount();
   const accountId = account?.id ?? null;
   const subjectId = account?.subjectId ?? null;
+  // While the sign-in sheet is up, the place waits: closing it dismisses
+  // everything above Home, the place included.
+  const signingIn = whileSigningIn(usePathname());
   // The place last rechecked, so each is checked once.
   const rechecked = useRef<number | null>(null);
   useEffect(() => {
+    if (signingIn) return;
     const settle = () => {
       const next = settleNotedRequest(
         status,
@@ -101,7 +105,7 @@ function SignInReturn() {
     };
     settle();
     return subscribeRequested(settle);
-  }, [status, accountId, subjectId, accessCheckedAt, reload]);
+  }, [status, accountId, subjectId, accessCheckedAt, reload, signingIn]);
   return null;
 }
 

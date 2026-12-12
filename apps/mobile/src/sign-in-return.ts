@@ -84,6 +84,19 @@ export function reopensAfterSignIn(path: string): boolean {
   return first !== null && reopenedRoutes.has(first);
 }
 
+/** The sign-in sheet and the sign-in browser's return address. */
+const signingInRoutes = new Set(["add-account", "auth"]);
+
+/**
+ * Whether the sign-in is still on screen. A place waits for it to close:
+ * closing it dismisses everything above Home, so a place opened under it
+ * would close too.
+ */
+export function whileSigningIn(pathname: string): boolean {
+  const first = firstSegment(pathname);
+  return first !== null && signingInRoutes.has(first);
+}
+
 export type AccountStatus = "loading" | "signedOut" | "ready";
 
 /** The account in use, as a noted place sees it. */

@@ -17,6 +17,7 @@ import {
   settleNotedRequest,
   settleRequested,
   settleSwitchedTap,
+  whileSigningIn,
 } from "./sign-in-return";
 
 const appDir = join(import.meta.dir, "..", "app");
@@ -102,6 +103,18 @@ test("only screens that just show something open again after signing in", () => 
   expect(reopensAfterSignIn("/settings")).toBe(false);
   expect(reopensAfterSignIn("/%E0%A4%A")).toBe(false);
   expect(() => noteRequestedLink("opengeni://%E0%A4%A")).not.toThrow();
+});
+
+test("a place waits while the sign-in sheet is up, since closing it closes what's above Home", () => {
+  expect(whileSigningIn("/add-account")).toBe(true);
+  expect(whileSigningIn("/auth/callback")).toBe(true);
+  expect(whileSigningIn("/")).toBe(false);
+  expect(whileSigningIn("/session/s1")).toBe(false);
+  for (const route of ["add-account", "auth"]) expect(routeSegments()).toContain(route);
+  const layout = readFileSync(join(appDir, "_layout.tsx"), "utf8");
+  const signInReturn = layout.slice(layout.indexOf("function SignInReturn"));
+  expect(signInReturn).toMatch(/whileSigningIn\(usePathname\(\)\)/u);
+  expect(signInReturn).toMatch(/if \(signingIn\) return;/u);
 });
 
 test("a chat link opened signed out opens after signing in, once", () => {
