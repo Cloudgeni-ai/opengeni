@@ -4265,15 +4265,17 @@ export function privateFileDecoderCommand(input: {
   readLimitSeconds: number;
 }): string {
   const target = shellQuote(input.path);
+  // A fresh name per transfer: the staging file must never be another file.
+  const staging = `${input.path}.${crypto.randomUUID()}.b64`;
   return [
     "umask 077;",
     "if base64 --help 2>&1 | grep -q -- '--decode'; then decode_flag=--decode;",
     "elif printf '' | base64 -d >/dev/null 2>&1; then decode_flag=-d;",
     "elif printf '' | base64 -D >/dev/null 2>&1; then decode_flag=-D;",
     "else exit 69; fi;",
-    `encoded=${shellQuote(`${input.path}.b64`)};`,
+    `encoded=${shellQuote(staging)};`,
     `${boundedStdinReadToFile({
-      path: `${input.path}.b64`,
+      path: staging,
       length: positiveSafeInteger(input.encodedLength, "encoded length"),
       readLimitSeconds: positiveSafeInteger(input.readLimitSeconds, "read limit"),
     })};`,

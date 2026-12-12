@@ -4123,7 +4123,9 @@ async function streamPlacementPrivateFile(
   }
 
   const payload = Buffer.from(bytes).toString("base64");
-  const encoded = `${input.path}.b64`;
+  // A fresh name per transfer: the staging file must never be another
+  // private file (for example a neighbouring `<path>.b64`).
+  const encoded = `${input.path}.${crypto.randomUUID()}.b64`;
   const command = [
     ...prelude,
     "if base64 --help 2>&1 | grep -q -- '--decode'; then decode_flag=--decode",

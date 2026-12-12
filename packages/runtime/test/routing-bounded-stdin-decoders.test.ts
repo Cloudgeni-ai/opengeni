@@ -5,7 +5,15 @@
 // inc-prod-direct-op-stdin-loop follow-up).
 import { afterAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boundedStdinReadToFile } from "../src/sandbox/bounded-stdin-read";
@@ -109,6 +117,9 @@ describe("routing-session stdin decoders when writeStdin fails", () => {
   test("the placement-private decoder ends on its own and leaves no encoded file", async () => {
     const { backend, spawned } = failingStdinBackend("exec");
     const path = `${placementRoot}/grant`;
+    // A different private file that happens to be named `<path>.b64`.
+    mkdirSync(placementRoot, { recursive: true });
+    writeFileSync(`${path}.b64`, "neighbouring private file");
     await expect(
       routingFor(backend, "docker").writePlacementPrivate({
         path,
@@ -121,7 +132,9 @@ describe("routing-session stdin decoders when writeStdin fails", () => {
     const exited = await exitWithin(spawned[0]!, 20_000);
     expect(exited).not.toBe("still waiting");
     expect(exited).not.toBe(0);
-    expect(existsSync(`${path}.b64`)).toBe(false);
+    // The transfer staged into its own file, never the neighbour, and removed it.
+    expect(readFileSync(`${path}.b64`, "utf8")).toBe("neighbouring private file");
+    expect(readdirSync(placementRoot)).toEqual(["grant.b64"]);
     expect(await new Response(spawned[0]!.stdout as ReadableStream).text()).not.toContain(
       "__OPENGENI_PLACEMENT_PRIVATE_WRITE_OK__",
     );
@@ -178,5 +191,20 @@ describe("bounded stdin read in a real shell", () => {
       expect(processes).not.toContain(`count=${4 * 7907}`);
       child.stdin.end();
     }, 20_000);
+
+    test(`${shell}: an existing file at the staging path is left untouched`, async () => {
+      const path = join(root, `${shell}-taken-${randomUUID()}`);
+      writeFileSync(path, "someone else's file");
+      const child = Bun.spawn([shell, "-c", script(path, 12, 30)], {
+        stdin: "pipe",
+        stdout: "pipe",
+      });
+      child.stdin.write("abcdefghijkl");
+      await child.stdin.flush();
+      expect(await exitWithin(child, 10_000)).toBe(70);
+      expect(await new Response(child.stdout).text()).toBe("");
+      expect(readFileSync(path, "utf8")).toBe("someone else's file");
+      child.stdin.end();
+    });
   }
 });

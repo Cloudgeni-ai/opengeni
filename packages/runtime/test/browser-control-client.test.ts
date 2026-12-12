@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createServer } from "node:net";
 import {
@@ -4220,6 +4220,37 @@ describe("the private file decoder in a real shell", () => {
   }
 
   for (const shell of shells) {
+    test(`${shell}: a neighbouring <path>.b64 file is never staged into or removed`, async () => {
+      const dir = await decoderDir();
+      try {
+        const path = join(dir, "token");
+        await writeFile(`${path}.b64`, "neighbouring private file");
+        const payload = Buffer.from("secret-token\n").toString("base64");
+        const child = Bun.spawn(
+          [
+            shell,
+            "-c",
+            privateFileDecoderCommand({
+              path,
+              encodedLength: payload.length,
+              readLimitSeconds: 30,
+            }),
+          ],
+          { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+        );
+        child.stdin.write(payload);
+        await child.stdin.flush();
+        expect(await child.exited).toBe(0);
+        expect(await readFile(path, "utf8")).toBe("secret-token\n");
+        // Before: the decoder staged into `<path>.b64`, then removed it.
+        expect(await readFile(`${path}.b64`, "utf8")).toBe("neighbouring private file");
+        expect((await readdir(dir)).sort()).toEqual(["token", "token.b64"]);
+        child.stdin.end();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
     test(`${shell}: a full payload is decoded into the private file`, async () => {
       const dir = await decoderDir();
       try {
