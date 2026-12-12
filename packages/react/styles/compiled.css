@@ -2572,6 +2572,9 @@
 :where(.og-root).min-w-6,:where(.og-root) .min-w-6 {
     min-width: calc(var(--spacing) * 6);
   }
+:where(.og-root).min-w-7,:where(.og-root) .min-w-7 {
+    min-width: calc(var(--spacing) * 7);
+  }
 :where(.og-root).min-w-8,:where(.og-root) .min-w-8 {
     min-width: calc(var(--spacing) * 8);
   }

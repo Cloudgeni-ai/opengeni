@@ -476,7 +476,13 @@ export function SessionHeader({
               // The title gives way first, down to a few words; the quiet
               // items beside it shrink only after that. A 320px phone keeps
               // the title, both items and the panel button in one row.
-              calm && "min-w-16 shrink-[100] sm:min-w-20",
+              // An agent chat on a subscription has one more control at the
+              // top right, so on a phone its title may give way further:
+              // every control keeps its whole touch target.
+              calm &&
+                (agent && isSubscriptionRail
+                  ? "min-w-4 shrink-[100] sm:min-w-20"
+                  : "min-w-16 shrink-[100] sm:min-w-20"),
               rename.editing && "flex-1",
             )}
           >
@@ -538,8 +544,12 @@ export function SessionHeader({
           {agent && !inMenu("agent") ? (
             <span
               ref={part("agent")}
-              // The title gives way first; the agent shortens only once it is at its least.
-              className={cn("flex min-w-0 items-center", calm ? "shrink-[0.01]" : "shrink-0")}
+              // The title gives way first; the agent shortens only once it is
+              // at its least, and never below its avatar's touch target.
+              className={cn(
+                "flex items-center",
+                calm ? "min-w-7 shrink-[0.01] pointer-coarse:min-w-11" : "min-w-0 shrink-0",
+              )}
             >
               <SessionAgentChip agent={agent} workspaceId={session.workspaceId} quiet={calm} />
             </span>
