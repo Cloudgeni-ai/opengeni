@@ -1389,6 +1389,45 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       expect(glab(bound, { OPENGENI_GIT_BINDING: "gitlab/other" })).toBe(
         "HOST=unset GL=unset OAUTH=oauth-other-token\n",
       );
+
+      // A box two chats share: the later chat's setup rewrites the bindings
+      // file, while the first chat's Git still gives its token for its
+      // repository.
+      const chat = (name: string) => join(home, ".opengeni", "git-credentials", "sessions", name);
+      expect(
+        runScript(
+          `${gitCredentialBindingTokenRefreshCommand(singleBindings)}\n${setupScript(single, singleBindings)}`,
+          { HOME: home, OPENGENI_GIT_SESSION_DIR: chat("chat-a") },
+        ).status,
+      ).toBe(0);
+      const githubOnly = [
+        {
+          kind: "repository" as const,
+          uri: "https://github.com/acme/web.git",
+          ref: "main",
+          provider: "github" as const,
+          credentialBindingId: "github/web",
+        },
+      ];
+      const githubBindings = [
+        {
+          credentialBindingId: "github/web",
+          provider: "github" as const,
+          token: "ghp-web-token",
+          providerBindingCount: 1,
+        },
+      ];
+      expect(
+        runScript(
+          `${gitCredentialBindingTokenRefreshCommand(githubBindings)}\n${setupScript(githubOnly, githubBindings)}`,
+          { HOME: home, OPENGENI_GIT_SESSION_DIR: chat("chat-b") },
+        ).status,
+      ).toBe(0);
+      expect(readFileSync(join(home, ".opengeni", "git-bindings.json"), "utf8")).not.toContain(
+        "gitlab.corp.test",
+      );
+      expect(glab(bound, { OPENGENI_GIT_SESSION_DIR: chat("chat-a") })).toBe(corp);
+      expect(glab(foreign, { OPENGENI_GIT_SESSION_DIR: chat("chat-a") })).toBe(unnamed);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
