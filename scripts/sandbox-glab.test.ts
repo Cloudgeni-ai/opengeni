@@ -91,7 +91,7 @@ describe("docker/opengeni-glab", () => {
         "  'gitlab.ports.test:8443|acme/app.git') printf 'username=oauth2\\npassword=port-token\\n' ;;",
         "  'broker.opengeni.test|v1/git/route/app.git') printf 'username=opengeni\\npassword=broker-token\\n' ;;",
         "  'git.store.test|') printf 'username=oauth2\\npassword=store-token\\n' ;;",
-        "  'gitlab.com|'* | '[::1]|'* | 'gitlab.corp.test%0ahost=evil.test|'*) printf 'username=oauth2\\npassword=corp-token\\n' ;;",
+        "  'gitlab.com|'* | '[::1]|'* | 'gitlab.corp.test%0ahost=evil.test|'* | 'gitlab.corp.test:1:2|'* | '-gitlab.corp.test|'*) printf 'username=oauth2\\npassword=corp-token\\n' ;;",
         "esac",
         "",
       ].join("\n"),
@@ -250,6 +250,8 @@ describe("docker/opengeni-glab", () => {
       // Values that can't be one host.
       ["https://gitlab.corp.test%0ahost=evil.test/acme/app.git", "corp-token"],
       ["https://[::1]/acme/app.git", "corp-token"],
+      ["https://gitlab.corp.test:1:2/acme/app.git", "corp-token"],
+      ["https://-gitlab.corp.test/acme/app.git", "corp-token"],
       ["file:///srv/git/app.git", "corp-token"],
       ["/srv/git/app.git", "corp-token"],
       ["ext::sh -c touch% /tmp/pwned", "corp-token"],
@@ -348,6 +350,7 @@ describe("docker/opengeni-glab", () => {
       ["mr", "list", "-Rgitlab.corp.test/acme/app"],
       // glab reads the last one.
       ["mr", "list", "-R", "https://evil.test/a/b", "-R", "https://gitlab.corp.test/acme/app"],
+      ["api", "--hostname", "evil.test", "--hostname", "gitlab.corp.test", "user"],
     ]) {
       expect({ args, host: named(args) }).toEqual({ args, host: "https://gitlab.corp.test" });
     }
@@ -366,6 +369,7 @@ describe("docker/opengeni-glab", () => {
       ["mr", "list", "-R", "evil.test/acme/app"],
       ["api", "--hostname", "gitlab.com", "user"],
       ["mr", "list", "-R", "https://gitlab.corp.test/acme/app", "-R", "https://evil.test/a/b"],
+      ["api", "--hostname", "gitlab.corp.test", "--hostname", "evil.test", "user"],
       // OWNER/REPO and GROUP/REPO name no host.
       ["mr", "list", "-R", "acme/app"],
       ["mr", "list", "-R", "https://gitlab.corp.test/acme/app", "-R", "acme/app"],
