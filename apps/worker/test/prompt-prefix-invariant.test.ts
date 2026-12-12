@@ -427,6 +427,25 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("an answered call appends its handoff without rewriting an earlier call", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("earlier-ring", "call_user", "They answered. End this turn now.");
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult(
+        "new-ring",
+        "call_user",
+        "End this turn without repeating the introduction or reason.",
+      );
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const earlier = chat.requests.at(-2)!;
+      const later = chat.requests.at(-1)!;
+      expect(prefixBreaks(earlier, later)).toEqual([]);
+      expect(earlier.prefix.items.join("\n")).toContain("They answered. End this turn now.");
+      expect(later.prefix.items.slice(earlier.prefix.items.length).join("\n")).toContain(
+        "without repeating the introduction or reason",
+      );
+    }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {
         const chat = prefixChat(wire);
