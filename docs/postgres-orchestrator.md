@@ -110,6 +110,9 @@ suites listed in §5.
 6. **No NOTIFY in a state change.** A transaction that notifies serializes
    on a database-wide lock at commit (measured: 460 commits/s against 7,400
    without it). Hints go out after commit from a per-process sender.
+   The session-list trigger that the turn activities fire on both engines
+   queues its hints for the API listeners to send after commit as well
+   (migration 2007, "Session-list hints" in `docs/architecture.md`).
 
 **Session state machine** (one row in `orchestrator_sessions`):
 
