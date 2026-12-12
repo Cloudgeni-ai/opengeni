@@ -267,10 +267,31 @@ test("a newer tap, even an action that opens nothing, supersedes a tap waiting f
 });
 
 test("a newer tap drops a place still waiting for a sign-in", () => {
-  noteRequestedLink("/session/s1", { subjectId: "sa", turnedAway: true });
+  noteRequestedLink("/session/s1", { subjectId: "sa", turnedAway: true, fromTap: true });
   expect(currentRequested()?.path).toBe("/session/s1");
   beginTap();
   expect(currentRequested()).toBeNull();
+});
+
+test("a notification action that settles quietly keeps a system link waiting for its sign-in", async () => {
+  noteRequestedLink("opengeni://session/s2");
+  expect(settleNotedRequest("signedOut", { id: "a", subjectId: "sa", checkedAt: null })).toEqual({
+    open: null,
+    recheck: null,
+  });
+  const opened: string[] = [];
+  expect(await afterTapAction(Promise.resolve(true), beginTap(), () => opened.push("b"))).toBe(
+    true,
+  );
+  expect(opened).toEqual([]);
+  expect(currentRequested()).toMatchObject({
+    path: "/session/s2",
+    turnedAway: true,
+    accountId: "a",
+  });
+  expect(
+    settleNotedRequest("ready", { id: "a", subjectId: "sa", checkedAt: Date.now() + 1 }).open,
+  ).toBe("/session/s2");
 });
 
 test("a notification action that falls back to its chat after a newer tap opens nothing", async () => {

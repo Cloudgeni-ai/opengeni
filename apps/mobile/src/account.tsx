@@ -46,7 +46,12 @@ import {
   writeAccountToken,
 } from "@/account-store";
 import { planAccountPick, wayBackWhenLeaving } from "@/account-switching";
-import { listenForUnauthorized, noteUnauthorized, watchUnauthorized } from "@/unauthorized-fetch";
+import {
+  listenForUnauthorized,
+  noteUnauthorized,
+  unauthorizedRechecks,
+  watchUnauthorized,
+} from "@/unauthorized-fetch";
 import { noteAiConsentRefused, watchAiConsentRefusals } from "@/ai-consent-gate";
 import { openLinkFromApp } from "@/app-link-registry";
 import { recordingRequests } from "@/feedback/recent-errors";
@@ -330,6 +335,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   // the latest one may apply, so a slow older answer never brings back a stale list.
   const reloadGeneration = useRef(0);
   const models = useMemo(() => config?.models ?? [], [config]);
+  // Any screen's 401 re-checks the account (at most every 10 s): one that has
+  // really ended is signed out, and its screens give way to sign-in. The
+  // check's own requests decide for themselves; their 401s start nothing new.
+  const rechecks = useMemo(() => unauthorizedRechecks(baseUrl), [baseUrl]);
 
   const reload = useCallback(async () => {
     if (!accountId || !activeToken) return;
@@ -337,9 +346,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     const startedAt = Date.now();
     try {
       const [nextContext, next, nextConfig] = await Promise.all([
-        client.getAccessContext(),
-        client.listWorkspaces(),
-        client.getClientConfig().catch(() => null),
+        rechecks.checking(client.getAccessContext()),
+        rechecks.checking(client.listWorkspaces()),
+        rechecks.checking(client.getClientConfig()).catch(() => null),
       ]);
       if (generation !== reloadGeneration.current) return;
       setAccessContext(nextContext);
@@ -374,21 +383,17 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }
       setError(caught instanceof Error ? caught : new Error(String(caught)));
     }
-  }, [accountId, activeToken, client, updateAccount]);
+  }, [accountId, activeToken, client, rechecks, updateAccount]);
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
 
-  // Any screen's 401 re-checks the account (at most every 10 s): one that has
-  // really ended is signed out, and its screens give way to sign-in.
-  useEffect(() => {
-    let lastRecheck = 0;
-    return listenForUnauthorized((from) => {
-      const now = Date.now();
-      if (from !== baseUrl || now - lastRecheck < 10_000) return;
-      lastRecheck = now;
-      void reloadRef.current();
-    });
-  }, [baseUrl]);
+  useEffect(
+    () =>
+      listenForUnauthorized((from) => {
+        if (rechecks.heard(from)) void reloadRef.current();
+      }),
+    [rechecks],
+  );
 
   useEffect(() => {
     setAccessContext(null);

@@ -814,7 +814,7 @@ export function NotificationRouting() {
         // Its account is signed out: show its sign-in, and open the chat
         // once that account (and no other) signs in. A sign-in sheet that is
         // already open turns into this account's (the route is singular).
-        noteRequestedLink(sessionPath(data), { subjectId, turnedAway: true });
+        noteRequestedLink(sessionPath(data), { subjectId, turnedAway: true, fromTap: true });
         const id = where.id;
         void chooseAccount(id).then(
           (outcome) => {
@@ -827,7 +827,7 @@ export function NotificationRouting() {
       }
       if (data.workspaceId) setWorkspaceId(data.workspaceId);
       // Signed out, the chat opens after its account signs in.
-      noteRequestedLink(sessionPath(data), { subjectId });
+      noteRequestedLink(sessionPath(data), { subjectId, fromTap: true });
       router.push(sessionPath(data));
     },
     [account, accounts, chooseAccount, setWorkspaceId, switchAccount],
@@ -853,10 +853,10 @@ export function NotificationRouting() {
     const data = target.data;
     const subjectId = data.subjectId ?? null;
     if (next === "signIn") {
-      noteRequestedLink(sessionPath(data), { subjectId, turnedAway: true });
+      noteRequestedLink(sessionPath(data), { subjectId, turnedAway: true, fromTap: true });
       return;
     }
-    noteRequestedLink(sessionPath(data), { subjectId });
+    noteRequestedLink(sessionPath(data), { subjectId, fromTap: true });
     if (data.workspaceId) setWorkspaceId(data.workspaceId);
     router.push(sessionPath(data));
   }, [account?.id, setWorkspaceId, status]);

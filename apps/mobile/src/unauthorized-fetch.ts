@@ -22,3 +22,38 @@ export function listenForUnauthorized(listener: (baseUrl: string) => void): () =
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
+
+/** How often a 401 may start a new check of the account, at most. */
+export const RECHECK_EVERY_MS = 10_000;
+
+/**
+ * Decides when a 401 from `baseUrl` re-checks the account: at most every
+ * {@link RECHECK_EVERY_MS}. A 401 heard while one of the account's own checks
+ * is still waiting starts nothing: that check decides, so a slow 401 from the
+ * check itself can't start the next one (and so on, forever).
+ */
+export function unauthorizedRechecks(
+  baseUrl: string,
+  now: () => number = Date.now,
+): {
+  /** A 401 was heard: whether to re-check the account now. */
+  heard(from: string): boolean;
+  /** One of the account's own check requests, until it answers. */
+  checking<T>(request: Promise<T>): Promise<T>;
+} {
+  let lastRecheck = Number.NEGATIVE_INFINITY;
+  let waiting = 0;
+  return {
+    heard(from) {
+      if (from !== baseUrl || waiting > 0 || now() - lastRecheck < RECHECK_EVERY_MS) return false;
+      lastRecheck = now();
+      return true;
+    },
+    checking(request) {
+      waiting += 1;
+      return request.finally(() => {
+        waiting -= 1;
+      });
+    },
+  };
+}

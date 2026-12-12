@@ -109,6 +109,11 @@ export interface Requested {
   accountId?: string | null;
   /** The person a notification is for: only their account opens it. */
   subjectId?: string | null;
+  /**
+   * Noted by a notification tap: a newer tap replaces it. A system link
+   * stays until a newer place is noted.
+   */
+  fromTap?: boolean;
   /** When it was asked for (ms since epoch); it is dropped {@link REQUEST_WAITS_MS} later. */
   at: number;
 }
@@ -191,11 +196,12 @@ let latestTap = 0;
  * Mark a new notification tap. The returned check says whether it is still
  * the latest one, so a slower older tap can't put its sign-in over a newer
  * one's (kept at module level: the routing remounts on an account change). A
- * place still waiting for a sign-in gives way to it too.
+ * place an older tap left waiting for a sign-in gives way to it too; a system
+ * link's does not, since a tap that settles quietly goes nowhere.
  */
 export function beginTap(): () => boolean {
   const tap = ++latestTap;
-  requested = null;
+  if (requested?.fromTap) requested = null;
   return () => tap === latestTap;
 }
 
@@ -260,7 +266,7 @@ const listeners = new Set<() => void>();
  */
 export function noteRequestedLink(
   url: string,
-  options: { subjectId?: string | null; turnedAway?: boolean } = {},
+  options: { subjectId?: string | null; turnedAway?: boolean; fromTap?: boolean } = {},
 ): void {
   const path = appPathOfLink(url);
   if (!path || !reopensAfterSignIn(path)) return;
@@ -268,6 +274,7 @@ export function noteRequestedLink(
     path,
     turnedAway: options.turnedAway ?? false,
     subjectId: options.subjectId ?? null,
+    fromTap: options.fromTap ?? false,
     at: Date.now(),
   };
   for (const listener of listeners) listener();
