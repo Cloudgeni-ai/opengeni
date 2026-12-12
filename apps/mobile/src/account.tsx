@@ -308,6 +308,13 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   // The sign-in the server last accepted, so a saved one that has expired
   // isn't taken as signed in before its check answers.
   const [checkedToken, setCheckedToken] = useState<string | null>(null);
+  // Leaving an account forgets its check (during render, so nothing sees the
+  // old one): coming back to it checks again, as it may have expired since.
+  const [checkedAccountId, setCheckedAccountId] = useState(accountId);
+  if (checkedAccountId !== accountId) {
+    setCheckedAccountId(accountId);
+    setCheckedToken(null);
+  }
   // Third-party images (connectors' logos, site icons) load through the API's
   // image proxy with a short-lived ticket, unless the deployment turned it off.
   useNativeImageProxy({

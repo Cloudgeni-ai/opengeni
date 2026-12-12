@@ -13,7 +13,7 @@ import * as Notifications from "expo-notifications";
 import { router, usePathname } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Linking, Platform } from "react-native";
-import { useAccount, usePickAccount } from "@/account";
+import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import {
   closedNotifications,
@@ -755,8 +755,8 @@ Notifications.setNotificationHandler({
  * device's token for the active account when notifications are on.
  */
 export function NotificationRouting() {
-  const { accounts, account, status, switchAccount, setWorkspaceId, client } = useAccount();
-  const pickAccount = usePickAccount();
+  const { accounts, account, status, switchAccount, chooseAccount, setWorkspaceId, client } =
+    useAccount();
   const pathname = usePathname();
   const openSessionId = pathname.startsWith("/session/")
     ? pathname.slice("/session/".length)
@@ -791,9 +791,17 @@ export function NotificationRouting() {
       }
       if (where.kind === "signIn") {
         // Its account is signed out: show its sign-in, and open the chat
-        // once that account (and no other) signs in.
+        // once that account (and no other) signs in. A sign-in sheet that is
+        // already open turns into this account's (the route is singular).
         noteRequestedLink(sessionPath(data), { subjectId, turnedAway: true });
-        pickAccount(where.id);
+        const id = where.id;
+        void chooseAccount(id).then(
+          (outcome) => {
+            if (outcome === "signIn")
+              router.push({ pathname: "/add-account", params: { account: id } });
+          },
+          () => {},
+        );
         return;
       }
       if (data.workspaceId) setWorkspaceId(data.workspaceId);
@@ -801,7 +809,7 @@ export function NotificationRouting() {
       noteRequestedLink(sessionPath(data), { subjectId });
       router.push(sessionPath(data));
     },
-    [account, accounts, pickAccount, setWorkspaceId, switchAccount],
+    [account, accounts, chooseAccount, setWorkspaceId, switchAccount],
   );
 
   // After an account switch for a tapped notification, finish opening it.
