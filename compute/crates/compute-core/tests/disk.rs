@@ -828,6 +828,49 @@ fn wake_size(save_copies: u64) -> Size {
 }
 
 #[test]
+fn a_files_only_fetch_needs_no_memory_image_even_when_the_next_save_will() {
+    let size = wake_size(1);
+    for policy in [SleepPolicy::new(SleepRules::RECOMMENDED).unwrap(), rules()] {
+        let mut rig = Rig::new();
+        let next_save = if policy.saves() { size.save } else { 0 };
+        let need = size.disk + (64 << 20) + next_save;
+        rig.add_with(
+            1,
+            State::new(Level::Remote, Durability::Remote, false),
+            size,
+            policy,
+        );
+        rig.disk(need + GIB - 1, 10_000);
+        assert_eq!(
+            host_full(&rig.hold(1), 1),
+            Some((Resource::Disk, need, need - 1))
+        );
+        let [(1, Step::Fetch, op)] = started(&rig.disk(need + GIB, 10_000))[..] else {
+            panic!("the files fit")
+        };
+        assert_eq!(rig.booked(), need);
+        rig.send(Input::Finished {
+            sandbox: SandboxId(1),
+            op,
+            outcome: Outcome::Failed(compute_core::Failure::Transient),
+            wrote: true,
+        });
+        assert_eq!(rig.booked(), need + size.disk + (64 << 20));
+        rig.disk(need + GIB, 10_000);
+        let [(1, Step::Fetch, retry)] = started(&rig.at(60))[..] else {
+            panic!("retry did not fetch")
+        };
+        let [(1, Step::Boot, boot)] = started(&rig.finish(1, retry))[..] else {
+            panic!("files alone boot fresh")
+        };
+        rig.finish(1, boot);
+        assert_eq!(rig.booked(), need, "unread writes still count");
+        rig.disk(need + GIB, 10_000);
+        assert_eq!(rig.booked(), size.disk + next_save, "no pager to wait for");
+    }
+}
+
+#[test]
 fn a_hydrating_wake_books_only_the_disk_headroom_as_chunks_land() {
     let mut rig = Rig::new();
     let size = wake_size(1);

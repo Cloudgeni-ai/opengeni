@@ -1,5 +1,23 @@
 # @opengeni/codex
 
+## 6.53.0
+
+### Minor Changes
+
+- e046b81: Add GPT-6.3 Astra (`gpt-6.3-astra`) as the default built-in public OpenAI model and the first built-in Codex subscription choice (`codex/gpt-6.3-astra`). GPT-6.2 Astra remains selectable. Configured defaults and database-managed catalog membership are not rewritten.
+
+  GPT-6.3 Astra supports Standard and Fast (2× Standard), not Ultrafast. Standard pricing is $8 input, $0.40 cached input, $10 for 30-minute cache writes and $40 output per million tokens; above 272,000 input tokens the whole request is priced at $16, $0.80, $20 and $60 respectively. Native audio and video input and Persistent mode are not added.
+
+### Patch Changes
+
+- 5c73aa3: Report Codex client version 0.177.1. The Codex backend serves GPT-6.3 Astra only to clients at 0.177.0 or newer, so with 0.167.1 the model never appeared in an account's model list.
+- Updated dependencies [202ba39]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/network@6.53.0
+
 ## 6.52.0
 
 ### Patch Changes

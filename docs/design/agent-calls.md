@@ -72,8 +72,15 @@ saying why the agent called, and the conversation lands in that chat.
    The first claim wins; the other phones end with "answered elsewhere". The app
    then starts the chat's realtime voice call. When that voice call starts, the
    server attaches the call this person just answered in this chat and adds a
-   context entry telling the voice model it placed the call and why, so it
-   greets them and says so.
+   single speakable opening. It identifies the caller by name or role (and
+   who they represent for a teammate call) and gives the purpose. The reason
+   should make sense without the chat. Verification details belong to the
+   current request, not earlier calls. The voice is told to check unclear or
+   conflicting details before asking the person to act. The calling turn's
+   final message can also reach the call, so it should not repeat the opening.
+   The opening stays one ledger entry. If it spans multiple provider appends,
+   the bridge sends all its details without a channel, then one short
+   speakable cue. No partial opening invites a response.
 6. Decline on any phone, the deadline, or the turn stopping ends the ring
    everywhere. The outcome is appended as `session.agentCall.settled`, so the
    chat shows "Called you · Answered / Declined / Missed". A missed call also

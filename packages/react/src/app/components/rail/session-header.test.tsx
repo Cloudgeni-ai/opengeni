@@ -744,35 +744,32 @@ describe("the calm workbench header", () => {
     }
   });
 
-  test("beside the title: who can see it and the model; the right side is Share, the panel and More", async () => {
+  test("a credits chat: who can see it beside the title, no model in the bar or …; Share, the panel and More on the right", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container, { calm: true });
     try {
-      await act(async () => root.render(render(session, "idle")));
+      // A model on Opengeni credits (the shared fixture is a Codex subscription chat).
+      const credits = { ...session, model: "anthropic/claude-opus-5-5" } as Session;
+      await act(async () => root.render(render(credits, "idle")));
       const row = container.querySelector("[data-session-title-row]");
-      // Who can see it and what runs it stay visible next to the title.
-      expect(row?.querySelector('[data-testid="session-access-slot"]')).not.toBeNull();
-      const models = container.querySelectorAll("[data-session-header-model]");
-      expect(models).toHaveLength(1);
-      expect(models[0]!.closest("[data-session-title-row]")).toBe(row);
-      expect(models[0]!.textContent).toContain("High");
-      // The title comes first, then who can see it, then the model.
-      const order = [
-        row!.querySelector('button[title$="· click to rename"]'),
-        row!.querySelector('[data-testid="session-access-slot"]'),
-        models[0]!,
-      ];
-      for (let index = 1; index < order.length; index++) {
-        expect(
-          order[index - 1]!.compareDocumentPosition(order[index]!) &
-            Node.DOCUMENT_POSITION_FOLLOWING,
-        ).toBeTruthy();
-      }
+      // Who can see it sits right after the title.
+      const access = row?.querySelector('[data-testid="session-access-slot"]');
+      expect(access).not.toBeNull();
+      expect(
+        row!.querySelector('button[title$="· click to rename"]')!.compareDocumentPosition(access!) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      // The composer names a credits chat's model; the header doesn't repeat it.
+      const header = container.querySelector("header")!;
+      expect(header.querySelector("[data-session-header-model]")).toBeNull();
+      expect(header.querySelector("[data-session-header-account]")).toBeNull();
+      expect(header.textContent).not.toContain("High");
       expect(container.querySelector("[data-session-share-trigger]")).not.toBeNull();
       expect(container.querySelector('[aria-label="Open workspace"]')).not.toBeNull();
       expect(container.querySelector('[aria-label="More session actions"]')).not.toBeNull();
       expect(container.querySelector("[data-conversation-find-trigger]")).toBeNull();
+      // "…" holding actions only is checked in session-header-copy.test.tsx.
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -782,7 +779,7 @@ describe("the calm workbench header", () => {
   test("a phone-narrow row keeps the panel button: the title gives way, nothing moves into …", async () => {
     // Every box measures 100px in a 200px row, so the title has less than its
     // readable width and the header would move parts into "…". The calm header
-    // keeps the panel button, who can see the chat and the model in the row.
+    // keeps the panel button and who can see the chat in the row.
     const proto = HTMLElement.prototype;
     const overrides: Record<string, PropertyDescriptor> = {
       getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 0, 100, 24) },
@@ -804,7 +801,6 @@ describe("the calm workbench header", () => {
       expect(container.querySelector('header button[aria-label="Open workspace"]')).not.toBeNull();
       const row = container.querySelector("[data-session-title-row]");
       expect(row?.querySelector('[data-testid="session-access-slot"]')).not.toBeNull();
-      expect(row?.querySelector("[data-session-header-model]")).not.toBeNull();
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -818,41 +814,7 @@ describe("the calm workbench header", () => {
     }
   });
 
-  test("the model chip opens the composer's model picker, the one control that changes it", async () => {
-    const { useAnnounceComposerModelPicker } =
-      await import("../../lib/actions/composer-model-picker");
-    let toggles = 0;
-    function Composer() {
-      useAnnounceComposerModelPicker(document, () => void toggles++);
-      return null;
-    }
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container, { calm: true });
-    try {
-      // No composer on screen: the chip is a plain label.
-      await act(async () => root.render(render(session, "idle")));
-      expect(container.querySelector("[data-session-choose-model]")).toBeNull();
-      await act(async () =>
-        root.render(
-          <>
-            {render(session, "idle")}
-            <Composer />
-          </>,
-        ),
-      );
-      const choose = container.querySelector<HTMLButtonElement>("[data-session-choose-model]");
-      expect(choose).not.toBeNull();
-      expect(choose!.getAttribute("aria-label")).toEndWith("Choose model");
-      await act(async () => choose!.click());
-      expect(toggles).toBe(1);
-    } finally {
-      await act(async () => root.unmount());
-      container.remove();
-    }
-  });
-
-  test("a chat with an agent shows the agent instead of the model", async () => {
+  test("a chat with an agent shows the agent beside the title, and no model", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createReactRoot(container);
@@ -894,109 +856,7 @@ describe("the calm workbench header", () => {
     }
   });
 
-  test("the model beside the title wears the composer picker's mark and no fill", async () => {
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container, { calm: true });
-    try {
-      await act(async () =>
-        root.render(
-          <SessionHeader
-            session={{ ...session, model: "openai/gpt-6-luna" }}
-            ancestors={[]}
-            connectionState="live"
-            status="idle"
-            keyAuthRequired={false}
-            onForgetAccessKey={() => undefined}
-            inspectorOpen={false}
-            onRename={async () => null}
-            onPin={async () => null}
-            billingClass="opengeni_credits"
-          />,
-        ),
-      );
-      const model = container.querySelector("[data-session-header-model]");
-      expect(model).not.toBeNull();
-      // Opengeni credits: the Opengeni mark the composer shows, not the maker's logo.
-      expect(
-        model!.querySelector('[data-testid="billing-class-icon-opengeni_credits"]'),
-      ).not.toBeNull();
-      expect(model!.querySelector("[data-model-vendor]")).toBeNull();
-      expect(model!.className).not.toContain("bg-surface-2");
-    } finally {
-      await act(async () => root.unmount());
-      container.remove();
-    }
-  });
-
-  test("an aliased deployment wears its maker's mark from the catalog row, as in the composer", async () => {
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container, { calm: true });
-    try {
-      await act(async () =>
-        root.render(
-          <SessionHeader
-            session={{ ...session, model: "azure/production-mini" }}
-            ancestors={[]}
-            connectionState="live"
-            status="idle"
-            keyAuthRequired={false}
-            onForgetAccessKey={() => undefined}
-            inspectorOpen={false}
-            onRename={async () => null}
-            onPin={async () => null}
-            billingClass="byok"
-            modelLabel="GPT-4o Mini"
-            modelCatalog={{ id: "azure/production-mini", label: "GPT-4o Mini", logoUrl: null }}
-          />,
-        ),
-      );
-      const model = container.querySelector("[data-session-header-model]");
-      expect(model?.textContent).toContain("GPT-4o Mini");
-      // The deployment's name says nothing; its catalog label names the maker.
-      expect(model?.querySelector('[data-model-vendor="openai"]')).not.toBeNull();
-    } finally {
-      await act(async () => root.unmount());
-      container.remove();
-    }
-  });
-
-  test("a model with no catalog row wears the mark the composer assumes for it", async () => {
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container, { calm: true });
-    try {
-      // A Claude subscription chat whose model left the workspace catalog: no row, no billing class.
-      await act(async () =>
-        root.render(
-          <SessionHeader
-            session={{ ...session, model: "claude/claude-opus-5-5" }}
-            ancestors={[]}
-            connectionState="live"
-            status="idle"
-            keyAuthRequired={false}
-            onForgetAccessKey={() => undefined}
-            inspectorOpen={false}
-            onRename={async () => null}
-            onPin={async () => null}
-          />,
-        ),
-      );
-      const model = container.querySelector("[data-session-header-model]");
-      expect(
-        model?.querySelector('[data-testid="billing-class-icon-claude_subscription"]'),
-      ).not.toBeNull();
-      expect(
-        model?.querySelector('[data-testid="billing-class-icon-opengeni_credits"]'),
-      ).toBeNull();
-    } finally {
-      await act(async () => root.unmount());
-      container.remove();
-    }
-  });
-
-  test("a subscription chat names its model beside the title and chooses the account in …", async () => {
+  test("a subscription chat shows its account and model at the top right, never beside the title or in …", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container, { calm: true });
@@ -1011,6 +871,7 @@ describe("the calm workbench header", () => {
             keyAuthRequired={false}
             onForgetAccessKey={() => undefined}
             inspectorOpen={false}
+            onToggleInspector={() => undefined}
             onRename={async () => null}
             onPin={async () => null}
             billingClass="claude_subscription"
@@ -1018,23 +879,57 @@ describe("the calm workbench header", () => {
           />,
         ),
       );
-      const row = container.querySelector("[data-session-title-row]");
-      const model = row?.querySelector("[data-session-header-model]");
-      expect(model?.textContent).toContain("Opus 5.5");
+      const account = container.querySelector("[data-session-header-account]");
+      expect(account).not.toBeNull();
+      // The account control opens what is left on each subscription account.
+      expect(account!.querySelector('[data-testid="account-control"]')).not.toBeNull();
+      expect(account!.textContent).toContain("Opus 5.5");
+      // On the action side, before Share, the panel and More; not beside the title.
+      expect(account!.closest("[data-session-title-row]")).toBeNull();
       expect(
-        model?.querySelector('[data-testid="billing-class-icon-claude_subscription"]'),
-      ).not.toBeNull();
-      // One quiet item beside the title; the account picker isn't in the bar.
-      expect(container.querySelector('[data-testid="account-control"]')).toBeNull();
-      await act(async () => {
-        container
-          .querySelector('[aria-label="More session actions"]')!
-          .dispatchEvent(
-            new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
-          );
-      });
-      const account = document.querySelector("[role='menu'] [data-session-menu-account]");
-      expect(account?.querySelector('[data-testid="account-control"]')).not.toBeNull();
+        account!.compareDocumentPosition(
+          container.querySelector('[aria-label="Open workspace"]')!,
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      // Visible at every width: a phone keeps the account control; the words
+      // show where the header itself has room.
+      expect(account!.className).not.toContain("hidden");
+      expect(
+        account!.querySelector(String.raw`.\@min-\[40rem\]\/titlebar\:block`)?.textContent,
+      ).toContain("Opus 5.5");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("a Claude subscription chat without a catalog row still shows its account control", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      for (const model of ["claude/claude-opus-5-5", "codex/gpt-5.6-sol"]) {
+        await act(async () =>
+          root.render(
+            <SessionHeader
+              session={{ ...session, model }}
+              ancestors={[]}
+              connectionState="live"
+              status="idle"
+              keyAuthRequired={false}
+              onForgetAccessKey={() => undefined}
+              inspectorOpen={false}
+              onToggleInspector={() => undefined}
+              onRename={async () => null}
+              onPin={async () => null}
+              accountSlot={<button type="button" data-testid="account-control" />}
+            />,
+          ),
+        );
+        expect(
+          container.querySelector('[data-session-header-account] [data-testid="account-control"]'),
+        ).not.toBeNull();
+      }
     } finally {
       await act(async () => root.unmount());
       container.remove();

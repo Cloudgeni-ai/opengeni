@@ -616,8 +616,8 @@ async function publishStartedRealtimeMode(
       callId: input.incomingCall?.callId,
     });
     if (answeredCall) {
-      // What the person knows the caller by: the agent's own name, or else
-      // the chat's title, which their phone showed as the caller.
+      // The agent's name and the chat title are separate. On a teammate
+      // call the stored caller label names the person the agent represents.
       const [agent] = session.agentId
         ? await db
             .select({ name: schema.agents.name })

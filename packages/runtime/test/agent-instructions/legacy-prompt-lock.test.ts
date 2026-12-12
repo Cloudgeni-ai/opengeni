@@ -26,45 +26,45 @@ import { LEGACY_PROMPT_CASES } from "./legacy-cases";
  */
 const LOCKED: Record<string, { chars: number; sha256: string; layers: string }> = {
   default: {
-    chars: 34226,
-    sha256: "95b1e30bf0046fdebafea8b67318e9c9f37150400110e119c21dba229a788f9f",
+    chars: 34519,
+    sha256: "f15207ea89fc7cf6dbc76c4c7f427ab355b3a79c3a691fbdc2824fb9e36b1c22",
     layers: "operational_contract,persona_and_core",
   },
   environment_and_rig: {
-    chars: 35100,
-    sha256: "1afcf13f934ea0971014958a8570507411dd2b1bbe51d83d1ec9b40410aba75b",
+    chars: 35393,
+    sha256: "a9f4470cd1056bcb5aa3fe3867695e15c4ecd1e7c6d61445764c2ca20d113541",
     layers: "operational_contract,persona_and_core",
   },
   custom_template_with_marker: {
-    chars: 32816,
-    sha256: "87abfb4e497686c43f0f2dcdc337fcfa1d2f9e3951283af792799fbae6cf708f",
+    chars: 33109,
+    sha256: "117704af0744d41e39c21dcdd8af85259f20e0a08ddac1cd14140b27d0991d2d",
     layers: "operational_contract,persona_and_core",
   },
   custom_template_without_marker: {
-    chars: 32816,
-    sha256: "87abfb4e497686c43f0f2dcdc337fcfa1d2f9e3951283af792799fbae6cf708f",
+    chars: 33109,
+    sha256: "117704af0744d41e39c21dcdd8af85259f20e0a08ddac1cd14140b27d0991d2d",
     layers: "operational_contract,persona_and_core",
   },
   extras_without_governance: {
-    chars: 38666,
-    sha256: "5755c6bf4239d5b42945e34fbad73b0afd03b44807f8da4b66074a426e987227",
+    chars: 38959,
+    sha256: "c13519a945b34ca78f8b8439bc22cdcf63a18768d1a14313ce72330d4837fc91",
     layers:
       "operational_contract,persona_and_core,codemode,code_search,git_bindings,workspace_memory,skill_catalog,session_instructions",
   },
   extras_with_governance: {
-    chars: 37680,
-    sha256: "dc2e0bff66e33bff34bdc106a2bd97efbf17fcebb54cd9eb595fdb5673a32093",
+    chars: 37973,
+    sha256: "37ffbd53f0bb0d70b63915ca1749afab877cf78bfc2f80cacea20929587d685b",
     layers:
       "operational_contract,persona_and_core,workspace_governance,session_instructions,codemode,code_search,workspace_memory",
   },
   selfhosted_with_bindings: {
-    chars: 34226,
-    sha256: "95b1e30bf0046fdebafea8b67318e9c9f37150400110e119c21dba229a788f9f",
+    chars: 34519,
+    sha256: "f15207ea89fc7cf6dbc76c4c7f427ab355b3a79c3a691fbdc2824fb9e36b1c22",
     layers: "operational_contract,persona_and_core",
   },
   unattended: {
-    chars: 34764,
-    sha256: "74df8dc98f63b6f3730fe2860dc3bd50e37ebfdfb18ee9315a63076ae7db6530",
+    chars: 35057,
+    sha256: "247ee6aa47464a30c65b16d5d921710ee5d70b9d0c29be0f3efc3a794afc87d7",
     layers: "operational_contract,persona_and_core",
   },
 };

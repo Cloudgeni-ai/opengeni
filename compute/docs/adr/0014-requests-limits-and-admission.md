@@ -47,9 +47,9 @@ pick a VM.
     drops it only once a wake of the sandbox succeeded, so an agent that
     restarts books each first wake still due again before it admits
     anything else, including one whose first try failed.
-  - An adoption is first checked without its copy's disk, since only
-    claiming the copy shows how long that is, never by this host's base
-    image. Once claimed, it is checked with the copy's disk and refused with
+  - An adoption is first checked without its copy's disk or memory image:
+    only claiming the copy shows the disk length and whether the image
+    comes with it. Once claimed, it is checked with both and refused with
     `host_full` if that does not fit, before anything of it is made on the
     host, leaving the store's copy for another host. Its files are made
     only after that check and its record last, so an agent that restarts
@@ -396,9 +396,11 @@ pick a VM.
     unreadable file keeps the whole bound; an in-flight step is never
     measured as a resting disk.
   - A wake from object storage books its local copy from admission until
-    the copy is whole: its memory image (what the pager fills while the
-    guest runs) and 64 MiB of device state, besides the one disk booking
-    above. Fetching the disk and guest writes fill the same file: they
+    the copy is whole: its memory image **if present** (what the pager fills
+    while the guest runs) and 64 MiB for metadata, besides the one disk
+    booking above. A files-only copy can still carry a wake profile, but
+    never starts a pager. The next save is booked independently of what
+    was fetched. Fetching the disk and guest writes fill the same file: they
     share its bound, not two added reservations. A remote wake replaces
     the file, so it starts at the whole bound regardless of an earlier
     local copy's measured headroom; after Fetch it keeps that bound until

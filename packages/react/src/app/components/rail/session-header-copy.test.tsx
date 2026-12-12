@@ -86,6 +86,9 @@ async function renderHeader(options?: {
   calm?: boolean;
   accessSlot?: ReactNode;
   sandboxSlot?: ReactNode;
+  accountSlot?: ReactNode;
+  billingClass?: "claude_subscription";
+  keyAuthRequired?: boolean;
 }) {
   const container = document.createElement("div");
   document.body.append(container);
@@ -98,7 +101,7 @@ async function renderHeader(options?: {
           ancestors={[]}
           connectionState="live"
           status="idle"
-          keyAuthRequired={false}
+          keyAuthRequired={options?.keyAuthRequired ?? false}
           onForgetAccessKey={() => undefined}
           inspectorOpen={false}
           onToggleInspector={() => undefined}
@@ -106,6 +109,8 @@ async function renderHeader(options?: {
           onPin={async () => null}
           accessSlot={options?.accessSlot}
           sandboxSlot={options?.sandboxSlot}
+          accountSlot={options?.accountSlot}
+          billingClass={options?.billingClass}
         />
       </SessionUiFeaturesProvider>
     </AppContext.Provider>
@@ -214,9 +219,12 @@ test("the calm header's Share is a panel of link actions; who can see it sits be
   }
 });
 
-test("the calm header's … holds actions only: no model, machine or access rows", async () => {
+test("the calm header's … holds actions only: no model, account, machine or access rows", async () => {
   const { container, unmount } = await renderHeader({
     calm: true,
+    // A subscription chat: its account control is at the top right, not in "…".
+    billingClass: "claude_subscription",
+    accountSlot: <button type="button" data-testid="account-control" />,
     accessSlot: (
       <button type="button" data-testid="session-access-control">
         Only me
@@ -238,6 +246,11 @@ test("the calm header's … holds actions only: no model, machine or access rows
     // The model, who can see it and the machine are information, not actions.
     expect(menu!.querySelector("[data-session-header-model]")).toBeNull();
     expect(menu!.querySelector("[data-session-menu-access]")).toBeNull();
+    expect(menu!.querySelector("[data-session-menu-account]")).toBeNull();
+    expect(menu!.querySelector("[data-testid='account-control']")).toBeNull();
+    expect(
+      container.querySelector("[data-session-header-account] [data-testid='account-control']"),
+    ).not.toBeNull();
     expect(menu!.querySelector("[data-testid='session-access-control']")).toBeNull();
     expect(menu!.querySelector("[data-testid='session-machine']")).toBeNull();
     expect(menu!.textContent).not.toContain("High");
@@ -245,6 +258,31 @@ test("the calm header's … holds actions only: no model, machine or access rows
     const rows = [...menu!.children].filter((child) => child.getAttribute("role") !== "separator");
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) expect(row.getAttribute("role")).toBe("menuitem");
+  } finally {
+    await unmount();
+  }
+});
+
+test("the calm header clears a saved access key from …, with a key: the bar's only lock is who can see it", async () => {
+  const { container, unmount } = await renderHeader({ calm: true, keyAuthRequired: true });
+  try {
+    const header = container.querySelector("header")!;
+    expect(header.querySelector('[aria-label="Clear access key"]')).toBeNull();
+    expect(header.querySelector(".lucide-lock")).toBeNull();
+    await React.act(async () => {
+      container
+        .querySelector('[aria-label="More session actions"]')!
+        .dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+        );
+      await settle();
+    });
+    const item = menuItems("[role='menu']").find((row) =>
+      row.textContent?.includes("Clear access key"),
+    );
+    expect(item).toBeDefined();
+    expect(item!.querySelector(".lucide-key-round")).not.toBeNull();
+    expect(item!.querySelector(".lucide-lock")).toBeNull();
   } finally {
     await unmount();
   }

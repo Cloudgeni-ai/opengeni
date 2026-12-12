@@ -1853,7 +1853,8 @@ describe("session realtime ledger", () => {
       kind: "session_update",
       payload: { channel: "speakable", callId: call!.id, trigger: "realtime_start" },
     });
-    expect(opener?.text).toContain("<reason>The deploy failed &amp; needs a decision</reason>");
+    expect(opener?.text).toContain('Reason: "The deploy failed & needs a decision"');
+    expect(opener?.text).not.toContain("</agent_call>");
     const [claimed] = await shared.admin<{ realtime_id: string | null }[]>`
       select realtime_id from agent_calls where id = ${call!.id}`;
     expect(claimed?.realtime_id).toBe(answered.started.mode.id);

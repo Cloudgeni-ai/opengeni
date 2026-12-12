@@ -1,5 +1,68 @@
 # @opengeni/worker-bundle
 
+## 6.53.0
+
+### Patch Changes
+
+- 247c09e: An MCP connect that ends after its turn was cancelled is now recorded as `cancelled` in `opengeni_mcp_lifecycle_operations_total` and logged at info level, instead of as a `failed` connect with `mcp_connect_failed` and `mcp_transport_failed` warnings, so a person stopping their own turn no longer fires the strict-connect failure alert. Timeouts and transport errors before any cancellation are still `failed`.
+- e826d80: A meeting's decoded audio is kept in files while its transcript is made and while its speakers are scanned, instead of in the worker's memory, so a long meeting no longer raises the worker's memory with its length. Each piece sent to the model is read from the file on its own. A 77-minute two-track meeting's transcript took the worker to about 950 MB instead of 1.2 GB, and no audio stays held between pieces. `RecordingDiarizer.diarize` and `scan` may be given a `RecordingAudioFile` (`path`, `mimeType`, `fileName`) instead of the audio's bytes.
+- a261f01: A private file streamed into a sandbox over stdin (secret files, the secret leak ledger, placement-private writes and the browser controller's private files) can no longer leave a process in the sandbox waiting for its input. Before, if the provider's stdin write failed or the writer stopped, the decoder waited on stdin until the sandbox stopped. Now its read ends at a limit (the caller's own wait plus 60 seconds, plus one second per 64 KiB). The command then fails, and its partial files are removed. A payload that arrives short now also fails, instead of being decoded truncated. Sandbox environment verification also stops retrying command cleanup once it stops waiting for it, before it terminates the verification sandbox. Before, that cleanup kept calling the provider for the already-terminated sandbox.
+- 6385d9e: Warm Modal sandboxes using tar can checkpoint while a browser or computer session stays attached, including between turns. The checkpoint is a recovery point, never a complete final save. A download can still be partial. Commands, viewers and direct writes continue to block tar capture, and the final save still requires an exclusive claim.
+
+  Workers share one live tar transfer. Ordinary unpublished reads yield to new work, and unchanged archives are verified again rather than uploaded twice. Large transfers still writing bytes no longer trigger worker shutdown just because five minutes elapsed.
+
+- 41e3736: A meeting's transcript after stop no longer competes with work nobody waits for. A live speaker scan stops when its meeting ends and keeps nothing it wrote after the end, and a meeting whose transcript fails drops its scans as a completed one already did, so voice features are not left beside the audio. Live scans and the encoding of a track's compact kept copy run at the lowest CPU priority (`nice` 19), below the transcript's own speaker models (`nice` 10).
+
+  The worker now logs where each meeting track's time went: decoding, finding its sound, transcribing and telling speakers apart, plus how much an earlier scan had already gone through and how long the speaker models waited for memory and ran. These fields (`decodeMilliseconds`, `prepareMilliseconds`, `soundMilliseconds`, `transcribeMilliseconds`, `diarizeMilliseconds`, `speakerReusedMilliseconds`, `speakerModelChunks`, `speakerWaitedMilliseconds`, `speakerRanMilliseconds`, and the scan's `audioMilliseconds`, `previouslyScannedMilliseconds`, `scannedMilliseconds`, `elapsedMilliseconds`) pass the public telemetry boundary as non-negative numbers. `RecordingDiarizer.diarize` and `scan` take an optional `onRun` callback with the run's figures (`RecordingDiarizerRun`).
+
+- a4fcc6a: Turns start faster: the turn worker now keeps 8 database connections warm between turns instead of 4. After a turn's claim commits, its reads start together on seven connections (eight for a Codex subscription turn), so with four warm the last three waited 50 to 100 ms each for a new connection, and one of them was the read `turn.started` depends on. In production that wait added about 35 to 56 ms to a claim of 354 to 446 ms. Each turn worker holds 8 idle backends between turns instead of 4; the pool maximum of 10 and the connection budget are unchanged, and `OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS` still overrides the floor.
+- Updated dependencies [202ba39]
+- Updated dependencies [5c73aa3]
+- Updated dependencies [d55eb56]
+- Updated dependencies [1b2f0ba]
+- Updated dependencies [ebd90b4]
+- Updated dependencies [f8d9edf]
+- Updated dependencies [e046b81]
+- Updated dependencies [247c09e]
+- Updated dependencies [cf7086d]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [e826d80]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [a261f01]
+- Updated dependencies [6385d9e]
+- Updated dependencies [41e3736]
+- Updated dependencies [79767a9]
+- Updated dependencies [d1b36e0]
+- Updated dependencies [48de3a3]
+- Updated dependencies [76c1c1c]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/runtime@6.53.0
+  - @opengeni/codex@6.53.0
+  - @opengeni/db@6.53.0
+  - @opengeni/config@6.53.0
+  - @opengeni/core@6.53.0
+  - @opengeni/observability@6.53.0
+  - @opengeni/agent-proto@6.53.0
+  - @opengeni/github@6.53.0
+  - @opengeni/sdk@6.53.0
+  - @opengeni/capabilities@6.53.0
+  - @opengeni/codemode@6.53.0
+  - @opengeni/decisions@6.53.0
+  - @opengeni/documents@6.53.0
+  - @opengeni/events@6.53.0
+  - @opengeni/interaction@6.53.0
+  - @opengeni/storage@6.53.0
+  - @opengeni/tool-gateway@6.53.0
+  - @opengeni/vaults@6.53.0
+  - @opengeni/vaults-bitwarden@6.53.0
+  - @opengeni/vaults-keeper@6.53.0
+  - @opengeni/vaults-onepassword@6.53.0
+  - @opengeni/vaults-protonpass@6.53.0
+  - @opengeni/jev@6.53.0
+  - @opengeni/network@6.53.0
+  - @opengeni/subscriptions@6.53.0
+  - @opengeni/xai-subscription@6.53.0
+
 ## 6.52.0
 
 ### Patch Changes

@@ -3937,6 +3937,93 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     await context.close();
   }, 90_000);
 
+  test("a subscription agent chat keeps every header control tappable at 320px", async () => {
+    const context = await configuredContext(browser, {
+      viewport: { width: 320, height: 740 },
+      hasTouch: true,
+      isMobile: true,
+      extraHTTPHeaders: ownerHeaders,
+    });
+    // An account list that can't be read still offers the account picker,
+    // so the top right holds a real 44px control, as it does for a person
+    // with subscription accounts.
+    await context.route(/\/codex-accounts(\?.*)?$/, (route) =>
+      route.fulfill({ status: 503, json: { message: "unavailable" } }),
+    );
+    const page = await context.newPage();
+    await page.goto(webBaseUrl);
+    const workspaceId = await workspaceFromPage(page, null);
+    const agent = await page.evaluate(
+      async ({ apiUrl, ws }) => {
+        const response = await fetch(`${apiUrl}/v1/workspaces/${ws}/agents`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "Release manager" }),
+        });
+        if (!response.ok) throw new Error(`agent create failed: ${response.status}`);
+        return (await response.json()) as { id?: string; agent?: { id: string } };
+      },
+      { apiUrl: apiBaseUrl, ws: workspaceId },
+    );
+    const agentId = agent.id ?? agent.agent!.id;
+    const target = await createSessionThroughApi(
+      page,
+      apiBaseUrl,
+      workspaceId,
+      `Subscription agent chat ${"long title ".repeat(8)}`.slice(0, 120),
+      { agentId },
+    );
+    // The harness catalog lists no subscription models: move the chat to a
+    // ChatGPT subscription model in place.
+    await shared.admin`update sessions set model = 'codex/gpt-5.6-sol' where id = ${target.id}`;
+    await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/sessions/${target.id}`);
+    const header = page.locator("header", {
+      has: page.getByRole("button", { name: "More session actions" }),
+    });
+    const account = header.locator("[data-session-header-account] button");
+    await account.waitFor();
+    const expectWholeTargets = async (agentControl: ReturnType<Page["getByRole"]>) => {
+      for (const width of [320, 375]) {
+        await page.setViewportSize({ width, height: 740 });
+        await expectNoPageOverflow(page);
+        for (const control of [
+          header.locator("[data-session-visibility]"),
+          agentControl,
+          account,
+          header.getByRole("button", { name: /^(Open|Hide) workspace$/ }),
+          header.getByRole("button", { name: "More session actions" }),
+        ]) {
+          // Its whole 44px target is its own: nothing beside it covers any side.
+          const box = await control.boundingBox();
+          expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+          await expectTouchTarget(control as ReturnType<Page["getByRole"]>);
+          const own = await control.evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            const y = rect.top + rect.height / 2;
+            return [rect.left + 2, rect.left + rect.width / 2, rect.right - 2].every((x) => {
+              const hit = document.elementFromPoint(x, y);
+              return hit !== null && element.contains(hit);
+            });
+          });
+          expect(own).toBe(true);
+        }
+      }
+    };
+    await expectWholeTargets(header.getByRole("link", { name: "Open Release manager" }));
+    // An agent that can't be read keeps its place, and its target, too.
+    await context.route(new RegExp(`/agents/${agentId}(\\?.*)?$`), (route) =>
+      route.fulfill({ status: 404, json: { message: "not found" } }),
+    );
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.reload();
+    await account.waitFor();
+    const unavailable = header.locator("[data-session-agent-unavailable]");
+    await unavailable.waitFor();
+    await expectWholeTargets(unavailable as unknown as ReturnType<Page["getByRole"]>);
+    expect(browserPageErrors.get(context)).toEqual([]);
+    await context.close();
+  }, 90_000);
+
   test("keeps token-carried listing alive when removal wins, with personal state cleaned", async () => {
     const context = await configuredContext(browser, {
       viewport: { width: 1280, height: 800 },
@@ -4619,6 +4706,7 @@ async function createSessionThroughApi(
   initialMessage: string,
   options: {
     channelId?: string;
+    agentId?: string;
     goal?: {
       text: string;
       successCriteria?: string;

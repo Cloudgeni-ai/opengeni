@@ -756,9 +756,8 @@ export function SessionTenancyControl({
     ? "Only you can open this session."
     : `Visible to people in ${scopeLabel}.`;
   const retryingFork = pendingFork !== null;
-  // The same quiet face as the read-only mark: a lock and "Only me" or
-  // people and "Workspace" beside the title, icon-only on phones and in a
-  // narrow title bar.
+  // The same quiet face as the read-only mark: a lock for Only me or people
+  // for Workspace beside the title; the button names it.
   const stateChip = (
     <SessionVisibilityFace
       visibility={privateSession ? "private" : "workspace"}
@@ -790,6 +789,7 @@ export function SessionTenancyControl({
                     : `Who can see it: ${stateLabel}. Session actions`
                 }
                 aria-busy={busy}
+                title={busy ? "Updating" : stateLabel}
                 className="flex min-w-0 rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {stateChip}
@@ -846,7 +846,7 @@ export function SessionTenancyControl({
                 {stateChip}
               </span>
             </TooltipTrigger>
-            <TooltipContent side="bottom">{stateDescription}</TooltipContent>
+            <TooltipContent side="bottom">{`${stateLabel}. ${stateDescription}`}</TooltipContent>
           </Tooltip>
         )}
         <span className="sr-only" aria-live="polite" aria-atomic="true">
