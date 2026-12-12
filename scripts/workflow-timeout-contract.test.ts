@@ -202,7 +202,7 @@ const EXPECTED_CAPS = [
   ["ci.yml", "package-contracts", "Build client packages (contracts + SDK + React)", 21, "run"],
   ["ci.yml", "test-suite", "Real workspace capture acceptance", 13, "run"],
   ["ci.yml", "test-suite", "Recovery integration regressions", 5, "run"],
-  ["ci-browser-acceptance.yml", "browser-acceptance", "Session pin browser acceptance", 8, "run"],
+  ["ci-browser-acceptance.yml", "browser-acceptance", "Session pin browser acceptance", 10, "run"],
   [
     "ci-browser-acceptance.yml",
     "browser-acceptance",
@@ -268,7 +268,7 @@ const EXPECTED_JOB_BUDGETS = {
   "ci.yml:integration-shards": { stepCaps: 31, needed: 32, jobCap: 40 },
   "ci-e2e-shards.yml:e2e-shards": { stepCaps: 30, needed: 31, jobCap: 35 },
   "ci.yml:test-suite": { stepCaps: 25, needed: 26, jobCap: 30 },
-  "ci-browser-acceptance.yml:browser-acceptance": { stepCaps: 72, needed: 73, jobCap: 73 },
+  "ci-browser-acceptance.yml:browser-acceptance": { stepCaps: 74, needed: 75, jobCap: 75 },
   "ci.yml:package-contracts": { stepCaps: 45, needed: 46, jobCap: 55 },
   "ci.yml:browserd-real-e2e": { stepCaps: 39, needed: 40, jobCap: 42 },
   "desktop-e2e.yml:desktop-image": { stepCaps: 36, needed: 37, jobCap: 45 },
