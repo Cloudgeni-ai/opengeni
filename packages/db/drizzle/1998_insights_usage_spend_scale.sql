@@ -781,8 +781,12 @@ $create$::text);
 
   -- Adds axis rollup deltas of one workspace, given as day rows, to its axis
   -- rollups per day and per month; rows left empty are deleted by the
-  -- addresses the upserts returned. Folds and steps only, under the scope's
-  -- fold lock.
+  -- addresses the upserts returned. A month row whose recording time may
+  -- have been a deleted day row's (no later than it) takes its remaining
+  -- days' latest, so a month read whole minus its days outside a window
+  -- never shows the time of a call that is gone: the reader's check of the
+  -- days it subtracts only sees the days that still have rows. Folds and
+  -- steps only, under the scope's fold lock.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_axis_apply(a uuid, w uuid,
     deltas opengeni_private.insights_usage_axis_rollups[]) RETURNS void
@@ -790,7 +794,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_axis_apply(a uuid, w u
     SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
     AS $fn$
-    DECLARE emptied tid[];
+    DECLARE emptied tid[];gone opengeni_private.insights_usage_axis_rollups[];found tid[];
     BEGIN
       @OWNER_CHECK@
       IF deltas IS NULL OR cardinality(deltas)=0 THEN RETURN; END IF;
@@ -824,8 +828,31 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_axis_apply(a uuid, w u
           RETURNING r.ctid AS row_id,r.*)
       SELECT array_agg(e.row_id) INTO emptied FROM applied e WHERE @MISZERO(e)@ AND e.charged_micros=0 AND e.debits=0;
       IF emptied IS NOT NULL THEN
-        DELETE FROM opengeni_private.insights_usage_axis_rollups r
-        WHERE r.ctid=ANY(emptied) AND @MISZERO(r)@ AND r.charged_micros=0 AND r.debits=0;
+        WITH deleted AS(DELETE FROM opengeni_private.insights_usage_axis_rollups r
+            WHERE r.ctid=ANY(emptied) AND @MISZERO(r)@ AND r.charged_micros=0 AND r.debits=0
+            RETURNING r.axis,r.monthly,r.start,r.class_id,r.priced,r.payer,r.provider,r.model,r.value_id,r.value_text,r.recorded_at)
+        SELECT array_agg(ROW(a,w,x.axis,true,x.start,x.class_id,x.priced,x.payer,x.provider,x.model,x.value_id,x.value_text,
+            x.recorded_at,@MZERO()@,0::bigint,0::bigint)::opengeni_private.insights_usage_axis_rollups) INTO gone
+        FROM(SELECT d.axis,@MONTH(d.start)@ AS start,d.class_id,d.priced,d.payer,d.provider,d.model,d.value_id,d.value_text,
+            max(d.recorded_at) AS recorded_at
+          FROM deleted d WHERE NOT d.monthly AND d.recorded_at IS NOT NULL GROUP BY 1,2,3,4,5,6,7,8,9) x;
+      END IF;
+      IF gone IS NOT NULL THEN
+        -- Each month finds its row by the table's key (a lateral) and is
+        -- updated by row id alone, as the settle's month rows are.
+        found:=ARRAY(SELECT x.ctid FROM unnest(gone) m
+          CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_axis_rollups r
+            WHERE r.workspace_id=w AND r.account_id=a AND r.axis=m.axis AND r.monthly AND r.start=m.start AND r.class_id=m.class_id
+              AND r.priced=m.priced AND r.payer=m.payer AND r.provider IS NOT DISTINCT FROM m.provider
+              AND r.model IS NOT DISTINCT FROM m.model AND r.value_id IS NOT DISTINCT FROM m.value_id
+              AND r.value_text IS NOT DISTINCT FROM m.value_text AND r.recorded_at<=m.recorded_at OFFSET 0) x);
+        UPDATE opengeni_private.insights_usage_axis_rollups r SET recorded_at=(
+            SELECT max(d.recorded_at) FROM opengeni_private.insights_usage_axis_rollups d
+            WHERE d.account_id=a AND d.workspace_id=w AND d.axis=r.axis AND NOT d.monthly AND d.class_id=r.class_id
+              AND d.start>=r.start AND d.start<@NEXTMONTH(r.start)@ AND d.priced=r.priced AND d.payer=r.payer
+              AND d.provider IS NOT DISTINCT FROM r.provider AND d.model IS NOT DISTINCT FROM r.model
+              AND d.value_id IS NOT DISTINCT FROM r.value_id AND d.value_text IS NOT DISTINCT FROM r.value_text)
+        WHERE r.ctid=ANY(found) AND r.monthly;
       END IF;
     END
     $fn$;

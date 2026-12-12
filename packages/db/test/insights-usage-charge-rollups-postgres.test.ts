@@ -1977,6 +1977,10 @@ test("data through reads only the window's calls at both edges", async () => {
     }
   }
   await spend(other, end + 6 * HOUR, 1);
+  // A model of its own in M: one call inside the window, and (below) one
+  // recorded last on M's second day.
+  const gone = { provider: "openai", model: "m-gone", billing: "external" as const };
+  await call(grant, { sessionId: other, at: new Date(partialMonth + 5 * DAY + 2 * HOUR), ...gone });
   await spend(root, lastDay + 3 * HOUR + 10 * MINUTE, 1);
   // Recorded last, outside the windows, in this order: E at 03:50 (after
   // the "last day" window), F at 01:00 (before the "first day" window) and
@@ -1984,7 +1988,7 @@ test("data through reads only the window's calls at both edges", async () => {
   const late = async () => {
     await spend(root, lastDay + 3 * HOUR + 50 * MINUTE, 1);
     await spend(child, firstDay + HOUR, 1);
-    await spend(other, partialMonth + DAY + 6 * HOUR, 1);
+    await call(grant, { sessionId: other, at: new Date(partialMonth + DAY + 6 * HOUR), ...gone });
   };
   const iso = (at: number) => new Date(at).toISOString();
   const windows: Record<string, Record<string, string>> = {
@@ -2061,6 +2065,17 @@ test("data through reads only the window's calls at both edges", async () => {
   }
   expect(folded["firstDay/model"]!.dataThrough).toBe(outside);
   expect(folded["partialMonth/model"]!.dataThrough).toBe(await recorded(child, firstDay + HOUR));
+
+  // The call on M's second day is deleted: its day rows go, M's month rows
+  // keep its recording time, and "data through" still shows none of it.
+  await shared.admin`delete from model_call_facts where account_id = ${accountId}::uuid
+    and session_id = ${other}::uuid and occurred_at = ${new Date(partialMonth + DAY + 6 * HOUR)}`;
+  expect(await read()).toEqual(await rawRead());
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const deleted = await read();
+  expect(deleted).toEqual(await rawRead());
+  expect(deleted["partialMonth/model"]!.dataThrough).toBe(await recorded(child, firstDay + HOUR));
 }, 600_000);
 
 // Spend's day, hour and month boundaries are UTC ones. A calendar interval
