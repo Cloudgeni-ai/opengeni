@@ -97,7 +97,8 @@ import {
   replaceManagedSignUpPassword,
   verifyManagedSignUpEmail,
 } from "./managed-sign-up-verification";
-import { createSignupFunnelMetrics } from "./signup-funnel-metrics";
+import { createSignupFunnelMetrics, recordManagedAccountPlacement } from "./signup-funnel-metrics";
+import { joinDefaultOrganization, placeNewManagedAccount } from "./default-organization";
 import {
   currentManagedAuthProviderId,
   currentManagedAuthAttemptId,
@@ -424,6 +425,7 @@ export async function verifyManagedAuthPassword(password: string, hash: string):
 }
 
 type ManagedAuthPoolObservability = Pick<Observability, "warn" | "incrementCounter">;
+type ManagedAuthObservability = Pick<Observability, "warn" | "incrementCounter" | "info">;
 
 /**
  * Better Auth's console output with every argument projected through
@@ -649,7 +651,7 @@ export function createManagedAuth(
   db: Database,
   managedEmailTransport: ManagedEmailTransport,
   options: {
-    observability?: ManagedAuthPoolObservability;
+    observability?: ManagedAuthObservability;
     newSignupsGate?: ManagedAuthNewSignupsGate;
     firstAccountSetupGate?: FirstAccountSetupGate;
     /** Breached-password lookup; Have I Been Pwned unless a test replaces it. */
@@ -1230,12 +1232,28 @@ export function createManagedAuth(
           after: async (session, context) => {
             funnel?.recordSignIn();
             recordCurrentManagedAuthSession(session.id);
+            // Every sign-in: an existing person who is not in the deployment's
+            // default organization yet joins it (docs/deployment.md). A
+            // discarded provider session is still a completed sign-in.
+            await joinDefaultOrganization(
+              db,
+              settings,
+              { authUserId: session.userId },
+              options.observability,
+            );
             if (!shouldDiscardCurrentManagedAuthProviderSession()) {
               if (isMicrosoftOAuthCallback(context)) {
                 await completeEntraSsoSignIn(
                   db,
                   { authUserId: session.userId, name: null },
                   (message, attributes) => options.observability?.warn(message, attributes),
+                  (organizationId) =>
+                    recordManagedAccountPlacement(options.observability, {
+                      event: "organization_joined",
+                      authUserId: session.userId,
+                      organizationId,
+                      via: "entra_sso",
+                    }),
                 );
               }
               return;
@@ -1303,14 +1321,22 @@ export function createManagedAuth(
               options.observability?.warn(message, attributes),
             );
             await funnel?.recordSignUp(context);
-            if (!user.emailVerified) return;
-            await ensureManagedAccessForUser(db, {
-              userId: user.id,
-              email: user.email,
-              name: user.name,
-              emailVerified: true,
-              provisionFallbackOrganization: false,
-            });
+            if (user.emailVerified) {
+              await ensureManagedAccessForUser(db, {
+                userId: user.id,
+                email: user.email,
+                name: user.name,
+                emailVerified: true,
+                provisionFallbackOrganization: false,
+              });
+            }
+            // The one account-creation log line, with where the account landed.
+            await placeNewManagedAccount(
+              db,
+              settings,
+              { authUserId: user.id, emailVerified: user.emailVerified === true },
+              options.observability,
+            );
           },
         },
       },

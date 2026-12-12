@@ -16,6 +16,7 @@ import {
   completeOrganizationUserSetup,
   ensureManagedAccessForUserWithOrganizationMemberships,
   getSelfServiceOrganizationOnboardingState,
+  listSelfOrganizationMemberships,
   nestedPostgresSqlState,
   preflightOrganizationUserSetup,
   previewOrganizationUserSetup,
@@ -32,7 +33,11 @@ import {
   organizationUserSetupTokenDigest,
   selfServiceOrganizationSetupRequestFingerprint,
 } from "../auth/organization-user-setup";
-import { recordOrganizationSetupOutcome } from "../auth/signup-funnel-metrics";
+import { joinDefaultOrganization } from "../auth/default-organization";
+import {
+  recordManagedAccountPlacement,
+  recordOrganizationSetupOutcome,
+} from "../auth/signup-funnel-metrics";
 import {
   evaluateSignupNetworkAccountsAfterSetup,
   requestSignupMailSignal,
@@ -114,6 +119,15 @@ export function registerManagedOnboardingRoutes(
 
   app.get("/v1/auth/organization-onboarding", async (context) => {
     const session = await requireManagedHuman(context, deps);
+    // A deployment's default organization replaces onboarding: the person
+    // joins it here when their sign-in has not already, so this answers
+    // "complete" and every client (any version) skips organization setup.
+    await joinDefaultOrganization(
+      deps.db,
+      deps.settings,
+      { authUserId: session.user.id },
+      deps.observability,
+    );
     return context.json(
       SelfServiceOrganizationOnboardingStatus.parse({
         state: await getSelfServiceOrganizationOnboardingState(deps.db, {
@@ -138,6 +152,24 @@ export function registerManagedOnboardingRoutes(
       });
     }
     const organizationName = parsed.data.organizationName.trim();
+    // A client that showed setup before the person joined the default
+    // organization gets "no longer available; refresh" instead of a second
+    // organization of their own.
+    await joinDefaultOrganization(
+      deps.db,
+      deps.settings,
+      { authUserId: session.user.id },
+      deps.observability,
+    );
+    // A replay of a completed setup (the person is already in it) is not a
+    // second join, so it doesn't log one.
+    const firstOrganization = await listSelfOrganizationMemberships(
+      deps.db,
+      `user:${session.user.id}`,
+    ).then(
+      (memberships) => memberships.length === 0,
+      () => false,
+    );
     // Bounded and failing open (migration 1493): only the flag is recorded.
     // Started now so the MX lookup overlaps the fingerprint; never throws.
     const pendingSignupMailSignal = requestSignupMailSignal(session.user.email, deps.settings);
@@ -172,6 +204,14 @@ export function registerManagedOnboardingRoutes(
       // An idempotent replay of the same operation returns the same committed
       // setup and is counted again; clients retry only on an ambiguous response.
       recordOrganizationSetupOutcome(deps.observability, "created");
+      if (firstOrganization) {
+        recordManagedAccountPlacement(deps.observability, {
+          event: "organization_joined",
+          authUserId: session.user.id,
+          organizationId: completed.organizationId,
+          via: "self_created",
+        });
+      }
       if (parsed.data.useCase) {
         // The organization is already committed, so a failure to keep the
         // signup answer must not fail its setup. The first answer is kept
@@ -288,19 +328,35 @@ export function registerManagedOnboardingRoutes(
       preflight === "completed"
         ? completedSetupReplayPasswordHash
         : await hashPassword(parsed.password);
+    const authUserId = crypto.randomUUID();
     try {
-      return context.json(
-        CompleteOrganizationUserSetupResponse.parse(
-          await completeOrganizationUserSetup(deps.db, {
-            tokenDigest,
-            operationId: parsed.operationId,
-            requestFingerprint,
-            authUserId: crypto.randomUUID(),
-            name,
-            passwordHash,
-          }),
-        ),
+      const completed = CompleteOrganizationUserSetupResponse.parse(
+        await completeOrganizationUserSetup(deps.db, {
+          tokenDigest,
+          operationId: parsed.operationId,
+          requestFingerprint,
+          authUserId,
+          name,
+          passwordHash,
+        }),
       );
+      if (preflight === "pending") {
+        // A new account, created inside the invitation's organization. A
+        // replay of a completed setup created nothing, so logs nothing.
+        const [membership] = await listSelfOrganizationMemberships(
+          deps.db,
+          `user:${authUserId}`,
+        ).catch(() => []);
+        if (membership) {
+          recordManagedAccountPlacement(deps.observability, {
+            event: "account_created",
+            authUserId,
+            organizationId: membership.organizationId,
+            via: "invitation",
+          });
+        }
+      }
+      return context.json(completed);
     } catch (error) {
       const sqlState = nestedPostgresSqlState(error);
       if (sqlState === "22023") {

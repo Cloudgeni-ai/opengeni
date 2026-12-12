@@ -539,6 +539,16 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["mcpCallKey", /^mcp_[0-9a-f]{32}$/],
   ["sandboxLeaseKey", /^slk_[0-9a-f]{32}$/],
   ["correlationId", /^[A-Za-z0-9._:-]{1,128}$/],
+  // Managed account placement (apps/api/src/auth/signup-funnel-metrics.ts):
+  // the new account's user id, the organization it landed in (or "none"), and
+  // a closed "how". Operators read these to see who signed up and where they
+  // went. Never an email address or name. Log only, never a metric label.
+  ["managedAuthUserId", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/],
+  [
+    "placementOrganizationId",
+    /^(?:none|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/,
+  ],
+  ["placementVia", /^(?:default_organization|invitation|entra_sso|self_created|onboarding)$/],
   [
     "writerKinds",
     /^(?:tool_call|shell_session|pending_shell_start|remote_operation)(?:,(?:tool_call|shell_session|pending_shell_start|remote_operation)){0,3}$/,
