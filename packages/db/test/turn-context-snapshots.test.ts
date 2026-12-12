@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   createDb,
@@ -200,8 +200,12 @@ test("one transaction freezes the same history and receipts as four", async () =
   const transactions = spyOn(client.db, "transaction");
   try {
     for (const [first, retry] of turns) {
+      // The user history includes the minute the prompt was accepted. Give
+      // both implementations the same input even across a minute boundary.
+      setSystemTime(new Date());
       const a = await old.claim();
       const b = await batched.claim();
+      setSystemTime();
 
       transactions.mockClear();
       const expected = await old.separately(a, first);
@@ -218,6 +222,7 @@ test("one transaction freezes the same history and receipts as four", async () =
       await batched.settle(b);
     }
   } finally {
+    setSystemTime();
     transactions.mockRestore();
   }
   expect((await batched.history()).length).toBeGreaterThan(4);
