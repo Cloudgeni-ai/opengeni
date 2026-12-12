@@ -1922,8 +1922,8 @@ describe("BrowserSession route discipline", () => {
     const route = source.slice(start, end);
     const stripped = route.indexOf("const { failureReason, ...result } = controllerResult;");
     expect(stripped).toBeGreaterThan(0);
-    expect(route).toContain(
-      "observeBrowserActionResult(deps.observability, startedAtMs, request, result, failureReason);",
+    expect(route.replace(/\s/g, "")).toMatch(
+      /observeBrowserActionResult\(deps\.observability,startedAtMs,request,result,failureReason,context,?\);/,
     );
     expect(route.indexOf("return context.json(result);")).toBeGreaterThan(stripped);
     expect(route).not.toContain("context.json(controllerResult");

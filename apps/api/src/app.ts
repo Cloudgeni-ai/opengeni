@@ -1287,7 +1287,8 @@ export function createAppComposition(
                   },
                 )
               : null;
-          observeInteractionRouteOutcome(observability, {
+          const interactionFailure = observeInteractionRouteOutcome(observability, {
+            context: c,
             method: c.req.method,
             route,
             status,
@@ -1320,6 +1321,7 @@ export function createAppComposition(
             spanId: span.spanId,
             correlationId,
             ...(sdkVersion ? { sdkVersion } : {}),
+            ...interactionFailure,
             ...(rejection ? rejectionLogAttributes(rejection) : {}),
             ...(rejection ? rejectedTargetLogAttributes(url.pathname) : {}),
             ...(rejection
@@ -1331,6 +1333,7 @@ export function createAppComposition(
             ...(await delegatedRequestLogAttributes(
               c.req.raw.headers,
               resolveFirstPartyDelegationVerificationSecrets(deps.settings),
+              { interactionFailed: !!interactionFailure },
             )),
           });
         } catch (error) {
@@ -1344,7 +1347,8 @@ export function createAppComposition(
             durationSeconds,
           });
           const rejection = httpRejectionFactsFromError(error, errorCode, status);
-          observeInteractionRouteOutcome(observability, {
+          const interactionFailure = observeInteractionRouteOutcome(observability, {
+            context: c,
             method: c.req.method,
             route,
             status,
@@ -1367,6 +1371,25 @@ export function createAppComposition(
             error,
           });
           logHttpFailure(c, status, errorCode, error);
+          // An exception escaping onError has no HTTP completion line.
+          if (interactionFailure) {
+            try {
+              observability.info("Interaction request failed", {
+                method: c.req.method,
+                route,
+                status,
+                correlationId,
+                ...interactionFailure,
+                ...(await delegatedRequestLogAttributes(
+                  c.req.raw.headers,
+                  resolveFirstPartyDelegationVerificationSecrets(deps.settings),
+                  { interactionFailed: true },
+                )),
+              });
+            } catch {
+              // Preserve the original failure.
+            }
+          }
           throw error;
         }
       }),

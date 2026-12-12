@@ -10,21 +10,24 @@ import type {
   InteractionInterventionMutationResponse,
   InteractionFailureReason,
 } from "@opengeni/contracts";
-import {
-  INTERACTION_DESTINATION_FAILURE_REASONS,
-  parseInteractionFailureReason,
-} from "@opengeni/contracts";
+import { parseInteractionFailureReason } from "@opengeni/contracts";
 import {
   errorCauseAttributes,
   interactionAuthMetricObserver,
   interactionInterventionMetricObserver,
   interactionOperationMetricObserver,
+  type InteractionOperationMetricObservation,
   type Observability,
 } from "@opengeni/observability";
 import {
   BrowserControlRequestError,
   type ComputerFrameEvidenceMismatchReason,
 } from "@opengeni/runtime/sandbox";
+import type { Context } from "hono";
+import {
+  rejectedTargetTelemetryKey,
+  rejectedWorkspaceTelemetryKey,
+} from "./http/rejection-telemetry";
 
 type InteractionActionReceipt = BrowserActionReceipt | ComputerActionReceipt;
 type InteractionLifecycleMutation =
@@ -49,6 +52,28 @@ const COMPUTER_FRAME_EVIDENCE_MISMATCH_REASONS = new Set<ComputerFrameEvidenceMi
   "frame_digest_mismatch",
 ]);
 
+// Carry only the receipt classification to the existing HTTP completion log.
+// The context survives middleware replacing the Request; the body can be large
+// and contains page data, so never read it back to infer the outcome.
+type InteractionFailure = { outcome: string; reason: string; resourceId?: string | undefined };
+const failedReceipts = new WeakMap<Context, InteractionFailure>();
+
+function observeReceipt(
+  observability: Observability | null | undefined,
+  context: Context | undefined,
+  observation: InteractionOperationMetricObservation,
+  resourceId?: string,
+) {
+  interactionOperationMetricObserver(observability)(observation);
+  if (context && !observation.replayed && observation.reason && observation.reason !== "none") {
+    failedReceipts.set(context, {
+      outcome: observation.outcome,
+      reason: observation.reason,
+      resourceId,
+    });
+  }
+}
+
 export function observeBrowserActionResult(
   observability: Observability | null | undefined,
   startedAtMs: number,
@@ -56,8 +81,9 @@ export function observeBrowserActionResult(
   receipt: BrowserActionReceipt,
   /** The operator-only reason the controller returned beside the receipt. */
   failureReason?: InteractionFailureReason | null,
+  context?: Context,
 ): void {
-  interactionOperationMetricObserver(observability)({
+  observeReceipt(observability, context, {
     resource: "browser",
     operation: "act",
     mode: browserActionMode(request.action),
@@ -72,8 +98,9 @@ export function observeComputerActionResult(
   startedAtMs: number,
   request: ComputerActionRequest,
   receipt: ComputerActionReceipt,
+  context?: Context,
 ): void {
-  interactionOperationMetricObserver(observability)({
+  observeReceipt(observability, context, {
     resource: "computer",
     operation: "act",
     mode: computerActionMode(request.action.type),
@@ -108,16 +135,22 @@ export function observeLifecycleResult(
   observability: Observability | null | undefined,
   startedAtMs: number,
   response: InteractionLifecycleMutation,
+  context?: Context,
 ): void {
-  interactionOperationMetricObserver(observability)({
-    resource: response.operation.resourceKind === "browser_session" ? "browser" : "computer",
-    operation: response.operation.kind,
-    mode: "lifecycle",
-    outcome: actionReceiptOutcome(response.operation),
-    reason: actionReceiptReason(response.operation),
-    durationMs: elapsedMs(startedAtMs),
-    replayed: response.operation.replayed,
-  });
+  observeReceipt(
+    observability,
+    context,
+    {
+      resource: response.operation.resourceKind === "browser_session" ? "browser" : "computer",
+      operation: response.operation.kind,
+      mode: "lifecycle",
+      outcome: actionReceiptOutcome(response.operation),
+      reason: actionReceiptReason(response.operation),
+      durationMs: elapsedMs(startedAtMs),
+      replayed: response.operation.replayed,
+    },
+    response.operation.resourceId,
+  );
 }
 
 export function observeBrowserRevisionPublication(
@@ -233,8 +266,11 @@ function actionReceiptReason(
   failureReason?: InteractionFailureReason | null,
 ): string {
   if (receipt.state !== "failed" && receipt.state !== "outcome_unknown") return "none";
-  const reason = parseInteractionFailureReason(failureReason) ?? receipt.error?.code;
-  return reason && INTERACTION_ERROR_REASONS.has(reason) ? reason : "action_failed";
+  return (
+    parseInteractionFailureReason(failureReason) ??
+    parseInteractionFailureReason(receipt.error?.code) ??
+    "action_failed"
+  );
 }
 
 function elapsedMs(startedAtMs: number): number {
@@ -311,34 +347,6 @@ export function interactionRouteOperation(
   return INTERACTION_ROUTE_OPERATIONS.get(`${method} ${route}`) ?? null;
 }
 
-const INTERACTION_ERROR_REASONS: ReadonlySet<string> = new Set([
-  "resource_not_found",
-  "resource_unavailable",
-  "controller_stale",
-  "target_not_found",
-  "target_stale",
-  "observation_stale",
-  "document_stale",
-  "frame_stale",
-  "locator_not_found",
-  "locator_ambiguous",
-  "unsupported",
-  "permission_denied",
-  "machine_locked",
-  "capacity_exhausted",
-  "attempt_stale",
-  "operation_conflict",
-  "outcome_unknown",
-  "invalid_action",
-  "timeout",
-  "tab_not_responding",
-  "tab_crashed",
-  "controller_lost",
-  "driver_failed",
-  // The website the browser was asked to load failed, not the browser.
-  ...INTERACTION_DESTINATION_FAILURE_REASONS,
-]);
-
 /**
  * The operator-only failure reason a browser controller sent beside a
  * refused request, found on the thrown error or any error it wraps.
@@ -364,11 +372,11 @@ export function interactionRouteFailureReason(
   failureReason?: InteractionFailureReason | null,
 ): string {
   const controllerReason = parseInteractionFailureReason(failureReason);
-  if (controllerReason && INTERACTION_ERROR_REASONS.has(controllerReason)) return controllerReason;
+  if (controllerReason) return controllerReason;
   if (rejectionReason?.startsWith("permission:")) return "permission_denied";
   if (rejectionReason?.startsWith("control:")) return rejectionReason.replace(":", "_");
-  if (rejectionReason && INTERACTION_ERROR_REASONS.has(rejectionReason)) return rejectionReason;
-  if (rejectionReason && STALE_INTERACTION_ERROR_CODES.has(rejectionReason)) return "stale";
+  const receiptCode = parseInteractionFailureReason(rejectionReason);
+  if (receiptCode) return receiptCode;
   if (status === 401) return "unauthenticated";
   if (status === 403) return "access_denied";
   if (status === 404) return "not_found";
@@ -380,6 +388,33 @@ export function interactionRouteFailureReason(
   return status >= 500 ? "internal" : "rejected";
 }
 
+function interactionFailureAttributes(
+  context: Context | undefined,
+  operation: InteractionRouteOperation,
+  failure: InteractionFailure | undefined,
+) {
+  if (!context || !failure) return;
+  const [, workspaceId, targetId] =
+    /^\/v1\/workspaces\/([^/]{1,128})\/(?:browser|computer)-sessions(?:\/([^/]{1,128}))?(?:\/|$)/.exec(
+      context.req.path,
+    ) ?? [];
+  // Create has no resource in its URL; a settled receipt names it.
+  const resourceId = targetId ?? failure.resourceId;
+  return {
+    op: `${operation.resource}.${operation.operation}`,
+    outcome: failure.outcome,
+    interactionReason: failure.reason,
+    ...(workspaceId ? { interactionWorkspaceKey: rejectedWorkspaceTelemetryKey(workspaceId) } : {}),
+    ...(workspaceId && resourceId
+      ? {
+          interactionTargetKey: rejectedTargetTelemetryKey(
+            `/v1/workspaces/${workspaceId}/${operation.resource}-sessions/${resourceId}`,
+          ),
+        }
+      : {}),
+  };
+}
+
 /**
  * Observe the HTTP-level outcome of an interaction route. Routes whose handler
  * already records success from its receipt are counted here only on failure,
@@ -388,6 +423,7 @@ export function interactionRouteFailureReason(
 export function observeInteractionRouteOutcome(
   observability: Observability | null | undefined,
   input: {
+    context?: Context;
     method: string;
     route: string;
     status: number;
@@ -396,26 +432,34 @@ export function observeInteractionRouteOutcome(
     /** The controller's operator-only reason (interactionFailureReasonFromError). */
     failureReason?: InteractionFailureReason | null | undefined;
   },
-): void {
+) {
   const operation = interactionRouteOperation(input.method, input.route);
   if (!operation) return;
   const failed = input.status >= 400;
-  if (!failed && operation.successObservedByHandler) return;
+  if (!failed && operation.successObservedByHandler) {
+    return interactionFailureAttributes(
+      input.context,
+      operation,
+      input.context && failedReceipts.get(input.context),
+    );
+  }
   const reason = failed
     ? interactionRouteFailureReason(input.status, input.rejectionReason, input.failureReason)
     : "none";
+  const outcome = !failed
+    ? "completed"
+    : reason === "stale" || STALE_INTERACTION_ERROR_CODES.has(reason)
+      ? "stale"
+      : input.status === 401 || input.status === 403
+        ? "denied"
+        : "failed";
   interactionOperationMetricObserver(observability)({
     resource: operation.resource,
     operation: operation.operation,
     mode: operation.mode,
-    outcome: !failed
-      ? "completed"
-      : reason === "stale" || STALE_INTERACTION_ERROR_CODES.has(reason)
-        ? "stale"
-        : input.status === 401 || input.status === 403
-          ? "denied"
-          : "failed",
+    outcome,
     reason,
     durationMs: input.durationMs,
   });
+  if (failed) return interactionFailureAttributes(input.context, operation, { outcome, reason });
 }

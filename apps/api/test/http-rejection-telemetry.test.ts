@@ -677,6 +677,10 @@ describe("HTTP rejection telemetry", () => {
         status: 403,
         rejectionTargetKey: `/v1/workspaces/${sentinel}`,
         rejectionWorkspaceKey: sentinel,
+        interactionWorkspaceKey: sentinel,
+        interactionTargetKey: sentinel,
+        callerSessionKey: sentinel,
+        interactionReason: sentinel,
         rejectionCode: `forbidden ${sentinel}`,
         rejectionReason: `free text ${sentinel}`,
         rejectionFingerprint: sentinel,
@@ -875,6 +879,63 @@ describe("API request middleware", () => {
       series.join("\n"),
     ).toBe(true);
     expect(series.some((line) => line.includes('reason="unclassified"'))).toBe(false);
+  });
+
+  test("a refused browser operation logs only hashed workspace, resource and signed caller keys", async () => {
+    const { createApp } = await import("../src/app");
+    const { testSettings } = await import("@opengeni/testing/settings");
+    const settings = testSettings({ delegationSecret, productAccessMode: "managed" });
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (line: string) => lines.push(line);
+    try {
+      const observability = createObservability(
+        { ...settings, observabilityStructuredLogs: true, observabilityMetricsEnabled: true },
+        { component: "api" },
+      );
+      // The expired / invalid delegation must not resolve as an API key either.
+      const app = createApp({
+        settings,
+        db: { transaction: async () => null } as never,
+        bus: {} as never,
+        workflowClient: {} as never,
+        managedAuth: null,
+        observability,
+      });
+      const bearer = await expiredAttemptBearer();
+      const browserId = "00000000-0000-4000-8000-0000000000f6";
+      const target = `/v1/workspaces/${workspaceId}/browser-sessions/${browserId}`;
+      for (const token of [bearer, await expiredAttemptBearer("wrong-secret")]) {
+        const response = await app.request(`${target}/actions`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ locator: sentinel }),
+        });
+        expect(response.status).toBe(401);
+      }
+      const completed = lines
+        .filter((line) => line.includes('"HTTP request completed"'))
+        .map((line) => JSON.parse(line));
+      expect(completed).toHaveLength(2);
+      expect(completed[0]).toMatchObject({
+        status: 401,
+        op: "browser.act",
+        outcome: "denied",
+        interactionReason: "unauthenticated",
+        interactionWorkspaceKey: rejectedWorkspaceTelemetryKey(workspaceId),
+        interactionTargetKey: rejectedTargetTelemetryKey(target),
+        callerSessionKey: rejectedTargetTelemetryKey(
+          `/v1/workspaces/${workspaceId}/sessions/${sessionId}`,
+        ),
+        callerCorrelationId: turnExecutionTelemetryKey(workspaceId, sessionId, attemptId),
+      });
+      expect(completed[1]).not.toHaveProperty("callerSessionKey");
+      expect(completed[1]).not.toHaveProperty("callerCorrelationId");
+      for (const raw of [bearer, workspaceId, sessionId, attemptId, browserId, sentinel])
+        expect(lines.join("\n")).not.toContain(raw);
+    } finally {
+      console.log = original;
+    }
   });
 
   test("a refused request's log names the attempt whose process is still calling", async () => {
