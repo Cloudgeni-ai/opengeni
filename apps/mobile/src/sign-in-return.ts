@@ -190,10 +190,12 @@ let latestTap = 0;
 /**
  * Mark a new notification tap. The returned check says whether it is still
  * the latest one, so a slower older tap can't put its sign-in over a newer
- * one's (kept at module level: the routing remounts on an account change).
+ * one's (kept at module level: the routing remounts on an account change). A
+ * place still waiting for a sign-in gives way to it too.
  */
 export function beginTap(): () => boolean {
   const tap = ++latestTap;
+  requested = null;
   return () => tap === latestTap;
 }
 

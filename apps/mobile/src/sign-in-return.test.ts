@@ -266,6 +266,13 @@ test("a newer tap, even an action that opens nothing, supersedes a tap waiting f
   expect(settleSwitchedTap("a", "a", "signedOut", 0, 1, forA)).toBe("drop");
 });
 
+test("a newer tap drops a place still waiting for a sign-in", () => {
+  noteRequestedLink("/session/s1", { subjectId: "sa", turnedAway: true });
+  expect(currentRequested()?.path).toBe("/session/s1");
+  beginTap();
+  expect(currentRequested()).toBeNull();
+});
+
 test("a notification action that falls back to its chat after a newer tap opens nothing", async () => {
   const opened: string[] = [];
   let answerA: (settled: boolean) => void = () => {};
