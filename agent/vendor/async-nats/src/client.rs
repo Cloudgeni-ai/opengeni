@@ -798,6 +798,24 @@ impl Client {
         Ok(())
     }
 
+    /// Resolves once the server answers a PING sent after everything this
+    /// client has already handed to its connection. The server handles one
+    /// connection's operations in order, so it has then processed those
+    /// publications and subscriptions. [`flush`](Self::flush) only shows the
+    /// bytes were written to the socket. Fails if that connection ends before
+    /// the answer; a replacement connection cannot answer for it.
+    pub async fn round_trip(&self) -> Result<(), FlushError> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.sender
+            .send(Command::RoundTrip { observer: tx })
+            .await
+            .map_err(|err| FlushError::with_source(FlushErrorKind::SendError, err))?;
+
+        rx.await
+            .map_err(|err| FlushError::with_source(FlushErrorKind::FlushError, err))?;
+        Ok(())
+    }
+
     /// Drains all subscriptions, stops any new messages from being published, and flushes any remaining
     /// messages, then closes the connection. Once completed, any streams associated with the
     /// connection and its [Clients](crate::Client) will be closed, and further [crate::Client] commands will fail.

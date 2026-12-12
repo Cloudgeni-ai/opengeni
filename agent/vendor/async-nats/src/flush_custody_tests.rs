@@ -326,3 +326,111 @@ async fn flush_custody_first_pending_write_keeps_the_receipt_pending() {
         .windows(9)
         .any(|part| part == b"synthetic"));
 }
+
+/// A server that answers the handshake PING at once and every later PING
+/// only when released (`true`), or closes the socket instead (`false`). It
+/// logs each PUB subject and each later PING in the order they arrive.
+async fn gated_pong_server() -> (
+    String,
+    mpsc::UnboundedSender<bool>,
+    Arc<Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("nats://{}", listener.local_addr().unwrap());
+    let (release, mut released) = mpsc::unbounded_channel::<bool>();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let (read, mut write) = socket.into_split();
+        let mut read = BufReader::new(read);
+        write.write_all(b"INFO {\"server_id\":\"fixture.gated\",\"version\":\"2.10.0\",\"proto\":1,\"max_payload\":1048576}\r\n").await.unwrap();
+        let mut handshake = true;
+        loop {
+            let mut line = String::new();
+            if read.read_line(&mut line).await.unwrap_or(0) == 0 {
+                break;
+            }
+            if line == "PING\r\n" {
+                if std::mem::take(&mut handshake) {
+                    write.write_all(b"PONG\r\n").await.unwrap();
+                    continue;
+                }
+                log.lock().unwrap().push("PING".to_string());
+                if released.recv().await != Some(true) {
+                    break;
+                }
+                write.write_all(b"PONG\r\n").await.unwrap();
+            } else if line.starts_with("PUB ") {
+                let subject = line.split_whitespace().nth(1).unwrap().to_string();
+                let length: usize = line.split_whitespace().last().unwrap().parse().unwrap();
+                let mut body = vec![0; length + 2];
+                read.read_exact(&mut body).await.unwrap();
+                log.lock().unwrap().push(format!("PUB {subject}"));
+            }
+        }
+    });
+    (address, release, seen, server)
+}
+
+/// Waits, within two seconds, until the server has logged `count` entries.
+async fn logged(seen: &Arc<Mutex<Vec<String>>>, count: usize) -> Vec<String> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let log = seen.lock().unwrap().clone();
+            if log.len() >= count {
+                break log;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn flush_custody_round_trip_settles_on_the_server_answer_after_earlier_publications() {
+    let (address, release, seen, server) = gated_pong_server().await;
+    let client = crate::connect(address).await.unwrap();
+    client
+        .publish("fixture.offline", "synthetic".into())
+        .await
+        .unwrap();
+    let mut round_trip = Box::pin(client.round_trip());
+    assert!(futures_util::poll!(round_trip.as_mut()).is_pending());
+    // The server has the publication, then the PING, and has not answered.
+    assert_eq!(logged(&seen, 2).await, ["PUB fixture.offline", "PING"]);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        futures_util::poll!(round_trip.as_mut()).is_pending(),
+        "a round trip settled before the server answered"
+    );
+    release.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), round_trip)
+        .await
+        .expect("round trip settles once the server answers")
+        .unwrap();
+    drop(client);
+    server.abort();
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn flush_custody_round_trip_fails_when_its_connection_ends_first() {
+    let (address, release, seen, server) = gated_pong_server().await;
+    let client = crate::connect(address).await.unwrap();
+    let mut round_trip = Box::pin(client.round_trip());
+    assert!(futures_util::poll!(round_trip.as_mut()).is_pending());
+    assert_eq!(logged(&seen, 1).await, ["PING"]);
+    release.send(false).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(5), round_trip)
+        .await
+        .expect("round trip ends with its connection")
+        .unwrap_err();
+    assert_eq!(error.kind(), client::FlushErrorKind::FlushError);
+    drop(client);
+    server.abort();
+    let _ = server.await;
+}

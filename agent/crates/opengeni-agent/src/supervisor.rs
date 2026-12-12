@@ -65,6 +65,9 @@ const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(5);
 /// NATS reports the remaining lifetime of the user JWT on the connected socket.
 const NATS_USER_INFO: &str = "$SYS.REQ.USER.INFO";
 const NATS_ROTATION_MARGIN: Duration = Duration::from_secs(30);
+/// How long a stop waits for the server to confirm it has the going-offline
+/// event before the connection closes anyway.
+const GOING_OFFLINE_CONFIRMATION: Duration = Duration::from_secs(2);
 /// Engine housekeeping cadence (registry GC + queue-wait expiry) — pacing.
 const HOUSEKEEPING_TICK: Duration = Duration::from_secs(30);
 /// Host-capacity resample cadence (budgets track the host over time) — pacing.
@@ -3399,7 +3402,8 @@ impl<P: Platform + 'static> Supervisor<P> {
     }
 
     /// Publishes a clean [`GoingOffline`] event so the lease flips offline
-    /// immediately (§23.0), then flushes so the message leaves before we close.
+    /// immediately (§23.0), then waits for the server to confirm it has it
+    /// before the connection closes.
     async fn announce_going_offline(&self, link: &WorkspaceLink<P>, client: &async_nats::Client) {
         // Removing a link or stopping the daemon retires the runner. Replacing
         // settings on the same exact link does not: GoingOffline would clear
@@ -3454,9 +3458,16 @@ impl<P: Platform + 'static> Supervisor<P> {
         {
             warn!(error = %e, "failed to publish going-offline");
         }
-        // Best-effort flush so the offline signal is on the wire before we drop.
-        let _ = client.flush().await;
-        info!("announced going-offline; closing cleanly");
+        // A flush only writes the event to the socket, and the connection
+        // closes right after this; on Windows, closing right after a flush
+        // has lost the event. The server answers a PING only after handling
+        // everything sent before it. A server that doesn't answer in time
+        // doesn't hold up the stop.
+        match tokio::time::timeout(GOING_OFFLINE_CONFIRMATION, client.round_trip()).await {
+            Ok(Ok(())) => info!("announced going-offline; closing cleanly"),
+            Ok(Err(error)) => warn!(%error, "server did not confirm going-offline; closing"),
+            Err(_) => warn!("server did not confirm going-offline in time; closing"),
+        }
     }
 }
 
@@ -9231,22 +9242,13 @@ mod tests {
         /// before this call. `flush` only writes them to the socket, and the
         /// server reads each connection on its own, so a message another
         /// connection publishes right after `flush` can be routed first and
-        /// dropped. The server handles one connection's operations in order:
-        /// the echo of a message `client` sends itself comes after them.
+        /// dropped. The server handles one connection's operations in order
+        /// and answers a PING after them.
         pub async fn subscriptions_applied(client: &async_nats::Client) {
-            let subject = client.new_inbox();
-            let mut echo = client
-                .subscribe(subject.clone())
+            tokio::time::timeout(Duration::from_secs(5), client.round_trip())
                 .await
-                .expect("echo subscription");
-            client
-                .publish(subject, "".into())
-                .await
-                .expect("echo publish");
-            tokio::time::timeout(Duration::from_secs(5), echo.next())
-                .await
-                .expect("server echo in time")
-                .expect("echo subscription open");
+                .expect("server answer in time")
+                .expect("connection open");
         }
 
         /// The next `Hello` on a hello subject, within ten seconds.
