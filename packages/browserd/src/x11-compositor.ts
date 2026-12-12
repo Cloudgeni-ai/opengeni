@@ -163,28 +163,30 @@ async function connectWithin(path: string, timeoutMs: number): Promise<Socket> {
 /** Extensions a compositing manager needs from the X server. */
 const COMPOSITOR_EXTENSIONS = ["Composite", "DAMAGE", "XFIXES", "RENDER"];
 
+export type X11CompositorWait = "composited" | "unsupported" | "timed_out";
+
 /**
  * Waits until a compositing manager owns `_NET_WM_CM_S0` on display `:n`.
- * Returns false without waiting when the server lacks what compositing needs,
- * and false at the deadline; throws only when `check` does (a manager that
- * exited) or the display cannot be read.
+ * Returns "unsupported" without waiting when the server lacks what
+ * compositing needs, and "timed_out" at the deadline; throws only when
+ * `check` does (a manager that exited) or the display cannot be read.
  */
 export async function waitForX11Compositor(
   displayNumber: string,
   timeoutMs: number,
   check: () => void,
-): Promise<boolean> {
+): Promise<X11CompositorWait> {
   const display = await X11Display.open(displayNumber);
   try {
     for (const extension of COMPOSITOR_EXTENSIONS) {
-      if (!(await display.hasExtension(extension))) return false;
+      if (!(await display.hasExtension(extension))) return "unsupported";
     }
     const selection = await display.atom("_NET_WM_CM_S0");
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      if ((await display.selectionOwner(selection)) !== 0) return true;
+      if ((await display.selectionOwner(selection)) !== 0) return "composited";
       check();
-      if (Date.now() >= deadline) return false;
+      if (Date.now() >= deadline) return "timed_out";
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   } finally {

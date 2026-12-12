@@ -234,7 +234,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
           // Its compositor comes up later than the manager itself. A seat
           // handed out before then maps its windows and starts CUA's overlay
           // uncomposited, so wait until the compositor owns the display.
-          const composited = await waitForX11Compositor(
+          const compositor = await waitForX11Compositor(
             displayNumber,
             COMPOSITOR_START_TIMEOUT_MS,
             () => {
@@ -245,9 +245,11 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
               }
             },
           );
-          if (!composited) {
+          if (compositor !== "composited") {
             console.error(
-              `virtual display ${displayId} has no compositing manager; its windows are captured uncomposited`,
+              compositor === "unsupported"
+                ? `virtual display ${displayId} cannot composite (its X server lacks Composite, DAMAGE, XFIXES or RENDER); its windows are captured uncomposited`
+                : `virtual display ${displayId}'s compositor did not start within ${COMPOSITOR_START_TIMEOUT_MS / 1_000} s; its windows are captured uncomposited`,
             );
           }
         }
