@@ -57,7 +57,7 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
-    "@modelcontextprotocol/client": "2.3.1",
+    "@modelcontextprotocol/client": "2.5.0",
     "@opengeni/capabilities": "workspace:*",
     "@opengeni/codex": "workspace:*",
     "@opengeni/config": "workspace:*",
@@ -77,7 +77,7 @@
     "zod": "^4.2.1"
   },
   "devDependencies": {
-    "better-auth": "^1.7.16",
+    "better-auth": "^1.7.30",
     "tsup": "^8.5.0",
     "typescript": "7.0.2"
   },
