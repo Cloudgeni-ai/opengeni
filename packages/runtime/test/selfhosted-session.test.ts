@@ -2176,6 +2176,7 @@ describe("SelfhostedSession — on-demand transient values", () => {
       origin: "https://api.example.test",
       passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
       unavailableMessage: "",
+      pass: "",
     });
   });
 

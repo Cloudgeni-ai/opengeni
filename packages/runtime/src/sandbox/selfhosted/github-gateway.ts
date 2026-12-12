@@ -16,8 +16,12 @@ import type { GitHubGatewayProxy } from "@opengeni/agent-proto";
 export const GITHUB_GATEWAY_REQUEST_ENV = "OPENGENI_GITHUB_GATEWAY_REQUEST";
 
 export type GitHubGatewayRequest =
-  /** gh reaches `origin`'s gateway with the pass in the variable `passEnv`. */
-  | { origin: string; passEnv: string }
+  /**
+   * gh reaches `origin`'s gateway with the pass in the variable `passEnv`, or
+   * with `proxyPass`, the proxy's own renewable pass, when present. That one
+   * is sent beside the command, never in its environment.
+   */
+  | { origin: string; passEnv: string; proxyPass?: string }
   /** The person's identity is unavailable: gh fails with this message. */
   | { unavailableMessage: string };
 
@@ -74,6 +78,7 @@ export function takeGitHubGatewayRequest(environment: Readonly<Record<string, st
     origin: "",
     passEnv: "",
     unavailableMessage: message,
+    pass: "",
   });
   let request: unknown;
   try {
@@ -93,5 +98,16 @@ export function takeGitHubGatewayRequest(environment: Readonly<Record<string, st
   if (!origin || !passEnv || !rest[passEnv]) {
     return { environment: rest, proxy: unavailable(FALLBACK_UNAVAILABLE_MESSAGE) };
   }
-  return { environment: rest, proxy: { origin, passEnv, unavailableMessage: "" } };
+  const pass = printablePass(fields.proxyPass);
+  return { environment: rest, proxy: { origin, passEnv, unavailableMessage: "", pass } };
+}
+
+/** `value` when it is a usable pass (printable ASCII, at most 8 KiB), else "". */
+function printablePass(value: unknown): string {
+  return typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 8_192 &&
+    /^[\x21-\x7e]+$/.test(value)
+    ? value
+    : "";
 }

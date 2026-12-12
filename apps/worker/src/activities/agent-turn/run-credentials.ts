@@ -39,6 +39,7 @@ import {
   connectedMachinePersonalGitBrokerOrigin,
   createPersonalGitExecEnvironment,
   personalGitHubSetupUrl,
+  personalGitHubGatewayProxyPass,
   personalRepositoryUrisForMachine,
 } from "./connected-machine-personal-git";
 
@@ -494,6 +495,7 @@ async function prepareRunCredentialsObserved(
           setupUrl: personalGitHubSetupUrl(settings, input.workspaceId),
           // gh acts as the person too, on agents that support it.
           githubGateway: true,
+          gatewayProxyPass: personalGitHubGatewayProxyPass(runSettings),
           onError: (error) => {
             observability.warn("Your GitHub is unavailable for Git on a Connected Machine", {
               sessionId: input.sessionId,

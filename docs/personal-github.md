@@ -768,10 +768,11 @@ is checked for every command. The check runs in its own process group (on
 Windows, its own Job Object), so nothing it starts outlives a check that
 timed out. If that `gh` is older, its version can't be read, or the check
 times out, the command gets the fail-closed environment below instead of the
-proxy. A `gh` that can't start or fails (a version manager's shim without a
-version, a `gh.ps1` the command's execution policy refuses) can't use the
-command's login either, so it counts as no `gh`: the proxy starts and the
-command's other programs keep their tokens. A failed or timed-out check is
+proxy, as does a `gh` that can't be started at all. A `gh` that runs and
+fails (a version manager's shim without a version, a `gh.ps1` the command's
+execution policy refuses) can't use the command's login either, so it counts
+as no `gh`: the proxy starts and the command's other programs keep their
+tokens. A failed or timed-out check is
 repeated after a minute; for a shim, only a fail-closed answer is kept, for a
 minute.
 Without a login, an old `gh` can only send the placeholder, which GitHub
@@ -797,19 +798,22 @@ identity to a machine whose agent lacks the capability: nothing told the
 agent `gh` uses that machine's login, so the command runs with `gh` blocked
 and its result's `githubNote` says to update the machine's connector.
 
-The bearer starts as the command's Git pass, which lasts five minutes. While
+The proxy has its own pass: the same claims and five-minute lifetime as the
+command's Git pass, sent to the agent beside the command
+(`GitHubGatewayProxy.pass`) and never put in the command's environment. While
 the command runs, the proxy trades it at the gateway
 (`POST /v1/github/personal/gateway/pass`, the current pass as the bearer) for
 a fresh one a minute after the command starts and then two minutes before
 each expires, so `gh run watch` and other long commands keep working. The
-gateway renews only a pass that is still valid, for an attempt and Your
-GitHub connection that are still current, with the same claims and a new
-nonce; the renewed pass stays in the proxy's memory, and the command's
-environment keeps the one it started with. Renewal therefore ends with the
-chat turn that started the command: a later request is refused, and `gh`
-gets a message to run the `gh` command again. Other refusals reach `gh`
-unchanged. An Opengeni server without the route answers 404, and the pass
-then lasts its five minutes, as before.
+gateway renews only a proxy's pass, never a command's (which a process in the
+command could copy, so that one still expires after five minutes), and only
+while it is valid, for an attempt and Your GitHub connection that are still
+current, with the same claims and a new nonce. The renewed pass stays in the
+proxy's memory. Renewal therefore ends with the chat turn that started the
+command: a later request is refused, and `gh` gets a message to run the `gh`
+command again. Other refusals reach `gh` unchanged. Without a pass of its own
+(an older Opengeni server), the proxy uses the command's pass, which lasts its
+five minutes, as before.
 
 Git that `gh` runs (`gh repo clone`, `gh pr checkout`) follows
 [Git on Connected Machines](#git-on-connected-machines): the chat's personal

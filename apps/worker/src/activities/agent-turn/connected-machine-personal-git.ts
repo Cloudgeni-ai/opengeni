@@ -9,6 +9,7 @@ export {
   PERSONAL_GIT_UNAVAILABLE_ROUTE_ID,
   personalGitBrokerExecEnvironment,
   personalGitHubSetupUrl,
+  personalGitHubGatewayProxyPass,
   personalGitUnavailableExecEnvironment,
   personalGitUnavailableMessage,
   personalRepositoryUrisForMachine,

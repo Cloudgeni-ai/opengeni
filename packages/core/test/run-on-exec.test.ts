@@ -450,6 +450,7 @@ describe("run_on Connected Machine exec receipts", () => {
       origin: "https://api.example.test",
       passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
       unavailableMessage: "",
+      pass: "",
     });
     // An older connector: the command runs, but gh fails instead of using
     // the machine's own login, and the result says why.

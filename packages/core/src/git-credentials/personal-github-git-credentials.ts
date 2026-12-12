@@ -22,6 +22,7 @@ import {
   PERSONAL_GITHUB_GIT_BROKER_TOKEN_TTL_SECONDS,
   personalGitHubGitBrokerRouteId,
   sealPersonalGitHubGitBrokerClaims,
+  sealPersonalGitHubGatewayProxyPass,
   type PersonalGitHubGitBrokerClaims,
   type PersonalGitHubGitBrokerRepositoryClaim,
 } from "@opengeni/github";
@@ -31,6 +32,19 @@ import { isIP } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 
 const PERSONAL_GITHUB_SERVER_ID = "github:personal";
+
+/**
+ * Seals the gh proxy's own pass for a command pass (same claims and lifetime,
+ * a renewable proxy nonce), or null when this deployment can't: the proxy then
+ * uses the command's pass, which isn't renewed.
+ */
+export function personalGitHubGatewayProxyPass(
+  settings: Settings,
+): (pass: string) => string | null {
+  const secret = settings.integrationsStateSecret?.trim();
+  if (!settings.githubPersonalOauthEnabled || !secret) return () => null;
+  return (pass) => sealPersonalGitHubGatewayProxyPass(secret, pass);
+}
 
 /**
  * Build the standalone personal-GitHub credential consumer. It returns only an
