@@ -264,20 +264,6 @@ function systemPrompt(request: CapturedRequest) {
 
 for (const wire of WIRES) {
   describe(`${wire.name}: a request repeats the previous request's prefix`, () => {
-    if (wire.name === "antigravity-subscription") {
-      test("a tool result appends to Gemini history under its original call id", async () => {
-        const chat = prefixChat(wire);
-        await chat.turn(INITIAL_STATE, MESSAGE);
-        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
-        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
-        const [before, after] = chat.requests.slice(-2);
-        expect(prefixBreaks(before!, after!)).toEqual([]);
-        const appended = after!.prefix.items.slice(before!.prefix.items.length).join("\n");
-        expect(appended).toContain('"functionCall":{"id":"call-status"');
-        expect(appended).toContain('"functionResponse":{"id":"call-status"');
-        expect(appended).toContain("Two tasks are open.");
-      });
-    }
     for (const transition of TRANSITIONS) {
       const known = expectedBreak(`${wire.name}: ${transition.name}`, transition.name);
       const run = known ? test.failing : test;
@@ -396,8 +382,21 @@ for (const wire of WIRES) {
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous
     // request, so the checkpoint reads the cache the chat already warmed.
-    // Every route except Chat Completions summarizes on the agent's prefix.
+    // Gemini uses the portable Chat Completions checkpoint. The other native
+    // routes summarize on the agent's prefix.
     if (wire.name === "antigravity-subscription") {
+      test("a tool result appends to Gemini history under its original call id", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        const [before, after] = chat.requests.slice(-2);
+        expect(prefixBreaks(before!, after!)).toEqual([]);
+        const appended = after!.prefix.items.slice(before!.prefix.items.length).join("\n");
+        expect(appended).toContain('"functionCall":{"id":"call-status"');
+        expect(appended).toContain('"functionResponse":{"id":"call-status"');
+        expect(appended).toContain("Two tasks are open.");
+      });
       test("portable Chat Completions checkpoint uses the same Gemini model and project with tool history", async () => {
         const chat = prefixChat(wire);
         await chat.turn(INITIAL_STATE, MESSAGE);
