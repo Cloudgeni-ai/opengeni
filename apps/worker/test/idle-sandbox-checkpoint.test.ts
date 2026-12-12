@@ -27,6 +27,7 @@ import {
   listIdleCheckpointCandidates,
   markWarmLeaseInstanceLost,
   readLease,
+  readSandboxCheckpointStaleness,
   releaseLeaseHolder,
   requestDueSandboxRotationsGlobal,
   retainedProcessSettlementIdentity,
@@ -102,13 +103,17 @@ function services(settings: Settings = SETTINGS): () => Promise<ActivityServices
   });
 }
 
-/** A Modal native filesystem snapshot provider. Only the RPC is faked.
- * `during` runs while the provider is "reading" the paused box. */
-function modalProvider(during?: () => Promise<void>) {
+/** Simulate the provider RPCs for native snapshots or a stable tar read.
+ * `during` runs while the provider is reading the workspace. */
+function modalProvider(during?: () => Promise<void>, persistence = "snapshot_filesystem") {
   let snapshots = 0;
   let resumes = 0;
   const session = {
-    state: { workspacePersistence: "snapshot_filesystem" },
+    state: { workspacePersistence: persistence },
+    exec: async () => ({
+      stdout: `OPENGENI_WORKSPACE_FINGERPRINT_V1 ${"a".repeat(64)} 1 1 7\n`,
+      exitCode: 0,
+    }),
     modal: {
       cpClient: {
         workspaceNameLookup: async () => ({ workspaceName: "opengeni-test", username: "" }),
@@ -119,6 +124,7 @@ function modalProvider(during?: () => Promise<void>) {
     persistWorkspace: async () => {
       snapshots += 1;
       await during?.();
+      if (persistence === "tar") return new Uint8Array(1024);
       return new TextEncoder().encode(
         `MODAL_SANDBOX_FS_SNAPSHOT_V1\n{"snapshot_id":"im-idle-${crypto.randomUUID()}","workspace_persistence":"snapshot_filesystem"}`,
       );
@@ -142,6 +148,7 @@ function modalProvider(during?: () => Promise<void>) {
 async function heldBoxFixture(
   options: {
     supervised?: boolean;
+    persistence?: string;
     heldBy?: "command" | "viewer" | "interaction";
     /** Stop while the turn still holds the box (viewer/interaction only). */
     keepTurn?: boolean;
@@ -200,7 +207,10 @@ async function heldBoxFixture(
       ${JSON.stringify({
         backendId: "modal",
         sessionState: {
-          providerState: { sandboxId: instanceId, workspacePersistence: "snapshot_filesystem" },
+          providerState: {
+            sandboxId: instanceId,
+            workspacePersistence: options.persistence ?? "snapshot_filesystem",
+          },
         },
       })}::text::jsonb,
       now() + interval '10 minutes')
@@ -484,6 +494,106 @@ async function checkpointNow(fixture: Fixture, provider: ReturnType<typeof modal
 }
 
 describe("checkpoints of held boxes between turns", () => {
+  test("Modal tar saves while an interaction stays open between turns and repeats at the interval", async () => {
+    const fixture = await heldBoxFixture({ heldBy: "interaction", persistence: "tar" });
+    const provider = modalProvider(undefined, "tar");
+    // Model a browser attached since yesterday, with no newer checkpoint.
+    await admin`update sandbox_leases set created_at = now() - interval '14 hours',
+      untracked_writer_since = now() - interval '13 hours' where id = ${fixture.leaseId}`;
+    const before = await readLease(db, fixture.workspaceId, fixture.sandboxGroupId);
+    expect(before!.untrackedWriterSince).not.toBeNull();
+    const stale = await readSandboxCheckpointStaleness(db);
+    expect(stale.stale12h).toBeGreaterThan(0);
+    await idleFor(fixture, 45);
+    const tick = await reaperTick(provider, fixture);
+    expect(tick.results.map((row) => row.status)).toEqual(["checkpointed"]);
+    const after = await readLease(db, fixture.workspaceId, fixture.sandboxGroupId);
+    expect(after).toMatchObject({ liveness: "warm", archiveComplete: false, archiveCapture: null });
+    expect(after!.untrackedWriterSince).toEqual(before!.untrackedWriterSince);
+    expect((await readSandboxCheckpointStaleness(db)).stale12h).toBe(stale.stale12h - 1);
+    expect(after!.archiveGeneration).toBe(after!.workspaceGeneration - 1);
+    expect((await reaperTick(provider, fixture)).results).toEqual([]);
+    await idleFor(fixture, 16);
+    expect((await reaperTick(provider, fixture)).results.map((row) => row.status)).toEqual([
+      "checkpointed",
+    ]);
+    expect(provider.snapshots()).toBe(2);
+  }, 120_000);
+
+  test("tar requires both stored and live confirmation, not a missing or stale persistence mode", async () => {
+    for (const [stored, live] of [
+      ["unknown", "tar"],
+      ["tar", "unknown"],
+      ["snapshot_directory", "tar"],
+    ] as const) {
+      const fixture = await heldBoxFixture({ heldBy: "interaction", persistence: stored });
+      const provider = modalProvider(undefined, live);
+      expect((await checkpointNow(fixture, provider)).status).toBe("skipped");
+      expect(provider.snapshots()).toBe(0);
+    }
+  });
+
+  test("an interaction detaching mid-read cannot make the turn's tar complete", async () => {
+    const fixture = await heldBoxFixture({
+      heldBy: "interaction",
+      persistence: "tar",
+      keepTurn: true,
+    });
+    const [attached] = await admin<
+      { holder_id: string }[]
+    >`select holder_id from sandbox_lease_holders where lease_id = ${fixture.leaseId} and kind = 'interaction'`;
+    let detached = false;
+    const provider = modalProvider(async () => {
+      if (detached) return;
+      await removeHolder(fixture, attached!.holder_id);
+      detached = true;
+    }, "tar");
+    const save = async () => {
+      const capture = maybePersistWarmWorkspaceSnapshot(
+        {
+          db,
+          settings: SETTINGS,
+          objectStorage: null,
+          observability: createObservability(SETTINGS, { component: "worker-test" }),
+        },
+        { ...holderScope(fixture), ...fixture.attempt },
+        provider.session,
+        EPOCH,
+      );
+      const saved = await capture;
+      await capture.settled;
+      return saved;
+    };
+    expect(await save()).toBe(true);
+    const after = await readLease(db, fixture.workspaceId, fixture.sandboxGroupId);
+    expect(after!.archiveGeneration).toBe(after!.workspaceGeneration - 1);
+    expect(detached).toBe(true);
+    await idleFor(fixture, 16);
+    expect(await save()).toBe(true);
+    expect(await readLease(db, fixture.workspaceId, fixture.sandboxGroupId)).toMatchObject({
+      archiveComplete: true,
+      untrackedWriterSince: null,
+    });
+  });
+
+  test("tar never runs around a viewer, command, sibling turn or direct holder, even after discovery", async () => {
+    for (const kind of ["viewer", "command", "turn", "direct"] as const) {
+      const fixture = await heldBoxFixture({
+        heldBy: kind === "command" ? "command" : "interaction",
+        persistence: "tar",
+      });
+      const provider = modalProvider(undefined, "tar");
+      await addHolder(holderScope(fixture), kind === "command" ? "interaction" : kind);
+      const rows = await listIdleCheckpointCandidates(db, { limit: 100, intervalMs: INTERVAL_MS });
+      expect(
+        rows.map((row) => row.sandboxGroupId),
+        kind,
+      ).not.toContain(fixture.sandboxGroupId);
+      expect((await checkpointNow(fixture, provider)).status, kind).toBe("skipped");
+      expect(provider.snapshots(), kind).toBe(0);
+    }
+  }, 120_000);
+
   test("a box held by an awaited background command is checkpointed by the reaper", async () => {
     const fixture = await heldBoxFixture();
     const provider = modalProvider();

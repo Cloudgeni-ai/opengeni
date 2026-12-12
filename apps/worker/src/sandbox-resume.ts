@@ -817,8 +817,8 @@ export type WarmWorkspaceSnapshotPromise = Promise<boolean> & {
 /** Who owns a warm checkpoint: the exact turn attempt holding the box, or
  * (`idleCheckpoint`) the reaper checkpointing a box that no turn holds and
  * viewers, interactions or running background commands keep warm. The idle
- * owner is fenced by its exact capture claim alone and is limited to
- * point-in-time Modal captures. */
+ * owner is fenced by its exact capture claim alone. Modal tar allows only
+ * interactions, not the full native snapshot writer set. */
 export type WarmWorkspaceSnapshotOwner = {
   accountId: string;
   workspaceId: string;
@@ -988,9 +988,8 @@ async function persistWarmWorkspaceSnapshot(
     const nativeModalPersistence =
       workspacePersistence === "snapshot_filesystem" ||
       workspacePersistence === "snapshot_directory";
-    if (!turnOwner && !nativeModalPersistence) {
-      // Only a paused-box image may run around the commands keeping an idle
-      // box warm; a file-by-file read of the running box could tear.
+    const modalTarCapture = lease.backend === "modal" && workspacePersistence === "tar";
+    if (!turnOwner && !nativeModalPersistence && !modalTarCapture) {
       reportSkipped(lease.backend, "capture_policy");
       return false;
     }
@@ -1016,6 +1015,7 @@ async function persistWarmWorkspaceSnapshot(
       // Modal pauses the box for a native snapshot, so the image is one
       // instant even while background commands run.
       pointInTimeCapture: nativeModalPersistence,
+      modalTarCapture,
       ...(captureLiveness !== "warm"
         ? {}
         : turnOwner

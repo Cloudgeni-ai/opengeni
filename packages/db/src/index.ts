@@ -65457,6 +65457,26 @@ export const COMMAND_CONTAINMENT_TURN_STARTING_UPDATE_KINDS = (() => {
   };
 })();
 
+function leaseCaptureState(resumeState: unknown) {
+  const outer: Record<string, unknown> =
+    resumeState && typeof resumeState === "object" ? (resumeState as Record<string, unknown>) : {};
+  const session =
+    outer.sessionState && typeof outer.sessionState === "object"
+      ? (outer.sessionState as Record<string, unknown>)
+      : outer;
+  const provider =
+    session.providerState && typeof session.providerState === "object"
+      ? (session.providerState as Record<string, unknown>)
+      : null;
+  return { provider, persistence: provider?.workspacePersistence ?? session.workspacePersistence };
+}
+
+/** Explicit opt-in on the persisted lease, never inferred from a missing mode.
+ * Mirrors the inventory's provider-state precedence. */
+export function leaseUsesModalTar(backend: string, resumeState: unknown): boolean {
+  return backend === "modal" && leaseCaptureState(resumeState).persistence === "tar";
+}
+
 /** Whether a lease's drain capture images the box at one instant: a Modal
  * native filesystem/directory snapshot of the paused box, or a Docker host
  * workspace read after the drain stopped the exact container (possible only
@@ -65467,22 +65487,12 @@ export const COMMAND_CONTAINMENT_TURN_STARTING_UPDATE_KINDS = (() => {
  * containment may treat the orphan as non-blocking only then; otherwise its
  * drain could never capture and the box would stay fenced until it died. */
 function leaseDrainCaptureIsPointInTime(backend: string, resumeState: unknown): boolean {
-  if ((backend !== "modal" && backend !== "docker") || !resumeState) return false;
-  if (typeof resumeState !== "object") return false;
-  const sessionState = (resumeState as { sessionState?: unknown }).sessionState;
-  const session =
-    sessionState && typeof sessionState === "object"
-      ? (sessionState as Record<string, unknown>)
-      : (resumeState as Record<string, unknown>);
-  const providerState =
-    session.providerState && typeof session.providerState === "object"
-      ? (session.providerState as Record<string, unknown>)
-      : null;
+  if (backend !== "modal" && backend !== "docker") return false;
+  const { provider, persistence } = leaseCaptureState(resumeState);
   if (backend === "docker") {
-    const receipt = providerState?.opengeniDockerWorkspaceOwnership;
+    const receipt = provider?.opengeniDockerWorkspaceOwnership;
     return Boolean(receipt && typeof receipt === "object" && !Array.isArray(receipt));
   }
-  const persistence = providerState?.workspacePersistence ?? session.workspacePersistence;
   return persistence === "snapshot_filesystem" || persistence === "snapshot_directory";
 }
 
@@ -70818,7 +70828,7 @@ function concurrentCommandAdmission(
   )`;
 }
 
-/** True when this exact capture claim ran around active background commands
+/** True when this exact capture claim ran around commands or attached writers
  * (recorded at claim time, see `claimWorkspaceArchiveCapture`). Its snapshot is
  * a real recovery point but may predate their later writes: the warm
  * publication records it one generation behind the workspace, so later
@@ -71247,6 +71257,9 @@ export async function claimWorkspaceArchiveCapture(
      * request. Tar-style captures read files one by one from a
      * running box and keep both as blockers. */
     pointInTimeCapture?: boolean;
+    /** The live Modal session uses tar. With a matching locked lease a warm
+     * recovery point may run around interactions only, never other writers. */
+    modalTarCapture?: boolean;
     /** Draining only: the caller deletes a compute sandbox whose group ended
      * without capturing it (`persistDrainSnapshot`'s `groupEndDiscard`). While
      * this lease's group end still stands and no real rotation claimed it,
@@ -71265,13 +71278,9 @@ export async function claimWorkspaceArchiveCapture(
      * no active retained process, are captured around exactly like the
      * mandatory pre-deadline save instead of pinning the box until then. */
     abandonedSetupCaptureAfterMs?: number;
-    /** Warm point-in-time checkpoint of a box no turn holds, kept warm by
-     * viewers, browser/computer interactions or active background commands
-     * (supervised or not) (e.g. while the session waits for one or for input). Requires
-     * `pointInTimeCapture` and no `warmAttempt`: with no turn attempt to fence,
-     * no other holder may be on the box, at least one of those must be (a box
-     * no holder keeps warm belongs to the idle drain), and every other open
-     * request still blocks. */
+    /** No turn holds this box. A native snapshot permits viewers, interactions
+     * and active commands. Modal tar permits only interactions. A box held by
+     * nobody belongs to the idle drain. */
     idleCheckpoint?: boolean;
   },
 ): Promise<ClaimWorkspaceArchiveCaptureResult> {
@@ -71310,9 +71319,9 @@ export async function claimWorkspaceArchiveCapture(
     idleCheckpoint &&
     (input.liveness !== "warm" ||
       input.warmAttempt !== undefined ||
-      input.pointInTimeCapture !== true)
+      (input.pointInTimeCapture !== true && input.modalTarCapture !== true))
   ) {
-    throw new Error("Idle workspace checkpoint must be a warm point-in-time capture");
+    throw new Error("Idle workspace checkpoint requires a supported warm capture");
   }
   if ((input.liveness === "warm") !== (input.warmAttempt !== undefined || idleCheckpoint)) {
     throw new Error("Warm workspace archive capture requires its exact turn attempt");
@@ -71449,6 +71458,17 @@ export async function claimWorkspaceArchiveCapture(
       // condition under which the snapshot may miss later writes.
       const aroundCommands =
         (input.warmAttempt !== undefined || idleCheckpoint) && input.pointInTimeCapture === true;
+      // A browser can keep the box warm for its entire lifetime. A verified
+      // tar read is a useful recovery point, not a paused image: leave every
+      // command, viewer and admission gate below intact, including orphans.
+      const aroundInteractionsOnly =
+        input.liveness === "warm" &&
+        !aroundCommands &&
+        input.modalTarCapture === true &&
+        leaseUsesModalTar(row.backend, row.resume_state);
+      if (idleCheckpoint && !aroundCommands && !aroundInteractionsOnly) {
+        return { status: "lease_fenced" as const };
+      }
       // A supervised command allows only a warm point-in-time capture that
       // runs around it on its own box: such a claim is always marked
       // concurrent below (the command is a concurrent process), publishes one
@@ -71484,9 +71504,11 @@ export async function claimWorkspaceArchiveCapture(
           ? await scopedDb.execute<{
               total: number;
               exact: number;
+              interactions: number;
             }>(sql`
             select
               count(*)::integer as total,
+              count(*) filter (where kind = 'interaction')::integer as interactions,
               count(*) filter (
                 where kind = 'turn'
                   and holder_id = ${input.warmAttempt?.holderId ?? null}
@@ -71502,8 +71524,9 @@ export async function claimWorkspaceArchiveCapture(
           : await scopedDb.execute<{
               total: number;
               exact: number;
+              interactions: number;
             }>(sql`
-            select count(*)::integer as total, 0::integer as exact
+            select count(*)::integer as total, 0::integer as exact, 0::integer as interactions
             from sandbox_lease_holders
             where lease_id = ${row.id}
               and not (kind = 'process' and exists (
@@ -71528,10 +71551,15 @@ export async function claimWorkspaceArchiveCapture(
       // leaves completes it. Waiting for them instead starved checkpoints for as
       // long as a tab stayed open or a command ran. See
       // `concurrentLeaseProcess` for the torn-file trade-off. An idle
-      // checkpoint has no owner holder of its own. Tar-style and drain captures
-      // keep requiring every holder gone.
+      // checkpoint has no owner holder of its own. Count actual interaction
+      // rows, not refcount: a stale counter is not an idle checkpoint owner.
+      const counts = holderCounts[0];
+      const interactions = aroundInteractionsOnly ? (counts?.interactions ?? 0) : 0;
       const expectedHolderCount = input.warmAttempt ? 1 : 0;
-      if ((holderCounts[0]?.total ?? 0) !== expectedHolderCount) {
+      if (
+        (counts?.total ?? 0) !== expectedHolderCount + interactions ||
+        (idleCheckpoint && aroundInteractionsOnly && interactions === 0)
+      ) {
         return { status: "holder_in_progress" as const };
       }
       const forcedAdmissionIds = row.deadline_forced_admission_ids ?? [];
@@ -71744,7 +71772,7 @@ export async function claimWorkspaceArchiveCapture(
             (${input.captureTimeoutMs}::bigint * interval '1 millisecond'),
           archive_capture_published_at = null,
           archive_capture_concurrent_capture_id = ${
-            concurrentCommands?.present === true ? input.captureId : null
+            concurrentCommands?.present === true || interactions > 0 ? input.captureId : null
           }::uuid,
           updated_at = now()
         where id = ${row.id}

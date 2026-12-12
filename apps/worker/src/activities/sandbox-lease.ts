@@ -50,6 +50,7 @@ import {
   listColdSandboxesOfArchivedChats,
   computeSandboxOfEnrollment,
   leaseMayHaveUntrackedWriters,
+  leaseUsesModalTar,
   releaseWorkspaceArchiveCapture,
   revokeSandboxEnrollment,
   listStaleComputeSandboxEnrollments,
@@ -1169,10 +1170,9 @@ export function createSandboxLeaseActivities(
   }
 
   /** Checkpoint one warm box between turns. Reuses the turn's warm checkpoint
-   * path with an idle owner: the exact capture claim requires that only
-   * viewers, interactions and active background commands hold the
-   * box and that no other request is open, then the native Modal snapshot runs
-   * around them and is published one generation behind the workspace. */
+   * path with an idle owner. The claim checks the remaining holders under
+   * lock: only interactions for tar, also viewers and active commands for
+   * native Modal snapshots. Publish one generation behind the workspace. */
   async function checkpointIdleSandboxLease(
     input: SandboxIdleCheckpointActivityInput,
   ): Promise<SandboxIdleCheckpointActivityResult> {
@@ -1221,7 +1221,10 @@ export function createSandboxLeaseActivities(
         expectedInstanceId: target.instanceId,
       });
       if (!stamped) return skipped("lease_fenced");
-      if (!providerWorkspaceCaptureIsPointInTime(lease.backend, lease.resumeState)) {
+      if (
+        !providerWorkspaceCaptureIsPointInTime(lease.backend, lease.resumeState) &&
+        !leaseUsesModalTar(lease.backend, lease.resumeState)
+      ) {
         return skipped("capture_policy");
       }
       if (lease.archiveComplete && !leaseMayHaveUntrackedWriters(lease)) return skipped("clean");
