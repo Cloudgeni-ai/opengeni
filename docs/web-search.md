@@ -178,6 +178,10 @@ one or more U+E202-separated references such as `turn0search3` or
 `turn2view0`, then U+E201. The responses carry nothing that maps a reference
 to a page: the message has no URL annotations and the search calls hold only
 their queries. Shown as written, a reader sees `citeturn0search3`.
+A handle sometimes never closes (`cite` and empty separators, then a line
+break). A handle never holds a space or line break, so an unclosed one ends at
+the next one, which stays, and the paragraph after it shows at once; a closing
+delimiter that comes later is stray and removed alone.
 
 Hosted web search also tags the pages it returns with `utm_source=openai` (or
 a ChatGPT value), sometimes with `_t_q`, the query that found the page, and

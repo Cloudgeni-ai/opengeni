@@ -45,9 +45,14 @@ const HANDLE = Buffer.from(
   "hex",
 ).toString("utf8");
 const GROUPED = "\uE200cite\uE202turn3search1\uE202turn3view0\uE201";
-const ANSWER = `The permit is required from 1 July. ${HANDLE}\n\nApply before the work starts: [form](https://www.example.org/permits/apply?lang=en&utm_source=openai). ${GROUPED} That is all.`;
+/**
+ * A handle the model never closed, ended by the paragraph break after it; a
+ * stray closing delimiter comes later, after a complete handle.
+ */
+const UNCLOSED = "\uE200cite\uE202\uE202";
+const ANSWER = `The permit is required from 1 July. ${HANDLE}\n\nApply before the work starts: [form](https://www.example.org/permits/apply?lang=en&utm_source=openai). ${GROUPED} That is all. ${UNCLOSED}\n\nAsk again ${HANDLE} any time.\uE201`;
 const CLEAN =
-  "The permit is required from 1 July.\n\nApply before the work starts: [form](https://www.example.org/permits/apply?lang=en). That is all.";
+  "The permit is required from 1 July.\n\nApply before the work starts: [form](https://www.example.org/permits/apply?lang=en). That is all.\n\nAsk again any time.";
 
 /** Streams one answer in small fragments that split both handles and the link. */
 class StreamingAnswerModel implements Model {

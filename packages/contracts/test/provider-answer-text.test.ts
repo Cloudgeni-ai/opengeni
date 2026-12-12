@@ -18,9 +18,14 @@ const GROUPED = "\uE200cite\uE202turn3search1\uE202turn3view0\uE201";
 /** A source link as the hosted search returns it. */
 const LINK = "https://www.example.org/permits/apply?lang=en&utm_source=openai";
 
-const ANSWER = `It applies from 1 July. ${HANDLE}\n\nApply here: [permits](${LINK}). ${GROUPED} Done.`;
+/**
+ * A handle the model never closed, ended by the paragraph break after it; a
+ * stray closing delimiter comes later, after a complete handle.
+ */
+const UNCLOSED = "\uE200cite\uE202\uE202";
+const ANSWER = `It applies from 1 July. ${HANDLE}\n\nApply here: [permits](${LINK}). ${GROUPED} Done. ${UNCLOSED}\n\nPlease cite the form ${GROUPED} today.\uE201`;
 const CLEAN =
-  "It applies from 1 July.\n\nApply here: [permits](https://www.example.org/permits/apply?lang=en). Done.";
+  "It applies from 1 July.\n\nApply here: [permits](https://www.example.org/permits/apply?lang=en). Done.\n\nPlease cite the form today.";
 
 describe("withoutProviderAnswerMarkup", () => {
   test("removes citation handles and the search's link tracking, nothing else", () => {

@@ -11422,7 +11422,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     });
   });
 
-  test("posts Markdown results in Slack formatting and keeps the stored events exact", async () => {
+  test("posts Markdown results in Slack formatting and stores the Markdown exact apart from provider markup", async () => {
     if (!available) return;
     const value = await fixture();
     await postEvent(value.app, {
@@ -11444,6 +11444,19 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     const output = [
       "## Deploy check",
       "**Healthy** in every region. \ue200cite\ue202turn1search0\ue201",
+      "See [status](https://status.example.com/eu?region=north&utm_source=openai). \ue200cite\ue202\ue202",
+      "- Error rate is flat",
+      "",
+      "```bash",
+      "echo **kept** [as](https://written.example)",
+      "```",
+    ].join("\n");
+    // What the session stores: the model's Markdown byte for byte, without
+    // only the web-search citation handles and the search's link tracking.
+    const storedOutput = [
+      "## Deploy check",
+      "**Healthy** in every region.",
+      "See [status](https://status.example.com/eu?region=north).",
       "- Error rate is flat",
       "",
       "```bash",
@@ -11465,6 +11478,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       [
         "*Deploy check*",
         "*Healthy* in every region.",
+        "See <https://status.example.com/eu?region=north|status>.",
         "• Error rate is flat",
         "",
         "```",
@@ -11472,7 +11486,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
         "```",
       ].join("\n"),
     ]);
-    // Formatting happens at the Slack sink only: the session keeps the exact
+    // Formatting happens at the Slack sink only: the session keeps the
     // Markdown the model wrote, which is what the console renders.
     const stored = await shared!.admin<{ type: string; text: string }[]>`
       select type, coalesce(payload ->> 'text', payload ->> 'output') as text
@@ -11482,7 +11496,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       order by sequence`;
     expect(stored).toEqual([
       { type: "agent.message.completed", text: progress },
-      { type: "turn.completed", text: output },
+      { type: "turn.completed", text: storedOutput },
     ]);
     expect((await interactions(value.owner.workspaceId))[0]).toMatchObject({
       terminal_delivery_state: "completed",
@@ -11705,14 +11719,30 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     const [route] = await interactions(value.owner.workspaceId);
     const output =
       "**Rule 4-1** applies ([example.com](https://example.com/rules/4-1?_t_q=which+rule&utm_source=openai)).";
+    const storedNow = "**Rule 4-1** applies ([example.com](https://example.com/rules/4-1)).";
     const formatted = slackMrkdwnFromMarkdown(output);
     const earlier = slackMrkdwnKeepingProviderTracking(output);
     expect(formatted).toBe("*Rule 4-1* applies (<https://example.com/rules/4-1|example.com>).");
     expect(new Set([output, formatted, earlier]).size).toBe(3);
+    // A current release stores the answer without the tracking and posts the
+    // same formatting, so only an answer an earlier release stored raw can
+    // have an operation bound to the tracked bytes.
+    expect(slackMrkdwnFromMarkdown(storedNow)).toBe(formatted);
+    expect(slackMrkdwnKeepingProviderTracking(storedNow)).toBe(formatted);
     value.slack.failuresByText.set("applies", { status: 429, retryAfterSeconds: 30 });
     await appendSessionEvents(client.db, value.owner.workspaceId, route!.session_id, [
       { type: "turn.completed", payload: { output } },
     ]);
+    const storedOutput = () => shared!.admin<{ output: string }[]>`
+      select payload ->> 'output' as output from session_events
+      where session_id = ${route!.session_id} and type = 'turn.completed'`;
+    expect(await storedOutput()).toEqual([{ output: storedNow }]);
+    // The answer as the earlier release stored it, before stored answers lost
+    // the search's tracking: the raw bytes the model wrote.
+    await shared!.admin`
+      update session_events set payload = jsonb_set(payload, '{output}', to_jsonb(${output}::text))
+      where session_id = ${route!.session_id} and type = 'turn.completed'`;
+    expect(await storedOutput()).toEqual([{ output }]);
     expect(await drainSlackInteractionsOnce(value.deps)).toBe(true);
     const attempted = value.slack.postAttempts.at(-1)!;
     expect(attempted.text).toBe(formatted);
