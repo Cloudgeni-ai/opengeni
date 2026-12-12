@@ -1856,14 +1856,16 @@ async fn a_hand_off_during_an_adopts_removal_is_told_to_try_again() {
     assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
     assert_eq!(two.run(sandbox, &["get"]).await, ["moved"]);
 
-    let adopting = tokio::spawn({
-        let owned = two.handle.owned(OwnerEpoch(3));
-        async move {
-            owned
-                .adopt(sandbox, config(NEVER), OwnerEpoch(3), false)
-                .await
-        }
-    });
+    // A request that beats the adopt is correctly told NotFound: this
+    // host has never held ownership 3. Send the adopt on the first poll
+    // rather than racing the hand-offs against a spawned task's start.
+    assert_eq!(
+        code(&hand_off(&two, sandbox, 3).await),
+        Some(ErrorCode::NotFound)
+    );
+    let owned = two.handle.owned(OwnerEpoch(3));
+    let mut adopting = std::pin::pin!(owned.adopt(sandbox, config(NEVER), OwnerEpoch(3), false));
+    assert!(futures::poll!(&mut adopting).is_pending());
     // Until the adopt is let claim the store's copy, it is still under
     // way: the earlier copy's removal, then the claim.
     // One under the ownership being replaced is stale; one under the new
@@ -1881,9 +1883,9 @@ async fn a_hand_off_during_an_adopts_removal_is_told_to_try_again() {
         );
         sleep(Duration::from_millis(200)).await;
     }
-    assert!(!adopting.is_finished());
+    assert!(futures::poll!(&mut adopting).is_pending());
     claims.add_permits(1);
-    adopting.await.unwrap().unwrap();
+    adopting.await.unwrap();
     let adopted = two.current(sandbox).await;
     assert_eq!(adopted.owner_epoch, 3);
     assert_eq!(two.run(sandbox, &["get"]).await, ["moved"]);
