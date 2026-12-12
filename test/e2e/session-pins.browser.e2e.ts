@@ -3965,12 +3965,13 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       },
       { apiUrl: apiBaseUrl, ws: workspaceId },
     );
+    const agentId = agent.id ?? agent.agent!.id;
     const target = await createSessionThroughApi(
       page,
       apiBaseUrl,
       workspaceId,
       `Subscription agent chat ${"long title ".repeat(8)}`.slice(0, 120),
-      { agentId: agent.id ?? agent.agent!.id },
+      { agentId },
     );
     // The harness catalog lists no subscription models: move the chat to a
     // ChatGPT subscription model in place.
@@ -3981,31 +3982,44 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     });
     const account = header.locator("[data-session-header-account] button");
     await account.waitFor();
-    for (const width of [320, 375]) {
-      await page.setViewportSize({ width, height: 740 });
-      await expectNoPageOverflow(page);
-      for (const control of [
-        header.locator("[data-session-visibility]"),
-        header.getByRole("link", { name: "Open Release manager" }),
-        account,
-        header.getByRole("button", { name: /^(Open|Hide) workspace$/ }),
-        header.getByRole("button", { name: "More session actions" }),
-      ]) {
-        // Its whole 44px target is its own: nothing beside it covers any side.
-        const box = await control.boundingBox();
-        expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
-        await expectTouchTarget(control as ReturnType<Page["getByRole"]>);
-        const own = await control.evaluate((element) => {
-          const rect = element.getBoundingClientRect();
-          const y = rect.top + rect.height / 2;
-          return [rect.left + 2, rect.left + rect.width / 2, rect.right - 2].every((x) => {
-            const hit = document.elementFromPoint(x, y);
-            return hit !== null && element.contains(hit);
+    const expectWholeTargets = async (agentControl: ReturnType<Page["getByRole"]>) => {
+      for (const width of [320, 375]) {
+        await page.setViewportSize({ width, height: 740 });
+        await expectNoPageOverflow(page);
+        for (const control of [
+          header.locator("[data-session-visibility]"),
+          agentControl,
+          account,
+          header.getByRole("button", { name: /^(Open|Hide) workspace$/ }),
+          header.getByRole("button", { name: "More session actions" }),
+        ]) {
+          // Its whole 44px target is its own: nothing beside it covers any side.
+          const box = await control.boundingBox();
+          expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+          await expectTouchTarget(control as ReturnType<Page["getByRole"]>);
+          const own = await control.evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            const y = rect.top + rect.height / 2;
+            return [rect.left + 2, rect.left + rect.width / 2, rect.right - 2].every((x) => {
+              const hit = document.elementFromPoint(x, y);
+              return hit !== null && element.contains(hit);
+            });
           });
-        });
-        expect(own).toBe(true);
+          expect(own).toBe(true);
+        }
       }
-    }
+    };
+    await expectWholeTargets(header.getByRole("link", { name: "Open Release manager" }));
+    // An agent that can't be read keeps its place, and its target, too.
+    await context.route(new RegExp(`/agents/${agentId}(\\?.*)?$`), (route) =>
+      route.fulfill({ status: 404, json: { message: "not found" } }),
+    );
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.reload();
+    await account.waitFor();
+    const unavailable = header.locator("[data-session-agent-unavailable]");
+    await unavailable.waitFor();
+    await expectWholeTargets(unavailable as unknown as ReturnType<Page["getByRole"]>);
     expect(browserPageErrors.get(context)).toEqual([]);
     await context.close();
   }, 90_000);

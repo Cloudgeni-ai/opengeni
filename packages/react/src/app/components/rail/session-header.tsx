@@ -478,9 +478,10 @@ export function SessionHeader({
               // the title, both items and the panel button in one row.
               // An agent chat on a subscription has one more control at the
               // top right, so on a phone its title may give way further:
-              // every control keeps its whole touch target.
+              // every control keeps its whole touch target, whether the
+              // agent's place shows the agent, its loading or "unavailable".
               calm &&
-                (agent && isSubscriptionRail
+                ((agent || agentRef) && isSubscriptionRail
                   ? "min-w-4 shrink-[100] sm:min-w-20"
                   : "min-w-16 shrink-[100] sm:min-w-20"),
               rename.editing && "flex-1",
