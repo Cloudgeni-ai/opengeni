@@ -24,6 +24,37 @@ fn template(shape: Shape) -> Template {
 }
 
 #[test]
+fn a_template_retry_does_not_pin_the_image_for_disk_relief() {
+    let image = ImageId([7; 32]);
+    let small = Shape {
+        image: Some(image),
+        ..shape(1, 512)
+    };
+    let large = Shape { vcpus: 2, ..small };
+    let mut pool = Pool::new([]);
+    let now = Instant::now();
+    assert!(pool.want(small, now));
+    assert!(pool.images().contains(&image));
+    pool.put_off(small, now);
+    assert!(pool.images().is_empty());
+    assert!(!pool.want(small, now), "the retry delay still applies");
+
+    assert!(pool.want(large, now));
+    pool.built(large, Err("build failed".into()), now);
+    assert!(pool.images().is_empty());
+
+    let retry = now + RETRY_AFTER;
+    assert!(pool.want(small, retry));
+    assert!(pool.want(large, retry));
+    pool.put_off(large, retry);
+    assert!(pool.images().contains(&image), "another build needs it");
+    pool.built(small, Ok(template(small)), retry);
+    assert!(pool.images().contains(&image), "a ready template needs it");
+    assert!(pool.retire(small).is_some());
+    assert!(pool.images().is_empty());
+}
+
+#[test]
 fn kept_shapes_parse_with_an_optional_ready_count() {
     let keep: Keep = "1x512:16".parse().unwrap();
     assert_eq!((keep.shape, keep.ready), (shape(1, 512), 16));
