@@ -346,6 +346,19 @@ describe("session Codex realtime broker", () => {
     expect(captured?.instructions).toContain(
       "Do not claim that you cannot perform an action or lack access to tools",
     );
+    // A request that seems to reach outside the conversation is still passed
+    // on, never refused aloud while the backend does it.
+    expect(captured?.instructions).toContain(
+      "even when a request seems to reach beyond this conversation, such as passing feedback to the developers.",
+    );
+    expect(captured?.instructions).toContain(
+      "Never say you can't do something you pass on; you may say you are passing it on.",
+    );
+    // A transcript that turns the agent's name into a similar one still
+    // addresses the agent.
+    expect(captured?.instructions).toContain(
+      "When the user addresses you by a name that sounds like yours, they mean you: just answer, and never correct their pronunciation or the transcript.",
+    );
     expect(captured?.instructions).toContain(
       "queued_for_execution means it is waiting behind existing work",
     );
