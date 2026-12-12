@@ -229,9 +229,14 @@ an identical served archive counts as the write (`WRITE_PRESENT`), a different
 archive or a moved stable tag fails. A version conflict on a resend while npm does
 not serve the version yet also counts as `WRITE_PRESENT`; `confirm` still requires
 every version served with this archive's integrity, canary tag and provenance.
-A conflict on the first write, a definitive refusal (401/403, `EUSAGE`, a failed
-trust root) or exhausted resends stop with the write unknown. Each failed attempt
-records `WRITE_UNKNOWN` with its attempt and sanitized diagnostic, and each resend
+A resend starts only if it can finish within 15 minutes of the start of the write
+phase, so the 30-minute `publish` job is not cut off mid-write. A conflict on the first write
+(even when npm serves an identical copy), a definitive refusal (400-404,
+`ENEEDAUTH`, `EOTP`, `EUSAGE`, `EPRIVATE`, `EUNSCOPED`, `EBADSEMVER`,
+`EPACKAGEEXTENSIONS`, `EAUTHIP`, a failed trust root), an npm answer without
+confirmed provenance, or exhausted resends stop with the write unknown. Each failed
+attempt records `WRITE_UNKNOWN` with its attempt and sanitized diagnostic and prints
+one line with the package, attempt and diagnostic; each resend records
 `WRITE_RETRY`. A cohort with resent writes is not eligible for receipt-only
 reconciliation. Bounded safe
 receipts survive ordinary workflow failure, retained per attempt as
