@@ -9,9 +9,9 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { migrate } from "../src/migrate";
 
-// 1994 adds columns to the day rollup scopes and attribute sets, which needs
+// 1996 adds columns to the day rollup scopes and attribute sets, which needs
 // ACCESS EXCLUSIVE. Every Spend read holds ACCESS SHARE on the scopes while
-// it runs, so 1994 takes that lock in its retried, bounded attempts and
+// it runs, so 1996 takes that lock in its retried, bounded attempts and
 // waits a read out instead of failing the release on one lock timeout.
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
@@ -33,12 +33,12 @@ async function linkThrough(last: number) {
 }
 
 beforeAll(async () => {
-  owned = await acquireOwnerMigratedTestDatabase("migration-1994-spend-scale-locks");
+  owned = await acquireOwnerMigratedTestDatabase("migration-1996-spend-scale-locks");
   if (!owned) {
     if (requireRealDatabase) throw new Error("PostgreSQL fixture is unavailable");
     return;
   }
-  directory = await mkdtemp(join(tmpdir(), "og-migration-1994-"));
+  directory = await mkdtemp(join(tmpdir(), "og-migration-1996-"));
   shippedFiles = (await readdir(SHIPPED)).filter((file) => file.endsWith(".sql")).sort();
   ours = shippedFiles.findIndex((file) => file.endsWith("_insights_usage_spend_scale.sql"));
   if (ours < 0) throw new Error("the spend scale migration is missing");
@@ -51,7 +51,7 @@ afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 }, 120_000);
 
-test("1994 waits out a Spend read in flight", async () => {
+test("1996 waits out a Spend read in flight", async () => {
   if (!owned) return;
   const admin = owned.admin;
   let release!: () => void;
@@ -76,7 +76,7 @@ test("1994 waits out a Spend read in flight", async () => {
     () => null,
     (error: unknown) => String(error),
   );
-  // Past several of 1994's 300 ms lock attempts: it has to wait them out.
+  // Past several of 1996's 300 ms lock attempts: it has to wait them out.
   await Bun.sleep(1_500);
   release();
   await reader;
