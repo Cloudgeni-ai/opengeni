@@ -44,6 +44,22 @@ export function accountFetch<F extends Fetch>(
 /** How often a 401 may start a new check of the account, at most. */
 export const RECHECK_EVERY_MS = 10_000;
 
+/**
+ * What a failed check of the account does. A 401 is the server refusing the
+ * very token checked, so it signs the account out even when a newer check has
+ * begun since (else, on a slow network, re-checks that keep superseding each
+ * other would never sign it out), as long as that token is still the one in
+ * use. Any other failure is retried, by the latest check only.
+ */
+export function afterFailedCheck(failure: {
+  unauthorized: boolean;
+  latest: boolean;
+  tokenInUse: boolean;
+}): "signOut" | "retry" | "ignore" {
+  if (failure.unauthorized) return failure.tokenInUse ? "signOut" : "ignore";
+  return failure.latest ? "retry" : "ignore";
+}
+
 export interface RecheckTimers {
   now(): number;
   setTimeout(run: () => void, ms: number): unknown;

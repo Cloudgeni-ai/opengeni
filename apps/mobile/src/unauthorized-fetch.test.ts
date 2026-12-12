@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   RECHECK_EVERY_MS,
   accountFetch,
+  afterFailedCheck,
   listenForUnauthorized,
   noteUnauthorized,
   unauthorizedRechecks,
@@ -99,4 +100,16 @@ test("an account check answered 401 after the throttle starts no new check", asy
   timers.advance(RECHECK_EVERY_MS * 3);
   expect(rechecks).toBe(1);
   stop();
+});
+
+test("a check answered 401 after a newer check began still signs out its token's account", () => {
+  // Re-checks every 10 s on a slow network: each one supersedes the last
+  // before it answers, so the superseded one's 401 has to count.
+  expect(afterFailedCheck({ unauthorized: true, latest: false, tokenInUse: true })).toBe("signOut");
+  expect(afterFailedCheck({ unauthorized: true, latest: true, tokenInUse: true })).toBe("signOut");
+  // Signed in again (a new token) or switched away since: nothing to do.
+  expect(afterFailedCheck({ unauthorized: true, latest: false, tokenInUse: false })).toBe("ignore");
+  // Other failures are retried by the latest check alone.
+  expect(afterFailedCheck({ unauthorized: false, latest: true, tokenInUse: true })).toBe("retry");
+  expect(afterFailedCheck({ unauthorized: false, latest: false, tokenInUse: true })).toBe("ignore");
 });

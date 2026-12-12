@@ -46,7 +46,12 @@ import {
   writeAccountToken,
 } from "@/account-store";
 import { planAccountPick, wayBackWhenLeaving } from "@/account-switching";
-import { accountFetch, listenForUnauthorized, unauthorizedRechecks } from "@/unauthorized-fetch";
+import {
+  accountFetch,
+  afterFailedCheck,
+  listenForUnauthorized,
+  unauthorizedRechecks,
+} from "@/unauthorized-fetch";
 import { noteAiConsentRefused, watchAiConsentRefusals } from "@/ai-consent-gate";
 import { openLinkFromApp } from "@/app-link-registry";
 import { recordingRequests } from "@/feedback/recent-errors";
@@ -338,6 +343,15 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   // Refreshes overlap (foreground, pull to refresh, opening the switcher); only
   // the latest one may apply, so a slow older answer never brings back a stale list.
   const reloadGeneration = useRef(0);
+  // The token in use, as of the last commit: a check's late 401 signs its
+  // account out only while the token it checked is still this one.
+  const tokenInUse = useRef<{ accountId: string | null; token: string | null }>({
+    accountId: null,
+    token: null,
+  });
+  useEffect(() => {
+    tokenInUse.current = { accountId, token: activeToken };
+  }, [accountId, activeToken]);
   const models = useMemo(() => config?.models ?? [], [config]);
 
   const reload = useCallback(async () => {
@@ -370,10 +384,15 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }
       retries.current = 0;
     } catch (caught) {
-      if (generation !== reloadGeneration.current) return;
-      if (unauthorized(caught)) {
+      const next = afterFailedCheck({
+        unauthorized: unauthorized(caught),
+        latest: generation === reloadGeneration.current,
+        tokenInUse:
+          tokenInUse.current.accountId === accountId && tokenInUse.current.token === activeToken,
+      });
+      if (next === "signOut") {
         updateAccount(accountId, { signedOut: true });
-      } else {
+      } else if (next === "retry") {
         // A deployment that is briefly unreachable comes back on its own:
         // retry with backoff instead of leaving the account empty.
         const delay = Math.min(30_000, 2_000 * 2 ** retries.current);
@@ -381,6 +400,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         if (retryTimer.current) clearTimeout(retryTimer.current);
         retryTimer.current = setTimeout(() => void reloadRef.current(), delay);
       }
+      if (generation !== reloadGeneration.current) return;
       setError(caught instanceof Error ? caught : new Error(String(caught)));
     }
   }, [accountId, activeToken, checkClient, updateAccount]);
