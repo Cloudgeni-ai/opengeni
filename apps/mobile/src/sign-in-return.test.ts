@@ -10,6 +10,7 @@ import {
   needsSignIn,
   noteRequestedLink,
   notificationAccount,
+  readsLaunchTap,
   reopensAfterSignIn,
   settleNotedRequest,
   settleRequested,
@@ -161,6 +162,10 @@ test("a saved sign-in that has expired keeps the link for the account's next sig
 });
 
 test("a tapped notification opens only in the account of the person it names", () => {
+  // A tap that launched the app is read once accounts load, signed out too.
+  expect(readsLaunchTap("loading")).toBe(false);
+  expect(readsLaunchTap("signedOut")).toBe(true);
+  expect(readsLaunchTap("ready")).toBe(true);
   // A and B both signed out, B selected: a tap for A shows A's sign-in.
   const accounts = [
     { ...A, signedOut: true },

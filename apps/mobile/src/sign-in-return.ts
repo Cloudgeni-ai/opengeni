@@ -169,6 +169,15 @@ export function notificationAccount(
 let requested: Requested | null = null;
 
 /**
+ * Whether the tap that launched the app can be read: once the saved accounts
+ * have loaded, signed out too, so a signed-out launch still shows the sign-in
+ * of the account the notification is for.
+ */
+export function readsLaunchTap(status: AccountStatus): boolean {
+  return status !== "loading";
+}
+
+/**
  * A tapped notification waiting for its account to switch in. It opens once
  * that account is in, as a tap for the account in use does (noted, so a saved
  * sign-in that turns out expired opens it again after signing back in). One

@@ -28,7 +28,12 @@ import {
   type FullScreenRings,
 } from "@opengeni/react-native";
 import { sharedCallAdapter } from "@/call";
-import { noteRequestedLink, notificationAccount, settleSwitchedTap } from "@/sign-in-return";
+import {
+  noteRequestedLink,
+  notificationAccount,
+  readsLaunchTap,
+  settleSwitchedTap,
+} from "@/sign-in-return";
 import {
   apnsEnvironment,
   pushRegistrationIsStale,
@@ -883,7 +888,7 @@ export function NotificationRouting() {
   }, [respond]);
 
   useEffect(() => {
-    if (launchResponseHandled || status !== "ready") return;
+    if (launchResponseHandled || !readsLaunchTap(status)) return;
     launchResponseHandled = true;
     void Notifications.getLastNotificationResponseAsync().then((response) => {
       if (response) respond(response);
