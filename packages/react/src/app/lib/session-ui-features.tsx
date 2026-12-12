@@ -41,8 +41,10 @@ export type SessionUiFeatures = Readonly<{
    */
   addCredits: boolean;
   /**
-   * The calm workbench: a chat header with only Share, the panel and "…"
-   * (no status; model, machine and Find in "…"), a session panel that opens
+   * The calm workbench: a chat header with who can see the chat (an icon)
+   * and its agent beside the title, and on the right only a subscription
+   * chat's account, Share, the panel and "…" (no status; machine and Find in
+   * "…"; the composer names the model), a session panel that opens
    * one tool at a time from a short list (with the chat's Details), and
    * chats side by side where the surface has room. Off: the header shows
    * the model, machine, Find and status, and the panel has a tab strip.

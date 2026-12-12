@@ -789,7 +789,7 @@ export function SessionTenancyControl({
                     : `Who can see it: ${stateLabel}. Session actions`
                 }
                 aria-busy={busy}
-                title={stateLabel}
+                title={busy ? "Updating" : stateLabel}
                 className="flex min-w-0 rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {stateChip}

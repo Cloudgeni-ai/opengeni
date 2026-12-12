@@ -11166,11 +11166,6 @@
       --og-component-line-height: var(--og-line-height-composer-wide);
     }
   }
-:where(.og-root).lg\:block,:where(.og-root) .lg\:block {
-    @media (width >= 64rem) {
-      display: block;
-    }
-  }
 :where(.og-root).lg\:flex,:where(.og-root) .lg\:flex {
     @media (width >= 64rem) {
       display: flex;
@@ -11975,6 +11970,11 @@
     @container computer-viewer (width >= 36rem) {
       border-left-style: var(--tw-border-style);
       border-left-width: 1px;
+    }
+  }
+:where(.og-root).\@min-\[40rem\]\/titlebar\:block,:where(.og-root) .\@min-\[40rem\]\/titlebar\:block {
+    @container titlebar (width >= 40rem) {
+      display: block;
     }
   }
 :where(.og-root).\@2xl\/history\:grid-cols-\[15rem_minmax\(0\,1fr\)\],:where(.og-root) .\@2xl\/history\:grid-cols-\[15rem_minmax\(0\,1fr\)\] {

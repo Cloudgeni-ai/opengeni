@@ -891,9 +891,45 @@ describe("the calm workbench header", () => {
           container.querySelector('[aria-label="Open workspace"]')!,
         ) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
-      // Visible at every width: a phone keeps the account control, the words come from lg.
+      // Visible at every width: a phone keeps the account control; the words
+      // show where the header itself has room.
       expect(account!.className).not.toContain("hidden");
-      expect(account!.querySelector(".lg\\:block")?.textContent).toContain("Opus 5.5");
+      expect(
+        account!.querySelector(String.raw`.\@min-\[40rem\]\/titlebar\:block`)?.textContent,
+      ).toContain("Opus 5.5");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("a Claude subscription chat without a catalog row still shows its account control", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      for (const model of ["claude/claude-opus-5-5", "codex/gpt-5.6-sol"]) {
+        await act(async () =>
+          root.render(
+            <SessionHeader
+              session={{ ...session, model }}
+              ancestors={[]}
+              connectionState="live"
+              status="idle"
+              keyAuthRequired={false}
+              onForgetAccessKey={() => undefined}
+              inspectorOpen={false}
+              onToggleInspector={() => undefined}
+              onRename={async () => null}
+              onPin={async () => null}
+              accountSlot={<button type="button" data-testid="account-control" />}
+            />,
+          ),
+        );
+        expect(
+          container.querySelector('[data-session-header-account] [data-testid="account-control"]'),
+        ).not.toBeNull();
+      }
     } finally {
       await act(async () => root.unmount());
       container.remove();

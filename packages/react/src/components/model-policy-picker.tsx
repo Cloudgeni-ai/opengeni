@@ -251,10 +251,9 @@ function SelectedModelMark(input: {
 }
 
 /**
- * The mark the picker's trigger shows for a model, for anything that names
- * the chosen model elsewhere (the chat header) so it looks the same.
+ * The mark the picker's trigger shows for a model.
  */
-export function ModelPolicyMark(input: {
+function ModelPolicyMark(input: {
   billingClass: PickerBillingClass;
   presentation?: ModelPolicyPickerGroupPresentation[PickerBillingClass] | undefined;
   model: Parameters<typeof ModelMark>[0]["model"];

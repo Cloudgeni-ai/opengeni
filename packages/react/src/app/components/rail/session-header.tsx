@@ -110,7 +110,7 @@ import {
 } from "../../../components/automations/automation-model";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "../../../ui/hover-card";
 import { useSessionStartup } from "../../../lib/session-startup";
-import { isCodexProductModel } from "../../lib/session-model";
+import { billingClassForMissingSelection } from "../../../model-picker-model";
 import {
   SESSION_TITLE_MAX_LENGTH,
   sessionDisplayTitle,
@@ -305,8 +305,10 @@ export function SessionHeader({
         ? "Waiting to start"
         : undefined;
   const modelId = lastStartedModel?.trim() || session.model;
-  const resolvedBilling: BillingClass =
-    billingClass ?? (isCodexProductModel(modelId) ? "codex_subscription" : "opengeni_credits");
+  // Without a catalog row (still loading, failed, or no longer listed) the
+  // model id says which rail it is on, including Claude and SuperGrok
+  // subscriptions, so their account control never goes missing.
+  const resolvedBilling: BillingClass = billingClass ?? billingClassForMissingSelection(modelId);
   const resolvedModel = modelLabel?.trim() || modelDisplayName(modelId);
   const displayEffort: IntelligenceEffort = lastStartedReasoningEffort ?? session.reasoningEffort;
   const displayLatency: LatencyMode = lastStartedLatencyMode ?? session.latencyMode;
@@ -615,7 +617,9 @@ export function SessionHeader({
                 aria-label="Loading model"
               >
                 <Skeleton className="h-6 w-11 shrink-0 rounded-full" />
-                <Skeleton className={cn("h-3 w-36", calm && "hidden lg:block")} />
+                <Skeleton
+                  className={cn("h-3 w-36", calm && "hidden @min-[40rem]/titlebar:block")}
+                />
               </span>
             ) : (
               <span
@@ -625,7 +629,14 @@ export function SessionHeader({
                 )}
               >
                 {providerControl}
-                <span className={cn("min-w-0 truncate font-normal", calm && "hidden lg:block")}>
+                {/* The words only where the header itself has room (a chat
+                    beside another narrows it): the title keeps its space. */}
+                <span
+                  className={cn(
+                    "min-w-0 truncate font-normal",
+                    calm && "hidden @min-[40rem]/titlebar:block",
+                  )}
+                >
                   {policyBits.map((bit, index) => (
                     <span key={bit}>
                       {index > 0 ? " · " : null}
