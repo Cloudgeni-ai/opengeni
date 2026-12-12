@@ -5693,6 +5693,7 @@ function SessionChatPane(props: {
                         }}
                         rows={modelCatalog.rows}
                         model={model}
+                        keepVisible={[props.session.model]}
                         effort={reasoningEffort}
                         latencyMode={latencyMode}
                         disabled={modelPickerDisabled}

@@ -25,6 +25,11 @@ export type WorkspaceModelCatalogState = {
    * its plan doesn't include them; null when they run or it isn't known.
    */
   ownSubscriptionPlan: OwnSubscriptionPlan | null;
+  /**
+   * Pickers show only the newest version of each model (the person's own
+   * choice, else their organization's). The rows already carry it.
+   */
+  newestModelVersionsOnly: boolean;
   loading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
@@ -73,7 +78,11 @@ export function useWorkspaceModelCatalog(
   }, [refresh]);
 
   const models = query.data?.models ?? EMPTY_MODELS;
-  const rows = useMemo(() => sortPickerRows(projectPickerRows(t, models)), [models]);
+  const newestModelVersionsOnly = query.data?.newestModelVersionsOnly === true;
+  const rows = useMemo(
+    () => sortPickerRows(projectPickerRows(t, models, { newestModelVersionsOnly })),
+    [models, newestModelVersionsOnly],
+  );
 
   return {
     models,
@@ -81,6 +90,7 @@ export function useWorkspaceModelCatalog(
     defaultSelection: query.data?.defaultSelection ?? null,
     creditsSelection: query.data?.creditsSelection ?? null,
     ownSubscriptionPlan: query.data?.ownSubscriptionPlan ?? null,
+    newestModelVersionsOnly,
     loading: query.loading,
     error: query.error ? userErrorText(query.error) : null,
     refresh,

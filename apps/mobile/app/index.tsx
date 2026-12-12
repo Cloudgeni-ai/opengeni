@@ -690,6 +690,7 @@ function Home() {
         loading={catalog.loading && catalog.rows.length === 0}
         error={catalog.error}
         model={model ?? ""}
+        keepVisible={fallbackModel ? [fallbackModel] : undefined}
         effort={effort ?? "medium"}
         latencyMode={latencyMode}
         groupPresentation={{

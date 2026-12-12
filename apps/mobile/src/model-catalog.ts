@@ -25,6 +25,7 @@ export function useWorkspaceModelCatalog(workspaceId: string | null): WorkspaceM
   const { client } = useAccount();
   const [models, setModels] = useState<WorkspaceModelCatalogModel[]>([]);
   const [defaultSelection, setDefaultSelection] = useState<DefaultModelSelection | null>(null);
+  const [newestModelVersionsOnly, setNewestModelVersionsOnly] = useState(false);
   const [loading, setLoading] = useState(Boolean(workspaceId));
   const [error, setError] = useState<string | null>(null);
   const [generation, setGeneration] = useState(0);
@@ -38,6 +39,7 @@ export function useWorkspaceModelCatalog(workspaceId: string | null): WorkspaceM
         if (abort.signal.aborted) return;
         setModels(response.models);
         setDefaultSelection(response.defaultSelection ?? null);
+        setNewestModelVersionsOnly(response.newestModelVersionsOnly === true);
         setError(null);
       })
       .catch(() => {
@@ -50,8 +52,8 @@ export function useWorkspaceModelCatalog(workspaceId: string | null): WorkspaceM
     return () => abort.abort();
   }, [client, workspaceId, generation]);
   const rows = useMemo(
-    () => workspacePickerRows(t, models, { showPurchasePrompts }),
-    [t, models, showPurchasePrompts],
+    () => workspacePickerRows(t, models, { showPurchasePrompts, newestModelVersionsOnly }),
+    [t, models, showPurchasePrompts, newestModelVersionsOnly],
   );
   const refresh = useCallback(() => setGeneration((value) => value + 1), []);
   return { models, rows, defaultSelection, loading, error, refresh };
