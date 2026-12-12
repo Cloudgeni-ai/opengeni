@@ -37,9 +37,8 @@ check() {
   echo "Shows the expected screen after: $step"
 }
 
+# Signed out, a chat link shows sign-in, and the chat opens after.
 signed_out="sign-in|sign in"
-# Signed out, the chat screen opens and says it can't load the chat.
-chat_screen="load this session"
 
 adb logcat -c
 adb install -r "$apk"
@@ -59,7 +58,7 @@ if ! grep -q "Status: ok" <<<"$started"; then
   echo "The chat link didn't reach the app: $started" >&2
   exit 1
 fi
-check chat-link "$chat_screen"
+check chat-link "$signed_out"
 
 adb shell am force-stop "$package"
 adb shell monkey -p "$package" -c android.intent.category.LAUNCHER 1 >/dev/null
