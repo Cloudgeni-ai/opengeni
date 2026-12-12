@@ -84,17 +84,12 @@ export function reopensAfterSignIn(path: string): boolean {
   return first !== null && reopenedRoutes.has(first);
 }
 
-/** The sign-in sheet and the sign-in browser's return address. */
-const signingInRoutes = new Set(["add-account", "auth"]);
-
 /**
- * Whether the sign-in is still on screen. A place waits for it to close:
- * closing it dismisses everything above Home, so a place opened under it
- * would close too.
+ * Whether the path is the sign-in browser's return address, which only
+ * passes through to Home: a place waits until it has.
  */
 export function whileSigningIn(pathname: string): boolean {
-  const first = firstSegment(pathname);
-  return first !== null && signingInRoutes.has(first);
+  return firstSegment(pathname) === "auth";
 }
 
 export type AccountStatus = "loading" | "signedOut" | "ready";
@@ -302,6 +297,25 @@ export function currentRequested(): Requested | null {
   return requested;
 }
 
+let openSheets = 0;
+
+/**
+ * The sign-in sheet is up until the returned function is called. A noted place
+ * waits for it to close: closing it dismisses everything above Home, so a
+ * place opened under it would close too. (Tied to the sheet itself, not the
+ * path: on Android the sign-in's return address puts Home above the sheet.)
+ */
+export function holdForSignInSheet(): () => void {
+  openSheets += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    openSheets -= 1;
+    for (const listener of listeners) listener();
+  };
+}
+
 /**
  * Apply {@link settleRequested} to the noted place: the path to open now, and
  * the place (by when it was asked for) whose account to check again, if any.
@@ -310,6 +324,7 @@ export function settleNotedRequest(
   status: AccountStatus,
   active: ActiveAccount | null,
 ): { open: string | null; recheck: number | null } {
+  if (openSheets > 0) return { open: null, recheck: null };
   const at = requested?.at ?? null;
   const next = settleRequested(requested, status, active, Date.now());
   requested = next.requested;

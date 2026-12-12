@@ -9,6 +9,7 @@ import {
   afterTapAction,
   beginTap,
   currentRequested,
+  holdForSignInSheet,
   needsSignIn,
   noteRequestedLink,
   notificationAccount,
@@ -17,6 +18,7 @@ import {
   settleNotedRequest,
   settleRequested,
   settleSwitchedTap,
+  subscribeRequested,
   whileSigningIn,
 } from "./sign-in-return";
 
@@ -106,11 +108,28 @@ test("only screens that just show something open again after signing in", () => 
 });
 
 test("a place waits while the sign-in sheet is up, since closing it closes what's above Home", () => {
-  expect(whileSigningIn("/add-account")).toBe(true);
+  noteRequestedLink("/session/s9", { subjectId: "sa", turnedAway: true, fromTap: true });
+  // Signed in from the sheet: checked, but the sheet is still up (on Android
+  // the sign-in's return address leaves Home above it, so the path says "/").
+  const release = holdForSignInSheet();
+  const vouched = { id: "a", subjectId: "sa", checkedAt: Date.now() + 1 };
+  expect(settleNotedRequest("ready", vouched)).toEqual({ open: null, recheck: null });
+  expect(currentRequested()?.path).toBe("/session/s9");
+  let heard = 0;
+  const stop = subscribeRequested(() => (heard += 1));
+  release();
+  release();
+  stop();
+  expect(heard).toBe(1);
+  expect(settleNotedRequest("ready", vouched).open).toBe("/session/s9");
+  // The sheet holds for as long as it is mounted, and the return address
+  // waits too.
+  expect(readFileSync(join(appDir, "add-account.tsx"), "utf8")).toMatch(
+    /useEffect\(\(\) => holdForSignInSheet\(\), \[\]\)/u,
+  );
   expect(whileSigningIn("/auth/callback")).toBe(true);
   expect(whileSigningIn("/")).toBe(false);
   expect(whileSigningIn("/session/s1")).toBe(false);
-  for (const route of ["add-account", "auth"]) expect(routeSegments()).toContain(route);
   const layout = readFileSync(join(appDir, "_layout.tsx"), "utf8");
   const signInReturn = layout.slice(layout.indexOf("function SignInReturn"));
   expect(signInReturn).toMatch(/whileSigningIn\(usePathname\(\)\)/u);

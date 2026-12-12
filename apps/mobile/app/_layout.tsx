@@ -83,8 +83,8 @@ function SignInReturn() {
   const { status, account, accessCheckedAt, reload } = useAccount();
   const accountId = account?.id ?? null;
   const subjectId = account?.subjectId ?? null;
-  // While the sign-in sheet is up, the place waits: closing it dismisses
-  // everything above Home, the place included.
+  // The sign-in's return address passes through to Home; the place waits.
+  // (It waits for the sign-in sheet to close too: see holdForSignInSheet.)
   const signingIn = whileSigningIn(usePathname());
   // The place last rechecked, so each is checked once.
   const rechecked = useRef<number | null>(null);
