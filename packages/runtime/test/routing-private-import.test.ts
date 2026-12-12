@@ -114,7 +114,8 @@ class StreamingBackend implements RoutableBackendSession {
       );
     }
     if (input.cmd.includes("__OPENGENI_PLACEMENT_PRIVATE_WRITE_OK__")) {
-      const path = input.cmd.match(/> '([^']+)'/u)?.[1];
+      // The decode step writes the target; the stdin read writes its staging file.
+      const path = input.cmd.match(/base64 "\$decode_flag" < '[^']+' > '([^']+)'/u)?.[1];
       if (!path) throw new Error("expected private transfer path");
       const sessionId = this.staged.length + 41;
       this.#transfers.set(sessionId, path);
