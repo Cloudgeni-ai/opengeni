@@ -403,7 +403,7 @@ FROM python:3.12-slim
 ARG TERRAFORM_VERSION=1.17.3
 ARG GLAB_VERSION=1.125.0
 ARG AZURE_DEVOPS_EXTENSION_VERSION=1.0.6
-ARG UV_VERSION=0.12.24
+ARG UV_VERSION=0.13.14
 # certifi 2026.10.19 drops the compromised emSign ECC Root CA - G3. It is newer
 # than the shared PyPI cutoff, so it gets a later one; so do the security
 # releases of pypdf and pip. pip replaces the base image's own pip.
@@ -673,8 +673,10 @@ RUN set -eux; \
 # to on CPython), which bundles its own libpq, so Postgres access never depends
 # on the distro libpq that postgresql-client pulls in.
 # uv verifies TLS against the system's CA store (system-certs) instead of the
-# roots built into the uv binary, which still trust the distrusted emSign ECC
-# Root CA - G3 that the system store no longer has.
+# roots built into the uv binary, so it trusts exactly what the image trusts
+# (the system store no longer has the distrusted emSign ECC Root CA - G3).
+# With nothing pinned, uv uses the image's own python3; the build checks that.
+# uv 0.13 changed only which Python it downloads when it needs one.
 # The office smoke writes and reads back a real DOCX, XLSX, PPTX and PDF, so an
 # image that cannot make the files agents are asked for never ships.
 RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-export-smoke.py \
@@ -684,8 +686,8 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     printf 'cache-dir = "/var/cache/uv"\nsystem-certs = true\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) uv_arch="x86_64"; expected="b4dfaef47d491a7296981f8374a4595f55dbf84e8937c8ecd2983574d8bb3da6" ;; \
-      arm64|aarch64) uv_arch="aarch64"; expected="5231be65f496304623895dacdbf1de8504fec90303684bdf05805aa34414dd21" ;; \
+      amd64) uv_arch="x86_64"; expected="7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595" ;; \
+      arm64|aarch64) uv_arch="aarch64"; expected="491d65a789c851fd4c05d7bcd053086bcfd0c949f4bacf80dff267da2d2b16bc" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     uv_dir="uv-${uv_arch}-unknown-linux-gnu"; \
@@ -699,6 +701,7 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     rm -rf "$archive" "/tmp/${uv_dir}"; \
     test "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}"; \
     test "$(uv cache dir)" = /var/cache/uv; \
+    test "$(uv python find)" -ef "$(command -v python3)"; \
     uv pip install --system --no-cache --compile-bytecode --only-binary :all: \
       --exclude-newer "${OPENGENI_PYTHON_EXCLUDE_NEWER}" \
       --exclude-newer-package certifi=2026-10-21T00:00:00Z \
