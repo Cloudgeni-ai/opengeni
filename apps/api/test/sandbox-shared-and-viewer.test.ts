@@ -27,6 +27,7 @@ import {
   waitWhileLeaseWarming,
   type Database,
   type DbClient,
+  type LeaseSnapshot,
 } from "@opengeni/db";
 import { signDelegatedAccessToken, type AccessGrant } from "@opengeni/contracts";
 import { createSessionForRequest } from "@opengeni/core";
@@ -1808,22 +1809,43 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
       principalKind: "human_session",
       exp: Math.floor(Date.now() / 1000) + 3_600,
     });
-    // The box is cold, so this attach is the one that starts it, and an abort
-    // does not stop that start. The client aborts 20 ms in (switching chats),
-    // so it never learns the viewer id and cannot detach it itself.
+    // Disconnect after this viewer has won the cold start but before it can
+    // learn its id. A timer can fire after a fast attach has already sent 201.
     const request = new AbortController();
-    const pending = app.request(
-      new Request(`http://x/v1/workspaces/${workspaceId}/sessions/${created.id}/viewers`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ desktop: false, terminal: false, files: true }),
-        signal: request.signal,
-      }),
+    const establish = rematerialize.establishApiSandboxSpawner;
+    const held: LeaseSnapshot[] = [];
+    const spawner = spyOn(rematerialize, "establishApiSandboxSpawner").mockImplementation(
+      async (input) => {
+        held.push(input.acquiredLease);
+        const starting = establish(input);
+        request.abort(new Error("client went away"));
+        const result = await starting;
+        seededLocalBoxes.push(result.established);
+        held.push(result.lease);
+        return result;
+      },
     );
-    setTimeout(() => request.abort(new Error("client went away")), 20);
-    const response = await pending;
+    let response: Response;
+    try {
+      response = await app.request(
+        new Request(`http://x/v1/workspaces/${workspaceId}/sessions/${created.id}/viewers`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ desktop: false, terminal: false, files: true }),
+          signal: request.signal,
+        }),
+      );
+    } finally {
+      spawner.mockRestore();
+    }
+    // A 499 on an early error must not pass for a completed cold start.
+    expect(held).toMatchObject([
+      { liveness: "warming", viewerHolders: 1, refcount: 1 },
+      { liveness: "warm", viewerHolders: 1, refcount: 1 },
+    ]);
     // The client-gone convention, and the holder it can never detach is released.
     expect(response.status).toBe(499);
+    expect(response.body).toBeNull();
     const lease = await readLease(db, workspaceId, created.sandboxGroupId);
     // With no holder left the box is stopping, not kept warm for the 90 s
     // viewer timeout (before: warm, one viewer held).
