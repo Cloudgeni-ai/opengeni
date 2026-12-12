@@ -1,5 +1,23 @@
 # @opengeni/react-native
 
+## 6.53.0
+
+### Patch Changes
+
+- 202ba39: Calmer chats on phones and pages that open at once. On touch screens only the latest reply shows its copy, feedback and time row; tapping another message shows its row and tapping again hides it (web and the iOS app; with VoiceOver on, every row shows). Pages people move between load ahead of time in every browser, not only the desktop app, and a chat you have seen draws at once while it refreshes. A paste over 20 lines or 2,000 characters becomes a "Pasted text · N lines" attachment once who can see the chat is known (a new conversation from `useNewConversation` keeps it as text); tapping it puts the text back in the box to edit, and a paste whose upload fails goes back into the box on its own. Every model reads pasted text in full in the message, as long as it fits comfortably in what the model can take; a longer one stays a file the agent reads, and a briefly unreadable file retries the turn. The standalone composer's model picker (`Composer.ModelPicker`, and `ChatComposer`'s `models` prop) is now the same picker as the app's composer, in its model-only form; the select-style `ModelPicker` stays exported. On a phone's screen keyboard, Return adds a new line and the send button sends; Enter still sends with a hardware keyboard, including a tablet's keyboard case. `@opengeni/contracts` now exports `API_MAX_REQUEST_BODY_BYTES`, the API's request body ceiling. `useFileAttachments` gains `pastedTextFile`, which turns a paste attachment back into its text; `pasteAsFile`, which a host sets to `true` once it knows who will see the chat so the composer makes long pastes attachments (a host that passes `useFileAttachments` straight to the composer keeps long pastes as text); a `draftKey` option that keeps a paste still uploading when its chat closes and brings it back when that chat opens again; and a `pasteUploadsReady` option that holds such a paste's upload until who can see the chat is confirmed (or, when that can't be confirmed, puts its text back in the box). `useChannels` gains `listed`, true once its own read of the project list has succeeded, and a `freshRead` option that reads the list anew on mount instead of reusing a read that finished moments ago.
+- f2c1ceb: The rolling activity line (the one-line "Working · 43s" step under a running turn) always shows its current step on one line. A step whose title could wrap, such as a host tool renderer's title with `whitespace-normal` or a long label shown while a renderer loads, grew taller than the line's window and showed as two half-cut lines. Nothing inside a step on that line wraps now, whatever the renderer draws, and a long title ends in an ellipsis. A title with nothing beside it also uses the whole line instead of stopping at three quarters of it; details that follow a title still keep a quarter. In `@opengeni/react-native`, a long compact title shrinks into the room the icon leaves, so its ellipsis shows inside the line, and a title the renderer drew itself is held to one line.
+- Updated dependencies [202ba39]
+- Updated dependencies [56f0971]
+- Updated dependencies [9e9e597]
+- Updated dependencies [e046b81]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [f2c1ceb]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/react@6.53.0
+  - @opengeni/sdk@6.53.0
+
 ## 6.52.0
 
 ### Patch Changes

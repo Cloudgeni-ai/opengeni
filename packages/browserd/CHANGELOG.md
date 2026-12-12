@@ -1,5 +1,18 @@
 # @opengeni/browserd
 
+## 0.4.79
+
+### Patch Changes
+
+- b2911bf: Typing with `mode: "keys"` now keeps its 15 ms spacing as the page sees it. Each key event starts 15 ms after the page finished handling the one before, instead of 15 ms after the one before was sent. On a busy machine a page could handle one event late and the next one on time, so a remote-desktop canvas got some keys only a few milliseconds apart and could drop them.
+- 0b1d023: A new Linux computer-use desktop is handed out only once its window manager's compositor is running. Before, it could open its first windows and the agent cursor before compositing started, so window captures were taken without compositing.
+- Updated dependencies [202ba39]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/interaction@6.53.0
+
 ## 0.4.78
 
 ### Patch Changes

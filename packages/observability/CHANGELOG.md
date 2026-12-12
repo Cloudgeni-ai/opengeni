@@ -1,5 +1,21 @@
 # @opengeni/observability
 
+## 6.53.0
+
+### Patch Changes
+
+- ebd90b4: A Files, Git, Terminal, Browser or Computer request made straight to a sandbox now always ends. It stops at a hard limit of 30 minutes from when it starts its sandbox work (`OPENGENI_SANDBOX_DIRECT_OPERATION_DEADLINE_MS`); file transfers and browser state transfers extend that limit to their own. Its routed sandbox calls also stop it once at least 10 consecutive ones have failed over at least 2 minutes (`OPENGENI_SANDBOX_DIRECT_OPERATION_FAILURE_WINDOW_MS`); each retry after a failure waits longer, up to 5 seconds. Browser and Computer controller requests are bounded by the limit only, and are refused once the request stops, including their controller starts and retries. A stopped request answers 503 `upstream_unavailable` with `details.code` `sandbox_direct_operation_abandoned`: a read is marked retryable, and a request that may have acted is marked `outcomeUnknown` and not retryable. It then gives up its hold on the sandbox so the background reconciler can settle anything it left running, waiting first for any sandbox call, write or sandbox start still in flight; a stopped request never starts its sandbox afterwards. Each stop is counted in `opengeni_sandbox_direct_operation_abandoned_total` and logged. Before, a terminal command whose sandbox process could no longer be read retried cleanup indefinitely and kept its sandbox held. `@opengeni/runtime` exports `DirectSandboxOperationBudget`, `SandboxDirectOperationAbandonedError` and `ControllerRequestTracker`; `RoutingSandboxSession` accepts optional `admitProviderCall` and `trackWorkspaceMutation`, `SandboxChannelAService` optional `abandonSignal` and `extendDeadline`, and `BrowserControlClient` and `provisionBrowserControlClient` optional `beforeLongRequest` and `trackRequest`.
+- 41e3736: A meeting's transcript after stop no longer competes with work nobody waits for. A live speaker scan stops when its meeting ends and keeps nothing it wrote after the end, and a meeting whose transcript fails drops its scans as a completed one already did, so voice features are not left beside the audio. Live scans and the encoding of a track's compact kept copy run at the lowest CPU priority (`nice` 19), below the transcript's own speaker models (`nice` 10).
+
+  The worker now logs where each meeting track's time went: decoding, finding its sound, transcribing and telling speakers apart, plus how much an earlier scan had already gone through and how long the speaker models waited for memory and ran. These fields (`decodeMilliseconds`, `prepareMilliseconds`, `soundMilliseconds`, `transcribeMilliseconds`, `diarizeMilliseconds`, `speakerReusedMilliseconds`, `speakerModelChunks`, `speakerWaitedMilliseconds`, `speakerRanMilliseconds`, and the scan's `audioMilliseconds`, `previouslyScannedMilliseconds`, `scannedMilliseconds`, `elapsedMilliseconds`) pass the public telemetry boundary as non-negative numbers. `RecordingDiarizer.diarize` and `scan` take an optional `onRun` callback with the run's figures (`RecordingDiarizerRun`).
+
+- 48de3a3: Distinguish unmet browser visibility waits from controller timeouts in operator telemetry. Failed browser and computer operations now log their reason and hashed workspace and session lookup keys, including for HTTP 200 receipts. Client responses are unchanged.
+- Updated dependencies [202ba39]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+
 ## 6.52.0
 
 ### Patch Changes

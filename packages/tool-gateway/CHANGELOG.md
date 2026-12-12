@@ -1,5 +1,18 @@
 # @opengeni/tool-gateway
 
+## 6.53.0
+
+### Patch Changes
+
+- Updated dependencies [202ba39]
+- Updated dependencies [ebd90b4]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [41e3736]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/observability@6.53.0
+
 ## 6.52.0
 
 ### Patch Changes

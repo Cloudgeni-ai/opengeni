@@ -1,5 +1,36 @@
 # @opengeni/db
 
+## 6.53.0
+
+### Patch Changes
+
+- d55eb56: Grant the runtime the organization-wide large compute box count that migration 1982 added withheld (migration 1996). Large-size admission now reads one count for the whole organization under the organization lock, instead of one query per workspace, so admitting a box no longer slows down with the number of workspaces. A count that fails still admits the standard size. The running-box limit now weighs each large box at the current large factor rather than the factor recorded on the box, so after the large settings change, boxes already running weigh the new factor until they are replaced; billing still uses each box's recorded shape.
+- 1b2f0ba: A chat an automation run started can be deleted again. Every such chat is named by its run in the automation's history, and that link refused the delete (the API answered 409 and asked to archive the chat instead), even long after the run had finished. Deleting a chat now detaches its finished runs (succeeded, failed or skipped): they stay in the automation's history and counts without a chat to open, like a run that never started one. Migration 1994 adds a second foreign key on `scheduled_task_runs.session_id` with `ON DELETE SET NULL`, so this holds for every path that deletes a chat, and lets the run fence accept exactly that change (the deleted chat's id becomes NULL on a finished run, nothing else); 1995 validates the key. A chat whose run is still queued or dispatched is not deleted: `deleteSessionTreeIfQuiescent` reports it as `active_sessions`, as for any chat still at work, instead of `externally_referenced`.
+- cf7086d: Keep interrupted calls with zero or unknown input from masking prompt-cache misses or displacing the first measured prompt as the shared-prefix baseline.
+- 6385d9e: Warm Modal sandboxes using tar can checkpoint while a browser or computer session stays attached, including between turns. The checkpoint is a recovery point, never a complete final save. A download can still be partial. Commands, viewers and direct writes continue to block tar capture, and the final save still requires an exclusive claim.
+
+  Workers share one live tar transfer. Ordinary unpublished reads yield to new work, and unchanged archives are verified again rather than uploaded twice. Large transfers still writing bytes no longer trigger worker shutdown just because five minutes elapsed.
+
+- d1b36e0: Keep the turn snapshot equivalence test deterministic when paired prompts cross a minute boundary. No production behavior changes.
+- 76c1c1c: Session content blobs can now name a value stored once per workspace (`workspace_content_blobs`, migration 1991) instead of holding it themselves: a row with a NULL value is a reference. Readers, the session archive export and the secret scrub resolve both forms, so stored and archived values are unchanged. The session storage pass gains a collector for shared values no session names any more, withheld from the runtime until the next release grants it. Like the session collector, it chooses candidates without holding the workspace content lock and re-checks each one under the lock before deleting it, so writers never wait behind a reference scan. This release still writes every value inline; the next one stores tool catalog entries, which are nearly identical across a workspace's sessions, once per workspace.
+- Updated dependencies [202ba39]
+- Updated dependencies [5c73aa3]
+- Updated dependencies [ebd90b4]
+- Updated dependencies [e046b81]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [41e3736]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/codex@6.53.0
+  - @opengeni/config@6.53.0
+  - @opengeni/observability@6.53.0
+  - @opengeni/codemode@6.53.0
+  - @opengeni/vaults@6.53.0
+  - @opengeni/network@6.53.0
+  - @opengeni/subscriptions@6.53.0
+  - @opengeni/xai-subscription@6.53.0
+
 ## 6.52.0
 
 ### Minor Changes
