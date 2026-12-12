@@ -58,8 +58,9 @@ export const CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT = Math.floor(
 // 2026-07-09: 0.142.4 filtered every GPT-5.6 slug out of GET /models, and on
 // 2026-11-10 the backend began refusing gpt-6.1-sol from 0.159.2. Keep this
 // pinned to the latest stable Codex release whose bundled catalog and transport
-// contract have been reviewed here.
-export const CODEX_CLIENT_VERSION = "0.167.1";
+// contract have been reviewed here. 0.177.1 (2026-12-11): GPT-6.3 Astra is
+// served only to client 0.177.0 or newer.
+export const CODEX_CLIENT_VERSION = "0.177.1";
 
 // Public Opengeni selector for native ChatGPT/Codex subscription WebRTC. This
 // remains stable for persisted sessions; the provider's remotely configured
