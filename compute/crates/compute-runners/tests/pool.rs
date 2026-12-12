@@ -407,16 +407,9 @@ fn message(id: u64, jobs: &serde_json::Value, assigned: u32) -> Message {
     Message::decode(&raw).unwrap()
 }
 
-/// Runner starts fail for want of room; GitHub takes back the jobs it
-/// assigned, which no runner took in time, so they no longer count as
-/// assigned, though they stay queued until a runner registers. The idle
-/// runner the pool had all along does not count: once there is room,
-/// fresh runners start for the jobs taken back, and only those.
-#[tokio::test]
-async fn jobs_github_took_back_get_fresh_runners_once_there_is_room() {
-    let fake = Fake::start().await;
-    let mut pool = pool(&fake, 1).await;
-    let ours = key(&fake);
+async fn pool_with_idle_runner(fake: &Fake) -> Pool {
+    let mut pool = pool(fake, 1).await;
+    let ours = key(fake);
     {
         // The idle runner asked for, settled long ago.
         let mut world = fake.world();
@@ -437,6 +430,18 @@ async fn jobs_github_took_back_get_fresh_runners_once_there_is_room() {
     }
     pool.reconcile().await.unwrap();
     assert_eq!(fake.world().sandboxes.len(), 1, "the idle runner is kept");
+    pool
+}
+
+/// Runner starts fail for want of room; GitHub takes back the jobs it
+/// assigned, which no runner took in time, so they no longer count as
+/// assigned, though they stay queued until a runner registers. The idle
+/// runner the pool had all along does not count: once there is room,
+/// fresh runners start for the jobs taken back, and only those.
+#[tokio::test]
+async fn jobs_github_took_back_get_fresh_runners_once_there_is_room() {
+    let fake = Fake::start().await;
+    let mut pool = pool_with_idle_runner(&fake).await;
 
     // No host has room: the runners for two jobs assigned fail to start.
     fake.world().create_failures = 1000;
@@ -494,6 +499,44 @@ async fn jobs_github_took_back_get_fresh_runners_once_there_is_room() {
     pool.reconcile().await.unwrap();
     assert_eq!(fresh(&fake), started);
     assert!(fake.world().killed.contains(&"sbx-idle".to_owned()));
+}
+
+/// Fresh registrations can happen one at a time. The first success is
+/// not a standing idle slot that can stand in for the next registration.
+#[tokio::test]
+async fn partial_starts_retry_only_the_fresh_registrations_still_missing() {
+    let fake = Fake::start().await;
+    let mut pool = pool_with_idle_runner(&fake).await;
+    fake.world().create_failures = 1;
+    pool.handle(&message(
+        1,
+        &json!([
+            {"messageType": "JobCompleted", "runnerRequestId": 31, "runnerName": "", "result": "canceled"},
+            {"messageType": "JobCompleted", "runnerRequestId": 32, "runnerName": "", "result": "canceled"},
+        ]),
+        0,
+    ))
+    .await;
+    assert_eq!(fake.world().sandboxes.len(), 2, "one idle, one fresh");
+    // The host still has no room. The original idle runner should make
+    // way rather than permanently satisfy the second fresh registration.
+    fake.world().create_failures = 1;
+    pool.reconcile().await.unwrap();
+    assert_eq!(
+        fake.world().create_failures,
+        0,
+        "the other start is retried"
+    );
+    assert!(fake.world().killed.contains(&"sbx-idle".to_owned()));
+    assert_eq!(
+        fake.world().sandboxes.len(),
+        1,
+        "only the fresh runner stays"
+    );
+    pool.reconcile().await.unwrap();
+    assert_eq!(fake.world().sandboxes.len(), 2, "both starts succeeded");
+    pool.reconcile().await.unwrap();
+    assert_eq!(fake.world().runners.len(), 2, "no more registrations owed");
 }
 
 #[tokio::test]
