@@ -3,7 +3,13 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
-import { createDb, ensureManagedAccessForUser, type AntigravityFetch } from "@opengeni/db";
+import {
+  createDb,
+  createSession,
+  ensureManagedAccessForUser,
+  withSessionRlsActorContext,
+  type AntigravityFetch,
+} from "@opengeni/db";
 import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-human-identities";
 import {
   checkLimit,
@@ -350,6 +356,47 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
     const disabled = await routes(false)(`/v1/workspaces/${workspaceId}/own-resources`);
     expect(disabled.status).toBe(200);
     expect(await disabled.text()).not.toContain(activeAccountId);
+    // Turning the feature off hides a saved choice without destroying it,
+    // even when the owner resets all visible accounts to automatic.
+    const session = await withSessionRlsActorContext({ subjectId }, () =>
+      createSession(client!.db, {
+        ...context,
+        createdBy: { kind: "subject", subjectId },
+        createdByContext: {},
+        model,
+        initialMessage: "Account choice",
+        metadata: {},
+        resources: [],
+        sandboxBackend: "none",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        visibility: "user_private",
+      }),
+    );
+    const path = `/v1/workspaces/${workspaceId}/sessions/${session.id}/model-account`;
+    const pin = { connectionId: activeAccountId, provider: "antigravity" };
+    const off = routes(false);
+    expect((await request(path, "PUT", pin)).status).toBe(200);
+    expect(await (await request(path)).json()).toMatchObject({
+      binding: { ...pin, choice: "explicit" },
+    });
+    expect(await (await off(path)).json()).toMatchObject({
+      binding: null,
+      bindings: [],
+      accounts: [],
+      serving: null,
+    });
+    expect((await off(path, "PUT", { connectionId: activeAccountId })).status).toBe(404);
+    expect((await off(path, "PUT", { ...pin, connectionId: null })).status).toBe(404);
+    expect(await (await off(path, "PUT", { connectionId: null })).json()).toMatchObject({
+      changed: false,
+    });
+    expect(await (await request(path)).json()).toMatchObject({
+      binding: { ...pin, choice: "explicit" },
+    });
+    expect(await (await request(path, "PUT", { connectionId: null })).json()).toMatchObject({
+      changed: true,
+    });
     const stale = await start(workspaceId, activeAccountId);
     googleSubject = "another-user";
     expect(await finish(stale.state)).toEndWith("antigravity=failed");

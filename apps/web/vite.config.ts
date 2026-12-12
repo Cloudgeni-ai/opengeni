@@ -598,7 +598,7 @@ const config = defineConfig({
               // Left to the session group they sat in a chat chunk, and the
               // Usage and Members pages downloaded the chat (about 1.5 MB).
               name: "model-marks",
-              test: /packages[\\/]react[\\/]src[\\/](?:app[\\/]components[\\/]model-identity\.tsx|components[\\/](?:model-mark|claude-mark|grok-mark)\.tsx|model-mark-paths\.ts)$/,
+              test: /packages[\\/]react[\\/]src[\\/](?:app[\\/]components[\\/]model-identity\.tsx|components[\\/](?:model-mark|claude-mark|gemini-mark|grok-mark)\.tsx|model-mark-paths\.ts)$/,
               includeDependenciesRecursively: false,
               priority: 21,
             },

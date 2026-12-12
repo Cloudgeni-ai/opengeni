@@ -191,6 +191,16 @@ async function readSessionFacts(
  */
 export type SubscriptionCoreChoiceProviders = readonly SubscriptionCoreProvider[];
 
+// The catalog supplies choosable connections, not the scope of stored pins.
+// Only an explicit deployment exclusion hides a pin and preserves it on reset.
+type SessionChoiceScope = {
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  subjectId: string;
+  disabledProviders?: readonly string[];
+};
+
 function registeredProviders(): SubscriptionCoreChoiceProviders {
   return subscriptionCoreProviderIds().map((providerId) => subscriptionCoreProvider(providerId));
 }
@@ -202,7 +212,7 @@ function registeredProviders(): SubscriptionCoreChoiceProviders {
  */
 async function listChoosableConnections(
   tx: Database,
-  input: { accountId: string; workspaceId: string; subjectId: string },
+  input: SessionChoiceScope,
   session: SessionFacts,
   connectionsAllowed: boolean,
   providers: SubscriptionCoreChoiceProviders,
@@ -210,6 +220,7 @@ async function listChoosableConnections(
   const connections: SubscriptionCoreChoosableConnection[] = [];
   for (const binding of providers) {
     const providerId = binding.adapter.provider;
+    if (input.disabledProviders?.includes(providerId)) continue;
     const pool = await readSubscriptionCoreWorkspacePool(tx, binding, {
       ...input,
       // People scope belongs to the session owner, not the latest sender.
@@ -293,7 +304,7 @@ async function readOwnOptIn(
  */
 export async function readSubscriptionCoreSessionAccountChoice(
   db: Database,
-  input: { accountId: string; workspaceId: string; sessionId: string; subjectId: string },
+  input: SessionChoiceScope,
   providers: SubscriptionCoreChoiceProviders = registeredProviders(),
 ): Promise<SubscriptionCoreSessionAccountChoice | null> {
   return await withWorkspaceSubjectSessionActivityRls(
@@ -355,7 +366,6 @@ export async function readSubscriptionCoreSessionAccountChoice(
         typeof payload === "object" && payload !== null && !Array.isArray(payload)
           ? (payload as Record<string, unknown>)
           : null;
-      const enabled = new Set(providers.map((binding) => binding.adapter.provider));
       const serving = selected
         ? SessionModelAccountServing.safeParse({
             ...selected,
@@ -370,7 +380,7 @@ export async function readSubscriptionCoreSessionAccountChoice(
           })
         : null;
       const bindings = stored
-        .filter((row) => enabled.has(row.provider))
+        .filter((row) => !input.disabledProviders?.includes(row.provider))
         .map(
           (binding): SubscriptionCoreSessionChoiceBinding => ({
             provider: binding.provider,
@@ -385,7 +395,10 @@ export async function readSubscriptionCoreSessionAccountChoice(
           }),
         );
       return {
-        serving: serving?.success && enabled.has(serving.data.provider) ? serving.data : null,
+        serving:
+          serving?.success && !input.disabledProviders?.includes(serving.data.provider)
+            ? serving.data
+            : null,
         binding: bindings.length === 1 ? bindings[0]! : null,
         bindings,
         connections,
@@ -483,12 +496,8 @@ function postgresErrorCode(error: unknown): unknown {
  */
 export async function chooseSubscriptionCoreSessionAccount(
   db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sessionId: string;
+  input: SessionChoiceScope & {
     connectionId: string | null;
-    subjectId: string;
     /**
      * With `connectionId: null`, return only this provider's choice to
      * automatic; without it, every provider's. With a connection, it must
@@ -540,12 +549,8 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 async function chooseOnce(
   db: Database,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sessionId: string;
+  input: SessionChoiceScope & {
     connectionId: string | null;
-    subjectId: string;
     provider?: string | null;
   },
   providers: SubscriptionCoreChoiceProviders,
@@ -569,6 +574,8 @@ async function chooseOnce(
       const tx = scopedDb as unknown as Database;
       const facts = await readSessionFacts(tx, input);
       if (!facts) return none("not_found");
+      const disabled = input.disabledProviders ?? [];
+      if (input.provider != null && disabled.includes(input.provider)) return none("not_found");
 
       // Resolve the named connection to its provider and canonical id among
       // the connections this caller may name, before any lock is taken.
@@ -662,9 +669,12 @@ async function chooseOnce(
       // A return to automatic changes only explicit rows: the named
       // provider's, or without one every provider's (the whole session).
       const resetProvider = target === null ? (input.provider ?? null) : null;
-      const enabled = providers.map((binding) => binding.adapter.provider);
-      if (!enabled.length || (resetProvider !== null && !enabled.includes(resetProvider)))
-        return none("not_found");
+      const exclusions = disabled.length
+        ? sql`and provider not in (${sql.join(
+            disabled.map((id) => sql`${id}`),
+            sql`, `,
+          )})`
+        : sql``;
       let touched: string[] = [];
       let written = false;
       let bindingChanged = true;
@@ -684,10 +694,7 @@ async function chooseOnce(
             from subscription_session_bindings
             where workspace_id = ${input.workspaceId}::uuid
               and session_id = ${input.sessionId}::uuid
-              and provider in (${sql.join(
-                enabled.map((id) => sql`${id}`),
-                sql`, `,
-              )})
+              ${exclusions}
               and ${
                 target !== null
                   ? sql`provider = ${target.provider}`
