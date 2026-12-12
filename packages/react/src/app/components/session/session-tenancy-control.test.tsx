@@ -242,7 +242,7 @@ describe("SessionTenancyControl", () => {
       );
     });
     expect(container.textContent).toContain("Workspace");
-    expect(container.querySelector('[aria-label^="Workspace session access"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label^="Who can see it: Workspace."]')).not.toBeNull();
     expect(container.querySelector('[aria-label$="Manage session access"]')).toBeNull();
     const memberActions = container.querySelector<HTMLButtonElement>(
       'button[aria-label$="Session actions"]',
@@ -256,7 +256,7 @@ describe("SessionTenancyControl", () => {
     container.remove();
   });
 
-  test("keeps the access trigger a 44px touch target in a narrow title bar", async () => {
+  test("shows who can see it as a small quiet item that is still a 44px-tall touch target", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -280,15 +280,69 @@ describe("SessionTenancyControl", () => {
       'button[aria-label$="Manage session access"]',
     );
     expect(trigger).not.toBeNull();
-    const chip = trigger!.firstElementChild as HTMLElement;
-    // A phone title bar is always narrow, so the narrow-title-bar icon width
-    // must not undercut the 44px coarse-pointer target.
-    expect(chip.className).toContain("pointer-coarse:min-h-11");
-    expect(chip.className).toContain("@max-[34rem]/titlebar:min-w-8!");
-    expect(chip.className).toContain("@max-[34rem]/titlebar:pointer-coarse:min-w-11!");
+    const face = trigger!.querySelector<HTMLElement>("[data-session-visibility]");
+    expect(face?.getAttribute("data-session-visibility")).toBe("workspace");
+    expect(face?.textContent).toBe("Workspace");
+    expect(face?.querySelector("svg.lucide-users")).not.toBeNull();
+    // Small to the eye (no border or fill), 44px tall to a finger.
+    expect(face!.className).toContain("h-6");
+    expect(face!.className).not.toContain("border");
+    expect(face!.className).toContain("pointer-coarse:after:-inset-y-2.5");
+    // A narrow title bar (a phone, a pane beside another) keeps just the icon.
+    expect(face!.querySelector("span")!.className).toContain("@max-[34rem]/titlebar:hidden!");
 
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  test("a visibility change made elsewhere still lands when another event re-renders mid-refresh", async () => {
+    const first = deferred<Session>();
+    const shared = {
+      ...baseSession,
+      tenancy: { ...baseSession.tenancy!, visibility: "private", authorityEpoch: 5 },
+    } as Session;
+    let reads = 0;
+    const client = {
+      getSession: () => {
+        reads++;
+        return reads === 1 ? first.promise : Promise.resolve(shared);
+      },
+    } as unknown as ChatClient<OpenGeniBrowserClient>;
+    const changed = { type: "session.visibility.changed", sequence: 5 } as never;
+    const later = { type: "turn.started", sequence: 6 } as never;
+    const render = (events: never[]) => (
+      <SessionTenancyControl
+        client={client}
+        managedSession
+        canForkPrivately
+        scopeLabel="Engineering"
+        captureWorkspaceInvocation={() => ({ workspaceId: "workspace-a", revision: 1 })}
+        ownsWorkspaceInvocation={() => true}
+        // A fresh scope object each render, as a host might pass.
+        {...operationAuthority()}
+        onRefreshSession={async () => undefined}
+        onOpenSession={() => undefined}
+        session={baseSession}
+        events={events}
+      />
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(render([changed])));
+      expect(reads).toBe(1);
+      // Another event arrives before the first read answers.
+      await act(async () => root.render(render([changed, later])));
+      first.resolve(baseSession);
+      await flush();
+      await flush();
+      const face = container.querySelector("[data-session-visibility]");
+      expect(face?.getAttribute("data-session-visibility")).toBe("private");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
   });
 
   test("names the read-only access mark with a role screen readers accept", async () => {
@@ -313,7 +367,7 @@ describe("SessionTenancyControl", () => {
     });
     // Without a managed session there is nothing to change or fork: a focusable mark only.
     expect(container.querySelector('button[aria-label*="session access"]')).toBeNull();
-    const mark = container.querySelector<HTMLElement>('[aria-label^="Workspace session access."]');
+    const mark = container.querySelector<HTMLElement>('[aria-label^="Who can see it: Workspace."]');
     expect(mark).not.toBeNull();
     expect(mark!.tabIndex).toBe(0);
     // ARIA prohibits aria-label on a role-less span, so assistive technology may skip it.
@@ -395,7 +449,10 @@ describe("SessionTenancyControl", () => {
     expect(keys).toHaveLength(2);
     expect(keys[1]).toBe(keys[0]);
     expect(getSession).toHaveBeenCalledTimes(2);
-    expect(container.textContent).toContain("Private");
+    expect(container.textContent).toContain("Only me");
+    expect(
+      container.querySelector('[data-session-visibility="private"] svg.lucide-lock'),
+    ).not.toBeNull();
 
     await act(async () => root.unmount());
     container.remove();
@@ -749,7 +806,7 @@ describe("SessionTenancyControl", () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ visibility: "private", stopActiveWork: true });
     expect(toastSuccess).toHaveBeenCalledWith("Session access updated", {
-      description: "Session is private to you.",
+      description: "Only you can see this chat.",
     });
 
     await act(async () => root.unmount());
@@ -843,7 +900,7 @@ describe("SessionTenancyControl", () => {
     expect(requests[2]).toMatchObject({ stopActiveWork: true });
     expect(new Set(requests.map((request) => request.idempotencyKey)).size).toBe(1);
     expect(toastSuccess).toHaveBeenCalledWith("Session access updated", {
-      description: "Session is private to you.",
+      description: "Only you can see this chat.",
     });
 
     await act(async () => root.unmount());
@@ -956,7 +1013,7 @@ describe("SessionTenancyControl", () => {
     expect(getSession).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("Only you can open this session.");
     expect(toastInfo).toHaveBeenCalledWith("Session access refreshed", {
-      description: "Session is private to you.",
+      description: "Only you can see this chat.",
     });
 
     await act(async () => root.unmount());
@@ -1008,7 +1065,7 @@ describe("SessionTenancyControl", () => {
     expect(container.textContent).toContain("Visible to people in Engineering.");
     expect(container.textContent).not.toContain("Only you can open this session.");
     expect(toastInfo).toHaveBeenCalledWith("Session access refreshed", {
-      description: "Session is visible to Engineering.",
+      description: "Everyone in Engineering can see this chat.",
     });
     expect(controller.snapshot(authority.operationScope).visibility).toBeNull();
 

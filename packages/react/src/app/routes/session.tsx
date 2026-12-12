@@ -267,6 +267,7 @@ import {
   useAppContext,
   type AppContextValue,
   type SessionCreationHandoff,
+  type SessionEventFeedStore,
 } from "../app-context";
 import {
   latestSequenceAfter,
@@ -558,6 +559,7 @@ export function SessionRoute({
   onNewSession,
   onRealtimeAutostartConsumed,
   onSessionChange,
+  eventFeed,
 }: {
   workspaceId: string;
   sessionId: string;
@@ -590,6 +592,11 @@ export function SessionRoute({
    * it (the page's chat state otherwise), so a side pane can name its chat.
    */
   onSessionChange?: AppContextValue["setSession"] | undefined;
+  /**
+   * With `placement="panel"`: where this chat's events go (its own store
+   * otherwise), so a side pane's header can follow them too.
+   */
+  eventFeed?: SessionEventFeedStore | undefined;
 }) {
   const uiEvents = useUiEventTarget("document");
   const showPurchasePrompts = useShowPurchasePrompts();
@@ -915,7 +922,8 @@ export function SessionRoute({
   // A chat in a panel beside another view (the Site view) isn't the page's
   // open chat: the header, the sidebar's projections and the command menu
   // keep following the page, so it keeps its state to itself.
-  const [panelEventFeed] = useState(createSessionEventFeedStore);
+  const [ownPanelEventFeed] = useState(createSessionEventFeedStore);
+  const panelEventFeed = eventFeed ?? ownPanelEventFeed;
   const { client, captureWorkspaceInvocation, ownsWorkspaceInvocation } = context;
   const {
     setSession: setContextSession,
