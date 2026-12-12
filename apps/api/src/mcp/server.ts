@@ -549,6 +549,7 @@ import {
   scheduledTaskToolsProvided,
   scheduledTaskTriggerToken,
   ScheduledTaskSyncError,
+  type ScheduledTaskSyncResult,
   syncCreatedScheduledTask,
   syncUpdatedScheduledTask,
   validateScheduledTaskMachineTarget,
@@ -2719,11 +2720,20 @@ export function buildOpenGeniMcpServer(
           githubPersonalFetch: deps.githubPersonalFetch,
         });
         try {
-          await syncCreatedScheduledTask({
-            db: deps.db,
-            workflowClient: deps.workflowClient,
-            task,
-          });
+          const sync = await scheduledTaskSyncForModel("scheduled_tasks_create", () =>
+            syncCreatedScheduledTask({
+              db: deps.db,
+              workflowClient: deps.workflowClient,
+              task,
+            }),
+          );
+          if ("failure" in sync) return sync.failure;
+          return json(
+            scheduledTaskReceipt("scheduled_tasks_create", task, "created", true, {
+              ...(sync.warnings.length > 0 ? { warnings: sync.warnings } : {}),
+              ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
+            }),
+          );
         } catch (error) {
           if (!(error instanceof ScheduledTaskSyncError) || error.persistenceRestored) {
             throw error;
@@ -2738,11 +2748,6 @@ export function buildOpenGeniMcpServer(
             }),
           );
         }
-        return json(
-          scheduledTaskReceipt("scheduled_tasks_create", task, "created", true, {
-            ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
-          }),
-        );
       },
     );
 
@@ -2969,15 +2974,19 @@ export function buildOpenGeniMcpServer(
           );
         }
         const task = await updateScheduledTaskForApi(deps.db, grant, id, update);
-        await syncUpdatedScheduledTask({
-          db: deps.db,
-          workflowClient: deps.workflowClient,
-          previous,
-          task,
-        });
+        const sync = await scheduledTaskSyncForModel("scheduled_tasks_update", () =>
+          syncUpdatedScheduledTask({
+            db: deps.db,
+            workflowClient: deps.workflowClient,
+            previous,
+            task,
+          }),
+        );
+        if ("failure" in sync) return sync.failure;
+        const warnings = [...(patchWarnings(task) ?? []), ...sync.warnings];
         return json(
           scheduledTaskReceipt("scheduled_tasks_update", task, "updated", true, {
-            warnings: patchWarnings(task),
+            ...(warnings.length > 0 ? { warnings } : {}),
             ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
           }),
         );
@@ -3015,13 +3024,20 @@ export function buildOpenGeniMcpServer(
         const task = scheduledTaskTogglesAsAdmin(viewer, existing)
           ? await pauseScheduledTaskAsAdmin(deps.db, grant, existing)
           : await updateScheduledTaskForApi(deps.db, grant, id, { status: "paused" });
-        await syncUpdatedScheduledTask({
-          db: deps.db,
-          workflowClient: deps.workflowClient,
-          previous,
-          task,
-        });
-        return json(scheduledTaskReceipt("scheduled_tasks_pause", task, "updated", true));
+        const sync = await scheduledTaskSyncForModel("scheduled_tasks_pause", () =>
+          syncUpdatedScheduledTask({
+            db: deps.db,
+            workflowClient: deps.workflowClient,
+            previous,
+            task,
+          }),
+        );
+        if ("failure" in sync) return sync.failure;
+        return json(
+          scheduledTaskReceipt("scheduled_tasks_pause", task, "updated", true, {
+            ...(sync.warnings.length > 0 ? { warnings: sync.warnings } : {}),
+          }),
+        );
       },
     );
 
@@ -3042,13 +3058,20 @@ export function buildOpenGeniMcpServer(
         const viewer = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
         if (scheduledTaskTogglesAsAdmin(viewer, existing)) {
           const task = await resumeScheduledTaskAsAdmin(deps.db, grant, existing, deps.settings);
-          await syncUpdatedScheduledTask({
-            db: deps.db,
-            workflowClient: deps.workflowClient,
-            previous,
-            task,
-          });
-          return json(scheduledTaskReceipt("scheduled_tasks_resume", task, "updated", true));
+          const sync = await scheduledTaskSyncForModel("scheduled_tasks_resume", () =>
+            syncUpdatedScheduledTask({
+              db: deps.db,
+              workflowClient: deps.workflowClient,
+              previous,
+              task,
+            }),
+          );
+          if ("failure" in sync) return sync.failure;
+          return json(
+            scheduledTaskReceipt("scheduled_tasks_resume", task, "updated", true, {
+              ...(sync.warnings.length > 0 ? { warnings: sync.warnings } : {}),
+            }),
+          );
         }
         const update = await validatedScheduledTaskUpdate({
           githubPersonalFetch: deps.githubPersonalFetch,
@@ -3062,13 +3085,20 @@ export function buildOpenGeniMcpServer(
           authorizationSurface: "first_party_mcp",
         });
         const task = await updateScheduledTaskForApi(deps.db, grant, id, update);
-        await syncUpdatedScheduledTask({
-          db: deps.db,
-          workflowClient: deps.workflowClient,
-          previous,
-          task,
-        });
-        return json(scheduledTaskReceipt("scheduled_tasks_resume", task, "updated", true));
+        const sync = await scheduledTaskSyncForModel("scheduled_tasks_resume", () =>
+          syncUpdatedScheduledTask({
+            db: deps.db,
+            workflowClient: deps.workflowClient,
+            previous,
+            task,
+          }),
+        );
+        if ("failure" in sync) return sync.failure;
+        return json(
+          scheduledTaskReceipt("scheduled_tasks_resume", task, "updated", true, {
+            ...(sync.warnings.length > 0 ? { warnings: sync.warnings } : {}),
+          }),
+        );
       },
     );
 
@@ -5384,6 +5414,66 @@ function registerPreferenceRegistryTools(
     async ({ retrievalHandle }) =>
       json(await getPreferenceRegistryFullContent(deps.db, attemptClaims(), retrievalHandle)),
   );
+}
+
+type ScheduledTaskSyncOperation =
+  | "scheduled_tasks_create"
+  | "scheduled_tasks_update"
+  | "scheduled_tasks_pause"
+  | "scheduled_tasks_resume";
+
+const SCHEDULE_ACTIVATION_PENDING_WARNING =
+  "Saved. The scheduler was briefly unreachable, so this schedule takes effect automatically as soon as it answers again. Do not repeat this call.";
+
+/**
+ * Bring a saved scheduled-task write in line with the scheduler and say what
+ * happened in the model's terms. A schedule the scheduler takes later adds a
+ * warning to the receipt. A failure that undid the write becomes a classified
+ * error saying nothing was saved and whether repeating the call can help.
+ * Failures that left the write saved are rethrown for the caller's receipt.
+ */
+async function scheduledTaskSyncForModel(
+  operation: ScheduledTaskSyncOperation,
+  sync: () => Promise<ScheduledTaskSyncResult>,
+): Promise<
+  { warnings: string[] } | { failure: ReturnType<typeof scheduledTaskSyncFailureResult> }
+> {
+  try {
+    const result = await sync();
+    return { warnings: result.schedule === "pending" ? [SCHEDULE_ACTIVATION_PENDING_WARNING] : [] };
+  } catch (error) {
+    if (error instanceof ScheduledTaskSyncError && error.persistenceRestored) {
+      return { failure: scheduledTaskSyncFailureResult(operation, error) };
+    }
+    throw error;
+  }
+}
+
+function scheduledTaskSyncFailureResult(
+  operation: ScheduledTaskSyncOperation,
+  error: ScheduledTaskSyncError,
+) {
+  const unchanged =
+    operation === "scheduled_tasks_create"
+      ? "Nothing was saved."
+      : "The scheduled task was left as it was.";
+  const unavailable = error.reason === "scheduler_unavailable";
+  const detail = boundedOrchestrationFailureMessage(error.message);
+  const envelope = {
+    error: {
+      code: unavailable ? `${operation}_scheduler_unavailable` : `${operation}_scheduler_failed`,
+      message: unavailable
+        ? `The scheduler could not be reached. ${unchanged} Repeating the same call in a minute is safe.`
+        : `The scheduler could not set up this schedule: ${detail}${/[.!?]$/.test(detail) ? "" : "."} ${unchanged} Repeating the same call is not expected to help.`,
+      saved: false,
+      retryable: unavailable,
+    },
+  };
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(envelope, null, 2) }],
+    structuredContent: envelope,
+    isError: true as const,
+  };
 }
 
 /** Report the zone a schedule uses when the agent's call left it out. */
