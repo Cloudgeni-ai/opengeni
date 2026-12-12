@@ -918,14 +918,19 @@ export function BrowserAccountsProvider({
           ) ||
           typeof hint.actorEpoch !== "string" ||
           typeof hint.generation !== "string" ||
+          !/^[1-9][0-9]*$/u.test(hint.generation) ||
           crossTabActorHoldsRef.current.has(hint.transitionId)
         ) {
           return;
         }
         const current = projectionRef.current;
+        // Unselected slots can change the generation without changing the
+        // actor. A tab behind on those changes still needs to stop its reads
+        // before logout. The hint only hides work; it never grants authority.
         if (
           current &&
-          (current.actorEpoch !== hint.actorEpoch || current.generation !== hint.generation)
+          (current.actorEpoch !== hint.actorEpoch ||
+            compareCounter(current.generation, hint.generation) > 0)
         ) {
           return;
         }

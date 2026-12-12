@@ -349,11 +349,18 @@ function isStale(entry: Entry, staleTimeMs: number): boolean {
   return entry.invalidated || updatedAt === null || Date.now() - updatedAt >= staleTimeMs;
 }
 
-function reconcile(entry: Entry): void {
+function reconcile(entry: Entry, reason: "subscribe" | "unsubscribe"): void {
   const active = readers(entry);
   if (active.length === 0) {
     stopTimer(entry);
     if (entry.snapshot.loading) setSnapshot(entry, { ...entry.snapshot, loading: false });
+    return;
+  }
+  // Readers leave one at a time, including when an account is signed out.
+  // Only adjust polling on removal: the remaining readers may be about to
+  // unmount in this same commit. Leaving cannot make a freshness goal stricter.
+  if (reason === "unsubscribe") {
+    arm(entry);
     return;
   }
   const staleTimeMs = Math.min(...active.map((each) => each.staleTimeMs));
@@ -374,7 +381,7 @@ function reconcile(entry: Entry): void {
     void run(entry).finally(() => arm(entry));
     return;
   }
-  // A reader joined or left: the shortest interval may have changed.
+  // A reader joined: the shortest interval may have changed.
   arm(entry);
 }
 
@@ -448,7 +455,7 @@ function unsubscribe(scope: object, entry: Entry, subscriber: Subscriber, retain
   entry.subscribers.delete(subscriber);
   for (const listener of [...entry.home.activityListeners]) listener();
   if (entry.subscribers.size > 0) {
-    reconcile(entry);
+    reconcile(entry, "unsubscribe");
     return;
   }
   entry.releasedBy = subscriber.owner;
@@ -790,7 +797,7 @@ export function useSharedQuery<T>(
     };
     registerSubscriber(scope, entry, subscriber);
     registered.current = entry;
-    reconcile(entry);
+    reconcile(entry, "subscribe");
     // Rendered before registering (a placeholder) or before a reset: show
     // what is registered now, before the browser paints.
     if (getSnapshot() !== snapshot) rerender();
