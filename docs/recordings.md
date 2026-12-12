@@ -1136,6 +1136,13 @@ those tasks get the CPU first. Work nobody is waiting for runs lower still
 (`nice` 19): live speaker scans with their decoding, and the encoding of a
 track's compact kept copy (most of a CPU-minute for an hour). On a busy
 machine they never slow down the transcript of a meeting that just ended.
+
+A meeting track's decoded speech audio (16 kHz PCM, about 115 MB an hour) is
+written to a file in the worker's temporary directory while its transcript is
+made or its speakers are scanned, and deleted when that attempt ends. The
+speaker models read it from the file, and each piece sent to a model is read
+from it on its own, so the worker's memory doesn't grow with the meeting's
+length; give the worker's temporary directory room for its tracks.
 Alignment's time falls almost in step with the
 threads. On a 2.8 GHz Xeon, 16 minutes of read speech took 632 s on one
 thread, 326 s on two and
