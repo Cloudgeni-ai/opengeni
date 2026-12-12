@@ -63,6 +63,7 @@ type ModalTarStreamTarget = {
   resolveRemotePath?: (path: string, options?: { forWrite?: boolean }) => Promise<unknown>;
   hydrateWorkspaceTarStream?: WorkspaceTarStreamSession["hydrateWorkspaceTarStream"];
   persistWorkspaceTarStream?: WorkspaceTarStreamSession["persistWorkspaceTarStream"];
+  workspaceTarDigest?: WorkspaceTarStreamSession["workspaceTarDigest"];
 };
 
 /**
@@ -82,8 +83,60 @@ type ModalTarStreamTarget = {
 export function installModalWorkspaceTarStreams(session: object): void {
   const target = session as ModalTarStreamTarget;
   target.persistWorkspaceTarStream = async (sink) => await persistModalWorkspaceTar(target, sink);
+  target.workspaceTarDigest = async () => {
+    const { sandbox, root, protectedPaths } = await modalTarContext(target, "persist");
+    if (protectedPaths.includes("")) return null;
+    // Same records as the paced stream, but send only the hash. A failed
+    // tar must never look like a valid digest of its partial output.
+    const command = `${modalTarCommand(root, protectedPaths, false)} | sha256sum`;
+    const proc = await sandbox.exec(["/bin/bash", "-o", "pipefail", "-c", command], {
+      mode: "binary",
+      workdir: root,
+      ...(target.state?.environment ? { env: target.state.environment } : {}),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [status, output] = await Promise.all([
+      proc.wait(),
+      streamTail(proc.stdout),
+      streamTail(proc.stderr),
+    ]);
+    return status === 0 ? (output.trim().match(/^([a-f0-9]{64})\s+-$/)?.[1] ?? null) : null;
+  };
   target.hydrateWorkspaceTarStream = async (chunks) =>
     await hydrateModalWorkspaceTar(target, chunks);
+}
+
+function modalTarCommand(root: string, protectedPaths: string[], paced: boolean): string {
+  return [
+    "tar",
+    ...workspaceTarExcludeArgs(protectedPaths),
+    // Files sharing an inode (a package manager's cache hardlinked into
+    // node_modules) become separate regular members, as in every other
+    // backend's archive and the workspace fingerprint. Without it GNU tar
+    // writes hardlink members, which the archive check refuses, so such a
+    // workspace could never be saved.
+    "--hard-dereference",
+    // Pacing (see `MODAL_WORKSPACE_TAR_PACING`): at every checkpoint the
+    // tar announces itself on stderr and waits for one credit line on
+    // stdin. A credit the worker sent ahead is already waiting, so a tar
+    // that is not ahead of the worker never stops. Its exit status is the
+    // tar's own; a checkpoint whose stdin has closed returns at once.
+    `--blocking-factor=${TAR_BLOCKING_FACTOR}`,
+    ...(paced
+      ? [
+          `--checkpoint=${PACING_CHECKPOINT_RECORDS}`,
+          shellQuoteTarArg(
+            `--checkpoint-action=exec=echo ${PACING_CHECKPOINT_LINE} >&2; read -r _`,
+          ),
+        ]
+      : []),
+    "-C",
+    shellQuoteTarArg(root),
+    "-cf",
+    "-",
+    ".",
+  ].join(" ");
 }
 
 async function persistModalWorkspaceTar(
@@ -95,32 +148,7 @@ async function persistModalWorkspaceTar(
     await sink(new Uint8Array(EMPTY_TAR_BYTES));
     return;
   }
-  const command = [
-    `mkdir -p -- ${shellQuoteTarArg(root)}`,
-    [
-      "tar",
-      ...workspaceTarExcludeArgs(protectedPaths),
-      // Files sharing an inode (a package manager's cache hardlinked into
-      // node_modules) become separate regular members, as in every other
-      // backend's archive and the workspace fingerprint. Without it GNU tar
-      // writes hardlink members, which the archive check refuses, so such a
-      // workspace could never be saved.
-      "--hard-dereference",
-      // Pacing (see `MODAL_WORKSPACE_TAR_PACING`): at every checkpoint the
-      // tar announces itself on stderr and waits for one credit line on
-      // stdin. A credit the worker sent ahead is already waiting, so a tar
-      // that is not ahead of the worker never stops. Its exit status is the
-      // tar's own; a checkpoint whose stdin has closed returns at once.
-      `--blocking-factor=${TAR_BLOCKING_FACTOR}`,
-      `--checkpoint=${PACING_CHECKPOINT_RECORDS}`,
-      shellQuoteTarArg(`--checkpoint-action=exec=echo ${PACING_CHECKPOINT_LINE} >&2; read -r _`),
-      "-C",
-      shellQuoteTarArg(root),
-      "-cf",
-      "-",
-      ".",
-    ].join(" "),
-  ].join(" && ");
+  const command = `mkdir -p -- ${shellQuoteTarArg(root)} && ${modalTarCommand(root, protectedPaths, true)}`;
   const process = await sandbox.exec(["/bin/sh", "-c", command], {
     mode: "binary",
     workdir: root,

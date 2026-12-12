@@ -120,7 +120,11 @@ inherits the surface of the session's latest started turn. `origin`
 has origin `system`.
 
 After execution ends, every physical finalization stage has a five-minute
-containment deadline, including normally completed turns. This is not a
+containment deadline, including normally completed turns. For `workspace_snapshot`
+only, a warm Modal tar reader making progress gets five minutes from its last
+successful spool write, never extended past the reader's one-hour budget.
+Lease renewals and heartbeats are not progress. Neither expiry nor progress
+releases a holder; the finalizer still joins the physical capture. This is not a
 run-length limit. Heartbeats report `finalizing` and the current bounded
 `finalizationStage`; slow and containment logs carry the same hashed attempt
 `correlationId` as worker execution, never raw session or attempt IDs or metric labels.
@@ -5199,6 +5203,27 @@ also runs around viewer and interaction holders (a desktop or terminal tab, a
 browser or computer controller): their tunnels can write `/workspace` without a
 generation admission and they never release on the capture's schedule, so
 waiting for them starved every checkpoint for as long as a tab stayed open.
+Warm Modal tar checkpoints also run around browser and computer interactions,
+but **not** around viewers or commands. Both the live session and locked lease
+must specify tar. A controller can stay open for the entire life of a box.
+The ordinary fingerprint checks reject detected changes during the read, but
+a stable partial download can still be saved. This is a recovery point only:
+publish one generation behind, keep the untracked writer stamp and retry at
+the normal interval. Never use this exception to drain or terminate a box.
+
+Object-backed Modal tar streams register a physical reader on the exact lease
+epoch, separately from the claim that authorizes publication. The worker renews
+it every 15 seconds through upload and publication. A timed-out wait is not a
+dead reader: another worker must not start a duplicate transfer. If the worker
+dies, the marker expires after 60 seconds without renewal and the existing
+takeover checks apply. Renewals stop at the hard capture bound.
+
+A request willing to wait can instead revoke an ordinary, unpublished read
+under the admission lock. This also lets a resumable idle drain re-arm. The
+old reader may finish, but cannot publish over that work or stop the box.
+Probes, native snapshots, reduced saves, scheduled rotations, group teardown
+and already published drains keep their existing fences.
+
 Every other holder (direct request, sibling turn, any other process), every
 in-flight request (including a command's own stdin write) still blocks. A
 supervised command allows only this warm concurrent capture: migration 0685
@@ -5234,11 +5259,12 @@ inventory now also starts `sandboxIdleCheckpointSweepWorkflow` (fixed id
 `opengeni-sandbox-idle-checkpoints-v1`) on the lifecycle queue. It is a separate
 workflow type so the drain workflow's command history does not change across a
 rolling deploy. Its DB-only inventory
-(`opengeni_private.list_idle_checkpoint_candidates`, migration 0680) lists warm
-Modal boxes with point-in-time capture where:
+(`opengeni_private.list_idle_checkpoint_candidates`, migrations 0680 and 1997)
+lists warm Modal boxes where:
 
 - at least one holder keeps the box warm (a zero-holder box belongs to its drain),
-  no turn holds it, and every holder is a viewer, an interaction, or the
+  no turn holds it, and for tar every holder is an interaction. For native
+  snapshots every holder is a viewer, an interaction, or the
   process holder of an active retained process (supervised or not) on the exact lease
   epoch and instance (a direct request or any other process holder blocks);
 - no rotation or operator hold is set and no unobservable command drain is open
@@ -5260,9 +5286,8 @@ between two captures therefore still marks the box dirty, where checking only th
 currently attached holders missed it, and the warm-snapshot short circuit
 (`leaseMayHaveUntrackedWriters`) honours the same stamp.
 
-So the rule is one invariant for every warm box: a workspace with changes since
-its last capture is captured at most one snapshot interval after the change,
-whichever holder keeps it warm. A turn owns that while it holds the box; the
+The snapshot interval sets the retry cadence, not a guarantee: a blocking
+writer or a failed integrity check can delay a save. A turn owns it while it holds the box; the
 idle sweep owns it otherwise; a zero-holder box is captured by its drain within
 the idle grace. Each listed box gets one child per exact lease epoch
 (`sandbox-idle-checkpoint:<workspace>:<group>:<epoch>`), so a sweep that finds
@@ -5278,7 +5303,7 @@ lease row lock, so a preservation or rotation decision made after inventory
 fences the idle child. A turn's mandatory rotation checkpoint remains allowed.
 Publication lands one generation behind the workspace whenever a writer was
 attached, as above. A clean box, a box no longer warm on that epoch and
-instance, and any capture policy other than point-in-time are skipped without a
+instance, and any unsupported capture policy are skipped without a
 snapshot. A warm claim whose owner died is left alone until its deadline, and is
 then released only if it is unpublished, takeover-safe and no turn holds the
 box, so the idle child can recapture it. While a writer stays attached the box

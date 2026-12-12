@@ -32,6 +32,8 @@ export type WorkspaceTarStreamSession = {
    * session's own tar persistence, awaiting `sink` for every chunk.
    */
   persistWorkspaceTarStream: (sink: (chunk: Uint8Array) => Promise<void>) => Promise<void>;
+  /** Digest the exact tar, including metadata the normalized tree omits. */
+  workspaceTarDigest?: () => Promise<string | null>;
 };
 
 export function workspaceTarStreamSession(session: unknown): WorkspaceTarStreamSession | null {
@@ -464,6 +466,7 @@ function tarError(member: string, reason: string): SandboxArchiveError {
  */
 export async function captureWorkspaceTarStreamToSpool(
   session: WorkspaceTarStreamSession,
+  onWrite?: () => void,
 ): Promise<WorkspaceArchiveSpool> {
   const directory = await privateArchiveSpoolDirectory();
   const path = join(directory, "archive.tar");
@@ -486,6 +489,7 @@ export async function captureWorkspaceTarStreamToSpool(
         const { bytesWritten } = await file.write(chunk, offset, chunk.byteLength - offset);
         if (bytesWritten <= 0) throw new Error("workspace archive spool write made no progress");
         offset += bytesWritten;
+        onWrite?.();
       }
       byteSize += chunk.byteLength;
     });
