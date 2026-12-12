@@ -599,6 +599,7 @@ describe("checkpoints of held boxes between turns", () => {
     expect(await capture).toBe(false);
     await capture.settled;
     expect(observed).toBe(true);
+    expect(capture.settled.tarProgress?.lastWriteAt).toBeNumber();
     const [row] =
       await admin`select archive_tar_reader_id,archive_generation from sandbox_leases where id=${fixture.leaseId}`;
     expect(row!.archive_tar_reader_id).toBeNull();

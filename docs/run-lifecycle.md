@@ -120,7 +120,11 @@ inherits the surface of the session's latest started turn. `origin`
 has origin `system`.
 
 After execution ends, every physical finalization stage has a five-minute
-containment deadline, including normally completed turns. This is not a
+containment deadline, including normally completed turns. For `workspace_snapshot`
+only, a warm Modal tar reader making progress gets five minutes from its last
+successful spool write, never extended past the reader's one-hour budget.
+Lease renewals and heartbeats are not progress. Neither expiry nor progress
+releases a holder; the finalizer still joins the physical capture. This is not a
 run-length limit. Heartbeats report `finalizing` and the current bounded
 `finalizationStage`; slow and containment logs carry the same hashed attempt
 `correlationId` as worker execution, never raw session or attempt IDs or metric labels.

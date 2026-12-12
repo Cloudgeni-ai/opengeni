@@ -348,6 +348,7 @@ export type WorkspaceArchiveCaptureOptions = {
   modalTarReader?: {
     previous?: TarWorkspaceArchiveDescriptor;
     reopen: () => Promise<VerifiedHostWorkspaceArchive | null>;
+    onWrite?: () => void;
   };
   strategy?: "configured" | "portable_tar";
   /**
@@ -1636,7 +1637,7 @@ async function captureStreamedOrVerifiedWorkspaceArchive(
     // missing or corrupt object needs a new upload with a fresh key.
     reused = await reader.reopen();
   }
-  const spool = reused?.spool ?? (await captureWorkspaceTarStreamToSpool(stream));
+  const spool = reused?.spool ?? (await captureWorkspaceTarStreamToSpool(stream, reader?.onWrite));
   try {
     if (spool.byteSize === 0) {
       throw new WorkspaceArchiveIntegrityError(

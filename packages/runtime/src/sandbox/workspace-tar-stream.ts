@@ -466,6 +466,7 @@ function tarError(member: string, reason: string): SandboxArchiveError {
  */
 export async function captureWorkspaceTarStreamToSpool(
   session: WorkspaceTarStreamSession,
+  onWrite?: () => void,
 ): Promise<WorkspaceArchiveSpool> {
   const directory = await privateArchiveSpoolDirectory();
   const path = join(directory, "archive.tar");
@@ -488,6 +489,7 @@ export async function captureWorkspaceTarStreamToSpool(
         const { bytesWritten } = await file.write(chunk, offset, chunk.byteLength - offset);
         if (bytesWritten <= 0) throw new Error("workspace archive spool write made no progress");
         offset += bytesWritten;
+        onWrite?.();
       }
       byteSize += chunk.byteLength;
     });

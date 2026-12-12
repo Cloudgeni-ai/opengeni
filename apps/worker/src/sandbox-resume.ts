@@ -812,7 +812,9 @@ export async function persistSandboxDeadlineRotationCheckpoint(
 export type WarmWorkspaceSnapshotPromise = Promise<boolean> & {
   /** Settles only after any provider capture continuation has published or
    * failed and released its exact workspace-capture admission. */
-  readonly settled: Promise<void>;
+  readonly settled: Promise<void> & {
+    readonly tarProgress?: { readonly startedAt: number; readonly lastWriteAt: number | null };
+  };
 };
 
 /** Who owns a warm checkpoint: the exact turn attempt holding the box, or
@@ -842,6 +844,9 @@ export function maybePersistWarmWorkspaceSnapshot(
   const physicalSettlement = new Promise<void>((resolve) => {
     resolvePhysicalSettlement = resolve;
   });
+  // Progress belongs to this exact continuation, not to the turn or to the
+  // bounded caller wait. Both heartbeat and turn-end captures are joined.
+  const tarProgress = { startedAt: performance.now(), lastWriteAt: null as number | null };
   const result = persistWarmWorkspaceSnapshot(
     services,
     ids,
@@ -849,6 +854,9 @@ export function maybePersistWarmWorkspaceSnapshot(
     leaseEpoch,
     signal,
     force,
+    () => {
+      tarProgress.lastWriteAt = performance.now();
+    },
     (continuation) => {
       continuationRegistered = true;
       void continuation.then(resolvePhysicalSettlement, resolvePhysicalSettlement);
@@ -862,7 +870,7 @@ export function maybePersistWarmWorkspaceSnapshot(
       if (!continuationRegistered) resolvePhysicalSettlement();
     },
   );
-  return Object.assign(result, { settled: physicalSettlement });
+  return Object.assign(result, { settled: Object.assign(physicalSettlement, { tarProgress }) });
 }
 
 async function persistWarmWorkspaceSnapshot(
@@ -872,6 +880,7 @@ async function persistWarmWorkspaceSnapshot(
   leaseEpoch: number,
   signal: AbortSignal | undefined,
   force: boolean,
+  onTarWrite: () => void,
   registerOwnedContinuation: (continuation: Promise<void>) => void,
 ): Promise<boolean> {
   const { db, settings } = services;
@@ -1124,7 +1133,7 @@ async function persistWarmWorkspaceSnapshot(
           {
             requestId: claimed.claim.providerRequestId,
             strategy: capturePolicy.strategy,
-            ...(reader ? { modalTarReader: reader.options } : {}),
+            ...(reader ? { modalTarReader: { ...reader.options, onWrite: onTarWrite } } : {}),
             signal: captureAbort.signal,
           },
           Boolean(services.objectStorage),
