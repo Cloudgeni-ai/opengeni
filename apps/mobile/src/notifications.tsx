@@ -29,6 +29,7 @@ import {
 } from "@opengeni/react-native";
 import { sharedCallAdapter } from "@/call";
 import {
+  afterTapAction,
   beginTap,
   noteRequestedLink,
   notificationAccount,
@@ -788,13 +789,14 @@ export function NotificationRouting() {
   }, [openSessionId, openSubjectId]);
 
   const open = useCallback(
-    (data: PushData) => {
+    (data: PushData, isLatest: () => boolean) => {
+      // A newer tap came while this one's action ran: it has the say.
+      if (!isLatest()) return;
       if (!data.sessionId) {
         if (data.url && /^https:\/\//iu.test(data.url)) void Linking.openURL(data.url);
         return;
       }
       // A newer tap replaces one still waiting for its account.
-      const isLatest = beginTap();
       pendingOpen = null;
       const subjectId = data.subjectId ?? null;
       const where = notificationAccount(subjectId, accounts, account?.id ?? null);
@@ -879,25 +881,28 @@ export function NotificationRouting() {
     handledResponses.add(key);
     // Nothing should open this tap again: not a later launch, not a remount.
     Notifications.clearLastNotificationResponse();
+    // From here on a newer tap supersedes this one, even mid-action.
+    const isLatest = beginTap();
     const data = response.notification.request.content.data as PushData;
     if (action === APPROVE_ACTION || action === DENY_ACTION || action === REPLY_ACTION) {
       // Settled from the notification: confirm quietly, or open the session when
       // the action needs more than a button (several open, a full form).
-      void actOnNotification(clientRef.current, data, action, response.userText)
+      void afterTapAction(
+        actOnNotification(clientRef.current, data, action, response.userText),
+        isLatest,
+        () => openRef.current(data, isLatest),
+      )
         .then(async (settled) => {
-          if (!settled) {
-            openRef.current(data);
-            return;
-          }
+          if (!settled) return;
           await Notifications.dismissNotificationAsync(id).catch(() => undefined);
           const readStartedAt = Date.now();
           const inbox = await clientRef.current.listInbox().catch(() => null);
           if (inbox) await syncInboxBadge({ ...inbox, readStartedAt }, subjectRef.current);
         })
-        .catch(() => openRef.current(data));
+        .catch(() => undefined);
       return;
     }
-    openRef.current(data);
+    openRef.current(data, isLatest);
   }, []);
   useEffect(() => {
     const subscription = Notifications.addNotificationResponseReceivedListener(respond);

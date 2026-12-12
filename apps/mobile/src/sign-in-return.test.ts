@@ -6,6 +6,7 @@ import {
   REQUEST_WAITS_MS,
   SIGNED_IN_ROUTES,
   appPathOfLink,
+  afterTapAction,
   beginTap,
   currentRequested,
   needsSignIn,
@@ -16,12 +17,16 @@ import {
   settleNotedRequest,
   settleRequested,
   settleSwitchedTap,
-  settlingStatus,
 } from "./sign-in-return";
 
 const appDir = join(import.meta.dir, "..", "app");
 const A = { id: "a", subjectId: "sa" };
 const B = { id: "b", subjectId: "sb" };
+/** The account in use, its sign-in last accepted by a check begun at `checkedAt`. */
+const as = (who: { id: string; subjectId: string }, checkedAt: number | null = null) => ({
+  ...who,
+  checkedAt,
+});
 
 /** Routes that open signed out: Home is the sign-in, and these lead to or around it. */
 const SIGNED_OUT_ROUTES = [
@@ -100,66 +105,84 @@ test("only screens that just show something open again after signing in", () => 
 });
 
 test("a chat link opened signed out opens after signing in, once", () => {
-  let requested = { path: "/session/s1?workspace=w1&at=5", turnedAway: false, at: 0 };
+  const requested = { path: "/session/s1?workspace=w1&at=5", turnedAway: false, at: 0 };
   let step = settleRequested(requested, "loading", null, 1);
   expect(step.open).toBeNull();
-  step = settleRequested(step.requested, "signedOut", A, 2);
+  step = settleRequested(step.requested, "signedOut", as(A), 2);
   expect(step).toEqual({
     requested: { ...requested, turnedAway: true, accountId: "a" },
     open: null,
+    recheck: false,
   });
-  step = settleRequested(step.requested, "loading", A, 3);
+  step = settleRequested(step.requested, "loading", as(A), 3);
   expect(step.open).toBeNull();
-  step = settleRequested(step.requested, "ready", A, 4);
-  expect(step).toEqual({ requested: null, open: "/session/s1?workspace=w1&at=5" });
-  expect(settleRequested(step.requested, "ready", A, 5).open).toBeNull();
-  requested = { path: "/inbox", turnedAway: false, at: 0 };
-  // Signed in already: the router showed it, so nothing opens again.
-  expect(settleRequested(requested, "ready", A, 1)).toEqual({ requested: null, open: null });
+  // Signed in, but the server hasn't accepted the sign-in yet.
+  step = settleRequested(step.requested, "ready", as(A), 4);
+  expect(step.open).toBeNull();
+  step = settleRequested(step.requested, "ready", as(A, 4), 5);
+  expect(step).toEqual({ requested: null, open: "/session/s1?workspace=w1&at=5", recheck: false });
+  expect(settleRequested(step.requested, "ready", as(A, 4), 6).open).toBeNull();
+});
+
+test("a link opened signed in is done once a check begun after it passes", () => {
+  const link = { path: "/inbox", turnedAway: false, at: 10 };
+  // The router showed it, and the sign-in was accepted since: nothing more.
+  expect(settleRequested(link, "ready", as(A, 10), 11)).toEqual({
+    requested: null,
+    open: null,
+    recheck: false,
+  });
+  // Cold start: the account's first check is running; it waits for that one.
+  expect(settleRequested(link, "ready", as(A), 11)).toEqual({
+    requested: { ...link, accountId: "a" },
+    open: null,
+    recheck: false,
+  });
+});
+
+test("a link under a sign-in that expired since its last check opens after signing back in", () => {
+  const link = { path: "/session/s1", turnedAway: false, at: 10 };
+  // A was last checked before the link: the link stays with A, and A is checked again.
+  let step = settleRequested(link, "ready", as(A, 5), 11);
+  expect(step).toEqual({ requested: { ...link, accountId: "a" }, open: null, recheck: true });
+  // That check answers 401: A is signed out, and the link waits for A.
+  step = settleRequested(step.requested, "signedOut", as(A, 5), 12);
+  expect(step.requested).toMatchObject({ turnedAway: true, accountId: "a" });
+  // Signing back into A opens it once the new sign-in is accepted.
+  expect(settleRequested(step.requested, "ready", as(A), 13).open).toBeNull();
+  expect(settleRequested(step.requested, "ready", as(A, 13), 14).open).toBe("/session/s1");
+});
+
+test("a saved sign-in that has expired keeps a cold-start link for the account's next sign-in", () => {
+  // Cold start from a link with a saved token: ready before the server answers.
+  let step = settleRequested({ path: "/session/s1", turnedAway: false, at: 0 }, "ready", as(A), 1);
+  expect(step.requested?.path).toBe("/session/s1");
+  // The server refuses it: signed out, so the link waits for that account.
+  step = settleRequested(step.requested, "signedOut", as(A), 2);
+  expect(step.requested).toMatchObject({ turnedAway: true, accountId: "a" });
+  // Signing back in: opens once the new sign-in is accepted.
+  expect(settleRequested(step.requested, "ready", as(A), 3).open).toBeNull();
+  expect(settleRequested(step.requested, "ready", as(A, 3), 4).open).toBe("/session/s1");
 });
 
 test("a link turned away in one account opens only when that account signs in", () => {
   const requested = { path: "/session/s1", turnedAway: false, at: 0 };
-  const away = settleRequested(requested, "signedOut", A, 1).requested;
+  const away = settleRequested(requested, "signedOut", as(A), 1).requested;
   // Another signed-in account never opens it; it keeps waiting for the first.
-  expect(settleRequested(away, "ready", B, 2)).toEqual({ requested: away, open: null });
+  expect(settleRequested(away, "ready", as(B, 1), 2)).toEqual({
+    requested: away,
+    open: null,
+    recheck: false,
+  });
   // Signing in the same account opens it.
-  expect(settleRequested(away, "ready", A, 2).open).toBe("/session/s1");
+  expect(settleRequested(away, "ready", as(A, 1), 2).open).toBe("/session/s1");
   // Picking another signed-out account keeps it for the first one.
-  expect(settleRequested(away, "signedOut", B, 2).requested?.accountId).toBe("a");
+  expect(settleRequested(away, "signedOut", as(B), 2).requested?.accountId).toBe("a");
   // With no account at all, the first account to sign in opens it.
   const none = settleRequested(requested, "signedOut", null, 1).requested;
-  expect(settleRequested(none, "ready", { id: "new", subjectId: "sn" }, 2).open).toBe(
+  expect(settleRequested(none, "ready", { id: "new", subjectId: "sn", checkedAt: 1 }, 2).open).toBe(
     "/session/s1",
   );
-});
-
-test("a saved sign-in that has expired keeps the link for the account's next sign-in", () => {
-  // Cold start from a link with a saved token: ready before the server answers.
-  let step = settleRequested(
-    { path: "/session/s1", turnedAway: false, at: 0 },
-    settlingStatus("ready", false),
-    A,
-    1,
-  );
-  expect(step.requested?.path).toBe("/session/s1");
-  // The server refuses it: signed out, so the link waits for that account.
-  step = settleRequested(step.requested, "signedOut", A, 2);
-  expect(step.requested).toMatchObject({ turnedAway: true, accountId: "a" });
-  // Signing back in: opens once the new sign-in is accepted.
-  expect(settleRequested(step.requested, settlingStatus("ready", false), A, 3).open).toBeNull();
-  expect(settleRequested(step.requested, settlingStatus("ready", true), A, 4).open).toBe(
-    "/session/s1",
-  );
-  // A saved sign-in the server accepts: the router showed the link, nothing reopens.
-  expect(
-    settleRequested(
-      { path: "/session/s1", turnedAway: false, at: 0 },
-      settlingStatus("ready", true),
-      A,
-      1,
-    ),
-  ).toEqual({ requested: null, open: null });
 });
 
 test("a tapped notification opens only in the account of the person it names", () => {
@@ -180,27 +203,32 @@ test("a tapped notification opens only in the account of the person it names", (
 
   const forA = { path: "/session/s1", turnedAway: true, subjectId: "sa", at: 0 };
   // B signing in (or staying signed in) never opens it.
-  expect(settleRequested(forA, "ready", B, 1)).toEqual({ requested: forA, open: null });
-  expect(settleRequested(forA, "signedOut", B, 1).requested).toBe(forA);
+  expect(settleRequested(forA, "ready", as(B, 1), 1)).toEqual({
+    requested: forA,
+    open: null,
+    recheck: false,
+  });
+  expect(settleRequested(forA, "signedOut", as(B), 1).requested).toBe(forA);
   // A signing in opens it.
-  expect(settleRequested(forA, "ready", A, 2).open).toBe("/session/s1");
+  expect(settleRequested(forA, "ready", as(A, 1), 2).open).toBe("/session/s1");
   // Noted signed out in B for A: B's turn-away doesn't make it B's.
   const noted = settleRequested(
     { path: "/session/s1", turnedAway: false, subjectId: "sa", at: 0 },
     "signedOut",
-    B,
+    as(B),
     1,
   ).requested;
-  expect(settleRequested(noted, "ready", B, 2).open).toBeNull();
-  expect(settleRequested(noted, "ready", A, 2).open).toBe("/session/s1");
+  expect(settleRequested(noted, "ready", as(B, 1), 2).open).toBeNull();
+  expect(settleRequested(noted, "ready", as(A, 1), 2).open).toBe("/session/s1");
 });
 
 test("a link that waited too long for a sign-in is dropped", () => {
   const requested = { path: "/session/s1", turnedAway: true, accountId: null, at: 0 };
-  expect(settleRequested(requested, "ready", A, REQUEST_WAITS_MS).open).toBe("/session/s1");
-  expect(settleRequested(requested, "ready", A, REQUEST_WAITS_MS + 1)).toEqual({
+  expect(settleRequested(requested, "ready", as(A, 0), REQUEST_WAITS_MS).open).toBe("/session/s1");
+  expect(settleRequested(requested, "ready", as(A, 0), REQUEST_WAITS_MS + 1)).toEqual({
     requested: null,
     open: null,
+    recheck: false,
   });
 });
 
@@ -212,20 +240,48 @@ test("a tap that switches to an account whose saved sign-in expired opens after 
   expect(settleSwitchedTap("a", "a", "ready", 0, 1)).toBe("open");
   const noted = { path: "/session/s1", turnedAway: false, subjectId: "sa", at: 1 };
   // A's saved sign-in turns out expired: its check answers 401, A is signed out.
-  let step = settleRequested(noted, settlingStatus("ready", false), A, 2);
-  expect(step.requested).toBe(noted);
-  step = settleRequested(step.requested, "signedOut", A, 3);
+  let step = settleRequested(noted, "ready", as(A), 2);
+  expect(step.requested).toMatchObject({ path: "/session/s1", accountId: "a" });
+  step = settleRequested(step.requested, "signedOut", as(A), 3);
   expect(step.requested?.turnedAway).toBe(true);
   // Signing back into A opens the chat; nothing opens before that check passes.
-  expect(settleRequested(step.requested, settlingStatus("ready", false), A, 4).open).toBeNull();
-  expect(settleRequested(step.requested, settlingStatus("ready", true), A, 5).open).toBe(
-    "/session/s1",
-  );
+  expect(settleRequested(step.requested, "ready", as(A), 4).open).toBeNull();
+  expect(settleRequested(step.requested, "ready", as(A, 4), 5).open).toBe("/session/s1");
   // A switch that lands signed out waits for A's sign-in.
   expect(settleSwitchedTap("a", "a", "signedOut", 0, 1)).toBe("signIn");
   // A tap whose switch never landed is dropped once it is stale.
   expect(settleSwitchedTap("a", "c", "ready", 0, REQUEST_WAITS_MS + 1)).toBe("drop");
   expect(settleSwitchedTap("a", "a", "ready", 0, REQUEST_WAITS_MS + 1)).toBe("drop");
+});
+
+test("a notification action that falls back to its chat after a newer tap opens nothing", async () => {
+  const opened: string[] = [];
+  let answerA: (settled: boolean) => void = () => {};
+  let failB: (error: Error) => void = () => {};
+  const doneA = afterTapAction(
+    new Promise<boolean>((resolve) => (answerA = resolve)),
+    beginTap(),
+    () => opened.push("a"),
+  );
+  const doneB = afterTapAction(
+    new Promise<boolean>((_, reject) => (failB = reject)),
+    beginTap(),
+    () => opened.push("b"),
+  );
+  // A newer tap comes before either action answers.
+  beginTap();
+  answerA(false);
+  failB(new Error("offline"));
+  expect(await doneA).toBe(false);
+  expect(await doneB).toBe(false);
+  expect(opened).toEqual([]);
+  // Still the latest tap: a false answer or a failure opens the chat; a settled one doesn't.
+  await afterTapAction(Promise.resolve(false), beginTap(), () => opened.push("c"));
+  await afterTapAction(Promise.reject(new Error("offline")), beginTap(), () => opened.push("d"));
+  expect(await afterTapAction(Promise.resolve(true), beginTap(), () => opened.push("e"))).toBe(
+    true,
+  );
+  expect(opened).toEqual(["c", "d"]);
 });
 
 test("two taps for signed-out accounts: only the newer one shows its sign-in", async () => {
@@ -253,7 +309,10 @@ test("the newest noted link is the one opened; links that need no account are no
   noteRequestedLink("opengeni://open?url=https%3A%2F%2Fapp.opengeni.ai");
   noteRequestedLink("opengeni://call");
   expect(currentRequested()?.path).toBe("/session/new?workspace=w1");
-  expect(settleNotedRequest("signedOut", null)).toBeNull();
-  expect(settleNotedRequest("ready", A)).toBe("/session/new?workspace=w1");
+  expect(settleNotedRequest("signedOut", null)).toEqual({ open: null, recheck: null });
+  expect(settleNotedRequest("ready", as(A, Date.now()))).toEqual({
+    open: "/session/new?workspace=w1",
+    recheck: null,
+  });
   expect(currentRequested()).toBeNull();
 });

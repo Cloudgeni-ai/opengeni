@@ -62,10 +62,11 @@ export type AccountStatus = "loading" | "signedOut" | "ready";
 interface AccountState {
   status: AccountStatus;
   /**
-   * Whether the server has accepted the sign-in in use. A saved one may have
-   * expired: until its first check answers, it is not known to be signed in.
+   * When the last check the server accepted for the sign-in in use began (ms
+   * since epoch); null until one has. A saved sign-in may have expired since:
+   * only a check begun after something was asked for vouches for it.
    */
-  accessChecked: boolean;
+  accessCheckedAt: number | null;
   accounts: StoredAccount[];
   /** The account in use; null while signed out. */
   account: StoredAccount | null;
@@ -305,15 +306,15 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [accessContext, setAccessContext] = useState<AccessContext | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [config, setConfig] = useState<ClientConfig | null>(null);
-  // The sign-in the server last accepted, so a saved one that has expired
-  // isn't taken as signed in before its check answers.
-  const [checkedToken, setCheckedToken] = useState<string | null>(null);
+  // The sign-in the server last accepted, and when that check began, so a
+  // saved one that has expired isn't taken as signed in before a check answers.
+  const [checked, setChecked] = useState<{ token: string; at: number } | null>(null);
   // Leaving an account forgets its check (during render, so nothing sees the
   // old one): coming back to it checks again, as it may have expired since.
   const [checkedAccountId, setCheckedAccountId] = useState(accountId);
   if (checkedAccountId !== accountId) {
     setCheckedAccountId(accountId);
-    setCheckedToken(null);
+    setChecked(null);
   }
   // Third-party images (connectors' logos, site icons) load through the API's
   // image proxy with a short-lived ticket, unless the deployment turned it off.
@@ -333,6 +334,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const reload = useCallback(async () => {
     if (!accountId || !activeToken) return;
     const generation = ++reloadGeneration.current;
+    const startedAt = Date.now();
     try {
       const [nextContext, next, nextConfig] = await Promise.all([
         client.getAccessContext(),
@@ -343,7 +345,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       setAccessContext(nextContext);
       setWorkspaces(next);
       if (nextConfig) setConfig(nextConfig);
-      setCheckedToken(activeToken);
+      setChecked({ token: activeToken, at: startedAt });
       setError(null);
       const current = snapshotRef.current?.accounts.find((each) => each.id === accountId);
       const kept = next.find((workspace) => workspace.id === current?.workspaceId);
@@ -598,12 +600,13 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         : activeToken
           ? "ready"
           : "signedOut";
-  const accessChecked = status === "ready" && checkedToken === activeToken;
+  const accessCheckedAt =
+    status === "ready" && checked && checked.token === activeToken ? checked.at : null;
 
   const value = useMemo<AccountState>(
     () => ({
       status,
-      accessChecked,
+      accessCheckedAt,
       accounts: snapshot?.accounts ?? [],
       account,
       client,
@@ -629,7 +632,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     }),
     [
       status,
-      accessChecked,
+      accessCheckedAt,
       snapshot,
       account,
       client,

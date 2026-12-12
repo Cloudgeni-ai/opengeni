@@ -86,19 +86,15 @@ export function reopensAfterSignIn(path: string): boolean {
 
 export type AccountStatus = "loading" | "signedOut" | "ready";
 
-/**
- * The status a noted place is settled against. A saved sign-in counts as
- * signed in only once the server has accepted it: until then it may have
- * expired, and the place must wait for the sign-in that follows.
- */
-export function settlingStatus(status: AccountStatus, accessChecked: boolean): AccountStatus {
-  return status === "ready" && !accessChecked ? "loading" : status;
-}
-
 /** The account in use, as a noted place sees it. */
 export interface ActiveAccount {
   id: string;
   subjectId: string | null;
+  /**
+   * When the last check the server accepted for its sign-in began (ms since
+   * epoch); null until one has.
+   */
+  checkedAt: number | null;
 }
 
 /** A place asked for, and whether it was turned away for want of a sign-in. */
@@ -106,8 +102,9 @@ export interface Requested {
   path: string;
   turnedAway: boolean;
   /**
-   * The signed-out account it was turned away in, which must be the one that
-   * signs in for it to open; null when there was no account at all.
+   * The account it belongs to: the one it was shown or turned away in, which
+   * must be the one that signs in for it to open; null when there was no
+   * account at all.
    */
   accountId?: string | null;
   /** The person a notification is for: only their account opens it. */
@@ -116,36 +113,56 @@ export interface Requested {
   at: number;
 }
 
+export interface Settled {
+  requested: Requested | null;
+  /** The place to open now. */
+  open: string | null;
+  /** Check the sign-in in use again: it was last checked before the place was asked for. */
+  recheck: boolean;
+}
+
 /**
- * Settle a requested place against the account status. Signed out, it waits
- * for that account to sign in. Signed in without waiting, the router already
- * showed it, and it is dropped. One that waited opens when its account signs
- * in (the person a notification is for, else the account it was turned away
- * in, else any account when there was none); in another account it keeps
- * waiting. While loading, nothing is decided yet. One that waited too long is
- * dropped.
+ * Settle a requested place against the account status. While loading, nothing
+ * is decided yet; signed out, it waits for its account to sign in. Signed in,
+ * a place for another account (the person a notification is for, else the
+ * account it belongs to) keeps waiting. Only a check of the sign-in begun
+ * after the place was asked for vouches for it: a place that waited then
+ * opens; one the router showed is done. Until then a shown place stays with
+ * this account, so a sign-in found expired opens it again after signing back
+ * in. One that waited too long is dropped.
  */
 export function settleRequested(
   requested: Requested | null,
   status: AccountStatus,
   active: ActiveAccount | null,
   now: number,
-): { requested: Requested | null; open: string | null } {
-  if (requested && now - requested.at > REQUEST_WAITS_MS) return { requested: null, open: null };
-  if (!requested || status === "loading") return { requested, open: null };
+): Settled {
+  const keep = (next: Requested | null): Settled => ({
+    requested: next,
+    open: null,
+    recheck: false,
+  });
+  if (requested && now - requested.at > REQUEST_WAITS_MS) return keep(null);
+  if (!requested || status === "loading") return keep(requested);
   if (status === "signedOut") {
-    if (requested.turnedAway) return { requested, open: null };
-    return {
-      requested: { ...requested, turnedAway: true, accountId: active?.id ?? null },
-      open: null,
-    };
+    if (requested.turnedAway) return keep(requested);
+    const accountId = requested.accountId ?? active?.id ?? null;
+    return keep({ ...requested, turnedAway: true, accountId });
   }
-  if (!requested.turnedAway) return { requested: null, open: null };
   const forAnother = requested.subjectId
     ? requested.subjectId !== active?.subjectId
     : requested.accountId != null && requested.accountId !== active?.id;
-  if (forAnother) return { requested, open: null };
-  return { requested: null, open: requested.path };
+  if (forAnother || !active) return keep(requested);
+  const vouched = active.checkedAt !== null && active.checkedAt >= requested.at;
+  if (requested.turnedAway) {
+    return vouched ? { requested: null, open: requested.path, recheck: false } : keep(requested);
+  }
+  if (vouched) return keep(null);
+  return {
+    requested: { ...requested, accountId: active.id },
+    open: null,
+    recheck: active.checkedAt !== null,
+  };
 }
 
 /**
@@ -178,6 +195,28 @@ let latestTap = 0;
 export function beginTap(): () => boolean {
   const tap = ++latestTap;
   return () => tap === latestTap;
+}
+
+/**
+ * After a notification's action button: when the action couldn't settle it
+ * (it answered false or failed), open its chat instead, unless a newer tap
+ * came since. Resolves whether the action settled it.
+ */
+export function afterTapAction(
+  action: Promise<boolean>,
+  isLatest: () => boolean,
+  open: () => void,
+): Promise<boolean> {
+  return action.then(
+    (settled) => {
+      if (!settled && isLatest()) open();
+      return settled;
+    },
+    () => {
+      if (isLatest()) open();
+      return false;
+    },
+  );
 }
 
 /**
@@ -240,12 +279,16 @@ export function currentRequested(): Requested | null {
   return requested;
 }
 
-/** Apply {@link settleRequested} to the noted place; returns the path to open now. */
+/**
+ * Apply {@link settleRequested} to the noted place: the path to open now, and
+ * the place (by when it was asked for) whose account to check again, if any.
+ */
 export function settleNotedRequest(
   status: AccountStatus,
   active: ActiveAccount | null,
-): string | null {
+): { open: string | null; recheck: number | null } {
+  const at = requested?.at ?? null;
   const next = settleRequested(requested, status, active, Date.now());
   requested = next.requested;
-  return next.open;
+  return { open: next.open, recheck: next.recheck ? at : null };
 }

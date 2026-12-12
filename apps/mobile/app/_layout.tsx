@@ -3,7 +3,7 @@ import { useRetainedReads } from "@opengeni/react/session";
 import { OpenGeniNativePendingSends, OpenGeniReactNativeProvider } from "@opengeni/react-native";
 import { Stack, router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { ActivityIndicator, Platform, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -19,7 +19,7 @@ import { AppKeyboardProvider } from "@/keyboard-frame";
 import { MeetingRecorderProvider } from "@/meetings";
 import { SessionsDrawerBackdrop, SessionsDrawerHost } from "@/sessions-drawer";
 import { NotificationRouting, notifyUnsentMessage } from "@/notifications";
-import { settleNotedRequest, settlingStatus, subscribeRequested } from "@/sign-in-return";
+import { settleNotedRequest, subscribeRequested } from "@/sign-in-return";
 import { canOpenLabRoutes } from "@/store-review";
 
 // A link opened from outside lands on its screen with Home underneath, so Back works.
@@ -80,18 +80,28 @@ function PendingSends() {
  * signed in, when it was turned away to sign in first.
  */
 function SignInReturn() {
-  const { status, account, accessChecked } = useAccount();
+  const { status, account, accessCheckedAt, reload } = useAccount();
   const accountId = account?.id ?? null;
   const subjectId = account?.subjectId ?? null;
-  const settling = settlingStatus(status, accessChecked);
+  // The place last rechecked, so each is checked once.
+  const rechecked = useRef<number | null>(null);
   useEffect(() => {
     const settle = () => {
-      const path = settleNotedRequest(settling, accountId ? { id: accountId, subjectId } : null);
-      if (path) router.push(path as never);
+      const next = settleNotedRequest(
+        status,
+        accountId ? { id: accountId, subjectId, checkedAt: accessCheckedAt } : null,
+      );
+      if (next.open) router.push(next.open as never);
+      // Shown under a sign-in last checked before it was asked for: check it
+      // again, so one that has expired since keeps the place for its sign-in.
+      if (next.recheck !== null && rechecked.current !== next.recheck) {
+        rechecked.current = next.recheck;
+        void reload();
+      }
     };
     settle();
     return subscribeRequested(settle);
-  }, [settling, accountId, subjectId]);
+  }, [status, accountId, subjectId, accessCheckedAt, reload]);
   return null;
 }
 
