@@ -29,7 +29,7 @@ mock.module("expo-application", () => ({}));
 mock.module("expo-constants", () => ({ default: {} }));
 mock.module("expo-router", () => ({ router: {}, usePathname: () => "/" }));
 mock.module("react-native", () => ({ AppState: {}, Linking: {}, Platform: { OS: "android" } }));
-mock.module("@/account", () => ({ useAccount: () => ({}) }));
+mock.module("@/account", () => ({ useAccount: () => ({}), usePickAccount: () => () => {} }));
 mock.module("@/app-links", () => ({ appSessionPath: () => "/" }));
 mock.module("@/call", () => ({ sharedCallAdapter: {} }));
 mock.module("@opengeni/react-native", () => ({

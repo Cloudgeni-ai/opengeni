@@ -86,6 +86,21 @@ export function reopensAfterSignIn(path: string): boolean {
 
 export type AccountStatus = "loading" | "signedOut" | "ready";
 
+/**
+ * The status a noted place is settled against. A saved sign-in counts as
+ * signed in only once the server has accepted it: until then it may have
+ * expired, and the place must wait for the sign-in that follows.
+ */
+export function settlingStatus(status: AccountStatus, accessChecked: boolean): AccountStatus {
+  return status === "ready" && !accessChecked ? "loading" : status;
+}
+
+/** The account in use, as a noted place sees it. */
+export interface ActiveAccount {
+  id: string;
+  subjectId: string | null;
+}
+
 /** A place asked for, and whether it was turned away for want of a sign-in. */
 export interface Requested {
   path: string;
@@ -95,31 +110,60 @@ export interface Requested {
    * signs in for it to open; null when there was no account at all.
    */
   accountId?: string | null;
+  /** The person a notification is for: only their account opens it. */
+  subjectId?: string | null;
   /** When it was asked for (ms since epoch); it is dropped {@link REQUEST_WAITS_MS} later. */
   at: number;
 }
 
 /**
  * Settle a requested place against the account status. Signed out, it waits
- * for that account to sign in. Signed in, it opens if it had to wait and the
- * same account signed in (any account, when there was none); otherwise the
- * router already showed it, or it was for another account, and it is dropped.
- * While loading, nothing is decided yet. One that waited too long is dropped.
+ * for that account to sign in. Signed in without waiting, the router already
+ * showed it, and it is dropped. One that waited opens when its account signs
+ * in (the person a notification is for, else the account it was turned away
+ * in, else any account when there was none); in another account it keeps
+ * waiting. While loading, nothing is decided yet. One that waited too long is
+ * dropped.
  */
 export function settleRequested(
   requested: Requested | null,
   status: AccountStatus,
-  accountId: string | null,
+  active: ActiveAccount | null,
   now: number,
 ): { requested: Requested | null; open: string | null } {
   if (requested && now - requested.at > REQUEST_WAITS_MS) return { requested: null, open: null };
   if (!requested || status === "loading") return { requested, open: null };
   if (status === "signedOut") {
     if (requested.turnedAway) return { requested, open: null };
-    return { requested: { ...requested, turnedAway: true, accountId }, open: null };
+    return {
+      requested: { ...requested, turnedAway: true, accountId: active?.id ?? null },
+      open: null,
+    };
   }
-  const sameAccount = requested.accountId == null || requested.accountId === accountId;
-  return { requested: null, open: requested.turnedAway && sameAccount ? requested.path : null };
+  if (!requested.turnedAway) return { requested: null, open: null };
+  const forAnother = requested.subjectId
+    ? requested.subjectId !== active?.subjectId
+    : requested.accountId != null && requested.accountId !== active?.id;
+  if (forAnother) return { requested, open: null };
+  return { requested: null, open: requested.path };
+}
+
+/**
+ * Where a tapped notification opens: in the account in use, or in the account
+ * of the person it names, switching to it, or first showing its sign-in when
+ * it is signed out. One that names nobody stored here opens in the account in
+ * use, as before; the server refuses what that account may not see.
+ */
+export function notificationAccount(
+  subjectId: string | null | undefined,
+  accounts: readonly { id: string; subjectId: string; signedOut?: boolean }[],
+  activeId: string | null,
+): { kind: "here" } | { kind: "switch"; id: string } | { kind: "signIn"; id: string } {
+  const recipient = subjectId ? accounts.find((each) => each.subjectId === subjectId) : undefined;
+  if (!recipient || recipient.id === activeId) return { kind: "here" };
+  return recipient.signedOut
+    ? { kind: "signIn", id: recipient.id }
+    : { kind: "switch", id: recipient.id };
 }
 
 let requested: Requested | null = null;
@@ -127,12 +171,22 @@ const listeners = new Set<() => void>();
 
 /**
  * Note a place a link or notification is opening, if it is one that opens
- * again after signing in. Never throws: every system link passes through here.
+ * again after signing in. A notification names the person it is for; one that
+ * is already waiting for their sign-in is noted as turned away. Never throws:
+ * every system link passes through here.
  */
-export function noteRequestedLink(url: string): void {
+export function noteRequestedLink(
+  url: string,
+  options: { subjectId?: string | null; turnedAway?: boolean } = {},
+): void {
   const path = appPathOfLink(url);
   if (!path || !reopensAfterSignIn(path)) return;
-  requested = { path, turnedAway: false, at: Date.now() };
+  requested = {
+    path,
+    turnedAway: options.turnedAway ?? false,
+    subjectId: options.subjectId ?? null,
+    at: Date.now(),
+  };
   for (const listener of listeners) listener();
 }
 
@@ -146,8 +200,11 @@ export function currentRequested(): Requested | null {
 }
 
 /** Apply {@link settleRequested} to the noted place; returns the path to open now. */
-export function settleNotedRequest(status: AccountStatus, accountId: string | null): string | null {
-  const next = settleRequested(requested, status, accountId, Date.now());
+export function settleNotedRequest(
+  status: AccountStatus,
+  active: ActiveAccount | null,
+): string | null {
+  const next = settleRequested(requested, status, active, Date.now());
   requested = next.requested;
   return next.open;
 }

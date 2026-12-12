@@ -13,7 +13,7 @@ import * as Notifications from "expo-notifications";
 import { router, usePathname } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Linking, Platform } from "react-native";
-import { useAccount } from "@/account";
+import { useAccount, usePickAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import {
   closedNotifications,
@@ -28,7 +28,7 @@ import {
   type FullScreenRings,
 } from "@opengeni/react-native";
 import { sharedCallAdapter } from "@/call";
-import { noteRequestedLink } from "@/sign-in-return";
+import { noteRequestedLink, notificationAccount } from "@/sign-in-return";
 import {
   apnsEnvironment,
   pushRegistrationIsStale,
@@ -756,6 +756,7 @@ Notifications.setNotificationHandler({
  */
 export function NotificationRouting() {
   const { accounts, account, status, switchAccount, setWorkspaceId, client } = useAccount();
+  const pickAccount = usePickAccount();
   const pathname = usePathname();
   const openSessionId = pathname.startsWith("/session/")
     ? pathname.slice("/session/".length)
@@ -781,20 +782,26 @@ export function NotificationRouting() {
         if (data.url && /^https:\/\//iu.test(data.url)) void Linking.openURL(data.url);
         return;
       }
-      const owner = data.subjectId
-        ? accounts.find((each) => each.subjectId === data.subjectId && !each.signedOut)
-        : account;
-      if (owner && owner.id !== account?.id) {
-        pendingOpen = { accountId: owner.id, data };
-        switchAccount(owner.id);
+      const subjectId = data.subjectId ?? null;
+      const where = notificationAccount(subjectId, accounts, account?.id ?? null);
+      if (where.kind === "switch") {
+        pendingOpen = { accountId: where.id, data };
+        switchAccount(where.id);
+        return;
+      }
+      if (where.kind === "signIn") {
+        // Its account is signed out: show its sign-in, and open the chat
+        // once that account (and no other) signs in.
+        noteRequestedLink(sessionPath(data), { subjectId, turnedAway: true });
+        pickAccount(where.id);
         return;
       }
       if (data.workspaceId) setWorkspaceId(data.workspaceId);
-      // Signed out, the chat opens after signing in.
-      noteRequestedLink(sessionPath(data));
+      // Signed out, the chat opens after its account signs in.
+      noteRequestedLink(sessionPath(data), { subjectId });
       router.push(sessionPath(data));
     },
-    [account, accounts, setWorkspaceId, switchAccount],
+    [account, accounts, pickAccount, setWorkspaceId, switchAccount],
   );
 
   // After an account switch for a tapped notification, finish opening it.

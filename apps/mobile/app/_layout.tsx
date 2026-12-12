@@ -19,7 +19,7 @@ import { AppKeyboardProvider } from "@/keyboard-frame";
 import { MeetingRecorderProvider } from "@/meetings";
 import { SessionsDrawerBackdrop, SessionsDrawerHost } from "@/sessions-drawer";
 import { NotificationRouting, notifyUnsentMessage } from "@/notifications";
-import { settleNotedRequest, subscribeRequested } from "@/sign-in-return";
+import { settleNotedRequest, settlingStatus, subscribeRequested } from "@/sign-in-return";
 import { canOpenLabRoutes } from "@/store-review";
 
 // A link opened from outside lands on its screen with Home underneath, so Back works.
@@ -80,16 +80,18 @@ function PendingSends() {
  * signed in, when it was turned away to sign in first.
  */
 function SignInReturn() {
-  const { status, account } = useAccount();
+  const { status, account, accessChecked } = useAccount();
   const accountId = account?.id ?? null;
+  const subjectId = account?.subjectId ?? null;
+  const settling = settlingStatus(status, accessChecked);
   useEffect(() => {
     const settle = () => {
-      const path = settleNotedRequest(status, accountId);
+      const path = settleNotedRequest(settling, accountId ? { id: accountId, subjectId } : null);
       if (path) router.push(path as never);
     };
     settle();
     return subscribeRequested(settle);
-  }, [status, accountId]);
+  }, [settling, accountId, subjectId]);
   return null;
 }
 

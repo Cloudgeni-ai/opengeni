@@ -61,6 +61,11 @@ export type AccountStatus = "loading" | "signedOut" | "ready";
 
 interface AccountState {
   status: AccountStatus;
+  /**
+   * Whether the server has accepted the sign-in in use. A saved one may have
+   * expired: until its first check answers, it is not known to be signed in.
+   */
+  accessChecked: boolean;
   accounts: StoredAccount[];
   /** The account in use; null while signed out. */
   account: StoredAccount | null;
@@ -300,6 +305,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [accessContext, setAccessContext] = useState<AccessContext | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [config, setConfig] = useState<ClientConfig | null>(null);
+  // The sign-in the server last accepted, so a saved one that has expired
+  // isn't taken as signed in before its check answers.
+  const [checkedToken, setCheckedToken] = useState<string | null>(null);
   // Third-party images (connectors' logos, site icons) load through the API's
   // image proxy with a short-lived ticket, unless the deployment turned it off.
   useNativeImageProxy({
@@ -328,6 +336,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       setAccessContext(nextContext);
       setWorkspaces(next);
       if (nextConfig) setConfig(nextConfig);
+      setCheckedToken(activeToken);
       setError(null);
       const current = snapshotRef.current?.accounts.find((each) => each.id === accountId);
       const kept = next.find((workspace) => workspace.id === current?.workspaceId);
@@ -582,10 +591,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         : activeToken
           ? "ready"
           : "signedOut";
+  const accessChecked = status === "ready" && checkedToken === activeToken;
 
   const value = useMemo<AccountState>(
     () => ({
       status,
+      accessChecked,
       accounts: snapshot?.accounts ?? [],
       account,
       client,
@@ -611,6 +622,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     }),
     [
       status,
+      accessChecked,
       snapshot,
       account,
       client,
