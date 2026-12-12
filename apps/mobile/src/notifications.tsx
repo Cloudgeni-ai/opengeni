@@ -855,7 +855,9 @@ export function NotificationRouting() {
   const subjectRef = useRef(account?.subjectId ?? null);
   subjectRef.current = account?.subjectId ?? null;
   const statusRef = useRef(status);
-  statusRef.current = status;
+  useEffect(() => {
+    statusRef.current = status;
+  }, [status]);
   // A tap that arrives before the saved accounts load waits for them, so it
   // is routed to the account it names rather than against an empty list.
   const heldRef = useRef<Notifications.NotificationResponse[]>([]);
