@@ -10710,8 +10710,46 @@ function isBuiltinGpt56ModelId(modelId: string): boolean {
   return (BUILTIN_GPT56_MODEL_IDS as readonly string[]).includes(modelId);
 }
 
-/** Direct OpenAI and Codex can have different request limits for the same model. */
+// Only these direct OpenAI Astra models have a reviewed 272K standard tier.
+// An operator's billing table is not a declaration of a model's input limits.
+function usesAstraContextCap(settings: Settings, modelId: string): boolean {
+  return (
+    (modelId === GPT63_ASTRA_SLUG ||
+      modelId === GPT63_ASTRA_PREDECESSOR ||
+      modelId === "gpt-6-astra") &&
+    isBuiltinDirectOpenAi(settings) &&
+    settings.contextWindowTokens > CODEX_MODEL_CONTEXT_WINDOW_TOKENS
+  );
+}
+
 function builtinContextLimitsForModel(
+  settings: Settings,
+  modelId: string,
+): Pick<
+  ConfiguredModel,
+  "contextWindowTokens" | "effectiveContextWindowTokens" | "autoCompactTokenLimit"
+> {
+  const limits = uncappedBuiltinContextLimits(settings, modelId);
+  if (!usesAstraContextCap(settings, modelId)) return limits;
+  const effectiveContextWindowTokens = Math.min(
+    limits.effectiveContextWindowTokens ?? contextInputBudgetTokens(settings),
+    CODEX_MODEL_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
+  );
+  // Do not turn an exhausted operator budget into a positive input allowance.
+  if (effectiveContextWindowTokens === 0) return limits;
+  return {
+    contextWindowTokens: CODEX_MODEL_CONTEXT_WINDOW_TOKENS,
+    effectiveContextWindowTokens,
+    autoCompactTokenLimit: Math.min(
+      effectiveContextWindowTokens,
+      CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT,
+      settings.contextAutoCompactThresholdTokens ??
+        Math.floor(CODEX_MODEL_CONTEXT_WINDOW_TOKENS * settings.contextCompactionThresholdRatio),
+    ),
+  };
+}
+
+function uncappedBuiltinContextLimits(
   settings: Settings,
   modelId: string,
 ): Pick<
@@ -11668,6 +11706,28 @@ function preLosslessToolOutputDefinition(
     },
   };
   return { ...historical, definitionVersion: definitionVersionFor(historical, provider) };
+}
+
+/** Only the exact pre-cap Astra digest can resume with the new limits. */
+function matchesUncappedAstraDefinition(
+  settings: Settings,
+  model: ConfiguredModel,
+  provider: ResolvedModelProvider,
+  policy: TurnExecutionPolicyV1,
+): boolean {
+  if (
+    !provider.builtin ||
+    provider.id !== builtinProviderId(settings) ||
+    model.id !== model.upstreamModelId ||
+    !usesAstraContextCap(settings, model.id)
+  ) {
+    return false;
+  }
+  const executionLimits = resolvedExecutionLimits(settings, {
+    ...uncappedBuiltinContextLimits(settings, model.id),
+    toolOutputTruncationTokens: model.executionLimits.toolOutputTruncationTokens ?? undefined,
+  });
+  return policy.definitionVersion === definitionVersionFor({ ...model, executionLimits }, provider);
 }
 
 /**
@@ -12909,7 +12969,9 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
     );
   };
   const definitionVersionMatches =
-    matchesDefinition(resolved.model) || matchesBeforeOutputLimitRollout(matchesDefinition);
+    matchesDefinition(resolved.model) ||
+    matchesUncappedAstraDefinition(catalogSettings, resolved.model, resolved.provider, parsed) ||
+    matchesBeforeOutputLimitRollout(matchesDefinition);
   const identityMismatched =
     parsed.providerId !== resolved.provider.id ||
     parsed.upstreamModelId !== resolved.model.upstreamModelId ||

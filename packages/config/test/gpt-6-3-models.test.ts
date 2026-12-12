@@ -58,7 +58,7 @@ describe("GPT-6.3 Astra", () => {
   });
 
   test.each([
-    [astra, "openai", 1_050_000, 922_000],
+    [astra, "openai", 272_000, 258_400],
     [codexAstra, "codex-subscription", 272_000, 258_400],
   ] as const)(
     "%s declares its route-specific limits and runnable capabilities",
