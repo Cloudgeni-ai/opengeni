@@ -684,10 +684,9 @@ export function registerWorkspaceCloudIdentityRoutes(
         identityId,
         ...(changes.length > 0
           ? {
-              settings: {
-                ...current.settings,
-                ...Object.fromEntries(changes.map(([field, value]) => [field, value ?? null])),
-              },
+              settingsPatch: Object.fromEntries(
+                changes.map(([field, value]) => [field, value ?? null]),
+              ),
             }
           : {}),
         name,

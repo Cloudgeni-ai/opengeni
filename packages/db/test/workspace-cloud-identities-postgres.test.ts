@@ -1,0 +1,163 @@
+// Concurrent writes to a workspace's cloud identities under the production
+// database setup (restricted runtime role, FORCE RLS): a cloud always keeps
+// exactly one default, and partial updates of different fields both stay.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  acquireRestrictedRuntimeTestDatabase,
+  type RestrictedRuntimeTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import {
+  createDb,
+  createWorkspaceAwsRole,
+  createWorkspaceCloudIdentity,
+  deleteWorkspaceAwsRole,
+  deleteWorkspaceCloudIdentity,
+  listWorkspaceAwsRoles,
+  listWorkspaceCloudIdentities,
+  updateWorkspaceCloudIdentity,
+  WorkspaceCloudIdentityDefaultInUseError,
+} from "../src/index";
+
+let shared: RestrictedRuntimeTestDatabase;
+let app: ReturnType<typeof createDb>;
+
+beforeAll(async () => {
+  const acquired = await acquireRestrictedRuntimeTestDatabase("workspace-cloud-identities");
+  if (!acquired) throw new Error("PostgreSQL required");
+  shared = acquired;
+  app = createDb(shared.appUrl, { searchPath: shared.schema });
+  // The release after this one drops the one-identity-per-cloud indexes; test
+  // the state after it, where only the writes keep one default.
+  await shared.admin`drop index if exists workspace_cloud_identities_workspace_cloud_uq`;
+  await shared.admin`drop index if exists workspace_aws_roles_workspace_uq`;
+}, 900_000);
+
+afterAll(async () => {
+  await app?.close();
+  await shared?.release();
+}, 60_000);
+
+async function workspace() {
+  const accountId = crypto.randomUUID();
+  const workspaceId = crypto.randomUUID();
+  await shared.admin`insert into managed_accounts (id, name) values (${accountId}, 'Clouds')`;
+  await shared.admin`insert into workspaces (id, account_id, name) values (${workspaceId}, ${accountId}, 'Clouds')`;
+  return { accountId, workspaceId };
+}
+
+/**
+ * Runs `writes` while another session holds `key`, checks they all wait for
+ * it, then lets them through one at a time.
+ */
+async function whileLocked(key: string, writes: () => Promise<unknown>[]): Promise<void> {
+  const holder = await shared.admin.reserve();
+  try {
+    await holder`select pg_advisory_lock(hashtextextended(${key}, 0))`;
+    let settled = 0;
+    const pending = writes().map((write) =>
+      write.finally(() => {
+        settled += 1;
+      }),
+    );
+    await Bun.sleep(300);
+    expect(settled).toBe(0);
+    await holder`select pg_advisory_unlock(hashtextextended(${key}, 0))`;
+    await Promise.allSettled(pending);
+  } finally {
+    holder.release();
+  }
+}
+
+describe("workspace cloud identities under concurrent writes", () => {
+  test("adding an identity while the default is removed leaves exactly one default", async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const scope = await workspace();
+      const first = await createWorkspaceCloudIdentity(app.db, {
+        ...scope,
+        cloud: "azure",
+        settings: { tenantId: "t", clientId: "first" },
+        createdBySubjectId: null,
+      });
+      await whileLocked(`workspace_cloud_identities:${scope.workspaceId}:azure`, () => [
+        deleteWorkspaceCloudIdentity(app.db, scope, "azure", undefined, {
+          identityId: first.id,
+        }).catch((error: unknown) => {
+          expect(error).toBeInstanceOf(WorkspaceCloudIdentityDefaultInUseError);
+          return false;
+        }),
+        createWorkspaceCloudIdentity(app.db, {
+          ...scope,
+          cloud: "azure",
+          name: "Second",
+          settings: { tenantId: "t", clientId: "second" },
+          createdBySubjectId: null,
+        }),
+      ]);
+      const rows = await listWorkspaceCloudIdentities(app.db, scope);
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.filter((row) => row.isDefault)).toHaveLength(1);
+    }
+  });
+
+  test("adding an AWS role while the default is removed leaves exactly one default", async () => {
+    const scope = await workspace();
+    const role = (name: string) => ({
+      ...scope,
+      name,
+      roleArn: `arn:aws:iam::123456789012:role/${name}`,
+      externalId: `ogx-${crypto.randomUUID()}`,
+      region: null,
+      federation: "web_identity" as const,
+      createdBySubjectId: null,
+    });
+    const first = await createWorkspaceAwsRole(app.db, role("First"));
+    await whileLocked(`workspace_aws_roles:${scope.workspaceId}`, () => [
+      deleteWorkspaceAwsRole(app.db, scope, undefined, { identityId: first.id }).catch(
+        (error: unknown) => {
+          expect(error).toBeInstanceOf(WorkspaceCloudIdentityDefaultInUseError);
+          return false;
+        },
+      ),
+      createWorkspaceAwsRole(app.db, role("Second")),
+    ]);
+    const rows = await listWorkspaceAwsRoles(app.db, scope);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.filter((row) => row.isDefault)).toHaveLength(1);
+  });
+
+  test("concurrent changes of different fields both stay", async () => {
+    const scope = await workspace();
+    const identity = await createWorkspaceCloudIdentity(app.db, {
+      ...scope,
+      cloud: "gcp",
+      settings: {
+        projectNumber: "1",
+        workloadIdentityPoolId: "pool",
+        workloadIdentityProviderId: "provider",
+        serviceAccountEmail: "old@example.iam.gserviceaccount.com",
+      },
+      createdBySubjectId: null,
+    });
+    await Promise.all([
+      updateWorkspaceCloudIdentity(app.db, {
+        ...scope,
+        cloud: "gcp",
+        identityId: identity.id,
+        settingsPatch: { workloadIdentityPoolId: "new-pool" },
+      }),
+      updateWorkspaceCloudIdentity(app.db, {
+        ...scope,
+        cloud: "gcp",
+        identityId: identity.id,
+        settingsPatch: { serviceAccountEmail: "new@example.iam.gserviceaccount.com" },
+      }),
+    ]);
+    const [row] = await listWorkspaceCloudIdentities(app.db, scope);
+    expect(row?.settings).toEqual({
+      projectNumber: "1",
+      workloadIdentityPoolId: "new-pool",
+      workloadIdentityProviderId: "provider",
+      serviceAccountEmail: "new@example.iam.gserviceaccount.com",
+    });
+  });
+});

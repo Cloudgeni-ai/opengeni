@@ -29,6 +29,20 @@ export class WorkspaceCloudIdentityChangedError extends Error {
   }
 }
 
+/**
+ * Serialize the writes to one cloud's identities in a workspace, so the
+ * default checks (first identity, removing the default) never interleave.
+ */
+async function lockCloudIdentities(
+  tx: Database,
+  workspaceId: string,
+  cloud: WorkspaceCloudIdentityCloud,
+): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`workspace_cloud_identities:${workspaceId}:${cloud}`}, 0))`,
+  );
+}
+
 /** `updated_at` as the API shows it (ISO, milliseconds) equals `expected`. */
 export function updatedAtIs(column: AnyColumn, expected: Date) {
   return sql`date_trunc('milliseconds', ${column}) = ${expected.toISOString()}::timestamptz`;
@@ -140,6 +154,7 @@ export async function upsertWorkspaceCloudIdentity(
   },
 ): Promise<WorkspaceCloudIdentityRow> {
   return withRlsContext(db, input, async (scopedDb) => {
+    await lockCloudIdentities(scopedDb, input.workspaceId, input.cloud);
     const values = {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
@@ -215,6 +230,7 @@ export async function createWorkspaceCloudIdentity(
   },
 ): Promise<WorkspaceCloudIdentityRow> {
   return withRlsContext(db, input, async (scopedDb) => {
+    await lockCloudIdentities(scopedDb, input.workspaceId, input.cloud);
     const sameCloud = and(
       eq(workspaceCloudIdentities.accountId, input.accountId),
       eq(workspaceCloudIdentities.workspaceId, input.workspaceId),
@@ -261,7 +277,11 @@ export async function updateWorkspaceCloudIdentity(
   input: WorkspaceIntegrationScope & {
     cloud: WorkspaceCloudIdentityCloud;
     identityId: string;
-    settings?: Record<string, unknown> | undefined;
+    /**
+     * The fields to change, merged into the saved settings in the same
+     * write, so concurrent changes of other fields are kept.
+     */
+    settingsPatch?: Record<string, unknown> | undefined;
     name?: string | null | undefined;
     enabled?: boolean | undefined;
     makeDefault?: boolean | undefined;
@@ -270,6 +290,7 @@ export async function updateWorkspaceCloudIdentity(
   },
 ): Promise<WorkspaceCloudIdentityRow> {
   return withRlsContext(db, input, async (scopedDb) => {
+    await lockCloudIdentities(scopedDb, input.workspaceId, input.cloud);
     const sameCloud = and(
       eq(workspaceCloudIdentities.accountId, input.accountId),
       eq(workspaceCloudIdentities.workspaceId, input.workspaceId),
@@ -305,7 +326,11 @@ export async function updateWorkspaceCloudIdentity(
     const [updated] = await scopedDb
       .update(workspaceCloudIdentities)
       .set({
-        ...(input.settings !== undefined ? { settings: input.settings } : {}),
+        ...(input.settingsPatch !== undefined
+          ? {
+              settings: sql`${workspaceCloudIdentities.settings} || ${JSON.stringify(input.settingsPatch)}::jsonb`,
+            }
+          : {}),
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
         ...(input.makeDefault ? { isDefault: true } : {}),
@@ -332,6 +357,7 @@ export async function deleteWorkspaceCloudIdentity(
   options: { identityId?: string } = {},
 ): Promise<boolean> {
   return withRlsContext(db, scope, async (scopedDb) => {
+    await lockCloudIdentities(scopedDb, scope.workspaceId, cloud);
     const sameCloud = and(
       eq(workspaceCloudIdentities.accountId, scope.accountId),
       eq(workspaceCloudIdentities.workspaceId, scope.workspaceId),

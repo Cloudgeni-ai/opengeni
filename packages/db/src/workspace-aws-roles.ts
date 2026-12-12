@@ -112,6 +112,7 @@ export async function upsertWorkspaceAwsRole(
   },
 ): Promise<{ row: WorkspaceAwsRoleRow; created: boolean }> {
   return withRlsContext(db, input, async (scopedDb) => {
+    await lockAwsRoles(scopedDb, input.workspaceId);
     const values = {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
@@ -203,6 +204,7 @@ export async function deleteWorkspaceAwsRole(
   options: { identityId?: string } = {},
 ): Promise<boolean> {
   return withRlsContext(db, scope, async (scopedDb) => {
+    await lockAwsRoles(scopedDb, scope.workspaceId);
     const workspace = and(
       eq(workspaceAwsRoles.accountId, scope.accountId),
       eq(workspaceAwsRoles.workspaceId, scope.workspaceId),
@@ -261,6 +263,7 @@ export async function createWorkspaceAwsRole(
   },
 ): Promise<WorkspaceAwsRoleRow> {
   return withRlsContext(db, input, async (scopedDb) => {
+    await lockAwsRoles(scopedDb, input.workspaceId);
     const workspace = and(
       eq(workspaceAwsRoles.accountId, input.accountId),
       eq(workspaceAwsRoles.workspaceId, input.workspaceId),
@@ -320,6 +323,7 @@ export async function updateWorkspaceAwsRole(
   },
 ): Promise<WorkspaceAwsRoleRow> {
   return withRlsContext(db, input, async (scopedDb) => {
+    await lockAwsRoles(scopedDb, input.workspaceId);
     const workspace = and(
       eq(workspaceAwsRoles.accountId, input.accountId),
       eq(workspaceAwsRoles.workspaceId, input.workspaceId),
@@ -366,4 +370,14 @@ export async function updateWorkspaceAwsRole(
     if (!updated) throw new WorkspaceCloudIdentityChangedError();
     return updated;
   });
+}
+
+/**
+ * Serialize the writes to a workspace's AWS roles, so the default checks
+ * (first role, removing the default) never interleave.
+ */
+async function lockAwsRoles(tx: Database, workspaceId: string): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`workspace_aws_roles:${workspaceId}`}, 0))`,
+  );
 }

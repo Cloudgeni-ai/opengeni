@@ -40,6 +40,11 @@ export type BackgroundCommandCredentialsState = {
   usableUntil: string | null;
   /** The clouds whose files are on the box. */
   clouds: Array<"azure" | "gcp">;
+  /**
+   * The identity each cloud's files come from; renewal stays on these.
+   * Absent in state written before it existed: the session's current ones.
+   */
+  identities?: { azure?: string; gcp?: string };
 };
 
 export type BackgroundCommandCredentialsStep =

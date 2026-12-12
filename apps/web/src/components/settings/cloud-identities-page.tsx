@@ -626,14 +626,20 @@ function CloudIdentityForm({
   const nameMissing = several && !name.trim();
   const title = saved?.name ?? (several ? `New ${spec.name} identity` : spec.name);
 
-  const showSaved = (next: Identities, id: string | null) => {
-    onSaved(next);
-    const entry = id
-      ? (entriesOf(next, cloud).find((candidate) => candidate.id === id) ?? null)
-      : (entriesOf(next, cloud).find((candidate) => candidate.default) ?? null);
+  /** The form shows exactly what `entry` saves. */
+  const showEntry = (entry: Entry | null) => {
     setValues(savedValues(cloud, entry));
     setName(savedName(cloud, entry));
     setMakeDefault(entry?.default ?? false);
+  };
+
+  const showSaved = (next: Identities, id: string | null) => {
+    onSaved(next);
+    showEntry(
+      id
+        ? (entriesOf(next, cloud).find((candidate) => candidate.id === id) ?? null)
+        : (entriesOf(next, cloud).find((candidate) => candidate.default) ?? null),
+    );
   };
 
   /** Shows what is saved now, after a write found another version. */
@@ -670,10 +676,7 @@ function CloudIdentityForm({
                 saved?.id ? entry.id === saved.id : entry.default,
               ) ?? null)
             : null;
-          if (current) {
-            setValues(savedValues(cloud, now));
-            setName(savedName(cloud, now));
-          }
+          if (current) showEntry(now);
           if (saved && current && !now) {
             throw new Error(`Someone removed this ${spec.name} identity meanwhile.`, {
               cause: error,
@@ -715,7 +718,7 @@ function CloudIdentityForm({
               saved.id ? entry.id === saved.id : entry.default,
             ) ?? null)
           : null;
-        if (current) setValues(savedValues(cloud, now));
+        if (current) showEntry(now);
         toast.error(`${saved.name} changed meanwhile. Check it, then resume.`);
         return;
       }
@@ -869,7 +872,7 @@ function CloudIdentityForm({
                 back.onClick();
                 return;
               }
-              if (current) setValues(savedValues(cloud, now));
+              if (current) showEntry(now);
               toast.error(`${saved.name} changed meanwhile. Check it before removing it.`);
               return;
             }

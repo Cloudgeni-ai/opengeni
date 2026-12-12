@@ -92,6 +92,7 @@ export async function workspaceAwsRoleResolver(
         sessionId: input.sessionId,
         audience: AWS_WEB_IDENTITY_AUDIENCE,
       }));
+  let bound: string | null = null;
   const issuerBase = identityIssuerBaseUrl(settings);
   const issuer = issuerBase
     ? organizationIdentityIssuerUrl(issuerBase, scope.accountId)
@@ -100,10 +101,19 @@ export async function workspaceAwsRoleResolver(
     {
       providerDomain: "aws.amazon.com",
       read: async ({ timeoutMs }) => {
-        const chosen = deps.identityId
-          ? await getRole(db, scope, { timeoutMs, identityId: deps.identityId })
-          : null;
-        const row = chosen ?? (await getRole(db, scope, { timeoutMs }));
+        // The first read binds the role (the chosen one while it exists,
+        // else the default); later reads stay on it, so a different default
+        // or choice applies from the next turn and removing it withdraws.
+        let row: WorkspaceAwsRoleRow | null;
+        if (bound) {
+          row = await getRole(db, scope, { timeoutMs, identityId: bound });
+        } else {
+          const chosen = deps.identityId
+            ? await getRole(db, scope, { timeoutMs, identityId: deps.identityId })
+            : null;
+          row = chosen ?? (await getRole(db, scope, { timeoutMs }));
+          if (row) bound = row.id;
+        }
         // An external-ID role needs the deployment's own AWS identity, which
         // the operator opts in to; a web identity role needs none.
         if (row && row.federation !== "web_identity" && !externalIdEnabled) {

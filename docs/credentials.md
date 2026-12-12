@@ -220,8 +220,10 @@ per-cloud routes (`PUT`, `DELETE` and `POST …/verify` on
 
 The SDK adds `createWorkspaceCloudIdentity`, `updateWorkspaceCloudIdentity`
 and `removeWorkspaceCloudIdentity`, and `verifyWorkspaceCloudIdentity` takes an
-optional identity id. Changing the default, or removing an agent's chosen
-identity, applies to running chats at their next renewal. The database keeps
+optional identity id. A turn, and the background commands still running after
+it, stay on the identity they started with: a changed default or agent choice
+applies from the chat's next turn, and pausing or removing the identity
+withdraws it at the next renewal. The database keeps
 one default per cloud with `workspace_cloud_identities_default_uq` and
 `workspace_aws_roles_default_uq` (migrations `1999` to `2001`). Until the
 release after the one that adds them drops the older one-identity-per-cloud

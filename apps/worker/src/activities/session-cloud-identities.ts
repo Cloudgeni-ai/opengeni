@@ -20,6 +20,8 @@ export type SessionCloudIdentityResolver = {
   providerDomain: string;
   /** Plain name of the material, for notices. */
   label: string;
+  /** The identity the resolver is bound to. */
+  identityId: string | null;
   resolver: CloudIdentityResolver;
 };
 
@@ -65,8 +67,9 @@ export async function sessionCloudIdentityChoices(
  * The session's cloud identities (AWS role, Azure and GCP identity) as
  * run-credential resolvers: one per cloud at most, its agent's choice or the
  * workspace default. A turn's resolution and the renewal for its background
- * commands after the turn both come from here, so they always deliver the
- * same identities.
+ * commands after the turn both come from here. `bound`, for that renewal,
+ * names the Azure and GCP identities the turn handed over: only those renew
+ * (none for a cloud whose identity is gone), and no AWS role.
  */
 export async function sessionCloudIdentityResolvers(
   db: Database,
@@ -79,8 +82,15 @@ export async function sessionCloudIdentityResolvers(
   },
   /** Azure and GCP exchange seams. */
   deps: CloudIdentityResolverDeps = {},
+  bound?: { azure?: string | undefined; gcp?: string | undefined },
 ): Promise<SessionCloudIdentityResolver[]> {
   const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
+  if (bound) {
+    const found = await workspaceCloudIdentityResolvers(db, settings, scope, deps, bound, {
+      exact: true,
+    });
+    return found.map(cloudIdentityEntry);
+  }
   // Unreadable choices fall back to the defaults: the session still gets an
   // identity, as before agents could choose one.
   const choices = await sessionCloudIdentityChoices(db, input).catch(
@@ -94,19 +104,29 @@ export async function sessionCloudIdentityResolvers(
               cloud: "aws" as const,
               providerDomain: "aws.amazon.com",
               label: "AWS role keys",
+              identityId: null,
               resolver: aws,
             },
           ]
         : [],
     ),
     workspaceCloudIdentityResolvers(db, settings, scope, deps, choices).then((found) =>
-      found.map(({ cloud, resolver }) => ({
-        cloud,
-        providerDomain: cloud === "azure" ? "azure.microsoft.com" : "cloud.google.com",
-        label: cloud === "azure" ? "Azure identity token" : "GCP identity token",
-        resolver,
-      })),
+      found.map(cloudIdentityEntry),
     ),
   ]);
   return groups.flat();
+}
+
+function cloudIdentityEntry(found: {
+  cloud: "azure" | "gcp";
+  identityId: string;
+  resolver: CloudIdentityResolver;
+}): SessionCloudIdentityResolver {
+  return {
+    cloud: found.cloud,
+    providerDomain: found.cloud === "azure" ? "azure.microsoft.com" : "cloud.google.com",
+    label: found.cloud === "azure" ? "Azure identity token" : "GCP identity token",
+    identityId: found.identityId,
+    resolver: found.resolver,
+  };
 }

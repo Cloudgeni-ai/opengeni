@@ -104,6 +104,7 @@ export function initialBackgroundCredentialsState(
     renewAt: new Date(background.renewAt?.getTime() ?? now).toISOString(),
     usableUntil: backgroundCredentialsUsableUntil(background.material),
     clouds: background.clouds,
+    identities: background.identities,
   };
 }
 
@@ -224,10 +225,17 @@ export async function renewBackgroundCommandCredentialsStep(
     workspaceId: target.workspaceId,
     sessionId: target.sessionId,
   };
-  // The same resolution the turn used, without the AWS keys: a running
-  // process keeps the environment it started with.
+  // The identities the turn handed over, without the AWS keys: a running
+  // process keeps the environment it started with, and stays on the
+  // identities it started with.
   const resolvers = (
-    await (deps.resolvers ?? sessionCloudIdentityResolvers)(db, settings, scope)
+    await (deps.resolvers ?? sessionCloudIdentityResolvers)(
+      db,
+      settings,
+      scope,
+      {},
+      state.identities,
+    )
   ).filter((cloud) => cloud.cloud !== "aws");
   if (resolvers.length === 0) return await withdraw("identities_removed");
   const request = buildRunCredentialsRequest({
@@ -242,11 +250,12 @@ export async function renewBackgroundCommandCredentialsStep(
     forceRefresh: true,
   });
   const results = await Promise.all(
-    resolvers.map(async ({ cloud, resolver }) => {
+    resolvers.map(async ({ cloud, identityId, resolver }) => {
       try {
         const resolution = await resolver(request, { scheduled: false });
         return {
           cloud,
+          identityId,
           status: resolution.status,
           material: normalizeRunCredentialsResolution(resolution, scope),
           renewAt: resolution.renewAt ? Date.parse(resolution.renewAt) : null,
@@ -254,6 +263,7 @@ export async function renewBackgroundCommandCredentialsStep(
       } catch {
         return {
           cloud,
+          identityId,
           status: "auth_needed" as const,
           material: null,
           renewAt: now() + MIN_SLEEP_MS * 12,
@@ -299,9 +309,21 @@ export async function renewBackgroundCommandCredentialsStep(
       renewAt: new Date(next).toISOString(),
       usableUntil: backgroundCredentialsUsableUntil(material),
       clouds: background?.clouds ?? [],
+      // State written before identities existed binds to this renewal's.
+      identities: state.identities ?? boundIdentities(resolvers),
     },
     sleepMs: sleep(next),
   };
+}
+
+function boundIdentities(
+  resolvers: ReadonlyArray<{ cloud: "aws" | "azure" | "gcp"; identityId: string | null }>,
+): { azure?: string; gcp?: string } {
+  const identities: { azure?: string; gcp?: string } = {};
+  for (const { cloud, identityId } of resolvers) {
+    if (cloud !== "aws" && identityId) identities[cloud] = identityId;
+  }
+  return identities;
 }
 
 export function createBackgroundCommandCredentialActivities(

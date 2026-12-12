@@ -197,7 +197,34 @@ describe("a session's cloud identity", () => {
     ).rejects.toThrow();
   });
 
-  test("a new default applies to chats without an agent", async () => {
+  test("a new default applies from the next turn; a running one stays on its identity", async () => {
+    const running = await chat();
+    const fetch = (async () =>
+      Response.json({
+        access_token: "azure",
+        expires_in: 3600,
+      })) as unknown as typeof globalThis.fetch;
+    const request = {
+      ...scope,
+      sessionId: running.id,
+      purpose: "renewal",
+      forceRefresh: true,
+    } as unknown as RunCredentialsRequest;
+    const clientOf = async (
+      found: Awaited<ReturnType<typeof sessionCloudIdentityResolvers>>,
+    ): Promise<string | undefined> => {
+      const azure = found.find((entry) => entry.cloud === "azure");
+      const result = await azure!.resolver(request);
+      return result.status === "ok" ? result.environment?.AZURE_CLIENT_ID : undefined;
+    };
+    const turn = await sessionCloudIdentityResolvers(
+      client.db,
+      settings,
+      { ...scope, sessionId: running.id },
+      { fetch },
+    );
+    expect(turn.find((entry) => entry.cloud === "azure")?.identityId).toBe(readOnly);
+
     const updated = await updateWorkspaceCloudIdentity(client.db, {
       ...scope,
       cloud: "azure",
@@ -205,12 +232,36 @@ describe("a session's cloud identity", () => {
       makeDefault: true,
     });
     expect(updated.isDefault).toBe(true);
+    // The next turn uses the new default...
     expect(await azureClientOf((await chat()).id)).toBe("admin-app");
-    // The previous default is now an ordinary identity, so it can go.
+    // ...while the running turn and its background commands keep theirs.
+    expect(await clientOf(turn)).toBe("read-only-app");
+    const renewal = await sessionCloudIdentityResolvers(
+      client.db,
+      settings,
+      { ...scope, sessionId: running.id },
+      { fetch },
+      { azure: readOnly },
+    );
+    expect(await clientOf(renewal)).toBe("read-only-app");
+
+    // The previous default is now an ordinary identity, so it can go, and
+    // removing it withdraws it from the commands that held it.
     expect(
       await deleteWorkspaceCloudIdentity(client.db, scope, "azure", undefined, {
         identityId: readOnly,
       }),
     ).toBe(true);
+    expect(
+      await sessionCloudIdentityResolvers(
+        client.db,
+        settings,
+        { ...scope, sessionId: running.id },
+        { fetch },
+        { azure: readOnly },
+      ),
+    ).toEqual([]);
+    const withdrawn = await turn.find((entry) => entry.cloud === "azure")!.resolver(request);
+    expect(withdrawn.status).not.toBe("ok");
   });
 });

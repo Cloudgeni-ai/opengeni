@@ -80,6 +80,8 @@ export type BackgroundCloudIdentityMaterial = {
   material: NormalizedRunCredentialMaterial;
   /** The clouds whose files `material` holds. */
   clouds: Array<"azure" | "gcp">;
+  /** The identity each of those clouds' files come from. */
+  identities: { azure?: string; gcp?: string };
   /** When their resolvers want to be called again. */
   renewAt: Date | null;
 };
@@ -92,12 +94,14 @@ export type BackgroundCloudIdentityMaterial = {
 export function backgroundCloudIdentityMaterial(
   clouds: ReadonlyArray<{
     cloud: SessionCloudIdentityResolver["cloud"];
+    identityId?: string | null;
     material: NormalizedRunCredentialMaterial | null;
     renewAt: number | null;
   }>,
 ): BackgroundCloudIdentityMaterial | null {
   let merged: NormalizedRunCredentialMaterial | null = null;
   const delivered: Array<"azure" | "gcp"> = [];
+  const identities: { azure?: string; gcp?: string } = {};
   const wakes: number[] = [];
   for (const entry of clouds) {
     if (entry.cloud === "aws") continue;
@@ -105,12 +109,14 @@ export function backgroundCloudIdentityMaterial(
     const renewable = renewableRunCredentialMaterial(entry.material);
     if (!renewable) continue;
     delivered.push(entry.cloud);
+    if (entry.identityId) identities[entry.cloud] = entry.identityId;
     merged = mergeRunCredentialMaterial(merged, renewable);
   }
   return merged
     ? {
         material: merged,
         clouds: delivered,
+        identities,
         renewAt: wakes.length ? new Date(Math.min(...wakes)) : null,
       }
     : null;
@@ -379,7 +385,11 @@ export async function bindRunCredentialResolver(
         ...overlays.map((overlay) => overlay(request, scheduled)),
       ]);
       background = backgroundCloudIdentityMaterial(
-        clouds.map((cloud, index) => ({ ...cloud, cloud: cloudResolvers[index]!.cloud })),
+        clouds.map((cloud, index) => ({
+          ...cloud,
+          cloud: cloudResolvers[index]!.cloud,
+          identityId: cloudResolvers[index]!.identityId,
+        })),
       );
       const at = Date.now();
       const base = liveProvided(at);

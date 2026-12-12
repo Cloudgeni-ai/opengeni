@@ -34,22 +34,19 @@ const READ_TIMEOUT_MS = 10_000;
 export type CloudIdentityResolverDeps = CloudIdentityResolverOptions & CloudExchangeTransport;
 
 /**
- * The session's identity of `cloud`: the chosen one while it exists (even
- * paused, so pausing it withdraws its material), otherwise the cloud's
- * default. Read again at each renewal, so a changed default or a removed
- * choice applies to running sessions.
+ * The identity a session's resolver was bound to when it started: always the
+ * same row, read again at each renewal so changed settings apply and pausing
+ * or removing it withdraws its material. A different default or agent choice
+ * applies from the session's next turn, never to files commands already read.
  */
 async function readIdentity(
   db: Database,
   scope: { accountId: string; workspaceId: string },
   cloud: "azure" | "gcp",
-  identityId: string | null,
+  identityId: string,
   timeoutMs: number,
 ): Promise<WorkspaceCloudIdentityRow | null> {
-  const chosen = identityId
-    ? await getWorkspaceCloudIdentity(db, scope, cloud, { timeoutMs, identityId })
-    : null;
-  return chosen ?? (await getWorkspaceCloudIdentity(db, scope, cloud, { timeoutMs }));
+  return await getWorkspaceCloudIdentity(db, scope, cloud, { timeoutMs, identityId });
 }
 
 /**
@@ -66,7 +63,7 @@ function azureAdapter(
   settings: Settings,
   scope: { accountId: string; workspaceId: string },
   deps: CloudIdentityResolverDeps,
-  identityId: string | null,
+  identityId: string,
 ): CloudIdentityAdapter<WorkspaceCloudIdentityRow> {
   const trust = workspaceCloudIdentityTrust(settings, scope);
   return {
@@ -128,7 +125,7 @@ function gcpAdapter(
   settings: Settings,
   scope: { accountId: string; workspaceId: string },
   deps: CloudIdentityResolverDeps,
-  identityId: string | null,
+  identityId: string,
 ): CloudIdentityAdapter<WorkspaceCloudIdentityRow> {
   const trust = workspaceCloudIdentityTrust(settings, scope);
   return {
@@ -195,6 +192,9 @@ function gcpAdapter(
  * The session's Azure and GCP identities as run-credential resolvers: per
  * cloud, the one `chosen` names (its agent's choice) while it exists,
  * otherwise the workspace default, and none when that identity is paused.
+ * Each resolver stays bound to the identity it started with. With `exact`
+ * (a renewal for commands that already hold an identity's files), only the
+ * chosen identities, and none for a cloud whose chosen one is gone.
  * One bounded read when the workspace has none.
  */
 export async function workspaceCloudIdentityResolvers(
@@ -203,7 +203,8 @@ export async function workspaceCloudIdentityResolvers(
   scope: { accountId: string; workspaceId: string },
   deps: CloudIdentityResolverDeps = {},
   chosen: { azure?: string | undefined; gcp?: string | undefined } = {},
-): Promise<{ cloud: "azure" | "gcp"; resolver: CloudIdentityResolver }[]> {
+  options: { exact?: boolean } = {},
+): Promise<{ cloud: "azure" | "gcp"; identityId: string; resolver: CloudIdentityResolver }[]> {
   let rows: WorkspaceCloudIdentityRow[];
   try {
     // The statement timeout starts only once a connection is free: the
@@ -214,17 +215,21 @@ export async function workspaceCloudIdentityResolvers(
     // Unreadable now: this turn runs without them, as without any.
     return [];
   }
-  const resolvers: { cloud: "azure" | "gcp"; resolver: CloudIdentityResolver }[] = [];
+  const resolvers: {
+    cloud: "azure" | "gcp";
+    identityId: string;
+    resolver: CloudIdentityResolver;
+  }[] = [];
   for (const cloud of ["azure", "gcp"] as const) {
     const ofCloud = rows.filter((candidate) => candidate.cloud === cloud);
     const choice = ofCloud.find((candidate) => candidate.id === chosen[cloud]);
-    const row = choice ?? ofCloud.find((candidate) => candidate.isDefault);
+    const row =
+      choice ?? (options.exact ? undefined : ofCloud.find((candidate) => candidate.isDefault));
     if (!row?.enabled) continue;
-    const identityId = choice ? choice.id : null;
     const adapter =
       cloud === "azure"
-        ? azureAdapter(db, settings, scope, deps, identityId)
-        : gcpAdapter(db, settings, scope, deps, identityId);
+        ? azureAdapter(db, settings, scope, deps, row.id)
+        : gcpAdapter(db, settings, scope, deps, row.id);
     // GCP makes two exchanges in a row (STS, then impersonation).
     const attemptTimeoutMs =
       deps.attemptTimeoutMs ?? (cloud === "gcp" ? GCP_ATTEMPT_TIMEOUT_MS : undefined);
@@ -233,7 +238,7 @@ export async function workspaceCloudIdentityResolvers(
       // The longer GCP attempt never stretches the settings read.
       ...(attemptTimeoutMs ? { attemptTimeoutMs, readTimeoutMs: READ_TIMEOUT_MS } : {}),
     });
-    if (resolver) resolvers.push({ cloud, resolver });
+    if (resolver) resolvers.push({ cloud, identityId: row.id, resolver });
   }
   return resolvers;
 }

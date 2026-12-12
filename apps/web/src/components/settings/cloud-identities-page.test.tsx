@@ -617,6 +617,48 @@ describe("Settings > Cloud identities", () => {
     expect(put?.body).toMatchObject({ name: "Azure admin (prod)", expectedUpdatedAt: timestamp });
   });
 
+  test("a Save another admin's change refused shows what is saved, the default switch too", async () => {
+    const READ_ONLY = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const ADMIN = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const azure = (current as { azure: Record<string, unknown> }).azure;
+    const several = (adminUpdatedAt: string) =>
+      ({
+        ...identities(),
+        identities: [
+          { ...azure, cloud: "azure", id: READ_ONLY, name: "Azure read-only", default: true },
+          {
+            ...azure,
+            cloud: "azure",
+            id: ADMIN,
+            name: "Azure admin",
+            default: false,
+            updatedAt: adminUpdatedAt,
+          },
+        ],
+      }) as typeof current;
+    current = several(timestamp);
+    const page = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        identity={ADMIN}
+        onOpen={() => undefined}
+      />,
+    );
+    const toggle = () => page.querySelector('button[aria-label="Default"]') as HTMLButtonElement;
+    await act(async () => toggle().click());
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    // Another admin changes it meanwhile; the save is refused.
+    current = several("2026-12-10T12:00:00.000Z");
+    await act(async () => submitButton(page).click());
+    await flush();
+    await flush();
+    expect(page.textContent).toContain("Someone changed this Azure identity meanwhile.");
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(submitButton(page).textContent).toBe("Verify");
+  });
+
   test("someone who isn't a workspace admin is told who can", async () => {
     denied = true;
     const view = await render(
