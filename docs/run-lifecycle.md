@@ -6251,10 +6251,17 @@ queue-hold evidence before attributing these samples to platform saturation.
 The per-request pre-dispatch metric has a different boundary and does not
 include that earlier work. Histogram quantiles cannot be subtracted to recover
 a per-turn preparation duration. Initial session creation adds content-free
-`api.session_create.authorization|body_read|site_origin|core_create|response_projection`
+`api.session_create.authorization|body_read|site_origin|connection_prewarm|core_create|response_projection`
 child spans within the existing HTTP span. Authorization still precedes body
 handling and creation; response policy projection remains outside the create
-rejection envelope, after committed creation. Core children
+rejection envelope, after committed creation. `connection_prewarm` runs after
+every route check and before creation: it asks the API's pool to have open the
+connections the response reads will use together (12 for a full Session
+response, 7 for the compact one, never past the pool maximum), so the missing
+ones open while the create runs instead of each response read waiting for its
+own connection after the commit. It sends only `select 1`, waits at most
+25 ms for the idle connections it touches, never fails the request, and does
+nothing on a pool that already has enough. Core children
 `workspace_read|model_catalog_initial|default_model|model_catalog_effective|capability_settings|initiator_freeze|allowance|shell_insert`
 attribute existing pre-initialization reads and admission work, including both
 keyed and unkeyed shell insertion. Conditional work emits a child only when it

@@ -437,6 +437,91 @@ function keepDatabaseConnectionsWarm(
   };
 }
 
+/** The pool facts and the one query a prewarm needs (see `createConnectionPrewarmer`). */
+export type PrewarmablePool = {
+  /** Idle connections, and those opening or in use. */
+  poolStats(): { idle: number; active: number };
+  /** One cheap query on whichever connection the pool hands it. */
+  ping(): PromiseLike<unknown>;
+};
+
+/**
+ * Longest a prewarm keeps its caller waiting for the pings that ride on idle
+ * connections. One round trip normally takes about a millisecond; the bound
+ * only keeps a stalled connection from holding the caller.
+ */
+export const PREWARM_IDLE_PING_WAIT_MS = 25;
+
+const prewarmSettled: Promise<void> = Promise.resolve();
+
+/**
+ * Open the connections a known burst will need, ahead of it.
+ *
+ * The pool gives a query to an idle connection when one exists and otherwise
+ * opens a new connection FOR that query, which then waits for the whole open
+ * (TLS, login and type discovery) even when another connection frees up a few
+ * milliseconds later. A burst of parallel reads wider than the connections
+ * open at that moment therefore stalls for a connection open on every read
+ * past the idle ones. A caller that knows the burst is coming calls this
+ * first, so the missing connections open while it does other work.
+ *
+ * It sends one ping per idle connection plus one per missing connection, all
+ * at once: the pings take the idle connections, so each remaining ping opens
+ * a connection. It resolves when the pings on idle connections have answered
+ * (or after `idleWaitMs`), never waiting for a connection to open: until they
+ * answer no connection is idle, and the caller's own next query would be
+ * handed a new connection and wait for it. Nothing is sent when enough
+ * connections are already open or opening, so the pool never grows past
+ * `connections`, nor past `max`. Connections opened here idle out like any
+ * other. Ping failures are ignored and this never rejects: a prewarm is a
+ * hint, and the caller's own queries report any real database failure.
+ */
+export function createConnectionPrewarmer(
+  pool: PrewarmablePool,
+  max: number,
+  idleWaitMs: number = PREWARM_IDLE_PING_WAIT_MS,
+): (connections: number) => Promise<void> {
+  // The wait of a prewarm whose pings have not all answered. Pings are handed
+  // to connections a microtask after they are sent, so a second call in that
+  // gap would read the same counts and open the same connections again.
+  let pending: Promise<void> | null = null;
+  const ping = async (): Promise<void> => {
+    try {
+      await pool.ping();
+    } catch {
+      // A hint only: see above.
+    }
+  };
+  return (connections) => {
+    if (pending) return pending;
+    let stats: { idle: number; active: number };
+    try {
+      stats = pool.poolStats();
+    } catch {
+      return prewarmSettled;
+    }
+    const missing = Math.min(Math.floor(connections), max) - stats.idle - stats.active;
+    if (!(missing > 0)) return prewarmSettled;
+    const pings = Array.from({ length: stats.idle + missing }, ping);
+    const onIdleConnections = pings.slice(0, stats.idle);
+    const waited =
+      onIdleConnections.length === 0
+        ? prewarmSettled
+        : new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, idleWaitMs);
+            void Promise.all(onIdleConnections).then(() => {
+              clearTimeout(timer);
+              resolve();
+            });
+          });
+    pending = waited;
+    void Promise.all(pings).then(() => {
+      if (pending === waited) pending = null;
+    });
+    return waited;
+  };
+}
+
 /**
  * The active RLS strategy + userLookup for an injected `Database`, recorded in a
  * side WeakMap so helpers (and `getManagedUserByEmail`) can consult the host's
@@ -450,6 +535,8 @@ type DbBinding = {
   userProfileLookup?: UserProfileLookup;
   sessionListChanges?: SessionListChangeSource;
   cancellableTransactions?: boolean;
+  /** Only pools `createDb` built: see `prewarmDatabaseConnections`. */
+  prewarmConnections?: (connections: number) => Promise<void>;
 };
 
 const dbBindings = new WeakMap<object, DbBinding>();
@@ -1109,6 +1196,10 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
   dbBindings.set(db as unknown as object, {
     rlsStrategy: options.rlsStrategy ?? "force",
     cancellableTransactions: true,
+    prewarmConnections: createConnectionPrewarmer(
+      { poolStats: () => client.poolStats(), ping: () => client`select 1` },
+      poolMax,
+    ),
     ...(options.userLookup ? { userLookup: options.userLookup } : {}),
     ...(options.userProfileLookup ? { userProfileLookup: options.userProfileLookup } : {}),
     ...(sessionListChanges ? { sessionListChanges } : {}),
@@ -2118,4 +2209,21 @@ export async function withAccountRls<T>(
 /** Internal lookup for the host binding attached to a database handle. */
 export function dbBindingFor(db: Database): DbBinding | undefined {
   return dbBindings.get(db as unknown as object);
+}
+
+/**
+ * Ask a pool to have `connections` open before a burst of parallel work the
+ * caller knows is coming (see `createConnectionPrewarmer`). Await it before
+ * the caller's next query. A no-op for a transaction handle, whose work runs
+ * on its one connection, and for a handle `createDb` did not build. Never
+ * rejects.
+ */
+export function prewarmDatabaseConnections(db: Database, connections: number): Promise<void> {
+  try {
+    return (
+      dbBindings.get(db as unknown as object)?.prewarmConnections?.(connections) ?? prewarmSettled
+    );
+  } catch {
+    return prewarmSettled;
+  }
 }

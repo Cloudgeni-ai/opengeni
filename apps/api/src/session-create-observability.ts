@@ -4,6 +4,7 @@ type SessionCreatePhase =
   | "authorization"
   | "body_read"
   | "site_origin"
+  | "connection_prewarm"
   | "core_create"
   | "response_projection";
 

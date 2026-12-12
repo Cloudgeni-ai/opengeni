@@ -3,7 +3,10 @@ import {
   noteCreditUsageAudience,
   stripCreditUsageForRelayedBrowsers,
 } from "../http/credit-usage-audience";
-import { readSessionResponsePair } from "./session-response-reads";
+import {
+  prewarmSessionCreateResponseReads,
+  readSessionResponsePair,
+} from "./session-response-reads";
 import { sessionChatResponse, type SessionChatResponse } from "./session-chat-response";
 import { AZURE_LIVE_MODEL_ID, buildSessionAzureLiveBroker } from "../azure-live";
 import { getRetainedProviderCommand } from "@opengeni/db/retained-provider-commands";
@@ -1029,6 +1032,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         });
       }
       const agentChat = await prepareAgentChatCreate(deps, grant, workspaceId, payload);
+      // The response reads after the commit use more pooled connections at
+      // once than the create does. Ask for them now, so they open while the
+      // create runs instead of holding the response. Only a hint: it writes
+      // nothing, decides nothing and cannot fail the request.
+      await measureSessionCreatePhase(deps.observability, "connection_prewarm", () =>
+        prewarmSessionCreateResponseReads(db, acceptsCompactSessionResponse(c)),
+      );
       const create = () =>
         createSessionForRequest(deps, grant, workspaceId, payload, authorization, agentChat);
       session = await measureSessionCreatePhase(deps.observability, "core_create", () =>
