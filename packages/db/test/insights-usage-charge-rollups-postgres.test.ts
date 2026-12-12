@@ -3702,6 +3702,45 @@ test("a level threshold that is not a whole number falls back to the default", a
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 
+// What a statement reads of some tables, from the transaction's statistics
+// counters. Those also hold the connection's earlier transactions until its
+// statistics are flushed (at most once a second), so the counters taken at
+// the start of the same transaction are subtracted.
+type TableReads = { rows: number; blocks: number; scans: number };
+async function readsOf(
+  tx: postgres.TransactionSql,
+  tables: string[],
+  statement: () => Promise<unknown>,
+): Promise<Record<string, TableReads>> {
+  const counters = async () => {
+    const rows = await tx<{ name: string; rows: string; blocks: string; scans: string }[]>`
+      select c.relname as name,
+        (coalesce(t.seq_tup_read, 0) + coalesce(t.idx_tup_fetch, 0))::text as rows,
+        (select coalesce(sum(pg_stat_get_xact_blocks_fetched(i.indexrelid)), 0)
+          from pg_index i where i.indrelid = c.oid)::text as blocks,
+        coalesce(t.idx_scan, 0)::text as scans
+      from pg_class c left join pg_stat_xact_user_tables t on t.relid = c.oid
+      where c.oid = any(${tables}::text[]::regclass[])`;
+    return new Map(rows.map((row) => [row.name, row]));
+  };
+  const before = await counters();
+  await statement();
+  const after = await counters();
+  return Object.fromEntries(
+    [...after].map(([name, row]) => {
+      const was = before.get(name)!;
+      return [
+        name,
+        {
+          rows: Number(row.rows) - Number(was.rows),
+          blocks: Number(row.blocks) - Number(was.blocks),
+          scans: Number(row.scans) - Number(was.scans),
+        },
+      ];
+    }),
+  );
+}
+
 // Right after 1998 empties the chat sets, every scope backfills into tables
 // whose statistics predate its rows, so the planner may take the chat sets'
 // root or workspace index for a lookup by chat. A backfill step looks its
@@ -3742,16 +3781,19 @@ test("a backfill step reads the chat sets once whatever their statistics", async
     let read = 0;
     for (let steps = 0; ; steps++) {
       if (steps > 100) throw new Error("the backfill did not finish");
-      const [step] = await owner.begin(async (tx) => {
-        await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, true)`;
-        return tx<{ read: string; ready: boolean }[]>`
-          select (coalesce(t.seq_tup_read, 0) + coalesce(t.idx_tup_fetch, 0))::text as read,
-            (select s.ready from opengeni_private.insights_usage_day_rollup_scopes s
-              where s.account_id = ${accountId}::uuid and s.workspace_id = ${workspaceId}::uuid) as ready
-          from pg_stat_xact_user_tables t where t.relid = ${table}::regclass`;
+      const step = await owner.begin(async (tx) => {
+        const reads = await readsOf(
+          tx,
+          [table],
+          () => tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, true)`,
+        );
+        const [scope] = await tx<{ ready: boolean }[]>`
+          select s.ready from opengeni_private.insights_usage_day_rollup_scopes s
+          where s.account_id = ${accountId}::uuid and s.workspace_id = ${workspaceId}::uuid`;
+        return { read: Object.values(reads)[0]!.rows, ready: scope!.ready };
       });
-      read += Number(step!.read);
-      if (step!.ready) break;
+      read += step.read;
+      if (step.ready) break;
     }
     // Per chat it would be at least chats × fillers (2,000,000).
     expect(read).toBeLessThan(5 * (fillers + chats));
@@ -3819,24 +3861,46 @@ test("a whole-set move reads each set's own rows whatever the statistics", async
       createChannel(client.db, { accountId, workspaceId, name: "Whole-set moves" }),
     );
     await shared.admin`update sessions set channel_id = ${project.id}::uuid where id = any(${roots}::uuid[])`;
-    const rows = await owner.begin(async (tx) => {
-      await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(1000, false)`;
-      return tx<{ name: string; read: string }[]>`
-        select t.relname as name, (coalesce(t.seq_tup_read, 0) + coalesce(t.idx_tup_fetch, 0))::text as read
-        from pg_stat_xact_user_tables t
-        where t.relid in (${tables[0]!}::regclass, ${tables[1]!}::regclass, ${tables[2]!}::regclass)`;
-    });
-    const read = Object.fromEntries(rows.map((row) => [row.name, Number(row.read)]));
+    const move = (tx: postgres.TransactionSql) =>
+      readsOf(
+        tx,
+        tables,
+        () => tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(1000, false)`,
+      );
+    // First the move as the planner can take it while the chat sets'
+    // statistics predate the workspace's rows: every lookup by root on the
+    // workspace's index (the root index is dropped in a transaction that is
+    // then rolled back, the move with it).
+    class Rollback extends Error {
+      constructor(readonly reads: Record<string, TableReads>) {
+        super("rolled back");
+      }
+    }
+    let worst: Record<string, TableReads> | undefined;
+    try {
+      await owner.begin(async (tx) => {
+        await tx`drop index opengeni_private.insights_usage_chat_dims_root_idx`;
+        throw new Rollback(await move(tx));
+      });
+    } catch (error) {
+      if (!(error instanceof Rollback)) throw error;
+      worst = error.reads;
+    }
+    const reads = await owner.begin((tx) => move(tx));
+    console.log("whole-set moves read", JSON.stringify({ worst, reads }));
     const [moves] = await shared.admin<{ rows: number }[]>`
       select count(*)::int as rows from opengeni_private.insights_usage_attr_changes
       where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
     expect(moves!.rows).toBe(0);
-    // The sets' own root rollups, never the workspace's for each set.
-    expect(read.insights_usage_root_rollups ?? 0).toBeLessThan(fillers);
-    // At most a pass of the workspace's chat sets for the moving chats'
-    // lookups by id (as a backfill step's), not one for each of the 5 sets.
-    expect(read.insights_usage_chat_dims ?? 0).toBeLessThan(3 * fillers);
-    expect(read.insights_usage_dims ?? 0).toBeLessThan(fillers);
+    for (const read of [worst!, reads]) {
+      // The sets' own root rollups, never the workspace's for each set.
+      expect(read.insights_usage_root_rollups!.rows).toBeLessThan(fillers);
+      // At most a pass of the workspace's chat sets for each of the move's
+      // lookups (by the moving chats' ids, and by the moving roots: four),
+      // never one for each of the 5 sets.
+      expect(read.insights_usage_chat_dims!.rows).toBeLessThan(5 * fillers);
+      expect(read.insights_usage_dims!.rows).toBeLessThan(fillers);
+    }
   } finally {
     await shared.admin`delete from opengeni_private.insights_usage_root_rollups r
       where r.account_id = ${accountId}::uuid and r.workspace_id = ${workspaceId}::uuid
@@ -3918,23 +3982,10 @@ test("a root with many attribute sets moves reading its rows once", async () => 
       createChannel(client.db, { accountId, workspaceId, name: "Many sets" }),
     );
     await shared.admin`update sessions set channel_id = ${project.id}::uuid where id = ${root}::uuid`;
-    type Read = { rows: number; blocks: number; scans: number };
-    const reads = async (statement: (tx: postgres.TransactionSql) => Promise<unknown>) => {
-      const [row] = await owner.begin(async (tx) => {
-        await statement(tx);
-        return tx<{ rows: string; blocks: string; scans: string }[]>`
-          select (coalesce(t.seq_tup_read, 0) + coalesce(t.idx_tup_fetch, 0))::text as rows,
-            (select coalesce(sum(pg_stat_get_xact_blocks_fetched(i.indexrelid)), 0)
-              from pg_index i where i.indrelid = t.relid)::text as blocks,
-            coalesce(t.idx_scan, 0)::text as scans
-          from pg_stat_xact_user_tables t where t.relid = ${tables[0]!}::regclass`;
-      });
-      return {
-        rows: Number(row!.rows),
-        blocks: Number(row!.blocks),
-        scans: Number(row!.scans),
-      } as Read;
-    };
+    const reads = (statement: (tx: postgres.TransactionSql) => Promise<unknown>) =>
+      owner.begin(
+        async (tx) => Object.values(await readsOf(tx, [tables[0]!], () => statement(tx)))[0]!,
+      );
     // Spend's read while the move is queued swaps the root's sets.
     const reading = await reads(async (tx) => {
       await tx`select set_config('opengeni.insights_usage_day_protocol', '2', true)`;

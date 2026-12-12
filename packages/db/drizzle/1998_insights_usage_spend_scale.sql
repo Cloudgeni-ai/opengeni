@@ -552,7 +552,7 @@ BEGIN
           LEFT JOIN @SCHEMA@.auth_users u ON access.subject_id='user:'||u.id)$sql$,
     -- The folded rows of the root chats in relation $P (column root) per
     -- day and set: a large tree's from its root rollups, a small one's from
-    -- its chats.
+    -- its chats (found for all the small trees in one statement).
     'ROOTROWS', $sql$SELECT r.root_session_id AS root,r.day,r.dim_id,r.provider,r.model,r.payer,r.scheduled_task_id,r.recorded_at,
             @MCOLS(r)@,r.charged_micros,r.debits
           FROM $P p JOIN opengeni_private.insights_usage_root_trees b ON b.workspace_id=w AND b.account_id=a
@@ -562,11 +562,10 @@ BEGIN
           UNION ALL
           SELECT c.root_session_id,f.day,c.dim_id,f.provider,f.model,f.payer,f.scheduled_task_id,f.recorded_at,@MCOLS(f)@,
             f.charged_micros,f.debits
-          FROM $P p CROSS JOIN LATERAL(SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
-            WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=p.root OFFSET 0) c
-          CROSS JOIN LATERAL opengeni_insights_internal.insights_usage_day_chat_folded(a,w,c.session_id,first_day,last_day) f
-          WHERE first_day<last_day AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees b
-            WHERE b.workspace_id=w AND b.account_id=a AND b.root_session_id=p.root AND b.built)$sql$,
+          FROM opengeni_insights_internal.insights_usage_chat_sets_under(a,w,ARRAY(SELECT p.root FROM $P p
+            WHERE first_day<last_day AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees b
+              WHERE b.workspace_id=w AND b.account_id=a AND b.root_session_id=p.root AND b.built))) c
+          CROSS JOIN LATERAL opengeni_insights_internal.insights_usage_day_chat_folded(a,w,c.session_id,first_day,last_day) f$sql$,
     -- The folded rows of the window's chats of small trees per recorded root
     -- chat, day and set (hourly call rollups less their queued deltas, and
     -- charge rollups).
@@ -656,8 +655,8 @@ $create$::text);
   -- pass, and the reader forces custom plans, so no generic plan repeats a
   -- pass per chat. Only a lookup forced per chat (a LATERAL with OFFSET 0)
   -- repeats a pass of the workspace's chat sets for each chat. The move's
-  -- UPDATEs look chat sets up by the moving chats' ids, or per set by its
-  -- root.
+  -- UPDATEs find their rows in one statement (by the moving chats' ids or
+  -- their roots) and update them by row address.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_chat_sets_of(a uuid, w uuid, ids uuid[])
     RETURNS TABLE(session_id uuid, root_session_id uuid, dim_id bigint)
@@ -668,6 +667,28 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_chat_sets_of(a uuid, w
     BEGIN
       RETURN QUERY SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
         WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=ANY(ids);
+    END
+    $fn$;
+$create$::text);
+
+  -- The chat sets of a workspace's chats recorded under some roots, in one
+  -- statement for all the roots, as insights_usage_chat_sets_of is for
+  -- chats: a lookup per root is a pass of the workspace's chat sets when
+  -- the planner takes their workspace index, as it can while their
+  -- statistics predate the workspace's rows (both indexes then look like
+  -- one row, and that one is smaller). In one statement that is at most one
+  -- pass, checking the roots against a hashed list.
+  bodies := bodies || ($create$
+CREATE FUNCTION opengeni_insights_internal.insights_usage_chat_sets_under(a uuid, w uuid, roots uuid[])
+    RETURNS TABLE(session_id uuid, root_session_id uuid, dim_id bigint)
+    LANGUAGE plpgsql STABLE ROWS 100
+    SET search_path TO 'pg_catalog', 'opengeni_private', 'pg_temp'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $fn$
+    BEGIN
+      IF roots IS NULL OR cardinality(roots)=0 THEN RETURN; END IF;
+      RETURN QUERY SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
+        WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=ANY(roots);
     END
     $fn$;
 $create$::text);
@@ -1010,6 +1031,9 @@ $create$::text);
 
   -- Marks the given root chats of one workspace whose recorded trees reach
   -- @TREE@ chats as large (not built yet), when the scope keeps the levels.
+  -- The unmarked ones' chats are counted from one lookup for all of them
+  -- (each has fewer than @TREE@ chats besides those it took since its last
+  -- count).
   -- Folds and steps only, under the scope's fold lock.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_root_trees_grow(a uuid, w uuid, roots uuid[]) RETURNS void
@@ -1022,12 +1046,12 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_root_trees_grow(a uuid
       IF roots IS NULL OR cardinality(roots)=0 THEN RETURN; END IF;
       IF NOT opengeni_insights_internal.insights_usage_day_levels(a,w) THEN RETURN; END IF;
       INSERT INTO opengeni_private.insights_usage_root_trees(account_id,workspace_id,root_session_id,built)
-      SELECT a,w,r.id,false FROM(SELECT DISTINCT u.id FROM unnest(roots) u(id) WHERE u.id IS NOT NULL) r
-      WHERE NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees t
-          WHERE t.workspace_id=w AND t.account_id=a AND t.root_session_id=r.id)
-        AND(SELECT count(*) FROM(SELECT 1 FROM opengeni_private.insights_usage_chat_dims c
-          WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=r.id LIMIT @TREE@) x)>=@TREE@
-      ORDER BY r.id
+      SELECT a,w,c.root_session_id,false FROM opengeni_insights_internal.insights_usage_chat_sets_under(a,w,ARRAY(
+          SELECT DISTINCT u.id FROM unnest(roots) u(id) WHERE u.id IS NOT NULL
+            AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees t
+              WHERE t.workspace_id=w AND t.account_id=a AND t.root_session_id=u.id))) c
+      GROUP BY c.root_session_id HAVING count(*)>=@TREE@
+      ORDER BY c.root_session_id
       ON CONFLICT(workspace_id,account_id,root_session_id) DO NOTHING;
     END
     $fn$;
@@ -1055,9 +1079,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_root_trees_build(a uui
       PERFORM opengeni_insights_internal.insights_usage_root_apply(a,w,ARRAY(
         SELECT ROW(a,w,c.root_session_id,f.day,c.dim_id,f.provider,f.model,f.payer,f.scheduled_task_id,f.recorded_at,@MCOLS(f)@,
           f.charged_micros,f.debits)::opengeni_private.insights_usage_root_rollups
-        FROM unnest(marked) m(id) CROSS JOIN LATERAL(SELECT c.session_id,c.root_session_id,c.dim_id
-          FROM opengeni_private.insights_usage_chat_dims c
-          WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=m.id OFFSET 0) c
+        FROM opengeni_insights_internal.insights_usage_chat_sets_under(a,w,marked) c
         CROSS JOIN LATERAL opengeni_insights_internal.insights_usage_day_chat_folded(a,w,c.session_id,'-infinity','infinity') f));
     END
     $fn$;
@@ -1493,7 +1515,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
     AS $fn$
     DECLARE bound bigint;n integer;taken bigint[];differing bigint;lim integer:=greatest(max_rows,1);
       chats opengeni_private.insights_usage_day_move[];sets opengeni_private.insights_usage_day_move[];
-      chat_ids uuid[];rr record;
+      chat_ids uuid[];
       applied opengeni_private.insights_usage_root_rollups[];
     BEGIN
       @OWNER_CHECK@
@@ -1509,9 +1531,10 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
         own AS MATERIALIZED(SELECT c.session_id,c.root_session_id,c.dim_id
             FROM opengeni_insights_internal.insights_usage_chat_sets_of(a,w,ARRAY(SELECT i.session_id FROM ids i)) c),
         parts AS MATERIALIZED(SELECT p.* FROM opengeni_insights_internal.insights_usage_root_parts(a,w,ARRAY(SELECT i.session_id FROM ids i)) p),
-        root_sets AS MATERIALIZED(SELECT DISTINCT p.id AS root,c.dim_id FROM parts p CROSS JOIN LATERAL(
-            SELECT c.dim_id FROM opengeni_private.insights_usage_chat_dims c
-            WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=p.id OFFSET 0) c),
+        -- The chats recorded under the queued chats, in one lookup.
+        root_chats AS MATERIALIZED(SELECT c.session_id,c.root_session_id,c.dim_id
+            FROM opengeni_insights_internal.insights_usage_chat_sets_under(a,w,ARRAY(SELECT p.id FROM parts p)) c),
+        root_sets AS MATERIALIZED(SELECT DISTINCT c.root_session_id AS root,c.dim_id FROM root_chats c),
         taus AS MATERIALIZED(SELECT s.root,s.dim_id,d.attrs_key AS old_key,t.t,
             opengeni_insights_internal.insights_usage_dim_key(t.t) AS key,
             -- A set moves one chat at a time when its chats may now be
@@ -1521,13 +1544,10 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
               WHERE b.workspace_id=w AND b.account_id=a AND b.root_session_id=s.root AND b.built) AS unsafe
           FROM root_sets s JOIN opengeni_private.insights_usage_dims d ON d.id=s.dim_id JOIN parts p ON p.id=s.root
           CROSS JOIN LATERAL(SELECT @TAU(d)@ AS t) t),
-        -- The chats of the sets that move one chat at a time: one read of
-        -- each such root's chats, not one per set.
+        -- The chats of the sets that move one chat at a time.
         candidates AS MATERIALIZED(SELECT o.session_id,o.root_session_id,o.dim_id FROM own o
-          UNION SELECT c.session_id,c.root_session_id,c.dim_id FROM(SELECT t.root,array_agg(t.dim_id) AS dims FROM taus t
-              WHERE t.unsafe AND t.key<>t.old_key GROUP BY t.root) t CROSS JOIN LATERAL(
-              SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
-              WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=t.root AND c.dim_id=ANY(t.dims) OFFSET 0) c),
+          UNION SELECT c.session_id,c.root_session_id,c.dim_id FROM root_chats c
+            JOIN taus t ON t.root=c.root_session_id AND t.dim_id=c.dim_id WHERE t.unsafe AND t.key<>t.old_key),
         cur AS MATERIALIZED(SELECT t AS attrs,opengeni_insights_internal.insights_usage_dim_key(t) AS key
           FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,ARRAY(SELECT c.session_id FROM candidates c)) t),
         moving AS MATERIALIZED(SELECT ROW(p.session_id,p.root_session_id,p.dim_id,(c.attrs).root_session_id,c.attrs,c.key)
@@ -1559,8 +1579,9 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
         -- A chat's folded amounts leave its recorded root and set for its
         -- current ones (with its recording times); summed per day first.
         -- Each chat looks up its attribute set by key, and the chat sets
-        -- are found by the moving chats' ids (at most one pass of the
-        -- workspace's chat sets whatever the statistics).
+        -- are found by the moving chats' ids in one statement and updated
+        -- by row address (at most one pass of the workspace's chat sets
+        -- whatever the statistics).
         chat_ids:=ARRAY(SELECT m.session_id FROM unnest(chats) m ORDER BY 1);
         WITH g AS MATERIALIZED(
             SELECT x.sign,x.root,x.day,x.dim,x.provider,x.model,x.payer,x.scheduled_task_id,max(x.recorded_at) AS recorded_at,
@@ -1578,10 +1599,13 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
             FROM g)
         INTO applied;
         PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,applied);
-        UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=d.id,root_session_id=m.to_root
-        FROM unnest(chats) m CROSS JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
-          WHERE d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key OFFSET 0) d
-        WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=ANY(chat_ids) AND c.session_id=m.session_id;
+        WITH found AS MATERIALIZED(SELECT c.ctid AS at,c.session_id FROM opengeni_private.insights_usage_chat_dims c
+            WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=ANY(chat_ids)),
+          x AS MATERIALIZED(SELECT f.at,d.id AS dim,m.to_root FROM found f JOIN unnest(chats) m ON m.session_id=f.session_id
+            CROSS JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
+              WHERE d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key OFFSET 0) d)
+        UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=x.dim,root_session_id=x.to_root
+        FROM x WHERE c.ctid=ANY(ARRAY(SELECT x.at FROM x)) AND c.ctid=x.at;
         PERFORM opengeni_insights_internal.insights_usage_root_trees_grow(a,w,ARRAY(
           SELECT m.to_root FROM unnest(chats) m WHERE m.to_root IS DISTINCT FROM m.from_root));
       END IF;
@@ -1589,9 +1613,10 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
         -- A root's sets move whole: their root rollups, then their chats.
         -- Each moving root reads its root rollups once (a lateral on the
         -- key by root, its moving sets picked from them by array position)
-        -- and its chats once, by its root: never a pass of a root's rows per
-        -- set (the key's day precedes its set), nor of the workspace's rows,
-        -- whatever the statistics.
+        -- (never a pass of a root's rows per set: the key's day precedes
+        -- its set), and the moving roots' chats are found in one statement
+        -- and updated by row address: never a pass of the workspace's rows
+        -- per root or set, whatever the statistics.
         WITH r AS MATERIALIZED(SELECT m.from_root AS root,array_agg(m.from_dim ORDER BY m.from_dim) AS froms,
               array_agg(d.id ORDER BY m.from_dim) AS tos
             FROM unnest(sets) m CROSS JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
@@ -1607,14 +1632,14 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
             FROM src s CROSS JOIN LATERAL(VALUES(-1::bigint,s.dim_id),(1::bigint,s.to_dim)) v(sign,dim))
         INTO applied;
         PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,applied);
-        FOR rr IN SELECT m.from_root AS root,array_agg(m.from_dim ORDER BY m.from_dim) AS froms,
-            array_agg(d.id ORDER BY m.from_dim) AS tos
-          FROM unnest(sets) m CROSS JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
-            WHERE d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key OFFSET 0) d
-          GROUP BY m.from_root ORDER BY m.from_root LOOP
-          UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=rr.tos[array_position(rr.froms,c.dim_id)]
-          WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=rr.root AND c.dim_id=ANY(rr.froms);
-        END LOOP;
+        WITH m AS MATERIALIZED(SELECT m.from_root AS root,m.from_dim,d.id AS to_dim
+            FROM unnest(sets) m CROSS JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
+              WHERE d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key OFFSET 0) d),
+          found AS MATERIALIZED(SELECT c.ctid AS at,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
+            WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=ANY(ARRAY(SELECT DISTINCT m.root FROM m))),
+          x AS MATERIALIZED(SELECT f.at,m.to_dim FROM found f JOIN m ON m.root=f.root_session_id AND m.from_dim=f.dim_id)
+        UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=x.to_dim
+        FROM x WHERE c.ctid=ANY(ARRAY(SELECT x.at FROM x)) AND c.ctid=x.at;
       END IF;
       RETURN n;
     END
@@ -1690,19 +1715,23 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_extra(a uuid, w uu
           CROSS JOIN LATERAL(SELECT r.* FROM opengeni_private.insights_usage_root_rollups r WHERE r.workspace_id=w
             AND r.account_id=a AND r.root_session_id=g.root AND r.day>=first_day AND r.day<last_day OFFSET 0) r
           WHERE array_position(g.dims,r.dim_id) IS NOT NULL
+        ), loose AS MATERIALIZED(
+          -- Queued roots without root rollups (small trees).
+          SELECT p.id FROM parts p WHERE NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees b
+            WHERE b.workspace_id=w AND b.account_id=a AND b.root_session_id=p.id AND b.built)
+        ), root_chats AS MATERIALIZED(
+          -- The chats under the roots whose chats move one at a time, in
+          -- one lookup.
+          SELECT c.session_id,c.root_session_id,c.dim_id
+          FROM opengeni_insights_internal.insights_usage_chat_sets_under(a,w,ARRAY(
+            SELECT s.root FROM sets s WHERE s.unsafe UNION SELECT l.id FROM loose l)) c
         ), candidates AS MATERIALIZED(
           SELECT c.session_id,c.root_session_id,c.dim_id
           FROM opengeni_insights_internal.insights_usage_chat_sets_of(a,w,ARRAY(SELECT DISTINCT q.session_id FROM queued q)) c
-          UNION SELECT c.session_id,c.root_session_id,c.dim_id FROM(SELECT s.root,array_agg(s.dim_id) AS dims FROM sets s
-              WHERE s.unsafe GROUP BY s.root) s CROSS JOIN LATERAL(
-            SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
-            WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=s.root AND c.dim_id=ANY(s.dims) OFFSET 0) c
+          UNION SELECT c.session_id,c.root_session_id,c.dim_id FROM root_chats c
+            JOIN sets s ON s.root=c.root_session_id AND s.dim_id=c.dim_id WHERE s.unsafe
           -- A queued root without root rollups (a small tree): its chats.
-          UNION SELECT c.session_id,c.root_session_id,c.dim_id FROM parts p CROSS JOIN LATERAL(
-            SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
-            WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=p.id OFFSET 0) c
-          WHERE NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees b
-            WHERE b.workspace_id=w AND b.account_id=a AND b.root_session_id=p.id AND b.built)
+          UNION SELECT c.session_id,c.root_session_id,c.dim_id FROM root_chats c JOIN loose l ON l.id=c.root_session_id
         ), cur AS MATERIALIZED(
           SELECT t AS attrs,opengeni_insights_internal.insights_usage_dim_key(t) AS key
           FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,ARRAY(SELECT c.session_id FROM candidates c)) t
@@ -2579,6 +2608,7 @@ $install$;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_levels(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_level_threshold() FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_chat_sets_of(uuid, uuid, uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_chat_sets_under(uuid, uuid, uuid[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_level_due(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_reader(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_axis_apply(uuid, uuid, opengeni_private.insights_usage_axis_rollups[]) FROM PUBLIC;
