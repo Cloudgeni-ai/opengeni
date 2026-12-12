@@ -1262,6 +1262,17 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
           WHERE s.account_id=a AND s.workspace_id=w AND NOT s.levels AND opengeni_insights_internal.insights_usage_level_due(a,w);
         END IF;
         lv:=opengeni_insights_internal.insights_usage_day_levels(a,w);
+        -- A backfill's first step marks the large trees among the chat
+        -- sets that already exist (folds create them before a scope is
+        -- ready, as at the release that grants these folds); the chat sets
+        -- it creates itself mark their trees as they are made. The trees
+        -- are built at the end of the step.
+        IF done_from IS NULL AND lv THEN
+          PERFORM opengeni_insights_internal.insights_usage_root_trees_grow(a,w,ARRAY(
+            SELECT c.root_session_id FROM opengeni_private.insights_usage_chat_dims c
+            WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id IS NOT NULL
+            GROUP BY c.root_session_id HAVING count(*)>=@TREE@));
+        END IF;
       END IF;
       hi:=coalesce(done_from,'infinity');
       IF w IS NULL THEN

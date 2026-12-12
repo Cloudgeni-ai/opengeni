@@ -2078,6 +2078,426 @@ test("data through reads only the window's calls at both edges", async () => {
   expect(deleted["partialMonth/model"]!.dataThrough).toBe(await recorded(child, firstDay + HOUR));
 }, 600_000);
 
+// Seeded random changes: calls recorded (late too), deleted and moved
+// between chats and schedules; chats deleted, hidden and shown again;
+// trees moved between projects and agents; folds in partial batches; the
+// day rollups reset and backfilled; the levels threshold crossed; on UTC
+// and New York sessions. After them, random windows (ragged edges, partial
+// months, DST days, windows ending now) read the same through the levels,
+// 1977's day rollups and per chat, for every grouping and filter, every
+// field included. "Data through" is compared exactly until a change takes
+// calls out of rows (a call deleted, moved or rescheduled, a chat deleted
+// or hidden or shown, a root's project or agent changed); from then on it
+// is held to 1977's limit: never earlier than the per-chat read's, and no
+// later than the latest call ever recorded in the window.
+// OPENGENI_SPEND_FUZZ_SEEDS runs more seeds (for example "1-40").
+test("Spend reads exactly as per chat through seeded random changes", async () => {
+  const spec = process.env.OPENGENI_SPEND_FUZZ_SEEDS ?? "1,2";
+  const seeds = spec.split(",").flatMap((part) => {
+    const [from, to] = part.split("-").map(Number);
+    return Array.from({ length: (to ?? from!) - from! + 1 }, (_, i) => from! + i);
+  });
+  let reads = 0;
+  const failures: string[] = [];
+  for (const seed of seeds) {
+    try {
+      reads += await spendFuzz(seed);
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  console.log(`spend fuzz: ${seeds.length} seeds, ${reads} reads, ${failures.length} failed`);
+  expect(failures).toEqual([]);
+  expect(reads).toBeGreaterThan(0);
+}, 1_800_000);
+
+async function spendFuzz(seed: number): Promise<number> {
+  const rand = lcg(seed * 7_919 + 17);
+  const pick = <T>(items: readonly T[]): T => items[rand(items.length)]!;
+  const zone = seed % 2 === 1 ? "America/New_York" : "UTC";
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const stranger = `user:charge-rollups-stranger-${crypto.randomUUID()}`;
+  const roots = [await chat(grant), await chat(grant), await chat(grant)];
+  const chats = [...roots, await chat(grant, { private: true })];
+  for (let i = 0; i < 3; i++) chats.push(await chat(grant, { parentSessionId: roots[i % 2]! }));
+  // Half the seeds have a large tree (root rollups).
+  let large: string | null = null;
+  if (rand(2) === 0) {
+    large = await chat(grant);
+    roots.push(large);
+    chats.push(large);
+    for (let i = 0; i < 63; i++) chats.push(await chat(grant, { parentSessionId: large }));
+  }
+  const projects = [
+    (
+      await withSessionRlsActorContext({ subjectId }, () =>
+        createChannel(client.db, { accountId, workspaceId, name: "Fuzz project one" }),
+      )
+    ).id,
+    (
+      await withSessionRlsActorContext({ subjectId }, () =>
+        createChannel(client.db, { accountId, workspaceId, name: "Fuzz project two" }),
+      )
+    ).id,
+  ];
+  const agents: string[] = [];
+  for (const name of ["Fuzz agent one", "Fuzz agent two"]) {
+    const [agent] = await shared.admin<{ id: string }[]>`
+      insert into agents (account_id, workspace_id, scope, visibility, name, name_key, origin)
+      values (${accountId}::uuid, ${workspaceId}::uuid, 'workspace', 'workspace', ${name},
+        ${`fuzz-agent-${crypto.randomUUID()}`}, 'app')
+      returning id`;
+    agents.push(agent!.id);
+  }
+  const tasks = [await schedule(grant, roots[0]!), await schedule(grant, roots[1]!)];
+  const now = new Date();
+  const span = 400 * DAY;
+  const origin = Math.floor((now.getTime() - span) / DAY) * DAY;
+  const dst = [Date.parse("2026-03-08T00:00Z"), Date.parse("2026-11-01T00:00Z")].filter(
+    (day) => day > origin && day < now.getTime() - DAY,
+  );
+  const monthStart = (at: number) =>
+    Date.UTC(new Date(at).getUTCFullYear(), new Date(at).getUTCMonth(), 1);
+  // A random instant: any minute in the span, or on a DST day or the first
+  // or last day of a month.
+  const instant = () => {
+    const kind = rand(10);
+    let day = origin + rand(400) * DAY;
+    if (kind === 0 && dst.length > 0) day = pick(dst);
+    if (kind === 1) day = monthStart(day);
+    if (kind === 2) day = monthStart(day) - DAY;
+    return Math.max(
+      origin,
+      Math.min(day + rand(24) * HOUR + rand(60) * MINUTE, now.getTime() - MINUTE),
+    );
+  };
+  const made: string[] = [];
+  const shapes: Array<{ sessionId: string; at: number; provider: string; model: string }> = [];
+  // Every call recorded: when it happened and when it was recorded.
+  const ever: Array<{ at: number; recorded: number }> = [];
+  const record = async (count: number) => {
+    for (let i = 0; i < count; i++) {
+      let sessionId = pick(chats);
+      let at = new Date(instant());
+      let provider = rand(4) === 0 ? "anthropic" : "openai";
+      let model = `m-${rand(3)}`;
+      // A third of the calls join an earlier call's day, provider and
+      // model (in its chat or another), so rows hold several calls and a
+      // call that leaves one can leave others behind.
+      if (shapes.length > 0 && rand(3) === 0) {
+        const near = pick(shapes);
+        if (chats.includes(near.sessionId) && rand(2) === 0) sessionId = near.sessionId;
+        const day = Math.floor(near.at / DAY) * DAY;
+        at = new Date(Math.min(day + rand(24) * HOUR + rand(60) * MINUTE, now.getTime() - MINUTE));
+        provider = near.provider;
+        model = near.model;
+      }
+      shapes.push({ sessionId, at: at.getTime(), provider, model });
+      const one = await call(grant, {
+        sessionId,
+        at,
+        provider,
+        model,
+        billing: rand(6) === 0 ? "external" : "opengeni_credits",
+        scheduleId: rand(4) === 0 ? pick(tasks) : null,
+      });
+      made.push(one.id);
+      const [stamp] = await shared.admin<{ at: Date }[]>`
+        select recorded_at as at from model_call_facts where id = ${one.id}::uuid`;
+      ever.push({ at: at.getTime(), recorded: stamp!.at.getTime() });
+      if (one.billing === "opengeni_credits") {
+        await debit(grant, { of: one, at, micros: 10 + rand(1_000), sessionId });
+      }
+    }
+  };
+  const live = async () =>
+    (
+      await shared.admin<{ id: string }[]>`select id from model_call_facts
+        where account_id = ${accountId}::uuid and id = any(${made}::uuid[]) order by id`
+    ).map((row) => row.id);
+  // Half the time a change aims at the latest recorded call, the one "data
+  // through" shows: its id, chat and root chat.
+  const aim = async () => {
+    const [row] = await shared.admin<{ id: string; session: string; root: string }[]>`
+      select f.id, f.session_id as session, s.root_session_id as root
+      from model_call_facts f join sessions s on s.id = f.session_id
+      where f.account_id = ${accountId}::uuid and f.id = any(${made}::uuid[])
+      order by f.recorded_at desc, f.id limit 1`;
+    return rand(2) === 0 ? row : undefined;
+  };
+
+  // The worker's maintenance on an owner session in the zone, with the
+  // levels threshold out of reach until the seed crosses it.
+  const fold = await owner.reserve();
+  const [database] = await shared.admin<{ name: string }[]>`select current_database() as name`;
+  const appRole = decodeURIComponent(new URL(shared.appUrl).username);
+  let reader = client;
+  let reads = 0;
+  // "Data through" after calls left rows (1977's limit, kept by the
+  // levels): never earlier than the per-chat read's, and no later than the
+  // latest call ever recorded in the window, deleted ones included.
+  let lowered = false;
+  const throughBound = (got: Record<string, unknown>, want: Record<string, unknown>) => {
+    const since = Date.parse(want.windowStart as string);
+    const until = Date.parse(want.windowEnd as string);
+    const latest = Math.max(
+      -Infinity,
+      ...ever.filter((item) => item.at >= since && item.at < until).map((item) => item.recorded),
+    );
+    if (got.dataThrough === null) return want.dataThrough === null;
+    const at = Date.parse(got.dataThrough as string);
+    return (
+      (want.dataThrough === null || at >= Date.parse(want.dataThrough as string)) && at <= latest
+    );
+  };
+  try {
+    await fold.unsafe(`set timezone to '${zone}'`);
+    let levels = rand(2) === 0;
+    if (!levels) await fold.unsafe(`set opengeni.insights_usage_level_hours = '100000'`);
+    if (zone !== "UTC") {
+      await shared.admin.unsafe(
+        `alter role "${appRole}" in database "${database!.name}" set timezone to '${zone}'`,
+      );
+      reader = createDb(shared.appUrl, { max: 2, searchPath: shared.schema });
+    }
+    const foldAll = async () => {
+      for (let calls = 0; (await maintainOnce(5_000, fold)) > 0; calls++) {
+        if (calls > 10_000) throw new Error("charge rollup maintenance did not finish");
+      }
+    };
+    await record(60);
+    await foldAll();
+
+    const window = () => {
+      const kind = rand(5);
+      if (kind === 0) return { range: pick(["30d", "90d"] as const) };
+      let from = instant();
+      let to = from + (1 + rand(200)) * DAY + rand(24) * HOUR + rand(60) * MINUTE;
+      if (kind === 1 && dst.length > 0) {
+        const day = pick(dst) + pick([12 * HOUR + 30 * MINUTE, 23 * HOUR + 30 * MINUTE, 0]);
+        if (rand(2) === 0) from = day;
+        else to = day;
+      }
+      if (kind === 2) {
+        from = monthStart(from) + rand(4) * DAY + rand(24) * HOUR;
+        to = monthStart(to) + (25 + rand(5)) * DAY + rand(24) * HOUR;
+      }
+      if (to > now.getTime()) to = now.getTime();
+      if (from >= to) from = to - DAY - rand(24) * HOUR;
+      from = Math.max(from, origin);
+      return {
+        range: "custom" as const,
+        from: new Date(from).toISOString(),
+        to: new Date(to).toISOString(),
+      };
+    };
+    const queries = (): Array<Record<string, unknown>> => [
+      { groupBy: "model" },
+      { groupBy: "provider" },
+      { groupBy: "payer" },
+      { groupBy: "project" },
+      { groupBy: "person" },
+      { groupBy: "schedule" },
+      { groupBy: "agent" },
+      { groupBy: "rootSession" },
+      { groupBy: "model", rootSessionId: [pick(roots)] },
+      {
+        groupBy: "rootSession",
+        rootSessionId: [pick(roots), pick(roots)],
+        payer: ["opengeni_credits"],
+      },
+      { groupBy: "person", projectId: [pick(projects)] },
+      { groupBy: "agent", model: [`openai/m-${rand(3)}`] },
+      { groupBy: "project", agentId: [pick(agents)] },
+      { groupBy: "model", scheduleId: [pick(tasks)] },
+      { groupBy: "schedule", provider: ["anthropic"] },
+      { groupBy: "rootSession", person: [subjectId] },
+    ];
+    // Every read of the checkpoint, through the path the scopes take now.
+    const readAll = async (
+      plan: Array<{ window: object; query: object; scope: string | null }>,
+    ) => {
+      const responses: Record<string, unknown> = {};
+      for (const [index, item] of plan.entries()) {
+        for (const subject of [subjectId, stranger]) {
+          responses[`${index}/${subject === subjectId ? "owner" : "stranger"}`] =
+            await withSessionRlsActorContext({ subjectId: subject }, () =>
+              readInsightsUsage(reader.db, {
+                accountId,
+                workspaceId: item.scope,
+                detailsWorkspaceIds: [workspaceId],
+                now,
+                query: InsightsUsageQuery.parse({
+                  ...item.window,
+                  ...item.query,
+                  seriesGroups: true,
+                }),
+              }),
+            );
+          reads += 1;
+        }
+      }
+      return responses;
+    };
+    const checkpoint = async (step: number) => {
+      const plan: Array<{ window: object; query: object; scope: string | null }> = [];
+      for (let w = 0; w < 3; w++) {
+        const chosen = window();
+        for (const query of queries()) plan.push({ window: chosen, query, scope: workspaceId });
+        plan.push({ window: chosen, query: { groupBy: "model" }, scope: null });
+      }
+      const scopes = await shared.admin<
+        { workspace_id: string | null; ready: boolean; levels_ready: boolean }[]
+      >`
+        select workspace_id, ready, levels_ready from opengeni_private.insights_usage_day_rollup_scopes
+        where account_id = ${accountId}::uuid`;
+      const restore = async () => {
+        for (const scope of scopes) {
+          await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+            set ready = ${scope.ready}, levels_ready = ${scope.levels_ready}
+            where account_id = ${accountId}::uuid and workspace_id is not distinct from ${scope.workspace_id}::uuid`;
+        }
+      };
+      const paths: Record<string, unknown> = {};
+      try {
+        paths.current = await readAll(plan);
+        if (scopes.some((scope) => scope.ready && scope.levels_ready)) {
+          await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes set levels_ready = false
+            where account_id = ${accountId}::uuid`;
+          paths.day = await readAll(plan);
+          await restore();
+        }
+        await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes set ready = false
+          where account_id = ${accountId}::uuid`;
+        paths.perChat = await readAll(plan);
+      } finally {
+        await restore();
+      }
+      const expected = paths.perChat as Record<string, Record<string, unknown>>;
+      for (const name of ["current", "day"]) {
+        const got = paths[name] as Record<string, Record<string, unknown>> | undefined;
+        if (got === undefined) continue;
+        for (const key of Object.keys(expected)) {
+          const fields = Object.keys(expected[key]!).filter((field) =>
+            field === "dataThrough" && lowered
+              ? !throughBound(got[key]!, expected[key]!)
+              : JSON.stringify(got[key]![field]) !== JSON.stringify(expected[key]![field]),
+          );
+          if (fields.length > 0) {
+            const item = plan[Number(key.split("/")[0])]!;
+            throw new Error(
+              `spend fuzz seed ${seed} step ${step} ${name} ${key} ${zone} levels=${levels} ` +
+                `${JSON.stringify(item)} differs in ${fields.join(",")}: ` +
+                fields
+                  .map(
+                    (field) =>
+                      `${field} got ${JSON.stringify(got[key]![field]).slice(0, 400)} want ` +
+                      `${JSON.stringify(expected[key]![field]).slice(0, 400)}`,
+                  )
+                  .join("; "),
+            );
+          }
+        }
+      }
+    };
+
+    const steps = 40;
+    for (let step = 0; step < steps; step++) {
+      const op = rand(100);
+      // Deleting, moving or rescheduling a call, deleting a chat, hiding or
+      // showing one, and changing a root's project or agent take calls out
+      // of rows that keep their recording time.
+      if (op >= 35 && op < 75) lowered = true;
+      if (op < 35) {
+        await record(1 + rand(4));
+      } else if (op < 43) {
+        const ids = await live();
+        if (ids.length > 0) {
+          const target = (await aim())?.id ?? pick(ids);
+          await shared.admin`delete from model_call_facts where id = ${target}::uuid`;
+        }
+      } else if (op < 48) {
+        const ids = await live();
+        if (ids.length > 0) {
+          const target = (await aim())?.id ?? pick(ids);
+          await shared.admin`update model_call_facts set session_id = ${pick(chats)}::uuid
+            where id = ${target}::uuid`;
+        }
+      } else if (op < 52) {
+        const ids = await live();
+        if (ids.length > 0) {
+          const target = (await aim())?.id ?? pick(ids);
+          await shared.admin`update model_call_facts set scheduled_task_id = ${pick([...tasks, null])}::uuid
+            where id = ${target}::uuid`;
+        }
+      } else if (op < 55) {
+        // A chat without workers of its own is deleted.
+        const leaves = chats.filter((id) => !roots.includes(id));
+        if (leaves.length > 0) {
+          const aimed = (await aim())?.session;
+          const doomed = aimed !== undefined && leaves.includes(aimed) ? aimed : pick(leaves);
+          await shared.admin`delete from sessions where id = ${doomed}::uuid`;
+          chats.splice(chats.indexOf(doomed), 1);
+        }
+      } else if (op < 62) {
+        // A root chat becomes private, or shared again.
+        const shown = roots.filter((id) => id !== large);
+        const aimed = (await aim())?.root;
+        const target = aimed !== undefined && shown.includes(aimed) ? aimed : pick(shown);
+        const [row] = await shared.admin<{ visibility: string; epoch: number }[]>`
+          select visibility, authority_epoch as epoch from sessions where id = ${target}::uuid`;
+        await transitionSessionVisibility(client.db, {
+          workspaceId,
+          sessionId: target,
+          actorSubjectId: subjectId,
+          targetVisibility:
+            row!.visibility === "user_private" ? "workspace_shared" : "user_private",
+          expectedAuthorityEpoch: row!.epoch,
+          operationKey: `fuzz-visibility-${crypto.randomUUID()}`,
+        });
+      } else if (op < 70) {
+        const aimed = (await aim())?.root;
+        await shared.admin`update sessions set channel_id = ${pick([...projects, null])}::uuid
+          where id = ${aimed ?? pick(roots)}::uuid`;
+      } else if (op < 75) {
+        // A chat's agent is set once: a root chat without one gets one.
+        const aimed = (await aim())?.root;
+        await shared.admin`update sessions set agent_id = ${pick(agents)}::uuid
+          where id = ${aimed ?? pick(roots)}::uuid and agent_id is null`;
+      } else if (op < 90) {
+        for (let k = 1 + rand(3); k > 0; k--) await maintainOnce(pick([2, 7, 40, 5_000]), fold);
+      } else if (op < 93) {
+        // The day rollups and the levels emptied and backfilled again, as
+        // at a rollout.
+        await forgetDayRollups(accountId);
+        await shared.admin`delete from opengeni_private.insights_usage_chat_dims where account_id = ${accountId}::uuid`;
+        await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+          set ready = false, backfilled_from = null, level_hours = null
+          where account_id = ${accountId}::uuid`;
+      } else if (op < 96 && !levels) {
+        await fold.unsafe(`set opengeni.insights_usage_level_hours = '1'`);
+        levels = true;
+      }
+      if (step === steps / 2) await checkpoint(step);
+    }
+    await checkpoint(steps);
+    await foldAll();
+    await checkpoint(steps + 1);
+  } finally {
+    if (zone !== "UTC") {
+      await shared.admin.unsafe(
+        `alter role "${appRole}" in database "${database!.name}" reset timezone`,
+      );
+      await reader.close();
+    }
+    await fold.unsafe("reset timezone");
+    await fold.unsafe("reset opengeni.insights_usage_level_hours");
+    fold.release();
+  }
+  return reads;
+}
+
 // Spend's day, hour and month boundaries are UTC ones. A calendar interval
 // added to a timestamptz counts in the session's TimeZone: on a session in
 // America/New_York, a UTC day plus interval '1 day' across a DST change
@@ -2727,6 +3147,53 @@ test("a backfill makes whole the levels a previous release's fold did not write"
       opengeni_insights_internal.insights_usage_day_apply(array(select delta from deltas))`;
   expect(result!.applied).toBe(1);
   await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
+
+// At the release that grants the folds, a workspace's queued calls can fold
+// before its backfill starts: the folds make its chat sets while it is not
+// ready, and its backfill then turns its levels on. Its large trees are
+// marked and built then, though no chat set is new.
+test("a backfill that turns the levels on marks the large trees among existing chat sets", async () => {
+  await maintain();
+  const small = postgres(shared.ownerUrl, {
+    max: 1,
+    connection: { search_path: shared.schema, "opengeni.insights_usage_level_hours": "100000" },
+    onnotice: () => {},
+  });
+  try {
+    const grant = await workspace();
+    const { accountId, workspaceId } = grant;
+    const root = await chat(grant);
+    const tree = [root];
+    for (let i = 0; i < 64; i++) tree.push(await chat(grant, { parentSessionId: root }));
+    const at = new Date(Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR + 10 * MINUTE);
+    for (const sessionId of tree) {
+      const made = await call(grant, { sessionId, at });
+      await debit(grant, { of: made, at, micros: 5, sessionId });
+    }
+    // Folded below the threshold: chat sets, no levels, no marked trees.
+    for (let calls = 0; (await maintainOnce(5_000, small)) > 0; calls++) {
+      if (calls > 10_000) throw new Error("maintenance did not finish");
+    }
+    const trees = async () => [
+      ...(await shared.admin<{ root: string; built: boolean }[]>`
+        select root_session_id as root, built from opengeni_private.insights_usage_root_trees
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`),
+    ];
+    expect(await trees()).toEqual([]);
+    // As the release leaves it: not ready, its chat sets kept.
+    await forgetDayRollups(accountId);
+    await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+      set ready = false, backfilled_from = null, levels = false, levels_ready = false, levels_from = null,
+        level_hours = null
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    await maintain();
+    expect(await levelState(accountId, workspaceId)).toMatchObject({ levels: true });
+    expect(await trees()).toEqual([{ root, built: true }]);
+    await expectRollupsExact(accountId, [workspaceId]);
+  } finally {
+    await small.end();
+  }
 }, 300_000);
 
 // "Data through" is the latest recording time of the calls a viewer sees as
