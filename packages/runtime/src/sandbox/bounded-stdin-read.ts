@@ -21,38 +21,56 @@ export function boundedStdinReadLimitSeconds(input: {
 }
 
 /**
- * POSIX shell that reads exactly `length` bytes of stdin into `path`, a
- * staging file the caller names uniquely for this transfer.
+ * POSIX shell that reads exactly `length` bytes of stdin into a staging file
+ * inside `directory`, a fresh path the caller names uniquely for this transfer.
+ * Returns the script and the staging file's path; the caller removes the whole
+ * directory with `rm -rf` when it is done (the script already removes it when
+ * the read fails).
  *
- * `path` is reserved exclusively first: if anything already exists there, the
- * shell exits `failureExitCode` without touching it, so a staging file can
- * never overwrite or delete another file. `dd` then runs in the background
- * with stdin handed to it explicitly (a
- * non-interactive shell would otherwise point it at /dev/null). A watchdog that
- * holds none of the command's pipes kills it after `readLimitSeconds`. If the
- * read is killed, fails or ends short, `path` is removed and the shell exits
- * `failureExitCode`. Statements are newline-separated, so the fragment can be
- * joined into a larger script with either `\n` or `; `.
+ * `directory` is created with `mkdir`, which fails on any existing entry
+ * (file, symlink, FIFO, device or directory), so the transfer only ever writes
+ * into, and removes, a directory it created itself. `dd` then runs in the
+ * background with stdin handed to it explicitly (a non-interactive shell would
+ * otherwise point it at /dev/null). A watchdog that holds none of the command's
+ * pipes kills it after `readLimitSeconds`. If the read is killed, fails or ends
+ * short, the directory is removed and the shell exits `failureExitCode`. An
+ * empty payload creates an empty staging file without reading. Statements are
+ * newline-separated, so the fragment can be joined into a larger script with
+ * either `\n` or `; `.
  */
 export function boundedStdinReadToFile(input: {
-  path: string;
+  directory: string;
   length: number;
   readLimitSeconds: number;
   failureExitCode?: number;
-}): string {
-  const length = positiveSafeInteger(input.length, "stdin read length");
+}): { script: string; file: string } {
+  const length = nonNegativeSafeInteger(input.length, "stdin read length");
   const limit = positiveSafeInteger(input.readLimitSeconds, "stdin read limit");
   const failure = positiveSafeInteger(input.failureExitCode ?? 70, "stdin read exit code");
-  const target = shellQuote(input.path);
-  return [
-    `( set -C; : > ${target} ) 2>/dev/null || exit ${failure}`,
-    "exec 3<&0",
-    `dd bs=1 count=${length} 2>/dev/null <&3 >|${target} & opengeni_stdin_reader=$!`,
-    "exec 3<&-",
-    `( opengeni_waited=0; while kill -0 "$opengeni_stdin_reader" 2>/dev/null; do if [ "$opengeni_waited" -ge ${limit} ]; then kill "$opengeni_stdin_reader" 2>/dev/null; exit 0; fi; sleep 1; opengeni_waited=$((opengeni_waited + 1)); done ) </dev/null >/dev/null 2>&1 &`,
-    `if ! wait "$opengeni_stdin_reader"; then rm -f -- ${target}; exit ${failure}; fi`,
-    `if [ "$(wc -c < ${target} | tr -d ' ')" != ${length} ]; then rm -f -- ${target}; exit ${failure}; fi`,
-  ].join("\n");
+  const directory = input.directory.replace(/\/+$/u, "");
+  if (directory === "") throw new RangeError("stdin read directory is invalid");
+  const file = `${directory}/payload`;
+  const dir = shellQuote(directory);
+  const target = shellQuote(file);
+  const reserve = `mkdir -m 0700 -- ${dir} 2>/dev/null || exit ${failure}`;
+  if (length === 0) {
+    return {
+      script: [reserve, `: > ${target} || { rm -rf -- ${dir}; exit ${failure}; }`].join("\n"),
+      file,
+    };
+  }
+  return {
+    script: [
+      reserve,
+      "exec 3<&0",
+      `dd bs=1 count=${length} 2>/dev/null <&3 > ${target} & opengeni_stdin_reader=$!`,
+      "exec 3<&-",
+      `( opengeni_waited=0; while kill -0 "$opengeni_stdin_reader" 2>/dev/null; do if [ "$opengeni_waited" -ge ${limit} ]; then kill "$opengeni_stdin_reader" 2>/dev/null; exit 0; fi; sleep 1; opengeni_waited=$((opengeni_waited + 1)); done ) </dev/null >/dev/null 2>&1 &`,
+      `if ! wait "$opengeni_stdin_reader"; then rm -rf -- ${dir}; exit ${failure}; fi`,
+      `if [ "$(wc -c < ${target} | tr -d ' ')" != ${length} ]; then rm -rf -- ${dir}; exit ${failure}; fi`,
+    ].join("\n"),
+    file,
+  };
 }
 
 function shellQuote(value: string): string {
@@ -61,6 +79,13 @@ function shellQuote(value: string): string {
 
 function positiveSafeInteger(value: unknown, label: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new RangeError(`${label} is invalid`);
+  }
+  return value;
+}
+
+function nonNegativeSafeInteger(value: unknown, label: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
     throw new RangeError(`${label} is invalid`);
   }
   return value;

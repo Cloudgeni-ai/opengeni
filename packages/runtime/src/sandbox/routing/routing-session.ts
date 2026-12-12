@@ -4005,19 +4005,18 @@ async function streamSecretFile(
   const payload = Buffer.from(file.content).toString("base64");
   const parent = file.path.slice(0, file.path.lastIndexOf("/")) || "/";
   const temporary = `${file.path}.partial-${crypto.randomUUID()}`;
-  const encoded = `${temporary}.b64`;
-  const read =
-    payload.length === 0
-      ? `: > ${shellSingleQuote(encoded)}`
-      : boundedStdinReadToFile({
-          path: encoded,
-          length: payload.length,
-          readLimitSeconds: boundedStdinReadLimitSeconds({
-            callerWaitMs: SECRET_FILE_STDIN_WRITES * 1_000,
-            length: payload.length,
-          }),
-          failureExitCode: 73,
-        });
+  // A fresh directory per transfer: staging never writes into or removes
+  // anything it did not create.
+  const staging = `${temporary}.stdin`;
+  const read = boundedStdinReadToFile({
+    directory: staging,
+    length: payload.length,
+    readLimitSeconds: boundedStdinReadLimitSeconds({
+      callerWaitMs: SECRET_FILE_STDIN_WRITES * 1_000,
+      length: payload.length,
+    }),
+    failureExitCode: 73,
+  });
   const command = [
     "umask 077",
     `mkdir -p -- ${shellSingleQuote(parent)} || exit 70`,
@@ -4025,9 +4024,9 @@ async function streamSecretFile(
     "if printf '' | base64 -d >/dev/null 2>&1; then decode_flag=-d",
     "elif printf '' | base64 -D >/dev/null 2>&1; then decode_flag=-D",
     "else exit 69; fi",
-    read,
-    `base64 "$decode_flag" < ${shellSingleQuote(encoded)} > ${shellSingleQuote(temporary)} || { rm -f -- ${shellSingleQuote(temporary)} ${shellSingleQuote(encoded)}; exit 71; }`,
-    `rm -f -- ${shellSingleQuote(encoded)}`,
+    read.script,
+    `base64 "$decode_flag" < ${shellSingleQuote(read.file)} > ${shellSingleQuote(temporary)} || { rm -f -- ${shellSingleQuote(temporary)}; rm -rf -- ${shellSingleQuote(staging)}; exit 71; }`,
+    `rm -rf -- ${shellSingleQuote(staging)}`,
     `chmod 0600 -- ${shellSingleQuote(temporary)} && mv -f -- ${shellSingleQuote(temporary)} ${shellSingleQuote(file.path)} || { rm -f -- ${shellSingleQuote(temporary)}; exit 72; }`,
   ].join("\n");
   const started = execExitCode(
@@ -4123,9 +4122,17 @@ async function streamPlacementPrivateFile(
   }
 
   const payload = Buffer.from(bytes).toString("base64");
-  // A fresh name per transfer: the staging file must never be another
-  // private file (for example a neighbouring `<path>.b64`).
-  const encoded = `${input.path}.${crypto.randomUUID()}.b64`;
+  // A fresh directory per transfer: staging never writes into or removes
+  // anything it did not create (for example a neighbouring `<path>.b64`).
+  const staging = `${input.path}.${crypto.randomUUID()}.stdin`;
+  const read = boundedStdinReadToFile({
+    directory: staging,
+    length: payload.length,
+    readLimitSeconds: boundedStdinReadLimitSeconds({
+      callerWaitMs: PLACEMENT_PRIVATE_STDIN_WAIT_MS,
+      length: payload.length,
+    }),
+  });
   const command = [
     ...prelude,
     "if base64 --help 2>&1 | grep -q -- '--decode'; then decode_flag=--decode",
@@ -4135,16 +4142,9 @@ async function streamPlacementPrivateFile(
     // Bounded: a payload that never fully arrives (a failed or stopped
     // writeStdin) ends the command at the limit instead of leaving it
     // waiting on stdin until the box stops.
-    boundedStdinReadToFile({
-      path: encoded,
-      length: payload.length,
-      readLimitSeconds: boundedStdinReadLimitSeconds({
-        callerWaitMs: PLACEMENT_PRIVATE_STDIN_WAIT_MS,
-        length: payload.length,
-      }),
-    }),
-    `base64 "$decode_flag" < ${shellSingleQuote(encoded)} > ${shellSingleQuote(input.path)}`,
-    `rm -f -- ${shellSingleQuote(encoded)}`,
+    read.script,
+    `base64 "$decode_flag" < ${shellSingleQuote(read.file)} > ${shellSingleQuote(input.path)}`,
+    `rm -rf -- ${shellSingleQuote(staging)}`,
     `chmod 0600 -- ${shellSingleQuote(input.path)}`,
     `printf %s ${shellSingleQuote(marker)}`,
   ].join("; ");

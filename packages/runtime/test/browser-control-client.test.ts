@@ -4276,7 +4276,8 @@ describe("the private file decoder in a real shell", () => {
         );
         expect(await readFile(path, "utf8")).toBe("secret-token\n");
         expect((await stat(path)).mode & 0o777).toBe(0o600);
-        await expect(stat(`${path}.b64`)).rejects.toThrow();
+        // The staging directory is removed.
+        expect(await readdir(dir)).toEqual(["token"]);
         child.stdin.end();
       } finally {
         await rm(dir, { recursive: true, force: true });
@@ -4308,7 +4309,8 @@ describe("the private file decoder in a real shell", () => {
         await Bun.sleep(1_500);
         const processes = Bun.spawnSync(["ps", "-eo", "args"]).stdout.toString();
         expect(processes).not.toContain(`count=${encodedLength}`);
-        await expect(stat(`${path}.b64`)).rejects.toThrow();
+        // Nothing is left: no target and no staging directory.
+        expect(await readdir(dir)).toEqual([]);
         child.stdin.end();
         child.kill();
       } finally {

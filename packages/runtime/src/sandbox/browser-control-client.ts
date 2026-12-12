@@ -4265,22 +4265,23 @@ export function privateFileDecoderCommand(input: {
   readLimitSeconds: number;
 }): string {
   const target = shellQuote(input.path);
-  // A fresh name per transfer: the staging file must never be another file.
-  const staging = `${input.path}.${crypto.randomUUID()}.b64`;
+  // A fresh directory per transfer: staging never writes into or removes
+  // anything it did not create.
+  const staging = `${input.path}.${crypto.randomUUID()}.stdin`;
+  const read = boundedStdinReadToFile({
+    directory: staging,
+    length: positiveSafeInteger(input.encodedLength, "encoded length"),
+    readLimitSeconds: positiveSafeInteger(input.readLimitSeconds, "read limit"),
+  });
   return [
     "umask 077;",
     "if base64 --help 2>&1 | grep -q -- '--decode'; then decode_flag=--decode;",
     "elif printf '' | base64 -d >/dev/null 2>&1; then decode_flag=-d;",
     "elif printf '' | base64 -D >/dev/null 2>&1; then decode_flag=-D;",
     "else exit 69; fi;",
-    `encoded=${shellQuote(staging)};`,
-    `${boundedStdinReadToFile({
-      path: staging,
-      length: positiveSafeInteger(input.encodedLength, "encoded length"),
-      readLimitSeconds: positiveSafeInteger(input.readLimitSeconds, "read limit"),
-    })};`,
-    `base64 "$decode_flag" < "$encoded" > ${target};`,
-    `rm -f -- "$encoded";`,
+    `${read.script};`,
+    `base64 "$decode_flag" < ${shellQuote(read.file)} > ${target};`,
+    `rm -rf -- ${shellQuote(staging)};`,
     `chmod 0600 -- ${target};`,
     `printf '%s\n' ${shellQuote(COMMAND_OK)}`,
   ].join(" ");

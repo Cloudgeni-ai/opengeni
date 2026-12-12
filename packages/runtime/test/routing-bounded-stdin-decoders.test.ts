@@ -8,10 +8,12 @@ import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -143,15 +145,16 @@ describe("routing-session stdin decoders when writeStdin fails", () => {
 
 describe("bounded stdin read in a real shell", () => {
   const shells = ["sh", "bash"].filter((shell) => Bun.which(shell) !== null);
-  const script = (path: string, length: number, limit: number) =>
-    [boundedStdinReadToFile({ path, length, readLimitSeconds: limit }), "printf READ_OK"].join(
-      "; ",
-    );
+  const script = (directory: string, length: number, limit: number) =>
+    [
+      boundedStdinReadToFile({ directory, length, readLimitSeconds: limit }).script,
+      "printf READ_OK",
+    ].join("; ");
 
   for (const shell of shells) {
     test(`${shell}: reads exactly the payload`, async () => {
-      const path = join(root, `${shell}-full-${randomUUID()}`);
-      const child = Bun.spawn([shell, "-c", script(path, 12, 30)], {
+      const directory = join(root, `${shell}-full-${randomUUID()}`);
+      const child = Bun.spawn([shell, "-c", script(directory, 12, 30)], {
         stdin: "pipe",
         stdout: "pipe",
       });
@@ -159,13 +162,25 @@ describe("bounded stdin read in a real shell", () => {
       await child.stdin.flush();
       expect(await exitWithin(child, 10_000)).toBe(0);
       expect(await new Response(child.stdout).text()).toBe("READ_OK");
-      expect(await Bun.file(path).text()).toBe("abcdefghijkl");
+      expect(await Bun.file(join(directory, "payload")).text()).toBe("abcdefghijkl");
+      expect(lstatSync(directory).mode & 0o777).toBe(0o700);
+      child.stdin.end();
+    });
+
+    test(`${shell}: an empty payload stages an empty file without reading`, async () => {
+      const directory = join(root, `${shell}-empty-${randomUUID()}`);
+      const child = Bun.spawn([shell, "-c", script(directory, 0, 30)], {
+        stdin: "pipe",
+        stdout: "pipe",
+      });
+      expect(await exitWithin(child, 10_000)).toBe(0);
+      expect(await Bun.file(join(directory, "payload")).text()).toBe("");
       child.stdin.end();
     });
 
     test(`${shell}: a payload that ends short fails and removes the file`, async () => {
-      const path = join(root, `${shell}-short-${randomUUID()}`);
-      const child = Bun.spawn([shell, "-c", script(path, 12, 30)], {
+      const directory = join(root, `${shell}-short-${randomUUID()}`);
+      const child = Bun.spawn([shell, "-c", script(directory, 12, 30)], {
         stdin: "pipe",
         stdout: "pipe",
       });
@@ -173,38 +188,69 @@ describe("bounded stdin read in a real shell", () => {
       child.stdin.end();
       expect(await exitWithin(child, 10_000)).toBe(70);
       expect(await new Response(child.stdout).text()).toBe("");
-      expect(existsSync(path)).toBe(false);
+      expect(existsSync(directory)).toBe(false);
     });
 
     test(`${shell}: a payload that never arrives ends at the limit`, async () => {
-      const path = join(root, `${shell}-none-${randomUUID()}`);
+      const directory = join(root, `${shell}-none-${randomUUID()}`);
       const started = performance.now();
-      const child = Bun.spawn([shell, "-c", script(path, 4 * 7907, 1)], {
+      const child = Bun.spawn([shell, "-c", script(directory, 4 * 7907, 1)], {
         stdin: "pipe",
         stdout: "pipe",
       });
       expect(await exitWithin(child, 10_000)).toBe(70);
       expect(performance.now() - started).toBeGreaterThanOrEqual(900);
-      expect(existsSync(path)).toBe(false);
+      expect(existsSync(directory)).toBe(false);
       await Bun.sleep(1_500);
       const processes = Bun.spawnSync(["ps", "-eo", "args"]).stdout.toString();
       expect(processes).not.toContain(`count=${4 * 7907}`);
       child.stdin.end();
     }, 20_000);
 
-    test(`${shell}: an existing file at the staging path is left untouched`, async () => {
-      const path = join(root, `${shell}-taken-${randomUUID()}`);
-      writeFileSync(path, "someone else's file");
-      const child = Bun.spawn([shell, "-c", script(path, 12, 30)], {
-        stdin: "pipe",
-        stdout: "pipe",
+    // Any entry already at the staging path is refused and left in place:
+    // the transfer never writes into or removes anything it did not create.
+    // Before: a FIFO, or a symlink to one, passed the reservation and received
+    // the payload, and the failure cleanup then deleted it.
+    const occupants: Array<[string, (path: string) => void]> = [
+      ["a regular file", (path) => writeFileSync(path, "someone else's file")],
+      ["a directory", (path) => mkdirSync(path)],
+      ["a FIFO", (path) => mkfifo(path)],
+      [
+        "a symlink to a FIFO",
+        (path) => {
+          mkfifo(`${path}.fifo`);
+          symlinkSync(`${path}.fifo`, path);
+        },
+      ],
+    ];
+    for (const [name, occupy] of occupants) {
+      test(`${shell}: ${name} at the staging path is refused and left in place`, async () => {
+        const directory = join(root, `${shell}-taken-${randomUUID()}`);
+        occupy(directory);
+        const before = lstatSync(directory);
+        const child = Bun.spawn([shell, "-c", script(directory, 12, 30)], {
+          stdin: "pipe",
+          stdout: "pipe",
+        });
+        child.stdin.write("abcdefghijkl");
+        await child.stdin.flush();
+        expect(await exitWithin(child, 10_000)).toBe(70);
+        expect(await new Response(child.stdout).text()).toBe("");
+        const after = lstatSync(directory);
+        expect(after.ino).toBe(before.ino);
+        expect(after.mode).toBe(before.mode);
+        if (after.isFile()) {
+          expect(readFileSync(directory, "utf8")).toBe("someone else's file");
+        }
+        if (after.isDirectory()) expect(readdirSync(directory)).toEqual([]);
+        child.stdin.end();
+        child.kill();
       });
-      child.stdin.write("abcdefghijkl");
-      await child.stdin.flush();
-      expect(await exitWithin(child, 10_000)).toBe(70);
-      expect(await new Response(child.stdout).text()).toBe("");
-      expect(readFileSync(path, "utf8")).toBe("someone else's file");
-      child.stdin.end();
-    });
+    }
   }
 });
+
+function mkfifo(path: string): void {
+  const made = Bun.spawnSync(["mkfifo", path]);
+  if (made.exitCode !== 0) throw new Error(`mkfifo failed: ${made.stderr.toString()}`);
+}
