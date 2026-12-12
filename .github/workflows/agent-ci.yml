@@ -218,8 +218,9 @@ jobs:
     name: macOS CUA packaging (macos-26)
     if: ${{ !inputs.pr && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
     runs-on: macos-26
-    # A cold build of both architectures takes 24 to 29 minutes.
-    timeout-minutes: 40
+    # A cold build of both architectures has taken 24 to 38 minutes; a warm
+    # one about 2. A build cut off here resumes from the partial cache.
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: .
