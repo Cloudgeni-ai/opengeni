@@ -250,7 +250,7 @@ const ENDS_WHEN_ASKED: SleepConfig = SleepConfig {
 /// it boots on the host that adopts it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_idle_sandbox_whose_memory_is_not_kept_is_handed_off_with_its_files_alone() {
-    let (one, two, shelf) = hosts().await;
+    let (one, two, gauge, shelf) = handed_to_a_gauged_host(&[]).await;
     let sandbox = id(41);
     one.create(sandbox, ENDS_WHEN_ASKED).await;
     one.run(sandbox, &["set gone", "write on-disk"]).await;
@@ -265,6 +265,9 @@ async fn an_idle_sandbox_whose_memory_is_not_kept_is_handed_off_with_its_files_a
         "nothing of its memory was written"
     );
 
+    // The new host asks for the whole copy. Only its files fit, and
+    // claiming it reveals that those are all it has.
+    read_disk(&two, &gauge, 128 << 20).await;
     assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
     let adopted = two.current(sandbox).await;
     assert_eq!(adopted.level, LevelName::Remote);
@@ -1205,6 +1208,28 @@ async fn handed_to_a_gauged_host(sandboxes: &[Id]) -> (Lab, Lab, DiskGauge, Path
         one.wait_level(sandbox, LevelName::Paused).await;
     }
     (one, two, gauge, shelf)
+}
+
+/// Only the files fit. A whole copy with programs must still be refused;
+/// a files-only adoption books no image before or after the claim.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_files_only_adoption_fits_without_room_for_a_memory_image() {
+    let sandbox = id(1);
+    let (one, two, gauge, _shelf) = handed_to_a_gauged_host(&[sandbox]).await;
+    assert_eq!(hand_off_keeping_memory(&one, sandbox, 1).await, Reply::Done);
+    read_disk(&two, &gauge, 128 << 20).await;
+    assert_eq!(
+        code(&adopt(&two, sandbox, 2).await),
+        Some(ErrorCode::HostFull)
+    );
+    assert_eq!(
+        adopt_as(&two, sandbox, 3, config(NEVER), false).await,
+        Reply::Done
+    );
+    assert!(two.status().await.disk.unwrap().free > 0);
+    assert_eq!(two.run(sandbox, &["disk"]).await, ["on-disk"]);
+    one.assert_clean();
+    two.assert_clean();
 }
 
 /// An adopt books the first wake without the copy's disk before it claims

@@ -410,10 +410,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             return;
         }
         // Its first wake fetches it, so it must fit as that wake would.
-        // Only the copy tells how long its disk is, so until the copy is
-        // claimed the wake is checked and booked without it; its disk is
-        // judged by the copy's own then (see `Self::adopted_room`).
-        let unclaimed = self.size(&config, Some(0));
+        // Only the claim tells the disk length and whether a memory image
+        // comes with it. Check both in `adopted_room` before making files.
+        let unclaimed = self.size(&config, Some(0)).for_fetch(false);
         let policy = match self.can_create(id, &config, unclaimed, true) {
             Ok((Room::Now, policy)) => policy,
             Ok((Room::AfterReading, policy)) => {
