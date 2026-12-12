@@ -381,13 +381,17 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         # choco's minisign is 0.8, which predates the `-W` (no-password keygen) flag
-        # the smoke script uses. Download a pinned upstream release, like macOS.
+        # the smoke script uses. Download the upstream release pinned by SHA-256,
+        # like macOS; this archive also verifies against the author's release key.
         run: |
           $ver = "0.12"
+          $sha = "37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479"
           $url = "https://github.com/jedisct1/minisign/releases/download/$ver/minisign-$ver-win64.zip"
           $zip = Join-Path $env:RUNNER_TEMP "minisign.zip"
           $dest = Join-Path $env:RUNNER_TEMP "minisign"
           Invoke-WebRequest -Uri $url -OutFile $zip
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
+          if ($actual -ne $sha) { throw "minisign-$ver-win64.zip SHA-256 is $actual, expected $sha" }
           Expand-Archive -Path $zip -DestinationPath $dest -Force
           # The win64 zip ships per-arch subdirs (x86_64/, aarch64/); pick the
           # x86_64 binary for the (x86_64) GitHub Windows runner.

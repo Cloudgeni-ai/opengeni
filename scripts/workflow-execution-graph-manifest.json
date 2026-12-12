@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "ccf9377164551e85f8227b50c06f8e739024011b6c6f10960c31036eceabece0"
+      "sha256": "77cb04ea50149e0a202803f85a613196bced5fe1ce1e0c22898cea76a406c14c"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -94,7 +94,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "a88eb5856b4def30499c3699a0769039d56ba63894055548f8a2b5fd72c298b9"
+      "sha256": "47dd72048ff100afe1ec44158fe1766d6a2bf248d92e778caa623489b0035e9d"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -317,7 +317,7 @@
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "install-smoke",
       "step": "Install minisign (Windows)",
-      "sha256": "c71c235421aa81e82593804ced090331f86e13adef10e754f314e07eb3ce8c96"
+      "sha256": "b3a58f6804dbf0ab844c18fe36bd39379cd15c4edaf3eae46834a5018717158b"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
