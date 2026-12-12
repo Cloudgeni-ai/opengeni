@@ -10,12 +10,12 @@ const CANARY_RECORD_BYTES = 64 * 1024;
  * Receipt files one publication or confirmation may retain. A custodied registry
  * GET retains four files (selection, response, body, body record). Confirmation
  * keeps one observation per waiting read and custodies only the final complete
- * reread, so the largest cohort (64 packages) waiting a full 30-minute window
- * needs about 2,800 files. When the bound was smaller than a slow registry's
+ * reread, so the largest cohort (64 packages) waiting a full 90-minute window
+ * needs about 6,600 files. When the bound was smaller than a slow registry's
  * reads, the publisher could not record its failure and reconciliation was refused.
  * The reconciliation reader admits the same count (`PUBLISHER_RECEIPT_FILES`).
  */
-export const CANARY_RECEIPT_FILES = 6144;
+export const CANARY_RECEIPT_FILES = 8192;
 
 export type CanaryIdentity = {
   source: string;

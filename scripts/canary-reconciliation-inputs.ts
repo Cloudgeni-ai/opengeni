@@ -10,7 +10,7 @@ export const RECOVERY_PATH = ".github/workflows/reconcile-canary-publication.yml
 export const SLSA = "https://slsa.dev/provenance/v1";
 export const MiB = 1024 * 1024;
 /** Receipt files a publisher may retain; equal to `CANARY_RECEIPT_FILES`. */
-export const PUBLISHER_RECEIPT_FILES = 6144;
+export const PUBLISHER_RECEIPT_FILES = 8192;
 export type JsonObject = Record<string, unknown>;
 export type Origin = { source: string; tree: string; runId: string; attempt: string };
 export type PlanPackage = {

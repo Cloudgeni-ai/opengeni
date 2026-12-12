@@ -395,10 +395,12 @@ test("a hidden large cohort keeps waiting for the whole window, then names what 
         elapsed += ms;
       },
     }),
-  ).rejects.toThrow("@example/package-29@1.0.1-canary.7 (version_pending) after 1800s");
+  ).rejects.toThrow(
+    `@example/package-29@1.0.1-canary.7 (version_pending) after ${CANARY_VISIBILITY_TIMEOUT_MS / 1000}s`,
+  );
   expect(elapsed).toBe(CANARY_VISIBILITY_TIMEOUT_MS);
-  // 5s, 10s, 20s, 40s, then one poll a minute: 33 polls of two GETs each.
-  expect(requests).toBe(30 * 2 * 33);
+  // 5s, 10s, 20s, 40s, then one poll a minute: 93 polls of two GETs each.
+  expect(requests).toBe(30 * 2 * 93);
 });
 
 // Observed registry behavior: npm answers each write with 202 and processes it
