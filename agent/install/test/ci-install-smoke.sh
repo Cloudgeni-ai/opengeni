@@ -11,6 +11,7 @@ set -euo pipefail
 
 AGENT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$AGENT_DIR"
+. install/test/minisign-ed25519.sh
 
 # sha256 of $1 (sha256sum, else shasum), written to stdout as the "<hash>  <name>"
 # line install.sh expects.
@@ -40,8 +41,8 @@ cp "$built" "$mock/$asset"
 cp install/OpenGeni-Agent.icns "$mock/OpenGeni-Agent.icns"
 
 # Throwaway key + sign + checksum.
-minisign -G -W -p "$work/k.pub" -s "$work/k.key" >/dev/null 2>&1
-minisign -S -W -s "$work/k.key" -m "$mock/$asset" >/dev/null 2>&1
+minisign_ed25519_keygen minisign "$work/k.pub" "$work/k.key"
+minisign -S -W -s "$work/k.key" -m "$mock/$asset" -x "$mock/$asset.minisig" >/dev/null
 ( cd "$mock" && sha256_line "$asset" > "$asset.sha256" )
 
 # A copy of install.sh with the throwaway pubkey pinned in place of the real one.
@@ -140,7 +141,7 @@ broken_mock="$work/broken/agent/latest"
 mkdir -p "$broken_mock"
 printf '%s\n' '#!/bin/sh' "echo 'error while loading shared libraries' >&2" 'exit 127' \
   > "$broken_mock/$asset"
-minisign -S -W -s "$work/k.key" -m "$broken_mock/$asset" >/dev/null 2>&1
+minisign -S -W -s "$work/k.key" -m "$broken_mock/$asset" -x "$broken_mock/$asset.minisig" >/dev/null
 ( cd "$broken_mock" && sha256_line "$asset" > "$asset.sha256" )
 cp "$mock/OpenGeni-Agent.icns" "$broken_mock/"
 set +e
