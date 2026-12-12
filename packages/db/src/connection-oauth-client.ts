@@ -79,23 +79,6 @@ const KNOWN_ISSUER_TOKEN_ENDPOINT_ORIGINS: Readonly<Record<string, readonly stri
   "https://login.microsoftonline.com": ["https://login.microsoftonline.com"],
 };
 
-/**
- * The copy of a configured client's secret that connect flows still write into
- * the stored credential, for releases from before `connections.oauth_client`
- * (expand/contract). Those releases refresh only from this copy; refresh in
- * this release never reads it for a connection bound to a configured client,
- * and the backfill removes it. The release after this one, once no earlier
- * release serves, stops writing it.
- */
-export function legacyOperatorClientSecretCopy(
-  clientSecret: string | undefined,
-  tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod,
-): { client_secret?: string; token_endpoint_auth_method?: OAuthTokenEndpointAuthMethod } {
-  return clientSecret
-    ? { client_secret: clientSecret, token_endpoint_auth_method: tokenEndpointAuthMethod }
-    : {};
-}
-
 function trimmed(value: string | undefined): string | undefined {
   const text = value?.trim();
   return text ? text : undefined;

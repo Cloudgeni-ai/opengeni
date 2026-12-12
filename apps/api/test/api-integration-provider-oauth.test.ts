@@ -892,8 +892,8 @@ describe("API Integration provider OAuth", () => {
       token_endpoint: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.authentication.tokenUrl,
     });
     // The connection names the configured client, so refresh uses its current
-    // secret from settings; the stored copy only serves earlier releases.
-    expect(credential?.credential).toMatchObject({ client_secret: MICROSOFT_CLIENT_SECRET });
+    // secret from settings; none is stored with the connection.
+    expect(credential?.credential).not.toHaveProperty("client_secret");
     expect(credential?.oauthClient).toMatchObject({
       source: "operator",
       clientId: MICROSOFT_CLIENT_ID,

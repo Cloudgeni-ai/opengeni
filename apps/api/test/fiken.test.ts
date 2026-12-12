@@ -17,6 +17,7 @@ import {
   decryptEnvironmentValue,
   encryptEnvironmentValue,
   getConnectionMetadata,
+  loadConnectionCredentialForBroker,
   refreshOAuthConnectionCredential,
   setConnectionStatus,
   updateConnection,
@@ -1500,10 +1501,10 @@ describe("fiken OAuth", () => {
       refresh_token: "fixture-oauth-refresh-token",
       token_endpoint: "https://fiken.no/oauth/token",
       client_id: "fiken-client-id",
-      // Only for earlier releases' refresh; this release reads the binding.
-      client_secret: "fiken-client-secret",
-      token_endpoint_auth_method: "client_secret_basic",
     });
+    // The client secret stays in settings; refresh reads it through the binding.
+    expect(bundle).not.toHaveProperty("client_secret");
+    expect(bundle).not.toHaveProperty("token_endpoint_auth_method");
     const [binding] = await shared!.admin<Array<{ oauth_client: unknown }>>`
       select oauth_client from connections where id = ${connectionId}`;
     expect(binding!.oauth_client).toEqual({
@@ -1531,6 +1532,35 @@ describe("fiken OAuth", () => {
       entry.url.pathname.endsWith("/contacts"),
     )!;
     expect(contactsCall.headers.get("authorization")).toBe("Bearer fixture-oauth-access-token");
+
+    // Refresh authenticates with the client secret from settings, although no
+    // copy of it is stored with the connection.
+    const stored = await loadConnectionCredentialForBroker(client.db, oauthSettings, {
+      workspaceId: workspace.workspaceId,
+      connectionId,
+      providerDomain: FIKEN_PROVIDER_DOMAIN,
+      kind: "oauth2",
+    });
+    let refreshAuthorization: string | null = null;
+    let refreshBody = new URLSearchParams();
+    await refreshOAuthConnectionCredential(
+      stored!,
+      { providerDomain: FIKEN_PROVIDER_DOMAIN, kind: "oauth2", subjectScope: "workspace" },
+      oauthSettings,
+      {
+        dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+        fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+          expect(String(url)).toBe("https://fiken.no/oauth/token");
+          refreshAuthorization = new Headers(init?.headers).get("authorization");
+          refreshBody = new URLSearchParams(String(init?.body));
+          return Response.json({ access_token: "refreshed", expires_in: 3600 });
+        }) as unknown as typeof fetch,
+      },
+    );
+    expect(refreshAuthorization).toBe(
+      `Basic ${Buffer.from("fiken-client-id:fiken-client-secret").toString("base64")}`,
+    );
+    expect(refreshBody.has("client_secret")).toBe(false);
   });
 
   test("a sign-in started in the desktop app returns through the hand-back page", async () => {
