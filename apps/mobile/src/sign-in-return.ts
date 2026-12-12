@@ -324,7 +324,9 @@ export function settleNotedRequest(
   status: AccountStatus,
   active: ActiveAccount | null,
 ): { open: string | null; recheck: number | null } {
-  if (openSheets > 0) return { open: null, recheck: null };
+  // Signed out, settling only records that a place was turned away (it opens
+  // nothing), so a link that arrives while the sheet is up still opens later.
+  if (openSheets > 0 && status !== "signedOut") return { open: null, recheck: null };
   const at = requested?.at ?? null;
   const next = settleRequested(requested, status, active, Date.now());
   requested = next.requested;

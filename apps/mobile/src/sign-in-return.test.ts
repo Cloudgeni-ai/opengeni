@@ -136,6 +136,22 @@ test("a place waits while the sign-in sheet is up, since closing it closes what'
   expect(signInReturn).toMatch(/if \(signingIn\) return;/u);
 });
 
+test("a link that arrives while the sign-in sheet is up opens after signing in, once", () => {
+  const release = holdForSignInSheet();
+  noteRequestedLink("opengeni://session/s10");
+  // Signed out: the router turns it away, and that is recorded.
+  expect(settleNotedRequest("signedOut", { id: "a", subjectId: "sa", checkedAt: null })).toEqual({
+    open: null,
+    recheck: null,
+  });
+  expect(currentRequested()).toMatchObject({ path: "/session/s10", turnedAway: true });
+  const vouched = { id: "a", subjectId: "sa", checkedAt: Date.now() + 1 };
+  expect(settleNotedRequest("ready", vouched).open).toBeNull();
+  release();
+  expect(settleNotedRequest("ready", vouched).open).toBe("/session/s10");
+  expect(settleNotedRequest("ready", vouched).open).toBeNull();
+});
+
 test("a chat link opened signed out opens after signing in, once", () => {
   const requested = { path: "/session/s1?workspace=w1&at=5", turnedAway: false, at: 0 };
   let step = settleRequested(requested, "loading", null, 1);
