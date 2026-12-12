@@ -801,7 +801,9 @@ agent `gh` uses that machine's login, so the command runs with `gh` blocked
 so and to update the machine's connector. Each of these fail-closed
 environments keeps the command's `GITHUB_TOKEN` for its other programs: `gh`
 prefers `GH_TOKEN` (since 1.3, from 2020), so only a `gh` older than that
-could still use it.
+could still use it. Git that uses `gh` as its credential helper
+(`gh auth setup-git`) gets the placeholder too in such a command, so it
+fails for the machine's other repositories until the connector is updated.
 
 The proxy has its own pass: the same claims and five-minute lifetime as the
 command's Git pass, sent to the agent beside the command
