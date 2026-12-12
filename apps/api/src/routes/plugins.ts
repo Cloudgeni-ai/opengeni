@@ -38,6 +38,7 @@ import {
   requireAccessGrant,
   requireIntegrationSetupAuthorization,
   requireMemberIntegrationSetupAllowed,
+  requirePublicSkillSources,
   resolveSkillImport,
   type ApiRouteDeps,
   type GitHubSkillSourceClient,
@@ -477,6 +478,12 @@ async function resolvePluginPackage(input: {
     throw new HTTPException(422, {
       message: error instanceof Error ? error.message : "Plugin manifest is invalid",
     });
+  }
+  // A Skill component is a public skills.sh or GitHub source. Refuse before
+  // resolving any component, so the answer does not depend on where the Skill
+  // sits in the manifest.
+  if (manifest.components.some((component) => component.kind === "skill")) {
+    requirePublicSkillSources(input.deps.settings);
   }
   const manifestDigest = sha256(stableJson(manifest));
   const components: ResolvedPluginComponent[] = [];

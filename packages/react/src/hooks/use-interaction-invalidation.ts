@@ -13,6 +13,11 @@ export type InteractionInvalidationOptions = {
   knownRevision?: number | undefined;
   refresh: () => Promise<void>;
   fallbackPollIntervalMs?: number | undefined;
+  /** For a list whose entries change with time as well as with revisions
+   *  (a Chrome profile reads disconnected once its machine's connection lease
+   *  runs out, which no revision announces): also refresh at this interval
+   *  while the page is live, even while the stream is. */
+  livenessRefreshIntervalMs?: number | undefined;
 };
 
 /**
@@ -30,6 +35,7 @@ export function useInteractionInvalidation(options: InteractionInvalidationOptio
     knownRevision,
     refresh,
     fallbackPollIntervalMs,
+    livenessRefreshIntervalMs,
   } = options;
   const pageLive = usePageLiveActivity();
   const lastUnversionedEvent = useRef<{ key: string; sequence: number }>({
@@ -58,6 +64,13 @@ export function useInteractionInvalidation(options: InteractionInvalidationOptio
     const timer = setInterval(() => void refresh(), interval);
     return () => clearInterval(timer);
   }, [connectionState, enabled, fallbackPollIntervalMs, pageLive, refresh]);
+
+  // Without the stream, the fallback poll above already refreshes, faster.
+  useEffect(() => {
+    if (!enabled || !pageLive || connectionState !== "live" || !livenessRefreshIntervalMs) return;
+    const timer = setInterval(() => void refresh(), boundedPollInterval(livenessRefreshIntervalMs));
+    return () => clearInterval(timer);
+  }, [connectionState, enabled, livenessRefreshIntervalMs, pageLive, refresh]);
 }
 
 function boundedPollInterval(value: number): number {

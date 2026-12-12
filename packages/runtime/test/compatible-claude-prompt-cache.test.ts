@@ -258,3 +258,64 @@ describe("cache usage a compatible server reports in its native fields", () => {
         expect(telemetry.cacheWriteTokens).toBe(written);
       });
 });
+
+describe("output tokens from a server that counts reasoning outside completion_tokens", () => {
+  const cases: [string, Record<string, unknown>, number, number][] = [
+    [
+      "Google's form adds reasoning to the output",
+      {
+        prompt_tokens: 15,
+        completion_tokens: 3,
+        total_tokens: 194,
+        completion_tokens_details: { reasoning_tokens: 176 },
+      },
+      179,
+      176,
+    ],
+    [
+      "Google's form with the zero completion count left out",
+      { prompt_tokens: 3, total_tokens: 64, completion_tokens_details: { reasoning_tokens: 61 } },
+      61,
+      61,
+    ],
+    [
+      "OpenAI's form, reasoning already inside, is left alone",
+      {
+        prompt_tokens: 15,
+        completion_tokens: 179,
+        total_tokens: 194,
+        completion_tokens_details: { reasoning_tokens: 176 },
+      },
+      179,
+      176,
+    ],
+    [
+      "a total that settles nothing is left alone",
+      {
+        prompt_tokens: 15,
+        completion_tokens: 3,
+        total_tokens: 500,
+        completion_tokens_details: { reasoning_tokens: 176 },
+      },
+      3,
+      176,
+    ],
+    ["no reasoning", { prompt_tokens: 15, completion_tokens: 3, total_tokens: 18 }, 3, 0],
+  ];
+  for (const stream of [false, true])
+    for (const [name, usage, output, reasoning] of cases)
+      test(`${stream ? "streamed" : "non-streamed"}: ${name}`, async () => {
+        const model = fixtureModel(usage, stream);
+        let response: any;
+        if (stream) {
+          for await (const event of model.getStreamedResponse(request))
+            if (event.type === "response_done") response = event.response;
+        } else response = await getOrCreateTrace(() => model.getResponse(request));
+        const telemetry = normalizeModelCallUsage(
+          modelResponseUsageFromResponse(response)!.usage,
+        ).telemetry;
+        expect(telemetry.outputTokens).toBe(output);
+        expect(telemetry.reasoningTokens).toBe(reasoning);
+        expect(telemetry.inputTokens).toBe(usage.prompt_tokens as number);
+      });
+});

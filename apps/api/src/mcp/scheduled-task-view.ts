@@ -5,7 +5,7 @@ import type {
   ScheduledTaskScheduleSpec,
   ToolRef,
 } from "@opengeni/contracts";
-import { ToolArgumentError } from "./tool-argument-error";
+import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
 
 export const SCHEDULED_TASK_MCP_MAX_BYTES = 64 * 1024;
 /** Event triggers keep their conditions in a summary while they fit this. */
@@ -457,7 +457,7 @@ export function scheduledTaskPromptPage(
   if (offset > 0 && !expectedExecutionDigest)
     throw new ToolArgumentError("Continue with the executionDigest from the first prompt page");
   if (expectedExecutionDigest !== undefined && expectedExecutionDigest !== task.executionDigest)
-    throw new Error("Scheduled task changed. Restart the prompt read at offset 0.");
+    throw new ToolRefusal("Scheduled task changed. Restart the prompt read at offset 0.");
   const text = task.agentConfig.prompt;
   if (!Number.isInteger(offset) || offset < 0 || offset > text.length)
     throw new ToolArgumentError("Invalid prompt offset");

@@ -2495,6 +2495,72 @@ describe("Connected Machine signed self-update orchestration", () => {
     expect(old.updateRequests()).toHaveLength(2);
   }, 90_000);
 
+  test("a compute sandbox's heartbeat short of disk asks for a longer disk; a machine's never does", async () => {
+    if (!available) return;
+    const { accountId, workspaceId, session, enrollment: machine } = await seed();
+    const agentId = crypto.randomUUID();
+    await createSandboxEnrollment(db, {
+      accountId,
+      workspaceId,
+      sandboxGroupId: session.sandboxGroupId,
+      enrollmentId: agentId,
+      hasDisplay: false,
+      workspaceRoot: "/workspace",
+    });
+    await claimConnection(workspaceId, agentId);
+    const considered: Array<{ id: string; kind: string | undefined; free: string }> = [];
+    const diskGrowth = {
+      consider: (
+        enrollment: { id: string; kind?: string | undefined },
+        heartbeat: { capacity?: { diskFreeBytes: string | number } | undefined },
+      ) => {
+        considered.push({
+          id: enrollment.id,
+          kind: enrollment.kind,
+          free: String(heartbeat.capacity?.diskFreeBytes),
+        });
+        throw new Error("a broken growth never fails ingestion");
+      },
+      whenIdle: async () => {},
+    };
+    const heartbeat = (id: string) =>
+      handleAgentEventPayload(
+        db,
+        undefined,
+        AgentEvent.encode(
+          AgentEvent.fromPartial({
+            agentId: id,
+            event: {
+              $case: "heartbeat",
+              heartbeat: {
+                metrics: {
+                  sampledAtMs: String(Date.now()),
+                  diskUsedBytes: String(7 * 1024 ** 3),
+                  diskTotalBytes: String(8 * 1024 ** 3),
+                },
+                capacity: { diskFreeBytes: String(1024 ** 3) },
+              },
+            },
+          }),
+        ).finish(),
+        `agent.${workspaceId}.${id}.connection.${CONNECTION_INSTANCE_ID}.events`,
+        undefined,
+        null,
+        undefined,
+        undefined,
+        diskGrowth,
+      );
+    await heartbeat(agentId);
+    await heartbeat(machine.id);
+    expect(considered).toEqual([{ id: agentId, kind: "sandbox", free: String(1024 ** 3) }]);
+    // The heartbeat itself was still ingested.
+    const [latest] = await admin<Array<{ enrollmentId: string }>>`
+      select enrollment_id as "enrollmentId" from machine_metrics_latest
+      where enrollment_id = ${agentId}
+    `;
+    expect(latest?.enrollmentId).toBe(agentId);
+  }, 90_000);
+
   test("a machine whose agent is already installing another update is postponed, not failed", async () => {
     if (!available) return;
     const { workspaceId, enrollment } = await seed();

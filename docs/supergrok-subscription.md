@@ -168,9 +168,10 @@ Each streaming response has two liveness bounds. If no complete, valid SSE data
 event arrives for `OPENGENI_SUPERGROK_RESPONSE_STREAM_IDLE_TIMEOUT_MS` (default
 five minutes), the transport cancels that accepted stream and surfaces a typed
 partial-response timeout (`timeoutClass: "idle_stream"`) without replay. If
-valid events keep arriving but none carries model progress for ten minutes
-(only status or keepalive events such as `response.in_progress` or `ping`, as
-classified by `@opengeni/network/stream-progress`), the same timeout fires with
+valid events keep arriving but none carries model output for ten minutes
+(only status, keepalive, structural or unknown events such as
+`response.in_progress`, `ping` or `response.output_item.added`, as classified
+by `@opengeni/network/stream-progress`), the same timeout fires with
 `timeoutClass: "progress_stream"`. xAI streams reasoning as deltas, so a model
 at work sends model events; in completed requests the longest gap between them
 was 97 seconds. Both are recovered like any interrupted response; there is no

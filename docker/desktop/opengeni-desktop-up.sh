@@ -40,9 +40,10 @@ if [ ! -S /run/dbus/system_bus_socket ]; then
 fi
 desktop_stage session_environment_ready
 
-# (d) Re-assert the DEFAULT BROWSER config for THIS session's HOME. The image bakes the
-#     config system-wide (/etc/xdg) and into the /workspace skel, but a fresh /workspace
-#     volume mount can shadow the skel — so write the user copies too. This makes the
+# (d) Write the DEFAULT BROWSER config for THIS session's HOME. The image bakes the
+#     config system-wide (/etc/xdg) only and leaves /workspace empty (a restored or
+#     mounted /workspace replaces whatever an image put there), so write the user
+#     copies here. This makes the
 #     XFCE panel/menu "Web Browser" (exo-open --launch WebBrowser) resolve to the
 #     container-safe wrapper instead of the stock chrome-no-flags helper that I/O-errors.
 HOME="${HOME:-/workspace}"
@@ -170,14 +171,18 @@ desktop_stage xfce_dbus_fonts_started
 #    the SAME :0 independently. Control is gated client-side (the "Take control"
 #    affordance) and by the stream posture (unguessable short-TTL tunnel URL +
 #    server-recorded scoped token); there is no in-box token validation by design.
-start x11vnc x11vnc -display :0 -forever -shared -wait 50 -sb 0 -rfbport 5900 -nopw \
+#    -localhost: the passwordless RFB port listens on loopback only (noVNC below
+#    connects through localhost), so nothing else on the box's network reaches it.
+start x11vnc x11vnc -display :0 -forever -shared -wait 50 -sb 0 -rfbport 5900 -localhost -nopw \
   -xkb -noxdamage -noxfixes -repeat -ping 1 -speeds lan -o "$RUN/x11vnc.full.log"
 for i in $(seq 1 50); do nc -z localhost 5900 && break; sleep 0.1; \
   [ "$i" = "50" ] && { echo "x11vnc failed on :5900" >&2; exit 12; }; done
 desktop_stage x11vnc_ready
 
-# 4. websockify + noVNC  -> ONE exposed port (6080); 5900 stays localhost-only
-start novnc /opt/noVNC/utils/novnc_proxy --vnc localhost:5900 --listen "$PORT" --web /opt/noVNC
+# 4. websockify + noVNC  -> ONE exposed port (6080); 5900 stays localhost-only.
+#    IPv4 only, on purpose: docker/opengeni-docker fences this port from
+#    containers with iptables, and compute has no IPv6 firewall to do the same.
+start novnc /opt/noVNC/utils/novnc_proxy --vnc localhost:5900 --listen "0.0.0.0:$PORT" --web /opt/noVNC
 for i in $(seq 1 50); do nc -z localhost "$PORT" && break; sleep 0.1; \
   [ "$i" = "50" ] && { echo "websockify failed on $PORT" >&2; exit 13; }; done
 desktop_stage websockify_ready

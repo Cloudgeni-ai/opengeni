@@ -1,6 +1,7 @@
 import { turnExecutionTelemetryKey, type Observability } from "@opengeni/observability";
 import type { TurnHeartbeatDetails } from "../../op-journal";
 import { armTurnQuiescenceWatchdog } from "./quiescence";
+import type { WarmWorkspaceSnapshotPromise } from "../../sandbox-resume";
 import type { TurnToolCancellationFence } from "@opengeni/runtime";
 
 export const TURN_FINALIZATION_STAGES = [
@@ -46,6 +47,7 @@ export function startTurnFinalizationMonitor(input: {
   execution?: { workspaceId: string; sessionId: string; attemptId: string };
   timeoutMs?: number;
   slowAfterMs?: number;
+  snapshotProgress?: () => WarmWorkspaceSnapshotPromise["settled"]["tarProgress"];
   outstandingWriters?: TurnToolCancellationFence["outstandingWriters"];
 }) {
   const { observability, details } = input;
@@ -109,6 +111,9 @@ export function startTurnFinalizationMonitor(input: {
       diagnose(() => observability.incrementGauge({ ...INFLIGHT, labels: { stage: next } }));
       disarm = armTurnQuiescenceWatchdog({
         enabled: true,
+        ...(next === "workspace_snapshot" && input.snapshotProgress
+          ? { snapshotProgress: input.snapshotProgress }
+          : {}),
         ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
         onTimeout: () => {
           try {

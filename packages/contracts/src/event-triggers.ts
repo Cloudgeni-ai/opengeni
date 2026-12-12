@@ -553,6 +553,38 @@ export const WEBHOOK_FORMAT_PRESETS = {
     url: "data.url",
     actor: "data.actor",
   },
+  /**
+   * Azure Monitor alerts in the common alert schema. An action group can't
+   * sign its requests, so the address carries the secret. The type is the
+   * alert's monitor condition, `Fired` or `Resolved`. The alert's id with
+   * that condition and the time it fired is the event's id: a notification
+   * sent twice runs automations once, an alert's resolution is its own event,
+   * and so is each test alert an action group sends under one mock id. An id
+   * longer than 200 bytes, such as a test alert's rule path with a long rule
+   * name, is kept as its start and a hash of the whole id. An alert happened
+   * when it resolved, else when it fired: Azure sends a resolved time only
+   * for metric alerts, so a resolved log alert reads at the time it fired.
+   */
+  "azure-monitor": {
+    preset: "azure-monitor",
+    signature: { scheme: "url_token" },
+    type: { path: "data.essentials.monitorCondition" },
+    eventId: {
+      parts: [
+        { path: "data.essentials.alertId" },
+        { path: "data.essentials.monitorCondition" },
+        { path: "data.essentials.firedDateTime" },
+      ],
+    },
+    occurredAt: ["data.essentials.resolvedDateTime", "data.essentials.firedDateTime"],
+    summary: ["data.essentials.description", "data.essentials.alertRule"],
+    subject: "data.essentials.alertRule",
+    url: [
+      "data.essentials.investigationLink",
+      "data.alertContext.LinkToFilteredSearchResultsUI",
+      "data.alertContext.LinkToSearchResults",
+    ],
+  },
 } satisfies Record<string, WebhookFormatInput>;
 export type WebhookFormatPreset = keyof typeof WEBHOOK_FORMAT_PRESETS;
 export const WEBHOOK_FORMAT_PRESET_NAMES = Object.keys(

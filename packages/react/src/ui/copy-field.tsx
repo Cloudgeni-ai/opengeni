@@ -14,8 +14,9 @@ const TooltipContainedPortal = containedPortal(TooltipPrimitive.Portal);
    organization IDs, API key prefixes and one-time tokens.
 
    - "inline": the value as text plus a small icon button. For rows and meta.
-   - "field":  a read-only input with a labelled Copy button. For settings rows
-               and the one-time token. Focusing the value selects all of it.
+   - "field":  a read-only input with one quiet copy icon inside it, on the
+               right. For settings rows and the one-time token. Focusing the
+               value selects all of it.
 
    Copying confirms in place for two seconds ("Copied", announced politely).
    If the clipboard is blocked, the full value is selected so it can be copied
@@ -200,8 +201,10 @@ export function CopyField({
 
   if (variant === "field") {
     const valueClass = cn(
-      "block w-full min-w-0 rounded-md! border border-border bg-surface-2 px-3 font-mono text-xs text-fg outline-offset-2 placeholder:font-sans placeholder:text-fg-subtle focus-visible:border-brand disabled:text-fg-muted",
-      wrap ? "resize-none py-2 leading-5 break-all" : "h-9 text-ellipsis pointer-coarse:h-11",
+      "block w-full min-w-0 rounded-md! border border-border bg-surface-2 pr-10 pl-3 font-mono text-xs text-fg outline-offset-2 placeholder:font-sans placeholder:text-fg-subtle focus-visible:border-brand disabled:text-fg-muted pointer-coarse:pr-12",
+      wrap
+        ? "min-h-9 resize-none py-2 leading-5 break-all pointer-coarse:min-h-11 pointer-coarse:py-3"
+        : "h-9 text-ellipsis pointer-coarse:h-11",
     );
     const shared = {
       readOnly: true,
@@ -220,7 +223,7 @@ export function CopyField({
     };
     return (
       <div data-slot="copy-field" data-state={state} className={cn("min-w-0", className)}>
-        <div className="flex min-w-0 items-start gap-2">
+        <div className="relative min-w-0">
           {wrap ? (
             <textarea
               ref={(node) => {
@@ -241,13 +244,17 @@ export function CopyField({
           )}
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
+            size="icon-sm"
             disabled={disabled || empty}
             aria-label={buttonLabel}
+            title={state === "copied" ? "Copied" : "Copy"}
             onClick={() => void handleCopy()}
             className={cn(
-              "h-9 min-w-22 shrink-0 pointer-coarse:h-11",
+              // Pinned to the first line, so a wrapped value never moves it.
+              "absolute top-0.5 right-0.5 size-8 rounded-[6px] text-fg-subtle hover:text-fg pointer-coarse:size-10",
               state === "copied" && "text-status-idle hover:text-status-idle",
+              state === "failed" && "text-danger hover:text-danger",
             )}
           >
             {state === "copied" ? (
@@ -255,7 +262,6 @@ export function CopyField({
             ) : (
               <CopyIcon aria-hidden="true" className="size-4" />
             )}
-            {state === "copied" ? "Copied" : "Copy"}
           </Button>
         </div>
         {state === "failed" ? (

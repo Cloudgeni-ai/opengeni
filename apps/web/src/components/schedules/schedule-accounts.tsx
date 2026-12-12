@@ -1,3 +1,5 @@
+import { Fragment } from "react";
+
 import { Button } from "@opengeni/react/ui/button";
 import { DetailFact, DetailFacts } from "@opengeni/react/ui/detail-sheet";
 import type { ScheduledTask, ScheduledTaskAccountPlan } from "@opengeni/react/app/types";
@@ -22,12 +24,79 @@ function consequence(name: string, skipsRuns: boolean): string {
   return skipsRuns ? "Runs are skipped until you change it." : `Runs go without ${name}.`;
 }
 
-/** What one connector would act as, and why, in two short lines. */
+/**
+ * The domain a connector reaches, shown only when another connector in the
+ * plan has the same name; otherwise the name says enough.
+ */
+export function scheduleAccountConnectorAddress(
+  connector: PlanConnector,
+  connectors: readonly PlanConnector[],
+): string | null {
+  if (!connector.address) return null;
+  const sameName = connectors.some(
+    (other) => other.id !== connector.id && other.name === connector.name,
+  );
+  return sameName ? connector.address : null;
+}
+
+/** A connector's name, with its address when another connector shares the name. */
+export function scheduleAccountConnectorLabel(
+  connector: PlanConnector,
+  connectors: readonly PlanConnector[],
+): string {
+  const address = scheduleAccountConnectorAddress(connector, connectors);
+  return address ? `${connector.name} · ${address}` : connector.name;
+}
+
+/** A domain's labels, each keyed by where it starts, so it can wrap after each dot. */
+function addressLabels(address: string): Array<{ at: number; text: string }> {
+  const labels: Array<{ at: number; text: string }> = [];
+  let at = 0;
+  for (const text of address.split(".")) {
+    labels.push({ at, text });
+    at += text.length + 1;
+  }
+  return labels;
+}
+
+/**
+ * What one connector would act as, and why, in two short lines. `reconnect`:
+ * an account it would use is signed out, and signing in again is the fix.
+ */
 export function scheduleAccountRowText(
   connector: PlanConnector,
   options: { skipsRuns: boolean },
-): { accounts: string[]; note: string; stale: boolean } {
+): { accounts: string[]; note: string; stale: boolean; reconnect?: true } {
   const accounts = connector.accounts.map((account) => account.label);
+  if (connector.state === "signed_out") {
+    const signedOutAccounts = connector.signedOutAccounts ?? [];
+    const signedOut = signedOutAccounts.map((account) => account.label);
+    const pinned = connector.mode === "pinned";
+    // Pins that are gone for another reason (for example disconnected).
+    const signedOutIds = new Set(signedOutAccounts.map((account) => account.connectionId));
+    const otherGone = pinned
+      ? connector.unavailablePins.filter((pin) => !signedOutIds.has(pin.connectionId)).length
+      : 0;
+    const alsoGone =
+      otherGone === 0
+        ? ""
+        : ` ${otherGone === 1 ? "Another pinned account" : `${otherGone} other pinned accounts`} can no longer be used.`;
+    if (accounts.length === 0) {
+      return {
+        accounts: signedOut,
+        note: `Signed out.${alsoGone} ${consequence(connector.name, pinned && options.skipsRuns)}`,
+        stale: true,
+        reconnect: true,
+      };
+    }
+    const count = Math.max(signedOut.length, 1);
+    return {
+      accounts,
+      note: `${pinned ? "Pinned. " : ""}${count === 1 ? `${signedOut[0] ?? "One account"} is` : `${count} accounts are`} signed out.${alsoGone}`,
+      stale: true,
+      reconnect: true,
+    };
+  }
   if (connector.mode === "default") {
     return accounts.length > 0
       ? { accounts, note: "Your current accounts", stale: false }
@@ -58,6 +127,8 @@ export function scheduleAccountRowText(
  * the server's live account plan. Only the owner receives the plan. A pin
  * that can no longer be used can go back to the owner's current accounts in
  * one step; a working pin is a deliberate choice and changes in the editor.
+ * A signed-out account offers Reconnect when the viewer can sign it in again:
+ * their own always, a shared one only if they manage connections.
  */
 export function ScheduleAccounts(props: {
   plan: ScheduledTaskAccountPlan;
@@ -65,34 +136,86 @@ export function ScheduleAccounts(props: {
   canEdit: boolean;
   busy: boolean;
   onUseCurrentAccounts: (connectorId: string) => void;
+  /** Opens where the owner signs in again. Without it a signed-out row has no action. */
+  onReconnect?: (connectorId: string) => void;
+  /** The viewer may sign shared accounts in again (connections:write). */
+  canReconnectShared?: boolean;
 }) {
   return (
     <DetailFacts>
       {props.plan.connectors.map((connector) => {
         const row = scheduleAccountRowText(connector, { skipsRuns: props.skipsRuns });
+        const address = scheduleAccountConnectorAddress(connector, props.plan.connectors);
+        const label = scheduleAccountConnectorLabel(connector, props.plan.connectors);
+        const onReconnect =
+          row.reconnect &&
+          (props.canReconnectShared ||
+            (connector.signedOutAccounts ?? []).some((account) => account.scope === "personal"))
+            ? props.onReconnect
+            : undefined;
+        const unpin = props.canEdit && row.stale && connector.mode === "pinned";
         return (
           <DetailFact
             key={connector.id}
-            label={connector.name}
+            label={
+              // The address goes under the name and wraps after a dot, so a
+              // long domain never runs into the account beside it.
+              <span className="block [overflow-wrap:anywhere]">
+                {connector.name}
+                {address ? (
+                  <>
+                    <span className="sr-only"> · </span>
+                    <span className="block">
+                      {addressLabels(address).map((part) => (
+                        <Fragment key={part.at}>
+                          {part.at > 0 ? (
+                            <>
+                              .<wbr />
+                            </>
+                          ) : null}
+                          {part.text}
+                        </Fragment>
+                      ))}
+                    </span>
+                  </>
+                ) : null}
+              </span>
+            }
             action={
-              props.canEdit && row.stale ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={props.busy}
-                  onClick={() => props.onUseCurrentAccounts(connector.id)}
-                  aria-label={`Use your current ${connector.name} accounts`}
-                  className="pointer-coarse:h-11"
-                >
-                  Use current accounts
-                </Button>
+              onReconnect || unpin ? (
+                <span className="flex flex-wrap justify-end gap-1.5">
+                  {onReconnect ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => onReconnect(connector.id)}
+                      aria-label={`Reconnect ${label}`}
+                      className="pointer-coarse:h-11"
+                    >
+                      Reconnect
+                    </Button>
+                  ) : null}
+                  {unpin ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={onReconnect ? "ghost" : "outline"}
+                      disabled={props.busy}
+                      onClick={() => props.onUseCurrentAccounts(connector.id)}
+                      aria-label={`Use your current ${label} accounts`}
+                      className="pointer-coarse:h-11"
+                    >
+                      Use current accounts
+                    </Button>
+                  ) : null}
+                </span>
               ) : null
             }
           >
-            {row.accounts.map((label) => (
-              <span key={label} className="block break-words">
-                {label}
+            {row.accounts.map((account) => (
+              <span key={account} className="block break-words">
+                {account}
               </span>
             ))}
             <span

@@ -12,5 +12,12 @@ terraform {
 }
 
 provider "azurerm" {
-  features {}
+  features {
+    # True is the provider default. False stops the storage account resource
+    # from calling the account's data endpoints, which Terraform cannot reach
+    # from outside the virtual network once public access is disabled.
+    storage {
+      data_plane_available = var.storage_data_plane_available
+    }
+  }
 }

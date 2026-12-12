@@ -88,6 +88,7 @@ export function useWorkspaceModelCatalog(
       return {
         models: catalog.models,
         defaultModel: config.defaultModel,
+        newestModelVersionsOnly: catalog.newestModelVersionsOnly === true,
       };
     },
     [client, options.workspaceId],
@@ -96,7 +97,11 @@ export function useWorkspaceModelCatalog(
     pollIntervalMs: options.pollIntervalMs,
     enabled: options.enabled !== false && Boolean(options.workspaceId),
   });
-  const rows = sortPickerRows(projectPickerRows(t, state.data?.models ?? []));
+  const rows = sortPickerRows(
+    projectPickerRows(t, state.data?.models ?? [], {
+      newestModelVersionsOnly: state.data?.newestModelVersionsOnly === true,
+    }),
+  );
   return {
     models: state.data?.models ?? [],
     rows,

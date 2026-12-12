@@ -11,7 +11,7 @@ import {
   settingsWithInferenceResidency,
   realtimeVoiceOfferProblem,
   resolveMemberExecutionDefault,
-  MissingPermissionRefusal,
+  organizationPermissionRefusal,
 } from "@opengeni/core";
 import {
   creditBillingActive,
@@ -85,6 +85,7 @@ import {
   WorkspaceRealtimeModelCatalogResponse,
   WorkspaceInferenceControlRequest,
   Workspace,
+  WorkspaceListPage,
   WorkspaceMember,
   workspaceControlUtf8Bytes,
   stableJson,
@@ -112,6 +113,7 @@ import {
   getWorkspaceModelPolicy,
   getWorkspaceModelPolicyLayers,
   getOrganizationModelDefaults,
+  selfModelPickerPreferences,
   deleteWorkspaceModelPolicy,
   grantWorkspaceAccess,
   listWorkspaceMembers,
@@ -128,6 +130,12 @@ import {
   replayWorkspaceGatewayCustomModelCreate,
   replayWorkspaceOpenRouterCustomModelCreate,
   listWorkspacesForSubject,
+  listWorkspacePage,
+  pageWorkspaceList,
+  WORKSPACE_PAGE_MAX_LIMIT,
+  WorkspacePageCursorError,
+  type WorkspacePage,
+  type WorkspacePageSource,
   nestedPostgresSqlState,
   removeWorkspaceMember,
   requireWorkspace,
@@ -161,6 +169,7 @@ import {
   accountScopedApiKeyWorkspaceAuthority,
   organizationWorkspaceInScope,
   hasPermission,
+  managedHumanClientForAccessContext,
   requireAccessContext,
   requireApiKeyDelegationContext,
   requireExplicitPermissionDelegation,
@@ -354,6 +363,22 @@ async function workspaceCodexRealtimeReady(
   return candidates.length > 0;
 }
 
+/**
+ * `limit` and `cursor` of a workspace list page. A limit above
+ * WORKSPACE_PAGE_MAX_LIMIT returns a page of that many; the cursor goes on.
+ */
+function workspacePageRequest(
+  limit: string | undefined,
+  cursor: string | undefined,
+): { limit?: number; cursor: string | null } {
+  if (limit !== undefined && !/^[1-9]\d{0,15}$/u.test(limit))
+    throw new HTTPException(400, {
+      message: "limit must be a positive integer",
+    });
+  const size = limit === undefined ? undefined : Math.min(Number(limit), WORKSPACE_PAGE_MAX_LIMIT);
+  return { ...(size === undefined ? {} : { limit: size }), cursor: cursor || null };
+}
+
 export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/external-members", async (c) => {
     // Validate at the HTTP boundary so a malformed body is a 400, not a raw
@@ -378,12 +403,59 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.get("/v1/workspaces", async (c) => {
     const context = await requireAccessContext(c, deps);
+    // `view=page`, a `limit` or a `cursor` returns one bounded page and a
+    // cursor; without them the historical complete array stays for older
+    // clients. Query parameters rather than a new path are deliberate: an
+    // older API ignores them and answers with its array, which clients accept
+    // as the whole list.
+    const pageView =
+      c.req.query("view") === "page" ||
+      c.req.query("limit") !== undefined ||
+      c.req.query("cursor") !== undefined;
+    const pageRequest = pageView
+      ? workspacePageRequest(c.req.query("limit"), c.req.query("cursor"))
+      : null;
+    const respondPage = (page: WorkspacePage) =>
+      c.json(
+        WorkspaceListPage.parse({
+          workspaces: page.workspaces.map((workspace) => Workspace.parse(workspace)),
+          nextCursor: page.nextCursor,
+        }),
+      );
+    const pageFrom = async (source: WorkspacePageSource) => {
+      try {
+        return respondPage(await listWorkspacePage(deps.db, { source, ...pageRequest }));
+      } catch (error) {
+        if (error instanceof WorkspacePageCursorError)
+          throw new HTTPException(400, { message: error.message, cause: error });
+        throw error;
+      }
+    };
     const externalWorkspaces = await listExternalActorWorkspaces(context, deps);
-    if (externalWorkspaces !== null)
+    if (externalWorkspaces !== null) {
+      if (pageRequest) {
+        try {
+          return respondPage(pageWorkspaceList(externalWorkspaces, pageRequest));
+        } catch (error) {
+          if (error instanceof WorkspacePageCursorError)
+            throw new HTTPException(400, { message: error.message, cause: error });
+          throw error;
+        }
+      }
       return c.json(externalWorkspaces.map((workspace) => Workspace.parse(workspace)));
+    }
     const accountScopedAuthority = accountScopedApiKeyWorkspaceAuthority(context);
     if (accountScopedAuthority) {
-      if (!hasPermission(accountScopedAuthority.permissions, "workspace:read")) return c.json([]);
+      if (!hasPermission(accountScopedAuthority.permissions, "workspace:read"))
+        return pageRequest ? respondPage({ workspaces: [], nextCursor: null }) : c.json([]);
+      if (pageRequest) {
+        const scope = accountScopedAuthority.workspaceScope;
+        return await pageFrom({
+          kind: "organization",
+          accountId: accountScopedAuthority.accountId,
+          workspaceIds: scope.kind === "all" ? null : scope.workspaceIds,
+        });
+      }
       return c.json(
         (await listSharedWorkspacesForAccount(deps.db, accountScopedAuthority.accountId))
           .filter((workspace) =>
@@ -400,11 +472,13 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       ),
     ];
     if (readableWorkspaceIds.length > 0) {
+      if (pageRequest) return await pageFrom({ kind: "ids", workspaceIds: readableWorkspaceIds });
       const workspaces = await Promise.all(
         readableWorkspaceIds.map((workspaceId) => requireWorkspace(deps.db, workspaceId)),
       );
       return c.json(workspaces.map((workspace) => Workspace.parse(workspace)));
     }
+    if (pageRequest) return await pageFrom({ kind: "subject", subjectId: context.subjectId });
     return c.json(
       (await listWorkspacesForSubject(deps.db, context.subjectId)).map((workspace) =>
         Workspace.parse(workspace),
@@ -799,6 +873,14 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       resolvedCatalog.settings,
       grant.accountId,
     ).catch(() => null);
+    // The person's own picker choice; their organization's default applies
+    // without one. Visibility only, so a failed read never fails the catalog.
+    const human = managedHumanClientForAccessContext(await requireAccessContext(c, deps));
+    const ownNewestModelVersionsOnly = human
+      ? selfModelPickerPreferences(deps.db, human.authUserId)
+          .then((preferences) => preferences.newestModelVersionsOnly)
+          .catch(() => null)
+      : Promise.resolve(null);
     const workspaceConnectionsRead = catalogInputs?.then((inputs) => inputs.workspaceConnections);
     // The original promise remains in the catalog batch. On failure the
     // restrictions keep their standalone read rather than mask its error.
@@ -986,12 +1068,14 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
           {
             allowedProviders: organizationDefaults.allowedProviders,
             allowedModels: organizationDefaults.allowedModels,
+            includeNewerModels: organizationDefaults.includeNewerModels === true,
             allowCreditModels: true,
           },
           {
             providerId: providerByModel.get(model.id) ?? model.provider,
             modelId: model.id,
             chargesCredits: false,
+            predecessorModelIds: model.newerVersionOf ?? [],
           },
         ).allowed;
       }
@@ -1025,9 +1109,12 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     }
     c.header("cache-control", "private, no-store");
     return c.json(
-      WorkspaceModelCatalogResponse.parse(
-        withOwnSubscriptionPlan(catalog, selections, await ownSubscriptionPlan),
-      ),
+      WorkspaceModelCatalogResponse.parse({
+        ...withOwnSubscriptionPlan(catalog, selections, await ownSubscriptionPlan),
+        newestModelVersionsOnly:
+          (await ownNewestModelVersionsOnly) ??
+          organizationDefaults.newestModelVersionsOnly === true,
+      }),
     );
   });
 
@@ -1657,11 +1744,16 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       accountId: grant.accountId,
       workspaceId,
     });
+    const allowedModels = canonicalWorkspacePolicyModelIds(catalog.settings, payload.allowedModels);
     await upsertWorkspaceModelPolicy(deps.db, {
       accountId: grant.accountId,
       workspaceId,
       allowedProviders: payload.allowedProviders ?? null,
-      allowedModels: canonicalWorkspacePolicyModelIds(catalog.settings, payload.allowedModels),
+      allowedModels,
+      // Allowing every model clears the choice, so a later list saved by a
+      // client that predates it starts exact. Otherwise an omitted choice
+      // keeps the saved one: such a client never turns it off.
+      includeNewerModels: allowedModels === null ? false : payload.includeNewerModels,
     });
     return c.json(await workspaceModelPolicyResponse(deps, workspaceId));
   });
@@ -2017,6 +2109,7 @@ async function workspaceModelPolicyResponse(
   return WorkspaceModelPolicyResponse.parse({
     allowedProviders: effective?.allowedProviders ?? null,
     allowedModels: effective?.allowedModels ?? null,
+    includeNewerModels: effective?.includeNewerModels === true,
     source: layers.workspace ? "workspace" : layers.organization ? "organization" : "none",
     organization: layers.organization,
     allowCreditModels: layers.allowCreditModels,
@@ -2121,6 +2214,6 @@ function requireAccountPermission(
     !grant ||
     (!grant.permissions.includes(permission) && !grant.permissions.includes("account:admin"))
   ) {
-    throw new MissingPermissionRefusal(permission);
+    throw organizationPermissionRefusal(context, permission);
   }
 }

@@ -31,6 +31,8 @@ import {
   sandboxArchiveCaptureTimeoutMs,
   sandboxLifecycleTransitionWaitMs,
   settingsForSandboxPlanTier,
+  settingsForSandboxSize,
+  largeSandboxRequest,
   sandboxWarmRateMicrosPerSecond,
   type Settings,
 } from "@opengeni/config";
@@ -72,6 +74,7 @@ import {
   ComputeSandboxSession,
   type ComputeTurnDeps,
   disposeWorkspaceArchive,
+  establishedSandboxSizeBilling,
   type VerifiedWorkspaceArchivePayload,
   describeLegacyNativeSnapshotArchive,
   inlineWorkspaceArchiveForRestore,
@@ -112,6 +115,7 @@ export { safeSnapshotError } from "./sandbox-snapshot-diagnostics";
 import { parseWorkspaceArchiveObjectRef } from "@opengeni/contracts";
 import {
   persistWorkspaceArchiveCandidate,
+  startModalTarReader,
   putVersion1TarArchiveOrInline,
 } from "./sandbox-archive-storage";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -227,14 +231,16 @@ export type ResumeBoxIds = {
   backend: Settings["sandboxBackend"];
   /** The OS axis (sessions.sandbox_os); default 'linux'. */
   os?: string;
+  /** The size the session asked for (sessions.sandbox_size). A new box is
+   *  created at it where the backend has it; a live box keeps its own. */
+  sandboxSize?: "large";
   /**
    * The FULL environment the agent will declare for this run (the SAME object
    * passed to runtime.buildAgent's `sandboxEnvironment`). The box's manifest is
-   * created with this environment so that when the SDK applies the agent's
-   * manifest to this NON-OWNED provided session, the environments match exactly
-   * and `validateNoEnvironmentDelta` finds an empty delta (otherwise it throws
-   * "Live sandbox sessions cannot change manifest environment variables" and the
-   * turn dies). Omitted → the leaf falls back to collectSandboxEnvironment(settings)
+   * created with this environment so the agent's manifest describes this
+   * NON-OWNED provided session (lazy directory recording needs them equal). The
+   * SDK no longer refuses a run over an environment difference; a live box keeps
+   * its own. Omitted → the leaf falls back to collectSandboxEnvironment(settings)
    * (the legacy default; only the resume/spawn-without-an-agent callers rely on it).
    */
   environment?: Record<string, string>;
@@ -806,14 +812,16 @@ export async function persistSandboxDeadlineRotationCheckpoint(
 export type WarmWorkspaceSnapshotPromise = Promise<boolean> & {
   /** Settles only after any provider capture continuation has published or
    * failed and released its exact workspace-capture admission. */
-  readonly settled: Promise<void>;
+  readonly settled: Promise<void> & {
+    readonly tarProgress?: { readonly startedAt: number; readonly lastWriteAt: number | null };
+  };
 };
 
 /** Who owns a warm checkpoint: the exact turn attempt holding the box, or
  * (`idleCheckpoint`) the reaper checkpointing a box that no turn holds and
  * viewers, interactions or running background commands keep warm. The idle
- * owner is fenced by its exact capture claim alone and is limited to
- * point-in-time Modal captures. */
+ * owner is fenced by its exact capture claim alone. Modal tar allows only
+ * interactions, not the full native snapshot writer set. */
 export type WarmWorkspaceSnapshotOwner = {
   accountId: string;
   workspaceId: string;
@@ -836,6 +844,9 @@ export function maybePersistWarmWorkspaceSnapshot(
   const physicalSettlement = new Promise<void>((resolve) => {
     resolvePhysicalSettlement = resolve;
   });
+  // Progress belongs to this exact continuation, not to the turn or to the
+  // bounded caller wait. Both heartbeat and turn-end captures are joined.
+  const tarProgress = { startedAt: performance.now(), lastWriteAt: null as number | null };
   const result = persistWarmWorkspaceSnapshot(
     services,
     ids,
@@ -843,6 +854,9 @@ export function maybePersistWarmWorkspaceSnapshot(
     leaseEpoch,
     signal,
     force,
+    () => {
+      tarProgress.lastWriteAt = performance.now();
+    },
     (continuation) => {
       continuationRegistered = true;
       void continuation.then(resolvePhysicalSettlement, resolvePhysicalSettlement);
@@ -856,7 +870,7 @@ export function maybePersistWarmWorkspaceSnapshot(
       if (!continuationRegistered) resolvePhysicalSettlement();
     },
   );
-  return Object.assign(result, { settled: physicalSettlement });
+  return Object.assign(result, { settled: Object.assign(physicalSettlement, { tarProgress }) });
 }
 
 async function persistWarmWorkspaceSnapshot(
@@ -866,6 +880,7 @@ async function persistWarmWorkspaceSnapshot(
   leaseEpoch: number,
   signal: AbortSignal | undefined,
   force: boolean,
+  onTarWrite: () => void,
   registerOwnedContinuation: (continuation: Promise<void>) => void,
 ): Promise<boolean> {
   const { db, settings } = services;
@@ -983,9 +998,8 @@ async function persistWarmWorkspaceSnapshot(
     const nativeModalPersistence =
       workspacePersistence === "snapshot_filesystem" ||
       workspacePersistence === "snapshot_directory";
-    if (!turnOwner && !nativeModalPersistence) {
-      // Only a paused-box image may run around the commands keeping an idle
-      // box warm; a file-by-file read of the running box could tear.
+    const modalTarCapture = lease.backend === "modal" && workspacePersistence === "tar";
+    if (!turnOwner && !nativeModalPersistence && !modalTarCapture) {
       reportSkipped(lease.backend, "capture_policy");
       return false;
     }
@@ -1011,6 +1025,7 @@ async function persistWarmWorkspaceSnapshot(
       // Modal pauses the box for a native snapshot, so the image is one
       // instant even while background commands run.
       pointInTimeCapture: nativeModalPersistence,
+      modalTarCapture,
       ...(captureLiveness !== "warm"
         ? {}
         : turnOwner
@@ -1099,20 +1114,35 @@ async function persistWarmWorkspaceSnapshot(
       let archive: VerifiedWorkspaceArchivePayload | undefined;
       let candidate: { id: string } | null = null;
       let publicationAttempted = false;
+      let reader: Awaited<ReturnType<typeof startModalTarReader>> = null;
       try {
+        if (modalTarCapture && !force && captureLiveness === "warm") {
+          reader = await startModalTarReader(
+            db,
+            ids.accountId,
+            ids.workspaceId,
+            claimed.lease,
+            captureId,
+            session,
+            services.objectStorage,
+          );
+        }
         archive = await captureWorkspaceArchiveForStorage(
           session,
           capturedAtMs,
           {
             requestId: claimed.claim.providerRequestId,
             strategy: capturePolicy.strategy,
+            ...(reader ? { modalTarReader: { ...reader.options, onWrite: onTarWrite } } : {}),
             signal: captureAbort.signal,
           },
           Boolean(services.objectStorage),
         );
         clearTimeout(captureAbortTimer);
+        if (reader && !(await reader.current())) return false;
         candidate = await registerCandidate(archive);
         const archiveDescriptor = archive.descriptor;
+        const revalidated = archive.kind === "host_spool" ? archive.revalidated : undefined;
         const published = await putVersion1TarArchiveOrInline({
           backend: lease.backend,
           objectStorage: services.objectStorage,
@@ -1125,7 +1155,9 @@ async function persistWarmWorkspaceSnapshot(
         publicationAttempted = true;
         const { wrote } = await persistWorkspaceArchiveCandidate({
           ...(services.objectStorage ? { objectStorage: services.objectStorage } : {}),
-          ...(published.workspaceArchiveRef ? { ref: published.workspaceArchiveRef } : {}),
+          ...(published.workspaceArchiveRef && !revalidated
+            ? { ref: published.workspaceArchiveRef }
+            : {}),
           persist: () =>
             persistWarmSnapshot(db, {
               accountId: ids.accountId,
@@ -1143,6 +1175,7 @@ async function persistWarmWorkspaceSnapshot(
               expectedWorkspaceGeneration: claimed.claim.workspaceGeneration,
               captureId,
               workspaceArchiveMeta: archiveDescriptor,
+              ...(revalidated ? { revalidatedAt: revalidated.at } : {}),
               ...published,
               checkpointArtifactId: candidate?.id ?? null,
               minIntervalMs: force ? 0 : intervalMs,
@@ -1163,6 +1196,7 @@ async function persistWarmWorkspaceSnapshot(
         await disposeWorkspaceArchive(archive).catch(() => {
           console.warn("workspace archive spool cleanup failed");
         });
+        await reader?.finish();
         await releaseWorkspaceArchiveCapture(db, {
           accountId: ids.accountId,
           workspaceId: ids.workspaceId,
@@ -1458,6 +1492,9 @@ async function resumeBoxForTurnOnce(
         error: errorMessage(error),
       }),
     ...(cancellationSignal ? { waitSignal: cancellationSignal } : {}),
+    // A new box is large only where offered and below the organization's
+    // large-box cap, decided under the organization lock.
+    ...largeSandboxRequest(settings, { sandboxBackend: ids.backend, sandboxSize: ids.sandboxSize }),
   });
 
   if (cancellationSignal) {
@@ -1807,10 +1844,15 @@ async function resumeBoxForTurnOnce(
         hydrateEnvelopeRaw && typeof hydrateEnvelopeRaw === "object"
           ? (hydrateEnvelopeRaw as Record<string, unknown>)
           : null;
-      // A Free or unpaid organization's box gets the unpaid resource ceilings.
-      const boxSettings = settingsForSandboxPlanTier(settings, acquired.sandboxPlanTier, {
-        paidHistory: acquired.sandboxPaidHistory,
-      });
+      // A Free or unpaid organization's box gets the unpaid resource ceilings;
+      // a session that asked for the large size gets it when its admission
+      // granted it (offered, and below the organization's large-box cap).
+      const boxSettings = settingsForSandboxSize(
+        settingsForSandboxPlanTier(settings, acquired.sandboxPlanTier, {
+          paidHistory: acquired.sandboxPaidHistory,
+        }),
+        acquired.sandboxSize,
+      );
       const established = await establishSandboxSessionFromEnvelope(boxSettings, hydrateEnvelope, {
         sessionId: ids.sessionId,
         recovery: "create-or-restore",
@@ -2082,6 +2124,8 @@ async function resumeBoxForTurnOnce(
         dataPlaneUrl: null,
         resumeBackendId: established.backendId,
         resumeState: resumeEnvelope,
+        // Prices the box's warm time for the size it actually has.
+        sandboxSize: establishedSandboxSizeBilling(boxSettings, established),
         ...(freshWorkspaceRecoveryId
           ? { freshWorkspace: { operationId: freshWorkspaceRecoveryId } }
           : established.providerContinuity

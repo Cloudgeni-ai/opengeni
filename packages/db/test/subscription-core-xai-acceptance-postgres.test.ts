@@ -18,6 +18,7 @@ setDefaultTimeout(180_000);
 const realDb = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 
 const db = await import("../src");
+const { enqueueSessionTurnForTest } = await import("../src/session-turn-fixtures");
 const { encryptEnvironmentValue } = await import("../src/environment-crypto");
 const { rawRows, setSubjectRlsContext, withRlsContext } = await import("../src/database");
 const { connectSubscriptionCoreConnection } = await import("../src/subscription-core/connections");
@@ -131,7 +132,7 @@ async function accept(
       ? { subjectId: org.subjectId }
       : { subjectId: "service:xai-acceptance", initiatingHumanSubjectId: null },
     () =>
-      db.enqueueSessionTurn(client!.db, {
+      enqueueSessionTurnForTest(client!.db, {
         accountId: org.accountId,
         workspaceId,
         sessionId,

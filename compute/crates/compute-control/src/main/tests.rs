@@ -202,6 +202,57 @@ fn credentials_are_read_only_for_google_cloud() {
     }
 }
 
+/// Shrinking to the target is off unless asked for, and the other
+/// `--scale-*` flags set the group's policy as they did.
+#[test]
+fn shrinking_to_the_target_is_off_unless_asked_for() {
+    use clap::Parser as _;
+    let dir = tempfile::tempdir().unwrap();
+    let argv = |extra: &[&str]| {
+        let mut argv = vec![
+            "compute-control".to_owned(),
+            "serve".to_owned(),
+            "--database=memory".to_owned(),
+            "--host-url=https://control.example:8443".to_owned(),
+            format!("--host-authority={}", dir.path().display()),
+            "--scale-host-memory-mib=29184".to_owned(),
+            "--scale-min=1".to_owned(),
+            "--scale-max=5".to_owned(),
+        ];
+        argv.extend(extra.iter().map(|arg| (*arg).to_owned()));
+        argv
+    };
+    let policy = |extra: &[&str]| {
+        let Command::Serve(serve) = Cli::try_parse_from(argv(extra)).unwrap().command else {
+            unreachable!()
+        };
+        serve.scale_policy()
+    };
+    let by_default = policy(&[]);
+    assert_eq!(
+        by_default,
+        ScalePolicy {
+            spare_per_mille: 200,
+            spare_largest: 2,
+            largest_mib: 4096,
+            largest_cpu_millis: 2000,
+            host_memory_mib: 29_184,
+            min_hosts: 1,
+            max_hosts: 5,
+            shrink_to_target: false,
+        }
+    );
+    assert_eq!(
+        policy(&["--scale-shrink-to-target"]),
+        ScalePolicy {
+            shrink_to_target: true,
+            ..by_default
+        }
+    );
+    // A switch, which takes no value.
+    assert!(Cli::try_parse_from(argv(&["--scale-shrink-to-target=yes"])).is_err());
+}
+
 #[test]
 fn a_template_may_name_the_disk_its_sandboxes_get() {
     let (id, template) = parse_template("base=base:2x1024").unwrap();

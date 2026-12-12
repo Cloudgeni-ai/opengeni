@@ -22,10 +22,14 @@ export type SpeakerModelFile = {
   source: SpeakerModelSource;
 };
 
-const SEGMENTATION_ARCHIVE =
-  "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2";
-const SEGMENTATION_ARCHIVE_SHA256 =
-  "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488";
+// Telling speakers apart: NVIDIA's Nemotron 3 Diarization (a Streaming
+// Sortformer for up to eight speakers, OpenMDW-1.1) as an fp32 ONNX export of
+// one streaming step, with its mel filterbank and learned silence embedding.
+// Its LICENSE and README (the notices of origin) travel with it, as the
+// license asks. The voice vectors that recognise people across recordings
+// stay on `embedding.onnx`.
+const SORTFORMER_BASE =
+  "https://huggingface.co/beshkenadze/nemotron-3-diarization-onnx/resolve/1e1e5e2993f9e9558c10a8a72337c769f0ec0516";
 // Commit-pinned: upstream re-uploaded the GitHub release asset with new bytes.
 const EMBEDDING_URL =
   "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx";
@@ -33,38 +37,56 @@ const EMBEDDING_LICENSE_URL =
   "https://raw.githubusercontent.com/modelscope/3D-Speaker/065629c313eaf1a01c65c640c46d77e61e9607b4/LICENSE";
 const ALIGNMENT_BASE =
   "https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/6abf1ece20cd2308bdb7d13cd78ec1c44fa4c094";
-// Telling speakers apart: WeSpeaker ResNet34-LM (VoxCeleb, CC-BY-4.0) with
-// the PLDA trained for it by BUT Speech@FIT, as pyannote community-1 ships
-// them, for VBx clustering. The voice vectors that recognise people across
-// recordings stay on `embedding.onnx`.
-const DIARIZATION_EMBEDDING_URL =
-  "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/7829dca2f727a909e19d85983779c16db91a8f98/wespeaker_en_voxceleb_resnet34_LM.onnx";
-const DIARIZATION_EMBEDDING_LICENSE_URL =
-  "https://raw.githubusercontent.com/wenet-e2e/wespeaker/9fecd6cb4f47475d01761d87c826298dff4ef18c/docs/pretrained.md";
-const PLDA_BASE =
-  "https://huggingface.co/pyannote-community/speaker-diarization-community-1/resolve/8a527374977391da736e0daaef26855d949d9685";
 
 export const SPEAKER_MODEL_FILES: readonly SpeakerModelFile[] = [
   {
-    name: "segmentation.onnx",
-    sha256: "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
-    size: 5_992_913,
+    name: "sortformer.onnx",
+    sha256: "1490147a4e20033b821013c8a65056a6876e070ce37cbe4edcbddb753f3f3136",
+    size: 400_470_670,
     source: {
-      kind: "tar.bz2",
-      url: SEGMENTATION_ARCHIVE,
-      sha256: SEGMENTATION_ARCHIVE_SHA256,
-      member: "sherpa-onnx-pyannote-segmentation-3-0/model.onnx",
+      kind: "file",
+      url: `${SORTFORMER_BASE}/nemotron3_step.onnx`,
+      sha256: "1490147a4e20033b821013c8a65056a6876e070ce37cbe4edcbddb753f3f3136",
     },
   },
   {
-    name: "segmentation-LICENSE",
-    sha256: "14d7016ad68e7394d6e6b78d96cc2ae431c905287b89674cfdf021e79e62b8ba",
-    size: 1_061,
+    name: "sortformer-mel-filterbank.f32",
+    sha256: "f5608e00763a20a191022fbb00a43346db5f1ec06828a97a6f4157f7d02b76c8",
+    size: 131_584,
     source: {
-      kind: "tar.bz2",
-      url: SEGMENTATION_ARCHIVE,
-      sha256: SEGMENTATION_ARCHIVE_SHA256,
-      member: "sherpa-onnx-pyannote-segmentation-3-0/LICENSE",
+      kind: "file",
+      url: `${SORTFORMER_BASE}/mel_filterbank.f32`,
+      sha256: "f5608e00763a20a191022fbb00a43346db5f1ec06828a97a6f4157f7d02b76c8",
+    },
+  },
+  {
+    name: "sortformer-silence.f32",
+    sha256: "d4417b3c0eabdf7c47032fac2b5b5a7ee83d819a6ddda8fd8eaf74e2b5cc4ac7",
+    size: 2_048,
+    source: {
+      kind: "file",
+      url: `${SORTFORMER_BASE}/learnable_sil_emb.f32`,
+      sha256: "d4417b3c0eabdf7c47032fac2b5b5a7ee83d819a6ddda8fd8eaf74e2b5cc4ac7",
+    },
+  },
+  {
+    name: "sortformer-LICENSE",
+    sha256: "be21b29b1c69af5b4a4e60a6bd7bc933eec374e52be29d1ebb9e6a17a6588491",
+    size: 2_629,
+    source: {
+      kind: "file",
+      url: `${SORTFORMER_BASE}/LICENSE`,
+      sha256: "be21b29b1c69af5b4a4e60a6bd7bc933eec374e52be29d1ebb9e6a17a6588491",
+    },
+  },
+  {
+    name: "sortformer-README.md",
+    sha256: "33eb2b08c772f4aed0a4be19208e9778b636691c78b3b8eb8217d4350de6c37f",
+    size: 4_964,
+    source: {
+      kind: "file",
+      url: `${SORTFORMER_BASE}/README.md`,
+      sha256: "33eb2b08c772f4aed0a4be19208e9778b636691c78b3b8eb8217d4350de6c37f",
     },
   },
   {
@@ -85,56 +107,6 @@ export const SPEAKER_MODEL_FILES: readonly SpeakerModelFile[] = [
       kind: "file",
       url: EMBEDDING_LICENSE_URL,
       sha256: "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-    },
-  },
-  {
-    name: "diarization-embedding.onnx",
-    sha256: "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b",
-    size: 26_530_589,
-    source: {
-      kind: "file",
-      url: DIARIZATION_EMBEDDING_URL,
-      sha256: "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b",
-    },
-  },
-  {
-    name: "diarization-embedding-LICENSE",
-    sha256: "34a46fc9faeb6a5c8204c840a06b1ca94fc5ac3c52d5460f5bd6c1bf9aa701cf",
-    size: 13_382,
-    source: {
-      kind: "file",
-      url: DIARIZATION_EMBEDDING_LICENSE_URL,
-      sha256: "34a46fc9faeb6a5c8204c840a06b1ca94fc5ac3c52d5460f5bd6c1bf9aa701cf",
-    },
-  },
-  {
-    name: "xvec_transform.npz",
-    sha256: "325f1ce8e48f7e55e9c8aa47e05d2766b7c48c4b25b8de8dd751e7a4cc5fbe8f",
-    size: 134_376,
-    source: {
-      kind: "file",
-      url: `${PLDA_BASE}/plda/xvec_transform.npz`,
-      sha256: "325f1ce8e48f7e55e9c8aa47e05d2766b7c48c4b25b8de8dd751e7a4cc5fbe8f",
-    },
-  },
-  {
-    name: "plda.npz",
-    sha256: "9b77bcd840692710dd3496f62ecfeed8d8e5f002fd991b785079b244eab7d255",
-    size: 133_852,
-    source: {
-      kind: "file",
-      url: `${PLDA_BASE}/plda/plda.npz`,
-      sha256: "9b77bcd840692710dd3496f62ecfeed8d8e5f002fd991b785079b244eab7d255",
-    },
-  },
-  {
-    name: "plda-LICENSE",
-    sha256: "2db91f9265bd81f1653ff088b5bff22bf6aebebea03328513af65501643f8a31",
-    size: 9_978,
-    source: {
-      kind: "file",
-      url: `${PLDA_BASE}/README.md`,
-      sha256: "2db91f9265bd81f1653ff088b5bff22bf6aebebea03328513af65501643f8a31",
     },
   },
   {
@@ -205,8 +177,8 @@ export function speakerModelsManifestBytes(
     annotations: {
       "org.opencontainers.image.source": "https://github.com/Cloudgeni-ai/opengeni",
       "org.opencontainers.image.description":
-        "Opengeni recording speaker models: pyannote segmentation 3.0, 3D-Speaker CAM++, WeSpeaker ResNet34-LM with its VBx PLDA, and Omnilingual ASR CTC 300M int8, as exported by sherpa-onnx.",
-      "org.opencontainers.image.licenses": "MIT AND Apache-2.0 AND CC-BY-4.0",
+        "Opengeni recording speaker models: NVIDIA Nemotron 3 Diarization (Streaming Sortformer, fp32 ONNX), 3D-Speaker CAM++ and Omnilingual ASR CTC 300M int8 as exported by sherpa-onnx.",
+      "org.opencontainers.image.licenses": "OpenMDW-1.1 AND Apache-2.0",
     },
   });
 }
@@ -221,7 +193,7 @@ export function sha256Hex(bytes: string | Uint8Array): string {
  * silently move the reference deployments use.
  */
 export const SPEAKER_MODELS_MANIFEST_DIGEST =
-  "sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7";
+  "sha256:0287043cbcf213230746edea7400052d68a2568f8c73eb065e1ba43c5b284134";
 
 /** `<registry>/<repository>@sha256:<manifest digest>`: the default `OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT`. */
 export const SPEAKER_MODELS_ARTIFACT_REFERENCE = `${SPEAKER_MODELS_REPOSITORY}@${SPEAKER_MODELS_MANIFEST_DIGEST}`;

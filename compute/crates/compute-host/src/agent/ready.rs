@@ -161,6 +161,7 @@ impl<V> Ready<V> {
                 vcpus: status.vcpus,
                 memory_mib: status.memory_mib,
                 image: status.image,
+                scratch_disk: status.scratch_disk,
             };
             let held = usage.get(&shape).copied().unwrap_or_default();
             status.ready = held.count;
@@ -589,6 +590,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         // booked so; a claim gives it the claimer's request.
         let config = SandboxConfig {
             image: shape.image,
+            scratch_disk: shape.scratch_disk,
             cpu_request_millis: Some(u32::from(shape.cpu_weight()) * 10),
             ..SandboxConfig::new(
                 shape.vcpus,

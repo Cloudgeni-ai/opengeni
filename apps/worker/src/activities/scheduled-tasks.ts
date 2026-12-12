@@ -127,7 +127,7 @@ import {
   materializeScheduledTaskReusableSessionFromRun,
   listInstalledApiIntegrationServerIdsForDelegations,
   isWorkspaceAgentActivityPaused,
-  scheduledTaskPreviousRunSessionBusy,
+  scheduledTaskPreviousRunOverlap,
   markScheduledTaskRunFailedIfQueued,
   markScheduledTaskRunSkippedIfQueued,
   recordUsageEvent,
@@ -171,10 +171,13 @@ import {
   fundedBillingOrigin,
   scheduledTaskLocalMinute,
   scheduledTaskNextCalendarFire,
+  scheduledTaskWorkspaceRunSubjectId,
+  workspaceRunTargetExceedsCeiling,
 } from "@opengeni/core";
 import {
   attachScheduledEventRepositories,
   attachesEventRepositories,
+  continuedAgentChatRepositoryResources,
   eventRepositoryLookup,
   scheduledEventRepositoryResources,
   sessionResourcesMatchEventRun,
@@ -198,9 +201,9 @@ import type {
   DispatchScheduledTaskRunResult,
   WakeSessionWorkflowSignal,
 } from "./types";
-import type { Database } from "@opengeni/db";
+import type { Database, PrepareSessionSystemUpdateSourceResult } from "@opengeni/db";
 import type { CreateSessionMcpServerInput } from "@opengeni/db";
-import type { ScheduledTaskAgentConfig } from "@opengeni/contracts";
+import type { ScheduledTaskAgentConfig, SessionEvent } from "@opengeni/contracts";
 
 const KNOWLEDGE_SOURCE_SYNC_REMOVED_ERROR = "knowledge_source_sync_retired";
 
@@ -803,6 +806,22 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             taskAuthoritySubjectId,
           )
         : null;
+      // A schedule made as the workspace never runs with more than its
+      // person held. Its chat's permissions can be widened after it was
+      // saved, so each run checks them again.
+      if (
+        targetSessionExecutionBase &&
+        task.createdBy.subjectId === scheduledTaskWorkspaceRunSubjectId(task.id)
+      ) {
+        const ceiling = (await getScheduledTaskCreatorPolicy(db, task.workspaceId, task.id))
+          ?.firstPartyMcpPermissions;
+        if (workspaceRunTargetExceedsCeiling(targetSessionExecutionBase, ceiling ?? null))
+          return await refuseAdmission(
+            "scheduled_authority_unavailable",
+            false,
+            "this automation runs as the workspace, and its chat can now do things the person who set it up couldn't; narrow the chat's permissions or choose another chat",
+          );
+      }
       // An event only the owner may see (their private meeting or chat, from
       // their "This workspace" source) runs in an Only me chat of the owner,
       // whatever the automation's visibility, like the meeting's own notes
@@ -1648,8 +1667,35 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             eventRepositoryLookup(settings),
           )
         : [];
+      // A run that continues a chat of the agent opens the agent's
+      // repositories it lacks, read now like the event's.
+      const agentRepositoryResources = await continuedAgentChatRepositoryResources(db, task);
       const executeDispatch = async (dispatchDb: Database, deferPublications: boolean) => {
         const admittedRunId = crypto.randomUUID();
+        // A run that continues a chat of the agent attaches the agent's
+        // repositories the chat lacks inside the locked transaction that
+        // admits it and queues its message: a refused run attaches nothing,
+        // and an admitted one never wakes, or retries, without them.
+        const continuedChatRepositoryEvents = async (
+          tx: Database,
+          continued: { id: string; agentId?: string | null | undefined },
+          runId: string,
+        ) => {
+          if (agentRepositoryResources.length === 0) return [];
+          if (continued.agentId !== task.agentConfig.agentId) return [];
+          const attached = await attachScheduledEventRepositories(
+            { db: tx, bus },
+            {
+              workspaceId: task.workspaceId,
+              runId,
+              sessionId: continued.id,
+              deferPublication: true,
+              resources: agentRepositoryResources,
+            },
+          );
+          // Returned to the system update, which publishes them with its own.
+          return attached.events;
+        };
         const generatedFirstPartyAdditions = [
           ...new Set([
             ...(scheduledSlackBotConnectionId(task.agentConfig)
@@ -1885,27 +1931,31 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
               };
             }
             // `skip` on a new chat per run: an occurrence that finds the
-            // previous run's chat still working is skipped, like a busy chat.
-            if (
+            // previous run's chat still working is skipped, like a busy chat;
+            // one paused with its run unfinished says so, since only a person
+            // ends that.
+            const overlap =
               !run.sessionId &&
               task.runMode === "new_session_per_run" &&
-              task.overlapPolicy === "skip" &&
-              (await scheduledTaskPreviousRunSessionBusy(dispatchDb, {
-                workspaceId: task.workspaceId,
-                taskId: task.id,
-                runId: run.id,
-              }))
-            ) {
+              task.overlapPolicy === "skip"
+                ? await scheduledTaskPreviousRunOverlap(dispatchDb, {
+                    workspaceId: task.workspaceId,
+                    taskId: task.id,
+                    runId: run.id,
+                  })
+                : null;
+            if (overlap) {
+              const error = scheduledOverlapSkipError(overlap);
               await markScheduledTaskRunSkippedIfQueued(dispatchDb, {
                 workspaceId: task.workspaceId,
                 runId: run.id,
                 sessionId: null,
-                error: "scheduled_session_not_idle",
+                error,
               });
               return {
                 kind: "blocked" as const,
                 result: { action: "blocked" as const, reason: "scheduled_run_terminal" as const },
-                run: { ...run, status: "skipped" as const, error: "scheduled_session_not_idle" },
+                run: { ...run, status: "skipped" as const, error },
               };
             }
             // RIG BINDING (M3): resolve the task's rig to its CURRENTLY-ACTIVE
@@ -2346,20 +2396,23 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 // occurrence could neither run nor settle. A chat created for
                 // this run was checked above and is never left empty.
                 refusePaused: !sessionCreated,
-                ...(incidentPreflightRequired
-                  ? {
-                      prepareSource: async (tx, sessionId) =>
-                        await prepareIncidentTelemetrySource({
-                          tx,
-                          settings,
-                          taskId: task.id,
-                          workspaceId: task.workspaceId,
-                          sessionId,
-                          alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
-                          acceptedExecution,
-                        }),
-                    }
-                  : {}),
+                prepareSource: async (tx, sessionId) => {
+                  const incidentSource = incidentPreflightRequired
+                    ? await prepareIncidentTelemetrySource({
+                        tx,
+                        settings,
+                        taskId: task.id,
+                        workspaceId: task.workspaceId,
+                        sessionId,
+                        alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
+                        acceptedExecution,
+                      })
+                    : undefined;
+                  return withPreparedEvents(
+                    incidentSource,
+                    sessionCreated ? [] : await continuedChatRepositoryEvents(tx, session, run.id),
+                  );
+                },
               },
             );
             if (
@@ -2517,10 +2570,13 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                         acceptedExecution,
                       })
                     : undefined;
-                  return {
-                    ...(incidentSource ?? {}),
-                    ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
-                  };
+                  return withPreparedEvents(
+                    {
+                      ...(incidentSource ?? {}),
+                      ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
+                    },
+                    await continuedChatRepositoryEvents(tx, session, run.id),
+                  );
                 },
               },
             );
@@ -3021,6 +3077,13 @@ function scheduledRunTerminalResult(
   return { action: "blocked", reason: "scheduled_run_terminal" };
 }
 
+/** The recorded skip of a `skip` occurrence whose previous run's chat still holds it. */
+function scheduledOverlapSkipError(
+  overlap: "busy" | "paused",
+): "scheduled_session_not_idle" | "scheduled_previous_run_paused" {
+  return overlap === "paused" ? "scheduled_previous_run_paused" : "scheduled_session_not_idle";
+}
+
 function scheduledSessionRejectionError(
   rejectionReason:
     | "session_cancelled"
@@ -3041,6 +3104,15 @@ function scheduledSessionRejectionError(
   return rejectionReason === "session_not_idle"
     ? "scheduled_session_not_idle"
     : "session_cancelled";
+}
+
+/** A system update's prepared source with `events` appended after its own. */
+function withPreparedEvents(
+  source: PrepareSessionSystemUpdateSourceResult | undefined,
+  events: readonly SessionEvent[],
+): PrepareSessionSystemUpdateSourceResult | undefined {
+  if (events.length === 0) return source;
+  return { ...(source ?? {}), events: [...(source?.events ?? []), ...events] };
 }
 
 async function prepareIncidentTelemetrySource(input: {
@@ -3371,24 +3443,24 @@ async function recoverBoundScheduledTaskDispatch(input: {
       : [],
   );
   let session: Awaited<ReturnType<typeof createSession>>;
+  const overlap =
+    !input.run.sessionId && task.runMode === "new_session_per_run" && task.overlapPolicy === "skip"
+      ? await scheduledTaskPreviousRunOverlap(input.db, {
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+          runId: input.run.id,
+        })
+      : null;
   if (input.run.sessionId) {
     session = await requireSession(input.db, task.workspaceId, input.run.sessionId);
     // Preserve the reusable chat's Slack routing.
     if (!generatedSession) assertReusableSessionBindingMatches(session, task);
-  } else if (
-    task.runMode === "new_session_per_run" &&
-    task.overlapPolicy === "skip" &&
-    (await scheduledTaskPreviousRunSessionBusy(input.db, {
-      workspaceId: task.workspaceId,
-      taskId: task.id,
-      runId: input.run.id,
-    }))
-  ) {
+  } else if (overlap) {
     await markScheduledTaskRunSkippedIfQueued(input.db, {
       workspaceId: task.workspaceId,
       runId: input.run.id,
       sessionId: null,
-      error: "scheduled_session_not_idle",
+      error: scheduledOverlapSkipError(overlap),
     });
     return { action: "blocked", reason: "scheduled_run_terminal" };
   } else if (generatedSession) {
@@ -3670,6 +3742,7 @@ async function recoverBoundScheduledTaskDispatch(input: {
         sessionResources: session.resources,
         taskResources: task.agentConfig.resources,
         eventRepositoryIds: recoveredEventRepositoryIds,
+        agentRun: Boolean(task.agentConfig.agentId),
       }) ||
       stableJson(session.tools) !== stableJson(input.acceptedExecution.resolvedTools) ||
       stableJson(session.firstPartyMcpTools) !==
@@ -3759,6 +3832,13 @@ async function recoverBoundScheduledTaskDispatch(input: {
       await publishDurableSessionEvents(input.bus, task.workspaceId, session.id, titleEvents);
     }
   }
+  // A recovered run that continues a chat of the agent attaches the agent's
+  // repositories the chat lacks the way a dispatch does: read now, attached
+  // in the locked transaction that admits the run.
+  const continuedRepositoryResources =
+    !generatedSession && session.agentId === task.agentConfig.agentId
+      ? await continuedAgentChatRepositoryResources(input.db, task)
+      : [];
   const scheduledUpdate = await addSessionSystemUpdateWithSourceMutation(
     input.db,
     {
@@ -3861,10 +3941,28 @@ async function recoverBoundScheduledTaskDispatch(input: {
               acceptedExecution: input.acceptedExecution,
             })
           : undefined;
-        return {
-          ...(incidentSource ?? {}),
-          ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
-        };
+        const repositoryEvents =
+          continuedRepositoryResources.length > 0
+            ? (
+                await attachScheduledEventRepositories(
+                  { db: tx, bus: input.bus },
+                  {
+                    workspaceId: task.workspaceId,
+                    runId: input.run.id,
+                    sessionId,
+                    deferPublication: true,
+                    resources: continuedRepositoryResources,
+                  },
+                )
+              ).events
+            : [];
+        return withPreparedEvents(
+          {
+            ...(incidentSource ?? {}),
+            ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
+          },
+          repositoryEvents,
+        );
       },
     },
   );

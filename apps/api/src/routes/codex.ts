@@ -1,6 +1,10 @@
-import type { CodexRateLimitResetCreditsAccountResult } from "@opengeni/db";
 import type { CodexResetRedemptionRecovery } from "@opengeni/db";
-import { codexOverviewProviderCall, type CodexProviderCall } from "./codex-overview-budget";
+import {
+  joinCodexOverviewRead,
+  readCodexOverviewLive,
+  type CodexOverviewLive,
+  type CodexOverviewSources,
+} from "./codex-overview-reads";
 import { codexCatalogModels, codexConnectOfferedModels } from "./codex-connect-models";
 // Codex (ChatGPT) subscription connect / status / usage routes.
 //
@@ -623,28 +627,39 @@ type CodexRedemptionAccess = {
   canClaimUnownedViaReconnect: boolean;
 };
 
-/** Provider reads for one overview account (shared-core organizations). */
-type CodexOverviewSources = {
-  usage(connectionId: string): Promise<CodexUsagePayload>;
-  details(connectionId: string): Promise<CodexRateLimitResetCreditsAccountResult>;
+/**
+ * Where an overview reads from. `stored` answers from the account's last saved
+ * usage reading and reset count alone, with no provider call: it never waits
+ * on the provider or on any other account. `live` (the default) also reads the
+ * provider now; clients show `stored` at once and replace it when `live` lands.
+ */
+type CodexOverviewSource = "stored" | "live";
+
+function codexOverviewSource(c: Context): CodexOverviewSource {
+  const value = c.req.query("source");
+  if (value === undefined || value === "live") return "live";
+  if (value === "stored") return "stored";
+  throw new HTTPException(400, { message: "source must be stored or live" });
+}
+
+/** A live read that could not run (the workspace route's deadline passed). */
+const CODEX_OVERVIEW_UNREAD: CodexOverviewLive = {
+  usage: { status: "rejected", reason: new Error("Codex overview route deadline reached") },
+  details: { status: "rejected", reason: new Error("Codex overview route deadline reached") },
 };
 
-async function fetchCodexAccountOverview(
-  deps: ApiRouteDeps,
-  workspaceId: string,
+/** One account's overview from its saved state and, when given, its live reads. */
+function codexAccountOverview(
   row: CodexAccountStatus,
   redemptionAccess: CodexRedemptionAccess,
   canRedeem: boolean,
   canResumeRedemption: boolean,
   redemptions: CodexResetRedemptionRecovery[],
-  providerCall: CodexProviderCall,
-  sources: CodexOverviewSources,
+  live: CodexOverviewLive | null,
 ) {
-  const [usageSettled, detailsSettled] = await Promise.allSettled([
-    providerCall(() => sources.usage(row.id)),
-    providerCall(() => sources.details(row.id)),
-  ]);
-  const liveUsage = usageSettled.status === "fulfilled" ? usageSettled.value : null;
+  const usageSettled = live?.usage ?? null;
+  const detailsSettled = live?.details ?? null;
+  const liveUsage = usageSettled?.status === "fulfilled" ? usageSettled.value : null;
   const cached = cachedUsage(row);
   // A live read with no windows (`no-data`, for example a personal account
   // this caller's context can't read live) never hides a saved reading: the
@@ -656,7 +671,7 @@ async function fetchCodexAccountOverview(
   const usageValue = usageFromProvider ? liveUsage : cached;
   const usageSource = usageFromProvider ? "provider" : cached ? "cache" : "none";
   const liveSummary = liveUsage?.rateLimitResetCredits ?? null;
-  const detailsResult = detailsSettled.status === "fulfilled" ? detailsSettled.value : null;
+  const detailsResult = detailsSettled?.status === "fulfilled" ? detailsSettled.value : null;
   const details = detailsResult?.ok ? detailsResult.details : null;
   const availableCount =
     details?.availableCount ?? liveSummary?.availableCount ?? row.resetCreditAvailableCount;
@@ -682,6 +697,9 @@ async function fetchCodexAccountOverview(
           : "detailed";
   } else if (availableCount != null) {
     detailState = "count_only";
+  } else if (!live) {
+    // Saved state only, and no saved count: nothing has been checked here.
+    detailState = "unknown";
   } else if (detailsResult && !detailsResult.ok && detailsResult.reason === "invalid_response") {
     detailState = "unknown";
   } else if (
@@ -707,7 +725,7 @@ async function fetchCodexAccountOverview(
       error:
         liveUsage?.status === "error"
           ? (liveUsage.reason ?? "unavailable")
-          : usageSettled.status === "rejected"
+          : usageSettled?.status === "rejected"
             ? "unavailable"
             : null,
       value: usageValue,
@@ -722,7 +740,7 @@ async function fetchCodexAccountOverview(
       error:
         detailsResult && !detailsResult.ok
           ? detailsResult.reason
-          : detailsSettled.status === "rejected"
+          : detailsSettled?.status === "rejected"
             ? "unavailable"
             : null,
       detailState,
@@ -852,6 +870,7 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
   // the organization's Models page (any workspace use not required).
   app.get("/v1/organizations/:organizationId/codex/accounts/:accountId/overview", async (c) => {
     const organizationId = c.req.param("organizationId");
+    const source = codexOverviewSource(c);
     const human = await requireOrganizationSubscriptionAdministrator(c, deps, organizationId);
     return await coreOrganizationCodexOverview(
       c,
@@ -859,6 +878,7 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
       organizationId,
       human,
       c.req.param("accountId"),
+      source,
     );
   });
 
@@ -1525,14 +1545,16 @@ export function registerCodexRoutes(app: Hono, deps: ApiRouteDeps): void {
     return await coreCodexUsageRefresh(c, deps, grant, workspaceId);
   });
 
-  // Trustworthy live overview: usage and reset details settle independently per
-  // account and one failed subscription cannot sink the batch. Provider calls
-  // are capped at four accounts at a time and never run on a browser interval.
+  // Trustworthy overview: usage and reset details settle independently per
+  // account and one failed subscription cannot sink the batch. `?source=stored`
+  // answers from saved readings without a provider call; the default live read
+  // reads every account at once and never runs on a browser interval.
   app.get("/v1/workspaces/:workspaceId/codex/overview", async (c) => {
     const workspaceId = c.req.param("workspaceId");
+    const source = codexOverviewSource(c);
     const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
 
-    return await coreCodexOverview(c, deps, grant, workspaceId);
+    return await coreCodexOverview(c, deps, grant, workspaceId, source);
   });
 
   // Mint a five-minute HMAC confirmation bound to the actual Better Auth
@@ -1748,6 +1770,7 @@ async function coreOrganizationCodexOverview(
   organizationId: string,
   human: ManagedCookieHuman,
   rawCredentialId: string,
+  source: CodexOverviewSource,
 ) {
   c.header("cache-control", "no-store");
   const target = await organizationRedemptionTarget(deps, {
@@ -1762,6 +1785,49 @@ async function coreOrganizationCodexOverview(
   });
   const row = accounts.find((account) => account.id === credentialId);
   if (!row) throw new HTTPException(404, { message: "codex account not found" });
+  const sources: CodexOverviewSources = {
+    usage: () =>
+      fetchOrganizationCodexUsageForAccount(
+        deps.db,
+        deps.settings,
+        { organizationId, actorSubjectId: human.subjectId, credentialId },
+        deps.codexFetch ?? fetch,
+      ),
+    details: async () => {
+      const provider = target.provider();
+      let token;
+      try {
+        token = await provider.getToken();
+      } catch (error) {
+        return {
+          ok: false as const,
+          status: 0,
+          reason:
+            error instanceof CodexReloginRequired
+              ? ("needs_relogin" as const)
+              : ("network_error" as const),
+        };
+      }
+      return await fetchCodexRateLimitResetCredits(
+        {
+          accessToken: token.accessToken,
+          chatgptAccountId: token.chatgptAccountId,
+          isFedramp: token.isFedramp,
+          clientVersion: CODEX_CLIENT_VERSION,
+        },
+        provider.fetch,
+      );
+    },
+  };
+  // The live read starts now and runs beside the redemption reads below.
+  const reading =
+    source === "stored"
+      ? null
+      : joinCodexOverviewRead(
+          deps,
+          `organization:${organizationId}:${human.subjectId}:${credentialId}`,
+          () => readCodexOverviewLive(sources, credentialId),
+        );
   const browser = isAgentActingAsPerson(c) ? human : await managedCookieHuman(c, deps);
   const browserHuman =
     deps.settings.productAccessMode === "managed" && browser?.subjectId === human.subjectId
@@ -1805,51 +1871,15 @@ async function coreOrganizationCodexOverview(
         : "different_human",
     canClaimUnownedViaReconnect: false,
   };
-  const sources: CodexOverviewSources = {
-    usage: () =>
-      fetchOrganizationCodexUsageForAccount(
-        deps.db,
-        deps.settings,
-        { organizationId, actorSubjectId: human.subjectId, credentialId },
-        deps.codexFetch ?? fetch,
-      ),
-    details: async () => {
-      const provider = target.provider();
-      let token;
-      try {
-        token = await provider.getToken();
-      } catch (error) {
-        return {
-          ok: false as const,
-          status: 0,
-          reason:
-            error instanceof CodexReloginRequired
-              ? ("needs_relogin" as const)
-              : ("network_error" as const),
-        };
-      }
-      return await fetchCodexRateLimitResetCredits(
-        {
-          accessToken: token.accessToken,
-          chatgptAccountId: token.chatgptAccountId,
-          isFedramp: token.isFedramp,
-          clientVersion: CODEX_CLIENT_VERSION,
-        },
-        provider.fetch,
-      );
-    },
-  };
+  const live = reading ? await reading : null;
   return c.json(
-    await fetchCodexAccountOverview(
-      deps,
-      workspaceId ?? organizationId,
+    codexAccountOverview(
       row,
       redemptionAccess,
       canResumeRedemption && row.status === "active",
       canResumeRedemption,
       redemptions,
-      codexOverviewProviderCall(deps, organizationId),
-      sources,
+      live,
     ),
   );
 }
@@ -2199,8 +2229,8 @@ async function coreCodexResetRedeem(
 
 /**
  * The overview on the core: per-account usage and reset details settle
- * independently through the connection seam, with at most four provider
- * calls at a time and the legacy route deadline. Redemption flags follow the
+ * independently through the connection seam, every account at once within
+ * the legacy route deadline. Redemption flags follow the
  * 6.3 authority for the person in their browser or an agent acting as them.
  */
 async function coreCodexOverview(
@@ -2208,6 +2238,7 @@ async function coreCodexOverview(
   deps: ApiRouteDeps,
   grant: Awaited<ReturnType<typeof requireAccessGrant>>,
   workspaceId: string,
+  source: CodexOverviewSource,
 ) {
   const human = await managedHumanOrAgent(c, deps);
   const browserHuman =
@@ -2317,69 +2348,71 @@ async function coreCodexOverview(
         : [],
     };
   };
-  const overview: Record<string, Awaited<ReturnType<typeof fetchCodexAccountOverview>>> = {};
-  const queue = [...accounts];
-  const providerCall = codexOverviewProviderCall(deps, grant.accountId);
+  const overview: Record<string, ReturnType<typeof codexAccountOverview>> = {};
+  const build = (
+    account: CodexAccountStatus,
+    access: Awaited<ReturnType<typeof accessFor>>,
+    live: CodexOverviewLive | null,
+    canRedeem = access.canRedeem,
+  ) =>
+    codexAccountOverview(
+      account,
+      access.redemptionAccess,
+      canRedeem,
+      access.canResumeRedemption,
+      access.redemptions,
+      live,
+    );
+  if (source === "stored") {
+    await Promise.all(
+      accounts.map(async (account) => {
+        overview[account.id] = build(account, await accessFor(account), null);
+      }),
+    );
+    return c.json({ accounts: overview });
+  }
+  // Every account reads at once, each joined with the same caller's read of
+  // it already running here; none waits for another.
   let routeTimedOut = false;
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      if (routeTimedOut) return;
-      const account = queue.shift();
-      if (!account) return;
-      const access = await accessFor(account);
-      overview[account.id] = await fetchCodexAccountOverview(
-        deps,
-        workspaceId,
-        account,
-        access.redemptionAccess,
-        access.canRedeem,
-        access.canResumeRedemption,
-        access.redemptions,
-        providerCall,
-        sources,
-      );
-    }
-  };
-  const workers = Promise.all(
-    Array.from({ length: Math.min(4, Math.max(1, accounts.length)) }, () => worker()),
+  const reads = Promise.all(
+    accounts.map(async (account) => {
+      const [access, live] = await Promise.all([
+        accessFor(account),
+        joinCodexOverviewRead(
+          deps,
+          `workspace:${grant.accountId}:${workspaceId}:${grant.subjectId}:${account.id}`,
+          () => readCodexOverviewLive(sources, account.id),
+        ),
+      ]);
+      if (!routeTimedOut) overview[account.id] = build(account, access, live);
+    }),
   );
   let deadline: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
-    workers,
+    reads,
     new Promise<void>((resolve) => {
       deadline = setTimeout(() => {
         routeTimedOut = true;
-        queue.length = 0;
         resolve();
       }, CODEX_OVERVIEW_ROUTE_TIMEOUT_MS);
     }),
   ]);
   if (deadline) clearTimeout(deadline);
   if (routeTimedOut) {
-    // Unscheduled accounts come from the core's persisted quota only.
-    const unavailableProviderCall: CodexProviderCall = async () => {
-      throw new Error("Codex overview route deadline reached");
-    };
+    // Accounts still reading answer from the core's persisted quota only.
     await Promise.all(
       accounts
         .filter((account) => overview[account.id] == null)
         .map(async (account) => {
-          const access = await accessFor(account);
-          const fallback = await fetchCodexAccountOverview(
-            deps,
-            workspaceId,
+          overview[account.id] ??= build(
             account,
-            access.redemptionAccess,
+            await accessFor(account),
+            CODEX_OVERVIEW_UNREAD,
             false,
-            access.canResumeRedemption,
-            access.redemptions,
-            unavailableProviderCall,
-            sources,
           );
-          overview[account.id] ??= fallback;
         }),
     );
-    void workers.catch(() => undefined);
+    void reads.catch(() => undefined);
   }
   return c.json({ accounts: overview });
 }

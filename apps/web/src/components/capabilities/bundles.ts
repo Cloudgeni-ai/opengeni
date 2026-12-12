@@ -139,6 +139,12 @@ export function importedSkillBundleRow(
   options: {
     canManage: boolean;
     busy: boolean;
+    /**
+     * False where the deployment turned public Skill sources off
+     * (`clientConfig.publicSkillSources`): updating from the source would only
+     * be refused, so the sheet offers Remove alone.
+     */
+    canUpdate?: boolean;
     onUpdate: () => void;
     onRemove: () => void;
   },
@@ -178,7 +184,9 @@ export function importedSkillBundleRow(
         footer: options.canManage
           ? {
               kind: "actions",
-              primary: { label: "Check for update", onClick: options.onUpdate },
+              ...(options.canUpdate === false
+                ? {}
+                : { primary: { label: "Check for update", onClick: options.onUpdate } }),
               secondary: { label: "Remove", onClick: options.onRemove, destructive: true },
               busy: options.busy,
             }

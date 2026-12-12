@@ -28,7 +28,11 @@ export const SITE_DB_ROLE_HEADER = "x-og-site-db-role";
 /** The Site id, sent with every role. */
 export const SITE_DB_SITE_HEADER = "x-og-site-db-site";
 /** On responses: where the request was served, and why a database has not moved yet. */
-export { SITE_DB_LOCATION_HEADER, SITE_DB_RELOCATION_ERROR_HEADER } from "@opengeni/contracts";
+export {
+  SITE_DB_LEGACY_ERASE_HEADER,
+  SITE_DB_LOCATION_HEADER,
+  SITE_DB_RELOCATION_ERROR_HEADER,
+} from "@opengeni/contracts";
 
 /**
  * `primary`: the gateway calling a Site's EU object, which serves the

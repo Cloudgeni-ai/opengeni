@@ -382,6 +382,34 @@ impl Github {
         }
     }
 
+    /// Current assignment count, independent of the last queued message.
+    /// A partial response is not evidence that all jobs finished.
+    pub async fn assigned_jobs(&self, set: u64) -> Result<Option<u32>> {
+        #[derive(serde::Deserialize)]
+        struct Current {
+            id: u64,
+            statistics: Option<Counts>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Counts {
+            #[serde(rename = "totalAssignedJobs")]
+            assigned: Option<u32>,
+        }
+        let current: Current = self
+            .call(
+                Method::GET,
+                &format!("_apis/runtime/runnerscalesets/{set}"),
+                &[],
+                None::<&()>,
+                "scale set statistics",
+            )
+            .await?;
+        if current.id != set {
+            bail!("expected scale set {set}, got {}", current.id);
+        }
+        Ok(current.statistics.and_then(|counts| counts.assigned))
+    }
+
     /// Registers the just-in-time runner `name` in scale set `set`.
     pub async fn jit_config(&self, set: u64, name: &str) -> Result<JitConfig> {
         self.call(

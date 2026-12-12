@@ -26,7 +26,6 @@ import {
 } from "@opengeni/core";
 import {
   appendSessionEvents,
-  enqueueSessionTurn,
   claimSessionWorkForAttempt,
   bindScheduledTaskRunSessionInTransaction,
   createDb,
@@ -52,6 +51,7 @@ import {
   type DbClient,
   type Database,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -2007,7 +2007,7 @@ describe("scheduled task personal MCP authority", () => {
     const [trigger] = await appendSessionEvents(client.db, workspace.workspaceId, session.id, [
       { type: "user.message", payload: { text: "switch model" } },
     ]);
-    const switched = await enqueueSessionTurn(client.db, {
+    const switched = await enqueueSessionTurnForTest(client.db, {
       accountId: workspace.accountId,
       workspaceId: workspace.workspaceId,
       sessionId: session.id,

@@ -296,6 +296,11 @@ function ConnectMachineBody({
   const [allowScreenControl, setAllowScreenControl] = useState(defaultAllowScreenControl);
   const [advanced, setAdvanced] = useState(defaultAllowScreenControl);
   const desktop = useDesktopThisComputer();
+  // A deployment that serves no desktop release (the release lookup is off and
+  // no version is pinned) answers 404 for every download link and the
+  // installer, so the app is not offered there: computers connect with the
+  // command, like servers. Absent on older servers, where the app is available.
+  const desktopDownloads = useAppContext().clientConfig.desktopDownloads !== false;
   const connected = useNewlyConnectedMachine(
     machines,
     machinesLoading,
@@ -370,8 +375,9 @@ function ConnectMachineBody({
       </>
     );
   }
-  if (desktop || !canConnectOwnMachine) {
-    // This computer can't be used here: other machines are what's left.
+  if (desktop || !canConnectOwnMachine || !desktopDownloads) {
+    // This computer can't be used here, or the desktop app can't be
+    // downloaded from this deployment: connecting with a command is what's left.
     return (
       <>
         <DialogHeader>

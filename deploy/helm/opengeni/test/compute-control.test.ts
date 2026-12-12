@@ -739,6 +739,36 @@ describe("computeControl", () => {
     }
   });
 
+  test("lets the group shrink to its target only when asked", async () => {
+    const group = "projects/p/zones/z/instanceGroupManagers/hosts";
+    const values = (shrinkToTarget: unknown) => ({
+      ...enabled,
+      computeControl: {
+        ...enabled.computeControl,
+        gcpGroup: group,
+        scaling: { hostMemoryMib: 26_438, shrinkToTarget },
+      },
+    });
+    const args = async (shrinkToTarget: unknown) =>
+      find(await render(values(shrinkToTarget)), "Deployment", "cc-opengeni-compute-control").spec
+        .template.spec.containers[0].args as string[];
+
+    // Off by default: the arguments are as before.
+    const off = await args(false);
+    expect(off).not.toContain("--scale-shrink-to-target");
+    expect(await args(null)).toEqual(off);
+    const on = await args(true);
+    expect(on.filter((arg) => arg !== "--scale-shrink-to-target")).toEqual(off);
+    expect(on.filter((arg) => arg === "--scale-shrink-to-target")).toHaveLength(1);
+    for (const wrong of ["true", 1, "yes"]) {
+      const refused = await helmTemplate(values(wrong));
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr).toContain(
+        "computeControl.scaling.shrinkToTarget must be true or false",
+      );
+    }
+  });
+
   test("serves its metrics to the scraper only, and passes its hosts' on when asked", async () => {
     const monitoring = {
       namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "observability" } },

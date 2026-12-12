@@ -1616,6 +1616,24 @@ export async function inspectModalSandboxLifecycle(
   }
 }
 
+/**
+ * The exact refusal deleteModalCheckpointSnapshot raises when this
+ * deployment's credential resolves to a different binding than the one the
+ * checkpoint was made under. The checkpoint settle routine (migration 1934)
+ * matches this text, also from binaries that predate the error class, to stop
+ * retrying a checkpoint this deployment cannot delete; keep them identical.
+ */
+export const MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE =
+  "Modal checkpoint deletion refused because the configured credential workspace changed";
+
+/** The configured credential does not own the checkpoint's Modal binding. */
+export class ModalCheckpointBindingFencedError extends Error {
+  constructor() {
+    super(MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE);
+    this.name = "ModalCheckpointBindingFencedError";
+  }
+}
+
 export async function deleteModalCheckpointSnapshot(
   settings: Settings,
   expectedBindingKey: string,
@@ -1631,9 +1649,7 @@ export async function deleteModalCheckpointSnapshot(
     const binding = await modalCheckpointProviderBindingForClient(settings, modal);
     const identity = canonicalModalCheckpointProviderBinding(binding)!;
     if (expectedBindingKey !== identity.key) {
-      throw new Error(
-        "Modal checkpoint deletion refused because the configured credential workspace changed",
-      );
+      throw new ModalCheckpointBindingFencedError();
     }
     try {
       await modal.images.delete(snapshotId);

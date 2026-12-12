@@ -10,26 +10,42 @@ import {
   PR_LANE_DEFINITIONS,
   PR_AUTHORED_UNIT_CAP,
   PR_CLOSURE_SUITE_DISTANCE,
+  PR_DIRECT_TEST_FAN_IN,
+  PR_DIRECT_UNIT_CAP,
+  PR_DIRECT_UNIT_SECONDS,
+  PR_SHARED_SHARD_CAP,
+  PR_SHARED_SHARD_SECONDS,
+  PR_SHARED_TEST_FAN_IN,
   PR_UNIT_FILE_CAP,
   PR_UNIT_MENTION_CAP,
   PR_UNIT_SAMPLE_SECONDS,
   PR_UNIT_SECONDS,
   browserLaneMatrix,
+  changedTestDependents,
+  changedTestFanIn,
+  changedManifestWorkspaces,
   closureSuiteTests,
   deferredAuthoredUnitWarning,
   deferredAuthoredWarning,
   estimatedUnitSeconds,
   isHarnessFile,
   isWorkspaceTestSupport,
+  manifestReachRoots,
+  prSelectionSignals,
+  reactCleanUnitFiles,
+  reactTestReachesChange,
   repositoryHelperImports,
   selectPrBrowserE2e,
   selectPrFastPlan,
+  selectPrSharedTests,
   shardMatrix,
   type PrBrowserE2eContext,
   type PrSelectionSignals,
 } from "./pr-fast-plan";
 import { BROWSER_ACCEPTANCE_TESTS, createImpactPlan } from "./impact";
+import { createFileDependencyGraph } from "./test-dependency-graph";
 import { createWorkspaceGraph } from "./workspace";
+import { reactCleanTestPlan } from "../test-react-clean";
 
 const plan = {
   schemaVersion: 1 as const,
@@ -159,6 +175,154 @@ test("the sample spends an estimated-seconds budget: equal ties go to a touched 
     reason: "ranked-sample-cap",
   });
   expect(budgeted.unitTests[0]).toBe("packages/a/test/zz-plain.test.ts");
+});
+test("a changed module's own few tests run beyond the sample; a hub's stay with it", () => {
+  // #8534: activity-services.ts, which three tests import, and the database
+  // client, which thousands do, both changed. Its own test lost the sample.
+  const hubTests = Array.from(
+    { length: PR_DIRECT_TEST_FAN_IN + 1 },
+    (_, i) => `packages/b/test/hub${i}.test.ts`,
+  );
+  const mixedUnits = Array.from(
+    { length: PR_DIRECT_TEST_FAN_IN },
+    (_, i) => `packages/b/test/mixed${i}.test.ts`,
+  );
+  const graph = {
+    dependencies: new Map<string, ReadonlySet<string>>([
+      ["packages/a/test/own.test.ts", new Set(["packages/a/src/leaf.ts", "packages/a/src/hub.ts"])],
+      ["packages/a/test/changed.test.ts", new Set(["packages/a/src/leaf.ts"])],
+      ...hubTests.map((path) => [path, new Set(["packages/a/src/hub.ts"])] as const),
+      ...mixedUnits.map((path) => [path, new Set(["packages/a/src/mixed.ts"])] as const),
+      // Other tiers and changed tests do not count against a module.
+      ["packages/b/test/mixed.integration.ts", new Set(["packages/a/src/mixed.ts"])],
+      ["test/e2e/mixed.e2e.ts", new Set(["packages/a/src/mixed.ts"])],
+      ["packages/b/test/mixed-added.test.ts", new Set(["packages/a/src/mixed.ts"])],
+      ["packages/b/src/user.ts", new Set(["packages/a/src/leaf.ts"])],
+      ["packages/b/test/far.test.ts", new Set(["packages/b/src/user.ts"])],
+    ]),
+  };
+  const changedFiles = [
+    "packages/a/src/leaf.ts",
+    "packages/a/src/hub.ts",
+    "packages/a/src/mixed.ts",
+    "packages/a/test/changed.test.ts",
+    "packages/b/test/mixed-added.test.ts",
+  ];
+  const unitInventory = [...graph.dependencies.keys()].filter((path) => path.endsWith(".test.ts"));
+  const dependents = changedTestDependents(graph, changedFiles, unitInventory);
+  const fanIn = changedTestFanIn(graph, dependents);
+  // Only unit test files count, not a source file or the PR's own tests.
+  expect(fanIn("packages/a/test/own.test.ts")).toBe(1);
+  expect(fanIn("packages/b/test/hub0.test.ts")).toBe(PR_DIRECT_TEST_FAN_IN + 2);
+  expect(fanIn("packages/b/test/mixed0.test.ts")).toBe(PR_DIRECT_TEST_FAN_IN);
+  expect(fanIn("packages/b/test/far.test.ts")).toBeUndefined();
+  const unitTests = unitInventory.filter((path) => !path.includes("/mixed"));
+  const selected = selectPrFastPlan(
+    { ...plan, mode: "full", changedFiles, unitTests },
+    dirs,
+    () => true,
+    // Every hub test outranks it and one fills the sample.
+    {
+      distance: (path) => (path.endsWith("own.test.ts") ? 9 : path.endsWith("far.test.ts") ? 2 : 1),
+      mention: () => 0,
+      directTestFanIn: fanIn,
+    },
+    () => PR_UNIT_SAMPLE_SECONDS.full,
+  );
+  expect(selected.unitTests.slice(0, 2)).toEqual([
+    "packages/a/test/changed.test.ts",
+    "packages/a/test/own.test.ts",
+  ]);
+  expect(selected.unitTests.filter((path) => path.includes("/hub"))).toHaveLength(1);
+  expect(selected.prAdmissionUnits).toMatchObject({ directCount: 1, directDeferredCount: 0 });
+  // The hub's other direct tests run in the shared-module job (#8591); its
+  // direct tests outside Batch's impacted set (mixed) do not.
+  const shared = selectPrSharedTests(
+    { mode: "full", unitTests },
+    selected.unitTests,
+    { directTestDependents: dependents },
+    () => 1,
+  );
+  expect(shared.unitTests).toEqual(hubTests.filter((path) => !selected.unitTests.includes(path)));
+  expect(shared.unitTests).toHaveLength(PR_DIRECT_TEST_FAN_IN);
+  expect(shared.matrix).toEqual(shardMatrix(1));
+  expect(shared.summary.deferred).toEqual([]);
+  const signals = { directTestDependents: dependents };
+  expect(selectPrSharedTests({ mode: "docs", unitTests }, [], signals).unitTests).toEqual([]);
+  expect(selectPrSharedTests({ mode: "full", unitTests }, [], undefined)).toMatchObject({
+    unitTests: [],
+    matrix: [],
+  });
+  // Without the signal the sample alone decides, as before.
+  const sampleOnly = selectPrFastPlan(
+    { ...plan, mode: "full", changedFiles, unitTests },
+    dirs,
+    () => true,
+    { distance: (path) => (path.endsWith("own.test.ts") ? 9 : 1), mention: () => 0 },
+    () => PR_UNIT_SAMPLE_SECONDS.full,
+  );
+  expect(sampleOnly.unitTests).not.toContain("packages/a/test/own.test.ts");
+  // Past the file cap or the seconds budget the rest go to the sample.
+  const many = Array.from(
+    { length: PR_DIRECT_UNIT_CAP + 3 },
+    (_, i) => `packages/a/test/own${String(i).padStart(2, "0")}.test.ts`,
+  );
+  const direct = (seconds: number) =>
+    selectPrFastPlan(
+      { ...plan, mode: "full", changedFiles, unitTests: many },
+      dirs,
+      () => true,
+      { distance: () => 1, mention: () => 0, directTestFanIn: () => 1 },
+      () => seconds,
+    );
+  const capped = direct(1);
+  expect(capped.prAdmissionUnits).toMatchObject({
+    directCount: PR_DIRECT_UNIT_CAP,
+    directDeferredCount: 3,
+  });
+  expect(capped.unitTests.slice(0, PR_DIRECT_UNIT_CAP)).toEqual(many.slice(0, PR_DIRECT_UNIT_CAP));
+  const slow = direct(PR_DIRECT_UNIT_SECONDS / 4);
+  expect(slow.prAdmissionUnits).toMatchObject({
+    directCount: 4,
+    directDeferredCount: many.length - 4,
+  });
+});
+test("shared-module tests leave mega-hubs to Batch and defer past the shard cap, least shared module first", () => {
+  const tests = (area: string, count: number) =>
+    Array.from(
+      { length: count },
+      (_, i) => `packages/${area}/test/t${String(i).padStart(3, "0")}.test.ts`,
+    );
+  const narrow = tests("narrow", 10);
+  const wide = tests("wide", PR_SHARED_TEST_FAN_IN);
+  const mega = tests("mega", PR_SHARED_TEST_FAN_IN + 1);
+  const signals = {
+    directTestDependents: new Map([
+      ["packages/x/src/wide.ts", wide],
+      ["packages/x/src/mega.ts", mega],
+      ["packages/x/src/narrow.ts", narrow],
+    ]),
+  };
+  const unitTests = [...narrow, ...wide, ...mega];
+  const cheap = selectPrSharedTests({ mode: "full", unitTests }, [], signals, () => 1);
+  expect(cheap.unitTests).toEqual([...narrow, ...wide]);
+  expect(cheap.summary.modules).toEqual([
+    { path: "packages/x/src/narrow.ts", directTests: narrow.length },
+    { path: "packages/x/src/wide.ts", directTests: wide.length },
+  ]);
+  expect(cheap.matrix).toEqual(
+    shardMatrix(Math.ceil((narrow.length + wide.length) / PR_SHARED_SHARD_SECONDS)),
+  );
+  // Twenty slow files fill every shard: the narrow module's first.
+  const slow = selectPrSharedTests(
+    { mode: "full", unitTests },
+    [],
+    signals,
+    () => (PR_SHARED_SHARD_CAP * PR_SHARED_SHARD_SECONDS) / 20,
+  );
+  expect(slow.unitTests).toEqual([...narrow, ...wide.slice(0, 10)]);
+  expect(slow.summary.deferred).toEqual(wide.slice(10));
+  expect(slow.matrix).toEqual(shardMatrix(PR_SHARED_SHARD_CAP));
 });
 test("a unit file's cost follows how the shard runner runs it", () => {
   expect(estimatedUnitSeconds("packages/a/test/x.test.ts", "test('x', () => {});")).toBe(
@@ -757,3 +921,89 @@ test("helper imports resolve for every curated browser acceptance test", () => {
       expect(existsSync(helper)).toBe(true);
   }
 });
+
+test("PR CI's React gate selection covers the files Batch's React gate runs", () => {
+  // The same files, discovered the same way, as scripts/test-react-clean.ts runs.
+  const gate = reactCleanTestPlan(process.cwd());
+  const gateFiles = Object.values(gate)
+    .flat()
+    .flatMap((task) => task.files);
+  expect([...reactCleanUnitFiles()].sort()).toEqual([...gateFiles].sort());
+  expect(gateFiles.length).toBeGreaterThan(0);
+
+  const reach = (reached: readonly string[]) => ({
+    distance: (path: string) => (reached.includes(path) ? 3 : undefined),
+  });
+  const tests = ["packages/react/test/a.test.tsx", "packages/react/src/b.test.ts"];
+  expect(reactTestReachesChange(tests, reach(["packages/react/src/b.test.ts"]))).toBe(true);
+  expect(reactTestReachesChange(tests, reach(["packages/sdk/test/c.test.ts"]))).toBe(false);
+  // A changed manifest reaches the tests that import its package's files.
+  expect(
+    reactTestReachesChange(tests, {
+      distance: () => undefined,
+      manifestDistance: (path) => (path === tests[0] ? 2 : undefined),
+    }),
+  ).toBe(true);
+  // Without graph signals the impact plan alone decides.
+  expect(reactTestReachesChange(tests, undefined)).toBe(false);
+  const workspaces = {
+    byDirectory: new Map([["packages/events", { name: "@opengeni/events" } as never]]),
+  };
+  expect(
+    changedManifestWorkspaces(
+      ["packages/events/package.json", "package.json", "packages/x/package.json", "a/b.ts"],
+      workspaces,
+    ),
+  ).toEqual([{ dir: "packages/events", name: "@opengeni/events" }]);
+  // A manifest change reaches its workspace's files and every source file
+  // importing the package by name, even when the import no longer resolves
+  // (the graph then holds no edge from the importer).
+  const sources: Record<string, string> = {
+    "packages/events/src/index.ts": "export const a = 1;",
+    "packages/react/test/x.test.ts": 'import { a } from "@opengeni/events";',
+    "packages/react/test/sub.test.ts": "import('@opengeni/events/coalesce');",
+    "packages/react/test/other.test.ts": 'import { b } from "@opengeni/events-extra";',
+    "packages/react/README.md": 'Uses "@opengeni/events".',
+  };
+  const files = new Set(Object.keys(sources));
+  const graph = {
+    files,
+    dependencies: new Map(
+      [...files].filter((path) => path.endsWith(".ts")).map((path) => [path, new Set<string>()]),
+    ),
+  };
+  expect(
+    manifestReachRoots(
+      graph,
+      [{ dir: "packages/events", name: "@opengeni/events" }],
+      (path) => sources[path] ?? null,
+    ).sort(),
+  ).toEqual([
+    "packages/events/src/index.ts",
+    "packages/react/test/sub.test.ts",
+    "packages/react/test/x.test.ts",
+  ]);
+  expect(manifestReachRoots(graph, [], (path) => sources[path] ?? null)).toEqual([]);
+});
+
+test("a React test importing an undeclared workspace package reaches its change", () => {
+  // React tests import @opengeni/events, which @opengeni/react does not
+  // declare, so the impact plan selects no React test for an events change;
+  // Batch's React gate still runs them. Its source and its manifest (whose
+  // exports decide what the import loads) both reach them.
+  const context = { graph: createFileDependencyGraph(), workspaces: createWorkspaceGraph() };
+  const signals = (changedFiles: string[]) => {
+    const result = prSelectionSignals(
+      { changedFiles, unitTests: [], e2eTests: [], base: null, head: null },
+      "",
+      context,
+    );
+    expect(result.warning).toBeUndefined();
+    return result.signals;
+  };
+  const react = reactCleanUnitFiles();
+  expect(react).toContain("packages/react/test/timeline-steer-handover-order.test.ts");
+  expect(reactTestReachesChange(react, signals(["packages/events/src/coalesce.ts"]))).toBe(true);
+  expect(reactTestReachesChange(react, signals(["packages/events/package.json"]))).toBe(true);
+  expect(reactTestReachesChange(react, signals(["docs/main-ci.md"]))).toBe(false);
+}, 60_000);

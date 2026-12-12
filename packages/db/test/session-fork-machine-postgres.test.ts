@@ -4,6 +4,12 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
+import { parseSecretReference, type ResolvedSecretValue } from "@opengeni/contracts";
+import {
+  configureSecretRedactionKey,
+  secretRedactionEntriesFor,
+  secretRedactionKeyForWorkspace,
+} from "@opengeni/vaults";
 import {
   acceptOrganizationInvitation,
   claimSessionWorkForAttempt,
@@ -13,7 +19,9 @@ import {
   ensureManagedAccessForUser,
   forkSessionContent,
   getSessionMachineAccess,
+  listSessionSecretRedactions,
   readActiveSandbox,
+  recordSessionSecretRedactions,
   revokeSelfUserResourceGrant,
   setActiveSandbox,
   submitHumanPromptInTransaction,
@@ -276,6 +284,44 @@ describe("a fork runs on its source's machine", () => {
       onTheMachine(f.team.sandboxId),
     );
     await firstMessageIsAdmitted(f, forked.sessionId, f.owner);
+  }, 180_000);
+
+  test("a fork keeps hiding the saved secrets its source resolved", async () => {
+    configureSecretRedactionKey("test-environments-key");
+    try {
+      const f = await fixture();
+      const sourceId = await chatOnMachine(f, f.team.sandboxId);
+      await completedExchange(f, sourceId);
+      const value = {
+        key: "k",
+        reference: parseSecretReference(["{", "{secret:Database/password}}"].join(""))!,
+        source: "opengeni",
+        vaultId: "v",
+        vaultName: "Vault",
+        itemId: "i",
+        itemName: "Database",
+        fieldId: null,
+        fieldName: "password",
+        version: 1,
+        material: { type: "text", value: "fake-fork-password-41c9e0" },
+      } as ResolvedSecretValue;
+      const entries = secretRedactionEntriesFor(secretRedactionKeyForWorkspace(f.workspaceId), [
+        value,
+      ]);
+      const source = { accountId: f.accountId, workspaceId: f.workspaceId, sessionId: sourceId };
+      await recordSessionSecretRedactions(client.db, source, entries);
+      // Another member's private fork, and its replay.
+      const operationKey = `fork-${crypto.randomUUID()}`;
+      const forked = await fork(f, sourceId, f.member, { operationKey });
+      await fork(f, sourceId, f.member, { operationKey });
+      const copied = await listSessionSecretRedactions(client.db, {
+        ...source,
+        sessionId: forked.sessionId,
+      });
+      expect(copied.map((each) => each.mac).sort()).toEqual(entries.map((each) => each.mac).sort());
+    } finally {
+      configureSecretRedactionKey(null);
+    }
   }, 180_000);
 
   test("the owner's fork of a chat on their personal machine stays on it under the same rule as its source", async () => {

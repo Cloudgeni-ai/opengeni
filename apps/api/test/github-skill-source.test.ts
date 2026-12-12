@@ -1,9 +1,61 @@
 import { describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
 
-import { createGitHubSkillSourceClient } from "@opengeni/core";
+import {
+  createGitHubSkillSourceClient,
+  PUBLIC_SKILL_SOURCES_OFF_MESSAGE,
+  PublicSkillSourcesDisabledError,
+  readSkillRepository,
+  resolveSkillImport,
+} from "@opengeni/core";
 
 describe("GitHub Skill source transport", () => {
+  test("turned off, every read refuses and nothing is sent to GitHub or skills.sh", async () => {
+    const requests: string[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      requests.push(String(input instanceof Request ? input.url : input));
+      return Response.json({ sha: "a".repeat(40) });
+    }) as unknown as typeof fetch;
+    try {
+      const off = testSettings({ publicSkillSourcesEnabled: false });
+      const injected = createGitHubSkillSourceClient(off, async (path) => {
+        requests.push(path);
+        return { sha: "a".repeat(40) };
+      });
+      // The injected transport records every request the client would make.
+      // The client with the default transport (undici, which the global
+      // recorder would not see) must refuse the same way, before reaching it.
+      for (const client of [injected, createGitHubSkillSourceClient(off)]) {
+        for (const read of [
+          () => client.resolveCommit("acme", "skills", "main"),
+          () => client.listTree("acme", "skills", "a".repeat(40)),
+          () => client.readBlob("acme", "skills", "b".repeat(40)),
+          () => client.downloadSnapshot!("acme", "skills", "release"),
+        ]) {
+          await expect(read()).rejects.toBeInstanceOf(PublicSkillSourcesDisabledError);
+        }
+        // The flows built on the client refuse the same way: a Skill import
+        // from either source, and a repository sync.
+        for (const url of [
+          "https://github.com/acme/skills/tree/main/release",
+          "https://skills.sh/acme/skills/release",
+        ]) {
+          await expect(resolveSkillImport(url, client)).rejects.toMatchObject({
+            status: 404,
+            message: PUBLIC_SKILL_SOURCES_OFF_MESSAGE,
+          });
+        }
+        await expect(
+          readSkillRepository("https://github.com/acme/skills", client),
+        ).rejects.toBeInstanceOf(PublicSkillSourcesDisabledError);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(requests).toEqual([]);
+  });
+
   test("allows base64 transport for a maximum-size Skill file", async () => {
     const content = "x".repeat(2 * 1024 * 1024);
     const payload = {

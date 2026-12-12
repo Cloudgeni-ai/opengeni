@@ -122,9 +122,11 @@ machine's service account. Machines boot with Shielded VM (secure boot,
 vTPM, integrity monitoring). Guest attributes are on: the host agent
 records each boot there.
 
-Models on Vertex AI through the stack's service account are not supported
-yet: Opengeni has no Google credential source for model providers. Use an
-API key for an OpenAI-compatible endpoint.
+Models on Vertex AI through the stack's own service account are not
+supported yet. Connect Vertex AI in **Models → Connect provider → Google
+Vertex AI** with a key file for a separate service account that has the
+Vertex AI User role; see
+[model providers](../../../docs/model-providers.md#google-vertex-ai).
 
 ## Opengeni on GKE
 

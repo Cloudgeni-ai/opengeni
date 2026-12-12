@@ -460,7 +460,9 @@ test("checkpoint validators cannot be attached to caller-owned tables or validat
         );
       }),
     ).rejects.toMatchObject({ code: "42501" });
-    // Even an erroneously granted EXECUTE cannot turn a fake source into read authority.
+    // Even an erroneously granted EXECUTE cannot turn a fake source into read
+    // authority: the owner trigger refuses a table its owner's rights don't
+    // cover (1968) before the source check runs.
     await expect(
       shared.admin.begin(async (tx) => {
         await tx.unsafe(`GRANT EXECUTE ON FUNCTION opengeni_private.${name}() TO opengeni_app`);
@@ -471,7 +473,10 @@ test("checkpoint validators cannot be attached to caller-owned tables or validat
         );
         await tx`INSERT INTO forged_checkpoint VALUES (${id()})`;
       }),
-    ).rejects.toMatchObject({ code: "42501", message: "invalid checkpoint validator source" });
+    ).rejects.toMatchObject({
+      code: "42501",
+      message: "trigger forged runs only on tables whose owner holds its function's rights",
+    });
   }
 });
 

@@ -12,6 +12,7 @@ import {
 } from "@opengeni/contracts";
 import {
   getScheduledTaskBlockers,
+  getScheduledTaskRunSummaries,
   getScheduledTaskIncludingDeleted,
   getScheduledTaskRevisionAuthoritySubject,
   listPrivateScheduledTaskSummaries,
@@ -202,10 +203,43 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     }
   }
 
+  // Each automation's recent run history, read for the whole page at once.
+  // Like blockers, it decorates a read and never fails it: a failed read is an
+  // explicit null, so clients can tell it from a server without summaries.
+  async function runSummaries(
+    tasks: ScheduledTask[],
+  ): Promise<ReadonlyMap<string, NonNullable<ScheduledTask["runSummary"]>> | null> {
+    const workspaceId = tasks[0]?.workspaceId;
+    if (!workspaceId) return new Map();
+    try {
+      return (await getScheduledTaskRunSummaries(
+        db,
+        workspaceId,
+        tasks.map((task) => task.id),
+      )) as ReadonlyMap<string, NonNullable<ScheduledTask["runSummary"]>>;
+    } catch (error) {
+      deps.observability?.warn("Scheduled task run summaries could not be read", {
+        errorClass: error instanceof Error ? error.name : "ScheduledTaskRunSummaryReadError",
+        origin: "api",
+      });
+      return null;
+    }
+  }
+
   // Event triggers are part of the automation itself, so reading them is not
   // advisory: a read that cannot load them fails rather than hide them.
-  async function withEventsAndBlockers(tasks: ScheduledTask[]): Promise<ScheduledTask[]> {
-    return await withBlockers(await withScheduledTaskEvents(db, tasks));
+  // Run summaries are added unless a list read didn't ask for them.
+  async function withEventsAndBlockers(
+    tasks: ScheduledTask[],
+    options: { runSummaries: boolean } = { runSummaries: true },
+  ): Promise<ScheduledTask[]> {
+    const withEvents = await withScheduledTaskEvents(db, tasks);
+    const [decorated, summaries] = await Promise.all([
+      withBlockers(withEvents),
+      options.runSummaries ? runSummaries(withEvents) : undefined,
+    ]);
+    if (summaries === undefined) return decorated;
+    return decorated.map((task) => ({ ...task, runSummary: summaries?.get(task.id) ?? null }));
   }
 
   // Registered before `/:taskId` so the literal segment is never read as an id.
@@ -305,6 +339,8 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       throw new HTTPException(400, { message: "invalid agentId" });
     }
     const viewer = await scheduledTaskViewerForGrant(db, grant, deps.settings);
+    // Run history costs a read per automation, so only list pages that show it ask.
+    const include = new Set((c.req.query("include") ?? "").split(",").map((part) => part.trim()));
     const tasks = await listScheduledTasks(
       db,
       workspaceId,
@@ -315,9 +351,11 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       agentId !== undefined ? { agentId } : {},
     );
     return c.json(
-      (await withEventsAndBlockers(await withPolicyDrift(authorization, tasks))).map((task) =>
-        scheduledTaskForGrant(task, grant),
-      ),
+      (
+        await withEventsAndBlockers(await withPolicyDrift(authorization, tasks), {
+          runSummaries: include.has("runSummary"),
+        })
+      ).map((task) => scheduledTaskForGrant(task, grant)),
     );
   });
 

@@ -20,7 +20,6 @@ import {
   createSession,
   decodeSubscriptionCoreClaudeQuota,
   encryptEnvironmentValue,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   readSubscriptionCoreTurnIdentity,
   SUBSCRIPTION_CORE_CLAUDE,
@@ -32,6 +31,7 @@ import {
   type SubscriptionCoreProvider,
   type SubscriptionCoreTurnIdentity,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { reconcileCoreCapacityWait } from "../src/activities/subscription-core-codex-waits";
 import { CLAUDE_CORE_WAIT_BINDING } from "../src/activities/subscription-core-claude-waits";
 // The Codex seam resets every provider's probe attempts (one shared limiter).
@@ -254,7 +254,7 @@ async function runningTurn(
     }),
   );
   const turn = await withSessionRlsActorContext({ subjectId: org.ownerSubjectId }, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId: org.accountId,
       workspaceId: org.workspaceId,
       sessionId: session.id,

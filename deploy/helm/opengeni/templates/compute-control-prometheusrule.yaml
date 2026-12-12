@@ -20,6 +20,15 @@ compute_fleet_host_info, which is how every host alert is scoped.
 {{- $agentRestarts := int (default 2 $alerts.agentRestarts) }}
 {{- $refusedWakes := int (default 3 $alerts.refusedWakes) }}
 {{- $createFailures := "no_capacity|unavailable|unknown_outcome|host|internal|init_failed" }}
+{{- /*
+A host's disk: available on its state filesystem, and that plus what it frees
+on its own (idle copies object storage holds, unused templates and images;
+ADR 30). Older hosts report no reclaimable bytes, which count as none.
+*/ -}}
+{{- $diskSize := printf "max by (host_name) (compute_fleet_host_disk_bytes{%s} > 0)" $scope }}
+{{- $diskAvailable := printf "max by (host_name) (compute_fleet_host_disk_available_bytes{%s})" $scope }}
+{{- $diskReclaimable := printf "max by (host_name) (compute_fleet_host_disk_reclaimable_bytes{%s})" $scope }}
+{{- $diskFreeable := printf "(%s + (%s or %s * 0)) / %s" $diskAvailable $diskReclaimable $diskAvailable $diskSize }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -139,20 +148,23 @@ spec:
             user_impact: 'New sandboxes or wakes fail, so some chats cannot run commands.'
             next_step: 'Check whether the host group is at its maximum size, and raise it or the hosts'' size.'
         - alert: OpenGeniComputeHostDiskLow
+          # Fires when available plus reclaimable is under 10%, or when
+          # available alone is under 3%, below the hosts' default 5% reserve
+          # (--disk-reserve-mib): relief is not keeping up, or unbooked writes
+          # eat the reserve. The value is available plus reclaimable.
           expr: |
-            max by (host_name) (compute_fleet_host_disk_available_bytes{ {{- $scope }}})
-            /
-            max by (host_name) (compute_fleet_host_disk_bytes{ {{- $scope }}} > 0)
-            < 0.1
+            {{ $diskFreeable }} < 0.1
+            or
+            {{ $diskFreeable }} and {{ $diskAvailable }} / {{ $diskSize }} < 0.03
           for: 15m
           labels:
             severity: warning
           annotations:
-            summary: 'A compute host has less than 10% of its sandbox filesystem available.'
-            headline: 'Compute host {{ "{{ $labels.host_name }}" }} disk almost full'
-            value: '{{ "{{ $value | humanizePercentage }}" }} available'
-            user_impact: 'Sandbox writes and saves may fail if the state filesystem fills.'
-            next_step: 'Check the host state filesystem and its backing storage; restore physical space without deleting active sandbox data.'
+            summary: 'A compute host has under 10% of its sandbox disk free, counting disk it frees on its own, or under 3% free right now.'
+            headline: 'Compute host {{ "{{ $labels.host_name }}" }} running out of disk'
+            value: '{{ "{{ $value | humanizePercentage }}" }} free, counting disk the host frees on its own'
+            user_impact: 'Sandbox writes and saves may fail if the disk fills before the host frees enough.'
+            next_step: 'Check filesystem available on the compute dashboard. If it is under 3%, check the host''s compute.disk.freed events. If available plus reclaimable is under 10%, check what the host cannot free: awake sandboxes and copies saved only on the host.'
         - alert: OpenGeniComputePointersWaiting
           expr: |
             max(compute_control_pointers_waiting_hosts{ {{- $scope }}}) > 0

@@ -81,7 +81,6 @@ import { createMcpOperationObserverResolver } from "../mcp-operation-observer";
 import { readMcpOperation } from "../mcp-operation-reader";
 import { createOperationReadAttemptToolDefinition } from "./mcp-operation-read-tool";
 import { createToolResultReadAttemptToolDefinition } from "./tool-result-read-tool";
-import { readStoredOrEarlierTurnToolOutput } from "../earlier-turn-tool-output";
 import { buildGitHubRestMcpForTurn } from "../../github-rest-mcp";
 import { materializeConnectorAttachmentsInChannel } from "../connector-attachments";
 import {
@@ -112,9 +111,8 @@ import {
   createWebSearchBilling,
   pendingSessionRepositoryCleanup,
   withoutRemovedRepositories,
-  connectionReconnectDay,
-  connectionsNeedingReconnectFor,
   listConnectionsNeedingReconnect,
+  mcpAccountsNeedingReconnect,
   nangoBackendsFor,
   postConnectionNeedsReauthNotice,
   connectionNeedsReauthNoticeKey,
@@ -122,7 +120,6 @@ import {
   addSessionLink,
   agentToolPermissionSetsForEnforcement,
   serviceConnectionCredentialReferences,
-  type ConnectionNeedingReconnect,
 } from "@opengeni/core";
 import { withFirstPartyTools } from "../goals";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
@@ -160,7 +157,6 @@ import {
 import {
   unavailableMcpConnectorReasonText,
   unavailableMcpOperationalContext,
-  type McpConnectorAccountNeedingReconnect,
   type UnavailableMcpConnector,
 } from "./errors";
 import { runtimeResourcesForTurn } from "./file-resources";
@@ -194,6 +190,7 @@ import { codeSearchToolDefinitions, codeSearchWorkspaceFromChannel } from "./cod
 import { turnWebSearchPlan, webSearchToolDefinitions } from "./web-search";
 import {
   createWorkspaceSkillTools,
+  selectedSkillContentDigest,
   sessionShadowedSkillNames,
   withoutSessionShadowedSkills,
 } from "./skill-tools";
@@ -201,6 +198,7 @@ import { loadConfiguredBundledSkills } from "./skill-selection";
 import { guardSkillFilesystem } from "./skill-transfer";
 import { turnCredentialRestriction } from "./credential-restriction";
 import { attemptSecretResolver, type AttemptVaultAccess } from "./secret-resolver";
+import { attemptSecretOutputRedaction } from "./secret-output-redaction";
 
 /**
  * The largest personal SKILL.md the Skill index reads for showing in full: a
@@ -511,40 +509,6 @@ export function unavailableMcpConnectorsForPolicy(input: {
     connectors: [...connectors.values()],
     omittedCount: Math.max(0, input.droppedCount - input.droppedIds.length),
   };
-}
-
-/**
- * Pair this chat's connection-backed connectors with the accounts of theirs
- * that stopped working. Matched by provider: a connector's address can be a
- * bridge to the same provider rather than the endpoint it was connected for.
- */
-export function mcpAccountsNeedingReconnect(
-  servers: readonly {
-    id: string;
-    name?: string | undefined;
-    connectionRef?: { providerDomain: string } | undefined;
-  }[],
-  inventory: readonly ConnectionNeedingReconnect[],
-): McpConnectorAccountNeedingReconnect[] {
-  const accounts: McpConnectorAccountNeedingReconnect[] = [];
-  const seen = new Set<string>();
-  for (const server of servers) {
-    if (!server.connectionRef) continue;
-    for (const connection of connectionsNeedingReconnectFor(inventory, {
-      providerDomain: server.connectionRef.providerDomain,
-    })) {
-      if (seen.has(connection.connectionId)) continue;
-      seen.add(connection.connectionId);
-      accounts.push({
-        connector: { id: server.id, name: server.name },
-        account: connection.account,
-        ownership: connection.ownership,
-        stoppedWorkingOn: connectionReconnectDay(connection.since),
-        reconnectHere: connection.addedHere,
-      });
-    }
-  }
-  return accounts;
 }
 
 export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
@@ -1128,13 +1092,18 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
               name: entry.title,
               description: entry.description,
               ...(instructions ? { instructions } : {}),
+              version: entry.revisionId,
             };
           }),
-          ...selectedSkills.map((entry) => ({
-            id: entry.id,
-            name: entry.artifact.name,
-            description: entry.artifact.description || entry.artifact.name,
-          })),
+          ...selectedSkills.map((entry) => {
+            const digest = selectedSkillContentDigest(entry.artifact);
+            return {
+              id: entry.id,
+              name: entry.artifact.name,
+              description: entry.artifact.description || entry.artifact.name,
+              ...(digest ? { version: digest } : {}),
+            };
+          }),
         ];
   const skillTools = createWorkspaceSkillTools({
     db,
@@ -1541,10 +1510,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       : [
           ...attemptToolDefinitions,
           createToolResultReadAttemptToolDefinition({
-            read: readStoredOrEarlierTurnToolOutput(toolResultStore.readBytes, db, {
-              workspaceId: input.workspaceId,
-              sessionId: input.sessionId,
-            }),
+            read: toolResultStore.readBytes,
             inlineMaxBytes: toolResultStore.inlineMaxBytes,
           }),
         ];
@@ -1643,9 +1609,13 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       ([key, integration]) => [key, integration.definition] as const,
     ),
   );
+  const secretOutputRedaction = attemptSecretOutputRedaction(eventing, db, input);
   try {
     eventing.preparedTools = await waitForTurnOperation(
       runtime.prepareTools(githubRestMcp.settings, githubRestMcp.tools, {
+        // A connect still running when the turn is cancelled is counted and
+        // logged as cancelled, never as a failing server.
+        ...(cancellationSignal ? { cancellationSignal } : {}),
         ...(credentialRestriction ? { credentialRestriction } : {}),
         inputWaitReplyGuard: async (request) =>
           (await eventing.inputWaitReplyGuard?.(request)) ?? null,
@@ -1669,19 +1639,22 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         attemptId: input.attemptId,
         executionGeneration: attempt.executionGeneration,
         subjectId: "worker:first-party-mcp",
-        secretResolver: attemptSecretResolver({
-          db,
-          bus,
-          settings: githubRestMcp.settings,
-          agentConfig: session.agent,
-          vaultAccess: deps.vaultAccess,
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: turn.id,
-          attemptId: input.attemptId,
-          executionGeneration: attempt.executionGeneration,
-        }),
+        secretResolver: secretOutputRedaction.wrapResolver(
+          attemptSecretResolver({
+            db,
+            bus,
+            settings: githubRestMcp.settings,
+            agentConfig: session.agent,
+            vaultAccess: deps.vaultAccess,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: turn.id,
+            attemptId: input.attemptId,
+            executionGeneration: attempt.executionGeneration,
+          }),
+        ),
+        toolOutputSecretRedaction: secretOutputRedaction,
         subjectLabel: "Opengeni worker",
         ...(credentialSubjectId ? { credentialSubjectId } : {}),
         initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
@@ -1869,6 +1842,12 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       tools.inputWaitYield,
       // Nobody answers an approval here: a call that needs one is refused.
       unattended,
+      // The timeline's copy hides saved secret values; the program reads the real result.
+      async (output, operation) =>
+        await secretOutputRedaction.redact(output, {
+          toolName: operation.identity.toolName,
+          input: operation.arguments,
+        }),
     );
     eventing.codemodeDispatcher.start();
   };

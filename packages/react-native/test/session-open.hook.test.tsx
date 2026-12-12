@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Session, SessionEvent, SessionQueueSnapshot } from "@opengeni/sdk";
 import { OpenGeniProvider } from "../../react/src/provider";
 import { retainSharedQueries } from "../../react/src/hooks/shared-query";
@@ -335,6 +335,57 @@ describe("opening a conversation in the native session screen", () => {
     expect(repaired.getQueue).toBe(1);
     expect(repaired.listHumanInputRequests).toBe(1);
     expect(repaired.getSessionLineage).toBe(1);
+  });
+});
+
+describe("reading a conversation in the native session screen", () => {
+  test("only what the reader has seen is acknowledged; a reply that arrives off screen stays unread", async () => {
+    const backend = server(8);
+    const acknowledged: unknown[] = [];
+    Object.assign(backend.client, {
+      getSession: async () => ({ ...SESSION, unread: true }),
+      updateSessionAttention: async (
+        _workspaceId: string,
+        _sessionId: string,
+        request: unknown,
+      ) => {
+        acknowledged.push(request);
+        return {};
+      },
+    });
+    let setSeen: (value: number | null) => void = () => undefined;
+    function Probe() {
+      const [seen, set] = useState<number | null>(null);
+      setSeen = set;
+      useOpenGeniNativeSession({
+        client: backend.client,
+        workspaceId: WORKSPACE_ID,
+        sessionId: SESSION_ID,
+        readThrough: seen,
+      });
+      return null;
+    }
+    const mounted = mountWithRealScheduling(
+      <OpenGeniReactNativeProvider adapters={nativeAdapters}>
+        <Probe />
+      </OpenGeniReactNativeProvider>,
+    );
+    try {
+      await settle();
+      // Nothing shown yet (or the screen covered): nothing is acknowledged.
+      expect(acknowledged).toEqual([]);
+      // Shown through the question before the reply (5 is the answer, 7 its
+      // turn's end): the reply stays unread, so its push can still go.
+      setSeen(4);
+      await settle(50);
+      expect(acknowledged).toEqual([{ unread: false, acknowledgedThroughSequence: 4 }]);
+      setSeen(8);
+      await settle(50);
+      expect(acknowledged.at(-1)).toEqual({ unread: false, acknowledgedThroughSequence: 8 });
+    } finally {
+      await mounted.unmount();
+      await settle(10);
+    }
   });
 });
 

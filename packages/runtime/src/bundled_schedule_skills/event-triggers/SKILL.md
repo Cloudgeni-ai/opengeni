@@ -27,8 +27,9 @@ after its instructions.
 ## Add a webhook source
 
 `event_sources_create_webhook` adds any app that sends JSON webhooks. Pass
-`preset` for `linear`, `sentry` or `tailscale`. For any other app, read its
-webhook docs and write `format`:
+`preset` for `linear`, `sentry`, `tailscale` or `azure-monitor` (Azure Monitor
+alerts; see below). For any other app, read its webhook docs and write
+`format`:
 
 - `signature`, how the app proves a delivery is its own:
   - `{ "scheme": "standard_webhooks" }`: `webhook-id`, `webhook-timestamp` and
@@ -73,6 +74,20 @@ delivery was accepted and why not, and `eventTypes` shows the types it has
 seen. Fix the format with `event_sources_update` until deliveries are
 accepted. Apps that send form bodies, or that need a challenge answered when
 the URL is registered, can't be added this way.
+
+The `azure-monitor` preset reads Azure Monitor alerts in the common alert
+schema. An action group can't sign, so it is a `url_token` source: save a
+secret as above, then `registerUrl`, with `<secret>` replaced the same way,
+goes into the alert rule's action group as a Webhook action (not Secure
+webhook) with **Enable the common alert schema** turned on. Without Azure
+access, ask the user to add it and say which saved secret belongs in the URL.
+Event types are `Fired` and `Resolved`; trigger on `Fired` unless the user
+also wants resolutions. The whole alert is the event's data, so conditions
+read it under `data.data`, such as `data.data.essentials.severity` (`Sev0`
+most severe to `Sev4`), and `data.data.essentials.alertTargetIDs` holds the
+affected resources' Azure IDs. Azure doesn't retry a refused call and then
+stops calling the URL for 15 minutes, so check the source's delivery log
+after the action group's Test.
 
 ## Wake this chat
 

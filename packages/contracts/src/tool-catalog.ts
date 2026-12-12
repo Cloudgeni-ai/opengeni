@@ -263,12 +263,14 @@ export const FIRST_PARTY_MCP_MODEL_CALL_ID_META_KEY = "opengeniModelCallId";
 export const TOOL_DISCOVERY_CARD_META_KEY = "opengeni/toolDiscoveryCard";
 
 /**
- * Result `_meta` key a first-party tool sets on an error result when it
- * refused the caller's arguments before doing any work (a schema mismatch, a
- * bad combination of fields, an unknown ID). The caller made the mistake, not
- * the tool, so the call is recorded as `rejected` rather than as a tool
- * failure. Only the first-party server is trusted to set it; the model never
- * sees `_meta`.
+ * Result `_meta` key a tool sets on an error result when it refused the call
+ * as designed and did nothing: the caller's arguments were invalid (a schema
+ * mismatch, a bad combination of fields, an unknown ID), or the current state
+ * does not allow the call (the session already has an active goal, the
+ * recipient turned notices off, the caller's turn was replaced). The tool
+ * worked, so the call is recorded as `rejected` rather than as a tool failure.
+ * The worker removes it from first-party results; the model never sees
+ * `_meta`. The key keeps its original name so every worker version reads it.
  */
 export const FIRST_PARTY_TOOL_ARGUMENT_REJECTED_META_KEY = "opengeni/argumentRejected";
 

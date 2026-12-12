@@ -10,8 +10,10 @@ import {
   eventTriggersEnabled,
   pumpDueEventSourceFeeds,
   pumpDueMcpEventSubscriptions,
+  reconcileGitHubWebhookDeliveries,
   runEventSourceFeedStep,
   type EventSourceFeedPumpDeps,
+  type GitHubWebhookReconcilerDeps,
   type McpEventSubscriptionPumpDeps,
 } from "@opengeni/core";
 import {
@@ -241,6 +243,33 @@ function startLoop(
     clearInterval(timer);
     await running;
   };
+}
+
+/**
+ * Asks GitHub again for the App's webhook deliveries that failed (see
+ * reconcileGitHubWebhookDeliveries). Every replica looks each `tickMs`; the
+ * database lets one pass run per interval across them.
+ */
+export function startGitHubWebhookReconcilerPump(
+  deps: GitHubWebhookReconcilerDeps,
+  tickMs = 60_000,
+): () => Promise<void> {
+  return startLoop(
+    async () => {
+      const result = await reconcileGitHubWebhookDeliveries(deps);
+      if (result.ran && result.redelivered > 0) {
+        deps.observability?.warn("Asked GitHub to redeliver failed webhook deliveries", {
+          redelivered: result.redelivered,
+          unsettled: result.unsettled,
+        });
+      }
+    },
+    tickMs,
+    (error) =>
+      deps.observability?.error("GitHub webhook reconciler pass failed; it will retry", {
+        error: errorMessage(error),
+      }),
+  );
 }
 
 /**

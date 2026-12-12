@@ -8,7 +8,6 @@ const {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   enqueueSessionWorkflowWakeInTransaction,
   ensureManagedAccessForUser,
   mutateSessionControlInTransaction,
@@ -21,6 +20,7 @@ const {
   withWorkspaceSessionActivityRls,
   withWorkspaceSubjectSessionActivityRls,
 } = await import("../src");
+const { enqueueSessionTurnForTest } = await import("../src/session-turn-fixtures");
 import { rawRows } from "../src/database";
 const { wakeSubscriptionCoreCapacityWaiters } = await import("../src/subscription-core/waiters");
 
@@ -72,7 +72,7 @@ async function fixture(candidateProviders?: string[]) {
     }),
   );
   const turn = await withSessionRlsActorContext({ subjectId }, () =>
-    enqueueSessionTurn(client.db, {
+    enqueueSessionTurnForTest(client.db, {
       accountId,
       workspaceId,
       sessionId: session.id,

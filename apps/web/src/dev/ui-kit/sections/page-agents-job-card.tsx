@@ -224,11 +224,25 @@ function agent(patch: Partial<Agent>): Agent {
   } as Agent;
 }
 
+const kitRepository = (index: number, fullName: string, enabled?: boolean) => ({
+  fullName,
+  githubRepositoryId: 1000 + index,
+  githubInstallationId: 77,
+  defaultBranch: "main",
+  ...(enabled === undefined ? {} : { enabled }),
+});
+
 const REVIEWER = agent({
   id: "22222222-2222-4222-8222-000000000001",
   name: "PR reviewer",
   description: "Reviews pull requests when they open and posts one clear review.",
   templateKey: "pr-reviewer",
+  // Three repositories, one of them off.
+  repositories: [
+    kitRepository(0, "platform/api"),
+    kitRepository(1, "platform/web"),
+    kitRepository(2, "platform/docs", false),
+  ],
 });
 const ANALYST = agent({
   id: "22222222-2222-4222-8222-000000000002",
@@ -303,6 +317,7 @@ const TASKS = [
   task({
     id: "44444444-4444-4444-8444-000000000002",
     name: "PR reviewer: Every Monday",
+    status: "paused",
     ownerSubjectId: "kit-ada",
     schedule: {
       type: "calendar",
@@ -419,7 +434,13 @@ const EVENT_TYPES = ["opened", "ready_for_review", "closed"].map((action) => ({
   unavailableReasonDetail: null,
 }));
 
-const REPOSITORIES = ["platform/api", "platform/web"].map((fullName, index) => ({
+const REPOSITORIES = [
+  "platform/api",
+  "platform/web",
+  "platform/docs",
+  "platform/mobile",
+  "platform/infra",
+].map((fullName, index) => ({
   id: 1000 + index,
   fullName,
   name: fullName.split("/")[1],
@@ -431,10 +452,48 @@ const REPOSITORIES = ["platform/api", "platform/web"].map((fullName, index) => (
 }));
 
 function fixtureClient() {
-  const tasks = [...TASKS];
+  let tasks = [...TASKS];
+  // Saves apply in memory, so switches, Remove and Add work on the page.
+  const agents = new Map(AGENTS.map((entry) => [entry.id, entry]));
+  const setStatus = (id: string, status: string) => {
+    tasks = tasks.map((entry) => (entry.id === id ? { ...entry, status } : entry));
+    return tasks.find((entry) => entry.id === id);
+  };
   const client = {
-    listAgents: async () => AGENTS,
-    getAgent: async (_workspaceId: string, id: string) => AGENTS.find((entry) => entry.id === id),
+    listAgents: async () => [...agents.values()],
+    getAgent: async (_workspaceId: string, id: string) => agents.get(id),
+    updateAgent: async (
+      _workspaceId: string,
+      id: string,
+      request: { repositories?: Record<string, unknown>[] } & Record<string, unknown>,
+    ) => {
+      const current = agents.get(id)!;
+      const { expectedVersion: _version, repositories, ...rest } = request;
+      const next = {
+        ...current,
+        ...rest,
+        ...(repositories
+          ? {
+              repositories: repositories.map((entry) => ({
+                ...entry,
+                fullName:
+                  REPOSITORIES.find((repo) => repo.id === entry.githubRepositoryId)?.fullName ??
+                  entry.fullName,
+                defaultBranch: "main",
+              })),
+            }
+          : {}),
+        version: current.version + 1,
+      } as Agent;
+      agents.set(id, next);
+      return next;
+    },
+    pauseScheduledTask: async (_workspaceId: string, id: string) => setStatus(id, "paused"),
+    resumeScheduledTask: async (_workspaceId: string, id: string) => setStatus(id, "active"),
+    deleteScheduledTask: async (_workspaceId: string, id: string) => {
+      tasks = tasks.filter((entry) => entry.id !== id);
+      return { deleted: true };
+    },
     listAgentTemplates: async () => TEMPLATES,
     getAgentReadiness: async (_workspaceId: string, id: string) =>
       id === ANALYST.id ? ANALYST_READINESS : GITHUB_READY,
@@ -526,7 +585,12 @@ function Provider({ children }: { children: ReactNode }) {
           {
             workspaceId: WORKSPACE_ID,
             subjectId: "kit-person",
-            permissions: ["sessions:read", "sessions:create", "scheduled_tasks:manage"],
+            permissions: [
+              "sessions:read",
+              "sessions:create",
+              "scheduled_tasks:manage",
+              "github:use",
+            ],
           },
         ],
         accountGrants: [],

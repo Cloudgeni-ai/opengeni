@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { SandboxBackend } from "@opengeni/contracts";
 import { collectDefaultMetrics, Registry } from "prom-client";
 import {
+  BUN_UNMEASURED_DEFAULT_METRICS,
   createObservability,
-  dropFullHeapWalkMetrics,
+  dropBunUnsuitableDefaultMetrics,
   FULL_HEAP_WALK_DEFAULT_METRICS,
   interactionAuthMetricObserver,
   interactionInterventionMetricObserver,
@@ -66,6 +67,29 @@ describe("observability", () => {
     }
   });
 
+  test("a scrape on Bun publishes no handle, request, resource or heap-total constant", async () => {
+    // Live handles of every kind the Node gauges would count.
+    const timer = setInterval(() => {}, 60_000);
+    const server = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+    try {
+      const obs = createObservability(settings, { component: "worker", now: () => 1 });
+      const metrics = (await obs.prometheusMetrics()).split("\n");
+      expect(metrics.some((line) => line.startsWith("opengeni_nodejs_heap_size_used_bytes"))).toBe(
+        true,
+      );
+      for (const name of BUN_UNMEASURED_DEFAULT_METRICS) {
+        expect(
+          metrics.filter(
+            (line) => line.startsWith(`opengeni_${name}{`) || line.startsWith(`opengeni_${name} `),
+          ),
+        ).toEqual([]);
+      }
+    } finally {
+      clearInterval(timer);
+      server.stop(true);
+    }
+  });
+
   test("fast errors cannot hide slow successful HTTP requests", async () => {
     const obs = createObservability(settings, { component: "api" });
     const request = { method: "GET", route: "/v1/workspaces/:workspaceId/sessions/:id" };
@@ -111,10 +135,38 @@ describe("observability", () => {
   test("per-space heap statistics are kept on a runtime where they are cheap", () => {
     const registry = new Registry();
     collectDefaultMetrics({ register: registry, prefix: "x_" });
-    dropFullHeapWalkMetrics(registry, "x_", {});
+    dropBunUnsuitableDefaultMetrics(registry, "x_", {});
     expect(registry.getSingleMetric("x_nodejs_heap_space_size_used_bytes")).toBeDefined();
-    dropFullHeapWalkMetrics(registry, "x_", { bun: "1.3.0" });
+    expect(registry.getSingleMetric("x_nodejs_active_handles_total")).toBeDefined();
+    dropBunUnsuitableDefaultMetrics(registry, "x_", { bun: "1.3.0" });
     expect(registry.getSingleMetric("x_nodejs_heap_space_size_used_bytes")).toBeUndefined();
+    expect(registry.getSingleMetric("x_nodejs_active_handles_total")).toBeUndefined();
+    expect(registry.getSingleMetric("x_nodejs_heap_size_total_bytes")).toBeUndefined();
+  });
+
+  test("a Bun scrape reports the real heap used and external memory, not 0", async () => {
+    // prom-client sets both from the heap-total gauge's collect, which is
+    // dropped on Bun; they must still be measured at every scrape.
+    const sample = (metrics: string, name: string) => {
+      const lines = metrics
+        .split("\n")
+        .filter((line) => line.startsWith(`${name}{`) || line.startsWith(`${name} `));
+      expect(lines, name).toHaveLength(1);
+      return Number(lines[0]!.split(" ").at(-1));
+    };
+    const registry = new Registry();
+    collectDefaultMetrics({ register: registry, prefix: "x_" });
+    dropBunUnsuitableDefaultMetrics(registry, "x_", { bun: "1.3.0" });
+    const direct = await registry.metrics();
+    expect(sample(direct, "x_nodejs_heap_size_used_bytes")).toBeGreaterThan(1024 * 1024);
+    expect(sample(direct, "x_nodejs_external_memory_bytes")).toBeGreaterThan(0);
+    expect(direct).toContain("# HELP x_nodejs_heap_size_used_bytes Process heap size used");
+    expect(direct).toContain("# HELP x_nodejs_external_memory_bytes Node.js external memory");
+
+    const obs = createObservability(settings, { component: "worker", now: () => 1 });
+    const scraped = await obs.prometheusMetrics();
+    expect(sample(scraped, "opengeni_nodejs_heap_size_used_bytes")).toBeGreaterThan(1024 * 1024);
+    expect(sample(scraped, "opengeni_nodejs_external_memory_bytes")).toBeGreaterThan(0);
   });
 
   test("records identity-free Insights timing with an exact two-second target bucket", async () => {

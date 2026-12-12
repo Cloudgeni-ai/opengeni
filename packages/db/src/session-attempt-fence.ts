@@ -45,7 +45,12 @@ type TurnAttemptWriteFenceInput = {
   turnId: string;
   executionGeneration: number;
   attemptId: string;
-  sessionLock?: "no_key_update" | "key_share";
+  /**
+   * `share` is the read-only admission form; use it through
+   * `lockTurnAttemptAdmissionFenceTx`, never on a path that writes a session
+   * event or the session, cursor, turn or attempt rows.
+   */
+  sessionLock?: "no_key_update" | "key_share" | "share";
   rowProjection?: "full" | "event";
 };
 
@@ -72,11 +77,12 @@ export async function lockTurnAttemptWriteFenceTx(
   tx: Database,
   input: TurnAttemptWriteFenceInput,
 ): Promise<TurnAttemptEventFenceResult> {
+  const sessionLock = input.sessionLock ?? "no_key_update";
   const locks = await lockSessionEventWriteRows(tx, {
     workspaceId: input.workspaceId,
     controlLock: "share",
     rowProjection: input.rowProjection ?? "full",
-    sessionLock: input.sessionLock ?? "no_key_update",
+    sessionLock,
     sessionIds: [input.sessionId],
     turnIds: [input.turnId],
     attemptIds: [input.attemptId],
@@ -95,9 +101,8 @@ export async function lockTurnAttemptWriteFenceTx(
     input.sessionId,
     {
       workspaceControl: locks.control ?? undefined,
-      ...((input.sessionLock ?? "no_key_update") === "no_key_update"
-        ? { lockedSession: session }
-        : {}),
+      // FOR SHARE pins the row as firmly as NO KEY UPDATE for this check.
+      ...(sessionLock !== "key_share" ? { lockedSession: session } : {}),
     },
   );
   if (effectiveControl.state === "paused") {
@@ -163,4 +168,26 @@ export async function lockTurnAttemptWriteFenceTx(
     return { allowed: false, reason: "turn_terminal", ...base };
   }
   return { allowed: true, workspace, session, turn, attempt };
+}
+
+/**
+ * The read-only admission form of the turn-attempt fence, for transactions
+ * that write neither a session event nor the session, cursor, turn or attempt
+ * rows (Codemode submit, claim and execution start). It applies the same
+ * checks under FOR SHARE on the session, turn and attempt rows and takes no
+ * event-cursor lock. Every writer that could change what the checks read
+ * (pause, turn end, attempt change, authority change) still waits for it, but
+ * concurrent admissions of one session run in parallel instead of queueing on
+ * the session row and cursor, which also kept event appends of that session
+ * waiting behind the whole queue.
+ */
+export async function lockTurnAttemptAdmissionFenceTx(
+  tx: Database,
+  input: Omit<TurnAttemptWriteFenceInput, "sessionLock" | "rowProjection">,
+): Promise<TurnAttemptFenceResult> {
+  return await lockTurnAttemptWriteFenceTx(tx, {
+    ...input,
+    sessionLock: "share",
+    rowProjection: "full",
+  });
 }

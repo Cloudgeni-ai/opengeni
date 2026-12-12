@@ -311,6 +311,17 @@ struct Serve {
     /// it; 0 never shrinks the group.
     #[arg(long, default_value_t = 1800)]
     scale_shrink_after_s: u64,
+    /// Shrink the group as soon as the hosts left once one has drained
+    /// would keep the spare the other --scale-* flags ask for, after
+    /// budgeting one more sandbox of the largest size per host left, so
+    /// that it can reach --scale-min, even one host. That margin is the
+    /// group's, not room kept on each host. Without it, the group shrinks
+    /// only with a whole new host's worth spare beyond that, which two
+    /// hosts no larger than a new one never have while any spare is kept
+    /// (--scale-min=2 keeps two hosts whatever their sizes). Growing and
+    /// --scale-shrink-after-s are the same either way.
+    #[arg(long)]
+    scale_shrink_to_target: bool,
     /// Seconds a host the leader drains may take to empty before it is
     /// taken back.
     #[arg(long, default_value_t = 21_600)]
@@ -580,15 +591,7 @@ impl Serve {
         );
         Ok(Some(Scaling {
             group: Arc::new(GcpGroup::with_tokens(path, &self.gcp_api, tokens)?),
-            policy: ScalePolicy {
-                spare_per_mille: self.scale_spare_per_mille,
-                spare_largest: self.scale_spare_largest,
-                largest_mib: self.scale_largest_mib,
-                largest_cpu_millis: self.scale_largest_cpu_millis,
-                host_memory_mib: self.scale_host_memory_mib,
-                min_hosts: self.scale_min,
-                max_hosts: self.scale_max,
-            },
+            policy: self.scale_policy(),
             every: Duration::from_secs(self.scale_every_s),
             boot_within: Duration::from_secs(self.scale_boot_within_s),
             shrinking: Shrinking::from_seconds(
@@ -598,6 +601,21 @@ impl Serve {
                 self.scale_rotate_after_s,
             ),
         }))
+    }
+
+    /// What the group keeps spare and how far it may grow, by the
+    /// `--scale-*` flags.
+    fn scale_policy(&self) -> ScalePolicy {
+        ScalePolicy {
+            spare_per_mille: self.scale_spare_per_mille,
+            spare_largest: self.scale_spare_largest,
+            largest_mib: self.scale_largest_mib,
+            largest_cpu_millis: self.scale_largest_cpu_millis,
+            host_memory_mib: self.scale_host_memory_mib,
+            min_hosts: self.scale_min,
+            max_hosts: self.scale_max,
+            shrink_to_target: self.scale_shrink_to_target,
+        }
     }
 
     /// Where the group's tokens come from: the key file, if one is named.

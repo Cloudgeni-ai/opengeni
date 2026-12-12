@@ -1201,6 +1201,7 @@ export async function workspaceMcpServerLogo(
     serverInfo,
     endpointUrl: item.endpointUrl,
     objectStorage: input.mcpServerLogoStorage,
+    remoteFetchEnabled: input.settings.remoteImageFetchEnabled !== false,
     fetch: (url, init) =>
       pinnedFetch(url, init, input.settings, {
         label: "MCP server icon",
@@ -2437,9 +2438,18 @@ export function settingsWithMcpCapabilityServers(
 export async function discoverMcpRegistryCapabilities(input: {
   query?: string;
   limit?: number;
+  /**
+   * False when the deployment turned public registry search off
+   * (OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false): the search finds nothing
+   * and the registry is never contacted.
+   */
+  enabled?: boolean;
   fetchImpl?: McpRegistryFetch;
   timeoutMs?: number;
 }): Promise<CapabilityCatalogItem[]> {
+  if (input.enabled === false) {
+    return [];
+  }
   const query = (input.query ?? "").trim().toLowerCase();
   const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 50)));
   const items: CapabilityCatalogItem[] = [];

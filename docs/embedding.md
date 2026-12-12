@@ -188,6 +188,7 @@ A preset decides which features show and single keys switch them:
 | `starters`: Opengeni's suggested first tasks under the new-chat composer | on | on | off |
 | `shareLinks`: Share in the chat header, a read-only link anyone holding it can open | on | on | off |
 | `addCredits`: the new-chat page's "Add credits" button for people who manage billing (card billing only); the credits notice still shows when a model's credits run out | on | off | on |
+| `workbench`: the calm chat header (Share, panel and "…"; model, machine and Find in "…"; no status), the panel opening one tool at a time from a short list (with the chat's Details), and chats side by side on wide screens | on | on | off |
 
 Everything else (model and effort, capabilities, repositories, runs on,
 secrets, usage limit, approvals and questions, goals, attachments, voice, find

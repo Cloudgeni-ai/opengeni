@@ -153,8 +153,8 @@ Run these on the VM, as a user that can use `sudo`.
 
    Open `https://opengeni.example.com`, choose **Sign up**, and create your
    account with an address from `OPENGENI_ALLOWED_USER_EMAILS` and the setup
-   code. Later accounts don't need it. When asked what you do, choose
-   **Software engineer**: the other choice hides the settings this guide uses
+   code. Later accounts don't need it. When asked how you will use Opengeni, choose
+   **For engineering**: the other choice hides the settings this guide uses
    (turn **Simplified interface** off under **Settings → Preferences** to get
    them back).
 
@@ -258,6 +258,10 @@ aws ec2 modify-instance-metadata-options --instance-id <instance id> \
 ```
 
 On EKS, use IRSA or EKS Pod Identity as in [Amazon Bedrock](amazon-bedrock.md).
+With IRSA the chart gives the pod role one stable STS session name (the
+release's full name; `config.AWS_ROLE_SESSION_NAME` changes it). To see each
+person's Bedrock costs in AWS billing, see
+[per-user cost attribution](amazon-bedrock.md#per-user-cost-attribution).
 
 More providers (Azure OpenAI, OpenRouter, your own OpenAI-compatible server):
 [model providers](model-providers.md).
@@ -310,6 +314,12 @@ until you request production access in the SES console. Optional:
 `OPENGENI_SES_CONFIGURATION_SET` for bounce and delivery tracking (add its
 ARN to the policy's resources), and `OPENGENI_SES_ENDPOINT_URL` for a VPC
 endpoint.
+
+**Your own SMTP relay.** Set `OPENGENI_MANAGED_EMAIL_DELIVERY: smtp`,
+`OPENGENI_SMTP_HOST` and `OPENGENI_EMAIL_FROM` in `config`, and add
+`OPENGENI_SMTP_PASSWORD` (when the relay needs one) to the Secret. See
+[Email delivery over SMTP](deployment.md#email-delivery-over-smtp) for the TLS
+and port settings.
 
 **Resend.** Set `OPENGENI_MANAGED_EMAIL_DELIVERY: resend` and
 `OPENGENI_EMAIL_FROM` (a sender on a domain verified in Resend) and

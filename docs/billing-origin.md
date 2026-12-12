@@ -73,7 +73,8 @@ Opengeni's own apps call this endpoint with a person's sign-in.
   it, or pasted one with `PATCH`. A custom webhook's `format`, which says how
   deliveries are verified and read, counts the same: an API caller creating
   or changing it marks the source, and so does an API caller creating a
-  Linear, Sentry or Tailscale preset source before its secret is pasted. The
+  Linear, Sentry, Tailscale or Azure Monitor preset source before its secret
+  is pasted. The
   agent tools `event_sources_create_webhook` and `event_sources_update` resolve
   the caller's origin like the routes: an outside agent, or one in an API
   chat, marks the source; an agent in a chat started in the app doesn't. Every

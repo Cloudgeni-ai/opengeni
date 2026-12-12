@@ -27,7 +27,30 @@ export type EventSourceFeedRecord = {
   failingSince: Date | null;
   lastError: string | null;
   lastSuccessAt: Date | null;
+  /**
+   * Counted up by every claim (migration 1909). A read records events,
+   * advances the cursor and finishes only while its claim is the latest.
+   */
+  claimGeneration: number;
 };
+
+/**
+ * The read's claim is no longer the latest: its lease ran out and another
+ * pump claimed the feed, so it must not write. Nothing it did is kept.
+ */
+export class EventFeedLeaseLostError extends Error {
+  constructor() {
+    super("Another read took over this feed");
+    this.name = "EventFeedLeaseLostError";
+  }
+}
+
+/** The lease a claim holds; a read writes under it and each delivery renews it. */
+export type EventFeedClaim = { generation: number; leaseMs: number };
+
+function leaseEnd(leaseMs: number) {
+  return sql`now() + make_interval(secs => ${Math.max(1, leaseMs) / 1000}::double precision)`;
+}
 
 function mapFeed(row: FeedRow): EventSourceFeedRecord {
   return {
@@ -41,6 +64,7 @@ function mapFeed(row: FeedRow): EventSourceFeedRecord {
     failingSince: row.failingSince,
     lastError: row.lastError,
     lastSuccessAt: row.lastSuccessAt,
+    claimGeneration: Number(row.claimGeneration),
   };
 }
 
@@ -83,10 +107,14 @@ export async function claimEventSourceFeed(
     scoped.transaction(async (tx) => {
       // The next read moves to the lease's end, so a crashed read is retried
       // then; a wake during the read moves it earlier (see finish).
-      const leaseEnd = sql`now() + make_interval(secs => ${Math.max(1, leaseMs) / 1000}::double precision)`;
+      const until = leaseEnd(leaseMs);
       const [row] = await tx
         .update(schema.eventSourceFeeds)
-        .set({ leaseUntil: leaseEnd, nextActionAt: leaseEnd })
+        .set({
+          leaseUntil: until,
+          nextActionAt: until,
+          claimGeneration: sql`${schema.eventSourceFeeds.claimGeneration} + 1`,
+        })
         .where(
           and(
             feedIs(workspaceId, sourceId),
@@ -147,6 +175,8 @@ export async function listListeningEventTriggers(
 }
 
 export type EventSourceFeedStepResult = {
+  /** The claim this read ran under; a later claim makes the finish a no-op. */
+  claimGeneration: number;
   /** Undefined keeps the stored value. */
   cursor?: string | null;
   gapPending?: boolean;
@@ -154,7 +184,10 @@ export type EventSourceFeedStepResult = {
   outcome: { kind: "success" } | { kind: "failure"; error: string };
 };
 
-/** Store a read's result and release the lease. */
+/**
+ * Store a read's result and release the lease, while the read's claim is the
+ * latest; null when another read has claimed the feed since (or it is gone).
+ */
 export async function finishEventSourceFeedStep(
   db: Database,
   workspaceId: string,
@@ -190,7 +223,12 @@ export async function finishEventSourceFeedStep(
             }),
         updatedAt: sql`now()`,
       })
-      .where(feedIs(workspaceId, sourceId))
+      .where(
+        and(
+          feedIs(workspaceId, sourceId),
+          eq(schema.eventSourceFeeds.claimGeneration, result.claimGeneration),
+        ),
+      )
       .returning();
     return row ? mapFeed(row) : null;
   });
@@ -227,12 +265,16 @@ export type RecordEventSourceFeedDeliveryInput = {
   delivery: Omit<RecordEventDeliveryInput, "streamKey" | "accountId" | "workspaceId" | "sourceId">;
   /** The position after this delivery. */
   cursor: string;
+  /** The read's claim: a later claim makes this throw EventFeedLeaseLostError. */
+  claim: EventFeedClaim;
 };
 
 /**
  * Record what a read found and advance the feed's position in one
  * transaction, so a crash never stores events without their position or the
- * reverse. A pending gap marks the first newly stored event.
+ * reverse. A pending gap marks the first newly stored event. Only the latest
+ * claim writes (otherwise EventFeedLeaseLostError, and nothing is stored), and
+ * each delivery renews its lease, so a long read keeps the feed.
  */
 export async function recordEventSourceFeedDelivery(
   db: Database,
@@ -247,6 +289,9 @@ export async function recordEventSourceFeedDelivery(
         .for("update")
         .limit(1);
       if (!row) return null;
+      if (Number(row.claimGeneration) !== input.claim.generation) {
+        throw new EventFeedLeaseLostError();
+      }
       const events = input.delivery.events.map((event, index) => ({
         ...event,
         gapBefore: event.gapBefore || (row.gapPending && index === 0),
@@ -263,6 +308,14 @@ export async function recordEventSourceFeedDelivery(
         .set({
           cursor: input.cursor,
           gapPending: row.gapPending && recorded.eventIds.length === 0,
+          // The next read stays at the lease's end unless a wake moved it
+          // earlier (see finish).
+          nextActionAt: sql`case
+            when ${schema.eventSourceFeeds.leaseUntil} is not null
+              and ${schema.eventSourceFeeds.nextActionAt} >= ${schema.eventSourceFeeds.leaseUntil}
+            then greatest(${schema.eventSourceFeeds.leaseUntil}, ${leaseEnd(input.claim.leaseMs)})
+            else ${schema.eventSourceFeeds.nextActionAt} end`,
+          leaseUntil: sql`greatest(${schema.eventSourceFeeds.leaseUntil}, ${leaseEnd(input.claim.leaseMs)})`,
           updatedAt: sql`now()`,
         })
         .where(feedIs(input.workspaceId, input.sourceId))
@@ -288,6 +341,84 @@ export async function getEventSourceFeed(
   });
 }
 
+/**
+ * Where a "This workspace" read starts. Facts are stamped when they are
+ * written, not when they commit, so a timestamp can't say what a reader has
+ * seen. Each fact records the transaction that wrote it (migrations 1911 and
+ * 1912); a reader keeps the oldest transaction still running when it read,
+ * and the next read takes every fact written by that transaction or a later
+ * one that it has not stored yet. A fact the earlier read could not see was
+ * written by a transaction still running then, so it is always among them.
+ */
+export type WorkspaceFeedReadPosition = {
+  /** Facts stamped at or before this are never read: when the feed started listening. */
+  since: Date;
+  /**
+   * Read facts written by this transaction or later. Null reads by `since`
+   * alone, which a feed's first read uses to learn where it starts.
+   */
+  afterXact: string | null;
+  /**
+   * Facts written before migration 1911/1912 recorded no transaction; these
+   * are read when stamped after this, as the timestamp position did.
+   */
+  legacySince: Date | null;
+};
+
+/** What a read learned about where the next read starts. */
+export type WorkspaceFeedReadMark = {
+  /** The database clock when it read. */
+  readAt: Date;
+  /** The oldest transaction still running when it read (pg_snapshot_xmin). */
+  snapshotXmin: string;
+  /**
+   * The writer of the last fact in transaction order, when the read filled
+   * its page; null when it did not, or that fact predates the column.
+   */
+  lastXact: string | null;
+};
+
+function readPositionSql(
+  stamp: ReturnType<typeof sql.raw>,
+  writer: ReturnType<typeof sql.raw>,
+  position: WorkspaceFeedReadPosition,
+) {
+  const since = sql`${stamp} > ${position.since.toISOString()}::timestamptz`;
+  if (position.afterXact === null) return since;
+  const legacy = position.legacySince
+    ? sql` or (${writer} is null and ${stamp} > ${position.legacySince.toISOString()}::timestamptz)`
+    : sql``;
+  return sql`${since} and (${writer} >= ${position.afterXact}::bigint${legacy})`;
+}
+
+async function readFeedMark(tx: Database): Promise<{ readAt: Date; snapshotXmin: string }> {
+  const [mark] = await rawRows<{ now: Date | string; xmin: string }>(
+    tx,
+    sql`select clock_timestamp() as now,
+      (pg_snapshot_xmin(pg_current_snapshot())::text) as xmin`,
+  );
+  return {
+    readAt: mark!.now instanceof Date ? mark!.now : new Date(mark!.now),
+    snapshotXmin: String(mark!.xmin),
+  };
+}
+
+/**
+ * The page in time order, and the writer of its last fact in transaction order.
+ * Time is compared to the microsecond (`stamp_us`): facts one statement writes
+ * fall in the same millisecond, and their clock time keeps them in order.
+ */
+function pageInTimeOrder<
+  Row extends { writer_xact_id: string | null; id: string; stamp_us: string },
+>(rows: Row[], limit: number): { rows: Row[]; lastXact: string | null } {
+  const lastXact = rows.length >= limit ? (rows.at(-1)?.writer_xact_id ?? null) : null;
+  const ordered = [...rows].sort(
+    (left, right) =>
+      Number(left.stamp_us) - Number(right.stamp_us) || (left.id < right.id ? -1 : 1),
+  );
+  return { rows: ordered, lastXact: lastXact === null ? null : String(lastXact) };
+}
+
 /** One recording fact as a "This workspace" source reads it. */
 export type WorkspaceRecordingEvent = {
   id: string;
@@ -307,19 +438,17 @@ export type WorkspaceRecordingEvent = {
   sharedWithWorkspace: boolean;
 };
 
-export type WorkspaceRecordingEventsRead = {
+export type WorkspaceRecordingEventsRead = WorkspaceFeedReadMark & {
+  /** Oldest first. */
   events: WorkspaceRecordingEvent[];
-  /** The database clock when it read, the next read's position. */
-  readAt: Date;
 };
 
 /**
  * The recording events a person may see that a source has not stored yet,
- * oldest first, written after `since`. It reads as that person, so their own
- * recordings and those shared with the workspace are all it ever sees.
- * Events are stamped when they are written rather than when they commit, so
- * callers pass a `since` well before their last read and rely on the
- * "not stored yet" filter for what they already have.
+ * from a read position (see WorkspaceFeedReadPosition). It reads as that
+ * person, so their own recordings and those shared with the workspace are all
+ * it ever sees. A full page holds the earliest writers' facts; the next read
+ * continues from the mark it returns.
  */
 export async function listWorkspaceRecordingEventsForSource(
   db: Database,
@@ -327,12 +456,15 @@ export async function listWorkspaceRecordingEventsForSource(
     workspaceId: string;
     sourceId: string;
     subjectId: string;
-    since: Date;
+    position: WorkspaceFeedReadPosition;
     limit: number;
   },
 ): Promise<WorkspaceRecordingEventsRead> {
+  const limit = Math.max(1, Math.min(input.limit, 500));
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const rows = await rawRows<{
+    // First: every fact this read can't see was written by this transaction or a later one.
+    const mark = await readFeedMark(tx);
+    const found = await rawRows<{
       id: string;
       recording_id: string;
       type: string;
@@ -341,28 +473,33 @@ export async function listWorkspaceRecordingEventsForSource(
       title: string | null;
       purpose: string | null;
       shared: boolean;
+      writer_xact_id: string | null;
+      stamp_us: string;
     }>(
       tx,
       sql`select event.id, event.recording_id, event.type, event.data, event.occurred_at,
-          recording.title, recording.purpose,
+          recording.title, recording.purpose, event.writer_xact_id::text as writer_xact_id,
+          (extract(epoch from event.occurred_at) * 1000000)::bigint::text as stamp_us,
           (event.visibility = 'workspace_shared'
             and coalesce(recording.visibility, event.visibility) = 'workspace_shared') as shared
         from recording_events event
         left join recordings recording
           on recording.workspace_id = event.workspace_id and recording.id = event.recording_id
         where event.workspace_id = ${input.workspaceId}
-          and event.occurred_at > ${input.since.toISOString()}::timestamptz
+          and ${readPositionSql(sql.raw("event.occurred_at"), sql.raw("event.writer_xact_id"), input.position)}
           and not exists (
             select 1 from inbound_events stored
             where stored.source_id = ${input.sourceId}::uuid and stored.stream_key = ''
               and stored.external_id = event.id::text)
-        order by event.occurred_at, event.id
-        limit ${Math.max(1, Math.min(input.limit, 500))}`,
+        order by event.writer_xact_id nulls first, event.occurred_at, event.id
+        limit ${limit}`,
     );
-    const [clock] = await rawRows<{ now: Date | string }>(tx, sql`select clock_timestamp() as now`);
     const asDate = (value: Date | string) => (value instanceof Date ? value : new Date(value));
+    const page = pageInTimeOrder(found, limit);
     return {
-      events: rows.map((row) => ({
+      ...mark,
+      lastXact: page.lastXact,
+      events: page.rows.map((row) => ({
         id: row.id,
         recordingId: row.recording_id,
         type: row.type,
@@ -372,7 +509,6 @@ export async function listWorkspaceRecordingEventsForSource(
         purpose: row.purpose,
         sharedWithWorkspace: row.shared === true,
       })),
-      readAt: asDate(clock!.now),
     };
   });
 }
@@ -409,19 +545,17 @@ export type WorkspaceActivityEvent = {
   sharedWithWorkspace: boolean;
 };
 
-export type WorkspaceActivityEventsRead = {
+export type WorkspaceActivityEventsRead = WorkspaceFeedReadMark & {
+  /** Oldest first. */
   events: WorkspaceActivityEvent[];
-  /** The database clock when it read, the next read's position. */
-  readAt: Date;
 };
 
 /**
  * Migration 1105. The activity facts (chats finishing, failing, waiting;
  * usage thresholds; App data changes since 1519) a person may see that a source has not stored yet,
- * oldest first, written after `since`. It reads as that person, so row
+ * from a read position as recording events are. It reads as that person, so row
  * security keeps out other people's private chats and usage, exactly as
- * chat history does. Like recording events, facts are stamped when written,
- * so callers look back and rely on the "not stored yet" filter.
+ * chat history does.
  */
 export async function listWorkspaceActivityEventsForSource(
   db: Database,
@@ -429,12 +563,14 @@ export async function listWorkspaceActivityEventsForSource(
     workspaceId: string;
     sourceId: string;
     subjectId: string;
-    since: Date;
+    position: WorkspaceFeedReadPosition;
     limit: number;
   },
 ): Promise<WorkspaceActivityEventsRead> {
+  const limit = Math.max(1, Math.min(input.limit, 500));
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
-    const rows = await rawRows<{
+    const mark = await readFeedMark(tx);
+    const found = await rawRows<{
       id: string;
       type: string;
       occurred_at: Date | string;
@@ -452,12 +588,16 @@ export async function listWorkspaceActivityEventsForSource(
       site_id: string | null;
       app_title: string | null;
       shared: boolean;
+      writer_xact_id: string | null;
+      stamp_us: string;
     }>(
       tx,
       sql`select fact.id, fact.type, fact.occurred_at, fact.created_at, fact.session_id,
           fact.turn_id, fact.subject_id, fact.automation_id, fact.automation_run_id,
           fact.chain_depth, fact.data, chat.title as chat_title, task.name as automation_name,
           member.subject_label, fact.site_id, app.title as app_title,
+          fact.writer_xact_id::text as writer_xact_id,
+          (extract(epoch from fact.created_at) * 1000000)::bigint::text as stamp_us,
           (case
             when fact.site_id is not null then coalesce(app.visibility = 'workspace_shared', false)
               and fact.reader_subject_id is null
@@ -481,7 +621,7 @@ export async function listWorkspaceActivityEventsForSource(
         left join workspace_artifacts app
           on app.workspace_id = fact.workspace_id and app.id = fact.site_id
         where fact.workspace_id = ${input.workspaceId}
-          and fact.created_at > ${input.since.toISOString()}::timestamptz
+          and ${readPositionSql(sql.raw("fact.created_at"), sql.raw("fact.writer_xact_id"), input.position)}
           and not exists (
             select 1 from inbound_events stored
             where stored.source_id = ${input.sourceId}::uuid and stored.stream_key = ''
@@ -493,13 +633,15 @@ export async function listWorkspaceActivityEventsForSource(
               and private_slack.session_reservation_id = chat.root_session_id
               and private_slack.visibility = 'private'
               and private_slack.owning_subject_id <> ${input.subjectId})
-        order by fact.created_at, fact.id
-        limit ${Math.max(1, Math.min(input.limit, 500))}`,
+        order by fact.writer_xact_id nulls first, fact.created_at, fact.id
+        limit ${limit}`,
     );
-    const [clock] = await rawRows<{ now: Date | string }>(tx, sql`select clock_timestamp() as now`);
     const asDate = (value: Date | string) => (value instanceof Date ? value : new Date(value));
+    const page = pageInTimeOrder(found, limit);
     return {
-      events: rows.map((row) => ({
+      ...mark,
+      lastXact: page.lastXact,
+      events: page.rows.map((row) => ({
         id: row.id,
         type: row.type,
         occurredAt: asDate(row.occurred_at),
@@ -518,7 +660,6 @@ export async function listWorkspaceActivityEventsForSource(
         appTitle: row.app_title,
         sharedWithWorkspace: row.shared === true,
       })),
-      readAt: asDate(clock!.now),
     };
   });
 }

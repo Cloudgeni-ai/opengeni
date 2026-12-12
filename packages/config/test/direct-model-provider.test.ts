@@ -10,6 +10,7 @@ import {
   isDirectModelId,
   isDirectModelProviderId,
   isEuResidency,
+  vertexAiBaseUrl,
 } from "@opengeni/contracts";
 import {
   compatibleModelCapabilities,
@@ -369,4 +370,80 @@ test("a compatible model's declared reasoning levels make the picker offer exact
     defaultEffort: "low",
   });
   expect(compatibleModelCapabilities(base, null).reasoning.runnable).toBe(false);
+});
+
+test("Gemini on Vertex AI reads images and caches by itself; nothing else on a compatible endpoint is assumed to", () => {
+  const settings = getSettings({ OPENGENI_ENV: "test" });
+  const vertex = vertexAiBaseUrl({ project: "example-project", location: "europe-west4" });
+  const endpoint = {
+    id: "00000000-0000-4000-8000-0000000000e7",
+    baseUrl: vertex,
+    api: "chat" as const,
+    label: "Vertex AI",
+    models: [
+      { upstreamModelId: "google/gemini-3.8-flash" },
+      { upstreamModelId: "meta/llama-4-maas" },
+    ],
+  };
+  const elsewhere = {
+    id: "00000000-0000-4000-8000-0000000000e8",
+    baseUrl: "https://inference.example.com/v1",
+    api: "chat" as const,
+    models: [{ upstreamModelId: "google/gemini-3.8-flash" }],
+  };
+  const models = configuredModels(
+    withOrganizationCompatibleProviders(settings, [endpoint, elsewhere]),
+  );
+  const capabilities = (endpointId: string, model: string) =>
+    models.find((row) => row.id === organizationCompatibleModelId(endpointId, model))!.capabilities;
+  const gemini = capabilities(endpoint.id, "google/gemini-3.8-flash");
+  expect(gemini.inputModalities).toEqual(["text", "image"]);
+  expect(gemini.promptCaching).toEqual({ upstream: "supported", runnable: true, mode: "implicit" });
+  expect(gemini.functionCalling.runnable).toBe(true);
+  expect(gemini.hostedTools.webSearch.runnable).toBe(false);
+  // Another publisher's model on Vertex AI, and a Gemini-named model on any
+  // other server, keep the conservative declaration.
+  for (const other of [
+    capabilities(endpoint.id, "meta/llama-4-maas"),
+    capabilities(elsewhere.id, "google/gemini-3.8-flash"),
+  ]) {
+    expect(other.inputModalities).toEqual(["text"]);
+    expect(other.promptCaching).toMatchObject({ runnable: false, mode: "none" });
+  }
+  // A workspace's own Vertex AI connection is declared the same way.
+  const workspaceConnection = {
+    id: "00000000-0000-4000-8000-0000000000e9",
+    version: 1,
+    subjectId: null,
+    kind: "api_key",
+    status: "active",
+    providerDomain: "europe-west4-aiplatform.googleapis.com",
+    metadata: {
+      credentialRole: "direct_openai_compatible",
+      directModelProvider: {
+        provider: "openai_compatible",
+        baseUrl: vertex,
+        model: "google/gemini-3.8-flash",
+        api: "chat",
+        label: "Vertex AI",
+        reasoning: { efforts: ["low", "high"], defaultEffort: "high" },
+      },
+    },
+  };
+  const workspaceModel = configuredModels(
+    withDirectModelProviders(settings, [workspaceConnection]),
+  ).find((row) => row.id === directModelConnectionSpec(workspaceConnection)!.modelId)!;
+  expect(workspaceModel.capabilities.inputModalities).toEqual(["text", "image"]);
+  expect(workspaceModel.capabilities.promptCaching?.mode).toBe("implicit");
+  expect(workspaceModel.capabilities.reasoning).toMatchObject({
+    runnable: true,
+    efforts: ["low", "high"],
+    defaultEffort: "high",
+  });
+  expect(
+    compatibleModelCapabilities(settings, null, {
+      baseUrl: vertex,
+      upstreamModelId: "google/gemini-3.8-flash",
+    }).reasoning.runnable,
+  ).toBe(false);
 });

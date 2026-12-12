@@ -92,7 +92,11 @@ mock.module("react-native", () => {
     Linking: { openURL: async () => {} },
     Share: { share: async () => ({}) },
     TextInput: host("input"),
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false },
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => false,
+      isReduceTransparencyEnabled: async () => false,
+      addEventListener: () => ({ remove: () => {} }),
+    },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
     Platform: {
       get OS() {
@@ -106,6 +110,8 @@ mock.module("react-native", () => {
 mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+// Connection marks draw SVG logos through react-native-svg's CSS-aware renderer.
+mock.module("react-native-svg/css", () => ({ SvgCss: () => null, SvgCssUri: () => null }));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {

@@ -53,18 +53,55 @@ surrogate pairs. Use `(sessionId, eventId, messageMatchOffset)` as an occurrence
 key. The per-session event sequence is the durable navigation reference;
 provider `messageId` is supplemental and is not always present.
 
-Ordering is session UUID ascending, then event sequence ascending, then match
-offset ascending. This is stable traversal order, not relevance ranking.
-`order: "newest"` walks the same key backwards (session UUID descending, then
-event sequence descending), so a session's latest messages come first; the
-occurrences inside one message stay in ascending offset order, and a message
-cut by the page limit continues on the next page. Conversation Find uses it to
-start at the latest match without paging through older history. It cannot be
-combined with `groupBy` (HTTP 400), and the order is bound to the cursor.
+Ordering is traversal order, not relevance ranking. The occurrences inside one
+message always stay in ascending offset order, and a message cut by the page
+limit continues on the next page. The order is bound to the cursor.
+
+- **Inside one session** (`sessionId`): event sequence ascending, or descending
+  with `order: "newest"`. Conversation Find uses `newest` to start at the
+  latest match without paging through older history.
+- **Workspace-wide, `newest`, with `groupBy: "session"` or `recentSessions`**:
+  the most recently active sessions first, each session's messages newest
+  first. The workspace picker sends it with `groupBy: "session"`, so its first
+  page shows the most recent matching chats.
+- **Workspace-wide, `newest`, otherwise**: session UUID descending, each
+  session's messages newest first, every occurrence once. This is a stable
+  order, not recency, so it needs no snapshot and visits no session twice.
+- **Workspace-wide, `oldest`** (the default): session UUID ascending, each
+  session's messages oldest first. This is a stable order, not recency.
+
+Grouped workspace `newest` follows session activity, which changes while a
+search pages: a session that becomes active moves ahead of the cursor. So the
+first page records its database snapshot, and after the main pass the
+traversal visits, in session id order, every session whose activity changed
+since then. Every message that existed when the search started is reached; a
+session that changed mid-search can appear twice (grouped clients merge by
+`sessionId`), so once that pass returns a session `countIsExact` stays false.
+Workspace cursors issued by older servers still continue to the end in their
+original order.
+
+`recentSessions` (1–500, workspace-wide with `order: "newest"` only) limits the
+search to that many of the searcher's most recently active sessions that pass
+the list filters. The first page fixes that set's boundary in the cursor, so
+later pages stay inside it. A session of the set that becomes active while the
+search pages is still reached by the changed-session pass, which keeps to
+sessions at least as recent as the boundary: so a session outside the set that
+becomes that recent while the search pages is searched too. Where the
+searcher sees few of the workspace's sessions, finding them stops after half
+the request budget and the set ends at the sessions found by then. The search
+walks the set without the workspace-wide index probe. ⌘K sends
+`recentSessions: 500` with `groupBy: "session"` and `limit: 5` to list matching
+messages as the person types, and follows a page that ended early on the
+request budget for up to three requests; "Search messages for …" searches all
+history.
+
 `matchedMessageCount` and `matchedOccurrenceCount` are cumulative counts for this
 traversal. `scannedMessages` counts distinct visited candidate messages (those
 the index could not rule out, see below), including a large message still being
-scanned; messages the index rules out are never visited or counted. `countIsExact` is true only at exhaustion.
+scanned; messages the index rules out are never visited or counted. Workspace
+search also leaves out candidates that are not searchable messages (for example
+never-claimed prompts) and, with `groupBy: "session"`, the rest of a session
+after its hit. `countIsExact` is true only at exhaustion.
 With `groupBy: "session"`, both matched counters count returned **session
 representatives**, not full message or occurrence totals within those sessions.
 The skipped history is intentionally not counted. Grouped clients should label
@@ -105,12 +142,37 @@ session-visibility policies still apply, and every candidate is joined back to
 its canonical event under that table's policies and the ordinary list filters.
 
 That makes the trigram index (`pg_trgm`, with `btree_gin` for the workspace
-column) usable: a rare literal is found directly, while a common one walks the
-primary key in traversal order and stops after one window. PostgreSQL chooses
-per query. Literals shorter than three characters have no trigrams and fall
-back to that ordered walk. The `pg_trgm` and `btree_gin` extensions must be
-allowed on managed services with an extension allowlist (see
+column) usable. Workspace search picks one of two exact strategies per page:
+
+- **Rare literal.** A bounded probe asks the trigram index for at most 401
+  candidates under a 250 ms statement timeout. When the workspace has at most
+  400, one statement ranks them all in traversal order.
+- **Common literal**, a literal without three consecutive letters or digits
+  (too few trigrams), or a probe that times out. Sessions are walked in
+  traversal order in chunks: each chunk statement reads a bounded range of
+  sessions' primary-key rows (at most one candidate per session when grouped),
+  so its cost follows the chunk size rather than how many messages match.
+  Chunk sizes adapt to measured statement time, and the walk stops as soon as
+  the page is full. The cursor remembers the strategy.
+
+A GIN index returns no order, so ranking every candidate of a common literal
+would read the workspace's whole match set before the first result; the
+chunked walk avoids that. Find inside one session walks that session's primary
+key in windows of 2,000 candidates. The `pg_trgm` and `btree_gin` extensions
+must be allowed on managed services with an extension allowlist (see
 [deployment](deployment.md)).
+
+The walk finds its sessions in windows over the traversal key (activity time,
+or session id, including the pass over changed sessions, which can be most
+of the workspace when a cursor resumes long after its first page). Row
+security and the list filters check
+every session a window reads, including ones the searcher cannot see, so a
+window is a key range sized from measured statement time, not "the next N
+visible sessions": a workspace where the searcher sees few sessions costs
+bounded statements, and the cursor advances past windows that held none. The
+first window reads the rest of the workspace and is cancelled after 50 ms; a
+later window statement that runs past 250 ms is cancelled and retried over a
+smaller range. Each list filter runs as a probe for one session.
 
 ## Bounded scanning and cancellation
 
@@ -119,8 +181,8 @@ displaying provisional counts/searching state. Never treat an empty page, page
 size, or an arbitrary number of requests as complete. There is no overall
 history cutoff.
 
-Each statement reads at most 2,000 candidates in traversal order. Each request
-reads one batch of at most 33 message identities/bounded small scalars,
+Each statement reads a bounded set of candidates (see above) and returns at
+most 33 message identities/bounded small scalars. Each request
 processes at most 32 message/scalar windows, returns at most 50 hits,
 and checks a roughly 1.5-second processing budget between windows. That budget
 cannot interrupt a statement already running: any single SQL statement may run

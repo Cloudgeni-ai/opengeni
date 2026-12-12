@@ -38,6 +38,7 @@ import {
   SubscriptionCoreCodexRequestOutcomeUnknownError,
   SubscriptionCoreCodexSourceDisconnectedError,
   SubscriptionCoreCodexSourceRefusedError,
+  SubscriptionCoreCodexSourceUnavailableError,
 } from "./subscription-core-codex-errors";
 import {
   SUBSCRIPTION_CORE_CODEX_PROVIDER,
@@ -269,6 +270,7 @@ export function subscriptionCoreCodexProvider(
       leaseLost: () => new SubscriptionCoreCodexLeaseLostError(),
       accessLost: () => new SubscriptionCoreCodexAccessLostError(),
       sourceDisconnected: () => new SubscriptionCoreCodexSourceDisconnectedError(),
+      sourceUnavailable: () => new SubscriptionCoreCodexSourceUnavailableError(),
       requestOutcomeUnknown: () => new SubscriptionCoreCodexRequestOutcomeUnknownError(),
       operationUnavailable: () => new SubscriptionCoreCodexOperationUnavailableError(),
       sourceRefused: (reason, message) =>

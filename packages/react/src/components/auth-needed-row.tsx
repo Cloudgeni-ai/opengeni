@@ -288,11 +288,11 @@ export function AuthNeededRow({
 }
 
 /**
- * The provider's logo in a rounded tile, from a URL the HOST serves itself
- * (resolved via `resolveProviderLogo` → the app's catalog assets). A missing or
- * failed image falls back to a calm letter monogram — same as the rest of the
- * app — so the card never shows a broken-image glyph and never reaches off-origin
- * for a favicon (CSP + privacy).
+ * The provider's logo in a rounded tile, as the host resolves it (via
+ * `resolveProviderLogo`: a catalog asset, a bundled mark, or a site icon loaded
+ * through the image proxy). A missing or failed image falls back to a calm
+ * letter monogram, same as the rest of the app, so the card never shows a
+ * broken-image glyph.
  */
 function AuthProviderLogo({ src, label }: { src: string | null; label: string }) {
   const [failed, setFailed] = useState(false);

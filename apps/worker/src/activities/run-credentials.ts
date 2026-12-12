@@ -15,6 +15,7 @@ import {
   type NormalizedRunCredentialMaterial,
 } from "@opengeni/runtime";
 import { workspaceAwsRoleResolver } from "./aws-role-run-credentials";
+import { workspaceCloudIdentityResolvers } from "./cloud-identity-run-credentials";
 import {
   nextRunCredentialRenewalDelay,
   RUN_CREDENTIAL_MAX_RETRY_MS,
@@ -26,7 +27,7 @@ import {
   workspaceCredentialProviderResolver,
 } from "./workspace-credential-provider";
 
-// Next to an AWS role, a renewal waits at most this long for the provider, so
+// Next to a cloud identity, a renewal waits at most this long for the provider, so
 // the AWS keys' renewal or withdrawal is written in time; a slower provider
 // answer is used by the next renewal.
 const PROVIDER_RENEWAL_WAIT_MS = 20_000;
@@ -47,7 +48,7 @@ export type RunCredentialResolutionContext = {
   localMcpServerIds?: readonly string[];
   /** Exact execution selection, resolved once at the turn policy boundary. */
   effectiveTools: readonly ToolRef[];
-  /** Test seam: how long a renewal next to an AWS role waits for the provider. */
+  /** Test seam: how long a renewal next to a cloud identity waits for the provider. */
   providerRenewalWaitMs?: number;
 };
 
@@ -159,16 +160,27 @@ export async function bindRunCredentialResolver(
     (input.effectiveSandboxBackend === "none"
       ? undefined
       : input.connectionCredentials?.runCredentials);
-  // The workspace's AWS role adds to whichever provider applies; it never
-  // replaces it.
-  const awsRoleResolver =
+  // The workspace's cloud identities (its AWS role, Azure and GCP
+  // identities) add to whichever provider applies; they never replace it.
+  const cloudScope = { accountId: input.accountId, workspaceId: input.workspaceId };
+  const cloudResolvers =
     input.settings && input.effectiveSandboxBackend !== "none"
-      ? await workspaceAwsRoleResolver(input.db, input.settings, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-        })
-      : null;
-  if (!resolver && !awsRoleResolver) return null;
+      ? await Promise.all([
+          workspaceAwsRoleResolver(input.db, input.settings, cloudScope).then((aws) =>
+            aws
+              ? [{ providerDomain: "aws.amazon.com", label: "AWS role keys", resolver: aws }]
+              : [],
+          ),
+          workspaceCloudIdentityResolvers(input.db, input.settings, cloudScope).then((found) =>
+            found.map(({ cloud, resolver: cloudResolver }) => ({
+              providerDomain: cloud === "azure" ? "azure.microsoft.com" : "cloud.google.com",
+              label: cloud === "azure" ? "Azure identity token" : "GCP identity token",
+              resolver: cloudResolver,
+            })),
+          ),
+        ]).then((groups) => groups.flat())
+      : [];
+  if (!resolver && cloudResolvers.length === 0) return null;
   const rootSessionId = await getSessionRootId(input.db, input.workspaceId, input.session.id);
   if (!rootSessionId) {
     throw new Error(`cannot resolve run credentials for missing session ${input.session.id}`);
@@ -195,19 +207,20 @@ export async function bindRunCredentialResolver(
   );
   const resolveProvided = async (request: RunCredentialsRequest) =>
     normalizeRunCredentialsResolution(await resolver!(request), scope);
-  if (!awsRoleResolver) {
+  if (cloudResolvers.length === 0) {
     return {
       resolve: async ({ purpose, forceRefresh }) =>
         await resolveProvided({ ...frozenRequest, purpose, forceRefresh }),
     };
   }
-  // Next to an AWS role, each source renews on its own schedule, and the
-  // generation's renewAt is the earliest of them. A renewal calls the
-  // provider only when it is due (with the caller's forceRefresh), so AWS
-  // retries never call it. A failed provider renewal keeps its material
-  // until that material expires and retries on its own backoff, so it never
-  // holds back the AWS keys' renewal or withdrawal. The AWS resolver re-reads
-  // the role every time and calls STS only when its keys need it.
+  // Next to a cloud identity (AWS role, Azure or GCP identity), each source
+  // renews on its own schedule, and the generation's renewAt is the earliest
+  // of them. A renewal calls the provider only when it is due (with the
+  // caller's forceRefresh), so cloud retries never call it. A failed provider
+  // renewal keeps its material until that material expires and retries on
+  // its own backoff, so it never holds back a cloud identity's renewal or
+  // withdrawal. Each cloud resolver re-reads its settings every time and
+  // calls the cloud only when its material needs it.
   let provided: {
     material: NormalizedRunCredentialMaterial | null;
     dueAt: number;
@@ -229,7 +242,7 @@ export async function bindRunCredentialResolver(
       providerRetryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
       providerFailure = null;
     } catch (error) {
-      // A failed provision fails as it does without an AWS role.
+      // A failed provision fails as it does without a cloud identity.
       if (request.purpose === "provision") throw error;
       provided = { material: provided?.material ?? null, dueAt: Date.now() + providerRetryMs };
       providerRetryMs = Math.min(providerRetryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
@@ -278,50 +291,53 @@ export async function bindRunCredentialResolver(
       ? material
       : null;
   };
-  let awsRoleRetryMs = 30_000;
-  const resolveAwsRole = async (
-    request: RunCredentialsRequest,
-    scheduled: boolean,
-  ): Promise<{ material: NormalizedRunCredentialMaterial | null; renewAt: number | null }> => {
-    try {
-      const resolution = await awsRoleResolver(request, { scheduled });
-      awsRoleRetryMs = 30_000;
-      return {
-        material: normalizeRunCredentialsResolution(resolution, scope),
-        renewAt: resolution.renewAt ? Date.parse(resolution.renewAt) : null,
-      };
-    } catch (error) {
-      // Unusable AWS material never fails the turn or the provider's renewal.
-      const renewAt = Date.now() + awsRoleRetryMs;
-      awsRoleRetryMs = Math.min(awsRoleRetryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
-      return {
-        material: {
-          ...emptyRunCredentialMaterial(),
-          authNeeded: [
-            {
-              reason: "refresh_failed",
-              providerDomain: "aws.amazon.com",
-              message: `Opengeni could not deliver the workspace's AWS role keys (${error instanceof Error ? error.name : "unknown error"}). It tries again shortly.`,
-            },
-          ],
-        },
-        renewAt,
-      };
-    }
-  };
+  // Each cloud identity is an overlay with its own schedule and backoff.
+  const overlays = cloudResolvers.map((cloud) => {
+    let retryMs = 30_000;
+    return async (
+      request: RunCredentialsRequest,
+      scheduled: boolean,
+    ): Promise<{ material: NormalizedRunCredentialMaterial | null; renewAt: number | null }> => {
+      try {
+        const resolution = await cloud.resolver(request, { scheduled });
+        retryMs = 30_000;
+        return {
+          material: normalizeRunCredentialsResolution(resolution, scope),
+          renewAt: resolution.renewAt ? Date.parse(resolution.renewAt) : null,
+        };
+      } catch (error) {
+        // Unusable cloud material never fails the turn or another source's renewal.
+        const renewAt = Date.now() + retryMs;
+        retryMs = Math.min(retryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
+        return {
+          material: {
+            ...emptyRunCredentialMaterial(),
+            authNeeded: [
+              {
+                reason: "refresh_failed",
+                providerDomain: cloud.providerDomain,
+                message: `Opengeni could not deliver the workspace's ${cloud.label} (${error instanceof Error ? error.name : "unknown error"}). It tries again shortly.`,
+              },
+            ],
+          },
+          renewAt,
+        };
+      }
+    };
+  });
   return {
     resolve: async ({ purpose, forceRefresh, scheduled = false }) => {
       const request = { ...frozenRequest, purpose, forceRefresh };
-      const [, awsRole] = await Promise.all([
+      const [, ...clouds] = await Promise.all([
         resolver ? renewProvided(request, scheduled) : undefined,
-        resolveAwsRole(request, scheduled),
+        ...overlays.map((overlay) => overlay(request, scheduled)),
       ]);
       const at = Date.now();
       const base = liveProvided(at);
       const wakes = [
         ...(provided ? [provided.dueAt] : []),
         ...(base?.expiresAt ? [base.expiresAt.getTime()] : []),
-        ...(awsRole.renewAt === null ? [] : [awsRole.renewAt]),
+        ...clouds.flatMap((cloud) => (cloud.renewAt === null ? [] : [cloud.renewAt])),
       ];
       // An empty generation still withdraws earlier material and carries the
       // schedule.
@@ -340,8 +356,10 @@ export async function bindRunCredentialResolver(
             }
           : null;
       const merged =
-        mergeRunCredentialMaterial(base ?? providerNotice, awsRole.material) ??
-        (wakes.length ? emptyRunCredentialMaterial() : null);
+        clouds.reduce<NormalizedRunCredentialMaterial | null>(
+          (material, cloud) => mergeRunCredentialMaterial(material, cloud.material),
+          base ?? providerNotice,
+        ) ?? (wakes.length ? emptyRunCredentialMaterial() : null);
       return merged && wakes.length ? { ...merged, renewAt: new Date(Math.min(...wakes)) } : merged;
     },
   };
@@ -352,8 +370,44 @@ function emptyRunCredentialMaterial(): NormalizedRunCredentialMaterial {
 }
 
 /**
+ * A workspace cloud identity replaces the base source's static sign-in for
+ * that cloud, so tools never mix a federated token with an old client
+ * secret or access token.
+ */
+const SUPERSEDED_BY: Record<string, readonly string[]> = {
+  AZURE_FEDERATED_TOKEN_FILE: [
+    "AZURE_CLIENT_SECRET",
+    "AZURE_CLIENT_CERTIFICATE_PATH",
+    "AZURE_CLIENT_CERTIFICATE_PASSWORD",
+    "AZURE_USERNAME",
+    "AZURE_PASSWORD",
+    "ARM_CLIENT_SECRET",
+    "ARM_CLIENT_SECRET_FILE_PATH",
+    "ARM_CLIENT_ID_FILE_PATH",
+    "ARM_CLIENT_CERTIFICATE_PATH",
+    "ARM_CLIENT_CERTIFICATE_PASSWORD",
+    "ARM_CLIENT_CERTIFICATE",
+    "ARM_OIDC_TOKEN",
+    "ARM_OIDC_REQUEST_TOKEN",
+    "ARM_OIDC_REQUEST_URL",
+    "ARM_USE_MSI",
+    "ARM_USE_CLI",
+  ],
+  GOOGLE_APPLICATION_CREDENTIALS: [
+    "GOOGLE_CREDENTIALS",
+    "GOOGLE_CLOUD_KEYFILE_JSON",
+    "GCLOUD_KEYFILE_JSON",
+    "GOOGLE_OAUTH_ACCESS_TOKEN",
+    "CLOUDSDK_AUTH_ACCESS_TOKEN",
+    "CLOUDSDK_AUTH_ACCESS_TOKEN_FILE",
+    "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+  ],
+};
+
+/**
  * One generation from two independent sources. `overlay` wins for a variable
- * both set; the earliest expiry drives renewal; notices from both are kept.
+ * or file path both set, and drops the base's static sign-in for a cloud it
+ * federates; the earliest expiry drives renewal; notices from both are kept.
  */
 export function mergeRunCredentialMaterial(
   base: NormalizedRunCredentialMaterial | null,
@@ -364,6 +418,10 @@ export function mergeRunCredentialMaterial(
     ...Object.keys(overlay.environment),
     ...Object.keys(overlay.fileEnvironment),
   ]);
+  for (const name of [...overlayNames]) {
+    for (const superseded of SUPERSEDED_BY[name] ?? []) overlayNames.add(superseded);
+  }
+  const overlayPaths = new Set(overlay.files.map((file) => file.path));
   const keep = (entries: Record<string, string>) =>
     Object.fromEntries(Object.entries(entries).filter(([name]) => !overlayNames.has(name)));
   const expiries = [base.expiresAt, overlay.expiresAt].filter(
@@ -372,7 +430,7 @@ export function mergeRunCredentialMaterial(
   const mcp = [...(base.mcp ?? []), ...(overlay.mcp ?? [])];
   return {
     environment: { ...keep(base.environment), ...overlay.environment },
-    files: [...base.files, ...overlay.files],
+    files: [...base.files.filter((file) => !overlayPaths.has(file.path)), ...overlay.files],
     fileEnvironment: { ...keep(base.fileEnvironment), ...overlay.fileEnvironment },
     expiresAt: expiries.length
       ? new Date(Math.min(...expiries.map((expiry) => expiry.getTime())))

@@ -4,22 +4,51 @@ import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { MODEL_SETTINGS_STALE_TIME_MS, useSharedQuery } from "@opengeni/react/app/lib/shared-query";
 import { codexOverviewUsage } from "@/components/models/codex-overview-usage";
 
+function organizationCodexOverviewPath(organizationId: string, accountId: string) {
+  return `/v1/organizations/${encodeURIComponent(organizationId)}/codex/accounts/${encodeURIComponent(accountId)}/overview`;
+}
+
+/**
+ * One organization account's overview: its saved reading at once (no provider
+ * call, never waiting on other accounts), replaced by the live read when that
+ * lands. `data` is the newest of the two; `live` is the live read alone, for
+ * reset details, which only a live read carries. `fetching` stays true while
+ * the live read is in flight.
+ */
 export function useOrganizationCodexOverview(
   client: ChatClient<OpenGeniBrowserClient>,
   organizationId: string,
   account: CodexAccount,
   enabled = true,
 ) {
-  return useSharedQuery<CodexAccountOverview>(
+  const readable = enabled && account.status === "active";
+  const stored = useSharedQuery<CodexAccountOverview>(
+    client,
+    ["model-settings", "organization-codex-overview", organizationId, account.id, "stored"],
+    () =>
+      client.requestJson<CodexAccountOverview>(
+        "GET",
+        `${organizationCodexOverviewPath(organizationId, account.id)}?source=stored`,
+      ),
+    { enabled: readable, staleTimeMs: MODEL_SETTINGS_STALE_TIME_MS },
+  );
+  const live = useSharedQuery<CodexAccountOverview>(
     client,
     ["model-settings", "organization-codex-overview", organizationId, account.id],
     () =>
       client.requestJson<CodexAccountOverview>(
         "GET",
-        `/v1/organizations/${encodeURIComponent(organizationId)}/codex/accounts/${encodeURIComponent(account.id)}/overview`,
+        organizationCodexOverviewPath(organizationId, account.id),
       ),
-    { enabled: enabled && account.status === "active", staleTimeMs: MODEL_SETTINGS_STALE_TIME_MS },
+    { enabled: readable, staleTimeMs: MODEL_SETTINGS_STALE_TIME_MS },
   );
+  const data = live.data ?? stored.data;
+  return {
+    ...live,
+    data,
+    loading: data === null && (live.loading || stored.loading),
+    live: live.data,
+  };
 }
 
 export function useOrganizationCodexUsage(

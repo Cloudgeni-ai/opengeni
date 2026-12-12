@@ -15,6 +15,8 @@ export type WorkspaceSettingsSection =
   | "api-keys"
   | "developer"
   | "learning"
+  /** Cloud identities: the workspace's own identity in AWS, Azure and Google Cloud. */
+  | "cloud"
   /** Available here: what agents in this workspace can use, by owner. */
   | "available"
   /** Your logins and plans: your own logins, plans and machines in the organization. Listed under You. */
@@ -36,6 +38,7 @@ export const WORKSPACE_SETTINGS_SECTIONS: readonly WorkspaceSettingsSection[] = 
   "api-keys",
   "developer",
   "learning",
+  "cloud",
   "available",
   "mine",
   "preferences",

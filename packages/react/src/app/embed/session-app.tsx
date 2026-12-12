@@ -90,6 +90,8 @@ export type SessionAppProps = Readonly<{
   sessionId?: string | null | undefined;
   /** Called when the person opens another chat (null: the new-chat page). */
   onSessionChange?: ((sessionId: string | null) => void) | undefined;
+  /** Return to the latest message on the viewer's own send (default true). Set false to keep their reading position while sending. */
+  followOwnSend?: boolean | undefined;
   /**
    * Called with the open chat's status and loaded events each time they
    * change, from the stream the chat already reads, so the host can follow its
@@ -303,21 +305,23 @@ function SessionAppRoot(props: { className?: string | undefined; children: React
   );
 }
 
+type SessionAppRouteProps = { workspaceId: string; followOwnSend: boolean | undefined };
+
 /**
  * The session page or the new-chat page, from the in-memory location. A
  * failure (including code that didn't download) stays inside the app instead
  * of blanking the host page, and opening another screen gets a fresh attempt.
  */
-function SessionAppRoutes({ workspaceId }: { workspaceId: string }) {
+function SessionAppRoutes(props: SessionAppRouteProps) {
   const location = useLocation();
   return (
-    <ConversationRenderBoundary resetKey={`${workspaceId}:${location.pathname}`}>
-      <SessionAppRoute workspaceId={workspaceId} />
+    <ConversationRenderBoundary resetKey={`${props.workspaceId}:${location.pathname}`}>
+      <SessionAppRoute {...props} />
     </ConversationRenderBoundary>
   );
 }
 
-function SessionAppRoute({ workspaceId }: { workspaceId: string }) {
+function SessionAppRoute({ workspaceId, followOwnSend }: SessionAppRouteProps) {
   const location = useLocation();
   const sessionId = sessionIdIn(location.pathname);
   const launch = parseComposerLaunchSearch(location.search);
@@ -327,6 +331,7 @@ function SessionAppRoute({ workspaceId }: { workspaceId: string }) {
         key={sessionId}
         workspaceId={workspaceId}
         sessionId={sessionId}
+        followOwnSend={followOwnSend}
         launch={launch}
         realtimeAutostartModel={launch.realtime}
         searchTarget={parseSessionSearchRoute(location.search)}
@@ -344,9 +349,9 @@ function SessionAppRoute({ workspaceId }: { workspaceId: string }) {
  */
 function SessionAppWorkspace({
   workspaceId,
+  followOwnSend,
   slots,
-}: {
-  workspaceId: string;
+}: SessionAppRouteProps & {
   slots: SessionShellSlots | undefined;
 }) {
   const context = useAppContext();
@@ -376,7 +381,7 @@ function SessionAppWorkspace({
             <RailProvider workspaceId={workspaceId}>
               <ActionsProvider>
                 <SessionShell slots={slots}>
-                  <SessionAppRoutes workspaceId={workspaceId} />
+                  <SessionAppRoutes workspaceId={workspaceId} followOwnSend={followOwnSend} />
                 </SessionShell>
               </ActionsProvider>
             </RailProvider>
@@ -395,10 +400,10 @@ function SessionAppWorkspace({
 function SessionAppGates({
   stateHost,
   workspaceId,
+  followOwnSend,
   slots,
-}: {
+}: SessionAppRouteProps & {
   stateHost: AppStateHost;
-  workspaceId: string;
   slots: SessionShellSlots | undefined;
 }) {
   const state = useAppState(stateHost, { bootstrapSuspended: false });
@@ -459,7 +464,11 @@ function SessionAppGates({
     content = (
       <AppContext.Provider value={context}>
         <SiteToolConsentProvider>
-          <SessionAppWorkspace workspaceId={workspaceId} slots={slots} />
+          <SessionAppWorkspace
+            workspaceId={workspaceId}
+            followOwnSend={followOwnSend}
+            slots={slots}
+          />
         </SiteToolConsentProvider>
         <CreditRequiredGate
           creditRequired={state.creditRequired}
@@ -565,6 +574,7 @@ function SessionAppForWorkspace(props: SessionAppProps) {
               <SessionAppGates
                 stateHost={stateHost}
                 workspaceId={props.workspaceId}
+                followOwnSend={props.followOwnSend}
                 slots={props.slots}
               />
             </SessionAppRoot>

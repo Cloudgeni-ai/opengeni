@@ -166,6 +166,7 @@ export {
   eventSourceChoiceMeta,
   eventSourceChoiceName,
   eventSourceChoiceOf,
+  eventSourceChoiceSecretIsOwn,
   eventSourceChoices,
   eventSourceKindLabel,
   eventSourceProviderDomain,
@@ -173,6 +174,8 @@ export {
   eventSourceSubjectOfChoice,
   eventStatusReasonText,
   isEventSourceChoice,
+  OWN_URL_SECRET_MIN_LENGTH,
+  pastedWebhookSecretIssue,
   pastedWebhookSetup,
 } from "./components/automations/event-source-model";
 export type {

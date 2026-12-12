@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { TEST_TOOL_VARIABLES } from "../../deploy/helm/opengeni/test/queue-demand-tooling";
 import type { ImpactPlan } from "./impact";
 import {
   describeTestConcurrencyBudget,
@@ -42,11 +43,19 @@ export function sanitizedTestEnvironment(
   );
   const requireRealDatabase = environment.OPENGENI_REQUIRE_REAL_DB === "1";
   const nativePostgresUrl = environment.OPENGENI_TEST_PG_URL;
+  const installedTestTools = TEST_TOOL_VARIABLES.flatMap((name) => {
+    const path = environment[name]?.trim();
+    return path ? [[name, path] as const] : [];
+  });
   for (const name of Object.keys(environment)) {
     if (name.startsWith("OPENGENI_")) delete environment[name];
   }
   environment.NODE_ENV = "test";
   environment.OPENGENI_TEST_HERMETIC = "1";
+  // The pinned test tools CI installed up front (.github/actions/test-tools)
+  // are not ambient state: tests on a runner refuse to download them, so their
+  // paths must reach the test processes.
+  for (const [name, path] of installedTestTools) environment[name] = path;
   // CI sets this parent flag for the full unit shard because package-local
   // PostgreSQL/FORCE-RLS tests use the unit filename convention. Preserve only
   // the exact fail-closed boolean and its explicitly selected native PostgreSQL

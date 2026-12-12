@@ -37,6 +37,8 @@ export function makeAgent(patch: Partial<Agent> = {}): Agent {
     visibility: "workspace",
     ownerSubjectId: null,
     editAccess: "everyone",
+    model: null,
+    reasoningEffort: null,
     origin: "app",
     sourceSessionId: null,
     createdBySubjectId: "user-me",
@@ -45,6 +47,7 @@ export function makeAgent(patch: Partial<Agent> = {}): Agent {
     memory: { enabled: false, collectionId: null, scope: "workspace", reviewFirst: false },
     toolPermissions: [],
     skills: [],
+    repositories: [],
     templateKey: null,
     slack: [],
     viewer: { canEdit: true, canManage: true, canManageSlack: true, canOpenInSlack: true },
@@ -127,6 +130,8 @@ export function fakeAgentsClient(
     eventTypes?: { type: string; description: string }[];
     /** The server's readiness check, per agent id or template key. */
     readiness?: Record<string, unknown>;
+    /** The workspace's model catalog, for an agent's own model. */
+    modelCatalog?: { models: unknown[]; defaultSelection?: unknown };
   } = {},
 ) {
   const agents = new Map(initial.map((agent) => [agent.id, agent]));
@@ -179,6 +184,9 @@ export function fakeAgentsClient(
       });
       agents.set(created.id, created);
       return created;
+    },
+    async getWorkspaceModelCatalog() {
+      return options.modelCatalog ?? { models: [] };
     },
     async updateAgent(workspaceId: string, id: string, request: UpdateAgentRequest) {
       calls.push(["updateAgent", workspaceId, id, request]);
@@ -233,6 +241,36 @@ export function fakeAgentsClient(
       calls.push(["resumeScheduledTask", workspaceId, id]);
       const task = (options.tasks ?? []).find((entry) => (entry as { id: string }).id === id);
       return { ...(task as object), status: "active" };
+    },
+    async updateScheduledTask(
+      workspaceId: string,
+      id: string,
+      request: { events?: { triggers: Record<string, unknown>[] } },
+    ) {
+      calls.push(["updateScheduledTask", workspaceId, id, request]);
+      const tasks = options.tasks ?? [];
+      const at = tasks.findIndex((entry) => (entry as { id: string }).id === id);
+      const task = tasks[at] as { events?: { triggers: Record<string, unknown>[] } };
+      // Saved events keep what the server adds to each trigger (its source's kind).
+      const saved = request.events
+        ? {
+            ...task,
+            events: {
+              ...task.events,
+              ...request.events,
+              triggers: request.events.triggers.map((trigger, index) => ({
+                ...task.events?.triggers[index],
+                ...trigger,
+              })),
+            },
+          }
+        : task;
+      // The fake keeps it, as the server does: a later read sees this save.
+      if (at >= 0) tasks[at] = saved;
+      return saved;
+    },
+    async getScheduledTask(_workspaceId: string, id: string) {
+      return (options.tasks ?? []).find((entry) => (entry as { id: string }).id === id);
     },
     async deleteScheduledTask(workspaceId: string, id: string) {
       calls.push(["deleteScheduledTask", workspaceId, id]);

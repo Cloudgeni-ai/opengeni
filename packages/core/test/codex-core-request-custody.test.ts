@@ -123,8 +123,12 @@ describe("core model discovery physical request custody", () => {
     });
     const f = fixture(upstream);
     const observedAt = Date.now() - 1_000;
+    const ultrafast = models.find((model) =>
+      model.capabilities.latencyModes.some((mode) => mode.id === "ultrafast" && mode.runnable),
+    )!;
+    const astra = models.find((model) => model.upstreamModelId === "gpt-6.3-astra")!;
     f.connection.modelCatalog = {
-      slugs: [models[0]!.upstreamModelId],
+      slugs: [ultrafast.upstreamModelId, astra.upstreamModelId],
       observedAt,
       expiresAt: observedAt + 60_000,
     };
@@ -132,11 +136,15 @@ describe("core model discovery physical request custody", () => {
       throw new Error("must not load credentials");
     });
     const readiness = await f.read();
-    // The stored catalog lists no `slug@ultrafast` entry, so Ultrafast stays unavailable.
-    expect(readiness.observations[models[0]!.definitionVersion]).toEqual({
+    // A missing tier is reported only for models that support it, regardless of catalog order.
+    const available = {
       status: "available",
       reason: null,
       checkedAt: new Date(observedAt).toISOString(),
+    };
+    expect(readiness.observations[astra.definitionVersion]).toEqual(available);
+    expect(readiness.observations[ultrafast.definitionVersion]).toEqual({
+      ...available,
       unavailableLatencyModes: ["ultrafast"],
     });
     expect(await refreshCoreCodexModelEntitlements(db, settings, f.context, f.deps)).toBe(

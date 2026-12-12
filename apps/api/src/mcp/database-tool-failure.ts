@@ -20,7 +20,12 @@ import {
 import type { AnySchema, ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type { Implementation, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { readOnlySessionRefusal } from "../routes/session-history-imports";
-import { markToolArgumentRejection } from "./tool-argument-error";
+import {
+  isSdkToolArgumentRejectionMessage,
+  isToolRefusal,
+  markToolRefusal,
+  toolRefusalResult,
+} from "./tool-refusal";
 
 type ToolFailure = { code: string; message: string; retryable: boolean; sqlState?: string };
 
@@ -59,13 +64,15 @@ export function taskNoteRefusalResult(refusal: TaskNoteRefusedError) {
   const notDone = NOT_DONE[operation];
   switch (reason) {
     case "active_note_limit":
-      return toolFailureResult({
-        code: "task_note_active_limit_reached",
-        message: `${notDone}: this task tree already has ${TASK_NOTE_ACTIVE_RECORD_CAP} active notes, the most it can hold. Archive notes that are done with task_note_archive (task_notes_list shows them), then save again. Expired notes stop counting on their own.`,
-        retryable: false,
-      });
+      return markToolRefusal(
+        toolFailureResult({
+          code: "task_note_active_limit_reached",
+          message: `${notDone}: this task tree already has ${TASK_NOTE_ACTIVE_RECORD_CAP} active notes, the most it can hold. Archive notes that are done with task_note_archive (task_notes_list shows them), then save again. Expired notes stop counting on their own.`,
+          retryable: false,
+        }),
+      );
     case "invalid_input":
-      return markToolArgumentRejection(
+      return markToolRefusal(
         toolFailureResult({
           code: "task_note_invalid_input",
           message: `${notDone}: the input was rejected. ${INVALID_INPUT[operation]}`,
@@ -73,7 +80,7 @@ export function taskNoteRefusalResult(refusal: TaskNoteRefusedError) {
         }),
       );
     case "operation_conflict":
-      return markToolArgumentRejection(
+      return markToolRefusal(
         toolFailureResult({
           code: "task_note_operation_id_conflict",
           message: `${notDone}: this operationId was already used for a different task-note change (other input, or another turn or attempt). Use a fresh operationId; reuse one only to retry exactly the same call.`,
@@ -81,7 +88,7 @@ export function taskNoteRefusalResult(refusal: TaskNoteRefusedError) {
         }),
       );
     case "note_not_found":
-      return markToolArgumentRejection(
+      return markToolRefusal(
         toolFailureResult({
           code: "task_note_not_found",
           message: `${notDone}: no note with that ID exists in this task tree. Use a note ID from task_notes_list.`,
@@ -89,11 +96,13 @@ export function taskNoteRefusalResult(refusal: TaskNoteRefusedError) {
         }),
       );
     case "note_not_active":
-      return toolFailureResult({
-        code: "task_note_not_active",
-        message: `${notDone}: that note is no longer active; it was already archived or replaced, or it expired. task_notes_list with includeArchived: true shows its current state.`,
-        retryable: false,
-      });
+      return markToolRefusal(
+        toolFailureResult({
+          code: "task_note_not_active",
+          message: `${notDone}: that note is no longer active; it was already archived or replaced, or it expired. task_notes_list with includeArchived: true shows its current state.`,
+          retryable: false,
+        }),
+      );
     case "attempt_not_authorized":
       return toolFailureResult({
         code: "task_note_not_authorized",
@@ -167,11 +176,13 @@ export function databaseToolFailureResult(toolName: string, error: unknown) {
   if (!echoesDatabaseError(error)) return null;
   const readOnly = readOnlySessionRefusal(error);
   if (readOnly) {
-    return toolFailureResult({
-      code: `${toolName}_session_read_only`,
-      message: readOnly.message,
-      retryable: false,
-    });
+    return markToolRefusal(
+      toolFailureResult({
+        code: `${toolName}_session_read_only`,
+        message: readOnly.message,
+        retryable: false,
+      }),
+    );
   }
   const sqlState = nestedPostgresSqlState(error);
   if (isDatabaseConnectionLoss(error) || (sqlState !== null && TRANSIENT_SQLSTATES.has(sqlState))) {
@@ -197,6 +208,12 @@ export function databaseToolFailureResult(toolName: string, error: unknown) {
  * and every parameter, so a tool that fails with one returns
  * {@link databaseToolFailureResult} instead; the error itself goes only to the
  * server log. Any other thrown error behaves exactly as with the SDK.
+ *
+ * It is also the one place where a refusal is told apart from a failure: an
+ * error result for a refused call (see {@link isToolRefusal}, and the SDK's
+ * own input-schema refusals) carries the refusal mark in `_meta`, so the
+ * worker records the call as `rejected`. The result's content and `isError`
+ * are exactly what the SDK would return.
  */
 export class FirstPartyMcpServer extends McpServer {
   constructor(
@@ -204,6 +221,30 @@ export class FirstPartyMcpServer extends McpServer {
     private readonly failureLog: Pick<Observability, "error"> | undefined,
   ) {
     super(serverInfo);
+    const sdk = this as unknown as {
+      createToolError(message: string): { _meta?: Record<string, unknown> };
+      executeToolHandler(tool: unknown, args: unknown, extra: unknown): Promise<unknown>;
+    };
+    // The SDK refuses arguments that do not match a tool's schema before the
+    // tool runs, and builds that error result from the message alone. Mark it
+    // as a refusal like the ones tools throw themselves.
+    const createToolError = sdk.createToolError.bind(this);
+    sdk.createToolError = (message) => {
+      const result = createToolError(message);
+      return isSdkToolArgumentRejectionMessage(message) ? markToolRefusal(result) : result;
+    };
+    // A tool that refuses a call throws; return the same error result the SDK
+    // would make from it, marked so it is not counted as a tool failure. Tool
+    // handlers themselves keep throwing.
+    const executeToolHandler = sdk.executeToolHandler.bind(this);
+    sdk.executeToolHandler = async (tool, args, extra) => {
+      try {
+        return await executeToolHandler(tool, args, extra);
+      } catch (error) {
+        if (error instanceof Error && isToolRefusal(error)) return toolRefusalResult(error);
+        throw error;
+      }
+    };
   }
 
   override registerTool<

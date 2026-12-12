@@ -645,6 +645,7 @@ function SitePublishForm({
                 <SiteAgentModelField
                   workspaceId={workspaceId}
                   model={draft.agentModel}
+                  savedModel={saved?.agent.model ?? null}
                   allowed={saved?.effectiveLimits.agentModels ?? null}
                   onChange={(agentModel) => update({ agentModel })}
                 />
@@ -872,11 +873,14 @@ function PublicationStatus({
 function SiteAgentModelField({
   workspaceId,
   model,
+  savedModel,
   allowed,
   onChange,
 }: {
   workspaceId: string;
   model: string | null;
+  /** The published choice, kept listed while the draft differs. */
+  savedModel: string | null;
   allowed: string[] | null;
   onChange: (model: string | null) => void;
 }) {
@@ -889,10 +893,11 @@ function SiteAgentModelField({
   const shown = model ?? fallback;
   const selected = rows.find((row) => row.id === shown);
   return (
-    <Field label="Model" hint={model === null ? "Uses the workspace default." : undefined}>
+    <Field label="Model">
       <ModelPicker
         rows={rows}
         model={shown}
+        keepVisible={savedModel ? [savedModel] : []}
         effort={catalog.defaultSelection?.reasoningEffort ?? "medium"}
         latencyMode="standard"
         allowLatencyMode={false}
@@ -901,7 +906,13 @@ function SiteAgentModelField({
         error={catalog.error}
         messages={{ label: "Agent model" }}
         triggerStyle="field"
-        triggerMeta={selected ? payerShortLabel(selected) : null}
+        triggerMeta={model !== null && selected ? payerShortLabel(selected) : null}
+        inheritOption={{
+          label: "Workspace default",
+          model: fallback || null,
+          selected: model === null,
+          onSelect: () => onChange(null),
+        }}
         className={cn(
           buttonVariants({ variant: "outline", size: "sm" }),
           "max-w-full min-w-[180px] justify-start gap-2 self-start rounded-[10px] px-2.5 pointer-coarse:h-11",

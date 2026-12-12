@@ -654,7 +654,7 @@ Scopes: `users:read` (`users.info`), `im:write` (`conversations.open`) and `chat
 - File and canvas reads are limited to channels where the bot is already a member. Results expose bounded file metadata and text content, never Slack private-file URLs or credentials.
 - For a PNG, JPEG, or WebP file ID in thread context, `slack_bot_file_content` returns fully decoded, validated image content on explicit request (up to 640 KiB, directly shared to a non-shared channel). Larger files return `image_result_too_large` rather than failing at the model's 1 MiB result limit. This does not import surrounding attachments into the session or make them available to other sessions. Text files still use bounded pages. Unsupported image formats and Slack Connect channels remain unavailable through this path.
 
-The generic first-party MCP exposes `slack_bot_list_channels`, `slack_bot_channel_history`, `slack_bot_thread_replies`, `slack_bot_list_users`, `slack_bot_list_files`, `slack_bot_file_info`, `slack_bot_file_content`, and `slack_bot_delete_message`. `slack_bot_search` remains a reserved contract name but is not registered: Real-time Search needs a trusted server-owned interaction token in addition to eligible scopes. Scheduled and interactive sessions retain their selected `slack_bot_prepare_message` and `slack_bot_send_prepared_message` tools (see [Scheduled and interactive bot posting](#scheduled-and-interactive-bot-posting)). Both can list bot channels and prepare/send a bot message to an explicit channel. Other connector-wide tools remain explicit-only. Existing accepted selections are unchanged. `slack_bot_post_message` remains an accepted stored tool-name value for backward-compatible session and delegated-token parsing, but it is deliberately not registered on the generic model-facing MCP: a caller UUID, tool-call ID, turn ID, attempt ID, generation, request content, or JSON-RPC ID does not prove one durable logical delivery across model operations. A session started from a Slack mention, command, DM, or shortcut always freezes the seven read-only list/history/thread/user/file tools on top of its base selection so it can retrieve bounded context on demand; it does not expose deletion, because the durable interaction pump owns replies to the originating thread. Internal interaction delivery and governed Memory publication call the server-owned Slack client directly with operation IDs reserved in their durable ledgers. Threaded internal posts bind the parent message timestamp and return it in the result so placement can be verified. Message deletion accepts an operation UUID, the exact channel ID, and the exact message timestamp; Slack permits the bot token to delete only messages authored by that bot. Calls require `connections:read` in the target workspace; the connection ID is optional when exactly one eligible bot principal is available. Eligible bots are local installations or explicitly organization-shared installations. That selection reads workspace connection metadata and collapses exact-principal duplicates, it does NOT consult the installation binding ledger: the ledger is the team-to-installation authority used by the inbound event edge, not the outbound tool selector. Legacy exact-principal duplicate connection rows are non-authoritative. A legacy saved bot connection is a default; an explicit connection selection uses the ordinary live workspace authority.
+The generic first-party MCP exposes `slack_bot_list_channels`, `slack_bot_channel_history`, `slack_bot_thread_replies`, `slack_bot_list_users`, `slack_bot_list_files`, `slack_bot_file_info`, `slack_bot_file_content`, and `slack_bot_delete_message`. `slack_bot_search` remains a reserved contract name but is not registered: Real-time Search needs a trusted server-owned interaction token in addition to eligible scopes. Scheduled and interactive sessions retain their selected `slack_bot_prepare_message` and `slack_bot_send_prepared_message` tools (see [Scheduled and interactive bot posting](#scheduled-and-interactive-bot-posting)). Both can list bot channels and people and prepare/send a bot message to an explicit channel or person; new chats select `slack_bot_list_users` by default for this. Other connector-wide tools remain explicit-only. Existing accepted selections are unchanged. `slack_bot_post_message` remains an accepted stored tool-name value for backward-compatible session and delegated-token parsing, but it is deliberately not registered on the generic model-facing MCP: a caller UUID, tool-call ID, turn ID, attempt ID, generation, request content, or JSON-RPC ID does not prove one durable logical delivery across model operations. A session started from a Slack mention, command, DM, or shortcut always freezes the seven read-only list/history/thread/user/file tools on top of its base selection so it can retrieve bounded context on demand; it does not expose deletion, because the durable interaction pump owns replies to the originating thread. Internal interaction delivery and governed Memory publication call the server-owned Slack client directly with operation IDs reserved in their durable ledgers. Threaded internal posts bind the parent message timestamp and return it in the result so placement can be verified. Message deletion accepts an operation UUID, the exact channel ID, and the exact message timestamp; Slack permits the bot token to delete only messages authored by that bot. Calls require `connections:read` in the target workspace; the connection ID is optional when exactly one eligible bot principal is available. Eligible bots are local installations or explicitly organization-shared installations. That selection reads workspace connection metadata and collapses exact-principal duplicates, it does NOT consult the installation binding ledger: the ledger is the team-to-installation authority used by the inbound event edge, not the outbound tool selector. Legacy exact-principal duplicate connection rows are non-authoritative. A legacy saved bot connection is a default; an explicit connection selection uses the ordinary live workspace authority.
 
 Slack AI huddle notes are canvases. Sharing that canvas into a channel where the bot is a member lets Opengeni read the notes and exposes the associated `huddleTranscriptFileId`. For transcript content, Opengeni requests the expanded `files.info` projection with `include_transcription=true` and reads the returned `huddle_transcription` object from the transcript or parent canvas. If Slack omits that projection and redirects the private download to an interactive user page, Opengeni reports `huddle_transcript_requires_participant_access` and never treats Slack web-client HTML as transcript content.
 
@@ -751,8 +751,9 @@ required. This applies to existing-chat occurrences, generated chats, reusable
 chats and child work, under their accepted capability selection. Creating a
 schedule never adds tools excluded by its creator or deployment ceiling.
 
-Use `slack_bot_list_channels`, then `slack_bot_prepare_message` with `channelId`,
-text, optional thread timestamp and an explicit `connectionId` when multiple bot
+Use `slack_bot_list_channels` (or `slack_bot_list_users` for a person), then
+`slack_bot_prepare_message` with `channelId` (a channel or a person), text, optional thread
+timestamp and an explicit `connectionId` when multiple bot
 principals exist. Send its returned `messageId` with
 `slack_bot_send_prepared_message`; reuse that ID for retries. These tools always
 use the verified bot and never substitute a personal Slack account. The channel
@@ -766,10 +767,69 @@ each listing request. In a workspace without one, a Slack request falls through 
 tool discovery's connect offer instead of matching a bot tool that cannot work. If
 that check itself fails, the tools stay listed.
 
+### Direct messages to people
+
+`slack_bot_prepare_message` also accepts a person's Slack user ID (`U…` or `W…`,
+for example from `slack_bot_list_users`) as `channelId`. Preparation looks the
+person up with `users.info` and refuses bots, app users, Slackbot, deactivated
+people and anyone outside the bot's own Slack workspace, including Slack Connect
+users; guests and Enterprise Grid members whose home is a sibling workspace are
+allowed. The prepared message stores the person's user ID as its destination.
+Sending opens the bot's direct message with `conversations.open` and posts through
+the same post ledger as a channel post, so retries and reconciliation work the
+same way: one `messageId` posts at most once. The direct message's `D…`
+conversation ID is never returned to the agent or shown on the approval card; the
+agent sees the person's user ID instead, so it cannot read the person's other
+conversation with the bot. `slack_bot_delete_message` also accepts the person's
+user ID to delete a direct message the bot sent. A new direct
+message ends with an "Open in Opengeni" link to the sending chat; replies in an
+existing thread do not. The link is part of the prepared text, so a retry sends the
+same bytes. Scheduled, event-triggered and API-started chats can send direct
+messages under the same bot authority as channel posts; no person needs to be
+behind the turn. The bot already requires `im:write` and `users:read`, so no
+reinstall is needed. Migrations `1895`/`1896` widen the stored channel shape to
+person IDs. During a rolling deploy a server on the previous release refuses a
+person's ID, both when preparing and when sending a message prepared by the new
+release, and the new release posts a direct message under an operation ID derived
+from its `messageId`, so the previous release never replays it either; a direct
+message is never redirected or exposed. A top-level direct message to the bot
+still starts the person's own chat.
+
+A reply in the thread of a direct message a chat sent reaches that chat as a new
+message, whether or not it mentions the bot; it never starts a chat of its own,
+and a thread that already has its own Slack chat keeps it. A message shortcut on
+a message there takes its usual path. Only the person the
+message went to can reply into it, and only under
+the checks any Slack message continuing a chat passes: a linked Slack identity
+(otherwise the reply gets a prompt to link it and then resend the reply), access to the chat's workspace with
+`sessions:control`, the chat's own rules (an Only-me or private-Slack chat takes
+messages only from its owner, an open agent's chat only as the agent), and, for a
+chat in a workspace the bot is shared with, a share that is still active. A
+refused reply gets one line in the thread saying it couldn't be added. Images the
+person attaches are imported like other Slack attachments and follow the chat's
+audience: private to them in their own Slack-private chat, visible to the
+workspace in a workspace-shared chat, and private to its owner in an Only-me
+chat. Sending records the bot's conversation and thread in
+`slack_bot_direct_messages` (migration `1922`); a reply into an existing thread
+records it only when the same chat holds that thread. Slack can show the message
+before the send records its thread; a reply arriving in between waits for the
+record through the inbox's retries (about 15 seconds) and is then handled
+normally. A server on the previous
+release drops a plain reply, as before; given a reply that mentions the bot, it
+starts the person's own chat, which then keeps the thread.
+
+The read tools (`slack_bot_channel_history`, `slack_bot_thread_replies`,
+`slack_bot_list_files`, `slack_bot_file_info`, `slack_bot_file_content`) read a
+`D…` direct message only when the chat started there. A chat reads the thread of
+a direct message it sent with `slack_bot_thread_replies`, passing the person's
+user ID and the thread timestamp; the result names the person, never the `D…`
+conversation. Channels are unaffected.
+
 Where a person can answer, `slack_bot_send_prepared_message` follows the person's
 own Slack send permission: when their Slack connection's `slack_send_message` is
 set to Ask first, the bot send opens the ordinary tool approval request showing
-the channel ID, the thread for a reply, and the message text; when it is blocked,
+the channel ID (or "Direct message to" with the person's name and user ID), the
+thread for a reply, and the message text; when it is blocked,
 the bot send is blocked too. If that permission cannot be read, the send asks.
 With no chosen permission, or no personal Slack account on the turn, the send
 runs at once, as before. Scheduled and unattended runs keep sending without a

@@ -1827,21 +1827,21 @@ describe("organization onboarding UI", () => {
           />,
         ),
       );
-      expect(container.querySelector("h1")!.textContent).toBe("What do you do?");
+      expect(container.querySelector("h1")!.textContent).toBe("How will you use Opengeni?");
       expect(container.querySelector("#organization-onboarding-name")).toBeNull();
       const choices = Array.from(container.querySelectorAll("li button")).map(
         (button) => button.querySelector("span.font-medium")?.textContent,
       );
-      expect(choices).toEqual(["Software engineer", "Not an engineer"]);
+      expect(choices).toEqual(["For engineering", "For everything else"]);
       // Adding agents to a product is a small link, not a third choice.
       expect(
         Array.from(container.querySelectorAll("button")).some(
-          (button) => button.textContent === "Adding agents to your own product?",
+          (button) => button.textContent === "Opengeni inside your product",
         ),
       ).toBe(true);
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Software engineer"))!
+          .find((button) => button.textContent?.includes("For engineering"))!
           .click(),
       );
       // No organization form: one named after the person is created right away.
@@ -1888,7 +1888,7 @@ describe("organization onboarding UI", () => {
       await flush();
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Software engineer"))!
+          .find((button) => button.textContent?.includes("For engineering"))!
           .click(),
       );
       await flush();
@@ -1900,11 +1900,11 @@ describe("organization onboarding UI", () => {
         "Your organization is called Anna Berg. You can rename it any time in Organization settings.",
       );
       await clickButton(container, "Back");
-      expect(container.querySelector("h1")!.textContent).toBe("What do you do?");
+      expect(container.querySelector("h1")!.textContent).toBe("How will you use Opengeni?");
       // Choosing the developer path now skips its name form: the organization exists.
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Adding agents to your own product?"))!
+          .find((button) => button.textContent?.includes("Opengeni inside your product"))!
           .click(),
       );
       await flush();
@@ -1931,7 +1931,7 @@ describe("organization onboarding UI", () => {
       await clickButton(container, "Back");
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Software engineer"))!
+          .find((button) => button.textContent?.includes("For engineering"))!
           .click(),
       );
       await flush();
@@ -1945,7 +1945,7 @@ describe("organization onboarding UI", () => {
       await clickButton(container, "Back");
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Adding agents to your own product?"))!
+          .find((button) => button.textContent?.includes("Opengeni inside your product"))!
           .click(),
       );
       await flush();
@@ -1989,7 +1989,7 @@ describe("organization onboarding UI", () => {
       await flush();
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Not an engineer"))!
+          .find((button) => button.textContent?.includes("For everything else"))!
           .click(),
       );
       await flush();
@@ -2012,7 +2012,7 @@ describe("organization onboarding UI", () => {
     }
   });
 
-  test("Not an engineer turns the simplified interface on in this browser, and keeps the product link", async () => {
+  test("For everything else turns the simplified interface on in this browser, and keeps the product link", async () => {
     window.localStorage.removeItem("opengeni.simplifiedInterface");
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -2032,10 +2032,10 @@ describe("organization onboarding UI", () => {
         ),
       );
       await flush();
-      expect(container.textContent).toContain("Adding agents to your own product?");
+      expect(container.textContent).toContain("Opengeni inside your product");
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Not an engineer"))!
+          .find((button) => button.textContent?.includes("For everything else"))!
           .click(),
       );
       await flush();
@@ -2098,7 +2098,7 @@ describe("organization onboarding UI", () => {
       );
       await act(async () =>
         Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-          .find((button) => button.textContent?.includes("Adding agents to your own product?"))!
+          .find((button) => button.textContent?.includes("Opengeni inside your product"))!
           .click(),
       );
       expect(createOrganizationApiKey).not.toHaveBeenCalled();
@@ -2529,7 +2529,7 @@ describe("organization onboarding UI", () => {
           .click(),
       );
       await flush();
-      expect(container.textContent).toContain("What do you do?");
+      expect(container.textContent).toContain("How will you use Opengeni?");
       expect(container.textContent).toContain("Signed in as ada@example.test");
       await act(async () =>
         Array.from(container.querySelectorAll("button"))

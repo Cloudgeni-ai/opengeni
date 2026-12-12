@@ -176,6 +176,40 @@ export function openPersonalGitHubGitBrokerClaims(
   }
 }
 
+/**
+ * The nonce prefix of a pass only a Connected Machine's gh proxy holds: it is
+ * sent to the machine's agent beside the command, never in a command's
+ * environment. Only such a pass is renewed, so a pass copied from a command's
+ * environment still expires within minutes.
+ */
+export const PERSONAL_GITHUB_GATEWAY_PROXY_NONCE_PREFIX = "ghproxy.";
+
+/** Whether `claims` are a gh proxy pass's (see the prefix above). */
+export function isPersonalGitHubGatewayProxyClaims(claims: PersonalGitHubGitBrokerClaims): boolean {
+  return claims.nonce.startsWith(PERSONAL_GITHUB_GATEWAY_PROXY_NONCE_PREFIX);
+}
+
+/** `claims` with a new gh proxy nonce; the other claims are unchanged. */
+export function personalGitHubGatewayProxyClaims(
+  claims: PersonalGitHubGitBrokerClaims,
+): PersonalGitHubGitBrokerClaims {
+  return {
+    ...claims,
+    nonce: `${PERSONAL_GITHUB_GATEWAY_PROXY_NONCE_PREFIX}${randomBytes(24).toString("base64url")}`,
+  };
+}
+
+/**
+ * A gh proxy pass for the same claims and lifetime as the command pass
+ * `pass`, or null when `pass` can't be opened.
+ */
+export function sealPersonalGitHubGatewayProxyPass(secret: string, pass: string): string | null {
+  const claims = openPersonalGitHubGitBrokerClaims(secret, pass);
+  return claims
+    ? sealPersonalGitHubGitBrokerClaims(secret, personalGitHubGatewayProxyClaims(claims))
+    : null;
+}
+
 function personalGitHubGitBrokerKey(secret: string): Buffer {
   const normalized = secret.trim();
   if (!normalized) throw new Error("personal GitHub Git broker signing secret is unavailable");
@@ -1325,7 +1359,7 @@ type GitHubAppFetch = (url: string, init: RequestInit) => Promise<Response>;
 async function githubAppRequest(
   settings: GitHubAppSigningSettings,
   path: string,
-  init: { method?: "GET" | "PATCH"; body?: unknown },
+  init: { method?: "GET" | "PATCH" | "POST"; body?: unknown },
   fetchImpl: GitHubAppFetch,
 ): Promise<Response> {
   const jwt = await createGitHubAppJwt(settings);
@@ -1362,6 +1396,98 @@ export async function getGitHubAppWebhookSetup(
   if (!config.ok) throw new GitHubAppApiError(await githubErrorMessage(config), config.status);
   const url = ((await config.json()) as { url?: unknown }).url;
   return { webhookUrl: typeof url === "string" && url.trim() ? url.trim() : null, events };
+}
+
+/** One attempt GitHub made to deliver one of the App's webhooks. */
+export type GitHubAppWebhookDeliveryAttempt = {
+  /** The attempt's id, which a redelivery request names. */
+  id: number;
+  /** The delivery's id (`X-GitHub-Delivery`), the same for every attempt of it. */
+  guid: string;
+  deliveredAt: Date;
+  redelivery: boolean;
+  /** The receiver's HTTP status; 0 when GitHub got no response. */
+  statusCode: number;
+  event: string;
+};
+
+/**
+ * One page of the App's recent webhook delivery attempts, newest first.
+ * GitHub keeps them for three days. `cursor` continues from a previous page.
+ */
+export async function listGitHubAppWebhookDeliveries(
+  settings: GitHubAppSigningSettings,
+  input: { cursor?: string | null } = {},
+  fetchImpl: GitHubAppFetch = fetch,
+): Promise<{ attempts: GitHubAppWebhookDeliveryAttempt[]; nextCursor: string | null }> {
+  const query = new URLSearchParams({ per_page: "100" });
+  if (input.cursor) query.set("cursor", input.cursor);
+  const response = await githubAppRequest(
+    settings,
+    `/app/hook/deliveries?${query.toString()}`,
+    {},
+    fetchImpl,
+  );
+  if (!response.ok)
+    throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+  const payload = (await response.json()) as unknown;
+  if (!Array.isArray(payload)) {
+    throw new GitHubAppApiError("GitHub returned an invalid webhook deliveries payload");
+  }
+  const attempts: GitHubAppWebhookDeliveryAttempt[] = [];
+  for (const item of payload as Array<Record<string, unknown> | null>) {
+    if (!item || typeof item !== "object") continue;
+    const deliveredAt = typeof item.delivered_at === "string" ? new Date(item.delivered_at) : null;
+    if (
+      typeof item.id !== "number" ||
+      typeof item.guid !== "string" ||
+      !deliveredAt ||
+      Number.isNaN(deliveredAt.getTime())
+    ) {
+      continue;
+    }
+    attempts.push({
+      id: item.id,
+      guid: item.guid,
+      deliveredAt,
+      redelivery: item.redelivery === true,
+      statusCode: typeof item.status_code === "number" ? item.status_code : 0,
+      event: typeof item.event === "string" ? item.event : "",
+    });
+  }
+  return { attempts, nextCursor: nextPageCursor(response.headers.get("link")) };
+}
+
+/** The `cursor` of a Link header's `rel="next"` page, if any. */
+function nextPageCursor(link: string | null): string | null {
+  if (!link) return null;
+  for (const part of link.split(",")) {
+    const match = /<([^>]+)>\s*;\s*rel="next"/u.exec(part.trim());
+    if (!match) continue;
+    try {
+      return new URL(match[1]!).searchParams.get("cursor");
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Ask GitHub to deliver one of the App's webhooks again, by the id of an attempt of it. */
+export async function redeliverGitHubAppWebhookDelivery(
+  settings: GitHubAppSigningSettings,
+  attemptId: number,
+  fetchImpl: GitHubAppFetch = fetch,
+): Promise<void> {
+  const response = await githubAppRequest(
+    settings,
+    `/app/hook/deliveries/${attemptId}/attempts`,
+    { method: "POST" },
+    fetchImpl,
+  );
+  if (!response.ok) {
+    throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+  }
 }
 
 /** Point the App's webhook at `url`, signed with `secret`. */

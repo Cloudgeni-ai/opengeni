@@ -21,6 +21,7 @@ import { toast } from "sonner";
 import { LoadingPanel, ProblemPanel } from "@opengeni/react/app/components/common";
 import { RailProvider } from "@opengeni/react/app/components/rail/rail-context";
 import { ActionsProvider } from "@opengeni/react/app/lib/actions/actions-provider";
+import { WorkbenchProvider } from "@opengeni/react/app/lib/workbench";
 import { DesktopThisComputerProvider } from "@opengeni/react/app/components/desktop/this-computer";
 import { AppShotCoordinator } from "@opengeni/react/app/components/desktop/app-shots";
 import { RailShell } from "@/components/rail/rail-shell";
@@ -819,20 +820,24 @@ function AuthorizedWorkspaceShell({
           {/* The meeting recorder lives above the workspace shell, in the
           root route, so leaving a workspace doesn't end a recording. */}
           <RailProvider workspaceId={workspaceId}>
-            <ActionsProvider>
-              {managementLocation ? (
-                <WorkspaceManagementShell
-                  workspaceId={workspaceId}
-                  workspaceName={activeWorkspace?.name}
-                  organizationName={organizationName}
-                  location={managementLocation}
-                >
-                  {children}
-                </WorkspaceManagementShell>
-              ) : (
-                <RailShell>{children}</RailShell>
-              )}
-            </ActionsProvider>
+            {/* Chats side by side: shortcuts and menus act on the pane the
+            person works in, so the workbench wraps the action system. */}
+            <WorkbenchProvider subjectId={context.accessContext.subjectId}>
+              <ActionsProvider>
+                {managementLocation ? (
+                  <WorkspaceManagementShell
+                    workspaceId={workspaceId}
+                    workspaceName={activeWorkspace?.name}
+                    organizationName={organizationName}
+                    location={managementLocation}
+                  >
+                    {children}
+                  </WorkspaceManagementShell>
+                ) : (
+                  <RailShell>{children}</RailShell>
+                )}
+              </ActionsProvider>
+            </WorkbenchProvider>
           </RailProvider>
         </DesktopThisComputerProvider>
       </SecretsUiProvider>

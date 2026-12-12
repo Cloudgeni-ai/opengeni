@@ -172,9 +172,9 @@ import {
 import { preemptSandboxTurnForDeadlineRotation } from "../src/activities/agent-turn/sandbox-runtime";
 import {
   connectedMcpConnectors,
-  mcpAccountsNeedingReconnect,
   unavailableMcpConnectorsForPolicy,
 } from "../src/activities/agent-turn/tool-environment";
+import { mcpAccountsNeedingReconnect } from "@opengeni/core";
 import {
   SandboxExecReadinessTimeoutError,
   SandboxProvisionStageError,
@@ -7847,20 +7847,38 @@ describe("modelAttachmentInputPolicyForTurn", () => {
   test("never inlines document bytes as input_file", () => {
     expect(
       modelAttachmentInputPolicyForTurn(resolved("responses", true, ["application/pdf"])),
-    ).toEqual({ supportsImageInput: true, inputFileMediaTypes: [] });
+    ).toEqual({
+      supportsImageInput: true,
+      inputFileMediaTypes: [],
+      pastedTextBudgetBytes: 1_500_000,
+    });
     expect(
       modelAttachmentInputPolicyForTurn(resolved("responses", false, ["application/pdf"])),
-    ).toEqual({ supportsImageInput: false, inputFileMediaTypes: [] });
+    ).toEqual({
+      supportsImageInput: false,
+      inputFileMediaTypes: [],
+      pastedTextBudgetBytes: 1_500_000,
+    });
   });
 
   test("delivers images to image-capable chat models while documents use file paths", () => {
     expect(modelAttachmentInputPolicyForTurn(resolved("chat", true, ["application/pdf"]))).toEqual({
       supportsImageInput: true,
       inputFileMediaTypes: [],
+      pastedTextBudgetBytes: 1_500_000,
     });
     expect(modelAttachmentInputPolicyForTurn(resolved("chat", false))).toEqual({
       supportsImageInput: false,
       inputFileMediaTypes: [],
+      pastedTextBudgetBytes: 1_500_000,
+    });
+  });
+
+  test("sizes the pasted-text budget from the turn's input tokens", () => {
+    expect(modelAttachmentInputPolicyForTurn(resolved("chat", false), 200_000)).toEqual({
+      supportsImageInput: false,
+      inputFileMediaTypes: [],
+      pastedTextBudgetBytes: 300_000,
     });
   });
 });

@@ -124,7 +124,10 @@ export async function validateScheduledTaskEvents(
     const source = sources.get(trigger.sourceId);
     if (!source || !eventSourceVisibleTo(source, input.ownerSubjectId)) {
       throw new HTTPException(422, {
-        message: `Trigger ${index + 1}: the event source is missing or private to someone else`,
+        message:
+          source && input.ownerSubjectId === null && source.visibility === "private"
+            ? `Trigger ${index + 1}: a schedule that runs as the workspace can only use workspace event sources, not one only its owner sees`
+            : `Trigger ${index + 1}: the event source is missing or private to someone else`,
       });
     }
     if (source.kind === "mcp") {

@@ -75,13 +75,18 @@ export async function publishArtifactRuntime(options: {
   runAttempt: number;
   temporaryRoot: string;
   api: RuntimePublisherApi;
-}): Promise<{ releaseId: number; reused: boolean }> {
+}): Promise<{ releaseId: number; reused: boolean } | { skipped: "runtime_not_built" }> {
   const { api, sourceSha, runId, runAttempt } = options;
-  const expectedSource = await artifactKernelSourceIdentity(options.sourceRoot);
   const tagName = runtimeReleaseTag(sourceSha);
   const runPath = `actions/runs/${runId}`;
   const firstRun = await api.get(runPath);
   validateRuntimeProducer(firstRun, options);
+  // A commit whose CI deliberately did not build the runtime (for example a
+  // non-head commit of a multi-commit batch landing) has nothing to publish.
+  if ((await runtimeProducerState(api, runId, runAttempt)) === "skipped") {
+    return { skipped: "runtime_not_built" };
+  }
+  const expectedSource = await artifactKernelSourceIdentity(options.sourceRoot);
   const verifySource = async () => {
     const comparison = await api.get(runtimeSourceComparePath(sourceSha));
     if (
@@ -121,12 +126,31 @@ export async function publishArtifactRuntime(options: {
   const listing = await api.get(`actions/runs/${runId}/artifacts?per_page=100`);
   if (!Array.isArray(listing.artifacts) || listing.total_count > 100)
     throw new Error("runtime producer artifact listing exceeds bounded page");
-  const artifacts = RUNTIME_NATIVE_TARGETS.map((target) => {
-    const matches = listing.artifacts.filter(
-      (a: RuntimeSourceArtifact) => a.name === runtimeArtifactName(sourceSha, target),
+  const missing: string[] = [];
+  const duplicated: string[] = [];
+  for (const target of RUNTIME_NATIVE_TARGETS) {
+    const name = runtimeArtifactName(sourceSha, target);
+    const count = listing.artifacts.filter((a: RuntimeSourceArtifact) => a.name === name).length;
+    if (count === 0) missing.push(name);
+    if (count > 1) duplicated.push(`${name} (${count} copies)`);
+  }
+  if (missing.length || duplicated.length) {
+    const present = listing.artifacts.map((a: RuntimeSourceArtifact) => a.name).sort();
+    throw new Error(
+      [
+        `CI run ${runId} attempt ${runAttempt} built the runtime but its native artifacts are incomplete`,
+        missing.length ? `missing ${missing.join(", ")}` : "",
+        duplicated.length ? `duplicated ${duplicated.join(", ")}` : "",
+        `run artifacts: ${present.length ? present.join(", ") : "none"}`,
+      ]
+        .filter(Boolean)
+        .join("; "),
     );
-    if (matches.length !== 1) throw new Error(`expected one exact producer artifact for ${target}`);
-    const artifact = matches[0] as RuntimeSourceArtifact;
+  }
+  const artifacts = RUNTIME_NATIVE_TARGETS.map((target) => {
+    const artifact = listing.artifacts.find(
+      (a: RuntimeSourceArtifact) => a.name === runtimeArtifactName(sourceSha, target),
+    ) as RuntimeSourceArtifact;
     validateRuntimeSourceArtifact(artifact, sourceSha, target);
     if (artifact.expired || artifact.workflow_run.id !== runId)
       throw new Error("expired or foreign-run native artifact");
@@ -237,6 +261,68 @@ export async function publishArtifactRuntime(options: {
  */
 export function runtimeSourceComparePath(sourceSha: string): string {
   return `compare/${sourceSha}...main?per_page=1&page=2`;
+}
+
+/** CI's job that builds the native runtime archives (a reusable-workflow call). */
+export const RUNTIME_PRODUCER_JOB = "Build exact artifact runtime inputs";
+const RUNTIME_PRODUCER_JOB_PAGES = 10;
+
+type RunJob = { name: string; status: string; conclusion: string | null };
+
+/**
+ * Whether the producer attempt built the runtime, decided from its jobs, never
+ * from missing artifacts. A skipped reusable-workflow call is listed as one job
+ * with the caller's name and a `skipped` conclusion; a call that ran is listed
+ * as its own jobs, named `<caller> / <job>`. Anything else (no producer job, a
+ * caller job that did not skip, or a mix) fails.
+ */
+export function classifyRuntimeProducerJobs(jobs: readonly RunJob[]): "ran" | "skipped" {
+  const producer = jobs.filter(
+    (job) => job.name === RUNTIME_PRODUCER_JOB || job.name.startsWith(`${RUNTIME_PRODUCER_JOB} / `),
+  );
+  const caller = producer.filter((job) => job.name === RUNTIME_PRODUCER_JOB);
+  if (producer.length === 0) {
+    throw new Error(
+      `CI run has no "${RUNTIME_PRODUCER_JOB}" job, so whether it built the runtime is unknown`,
+    );
+  }
+  if (caller.length === 0) return "ran";
+  const [only] = caller;
+  if (
+    producer.length === 1 &&
+    only &&
+    only.status === "completed" &&
+    only.conclusion === "skipped"
+  ) {
+    return "skipped";
+  }
+  throw new Error(
+    `CI run's "${RUNTIME_PRODUCER_JOB}" job is ${producer
+      .map((job) => `${job.name}: ${job.status}/${job.conclusion ?? "none"}`)
+      .join(", ")}, neither built nor deliberately skipped`,
+  );
+}
+
+async function runtimeProducerState(
+  api: RuntimePublisherApi,
+  runId: number,
+  runAttempt: number,
+): Promise<"ran" | "skipped"> {
+  const jobs: RunJob[] = [];
+  for (let page = 1; page <= RUNTIME_PRODUCER_JOB_PAGES; page += 1) {
+    const listing = await api.get(
+      `actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100&page=${page}`,
+    );
+    if (!Array.isArray(listing.jobs) || !Number.isSafeInteger(listing.total_count))
+      throw new Error("CI run job listing is malformed");
+    jobs.push(...listing.jobs);
+    if (jobs.length >= listing.total_count || listing.jobs.length === 0) {
+      if (jobs.length !== listing.total_count)
+        throw new Error("CI run job listing changed while it was read");
+      return classifyRuntimeProducerJobs(jobs);
+    }
+  }
+  throw new Error("CI run job listing exceeds bounded pages");
 }
 
 export function runtimeDownloadAccept(path: string): string {

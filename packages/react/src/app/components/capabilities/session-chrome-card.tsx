@@ -255,7 +255,7 @@ export function SessionChromeCapabilityCard({
           chrome.connected && (canContinue || sendError) ? (
             <div
               data-slot="chrome-continue"
-              className="space-y-2 border-t border-border px-[19px] pt-3 pb-4 max-[480px]:px-3.5"
+              className="space-y-2 px-[19px] pt-3 pb-4 max-[480px]:px-3.5"
             >
               {sendError ? (
                 <Notice tone="failed" live="assertive" className="text-xs">

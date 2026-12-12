@@ -3,7 +3,9 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   deleteModalCheckpointSnapshot,
   inspectModalSandboxLifecycle,
+  MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
   MODAL_TURN_BINDING_FAILURE_CACHE_MS,
+  ModalCheckpointBindingFencedError,
   __resetModalTurnProviderBindingsForTest,
   modalSessionMatchesCheckpointProviderBinding,
   resolveModalCheckpointProviderBinding,
@@ -192,9 +194,24 @@ describe("Modal checkpoint provider binding", () => {
 
     await expect(
       deleteModalCheckpointSnapshot(settings, staleBindingKey, "im-123", fake.factory),
-    ).rejects.toThrow("configured credential workspace changed");
+    ).rejects.toBeInstanceOf(ModalCheckpointBindingFencedError);
     expect(fake.deleted).toEqual([]);
     expect(fake.isClosed()).toBe(true);
+  });
+
+  test("the fence refusal is exactly the text the checkpoint settle routine stops retrying", async () => {
+    // Migration 1934 matches this message, also from binaries that predate
+    // the error class; changing it would bring back endless fenced retries.
+    expect(new ModalCheckpointBindingFencedError().message).toBe(
+      MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
+    );
+    expect(MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE).toBe(
+      "Modal checkpoint deletion refused because the configured credential workspace changed",
+    );
+    const migration = await Bun.file(
+      new URL("../../db/drizzle/1934_checkpoint_delete_fenced.sql", import.meta.url),
+    ).text();
+    expect(migration).toContain(`'${MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE}'`);
   });
 
   test("treats provider NotFound as idempotent deletion success", async () => {

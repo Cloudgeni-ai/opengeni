@@ -1,0 +1,134 @@
+# Prompt epochs
+
+Providers cache a request by its exact byte prefix: tools, then the system
+prompt, then the conversation. A request reads the cache only as far as it
+repeats the previous request of its session byte for byte. Text an earlier
+request sent must therefore never change, and each item may depend only on
+what came before it.
+
+The system prompt and the tool list used to be rendered afresh for every
+model request, from the session's current state and the running release.
+Anything that changed between two requests (a release that rewords a prompt
+sentence or a tool description, an edit of the session's instructions, a
+change of a setting that a prompt clause follows) rewrote the start of the
+prefix, and the session's whole conversation was written to the cache again.
+
+A **prompt epoch** fixes the system prompt and the tool texts a session sends
+for the life of one live history on one model. The first request of an epoch
+stores what it rendered; every later request of the epoch sends those stored
+bytes instead of a fresh render. Changes reach the model as appended history
+items. Only events that already lose the cache start a new epoch:
+
+- the session's first request;
+- compaction or a context clear (a new live history);
+- a model switch (a different provider, upstream model or wire protocol).
+
+## Storage
+
+`session_prompt_epochs` (migration 1938) holds one row per session, live
+history generation and model:
+
+| Column | Meaning |
+| --- | --- |
+| `generation` | The live history's lowest active position. Compaction and clearing move it above every earlier position. |
+| `model_key` | `promptEpochModelKey`: provider, upstream model and wire API. |
+| `instructions` | The exact system instructions the epoch sends (null: none). |
+| `tools` | JSON of the epoch's tools: type and name, and for function tools the description and parameters. It grows during the epoch: a request that sends a tool fresh (new since the epoch, or with parameters of a new shape) adds it (`extendSessionPromptEpochTools`), so later requests keep the bytes it sent. Text already in the list never changes otherwise. |
+| `session_instructions` | The session's own instructions the epoch's system prompt carries. |
+| `history_projection_revision` | How the epoch projects stored history (see below). |
+| `skill_versions` | JSON of Skill id to the content version the live history last told the model about. The notices are history items every model of the live history reads, so all epochs of a generation hold the same versions, and a model switch's new epoch takes them over. The one column that advances during an epoch: bookkeeping, never prompt bytes. |
+
+The worker settles the epoch on a run's first model request
+(`settleSessionPromptEpoch`, fenced to the attempt that owns the turn): it
+returns the stored epoch, or stores the request's fresh render as a new one
+and removes the epochs of earlier generations, which no request can use
+again. The epochs of other models in the same generation stay, so switching
+back to a model resumes its prefix. A database failure never fails
+inference: the request goes as rendered.
+
+The epoch is applied in the runtime (`packages/runtime/src/prompt-epoch.ts`)
+at the one place every request passes after its tools are filtered and
+before it is remembered for compaction and sent, so the compaction checkpoint
+extends exactly what ordinary requests sent:
+
+- the epoch's system instructions replace the fresh ones;
+- tools the epoch holds come first, in the epoch's order. A function tool
+  whose parameters have the epoch's shape (equal without annotations:
+  descriptions, titles, examples and comments, removed only where a schema
+  sits, never inside literal values such as `const`, `enum` or `default`)
+  keeps the epoch's description and parameters;
+- a tool whose parameters changed shape is sent as rendered, because its
+  calls must match the tool that runs them. Tools new since the epoch follow
+  in rendered order, and tools that are gone are not sent.
+
+A request that sends a tool fresh (new, or reshaped) then adds it to the
+stored epoch: a new tool after the epoch's tools in the order it was sent, a
+reshaped tool in place. The grown list sends that request exactly as before;
+it only keeps a later release from rewording, or a later addition from
+reordering, what that request sent. A tool that leaves and returns takes its
+old place.
+
+Only text and order come from the epoch. Which tools exist and what they
+accept is always the current turn's.
+
+## Every input of the system prompt and tool list
+
+| Input | Treatment |
+| --- | --- |
+| Identity, base behaviour, runtime mechanics and every module text, including a release that rewords them | Frozen in the epoch. A release reaches a session at its next epoch. |
+| Conditional modules and tool-availability clauses (compute, Connected Machine, learning modes, agent questions, media, goals, subagents and similar) | Frozen in the epoch. The tools themselves still follow the turn. |
+| Codemode, code-search and Git-binding directives; legacy governance and memory blocks in the prompt | Frozen in the epoch. |
+| Agent instructions (`sessions.agent_prompt_revision`) | Frozen in the epoch, as before. Edits arrive as `<opengeni_agent_instructions>` items, and compaction folds them into the revision. |
+| The session's own instructions (`sessions.instructions`, for example `updateSessionAgent`) | Frozen in the epoch. A change appends one `<opengeni_session_instructions>` developer item before the first turn that sees it. Each item is cumulative against the epoch's instructions, so the newest replaces older ones: a line diff with one line of context (more where needed so every hunk's lines occur once in the epoch's instructions, or the full text when no context up to 13 lines does), or the full text when that is not larger, or a short "removed" or "again exactly the system prompt's" notice. Compaction drops the items, and the next epoch's system prompt carries the current text. |
+| Skill index | Appended item, as before. A full `<opengeni_skill_catalog>` starts a history; a Skill save now appends an `<opengeni_skill_catalog_update>` with only the entries added, changed or removed. A changed header or notice, or an update that would not be smaller, appends a full index. Compaction re-adds one full index with the updates folded in. |
+| Skill content (files of a Skill whose name and description stay the same) | Appended item. Each index entry carries a content version (a workspace Skill's revision, or a digest of a session or bundled Skill's files), not rendered in the index. The epochs of the live history record the versions it told the model about (shared across models, so a model switch neither misses nor repeats a notice); before the first turn that sees a newer version of a known Skill, one `<opengeni_skill_updates>` developer item names the updated Skills and asks the model to read them again with `skill_read`. Each item names only what is new since the previous one. A turn decided before its live history had an epoch is frozen without a notice, so a retry never inserts one before input an earlier request sent. Added and removed Skills are already in the index update. Compaction drops the items, and the next epoch starts from the current versions. |
+| Repository Skill index, workspace governance (including learning settings), personal instructions, filesystem layout | Appended items, unchanged. |
+| Goals, time, attachments, turn notices | Turn input and update items, never in the system prompt. Unchanged. |
+| Tool descriptions and parameter annotations | Frozen in the epoch while the tool keeps its parameter shape, including tools added during the epoch, from the first request that sent them. |
+| Tool set and parameter shapes | Sent as the turn has them: the one remaining change inside an epoch. Earlier tools keep their bytes and positions, new tools follow them in the order first sent, and a reshaped tool keeps its place with its new text frozen from then on. |
+| History projection | The epoch records its revision; see below. |
+
+## History projection
+
+How stored history becomes model input is also part of the prefix.
+`CURRENT_HISTORY_PROJECTION_REVISION` (now 1) names the projection every
+session used when epochs were introduced, and each epoch records the revision
+its first request used. A later change to how an already-sent item is
+projected must add a revision and apply only to epochs on that revision or
+later (`historyProjectionRevisionAtLeast`), so sessions keep the projection
+they started their epoch with until their next compaction or model switch.
+`apps/worker/test/history-projection-revision.test.ts` pins revision 1 for
+every wire and fails on any unrevisioned change.
+
+## Existing sessions
+
+The first request of an existing session under this code stores its current
+render as the epoch. This change does not alter a rendered byte, so that
+render is what the session's previous request sent: an existing session sees
+no extra cache miss and is protected from the next release on. It moves to
+freshly rendered text at its next compaction or model switch.
+
+Waiting for each session's next compaction before storing an epoch would
+have left every long-running session exposed to the very rewrites this fixes
+until it compacts.
+
+During a rolling deploy, a worker without this code renders afresh and
+appends full Skill indexes, as before. A session that moves between old and
+new workers may miss the cache once, as any release does today.
+
+## Tests
+
+- `apps/worker/test/prompt-epoch-sequence.test.ts` runs one session through
+  many turns with releases, Skill saves (including a change of a Skill's files
+  only), instruction edits (including a line diff of long instructions), goal
+  changes, tool additions, compaction and model switches, and checks that
+  every request extends the previous one. The same chat without epochs is
+  shown to break at each of those changes.
+- `apps/worker/test/prompt-prefix-invariant.test.ts` runs every provider wire
+  through the production worker phases with epochs, including edits and
+  removal of the session's instructions.
+- `packages/db/test/session-prompt-epochs.test.ts` covers storage, fencing,
+  generations, model keys and the context channels against Postgres.
+- `packages/runtime/test/prompt-epoch.test.ts` and
+  `packages/contracts/test/prompt-epoch-context.test.ts` cover the merge and
+  the item formats.

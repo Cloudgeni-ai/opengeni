@@ -1,19 +1,23 @@
 import type { ConnectAccount, ConnectProvider } from "@opengeni/connect";
 import type { CapabilityCatalogItem } from "@opengeni/sdk";
 import type { ConnectServiceMessageKey, OpenGeniText } from "./messages/runtime";
-import teamsLogo from "./assets/microsoft-teams.svg";
-import oneDriveLogo from "./assets/onedrive.svg";
-import sharePointLogo from "./assets/sharepoint.svg";
-import gmailLogo from "./assets/gmail.ico";
-import googleCalendarLogo from "./assets/google-calendar.svg";
-import googleDriveLogo from "./assets/google-drive.svg";
-import outlookLogo from "./assets/outlook.ico";
-import dynamicsLogo from "./assets/dynamics-365.svg";
+import { SERVICE_MARKS } from "./service-marks";
 import {
   microsoftDynamicsMcpEndpoint,
   microsoftDynamicsProductForMcpUrl,
 } from "@opengeni/contracts/microsoft-dynamics";
 import { connectorProviderDomain } from "@opengeni/contracts/nango";
+
+const {
+  "dynamics-365": dynamicsLogo,
+  gmail: gmailLogo,
+  "google-calendar": googleCalendarLogo,
+  "google-drive": googleDriveLogo,
+  "microsoft-teams": teamsLogo,
+  onedrive: oneDriveLogo,
+  outlook: outlookLogo,
+  sharepoint: sharePointLogo,
+} = SERVICE_MARKS;
 
 /** Passive service identity only. Never selects an account or grants tool access. */
 const services: Record<string, { name: string; logo: string; mcpUrl?: string }> = {

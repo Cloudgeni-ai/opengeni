@@ -492,10 +492,14 @@ export function summarizeRailStatusCounts(
  * hierarchy summary (and therefore lose its disclosure control).
  */
 export function mergeSessionForRail<T extends Session>(current: Session, incoming: T): T {
-  if (incoming.treeStats !== undefined || current.treeStats === undefined) {
-    return incoming;
-  }
-  return { ...incoming, treeStats: current.treeStats };
+  const merged =
+    incoming.treeStats !== undefined || current.treeStats === undefined
+      ? incoming
+      : { ...incoming, treeStats: current.treeStats };
+  // Only a folded list read says how many runs a row stands for; the same run
+  // read again unfolded (for example among its automation's older runs) keeps it.
+  const runs = scheduledRunsOf(current);
+  return runs && !scheduledRunsOf(incoming) ? { ...merged, scheduledRuns: runs } : merged;
 }
 
 export type SessionForest = {
@@ -853,21 +857,59 @@ export function nodeIsActive(node: SessionTreeNode): boolean {
 
 /** Bucket already-built roots using the rail's activity and recency rules. */
 /**
- * The scheduled task a session was created for, or null. The worker stamps this
- * onto every session it generates for a run; it is deliberately read from
- * metadata rather than a column, because that is where the scheduler writes it.
- * A session a human started never carries the key, so it never groups.
+ * The scheduled task a session is a run of, or null: by the server's rule,
+ * only a chat the scheduler started is a run. Anyone can write the metadata
+ * key, so it alone never groups a chat. List entries carry the automation id
+ * (from older servers and unfolded reads, the metadata value); a full Session
+ * must also name the automation in the scheduler's own creation context.
  */
 export function scheduledTaskIdOf(session: Session): string | null {
+  const { createdBy, createdByContext } = session as Partial<
+    Pick<Extract<Session, { createdByContext: unknown }>, "createdBy" | "createdByContext">
+  >;
+  if (createdBy?.kind !== "service" || createdBy.subjectId !== "scheduler") return null;
   if ("scheduledTaskId" in session) return session.scheduledTaskId;
   const value = (session.metadata as Record<string, unknown> | undefined)?.scheduledTaskId;
-  return typeof value === "string" && value.length > 0 ? value : null;
+  if (typeof value !== "string" || value.length === 0) return null;
+  const startedBy = (createdByContext as Record<string, unknown> | undefined)?.scheduledTaskId;
+  return startedBy === value ? value : null;
 }
 
 /** The rail row a root session folds into: runs of one scheduled task share a row. */
 export function scheduledRunRowKey(session: Session): string {
   const taskId = scheduledTaskIdOf(session);
   return taskId === null ? session.id : `scheduled-task:${taskId}`;
+}
+
+/** How many runs a row of a folded list read stands for, itself included. */
+export function scheduledRunsOf(
+  session: Session,
+): { count: number; truncated?: true | undefined } | null {
+  return "scheduledRuns" in session && session.scheduledRuns ? session.scheduledRuns : null;
+}
+
+/**
+ * Orders runs of one automation newest first, with the row a folded read
+ * returned for it (the one carrying `scheduledRuns`) first: that row holds the
+ * count, whichever run was active last, and the rail keeps it as the umbrella.
+ */
+export function compareScheduledRuns(left: Session, right: Session): number {
+  const folded = Number(scheduledRunsOf(right) !== null) - Number(scheduledRunsOf(left) !== null);
+  return folded !== 0 ? folded : compareSessionActivity(left, right);
+}
+
+const SCHEDULED_RUNS_BRANCH_PREFIX = "scheduled-runs:";
+
+/** Branch key for the older runs behind a folded automation row. */
+export function scheduledRunsBranchKey(taskId: string): string {
+  return `${SCHEDULED_RUNS_BRANCH_PREFIX}${taskId}`;
+}
+
+/** The automation a runs branch key stands for, or null for any other key. */
+export function parseScheduledRunsBranchKey(key: string): string | null {
+  return key.startsWith(SCHEDULED_RUNS_BRANCH_PREFIX)
+    ? key.slice(SCHEDULED_RUNS_BRANCH_PREFIX.length) || null
+    : null;
 }
 
 /**
@@ -882,6 +924,10 @@ export function scheduledRunRowKey(session: Session): string {
  *
  * A task with a single run is left completely alone - one session is not a
  * flood, and wrapping it would only add a disclosure with nothing behind it.
+ *
+ * A server that folds runs (`scheduledRuns: "group"`) sends one row per task,
+ * carrying its count; that row stays the umbrella even when an older run was
+ * active more recently. The older runs arrive here once its row is expanded.
  *
  * `roots` arrives running-first-then-recency, not purely newest-first, so the
  * members are re-sorted by activity here: the umbrella must be the latest run,
@@ -898,7 +944,7 @@ export function groupScheduledRuns(roots: SessionTreeNode[]): SessionTreeNode[] 
     membersByTask.set(row, members);
   }
   for (const members of membersByTask.values()) {
-    members.sort((left, right) => compareSessionActivity(left.session, right.session));
+    members.sort((left, right) => compareScheduledRuns(left.session, right.session));
   }
   const grouped: SessionTreeNode[] = [];
   const emitted = new Set<string>();
@@ -1549,25 +1595,32 @@ export function selectedDescendantNode(
 /** Flatten the forest to the rows currently VISIBLE, given the expanded set —
  *  a node, then its children only when the node is expanded (depth-first).
  *  A collapsed branch keeps its selected descendant visible as one ordinary
- *  child row, matching the rail projection. Keyboard navigation walks this. */
+ *  child row, matching the rail projection. An expanded automation row lists
+ *  only the runs revealed so far (`expandedRowChildren`). Keyboard navigation
+ *  walks this. */
 export function visibleTreeRows(
   roots: SessionTreeNode[],
   expanded: ReadonlySet<string>,
   selectedSessionId: string | null = null,
+  runsRevealed: ReadonlyMap<string, number> = new Map(),
 ): { node: SessionTreeNode; depth: number }[] {
   const rows: { node: SessionTreeNode; depth: number }[] = [];
-  const walk = (node: SessionTreeNode, depth: number): void => {
+  const walk = (node: SessionTreeNode, depth: number, nestedInRunsOf: string | null): void => {
     if (!node.siteGroup) rows.push({ node, depth });
     if (node.children.length > 0 && expanded.has(node.session.id)) {
-      for (const child of node.children) {
-        walk(child, depth + 1);
-      }
+      const { taskId, spawned, shownRuns } = expandedRowChildren(
+        node,
+        nestedInRunsOf,
+        runsRevealed.get(node.session.id) ?? SCHEDULED_RUNS_STEP,
+        selectedSessionId,
+      );
+      for (const child of [...spawned, ...shownRuns]) walk(child, depth + 1, taskId);
     } else {
       const selected = selectedDescendantNode(node, selectedSessionId);
       if (selected) rows.push({ node: selected, depth: depth + 1 });
     }
   };
-  for (const node of roots) walk(node, 0);
+  for (const node of roots) walk(node, 0, null);
   return rows;
 }
 
@@ -1575,8 +1628,54 @@ export function visibleForestRows(
   forest: SessionForest,
   expanded: ReadonlySet<string>,
   selectedSessionId: string | null = null,
+  runsRevealed?: ReadonlyMap<string, number>,
 ): { node: SessionTreeNode; depth: number }[] {
-  return visibleTreeRows(forestRoots(forest), expanded, selectedSessionId);
+  return visibleTreeRows(forestRoots(forest), expanded, selectedSessionId, runsRevealed);
+}
+
+/** Older runs an expanded automation row shows at first and adds per "Show N more". */
+export const SCHEDULED_RUNS_STEP = 4;
+
+/**
+ * What an expanded row lists, in order: its own spawned sessions, then, under
+ * a folded automation row, its older runs by when they started (newest first,
+ * in every sort, as they are labelled), `revealed` of them and always through
+ * the selected one. The sidebar draws and keyboard navigation walks exactly
+ * these. `nestedInRunsOf` is the automation of the row this one is listed
+ * under: a run listed among its automation's runs lists no runs of its own.
+ */
+export function expandedRowChildren(
+  node: SessionTreeNode,
+  nestedInRunsOf: string | null,
+  revealed: number,
+  selectedSessionId: string | null,
+): {
+  taskId: string | null;
+  spawned: SessionTreeNode[];
+  runs: SessionTreeNode[];
+  shownRuns: SessionTreeNode[];
+} {
+  const taskId = scheduledTaskIdOf(node.session);
+  const foldsRuns =
+    taskId !== null && taskId !== nestedInRunsOf && (scheduledRunsOf(node.session)?.count ?? 1) > 1;
+  if (!foldsRuns) return { taskId, spawned: node.children, runs: [], shownRuns: [] };
+  const runs = node.children
+    .filter((child) => scheduledTaskIdOf(child.session) === taskId)
+    .sort((left, right) => compareSessionBrowse(left.session, right.session, "createdAt"));
+  const spawned = node.children.filter((child) => scheduledTaskIdOf(child.session) !== taskId);
+  const selectedRun = selectedSessionId
+    ? runs.findIndex(
+        (run) =>
+          run.session.id === selectedSessionId ||
+          selectedDescendantNode(run, selectedSessionId) !== null,
+      )
+    : -1;
+  return {
+    taskId,
+    spawned,
+    runs,
+    shownRuns: runs.slice(0, Math.max(revealed, selectedRun + 1)),
+  };
 }
 
 /* --------------------------------------------------------------------------

@@ -117,6 +117,17 @@ variable "compute_control" {
   }
 }
 
+variable "agent_role_arns" {
+  description = "IAM roles agents may work in through Opengeni's workspace AWS IAM role setting (docs/credentials.md#aws-iam-roles): the runtime role may assume exactly these (sts:AssumeRole). Each role's trust policy must allow runtime_role_arn with the workspace's external ID. Turn the setting on in the chart with config.OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for arn in var.agent_role_arns : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$", arn))])
+    error_message = "agent_role_arns must be IAM role ARNs (arn:aws:iam::<account>:role/<name>)."
+  }
+}
+
 variable "postgres" {
   description = "Postgres mode. Use managed for RDS PostgreSQL or external to connect an existing compatible server. Managed RDS admits the created VPC CIDR (network.create_vpc = true) or the EKS cluster security group (network.create_vpc = false); allowed_client_cidrs and allowed_security_group_ids add further explicit clients."
   type = object({

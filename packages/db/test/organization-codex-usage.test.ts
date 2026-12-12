@@ -110,6 +110,9 @@ function coreFixture(reader: typeof readOrganizationCodexUsage = readOrganizatio
     settings: { environmentsEncryptionKey: key.toString("base64") } as Settings,
     input: { organizationId, credentialId },
     isLocked: () => locked,
+    inTransaction: () => depth > 0,
+    appends: () =>
+      queries.filter((query) => query.includes("append_subscription_usage_reading")).length,
     disconnect: () => {
       disconnected = true;
     },
@@ -260,13 +263,14 @@ describe("organization core usage bounded request lock", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  test("admitted GET retains the lock through full body consumption with redirects disabled", async () => {
+  test("the GET holds no lock or transaction, reads the full body without redirects, then records", async () => {
     const f = coreFixture();
     const started = deferred<void>();
     let body!: ReadableStreamDefaultController<Uint8Array>;
     const fetch = joined(
       mock(async (_url, init) => {
-        expect(f.isLocked()).toBe(true);
+        expect(f.isLocked()).toBe(false);
+        expect(f.inTransaction()).toBe(false);
         expect(init?.redirect).toBe("error");
         expect(init?.method).toBe("GET");
         started.resolve();
@@ -286,17 +290,17 @@ describe("organization core usage bounded request lock", () => {
     });
     await started.promise;
     body.enqueue(new TextEncoder().encode('{"plan_type":"pro"}'));
-    expect(f.isLocked()).toBe(true);
+    expect(f.isLocked()).toBe(false);
+    expect(f.inTransaction()).toBe(false);
     expect(finished).toBe(false);
+    expect(f.appends()).toBe(0);
     body.close();
     expect((await result).status).toBe("no-data");
     expect(f.isLocked()).toBe(false);
-    expect(
-      f.queries.some((query) => query.includes("idle_in_transaction_session_timeout = '10s'")),
-    ).toBe(true);
+    expect(f.appends()).toBe(1);
   });
 
-  test("deadline cancels the body and joins local teardown before unlocking", async () => {
+  test("deadline cancels the body and joins local teardown before settling", async () => {
     const f = coreFixture();
     // The budget is anchored before admission, so on a slow runner a real clock
     // can spend all 10ms before dispatch (no fetch, or a never-joined probe).
@@ -324,13 +328,20 @@ describe("organization core usage bounded request lock", () => {
       },
     );
     const result = f.read(fetch, { requestTimeoutMs: 10 });
+    let settled = false;
+    void result.then(() => {
+      settled = true;
+    });
     await joining.promise;
     expect(signal?.aborted).toBe(true);
     expect(cancelled).toBe(true);
-    expect(f.isLocked()).toBe(true);
+    expect(f.inTransaction()).toBe(false);
+    await Promise.resolve();
+    expect(settled).toBe(false);
     joinedGate.resolve();
     expect((await result).status).toBe("error");
     expect(f.isLocked()).toBe(false);
+    expect(f.appends()).toBe(0);
   });
 
   test("abort joins a pending fetch before unlock and cannot dispatch its deferred work afterward", async () => {
@@ -407,14 +418,36 @@ describe("organization core usage bounded request lock", () => {
     };
     const fetch = joined(
       mock(async (_url: string | URL | Request, init?: RequestInit) => {
-        expect(f.isLocked()).toBe(true);
+        expect(f.isLocked()).toBe(false);
         expect(new Headers(init?.headers).get("authorization")).toBe("Bearer replacement-access");
         return new Response("{}");
       }),
     );
     expect((await f.read(fetch)).status).toBe("no-data");
-    expect(locks).toBe(2);
+    // Refused admission, then admission and write for the new generation.
+    expect(locks).toBe(3);
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(f.appends()).toBe(1);
+    expect(f.refresh).not.toHaveBeenCalled();
+  });
+
+  test("a bearer replaced while the GET runs files nothing for it and checks again", async () => {
+    const f = coreFixture();
+    let locks = 0;
+    f.hooks.onLock = () => {
+      // The write of the first admitted GET finds a new generation.
+      if (++locks === 2) f.replaceBearer();
+    };
+    const sent: Array<string | null> = [];
+    const fetch = joined(
+      mock(async (_url: string | URL | Request, init?: RequestInit) => {
+        sent.push(new Headers(init?.headers).get("authorization"));
+        return new Response("{}");
+      }),
+    );
+    expect((await f.read(fetch)).status).toBe("no-data");
+    expect(sent).toEqual(["Bearer fixture-secret-access", "Bearer replacement-access"]);
+    expect(f.appends()).toBe(1);
     expect(f.refresh).not.toHaveBeenCalled();
   });
 

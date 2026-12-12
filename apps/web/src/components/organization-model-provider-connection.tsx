@@ -617,6 +617,7 @@ export function useOrganizationProviderConnection({
                 basisHint={
                   azure ? "Choose the deployment’s base model." : "Choose the model it serves."
                 }
+                azureDeployment={azure}
                 scope={client}
                 cacheKey={["model-settings", "organization-provider", organizationId, providerKind]}
                 loadPriceBasisModelIds={async () =>

@@ -68,7 +68,11 @@ mock.module("react-native", () => {
     Linking: { openURL: async () => {} },
     Share: { share: async () => ({}) },
     TextInput: host("input"),
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false },
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => false,
+      isReduceTransparencyEnabled: async () => false,
+      addEventListener: () => ({ remove: () => {} }),
+    },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
     Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -77,6 +81,8 @@ mock.module("react-native", () => {
 mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+// Connection marks draw SVG logos through react-native-svg's CSS-aware renderer.
+mock.module("react-native-svg/css", () => ({ SvgCss: () => null, SvgCssUri: () => null }));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
@@ -118,9 +124,18 @@ const timelinePath = new URL("../src/timeline/message-timeline.tsx", import.meta
 // What the screen hands the timeline, for the turn-detail switch.
 const timelineSignals: unknown[] = [];
 mock.module(timelinePath, () => ({
-  MessageTimeline: (props: { trailing?: ReactNode; agentSignals?: unknown }) => {
+  MessageTimeline: (props: {
+    trailing?: ReactNode;
+    agentSignals?: unknown;
+    floatingLeading?: ReactNode;
+  }) => {
     timelineSignals.push(props.agentSignals);
-    return createElement("div", { "data-testid": "timeline" }, props.trailing);
+    return createElement(
+      "div",
+      { "data-testid": "timeline" },
+      props.trailing,
+      createElement("div", { "data-testid": "floating-lane" }, props.floatingLeading),
+    );
   },
 }));
 const annotationsPath = new URL("../src/timeline/annotations.tsx", import.meta.url).pathname;
@@ -323,12 +338,17 @@ test("the turn-detail switch reaches the timeline unchanged", async () => {
   }
 });
 
-test("the chips share the composer's own block with the queue", async () => {
+test("the chips float over the conversation; the queue stays with the composer", async () => {
   const view = await renderComponent(createElement(Screen, { agentSignals: { goal: false } }));
   await flush();
   const above = view.container.querySelector('[data-testid="above-composer"]');
-  expect(above?.contains(chip(view.container, "1\u00a0agent"))).toBe(true);
+  const lane = view.container.querySelector('[data-testid="floating-lane"]');
+  // Over the timeline's bottom edge, not a row in the composer's block.
+  expect(lane?.contains(chip(view.container, "1\u00a0agent"))).toBe(true);
+  expect(above?.contains(chip(view.container, "1\u00a0agent"))).toBe(false);
   expect(above?.textContent).toContain("1\u00a0queued");
+  // The chips keep their names beside a queue (no icon-only compact form).
+  expect(lane?.textContent).toContain("1\u00a0agent");
   await view.unmount();
 });
 

@@ -775,6 +775,18 @@ per-IP limit to the token's own. The token is only sent to `api.github.com`,
 and with it every read first confirms the repository is public, so a token that
 can see private repositories still imports only public Skills.
 
+A deployment can turn public Skill search and import off with
+`OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false`. The search, preview and install
+routes then answer `404` without contacting `skills.sh` or `api.github.com`, a
+Plugin with a Skill component is refused the same way and is left out of Plugin
+discovery and the agent's `capability_catalog_search` unless the workspace
+already installed it (a Plugin with only MCP servers is still offered),
+`/v1/config/client`
+reports `publicSkillSources: false`, and the web app hides the public catalog
+and the import from a URL. Skills written or uploaded directly and the
+built-in library are unaffected. See
+[Outbound lookups](deployment.md#outbound-lookups).
+
 The authoritative persistence model stores the immutable Plugin version, Skill
 facet, exact text files, workspace installation, and component owners under
 FORCE RLS. Runtime materialization revalidates the stored artifact and digest
@@ -810,6 +822,13 @@ Search the official MCP Registry for public remote MCP servers:
 ```bash
 curl "http://127.0.0.1:8000/v1/workspaces/$WORKSPACE_ID/capabilities/discovery/mcp-registry?query=social&limit=20"
 ```
+
+This is the only request Opengeni makes to the registry, and only when someone
+searches it. A deployment can turn it off with
+`OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false`: the route then answers an empty
+`items` list without contacting the registry, and the web app stops offering
+the search. The stored catalog is unaffected. See
+[Outbound lookups](deployment.md#outbound-lookups).
 
 Add a public remote MCP server to the local catalog:
 
@@ -1584,7 +1603,10 @@ check, and the first that passes is stored digest-keyed under
 `logoAssetPath`. The browser therefore never loads an icon from the server's
 host. A server without a usable icon shows its site's own icon instead, where
 the page loads remote images through its image proxy, else the monogram; icon
-problems never fail the connection. Shared registry rows keep their curated logo, and
+problems never fail the connection. With
+`OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` an icon the server names by URL is
+not requested (one it sent inline is still stored) and no site icon is shown,
+so the row keeps its monogram. Shared registry rows keep their curated logo, and
 editing a custom item keeps the logo its server supplied. An existing
 connection picks up its server's icon the next time it is connected or
 enabled.

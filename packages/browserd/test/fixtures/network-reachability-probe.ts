@@ -40,7 +40,8 @@ const runner = await ManagedBrowserRunner.create({
     : {}),
 });
 try {
-  await runner.run(["open", "about:blank"]);
+  // Launches the browser.
+  await runner.run(["get", "cdp-url"]);
   for (const [shape, host] of shapes) targets.push(await listen(`${shape} after`, host));
   // Servers started after launch are picked up within a second.
   await Bun.sleep(1_500);

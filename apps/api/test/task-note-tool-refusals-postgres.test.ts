@@ -234,7 +234,8 @@ describe("task-note tools report refusals the agent can act on", () => {
         `already has ${TASK_NOTE_ACTIVE_RECORD_CAP} active notes`,
       );
       expect(full.body.error?.message).toContain("task_note_archive");
-      expect(full.argumentRejection).toBe(false);
+      // A full tree is a refusal the agent resolves itself, not a tool failure.
+      expect(full.argumentRejection).toBe(true);
 
       // Following the advice frees a slot.
       const archived = await callTool(mcp, "task_note_archive", {
@@ -280,6 +281,7 @@ describe("task-note tools report refusals the agent can act on", () => {
         reason: againReason,
       });
       expectPlainRefusal(again, "task_note_not_active", againReason);
+      expect(again.argumentRejection).toBe(true);
     });
   });
 });

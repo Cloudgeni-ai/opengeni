@@ -40,6 +40,7 @@ import {
 } from "../src/activities/sandbox-lease";
 import type { ActivityServices } from "../src/activities/types";
 import * as dbModule from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 
 const observability = {
   info() {},
@@ -236,7 +237,7 @@ async function waitOnReplacement(
   }
   const attemptId = crypto.randomUUID();
   const workflowId = `session-${sessionId}`;
-  await dbModule.enqueueSessionTurn(db, {
+  await enqueueSessionTurnForTest(db, {
     accountId: ids.accountId,
     workspaceId: ids.workspaceId,
     sessionId,

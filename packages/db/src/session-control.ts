@@ -711,8 +711,16 @@ export type SessionEventWriteLockInput = {
    * appends need only the FK-compatible identity hold; KEY SHARE is compatible
    * with semantic NO KEY UPDATE and therefore removes the wide session row as
    * their serialization mutex without inverting the rolling lock order.
+   *
+   * `share` is the read-only admission fence for transactions that write no
+   * session event and no session, cursor, turn or attempt row (Codemode
+   * submit, claim and execution start). It takes the session, exact turn and
+   * exact attempt FOR SHARE and leaves the event cursor unlocked: every
+   * semantic writer of those rows still waits for the admission, but
+   * concurrent admissions of one session no longer queue behind each other on
+   * the session row and the cursor.
    */
-  sessionLock?: "no_key_update" | "key_share";
+  sessionLock?: "no_key_update" | "key_share" | "share";
   sessionIds?: string[];
   turnIds?: string[];
   attemptIds?: string[];
@@ -878,11 +886,55 @@ export async function lockSessionEventWriteRows(
             ),
           )
           .orderBy(schema.sessions.id)
-          .for(sessionLock === "key_share" ? "key share" : "no key update")
+          .for(
+            sessionLock === "key_share"
+              ? "key share"
+              : sessionLock === "share"
+                ? "share"
+                : "no key update",
+          )
       : [],
   ]);
   const workspace = workspaces[0] ?? null;
   let sessions = lockedSessions;
+
+  if (sessionLock === "share") {
+    // A read-only admission allocates no sequence, so it neither locks nor
+    // reads the cursor. FOR SHARE on the session, turn and attempt is what it
+    // needs: none of them can change until it commits, while other
+    // admissions of the same session proceed concurrently.
+    const turnIds = [...new Set(input.turnIds ?? [])].sort();
+    const attemptIds = [...new Set(input.attemptIds ?? [])].sort();
+    const [turns, attempts] = await Promise.all([
+      turnIds.length > 0
+        ? db
+            .select(eventOnly ? eventTurnColumns : getTableColumns(schema.sessionTurns))
+            .from(schema.sessionTurns)
+            .where(
+              and(
+                eq(schema.sessionTurns.workspaceId, input.workspaceId),
+                anyOf(schema.sessionTurns.id, turnIds),
+              ),
+            )
+            .orderBy(schema.sessionTurns.id)
+            .for("share")
+        : [],
+      attemptIds.length > 0
+        ? db
+            .select(eventOnly ? eventAttemptColumns : getTableColumns(schema.sessionTurnAttempts))
+            .from(schema.sessionTurnAttempts)
+            .where(
+              and(
+                eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
+                anyOf(schema.sessionTurnAttempts.id, attemptIds),
+              ),
+            )
+            .orderBy(schema.sessionTurnAttempts.id)
+            .for("share")
+        : [],
+    ]);
+    return { control, workspace, sessions, cursors: [], turns, attempts };
+  }
 
   const cursors =
     sessions.length > 0
@@ -1989,7 +2041,7 @@ export async function evaluateSessionWriteAdmissionControl(
   options: {
     lock?: WorkspaceControlLockMode;
     workspaceControl?: WorkspaceControlRow | undefined;
-    /** Same-transaction NO KEY UPDATE row; KEY SHARE is not sufficient. */
+    /** Same-transaction NO KEY UPDATE or SHARE row; KEY SHARE is not sufficient. */
     lockedSession?: Pick<
       typeof schema.sessions.$inferSelect,
       | "id"
@@ -2677,7 +2729,7 @@ async function registerWorkspaceWakes(
  * receipt is indexed and bounds this to the number of affected attempts rather
  * than the size or depth of the paused tree.
  */
-async function registerInterruptionWakes(
+export async function registerInterruptionWakes(
   db: Database,
   input: { operationId: string; reason: string },
 ): Promise<number> {
@@ -2770,6 +2822,10 @@ async function registerCancellationWakes(
   `);
   return Number(rows[0]?.wakeCount ?? 0);
 }
+
+/** The workflow wake reason of a goal's paced idle continuation: a delayed
+ * wake whose `next_attempt_at` is the continuation's deadline. */
+export const GOAL_IDLE_BACKOFF_WAKE_REASON = "goal_idle_backoff";
 
 /** Register one exact post-commit Temporal nudge without encoding eligibility in
  * the transport. The workflow re-reads canonical Postgres state; coalescing is
@@ -2875,14 +2931,14 @@ export async function registerInternalUpdateWakeInTransaction(
   };
 }
 
-async function interruptDescendantAttempts(
+export async function interruptDescendantAttempts(
   db: Database,
   input: {
     accountId: string;
     workspaceId: string;
     sessionId: string;
     operationId: string;
-    kind: "session_pause" | "steer" | "maintenance";
+    kind: "session_pause" | "steer" | "maintenance" | "authority_change";
     controlRevision: number;
   },
 ): Promise<number> {
@@ -3015,7 +3071,7 @@ export type SessionControlWorkflowWake = {
   wakeRevision: number;
 };
 
-async function pendingSessionControlWorkflowWake(
+export async function pendingSessionControlWorkflowWake(
   db: Database,
   workspaceId: string,
   sessionId: string,
@@ -3158,7 +3214,7 @@ async function continuableWakeRepairNeeded(
   return rows[0]?.needed ?? false;
 }
 
-async function loadSessionSubtreeIds(
+export async function loadSessionSubtreeIds(
   db: Database,
   workspaceId: string,
   rootSessionId: string,
@@ -3205,7 +3261,7 @@ const TERMINAL_CANCELLATION_LIVE_TURN_STATUSES = [
   "waiting_capacity",
 ];
 
-async function loadCancellationTurnIds(
+export async function loadCancellationTurnIds(
   db: Database,
   workspaceId: string,
   sessionIds: string[],
@@ -3224,7 +3280,7 @@ async function loadCancellationTurnIds(
   return rows.map((row) => row.id);
 }
 
-async function loadParentSessionId(
+export async function loadParentSessionId(
   db: Database,
   workspaceId: string,
   sessionId: string,
@@ -3419,7 +3475,7 @@ async function enqueueChildPausedOutboxInTransaction(
  * so its pending child_requires_action can be superseded. Cancelled
  * descendants do not notify parents inside the same terminal subtree.
  */
-async function enqueueCancelledChildRequiresActionResolvedOutboxInTransaction(
+export async function enqueueCancelledChildRequiresActionResolvedOutboxInTransaction(
   db: Database,
   input: {
     workspaceId: string;

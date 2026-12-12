@@ -228,6 +228,14 @@ jobs:
   publish:
     name: Publish verified release
     environment: production-release
+    # Every stable npm publishing job holds this group, so reading npm latest
+    # and writing tags never interleave with another stable publication. It
+    # never cancels or replaces a queued job. GitHub takes it before
+    # environment approval, so a job waiting for approval holds it.
+    concurrency:
+      group: npm-stable-latest
+      queue: max
+      cancel-in-progress: false
     needs: admission
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -608,6 +616,30 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
+      # npm can acknowledge a write minutes before it moves latest. Wait until
+      # no earlier write to these packages is still settling.
+      - name: Wait for earlier npm writes to settle
+        if: steps.package-plan.outputs.needs_publish == 'true'
+        run: |
+          bun .release/controller/scripts/npm-latest-guard.ts settle \
+            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
+
+      # Runs after earlier writes settled, so it reads the latest they set. A source
+      # with scripts/npm-latest-guard.ts publishes versions lower than
+      # npm latest under backfill. A source from before it tags them latest, so
+      # the controller refuses it when that would move npm latest back.
+      - name: Check npm latest before publishing
+        id: latest-check
+        if: steps.package-plan.outputs.needs_publish == 'true'
+        run: |
+          set -euo pipefail
+          if [ -f scripts/npm-latest-guard.ts ]; then
+            echo "This source decides its dist-tag with scripts/npm-latest-guard.ts"
+            exit 0
+          fi
+          bun .release/controller/scripts/npm-latest-guard.ts check \
+            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
+
       - name: Set up source Bun for package publication
         if: steps.package-plan.outputs.needs_publish == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -626,6 +658,28 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
           OPENGENI_EXPECTED_PACKAGES: ${{ steps.acceptance-bundle.outputs.expected_packages }}
+          OPENGENI_CLI_PUBLISH_RECEIPT: ${{ runner.temp }}/opengeni-cli-publication.json
+
+      # A fresh controller copy, so the wait below also runs when the
+      # publication failed part way.
+      - name: Check out the controller's npm settle check
+        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.changesets.outcome)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.controller_sha }}
+          path: .release/latest-settle
+          sparse-checkout: scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Still holding npm-stable-latest, wait until this run's writes have
+      # settled, also when the publish failed part way.
+      - name: Wait for this publication to settle on npm
+        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.changesets.outcome)
+        run: |
+          bun .release/latest-settle/scripts/npm-latest-guard.ts settle --after-publish \
+            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json \
+            --cli-receipt "$RUNNER_TEMP/opengeni-cli-publication.json"
 
       - name: Restore the controller after source publication
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -705,7 +759,8 @@ jobs:
       contents: write # publish the immutable source-SHA release BOM asset
       packages: write # publish via built-in GitHub auth when GHCR is configured
       actions: read # retrieve only the already-proven candidate artifact
-      id-token: write # mint a short-lived credential when OIDC registry auth is configured
+      id-token: write # mint a short-lived credential when OIDC registry auth is configured; sign the chart attestation
+      attestations: write # record the chart's build provenance attestation
     env:
       OPENGENI_RELEASE_OCI_PREFIX: ${{ vars.OPENGENI_RELEASE_OCI_PREFIX || 'ghcr.io/cloudgeni-ai' }}
       OPENGENI_RELEASE_REGISTRY_AUTH: ${{ vars.OPENGENI_RELEASE_REGISTRY_AUTH || 'github' }}
@@ -884,6 +939,19 @@ jobs:
             echo "$chart_json"
             echo 'RELEASE_CHART_JSON'
           } >> "$GITHUB_OUTPUT"
+
+      # Sigstore keyless build provenance for the exact chart OCI manifest. It
+      # runs on the converged digest whether this attempt pushed the chart or
+      # reconciled an earlier push, and before any BOM or moving alias, so a
+      # failure here leaves aliases and the BOM untouched and a rerun reconciles
+      # the same immutable chart and attests it again. The release images were
+      # attested by the candidate run that built them, by the same digests.
+      - name: Attest the exact official Helm chart artifact
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/charts/opengeni/opengeni
+          subject-digest: ${{ steps.release-chart.outputs.manifest_digest }}
+          push-to-registry: true
 
       # The immutable BOM is the rerun fence for moving image aliases. Exact
       # package and chart versions may already have converged idempotently, but

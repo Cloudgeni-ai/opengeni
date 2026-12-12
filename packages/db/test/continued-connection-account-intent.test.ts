@@ -710,6 +710,53 @@ test("a compaction whose resolved accounts fail acceptance runs without them", a
   expect(row!.connection_account_intent).toEqual(intentOf(w.g.subjectId));
 }, 60_000);
 
+test("a compaction whose accepted authority cannot be recorded fails its claim instead of dropping its accounts", async () => {
+  // The accounts pass acceptance, but recording the turn's compatibility copy
+  // of its accepted authority fails. That is not an acceptance refusal: the
+  // claim fails (and is retried), as when the copy ran after the savepoint.
+  const w = await fixture();
+  await startedTurnWithIntent(w, intentOf(w.g.subjectId));
+  const own = await account(w, w.g.subjectId);
+  await requestSessionCompaction(client.db, w.g.workspaceId!, w.sessionId);
+  const original = "opengeni_private.copy_subscription_authority_compat";
+  const signature = "(text,text,uuid,uuid,bigint)";
+  // Fail the copy only for a turn that carries personal accounts.
+  await shared.admin.begin(async (tx) => {
+    await tx.unsafe(`ALTER FUNCTION ${original}${signature}
+      RENAME TO copy_subscription_authority_compat_under_test`);
+    await tx.unsafe(`CREATE FUNCTION ${original}(p_provider text, p_carrier_kind text,
+        p_workspace_id uuid, p_carrier_id uuid, p_task_authority_revision bigint)
+      RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $body$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM public.session_turns turn WHERE turn.id = p_carrier_id
+            AND turn.personal_connection_delegations <> '[]'::jsonb) THEN
+          RAISE EXCEPTION 'authority copy unavailable under test';
+        END IF;
+        RETURN opengeni_private.copy_subscription_authority_compat_under_test(
+          p_provider, p_carrier_kind, p_workspace_id, p_carrier_id, p_task_authority_revision);
+      END $body$`);
+    await tx.unsafe(`GRANT EXECUTE ON FUNCTION ${original}${signature} TO opengeni_app`);
+  });
+  try {
+    await expect(
+      claim(w, async () => ({
+        mcpAccountBindings: [own.binding],
+        personalConnectionDelegations: [own.delegation],
+      })),
+    ).rejects.toThrow();
+    expect(
+      await shared.admin`select id from session_turns
+        where session_id = ${w.sessionId} and source = 'compaction'`,
+    ).toHaveLength(0);
+  } finally {
+    await shared.admin.begin(async (tx) => {
+      await tx.unsafe(`DROP FUNCTION ${original}${signature}`);
+      await tx.unsafe(`ALTER FUNCTION opengeni_private.copy_subscription_authority_compat_under_test${signature}
+        RENAME TO copy_subscription_authority_compat`);
+    });
+  }
+}, 60_000);
+
 test("a compaction refuses another person's account binding from a resolver", async () => {
   const w = await fixture();
   await startedTurnWithIntent(w, intentOf(w.g.subjectId));

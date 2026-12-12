@@ -13,12 +13,12 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureExternalIdentity,
   getSessionTurnForAttempt,
   grantWorkspaceAccess,
   initializeSessionStartAtomically,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { migrate } from "../../../packages/db/src/migrate";
 import { provisionRoles } from "../../../packages/db/src/provision-roles";
 import {
@@ -159,7 +159,7 @@ async function successor(attempt: McpOperationAttempt, subjectId: string) {
   const [trigger] = await appendSessionEvents(client.db, attempt.workspaceId, attempt.sessionId, [
     { type: "user.message", payload: { text: "observe original operation" } },
   ]);
-  await enqueueSessionTurn(client.db, {
+  await enqueueSessionTurnForTest(client.db, {
     accountId: attempt.accountId,
     workspaceId: attempt.workspaceId,
     sessionId: attempt.sessionId,

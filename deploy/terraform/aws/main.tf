@@ -311,6 +311,15 @@ data "aws_iam_policy_document" "runtime" {
       resources = ["*"]
     }
   }
+
+  dynamic "statement" {
+    for_each = length(var.agent_role_arns) == 0 ? [] : [1]
+    content {
+      sid       = "AgentRoles"
+      actions   = ["sts:AssumeRole"]
+      resources = var.agent_role_arns
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "runtime" {

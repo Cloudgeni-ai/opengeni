@@ -783,7 +783,7 @@ describe("release image workflow contract", () => {
     const withoutRuntimeBlock =
       dockerfile.slice(0, runtimeBlockStart) + dockerfile.slice(runtimeBlockEnd);
     const terraformLayer = withoutRuntimeBlock.indexOf(
-      'RUN set -eux; \\\n    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \\\n    case "${arch}" in amd64) terraform_arch=',
+      'RUN set -eux; \\\n    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \\\n    case "${arch}" in \\\n      amd64) terraform_arch=',
     );
     const previousOrdering =
       withoutRuntimeBlock.slice(0, terraformLayer) +
@@ -1334,6 +1334,7 @@ describe("release image workflow contract", () => {
     expect(String(web.with?.["build-args"]).trim().split(/\r?\n/)).toEqual([
       `OPENGENI_DEPLOYMENT_REVISION=${sourceRevision}`,
       "OPENGENI_SERVER_VERSION=${{ steps.meta.outputs.version }}",
+      "OPENGENI_DEBIAN_UPDATES=${{ vars.OPENGENI_DEBIAN_UPDATES || 'apply' }}",
     ]);
     expect(web.with?.tags).toBe(
       "${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-web:${{ steps.meta.outputs.candidate_tag }}",
@@ -1918,6 +1919,92 @@ describe("release image workflow contract", () => {
       "production_evidence_url:",
     ]) {
       expect(release).not.toContain(forbidden);
+    }
+  });
+
+  test("every built release image and the official chart get a keyless provenance attestation by exact digest", async () => {
+    const attest = "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8";
+    type PermissionedWorkflow = {
+      jobs: Record<string, { permissions?: Record<string, string>; steps?: WorkflowStep[] }>;
+    };
+
+    const candidate = Bun.YAML.parse(
+      await workflow("release-candidate.yml"),
+    ) as PermissionedWorkflow;
+    const candidateSteps = candidate.jobs.candidate?.steps ?? [];
+    const anonymous = stepIndex(
+      candidate,
+      "candidate",
+      "Verify candidate images support anonymous pull",
+    );
+    const receipt = stepIndex(candidate, "candidate", "Write immutable candidate receipt");
+    // Image attestations name a digest; the main CI promotion record is a file.
+    const attestations = candidateSteps.filter(
+      (step) => step.uses === attest && step.with?.["subject-digest"] !== undefined,
+    );
+    const roles = [
+      "api",
+      "worker",
+      "web",
+      "sandbox",
+      "relay",
+      "artifact-materializer",
+      "artifact-outbox-dispatcher",
+      "app-runtime",
+      "desktop",
+    ];
+    // Promoted main CI images keep main CI's provenance.
+    const promoted = new Set(["sandbox", "relay", "desktop"]);
+    expect(attestations).toHaveLength(roles.length);
+    for (const role of roles) {
+      const key = role.replaceAll("-", "_");
+      const step = attestations.find(
+        (candidateStep) =>
+          candidateStep.with?.["subject-name"] ===
+          `\${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-${role}`,
+      );
+      expect(step, role).toBeDefined();
+      expect(step!.with).toEqual({
+        "subject-name": `\${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-${role}`,
+        "subject-digest": `\${{ steps.${role}.outputs.digest }}`,
+        "push-to-registry": true,
+      });
+      // Reused hotfix digests were built, and attested, by an earlier run.
+      let condition = `steps.reuse.outputs.${key} != 'true'`;
+      if (promoted.has(role)) condition += ` && steps.main-promoted.outputs.${key} != 'true'`;
+      if (role === "app-runtime") condition += ` && steps.app-runtime.outputs.digest != ''`;
+      expect(step!.if, role).toBe(`\${{ ${condition} }}`);
+      const index = candidateSteps.indexOf(step!);
+      expect(index, role).toBeGreaterThan(candidateSteps.findIndex((s) => s.id === role));
+      // Before the publishing credential is dropped and before any receipt exists.
+      expect(index, role).toBeLessThan(anonymous);
+      expect(index, role).toBeLessThan(receipt);
+    }
+    expect(candidate.jobs.candidate?.permissions).toMatchObject({
+      attestations: "write",
+      "id-token": "write",
+    });
+
+    for (const [file, job, firstWrite] of [
+      ["release.yml", "images", "Write expected release BOM before alias mutation"],
+      ["release-embedded.yml", "release", "Write complete source-bound BOM"],
+    ] as const) {
+      const parsed = Bun.YAML.parse(await workflow(file)) as PermissionedWorkflow;
+      const steps = parsed.jobs[job]?.steps ?? [];
+      const chartAttestations = steps.filter((step) => step.uses === attest);
+      expect(chartAttestations, file).toHaveLength(1);
+      expect(chartAttestations[0]!.with, file).toEqual({
+        "subject-name": "${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/charts/opengeni/opengeni",
+        "subject-digest": "${{ steps.release-chart.outputs.manifest_digest }}",
+        "push-to-registry": true,
+      });
+      const index = steps.indexOf(chartAttestations[0]!);
+      expect(index, file).toBeGreaterThan(steps.findIndex((step) => step.id === "release-chart"));
+      expect(index, file).toBeLessThan(stepIndex(parsed, job, firstWrite));
+      expect(parsed.jobs[job]?.permissions, file).toMatchObject({
+        attestations: "write",
+        "id-token": "write",
+      });
     }
   });
 
@@ -2546,27 +2633,27 @@ ${parser}`,
       {
         jobName: "api-image",
         name: "Build API image",
-        fingerprint: "f9b514069dc7b801a51df6e9f82f995aff9d1dd99dc8b847da7ef99e55aa7a35",
+        fingerprint: "09dff88e2e7ada304aca1f38deb1369d4d804db465b864869f10606d1d2985f6",
       },
       {
         jobName: "worker-image",
         name: "Build worker image",
-        fingerprint: "307774ed642aa66817fc7371a48c40cb6f7d63ea8b4e6e8b09cb37c4f75ba487",
+        fingerprint: "663cf5ac4b5881cc714a81cbc8a3c8a4be8650f104d66d7dced8d4a747608676",
       },
       {
         jobName: "web-image",
         name: "Build web image",
-        fingerprint: "8be22303b9c3720f675c5dba4f60eb2e24f839eddcc2428841921836a9c4ab09",
+        fingerprint: "92d03771a123b20f8ecbe7f3514de1297aaa74c0bd543a497bcefe75a8cb3af7",
       },
       {
         jobName: "artifact-materializer-image",
         name: "Build artifact materializer image",
-        fingerprint: "6583f0f1b5b4785d1175081c9600003b3a5fdfd486021e69ad60a1ae1da0ec5e",
+        fingerprint: "1d50037a6d2b8f6aa5ce047530a3623ddd3c1e2d99c80e60665d0fcc815983fd",
       },
       {
         jobName: "artifact-outbox-dispatcher-image",
         name: "Build artifact outbox dispatcher image",
-        fingerprint: "aa4f30a4e0931f9585de0395bfa73392c7ea9501c0326f217d49a5b9abb17809",
+        fingerprint: "c4d7039330eee5f39db1bdd6656375e98af5987f57784ec247f97a0df63a0296",
       },
       {
         jobName: "app-runtime-image",
@@ -2625,12 +2712,9 @@ ${parser}`,
         "artifact-runtime-inputs=${{ runner.temp }}/artifact-runtime",
       );
       const wait = steps.find((step) => step.id === "runtime_inputs")!;
-      const download = steps.find(
-        (step) => step.name === "Download exact artifact runtime inputs",
-      )!;
-      const order = [warm, wait, download, finalBuild].map((step) => steps.indexOf(step));
+      const order = [warm, wait, finalBuild].map((step) => steps.indexOf(step));
       expect(order).toEqual([...order].sort((a, b) => a - b));
-      expect(download.with?.path).toBe("${{ runner.temp }}/artifact-runtime");
+      expect(wait.run).toEndWith('--path "$RUNNER_TEMP/artifact-runtime"');
     }
 
     const expectedCacheScopes = new Map([

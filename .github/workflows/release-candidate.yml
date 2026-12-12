@@ -640,6 +640,7 @@ jobs:
           push: true
           build-args: |
             OPENGENI_SERVER_VERSION=${{ steps.meta.outputs.version }}
+            OPENGENI_DEBIAN_UPDATES=${{ vars.OPENGENI_DEBIAN_UPDATES || 'apply' }}
           tags: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-api:${{ steps.meta.outputs.candidate_tag }}
           labels: |
             org.opencontainers.image.revision=${{ inputs.source_sha }}
@@ -678,6 +679,7 @@ jobs:
           push: true
           build-args: |
             OPENGENI_SERVER_VERSION=${{ steps.meta.outputs.version }}
+            OPENGENI_DEBIAN_UPDATES=${{ vars.OPENGENI_DEBIAN_UPDATES || 'apply' }}
           tags: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-worker:${{ steps.meta.outputs.candidate_tag }}
           labels: |
             org.opencontainers.image.revision=${{ inputs.source_sha }}
@@ -714,6 +716,7 @@ jobs:
           build-args: |
             OPENGENI_DEPLOYMENT_REVISION=${{ inputs.source_sha }}
             OPENGENI_SERVER_VERSION=${{ steps.meta.outputs.version }}
+            OPENGENI_DEBIAN_UPDATES=${{ vars.OPENGENI_DEBIAN_UPDATES || 'apply' }}
           tags: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-web:${{ steps.meta.outputs.candidate_tag }}
           labels: |
             org.opencontainers.image.revision=${{ inputs.source_sha }}
@@ -831,6 +834,7 @@ jobs:
           push: true
           build-args: |
             OPENGENI_SERVER_VERSION=${{ steps.meta.outputs.version }}
+            OPENGENI_DEBIAN_UPDATES=${{ vars.OPENGENI_DEBIAN_UPDATES || 'apply' }}
           tags: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-artifact-materializer:${{ steps.meta.outputs.candidate_tag }}
           labels: |
             org.opencontainers.image.revision=${{ inputs.source_sha }}
@@ -866,6 +870,7 @@ jobs:
           push: true
           build-args: |
             OPENGENI_SERVER_VERSION=${{ steps.meta.outputs.version }}
+            OPENGENI_DEBIAN_UPDATES=${{ vars.OPENGENI_DEBIAN_UPDATES || 'apply' }}
           tags: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-artifact-outbox-dispatcher:${{ steps.meta.outputs.candidate_tag }}
           labels: |
             org.opencontainers.image.revision=${{ inputs.source_sha }}
@@ -976,6 +981,88 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
           [ -z "$BUILT_DIGEST" ] || [ "$digest" = "$BUILT_DIGEST" ] || exit 1
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      # Sigstore keyless build provenance for every image this attempt built,
+      # bound to the exact pushed digest and stored both in GitHub's attestation
+      # store and as an OCI referrer next to the image. It runs while the
+      # publishing credential is still present and before the receipt exists, so
+      # a failed attestation leaves only this attempt's run-scoped candidate tags
+      # and no receipt that release.yml could promote. Images a hotfix reuses
+      # keep the attestation of the candidate run that built them, and promoted
+      # main CI images keep main CI's provenance (verified above before
+      # promotion; this run attests the promotion record instead).
+      - name: Attest API candidate build provenance
+        if: ${{ steps.reuse.outputs.api != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-api
+          subject-digest: ${{ steps.api.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest worker candidate build provenance
+        if: ${{ steps.reuse.outputs.worker != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-worker
+          subject-digest: ${{ steps.worker.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest web candidate build provenance
+        if: ${{ steps.reuse.outputs.web != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-web
+          subject-digest: ${{ steps.web.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest sandbox candidate build provenance
+        if: ${{ steps.reuse.outputs.sandbox != 'true' && steps.main-promoted.outputs.sandbox != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-sandbox
+          subject-digest: ${{ steps.sandbox.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest relay candidate build provenance
+        if: ${{ steps.reuse.outputs.relay != 'true' && steps.main-promoted.outputs.relay != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-relay
+          subject-digest: ${{ steps.relay.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest artifact materializer candidate build provenance
+        if: ${{ steps.reuse.outputs.artifact_materializer != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-artifact-materializer
+          subject-digest: ${{ steps.artifact-materializer.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest artifact outbox dispatcher candidate build provenance
+        if: ${{ steps.reuse.outputs.artifact_outbox_dispatcher != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-artifact-outbox-dispatcher
+          subject-digest: ${{ steps.artifact-outbox-dispatcher.outputs.digest }}
+          push-to-registry: true
+
+      # A hotfix source that predates the app runtime resolves no digest.
+      - name: Attest app runtime candidate build provenance
+        if: ${{ steps.reuse.outputs.app_runtime != 'true' && steps.app-runtime.outputs.digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-app-runtime
+          subject-digest: ${{ steps.app-runtime.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest desktop candidate build provenance
+        if: ${{ steps.reuse.outputs.desktop != 'true' && steps.main-promoted.outputs.desktop != 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-desktop
+          subject-digest: ${{ steps.desktop.outputs.digest }}
+          push-to-registry: true
 
       - name: Verify candidate images support anonymous pull
         env:

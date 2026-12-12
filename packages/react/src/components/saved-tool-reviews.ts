@@ -15,9 +15,10 @@ type ReviewLoader = (approval: PendingApproval) => Promise<ToolActionReview | nu
  * standard card.
  *
  * Without the saved review a card only has the approval's inline arguments.
- * Programmatic (Code Mode) calls never carry those, since their arguments stay
- * on the server, so a fresh request would read as an older one whose details
- * were lost and offer only Decline.
+ * Programmatic (Code Mode) calls carry them only within the pause's inline
+ * budget, and older events never did, so without the saved review such a
+ * fresh request would read as an older one whose details were lost and offer
+ * only Decline.
  *
  * Details pages follow the review they belong to: the server's for its saved
  * review, the host's `loadDetails` for the host's own, and otherwise the

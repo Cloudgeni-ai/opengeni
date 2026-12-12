@@ -1,0 +1,47 @@
+# Default egress boundary for OpenSandbox workload Pods: everything stays
+# reachable except the cloud instance metadata endpoints, which hand out the
+# node's own cloud credentials (the AKS kubelet identity, the EKS node role)
+# to whoever asks.
+#
+# It selects every Pod in the sandbox data-plane namespace, so pooled Pods
+# and BatchSandbox Pods are covered alike whatever labels they carry.
+#
+# A NetworkPolicy does nothing unless the cluster runs a policy engine; see
+# "Sandbox egress and the cloud metadata endpoints" in docs/deployment.md
+# for which network plugins enforce it, how to prove it on a live cluster,
+# how to opt out and how to replace it with a strict allowlist.
+#
+# There is deliberately no IPv6 rule. Without one, sandbox Pods get no IPv6
+# egress outside the cluster, so the IPv6 metadata addresses are unreachable
+# too. Do not add `cidr: ::/0` here: on an IPv4-only Cilium cluster that
+# selects all external traffic and reopens 169.254.169.254. Dual-stack
+# clusters add the IPv6 rule from docs/deployment.md after checking it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: opengeni-sandbox-egress
+  namespace: opensandbox
+  labels:
+    app.kubernetes.io/name: opensandbox
+    app.kubernetes.io/component: sandbox-egress
+    app.kubernetes.io/part-of: opensandbox
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              # AWS, Azure, Google Cloud and most other providers.
+              - 169.254.169.254/32
+              # Where the GKE metadata server really listens (port 988).
+              - 169.254.169.252/32
+              # Azure WireServer, the node's platform agent endpoint.
+              - 168.63.129.16/32
+              # Alibaba Cloud.
+              - 100.100.100.200/32
+        # Cluster DNS and in-cluster services. Engines that keep ipBlock for
+        # addresses outside the cluster (Cilium) need this peer for them.
+        - namespaceSelector: {}

@@ -472,7 +472,7 @@ test("after a settings write, a schedule's long run of automated turns is not wa
   const quietTurns: SyntheticTurn[] = [];
   for (let index = 0; index < AUTOMATED_RUNS; index += 1) {
     const id = crypto.randomUUID();
-    quietTurns.push({ id, sessionId: quiet.id, source: "event_trigger", model: "automated-model" });
+    quietTurns.push({ id, sessionId: quiet.id, source: "goal", model: "automated-model" });
     quietEvents.push(
       { sessionId: quiet.id, turnId: id, sequence: 2000 + index * 2, type: "turn.queued" },
       { sessionId: quiet.id, turnId: id, sequence: 2001 + index * 2, type: "turn.started" },
@@ -497,7 +497,7 @@ test("the bounded read picks the same turn as the full walk for any history", as
     seed = (seed * 1103515245 + 12345) % 2147483648;
     return seed / 2147483648;
   };
-  const sources = ["user", "api", "scheduled_task", "event_trigger", "agent"];
+  const sources = ["user", "api", "scheduled_task", "goal", "system"];
   const sessions: string[] = [];
   const turns: SyntheticTurn[] = [];
   const events: SyntheticEvent[] = [];

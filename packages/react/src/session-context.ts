@@ -43,6 +43,11 @@ export type OpenGeniContextValue<Client extends ChatClient = OpenGeniClient> = {
    * older or custom hosts: badge readers then poll.
    */
   workspaceAppBadgesRevision?: number;
+  /**
+   * Bumped by each "your inbox changed" hint, from any of the viewer's
+   * workspaces. Absent on older or custom hosts: the inbox then polls only.
+   */
+  inboxRevision?: number;
   registerSessionReconciler: (
     sessionId: string,
     key: string,

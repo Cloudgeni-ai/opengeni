@@ -54,6 +54,8 @@ export type PreparedSlackBotMessageFacts = {
   /** The thread the message replies in; null or omitted for a new message. */
   threadTimestamp?: string | null;
   text: string;
+  /** A message to one person: their Slack name, when the API that prepared it recorded one. */
+  recipientName?: string | null;
 };
 
 const FACT_VALUE_LIMIT = 256;
@@ -188,7 +190,17 @@ export function withSlackBotSendApproval(
         ...(message
           ? {
               targetFacts: [
-                { label: "Channel", value: factValue(message.channelId) },
+                // A message to a person is saved with their Slack user id.
+                /^[UW]/.test(message.channelId)
+                  ? {
+                      label: "Direct message to",
+                      value: factValue(
+                        message.recipientName
+                          ? `${message.recipientName} (${message.channelId})`
+                          : message.channelId,
+                      ),
+                    }
+                  : { label: "Channel", value: factValue(message.channelId) },
                 ...(message.threadTimestamp
                   ? [{ label: "Reply in thread", value: factValue(message.threadTimestamp) }]
                   : []),

@@ -290,6 +290,36 @@ describe("providerDataPolicyFamily", () => {
       "unknown",
     ],
     [
+      "Gemini on a workspace's own Vertex AI connection",
+      route({
+        kind: "direct-compatible-workspace",
+        baseUrl:
+          "https://europe-west4-aiplatform.googleapis.com/v1/projects/example-project/locations/europe-west4/endpoints/openapi",
+        upstreamModelId: "google/gemini-3.8-flash",
+      }),
+      "google_vertex",
+    ],
+    [
+      "another publisher's model on Vertex AI runs under its own terms",
+      route({
+        kind: "direct-compatible-organization",
+        baseUrl:
+          "https://aiplatform.googleapis.com/v1/projects/example-project/locations/global/endpoints/openapi",
+        upstreamModelId: "meta/llama-4-maas",
+      }),
+      "unknown",
+    ],
+    [
+      "a Gemini-named model on a look-alike Vertex AI host",
+      route({
+        kind: "direct-compatible-workspace",
+        baseUrl:
+          "https://aiplatform.googleapis.com.example.com/v1/projects/p/locations/global/endpoints/openapi",
+        upstreamModelId: "google/gemini-3.8-flash",
+      }),
+      "unknown",
+    ],
+    [
       "self-hosted api-key route",
       route({ baseUrl: "http://vllm.internal:8000/v1", upstreamModelId: "qwen3" }),
       "unknown",

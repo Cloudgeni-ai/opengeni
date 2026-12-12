@@ -198,6 +198,9 @@ export type RejectedCallerAttributes = {
 };
 
 export type DelegatedRequestAttributes = {
+  /** Failed interactions only: verified session and worker attempt lookup keys. */
+  callerSessionKey?: string;
+  callerCorrelationId?: string;
   /** The token's signed principal kind. */
   delegatedPrincipalKind?: DelegatedAccessTokenPayload["principalKind"];
   /** Who minted the token, from its subject's prefix (a closed set; never the id). */
@@ -222,6 +225,7 @@ export type DelegatedTokenMinter = (typeof DELEGATED_TOKEN_MINTERS)[number] | "o
 export async function delegatedRequestLogAttributes(
   headers: Headers,
   delegationSecrets: VerificationSecrets | undefined,
+  options?: { interactionFailed: boolean },
 ): Promise<DelegatedRequestAttributes | undefined> {
   const bearer = BEARER.exec(headers.get("authorization")?.trim() ?? "")?.[1];
   if (!bearer?.startsWith("ogd")) return undefined;
@@ -231,7 +235,7 @@ export async function delegatedRequestLogAttributes(
       : null;
   if (!verified) return { delegatedKey: "none" };
   const { payload } = verified;
-  return {
+  const attributes: DelegatedRequestAttributes = {
     delegatedPrincipalKind: payload.principalKind,
     delegatedMintedBy: delegatedTokenMinter(payload.subjectId),
     delegatedEnvelope: bearer.startsWith("ogd3_")
@@ -241,6 +245,22 @@ export async function delegatedRequestLogAttributes(
         : "standard",
     delegatedKey: verified.key,
   };
+  if (
+    options?.interactionFailed &&
+    payload.principalKind === "agent_attempt" &&
+    payload.sessionId
+  ) {
+    attributes.callerSessionKey = rejectedTargetTelemetryKey(
+      `/v1/workspaces/${payload.workspaceId}/sessions/${payload.sessionId}`,
+    );
+    if (payload.attemptId)
+      attributes.callerCorrelationId = turnExecutionTelemetryKey(
+        payload.workspaceId,
+        payload.sessionId,
+        payload.attemptId,
+      );
+  }
+  return attributes;
 }
 
 /** Opengeni's own minters name their subject `<minter>:...`; anything else is `other`. */

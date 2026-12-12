@@ -12,8 +12,10 @@ import { bootstrapWorkspace, createDb, type DbClient } from "../src";
 import { rawRows, withRlsContext } from "../src/database";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
-import { assertRuntimeDatabasePosture } from "../src/runtime-posture";
-import { postureThroughMigration } from "./predecessor-runtime-posture";
+import {
+  assertPredecessorRuntimePosture,
+  postureThroughMigration,
+} from "./predecessor-runtime-posture";
 import { attachLegacyVariableSets } from "./helpers/legacy-variable-sets";
 import { seedPrefixLedgerSession } from "./helpers/prefix-ledger-session";
 
@@ -240,9 +242,9 @@ describe.skipIf(!realDatabase)("retired Variable Set table contraction", () => {
       select p.oid::regprocedure::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where n.nspname in ('public', 'opengeni_private') and p.prokind in ('f', 'p') and p.prosrc ~ ${pattern}`,
     ).toHaveLength(0);
-    await assertRuntimeDatabasePosture(client!.db, postureThroughMigration(migration));
+    await assertPredecessorRuntimePosture(client!.db, postureThroughMigration(migration));
     await provisionRoles(owned!.adminUrl, { appPassword: owned!.appPassword });
-    await assertRuntimeDatabasePosture(client!.db, postureThroughMigration(migration));
+    await assertPredecessorRuntimePosture(client!.db, postureThroughMigration(migration));
     // A rig and its first version, written by the runtime role as createRig
     // does, naming only columns this schema has: the database stops at 1287
     // while current code (createRig's insert) also knows later rig columns.

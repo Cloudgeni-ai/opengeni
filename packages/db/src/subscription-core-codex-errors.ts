@@ -36,6 +36,19 @@ export class SubscriptionCoreCodexSourceDisconnectedError extends Error {
   }
 }
 
+/**
+ * The leased connection is in a health quarantine (recorded by this or any
+ * other turn) before a request was admitted. Not a loss of authority: the
+ * same turn re-places like a graceful disconnect.
+ */
+export class SubscriptionCoreCodexSourceUnavailableError extends Error {
+  readonly code = "subscription_core_source_unavailable";
+  constructor() {
+    super("The Codex subscription source was quarantined before this request was admitted");
+    this.name = "SubscriptionCoreCodexSourceUnavailableError";
+  }
+}
+
 /** A crashed/replaced attempt has no durable response or definitive refusal.
  * This is not a retryable transport error or a new placement request.
  */

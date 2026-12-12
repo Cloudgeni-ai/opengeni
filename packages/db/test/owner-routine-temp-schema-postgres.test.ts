@@ -6,6 +6,11 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { createDb } from "../src/database";
+import {
+  evaluateRuntimeDatabasePosture,
+  inspectRuntimeDatabasePosture,
+} from "../src/runtime-posture";
 
 // A routine the migration owner owns resolves table, view and type names in
 // the calling session's temporary schema first unless its search_path lists
@@ -15,6 +20,10 @@ import {
 // a type a definer or a helper running inside one uses, and have the owner run
 // it. Checked on a dedicated data schema and on a standalone `public` install,
 // whose paths differ.
+//
+// 1931_owner_routines_catalog_path_temp_last does the same for the 27 routines
+// 1866 left at exactly `pg_catalog` for older readiness, and sweeps every
+// other owner routine that pins a path without pg_temp last.
 
 const realTest = test.skipIf(process.env.OPENGENI_REQUIRE_REAL_DB !== "1");
 const forged = "00000000-0000-4000-8000-00000000f0f0";
@@ -22,6 +31,19 @@ const MIGRATION = readFileSync(
   resolve(import.meta.dir, "../drizzle/1866_owner_routines_temp_schema_last.sql"),
   "utf8",
 );
+const PIN_MIGRATION = readFileSync(
+  resolve(import.meta.dir, "../drizzle/1931_owner_routines_catalog_path_temp_last.sql"),
+  "utf8",
+);
+
+// The routines 1931 moves from exactly `pg_catalog` to `pg_catalog, pg_temp`.
+function catalogOnlyRoutines(schema: string): string[] {
+  return [
+    ...PIN_MIGRATION.split("catalog_only constant text[] := ARRAY[")[1]!
+      .split("];")[0]!
+      .matchAll(/'([^']+)'/g),
+  ].map((match) => match[1]!.replaceAll("{{schema}}.", `${schema}.`));
+}
 
 // The signatures the migration lists, with this install's schema.
 function listedRoutines(schema: string): string[] {
@@ -237,6 +259,239 @@ for (const schema of ["og_data", "public"]) {
           await database!.admin.begin((tx) => setPath(tx, routine, path));
         }
       },
+    );
+
+    // Every routine outside the system schemas: who owns it, who may run it,
+    // its settings and its body.
+    const routineState = async () => [
+      ...(await database!.admin<{ routine: string; state: string }[]>`
+        select p.oid::regprocedure::text as routine,
+          concat_ws(' | ', pg_get_userbyid(p.proowner), p.proacl::text, p.proconfig::text,
+            p.prosecdef::text, p.provolatile::text, md5(p.prosrc)) as state
+        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'
+        order by 1`),
+    ];
+
+    realTest(
+      "1931 lists pg_temp last on the routines that kept exactly pg_catalog, keeping their other settings",
+      async () => {
+        const routines = catalogOnlyRoutines(schema);
+        expect(routines.length).toBe(27);
+        const configs = async () =>
+          Object.fromEntries(
+            (
+              await database!.admin<{ routine: string; config: string[] }[]>`
+                select p.oid::regprocedure::text as routine, p.proconfig as config
+                from pg_proc p
+                where p.oid = any(${routines}::regprocedure[])
+                order by 1`
+            ).map((row) => [row.routine.replace(`${schema}.`, "<data>."), row.config]),
+          );
+        const migrated = await configs();
+        expect(Object.keys(migrated)).toHaveLength(27);
+        expect(
+          Object.entries(migrated).filter(
+            ([, config]) => !config.includes("search_path=pg_catalog, pg_temp"),
+          ),
+        ).toEqual([]);
+        // The two that carry other settings keep them, in place.
+        expect(
+          migrated[
+            "opengeni_private.list_pending_child_terminal_wake_repairs_v1(integer,uuid,uuid)"
+          ],
+        ).toEqual([
+          "search_path=pg_catalog, pg_temp",
+          "plan_cache_mode=force_generic_plan",
+          "join_collapse_limit=1",
+        ]);
+        expect(
+          migrated["opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)"],
+        ).toEqual(["search_path=pg_catalog, pg_temp", "plan_cache_mode=force_generic_plan"]);
+        const state = await routineState();
+
+        // A rerun changes nothing anywhere.
+        await owner!.unsafe(PIN_MIGRATION);
+        expect(await routineState()).toEqual(state);
+
+        // From the path production had before (exactly `pg_catalog`), the
+        // migration gives exactly the same result.
+        await database!.admin.begin(async (tx) => {
+          for (const routine of routines) await setPath(tx, routine, "pg_catalog");
+        });
+        expect(
+          Object.values(await configs()).filter(
+            (config) => !config.includes("search_path=pg_catalog"),
+          ),
+        ).toEqual([]);
+        await owner!.unsafe(PIN_MIGRATION);
+        expect(await routineState()).toEqual(state);
+      },
+      300_000,
+    );
+
+    realTest(
+      "1931 appends pg_temp to any other owner routine still without it, and leaves odd paths alone",
+      async () => {
+        const pathOf = async (routine: string): Promise<string> => {
+          const [row] = await database!.admin<{ path: string }[]>`
+            select substr(setting, 13) as path
+            from pg_proc p, unnest(p.proconfig) setting
+            where p.oid = ${routine}::regprocedure and setting like 'search_path=%'`;
+          return row!.path;
+        };
+        // One 1866 would have appended pg_temp to, and one of its probes.
+        const swept = "opengeni_private.list_due_event_source_feeds_v1(integer)";
+        const probe = "opengeni_private.maintenance_probe_sessions_sync()";
+        // Two of the 27 whose path is no longer exactly `pg_catalog`.
+        const tempFirst = "opengeni_private.session_workflow_wakes_due_v1()";
+        const widened = "opengeni_private.sandbox_lease_reaper_due_v1()";
+        // One that names a session's own temporary schema outright.
+        const sessionTemp = "opengeni_private.list_due_workspace_pause_timers(integer)";
+        const original = {
+          swept: await pathOf(swept),
+          probe: await pathOf(probe),
+          tempFirst: await pathOf(tempFirst),
+          widened: await pathOf(widened),
+          sessionTemp: await pathOf(sessionTemp),
+        };
+        expect(original.swept).toMatch(/, pg_temp$/);
+        expect(original.probe).toBe(`pg_catalog, ${schema}, pg_temp`);
+        expect(original.tempFirst).toBe("pg_catalog, pg_temp");
+        const state = await routineState();
+        await database!.admin.begin(async (tx) => {
+          await setPath(tx, swept, original.swept.replace(/, pg_temp$/, ""));
+          await setPath(tx, probe, "pg_catalog");
+          await setPath(tx, tempFirst, "pg_temp, pg_catalog");
+          await setPath(tx, widened, `pg_catalog, ${schema}`);
+          await setPath(tx, sessionTemp, "pg_catalog, pg_temp_3");
+        });
+        const warnings: string[] = [];
+        const warned = postgres(database!.ownerUrl, {
+          max: 1,
+          onnotice: (notice) => warnings.push(String(notice.message)),
+          connection: { search_path: schema },
+        });
+        try {
+          await warned.unsafe(PIN_MIGRATION);
+          expect(await pathOf(swept)).toBe(original.swept);
+          expect(await pathOf(probe)).toBe(original.probe);
+          expect(await pathOf(tempFirst)).toBe("pg_temp, pg_catalog");
+          // A listed routine whose path drifted gets pg_temp appended too.
+          expect(await pathOf(widened)).toBe(`pg_catalog, ${schema}, pg_temp`);
+          expect(await pathOf(sessionTemp)).toBe("pg_catalog, pg_temp_3");
+          expect(warnings.filter((message) => message.includes("left alone")).sort()).toEqual([
+            expect.stringContaining(
+              "list_due_workspace_pause_timers(integer) lists pg_temp other than once and last",
+            ),
+            expect.stringContaining(
+              "session_workflow_wakes_due_v1() lists pg_temp other than once and last",
+            ),
+          ]);
+          expect(warnings).toContainEqual(
+            "2 owner routines were left without pg_temp last; see the warnings above",
+          );
+        } finally {
+          await warned.end();
+          await database!.admin.begin(async (tx) => {
+            await setPath(tx, tempFirst, original.tempFirst);
+            await setPath(tx, widened, original.widened);
+            await setPath(tx, sessionTemp, original.sessionTemp);
+          });
+        }
+        expect(await routineState()).toEqual(state);
+      },
+      120_000,
+    );
+
+    realTest(
+      "1931 leaves a missing, re-owned, unpinned or unparseable routine alone with a warning",
+      async () => {
+        const [missing, reowned, unpinned] = catalogOnlyRoutines(schema);
+        const unparseable = "opengeni_private.list_due_event_source_feeds_v1(integer)";
+        const state = await routineState();
+        const warnings: string[] = [];
+        const admin = postgres(database!.adminUrl, {
+          max: 1,
+          onnotice: (notice) => warnings.push(String(notice.message)),
+          connection: { search_path: schema },
+        });
+        const rollback = new Error("roll back");
+        try {
+          await admin
+            .begin(async (tx) => {
+              const name = missing!.split("(")[0]!.split(".").pop()!;
+              await tx.unsafe(`alter routine ${missing} rename to ${name}_renamed`);
+              await tx.unsafe(`alter routine ${reowned} owner to current_user`);
+              await tx.unsafe(`alter routine ${unpinned} reset search_path`);
+              // PostgreSQL accepts a quoted name with a comma; the migration
+              // cannot split it safely.
+              await tx.unsafe(
+                `alter routine ${unparseable} set search_path = pg_catalog, "odd,name"`,
+              );
+              await tx.unsafe(PIN_MIGRATION);
+              throw rollback;
+            })
+            .catch((error: unknown) => {
+              if (error !== rollback) throw error;
+            });
+        } finally {
+          await admin.end();
+        }
+        expect(warnings.filter((message) => message.includes("left alone")).sort()).toEqual(
+          [
+            `owner routine ${missing} is missing; left alone`,
+            `${reowned} is no longer owned by the migration owner; left alone`,
+            `${unpinned} no longer pins a search_path; left alone`,
+            `${unparseable} has a search_path this migration cannot parse: pg_catalog, "odd,name"; left alone`,
+          ].sort(),
+        );
+        expect(warnings).toContainEqual(
+          "4 owner routines were left without pg_temp last; see the warnings above",
+        );
+        expect(await routineState()).toEqual(state);
+      },
+      120_000,
+    );
+
+    realTest(
+      "readiness rejects a catalog routine or probe helper whose path lacks pg_temp last",
+      async () => {
+        // From the release after 1931 readiness accepts only the paths 1866 and
+        // 1931 give them, so an install where 1931 left one alone fails readiness.
+        const options = { rlsStrategy: "force" as const, targetSchema: schema };
+        const client = createDb(database!.appUrl, { searchPath: schema, max: 1 });
+        const findings = async () =>
+          evaluateRuntimeDatabasePosture(
+            await inspectRuntimeDatabasePosture(client.db, options),
+            options,
+          );
+        const withPath = async (routine: string, path: string, original: string) => {
+          await database!.admin.begin((tx) => setPath(tx, routine, path));
+          try {
+            return await findings();
+          } finally {
+            await database!.admin.begin((tx) => setPath(tx, routine, original));
+          }
+        };
+        const due = "opengeni_private.knowledge_index_due_v1(text,integer)";
+        const probe = "opengeni_private.maintenance_probe_sessions_sync()";
+        const probePath = `pg_catalog, ${schema}, pg_temp`;
+        const probeFinding =
+          "maintenance probe helper maintenance_probe_sessions_sync() is missing or unsafe";
+        try {
+          expect(await findings()).toEqual([]);
+          expect(await withPath(due, "pg_catalog", "pg_catalog, pg_temp")).toEqual([
+            "maintenance work check knowledge_index_due_v1(text, integer) is missing or has unsafe posture",
+          ]);
+          expect(await withPath(probe, "pg_catalog", probePath)).toEqual([probeFinding]);
+          expect(await withPath(probe, "pg_catalog, pg_temp", probePath)).toEqual([probeFinding]);
+          expect(await findings()).toEqual([]);
+        } finally {
+          await client.close();
+        }
+      },
+      120_000,
     );
   });
 }

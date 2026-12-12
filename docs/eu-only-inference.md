@@ -115,6 +115,13 @@ Declaration example (a registry provider in the deployment catalog):
 }
 ```
 
+On an Azure OpenAI route the declared `deploymentType` also sets the price of
+a model priced from a catalogue rate: `azure_data_zone` with `geography` `eu`
+or `us` pays Azure's Data Zone Standard rate, `azure_global` and an undeclared
+type pay the Global Standard catalogue rate, and `azure_regional` has no
+verified rate, so it needs an explicit price. See
+[What OpenAI, Azure OpenAI and endpoint models you connect cost](model-providers.md#what-openai-azure-openai-and-endpoint-models-you-connect-cost).
+
 ## Enforcement
 
 The setting is read per workspace with `isWorkspaceEuOnly` (today it follows

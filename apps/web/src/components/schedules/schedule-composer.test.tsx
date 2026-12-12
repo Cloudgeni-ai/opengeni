@@ -43,6 +43,8 @@ const context = {
     catalogItem("api:gmail", { kind: "api", logoAssetPath: "gmail.svg" }),
     catalogItem("api:grafana", {
       kind: "api",
+      // An operator-configured integration: its domain may name its logo.
+      source: "configured",
       providerDomain: "grafana.com",
       logoAssetPath: "grafana.svg",
     }),

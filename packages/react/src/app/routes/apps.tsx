@@ -4,10 +4,14 @@
  * Installing, updating and going back follow docs/app-packages.md.
  */
 import type { AppPackageStatus, ArtifactCatalogItem } from "@opengeni/sdk";
-import { AppWindowIcon, ArrowUpCircleIcon, PlusIcon, UndoIcon } from "lucide-react";
+import { AppWindowIcon, ArchiveIcon, ArrowUpCircleIcon, PlusIcon, UndoIcon } from "lucide-react";
 import { useState } from "react";
 
-import { InstallAppButton, useAppPackageActions } from "../components/artifacts/app-package";
+import {
+  InstallAppMenu,
+  useAppPackageActions,
+  useInstallAppFromFile,
+} from "../components/artifacts/app-package";
 import { ArtifactLibrary, type ArtifactItemExtras } from "../components/artifacts/artifact-library";
 import { AvailableApps } from "../components/artifacts/available-apps";
 import { ArtifactSessionPage } from "../components/session/artifact-session-page";
@@ -28,6 +32,7 @@ import { userErrorText } from "../../ui/api-error";
 import { Button } from "../../ui/button";
 import { ContentPage } from "../../ui/content-layout";
 import { DropdownMenuItem } from "../../ui/dropdown-menu";
+import { EmptyStateLink } from "../../ui/empty-state";
 import { PageHeader } from "../../ui/page-header";
 import { StatusBadge } from "../../ui/status-badge";
 
@@ -182,6 +187,35 @@ function AppsPage({
   const packageActions = canPublish && actions ? actions : null;
   const extras = (item: ArtifactCatalogItem) =>
     appPackageExtras(status.apps.get(item.id), packageActions);
+  // With no apps yet the first-run state holds the create actions. Until the
+  // list first loads nothing is offered, so no action shows and then moves.
+  // Install from file's dialog stays mounted here, wherever its ⋯ is, so a
+  // catalog refresh that swaps the empty state never closes it mid-install.
+  const [noApps, setNoApps] = useState(false);
+  const [loadedOnce, setLoadedOnce] = useState(false);
+  if (!loadedOnce && !catalog.loading) setLoadedOnce(true);
+  // No active apps can still mean archived ones: the empty state keeps a way
+  // to them, since its toolbar (and Archived filter) is hidden.
+  const showArchived = () => setFilters({ ...filters, status: "archived" });
+  const install = useInstallAppFromFile(workspaceId);
+  const installMenu =
+    canPublish && install ? (
+      <InstallAppMenu onChoose={install.choose}>
+        {noApps ? (
+          <DropdownMenuItem onSelect={showArchived}>
+            <ArchiveIcon />
+            Archived apps
+          </DropdownMenuItem>
+        ) : null}
+      </InstallAppMenu>
+    ) : null;
+  const createActions =
+    newAppButton || installMenu ? (
+      <>
+        {newAppButton}
+        {installMenu}
+      </>
+    ) : null;
   // Ready-made apps sit under the search bar (which filters them too), not
   // while showing archived ones.
   const showReadyMade = canPublish && filters.status === "active";
@@ -191,17 +225,13 @@ function AppsPage({
         icon={<AppWindowIcon />}
         title="Apps"
         description="Your team's apps, and ready-made ones to add"
-        actions={
-          <>
-            {canPublish ? <InstallAppButton workspaceId={workspaceId} /> : null}
-            {newAppButton}
-          </>
-        }
+        actions={loadedOnce && !noApps ? createActions : null}
       />
       <div ref={scrollRef} className="flex min-w-0 flex-col pt-6">
         <ArtifactLibrary
           workspaceId={workspaceId}
           sessionId={fromSession}
+          baseKind="site"
           browseSearch={artifactLibrarySearch(filters, fromSession, true)}
           items={catalog.items}
           filters={filters}
@@ -229,6 +259,17 @@ function AppsPage({
               ? "Add a ready-made app, or ask an agent to make one."
               : "Ask an agent to make one.",
           }}
+          emptyAction={
+            installMenu ? (
+              <div className="flex items-center gap-2">{createActions}</div>
+            ) : (
+              <div className="flex items-center gap-3">
+                {newAppButton}
+                <EmptyStateLink onClick={showArchived}>Archived apps</EmptyStateLink>
+              </div>
+            )
+          }
+          onEmptyChange={setNoApps}
           itemExtras={extras}
           onPin={
             canPublish
@@ -241,6 +282,7 @@ function AppsPage({
           }
         />
       </div>
+      {canPublish ? install?.element : null}
       {packageActions?.element}
     </ContentPage>
   );

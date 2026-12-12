@@ -1317,6 +1317,50 @@ describe.skipIf(!realDb)("B1 failover on real PostgreSQL as non-owner app role",
     }
   });
 
+  test("a health quarantine written while a turn holds its lease fences the next request as unavailable, not as lost access", async () => {
+    const org = await fixture.organization();
+    const source = await fixture.connection(org, home);
+    const destination = await fixture.connection(org, target);
+    const work = await fixture.turn(org);
+    expect(await place(fixture.client.db, home, work)).toMatchObject({
+      kind: "run",
+      connectionId: source,
+    });
+    const ref = {
+      connectionId: source,
+      holderId: work.holderId,
+      generation: work.executionGeneration,
+    };
+    const request = () => ({
+      requestId: crypto.randomUUID(),
+      transportAttempt: 1,
+      attemptId: work.attemptId,
+      executionGeneration: work.executionGeneration,
+    });
+    await subscriptionCoreRequests(home).reserveSubscriptionCoreRequest(
+      fixture.client.db,
+      work.identity,
+      ref,
+      request(),
+    );
+    // Another turn's refusal quarantines the connection this turn still leases.
+    await fixture.admin`update subscription_connections set status = 'error', health_retry_at = null where id = ${source}::uuid`;
+    await expect(
+      subscriptionCoreRequests(home).reserveSubscriptionCoreRequest(
+        fixture.client.db,
+        work.identity,
+        ref,
+        request(),
+      ),
+    ).rejects.toMatchObject({ code: "subscription_core_source_unavailable" });
+    // The same turn then re-places away from the quarantined connection.
+    const next = await fixture.recover(work);
+    expect(await place(fixture.client.db, home, next)).toMatchObject({
+      kind: "run",
+      connectionId: destination,
+    });
+  });
+
   test("D-33 older foreign lease stays busy; disabled or pinned routing releases only its own lease", async () => {
     const org = await fixture.organization();
     const source = await fixture.connection(org, home);

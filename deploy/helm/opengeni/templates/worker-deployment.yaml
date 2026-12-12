@@ -2,6 +2,11 @@
 {{- $extraEnv := include "opengeni.extraEnv" (dict "root" . "entries" .Values.worker.extraEnv "reserved" (list "OPENGENI_WORKER_ROLE" "OPENGENI_WORKER_HTTP_PORT" "OPENGENI_OPENSANDBOX_KUBERNETES_INVENTORY_NAMESPACE" "OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_URL")) }}
 {{- $priorityClassName := include "opengeni.priorityClassName" (dict "root" . "explicit" (.Values.worker.control.priorityClassName | default .Values.worker.priorityClassName) "tier" "control") }}
 {{- $opensandboxKubernetesInventoryEnabled := and (eq (default "none" (index .Values.config "OPENGENI_SANDBOX_BACKEND")) "opensandbox") .Values.opensandbox.kubernetesInventory.enabled }}
+{{- $speakerModelsCache := .Values.worker.control.speakerModelsCache | default dict }}
+{{- if $speakerModelsCache.enabled }}
+{{- $_ := required "worker.control.speakerModelsCache.mountPath is required when the cache is enabled" $speakerModelsCache.mountPath }}
+{{- $_ := required "worker.control.speakerModelsCache.sizeLimit is required when the cache is enabled" $speakerModelsCache.sizeLimit }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -82,6 +87,11 @@ spec:
               value: {{ .Values.worker.containerPort | quote }}
             - name: OPENGENI_WORKER_ROLE
               value: control
+            {{- if $speakerModelsCache.enabled }}
+            # Where a worker without baked speaker models keeps the fetched copy.
+            - name: OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR
+              value: {{ $speakerModelsCache.mountPath | quote }}
+            {{- end }}
             {{- if eq (include "opengeni.artifactPdfConversionDeployed" .) "true" }}
             # PDF export: the control worker settles PDF jobs as the
             # materializer's database identity. Optional, so a missing key
@@ -107,7 +117,7 @@ spec:
             {{- end }}
           {{- $computeTrusted := include "opengeni.computeControl.trusted" . }}
           {{- $databasePasswordFiles := include "opengeni.databasePasswordFiles.enabled" . }}
-          {{- if or $opensandboxKubernetesInventoryEnabled .Values.worker.extraVolumeMounts $computeTrusted $databasePasswordFiles }}
+          {{- if or $opensandboxKubernetesInventoryEnabled .Values.worker.extraVolumeMounts $computeTrusted $databasePasswordFiles $speakerModelsCache.enabled }}
           volumeMounts:
             {{- with include "opengeni.computeControl.trustVolumeMount" . }}{{ . | nindent 12 }}{{- end }}
             {{- with include "opengeni.databasePasswordFiles.volumeMount" . }}{{ . | nindent 12 }}{{- end }}
@@ -115,6 +125,10 @@ spec:
             - name: opensandbox-kubernetes-inventory
               mountPath: /var/run/secrets/opengeni.io/opensandbox-kubernetes-inventory
               readOnly: true
+            {{- end }}
+            {{- if $speakerModelsCache.enabled }}
+            - name: speaker-models-cache
+              mountPath: {{ $speakerModelsCache.mountPath | quote }}
             {{- end }}
             {{- with .Values.worker.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
@@ -132,11 +146,23 @@ spec:
           livenessProbe:
             {{- include "opengeni.httpProbe" (dict "probe" ((.Values.worker).probes).liveness) | nindent 12 }}
           {{- end }}
-          {{- with .Values.worker.control.resources }}
+          {{- /* The cache's own ephemeral storage, unless the operator requests or limits it (a request never exceeds an operator's limit), or partitions no resources at all (resources: null, as the single-node profile does). */}}
+          {{- $resources := deepCopy (.Values.worker.control.resources | default dict) }}
+          {{- if and $speakerModelsCache.enabled $resources }}
+          {{- $requests := deepCopy (get $resources "requests" | default dict) }}
+          {{- $limits := get $resources "limits" | default dict }}
+          {{- if not (or (hasKey $requests "ephemeral-storage") (hasKey $limits "ephemeral-storage")) }}
+          {{- $_ := set $requests "ephemeral-storage" $speakerModelsCache.sizeLimit }}
+          {{- end }}
+          {{- if $requests }}
+          {{- $_ := set $resources "requests" $requests }}
+          {{- end }}
+          {{- end }}
+          {{- with $resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-      {{- if or $opensandboxKubernetesInventoryEnabled .Values.worker.extraVolumes (include "opengeni.computeControl.trusted" .) $databasePasswordFiles }}
+      {{- if or $opensandboxKubernetesInventoryEnabled .Values.worker.extraVolumes (include "opengeni.computeControl.trusted" .) $databasePasswordFiles $speakerModelsCache.enabled }}
       volumes:
         {{- with include "opengeni.computeControl.trustVolume" . }}{{ . | nindent 8 }}{{- end }}
         {{- with include "opengeni.databasePasswordFiles.volume" . }}{{ . | nindent 8 }}{{- end }}
@@ -153,6 +179,11 @@ spec:
                   items:
                     - key: ca.crt
                       path: ca.crt
+        {{- end }}
+        {{- if $speakerModelsCache.enabled }}
+        - name: speaker-models-cache
+          emptyDir:
+            sizeLimit: {{ $speakerModelsCache.sizeLimit | quote }}
         {{- end }}
         {{- with .Values.worker.extraVolumes }}
         {{- toYaml . | nindent 8 }}

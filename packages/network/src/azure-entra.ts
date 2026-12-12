@@ -73,10 +73,13 @@ export class AzureEntraTokenError extends Error {
  * least the refresh margin; `discard` drops a token the service refused, so
  * the next call acquires a new one (a token other than the cached one is
  * ignored, so concurrent refusals of an old token cannot evict a new one).
+ * `expiresAt` reports when a token this source returned expires (epoch
+ * milliseconds), or null once it is no longer the cached token.
  */
 export type AzureEntraAccessTokenSource = {
   (): Promise<string>;
   discard(token: string): void;
+  expiresAt(token: string): number | null;
 };
 
 export type AzureEntraAccessTokenSourceOptions = {
@@ -333,6 +336,7 @@ export function createAzureEntraAccessTokenSource(
     cached = null;
     retryAfter = 0;
   };
+  source.expiresAt = (token: string) => (cached?.token === token ? cached.expiresAt : null);
   return source;
 }
 

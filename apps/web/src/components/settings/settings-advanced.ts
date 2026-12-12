@@ -11,6 +11,7 @@ export const SETTINGS_ADVANCED_SECTION_ID = "advanced";
 export const SETTINGS_ADVANCED_ENTRIES: readonly string[] = [
   "workspace:available",
   "workspace:learning",
+  "workspace:cloud",
   "workspace:developer",
   "organization:agents",
   "organization:security",

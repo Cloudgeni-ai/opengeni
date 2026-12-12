@@ -320,7 +320,7 @@ export function BrowserAccountMenu({
             supportEmail={context.clientConfig.supportEmail}
             onSendFeedback={onSendFeedback}
           />
-          <DesktopAppSubmenu />
+          <DesktopAppSubmenu downloadsAvailable={context.clientConfig.desktopDownloads !== false} />
           <ExcelAddinMenuItem />
           <DropdownMenuSeparator />
           <DropdownMenuItem

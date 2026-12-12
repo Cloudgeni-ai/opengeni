@@ -281,6 +281,16 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/core",
     "@opengeni/db",
   ],
+  "test/integration/slack-bot-direct-message.integration.ts": [
+    "@opengeni/api-router",
+    "@opengeni/worker-bundle",
+    "@opengeni/contracts",
+    "@opengeni/core",
+    "@opengeni/db",
+    "@opengeni/events",
+    "@opengeni/runtime",
+    "@opengeni/testing",
+  ],
   "test/e2e/browser.e2e.ts": [
     "opengeni-web",
     "@opengeni/react",
@@ -968,6 +978,9 @@ function fullPlan(
       // The public API surface snapshot (docs/design/api-compatibility-policy.md).
       "public-api",
       "publish-closure",
+      // `bun run dev` must load and reach its prerequisite check from a fresh
+      // clone with no node_modules (scripts/check-development-bootstrap.ts).
+      "development-bootstrap",
       ...(examples.length > 0 ? ["example-builds"] : []),
     ],
     reasons,
@@ -1212,6 +1225,11 @@ export function createImpactPlan(
   }
   if (buildPackages.length > 0) guards.push("publish-closure");
   if (examples.length > 0) guards.push("example-builds");
+  // Only scripts/ and the root manifest can change what `bun run dev` loads
+  // before it installs dependencies.
+  if (changedFiles.some((path) => path.startsWith("scripts/") || path === "package.json")) {
+    guards.push("development-bootstrap");
+  }
 
   return {
     schemaVersion: 1,

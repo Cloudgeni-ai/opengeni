@@ -424,10 +424,11 @@ secret and a subset of:
 | `session.humanInput.requested` | The agent asks the user a structured question |
 | `session.notification.posted` / `session.notification.withdrawn` | An agent notified a person, or withdrew a notification; see [Notifications](#notifications) |
 | `usage.threshold_reached` / `usage.exhausted` / `usage.period_reset` | Allowance lifecycle signals; see [usage allowances](usage-allowances.md#errors-and-event-handling) |
-| `recording.started` / `recording.finished` | A meeting recording began, or stopped with all its audio uploaded; see [recordings](recordings.md#events) |
+| `recording.started` / `recording.finished` | A meeting recording began, or stopped with all its audio uploaded (or, with `interrupted: true`, was ended because its device never came back); see [recordings](recordings.md#events) |
 | `recording.transcript.ready` / `recording.transcript.failed` | A transcript version finished or failed, including re-runs; `errorCode: "superseded"` means a newer version replaced it |
 | `recording.transcript.current_changed` / `recording.speakers.updated` | Someone switched the shown transcript version, or named, moved or edited speakers and text |
 | `recording.notes.updated` | Someone, or an agent, saved a meeting's written-up notes |
+| `recording.images.updated` | An image was added to or removed from a meeting; `data` has `imageId`, `imageChange` (`added` or `removed`) and `imageCount` |
 | `recording.deleted` | A recording and its audio, transcripts and speaker matches were deleted |
 | `app.record.added` / `app.record.changed` / `app.record.removed` | A record was added to, changed in or removed from an App's collection (one event per record). `data` has `appId`, `collection`, `change`, `recordId`, `recordKey`, `version` and, when everyone who can open the App may read it and it is at most 4 KB, `record`; otherwise `recordWithheld` or `recordTruncated` is set. Bulk imports send none; putting the same data again sends none |
 | `app.sql.changed` | Rows were written to an App's SQL database: `data` has `appId`, `rowsWritten` and the saved `query` that wrote, if one did. Sent after the App's database commits, best effort |

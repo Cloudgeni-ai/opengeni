@@ -224,6 +224,7 @@ async fn bad_requests_are_refused() {
     );
     let config = SandboxConfig {
         disk_mib: None,
+        scratch_disk: false,
         reach: Vec::new(),
         image: None,
         vcpus: 1,
@@ -254,6 +255,7 @@ async fn bad_requests_are_refused() {
             id: missing,
             config: SandboxConfig {
                 disk_mib: None,
+                scratch_disk: false,
                 reach: Vec::new(),
                 image: None,
                 vcpus: 1,
@@ -283,6 +285,7 @@ async fn bad_requests_are_refused() {
             id: missing,
             config: SandboxConfig {
                 disk_mib: None,
+                scratch_disk: false,
                 reach: Vec::new(),
                 image: None,
                 vcpus: 1,

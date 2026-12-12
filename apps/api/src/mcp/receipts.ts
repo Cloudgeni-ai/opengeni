@@ -191,6 +191,7 @@ export type SessionCreateReceiptResult = {
     queueVersion: number;
     status: string;
     sandboxGroupId: string;
+    sandboxSize?: "standard" | "large" | undefined;
     parentSessionId: string | null;
     rootSessionId: string;
     nestedAgentDepth: number;
@@ -207,9 +208,34 @@ export function sessionCreateMutationReceipt(
   idempotencyKeyRequested: boolean,
   // The new chat's canonical link, when the deployment has a web base URL.
   chatUrl: string | null = null,
+  // Set when the caller asked for a large sandbox: whether this deployment
+  // offers one and the organization's plan allows it, to say why a
+  // standard-size child did not get it.
+  largeSandboxRequest?: { offered: boolean; planAllows?: boolean },
 ): McpMutationReceiptType {
   const usageRecordingFailed = result.usageRecording === "failed";
   const retryable = usageRecordingFailed && idempotencyKeyRequested;
+  const large = result.session.sandboxSize === "large";
+  const warnings = [
+    ...(usageRecordingFailed
+      ? [
+          retryable
+            ? "The session committed, but usage recording failed. Retry only with the same idempotency key."
+            : "The session committed, but usage recording failed. Do not retry this keyless request; inspect the returned session.",
+        ]
+      : []),
+    ...(largeSandboxRequest && !large
+      ? [
+          !largeSandboxRequest.offered
+            ? "A large sandbox is not available here; the child has the standard size."
+            : largeSandboxRequest.planAllows === false
+              ? "A large sandbox is not available on this organization's plan; the child has the standard size."
+              : result.session.sandboxGroupId !== result.session.id
+                ? "The child shares a standard-size box, which keeps its size; pass sandbox 'new' with sandboxSize 'large' for a large one."
+                : "A large sandbox is not available here; the child has the standard size.",
+        ]
+      : []),
+  ];
   return mcpMutationReceipt({
     operation: "session_create",
     committed: true,
@@ -229,18 +255,11 @@ export function sessionCreateMutationReceipt(
             ? "applied"
             : "not_requested",
     },
-    ...(usageRecordingFailed
-      ? {
-          partialFailure: { stage: "usage_recording", retryable },
-          warnings: [
-            retryable
-              ? "The session committed, but usage recording failed. Retry only with the same idempotency key."
-              : "The session committed, but usage recording failed. Do not retry this keyless request; inspect the returned session.",
-          ],
-        }
-      : {}),
+    ...(usageRecordingFailed ? { partialFailure: { stage: "usage_recording", retryable } } : {}),
+    ...(warnings.length ? { warnings } : {}),
     facts: {
       sandboxGroupId: result.session.sandboxGroupId,
+      ...(large ? { sandboxSize: "large" } : {}),
       parentSessionId: result.session.parentSessionId,
       sessionCreateOutcome: result.outcome,
       ...(chatUrl ? { chatUrl } : {}),

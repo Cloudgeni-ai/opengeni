@@ -5,7 +5,6 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   getSubscriptionCoreCodexCurrentSelections,
   getWorkspaceConnectionModelRestrictions,
@@ -18,6 +17,7 @@ import {
   workspaceCodexSubscriptionActive,
   type DbClient,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { encryptEnvironmentValue } from "../src/environment-crypto";
 
 // Codex readiness after the drained cutover (0680): every organization is
@@ -286,7 +286,7 @@ describe.skipIf(!realDb)("Codex readiness on the shared core after the cutover",
           createdBy: { kind: "subject", subjectId: org.ownerSubjectId },
           createdByContext: {},
         });
-        const turn = await enqueueSessionTurn(client!.db, {
+        const turn = await enqueueSessionTurnForTest(client!.db, {
           accountId: org.accountId,
           workspaceId: org.sharedWorkspaceId,
           sessionId: session.id,
@@ -488,7 +488,7 @@ describe.skipIf(!realDb)("Codex readiness on the shared core after the cutover",
     });
     expect(idle.get(session.id)).toBeUndefined();
     const turn = await withSessionRlsActorContext({ subjectId: org.ownerSubjectId }, () =>
-      enqueueSessionTurn(client!.db, {
+      enqueueSessionTurnForTest(client!.db, {
         accountId: org.accountId,
         workspaceId: ws,
         sessionId: session.id,

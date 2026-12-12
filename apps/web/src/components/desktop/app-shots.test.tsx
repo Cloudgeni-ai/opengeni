@@ -22,6 +22,8 @@ const {
   resetAppShotTargetsForTest,
   useAppShotTarget,
 } = await import("@opengeni/react/app/components/desktop/app-shots");
+const { meetingImageContext } =
+  await import("@opengeni/react/app/components/desktop/app-shot-meeting");
 const { acceleratorFromKey, shortcutLabel } = await import("./app-shots-settings");
 
 afterAll(() => {
@@ -62,6 +64,25 @@ describe("app-shot capture", () => {
     const blank = appShotCaptureFrom({ ...shot, text: "  \n " }, null);
     expect(blank.text).toBeUndefined();
     expect(blank.computer).toBeUndefined();
+  });
+
+  test("keeps the window's app, title, text and page with a meeting's image", () => {
+    expect(
+      meetingImageContext({
+        ...shot,
+        browser: { url: "https://example.com/", chromium: false },
+      }),
+    ).toEqual({
+      app: "Safari",
+      title: "Example Domain",
+      text: "Example Domain\nMore information...",
+      url: "https://example.com/",
+    });
+    const long = meetingImageContext({ ...shot, text: "x".repeat(40_000), title: "" });
+    expect(long.text).toHaveLength(32_000);
+    expect(long.textTruncated).toBe(true);
+    expect(long.title).toBeUndefined();
+    expect(meetingImageContext({ ...shot, text: "  " }).text).toBeUndefined();
   });
 
   test("names the file after the window", () => {

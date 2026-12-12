@@ -22,6 +22,7 @@ import {
   CODEMODE_MAX_CONCURRENT_CALLS_PER_ATTEMPT,
   CodemodeOperation,
   isSecretReferenceError,
+  type AttemptToolResult,
   type SessionEvent,
   type ToolDisplayMetadata,
   type ToolFamily,
@@ -40,6 +41,7 @@ import {
   getSessionToolCallCreatedEventByOperationId,
   markCodemodeOperationExecutionStarted,
   renewCodemodeOperationClaim,
+  codemodeSettlementOutput,
   settleCodemodeOperationWithOutput,
   type Database,
 } from "@opengeni/db";
@@ -103,6 +105,15 @@ export class CodemodeAttemptDispatcher {
      * request is opened) instead of durably waiting for a decision.
      */
     private readonly unattended = false,
+    /**
+     * The stored event's copy of a settled call with saved secret values
+     * redacted (docs/secrets.md, "Secret values in tool output"); the
+     * program itself reads the real result.
+     */
+    private readonly redactEventOutput?: (
+      output: AttemptToolResult,
+      operation: CodemodeOperation,
+    ) => Promise<AttemptToolResult>,
   ) {
     if (
       environment.catalog.accountId !== scope.accountId ||
@@ -643,11 +654,13 @@ export class CodemodeAttemptDispatcher {
     claimId: string,
     settlement: Parameters<CodemodeAttemptDispatcher["settleWithOutput"]>[2],
   ): Promise<void> {
+    const eventOutput = await this.redactedEventOutput(operation, settlement);
     const result = await settleCodemodeOperationWithOutput(this.db, {
       ...this.scope,
       operationId: operation.operationId,
       claimId,
       producerId: operation.caller.subjectId,
+      ...(eventOutput ? { eventOutput } : {}),
       settlement,
     });
     if (!result.committed || result.events.length === 0) return;
@@ -658,6 +671,23 @@ export class CodemodeAttemptDispatcher {
       this.scope.sessionId,
       result.events,
     );
+  }
+
+  /** The event's redacted copy of the settlement, when it differs. */
+  private async redactedEventOutput(
+    operation: CodemodeOperation,
+    settlement: Parameters<CodemodeAttemptDispatcher["settleWithOutput"]>[2],
+  ): Promise<AttemptToolResult | undefined> {
+    if (!this.redactEventOutput) return undefined;
+    const output = codemodeSettlementOutput(settlement);
+    try {
+      const redacted = await this.redactEventOutput(output, operation);
+      return redacted === output ? undefined : redacted;
+    } catch {
+      // Never fail a settlement over its event copy; the redactor never throws
+      // on its own, so this only guards a broken hook.
+      return undefined;
+    }
   }
 
   private async failBeforeExecution(

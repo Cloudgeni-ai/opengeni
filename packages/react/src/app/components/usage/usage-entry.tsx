@@ -13,15 +13,25 @@ import { CONSOLE_ALLOWANCE_LABELS } from "../../lib/allowance-labels";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
 
 /** The signed-in person's `/usage/me`; nothing for Personal workspaces or on error. */
-function useOwnUsage(workspaceId: string, refreshKey?: unknown) {
+export function useOwnUsage(workspaceId: string, refreshKey?: unknown) {
+  return useOwnUsageState(workspaceId, refreshKey).summary;
+}
+
+/**
+ * The person's usage in a workspace, with whether the read has finished
+ * (`settled`): a Personal workspace has no budget to read, and a failed read
+ * settles with nothing.
+ */
+export function useOwnUsageState(workspaceId: string, refreshKey?: unknown) {
   const context = useAppContext();
   const workspace = context.workspaces.find((candidate) => candidate.id === workspaceId) ?? null;
   // Budgets exist only in shared workspaces; a Personal workspace never asks.
   const enabled = Boolean(workspace) && !isPersonalWorkspace(workspace, context.managedSelfContext);
   const client = context.client;
-  const [usage, setUsage] = useState<{ workspaceId: string; value: WorkspaceUsageResponse } | null>(
-    null,
-  );
+  const [usage, setUsage] = useState<{
+    workspaceId: string;
+    value: WorkspaceUsageResponse | null;
+  } | null>(null);
   useEffect(() => {
     if (!enabled) return;
     const abort = new AbortController();
@@ -30,11 +40,14 @@ function useOwnUsage(workspaceId: string, refreshKey?: unknown) {
         if (!abort.signal.aborted) setUsage({ workspaceId, value });
       })
       // Usage is a hint here: a failed or refused read just shows nothing.
-      .catch(() => undefined);
+      .catch(() => {
+        if (!abort.signal.aborted) setUsage({ workspaceId, value: null });
+      });
     return () => abort.abort();
   }, [client, enabled, workspaceId, refreshKey]);
   const value = enabled && usage?.workspaceId === workspaceId ? usage.value : null;
-  return useMemo(() => (value ? summarizeUsage(value) : null), [value]);
+  const summary = useMemo(() => (value ? summarizeUsage(value) : null), [value]);
+  return { summary, settled: !enabled || usage?.workspaceId === workspaceId };
 }
 
 /**

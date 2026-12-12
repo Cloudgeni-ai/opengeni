@@ -48,14 +48,16 @@ export function assertManagedEmailTransportMetadata(transport: ManagedEmailTrans
   ) {
     throw new Error("Managed email sender is invalid");
   }
-  const { scope, retentionSeconds } = transport.idempotency;
+  const { scope, retentionSeconds, unkeyed } = transport.idempotency;
   if (
     scope.trim() !== scope ||
     !/^[a-z0-9][a-z0-9:._-]*$/.test(scope) ||
     encoder.encode(scope).byteLength > 200 ||
     !Number.isInteger(retentionSeconds) ||
     retentionSeconds < 0 ||
-    retentionSeconds > 31_536_000
+    retentionSeconds > 31_536_000 ||
+    // A provider without idempotency keys cannot also promise to keep one.
+    (unkeyed === true && retentionSeconds !== 0)
   ) {
     throw new Error("Managed email idempotency contract is invalid");
   }

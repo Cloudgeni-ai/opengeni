@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { RunRawModelStreamEvent } from "@openai/agents-core";
 import * as opengeniDb from "@opengeni/db";
-import { createObservability } from "@opengeni/observability";
+import { createObservability, turnExecutionTelemetryKey } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import { useNoSessionUsageLimitForFakeDatabases } from "@opengeni/testing/session-usage-limits";
 import {
@@ -10,6 +10,7 @@ import {
   createModelResponseEventState,
   createSessionTitleModelUsageEventState,
   emitModelCallUsage,
+  logIncompleteModelRequest,
   processCompactionModelUsageEvent,
   processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
@@ -240,6 +241,77 @@ test("main, compaction and session-title usage each record their purpose on the 
   ).toEqual(new Set(["msg_main", "dispatch-A:compaction-1", "dispatch-A:session-title-1"]));
   // Purpose is never a metric label.
   expect(await observability.prometheusMetrics()).not.toMatch(/purpose="/);
+});
+
+test("a model request that ends without a response is logged publicly under its hashed correlation key", () => {
+  const lines: string[] = [];
+  const originalLog = console.log;
+  const originalWarn = console.warn;
+  console.log = (line: string) => lines.push(line);
+  console.warn = (line: string) => lines.push(line);
+  try {
+    const observability = createObservability(
+      { observabilityStructuredLogs: true, serviceName: "opengeni", environment: "test" } as never,
+      { component: "worker" },
+    );
+    logIncompleteModelRequest(observability, {
+      correlationId: turnExecutionTelemetryKey("ws-1", "sess-1", "attempt-1"),
+      provider: "codex-subscription",
+      model: "m",
+      transportAttempt: 1,
+      outcome: "timed_out",
+      durationMs: 1_799_995.31,
+      timeoutClass: "whole_request",
+      transport: "websocket_new",
+      stream: {
+        events: 412,
+        progressEvents: 1,
+        lastEventType: "response.output_item.added",
+        msSinceProgress: 1_795_600,
+      },
+    });
+  } finally {
+    console.log = originalLog;
+    console.warn = originalWarn;
+  }
+  const record = JSON.parse(lines.at(-1)!) as Record<string, unknown>;
+  // Every field survives the public log projection, so an operator can join
+  // the line to the attempt's other worker lines by correlationId.
+  expect(record).toMatchObject({
+    message: "model request did not complete",
+    correlationId: turnExecutionTelemetryKey("ws-1", "sess-1", "attempt-1"),
+    provider: "codex-subscription",
+    model: "m",
+    attempt: 1,
+    outcome: "timed_out",
+    durationMs: 1_799_995,
+    timeoutClass: "whole_request",
+    transport: "websocket_new",
+    streamEvents: 412,
+    streamProgressEvents: 1,
+    lastStreamEventType: "response.output_item.added",
+    msSinceProgress: 1_795_600,
+  });
+  // Raw identifiers never reach public logs.
+  expect(lines.at(-1)).not.toContain("sess-1");
+  expect(lines.at(-1)).not.toContain("attempt-1");
+  // A logger that throws never reaches the request.
+  expect(() =>
+    logIncompleteModelRequest(
+      {
+        warn: () => {
+          throw new Error("logger down");
+        },
+      } as never,
+      {
+        correlationId: "turn_0",
+        provider: "p",
+        transportAttempt: 1,
+        outcome: "failed",
+        durationMs: 1,
+      },
+    ),
+  ).not.toThrow();
 });
 
 test("a replayed or mislabelled report cannot change the canonical event's purpose", async () => {

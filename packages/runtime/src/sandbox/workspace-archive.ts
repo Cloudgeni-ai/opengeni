@@ -13,7 +13,10 @@ import {
   type WorkspaceArchiveDescriptor,
   type WorkspaceTreeFingerprint,
 } from "@opengeni/contracts";
-import { withSandboxProviderCapture } from "./provider-operation-gate";
+import {
+  withSandboxProviderCapture,
+  withSandboxProviderOperation,
+} from "./provider-operation-gate";
 import {
   escapeWorkspaceGlobPattern,
   workspaceTarExcludeArgs,
@@ -72,6 +75,18 @@ export async function captureWorkspaceArchiveForStorage(
   const root = hostBackedWorkspaceRoot(target);
   const stream = objectStorageAvailable && !root ? workspaceTarStreamSession(session) : null;
   if (stream) {
+    // Read-only streaming tar never pauses or replaces the box. Its worker
+    // registered a revocable publication claim before entering here. A real
+    // arrival can now invalidate it; don't still block that caller locally.
+    if (
+      options.modalTarReader &&
+      target.state?.workspacePersistence === "tar" &&
+      !options.omitPaths?.length
+    ) {
+      return await withSandboxProviderOperation(session, async () =>
+        captureStreamedOrVerifiedWorkspaceArchive(session, stream, capturedAtMs, options),
+      );
+    }
     return await withSandboxProviderCapture(
       session,
       async () =>
@@ -158,7 +173,9 @@ export class WorkspaceArchiveIntegrityError extends Error {
 /**
  * Why a hydration failed, for the server log, without workspace content: the
  * error's class and code, a tar check's reason with any member path cut off,
- * and an extractor's exit code. Never the extractor's stderr or file names.
+ * an extractor's exit code, and from its stderr only allowlisted facts about
+ * the Python exception it ended with (see restoreScriptFailure). Never the
+ * stderr text itself, which can name workspace files.
  */
 export function workspaceArchiveHydrationFailureSummary(error: unknown): string {
   if (!(error instanceof Error)) return `non-error ${typeof error}`;
@@ -167,7 +184,11 @@ export function workspaceArchiveHydrationFailureSummary(error: unknown): string 
   if (typeof code === "string" && /^[a-z_]{1,64}$/u.test(code)) parts.push(`code=${code}`);
   const details = (error as { details?: unknown }).details;
   if (details && typeof details === "object") {
-    const { reason, exitCode } = details as { reason?: unknown; exitCode?: unknown };
+    const { reason, exitCode, stderr } = details as {
+      reason?: unknown;
+      exitCode?: unknown;
+      stderr?: unknown;
+    };
     if (typeof reason === "string") {
       const category = reason.split(":")[0]!.trim().slice(0, 80);
       if (category) parts.push(`reason=${JSON.stringify(category)}`);
@@ -175,8 +196,111 @@ export function workspaceArchiveHydrationFailureSummary(error: unknown): string 
     if (typeof exitCode === "number" && Number.isInteger(exitCode)) {
       parts.push(`exitCode=${exitCode}`);
     }
+    if (typeof stderr === "string") {
+      parts.push(...restoreScriptFailure(stderr));
+    }
   }
   return parts.join(" ");
+}
+
+/** Exceptions the workspace restore script can end with, by class name. */
+const RESTORE_SCRIPT_EXCEPTIONS = new Set([
+  "BlockingIOError",
+  "CompressionError",
+  "EOFError",
+  "Error",
+  "ExtractError",
+  "FileExistsError",
+  "FileNotFoundError",
+  "HeaderError",
+  "IncompleteMoveError",
+  "InterruptedError",
+  "IsADirectoryError",
+  "KeyError",
+  "KeyboardInterrupt",
+  "MemoryError",
+  "NotADirectoryError",
+  "OSError",
+  "OverflowError",
+  "PermissionError",
+  "ReadError",
+  "RuntimeError",
+  "StreamError",
+  "TarError",
+  "TimeoutError",
+  "TypeError",
+  "UnicodeDecodeError",
+  "UnicodeEncodeError",
+  "ValueError",
+]);
+
+/** The restore script's own messages (before any `:`); a test keeps them in step. */
+export const RESTORE_SCRIPT_FAILURE_MESSAGES: ReadonlySet<string> = new Set([
+  "absolute archive member",
+  "archive contains a non-file member",
+  "archive contains a reserved restore path",
+  "archive contains an ephemeral path",
+  "archive extracted-byte limit exceeded",
+  "archive file has no content",
+  "archive member limit exceeded",
+  "could not remove the source of a copied entry",
+  "escaping archive member",
+  "restore destination already exists",
+  "restore workspace path escaped root",
+  "restore workspace path has an invalid prefix",
+  "workspace restore rollback failed",
+  "workspace root does not exist",
+]);
+
+const ERRNO_NAMES: Record<string, string> = {
+  "1": "EPERM",
+  "2": "ENOENT",
+  "5": "EIO",
+  "12": "ENOMEM",
+  "13": "EACCES",
+  "16": "EBUSY",
+  "17": "EEXIST",
+  "18": "EXDEV",
+  "20": "ENOTDIR",
+  "21": "EISDIR",
+  "22": "EINVAL",
+  "24": "EMFILE",
+  "28": "ENOSPC",
+  "30": "EROFS",
+  "36": "ENAMETOOLONG",
+  "39": "ENOTEMPTY",
+  "122": "EDQUOT",
+};
+
+/**
+ * Allowlisted facts about the Python exception a restore script's stderr ends
+ * with: its class (from a fixed set), the first errno number in its message,
+ * the script's own fixed message, and the failing line of the script. Nothing
+ * else from stderr is kept, so file names (quoted, unquoted, cut off by
+ * truncation, or from tar) never reach the log.
+ */
+function restoreScriptFailure(stderr: string): string[] {
+  const parts: string[] = [];
+  const lines = stderr.split(/\r?\n/u);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    // A traceback's final exception starts at column 0: `[module.]Class: message`.
+    const match = /^(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)(?:: (.*))?$/u.exec(lines[index]!);
+    if (!match) continue;
+    if (!RESTORE_SCRIPT_EXCEPTIONS.has(match[1]!)) break;
+    parts.push(`error=${match[1]}`);
+    const message = match[2] ?? "";
+    const errno = /\[Errno (\d{1,4})\]/u.exec(message)?.[1];
+    if (errno) parts.push(`errno=${ERRNO_NAMES[errno] ?? errno}`);
+    const own = message
+      .replace(/^\[Errno \d{1,4}\] /u, "")
+      .split(":")[0]!
+      .trim();
+    if (RESTORE_SCRIPT_FAILURE_MESSAGES.has(own)) parts.push(`message=${JSON.stringify(own)}`);
+    break;
+  }
+  const line = [...stderr.matchAll(/File "<string>", line (\d{1,6})\b/gu)].at(-1)?.[1];
+  if (line) parts.push(`scriptLine=${line}`);
+  return parts;
 }
 
 type WorkspaceSession = {
@@ -221,6 +345,11 @@ type SdkLocalArchiveFile = { path: string; content: Uint8Array };
  */
 export type WorkspaceArchiveCaptureOptions = {
   requestId: string;
+  modalTarReader?: {
+    previous?: TarWorkspaceArchiveDescriptor;
+    reopen: () => Promise<VerifiedHostWorkspaceArchive | null>;
+    onWrite?: () => void;
+  };
   strategy?: "configured" | "portable_tar";
   /**
    * Hard provider-side timeout for this capture, where the provider has one
@@ -1496,7 +1625,19 @@ async function captureStreamedOrVerifiedWorkspaceArchive(
   }
   await target.assertWorkspaceCaptureAuthority?.();
   const before = await fingerprintSandboxWorkspace(target);
-  const spool = await captureWorkspaceTarStreamToSpool(stream);
+  const reader = options?.modalTarReader;
+  let reused: VerifiedHostWorkspaceArchive | null = null;
+  if (
+    reader?.previous &&
+    stream.workspaceTarDigest &&
+    fingerprintsEqual(before, reader.previous.workspace) &&
+    (await stream.workspaceTarDigest().catch(() => null)) === reader.previous.archiveSha256
+  ) {
+    // Even after a byte-for-byte source match, check the stored bytes. A
+    // missing or corrupt object needs a new upload with a fresh key.
+    reused = await reader.reopen();
+  }
+  const spool = reused?.spool ?? (await captureWorkspaceTarStreamToSpool(stream, reader?.onWrite));
   try {
     if (spool.byteSize === 0) {
       throw new WorkspaceArchiveIntegrityError(
@@ -1513,6 +1654,7 @@ async function captureStreamedOrVerifiedWorkspaceArchive(
         { retryable: true },
       );
     }
+    if (reused) return reused;
     return {
       kind: "host_spool",
       spool,

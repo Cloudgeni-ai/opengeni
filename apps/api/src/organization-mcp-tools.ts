@@ -15,6 +15,7 @@ import {
   WORKSPACE_ARTIFACT_TITLE_MAX_CHARS,
   WorkspaceArtifactRequestedTools,
 } from "@opengeni/contracts";
+import { PublicSkillSourcesDisabledError } from "@opengeni/core";
 import { z } from "zod";
 
 import type { OrganizationActionContext } from "./organization-mcp";
@@ -2558,6 +2559,11 @@ const skillsSync = tool({
         try {
           snapshot = await context.readSkillRepository(args.repository);
         } catch (error) {
+          if (error instanceof PublicSkillSourcesDisabledError) {
+            return failure(
+              "Syncing from a public repository is turned off on this server. Upload the Skills from a local checkout instead (direction: upload).",
+            );
+          }
           if (error instanceof HTTPException && error.status === 429) {
             return failure(
               "GitHub's request limit for this server has been reached. Try again after it resets, or upload the Skills from a local checkout.",

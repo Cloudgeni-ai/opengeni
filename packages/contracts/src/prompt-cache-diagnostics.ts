@@ -86,6 +86,15 @@ export const PROMPT_CACHE_WARM_MISS_CLASSES = [
    */
   "unobserved",
   /**
+   * Both requests were fingerprinted and the prefix was identical, but the
+   * provider served no more than the session's first call read: the prefix
+   * this session shares with other requests (tools, system prompt and any
+   * common leading items). The request reached a cache that held the shared
+   * prefix but not this session's own history, as when many sessions share
+   * one cache-routing key and the provider spreads them over its cache.
+   */
+  "shared_prefix_only",
+  /**
    * Both requests were fingerprinted, the prefix was identical and nothing
    * else explains the miss (provider eviction or routing).
    */
@@ -101,6 +110,8 @@ export type PromptCacheWarmMiss = {
   gapMs: number;
   /** For history_rewritten: the first checkpoint whose items differ. */
   divergedWithinItems?: number;
+  /** For shared_prefix_only: the cached tokens the session's first call read. */
+  sharedPrefixTokens?: number;
 };
 
 export type PromptCacheDiagnostics = PromptCacheObservation & {
@@ -116,6 +127,16 @@ export type PromptCacheCallSample = {
   connectionId: string | null;
   occurredAt: Date;
   observation: PromptCacheObservation | null;
+};
+
+/** What the session's earlier calls of the same model say about its cache. */
+export type PromptCacheSessionBaseline = {
+  /**
+   * Cached tokens the session's first call of this model read. Nothing of
+   * the session had been sent before it, so whatever it read was written by
+   * other requests: the prefix the session shares with them.
+   */
+  firstCallCachedTokens: number | null;
 };
 
 /**
@@ -244,10 +265,15 @@ export function firstDivergentHistoryCheckpoint(
  * anyway, so nothing the request changed cost the miss. Within it, causes the
  * request itself proves (tools, system, history) win over effects (newly
  * dropped thinking) and circumstances (account).
+ *
+ * An otherwise unexplained miss that read part of the prompt, but no more
+ * than the session's first call read, stopped at the prefix the session
+ * shares with other requests: shared_prefix_only.
  */
 export function classifyPromptCacheWarmMiss(
   previous: PromptCacheCallSample | null,
   current: PromptCacheCallSample,
+  baseline: PromptCacheSessionBaseline | null = null,
 ): PromptCacheWarmMiss | null {
   if (!previous || previous.inputTokens === null || current.inputTokens === null) return null;
   const expected = Math.min(previous.inputTokens, current.inputTokens);
@@ -302,5 +328,9 @@ export function classifyPromptCacheWarmMiss(
   )
     return { class: "account_changed", ...base };
   if (!before || !after) return { class: "unobserved", ...base };
+  const cached = current.cachedTokens ?? 0;
+  const shared = baseline?.firstCallCachedTokens ?? 0;
+  if (cached > 0 && shared > 0 && cached <= shared)
+    return { class: "shared_prefix_only", ...base, sharedPrefixTokens: shared };
   return { class: "unexplained", ...base };
 }

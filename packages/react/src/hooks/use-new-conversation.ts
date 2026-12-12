@@ -23,7 +23,7 @@ import {
   type ComposerState,
   type InitialComposerDraft,
 } from "./use-composer";
-import { useFileAttachments } from "./use-file-attachments";
+import { useFileAttachments, usePasteChips } from "./use-file-attachments";
 import { useOpenGeniText } from "../messages/runtime";
 import type { PendingPrompt } from "../lib/session-startup-timeline";
 
@@ -116,7 +116,10 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
       ? options.defaultModel
       : undefined;
   const defaultModel = preferredModel ?? catalog.defaultModel;
-  const files = useFileAttachments(scope);
+  const uploads = useFileAttachments(scope);
+  // Who will see the chat isn't known before Send (an unscoped upload is
+  // shared with the workspace), so a long paste stays text in the box.
+  const files = usePasteChips(uploads, false);
   const uploadsEnabled = (options.attachments ?? true) && config.uploads;
   const available =
     options.enabled !== false && (options.createSession !== undefined || config.sessionCreation);

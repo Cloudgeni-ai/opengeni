@@ -8,8 +8,12 @@ GlobalRegistrator.register();
   true;
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { PrivateSessionIndicator, PRIVATE_SESSION_EXPLANATION } =
-  await import("./private-session-indicator");
+const {
+  PrivateSessionIndicator,
+  PRIVATE_SESSION_EXPLANATION,
+  SessionVisibilityFace,
+  sessionVisibilityLabel,
+} = await import("./private-session-indicator");
 
 afterAll(() => GlobalRegistrator.unregister());
 let container: HTMLDivElement;
@@ -24,11 +28,12 @@ afterEach(async () => {
   container.remove();
 });
 
-test("the header mark says Private and explains who can and can't see the chat", async () => {
+test("the header mark is a lock named Only me that explains who can and can't see the chat", async () => {
   await act(async () => root.render(<PrivateSessionIndicator />));
   const mark = container.querySelector("[aria-label]")!;
-  expect(mark.textContent).toBe("Private");
-  expect(mark.getAttribute("aria-label")).toBe(`Private. ${PRIVATE_SESSION_EXPLANATION}`);
+  // Just the icon; its name carries the words.
+  expect(mark.textContent).toBe("");
+  expect(mark.getAttribute("aria-label")).toBe(`Only me. ${PRIVATE_SESSION_EXPLANATION}`);
   // ARIA prohibits aria-label on a role-less span; the mark needs a role to be named.
   expect(mark.getAttribute("role")).toBe("img");
   expect(container.querySelector("svg.lucide-lock")).not.toBeNull();
@@ -37,10 +42,30 @@ test("the header mark says Private and explains who can and can't see the chat",
   expect(PRIVATE_SESSION_EXPLANATION).toContain("usage amounts");
 });
 
+test("the face is just an icon: a lock for Only me, people for Workspace", async () => {
+  await act(async () =>
+    root.render(
+      <>
+        <SessionVisibilityFace visibility="private" />
+        <SessionVisibilityFace visibility="workspace" />
+      </>,
+    ),
+  );
+  const [onlyMe, workspace] = [...container.querySelectorAll("[data-session-visibility]")];
+  expect(onlyMe!.getAttribute("data-session-visibility")).toBe("private");
+  expect(onlyMe!.textContent).toBe("");
+  expect(onlyMe!.querySelector("svg.lucide-lock")).not.toBeNull();
+  expect(workspace!.textContent).toBe("");
+  expect(workspace!.querySelector("svg.lucide-users")).not.toBeNull();
+  // What names it, in the words the rest of the app uses.
+  expect(sessionVisibilityLabel("private")).toBe("Only me");
+  expect(sessionVisibilityLabel("workspace")).toBe("Workspace");
+});
+
 test("the header and new-chat page show them only in a Personal workspace", () => {
-  const rail = readFileSync(new URL("../rail/session-shell.tsx", import.meta.url), "utf8");
-  expect(rail).toMatch(
-    /isPersonalWorkspace\([\s\S]{0,200}\) \? \([\s\S]{0,200}<PrivateSessionIndicator \/>/,
+  const slot = readFileSync(new URL("../rail/session-access-slot.tsx", import.meta.url), "utf8");
+  expect(slot).toMatch(
+    /isPersonalWorkspace\([\s\S]{0,200}\)\s*\)\s*\{[\s\S]{0,200}return <PrivateSessionIndicator \/>/,
   );
   const index = readFileSync(new URL("../../routes/sessions-index.tsx", import.meta.url), "utf8");
   expect(index).toContain("{personalWorkspace ? <PrivateWorkspaceNote /> : null}");

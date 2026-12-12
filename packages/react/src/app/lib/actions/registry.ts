@@ -36,7 +36,13 @@ import type { SessionListRow } from "../../../session-list-model";
 import type { Recording } from "@opengeni/contracts";
 import type { RecorderState } from "@opengeni/sdk/recordings";
 import { canStartRecording } from "../../../meetings/recorder-state";
-import type { ActionSurface, Chord, ChordPlatform } from "./chords";
+import {
+  applicableChords,
+  chordAccelerator,
+  type ActionSurface,
+  type Chord,
+  type ChordPlatform,
+} from "./chords";
 import type { ChatOperations } from "./chat-operations";
 import { CHOOSE_MODEL_ACTION_ID } from "./composer-model-picker";
 
@@ -103,8 +109,13 @@ export type ActionEnv = {
   subjectId: string;
   surface: ActionSurface;
   platform: ChordPlatform;
-  /** The chat on screen, if any. */
+  /** The chat on screen, if any: with two side by side, the one the person works in. */
   currentChat: SessionListRow | null;
+  /**
+   * The page's own chat (the main pane), which the panel and the next and
+   * previous chat follow. Omitted: the same as `currentChat`.
+   */
+  pageChat?: SessionListRow | null | undefined;
   /** The Site on screen, if any. */
   currentSiteId: string | null;
   ops: ChatOperations;
@@ -140,6 +151,13 @@ export type ActionEnv = {
   toggleWorkspacePanel(): void;
   findInChat(): void;
   searchMessages(query?: string): void;
+  /** Opens a chat at one message the ⌘K menu found, with Find on the query
+   * (in a new browser tab when asked). */
+  openMessage?(
+    match: { sessionId: string; sequence: number; messageMatchOffset: number },
+    query: string,
+    options?: { newTab?: boolean },
+  ): void;
   renameCurrentChat(): void;
   /** Asks the chat on screen to fork from its latest message. */
   forkCurrentChat(): void;
@@ -198,10 +216,15 @@ export function actionIcon(action: AppAction, chat: SessionListRow | null): Luci
 
 const ALWAYS = () => true;
 
+function pageChatOf(env: ActionEnv): SessionListRow | null {
+  return env.pageChat === undefined ? env.currentChat : env.pageChat;
+}
+
 function stepChat(env: ActionEnv, direction: 1 | -1): void {
   const order = env.sidebarOrder();
   if (order.length === 0) return;
-  const index = env.currentChat ? order.indexOf(env.currentChat.id) : -1;
+  const page = pageChatOf(env);
+  const index = page ? order.indexOf(page.id) : -1;
   const next = index < 0 ? (direction === 1 ? 0 : order.length - 1) : index + direction;
   if (next < 0 || next >= order.length) return;
   env.openChat(order[next]!);
@@ -608,7 +631,7 @@ export function appActions(): readonly AppAction[] {
       // The second sidebar's key in VS Code and Cursor.
       chords: [{ code: "KeyB", mod: true, alt: true }],
       desktopMenu: "view",
-      available: (env) => env.workspacePanel && env.currentChat !== null,
+      available: (env) => env.workspacePanel && pageChatOf(env) !== null,
       run: (env) => env.toggleWorkspacePanel(),
     },
     {
@@ -627,4 +650,23 @@ export function appActions(): readonly AppAction[] {
 
 export function findAction(id: string): AppAction | undefined {
   return appActions().find((action) => action.id === id);
+}
+
+/**
+ * The chord the desktop menu bar shows and owns for an action; the page
+ * handles the action's other chords itself.
+ */
+export function menuOwnedChord(action: AppAction, platform: ChordPlatform): Chord | undefined {
+  if (!action.desktopMenu) return undefined;
+  // ⌥ chords stay with the page: a menu would take ⌥↑ from the composer's caret.
+  // Formatting keys stay with the page too, so ⌘B can still bold rich text.
+  return applicableChords(action.chords, "desktop", platform).find(
+    (chord) => (!chord.alt || chord.mod) && !chord.formatting,
+  );
+}
+
+/** The menu bar accelerator for an action, or null when the menu shows no key. */
+export function menuChord(action: AppAction, platform: ChordPlatform): string | null {
+  const chord = menuOwnedChord(action, platform);
+  return chord ? chordAccelerator(chord) : null;
 }

@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { withWorkspaceRls, type Database } from "./database";
 import { fromPostgresLosslessJson } from "./lossless-json";
 import * as schema from "./schema";
+import { liveSessionHistoryItem } from "./session-history-live";
 
 function historyCallId(item: Record<string, unknown>): string | null {
   if (typeof item.callId === "string") return item.callId;
@@ -33,7 +34,7 @@ export async function getActiveSessionFunctionToolResults(
         and(
           eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
           eq(schema.sessionHistoryItems.sessionId, input.sessionId),
-          eq(schema.sessionHistoryItems.active, true),
+          liveSessionHistoryItem(),
           sql`${schema.sessionHistoryItems.item}->>'type' in ('function_call', 'function_call_result')`,
           sql`${schema.sessionHistoryItems.item}->>'name' = ${input.toolName}`,
         ),

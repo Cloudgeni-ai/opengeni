@@ -52,7 +52,25 @@ function referenceSql(text: string): string {
     );
 }
 
-const canonical = (rows: postgres.Row[]) => [...rows].sort((a, b) => a.name.localeCompare(b.name));
+const compareText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+// A total order: the routines query returns one signature from both schemas
+// (private_schema tells them apart), and the whole row breaks any other tie.
+const canonical = (rows: postgres.Row[]) =>
+  [...rows].sort(
+    (a, b) =>
+      compareText(a.name, b.name) ||
+      Number(a.private_schema === true) - Number(b.private_schema === true) ||
+      compareText(JSON.stringify(a), JSON.stringify(b)),
+  );
+
+// Each of these flips the scan or join order that feeds the final sort.
+const ORDER_FLIPPING_SETTINGS = [
+  "enable_indexscan",
+  "enable_nestloop",
+  "enable_seqscan",
+  "enable_hashjoin",
+  "enable_mergejoin",
+] as const;
 
 async function assertParity(tx: postgres.TransactionSql) {
   for (const query of queries.values()) {
@@ -70,11 +88,62 @@ realTest(
         await tx.unsafe(`set local plan_cache_mode=${mode}`);
         for (const enabled of ["on", "off"]) {
           await tx.unsafe(`set local enable_memoize=${enabled}`);
-          await assertParity(tx);
+          for (const indexScan of ["on", "off"]) {
+            await tx.unsafe(`set local enable_indexscan=${indexScan}`);
+            await assertParity(tx);
+          }
         }
       }
     });
   },
+  60_000,
+);
+
+realTest(
+  "routine inventories come back in one order under every plan",
+  async () => {
+    // Signatures in both inventory schemas, created private-first so heap
+    // order and index order disagree on which twin comes first. With many
+    // ties, an incomplete ORDER BY returns some pairs swapped on some plans.
+    const twins = ["opengeni_private", options.targetSchema].flatMap((schema) =>
+      Array.from({ length: 40 }, (_, i) => `${schema}.order_probe_twin_${i}()`),
+    );
+    try {
+      for (const signature of twins) {
+        await fixture!.admin.unsafe(
+          `create function ${signature} returns int language sql as 'select 1'`,
+        );
+      }
+      await driver.begin("isolation level repeatable read read only", async (tx) => {
+        for (const [label, query] of queries) {
+          const orders = new Set<string>();
+          for (const mode of ["force_custom_plan", "force_generic_plan"]) {
+            await tx.unsafe(`set local plan_cache_mode=${mode}`);
+            for (const setting of [null, ...ORDER_FLIPPING_SETTINGS]) {
+              if (setting) await tx.unsafe(`set local ${setting}=off`);
+              for (const text of [query.text, referenceSql(query.text)]) {
+                const rows = await tx.unsafe(text, query.params as never[]);
+                orders.add(JSON.stringify(rows.map((r) => [r.name, r.private_schema ?? null])));
+              }
+              if (setting) await tx.unsafe(`set local ${setting} to default`);
+            }
+          }
+          expect({ label, orders: orders.size }).toEqual({ label, orders: 1 });
+          if (label === "routines") {
+            const twinRows = (JSON.parse([...orders][0]!) as [string, boolean][]).filter(([name]) =>
+              name.startsWith("order_probe_twin_"),
+            );
+            expect(twinRows).toHaveLength(twins.length);
+          }
+        }
+      });
+    } finally {
+      for (const signature of twins) {
+        await fixture!.admin.unsafe(`drop function if exists ${signature}`);
+      }
+    }
+  },
+  60_000,
 );
 
 realTest(

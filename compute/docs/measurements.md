@@ -2472,3 +2472,29 @@ left the host's page cache in the seconds before the cut. A cut after the
 host had written some of them back would have lost the rest in whatever
 order, which is how file systems tear ([ADR 43](adr/0043-a-fresh-boot-repairs-a-damaged-file-system.md)). The engine's gate keeps the Writeback
 row true: `what_a_guest_made_durable_survives_its_host_losing_power`.
+
+### Flushes on the hosts (2026-12-08)
+
+200 writes of 4 KiB, each followed by `fsync`, in the state directory of two
+production hosts (XFS in a loop-mounted file on NVMe, as the hosts run it),
+with their sandboxes running, a few hours after `Writeback` went live:
+
+| Host | p50, ms | p90, ms | p99, ms | Max, ms |
+| --- | --- | --- | --- | --- |
+| A | 8.9 | 13.6 | 55 | 76 |
+| B | 2.3 | 3.9 | 996 | 1901 |
+
+A guest's flush costs what the host's `fsync` of its drive file costs, so a
+sandbox on these hosts pays several times the KVM runner's 1.2 ms per sync,
+and on a busy host now and then a second. A CI job building a container
+image, which syncs after each of its layers, saw its 132 small `COPY`
+steps go from 1 to 3 s in all to 94 to 123 s, and the job from 4 to 7
+minutes. Its sandbox is killed at its timeout, so its disk is now scratch
+and takes no flushes ([ADR 48](adr/0048-a-scratch-sandboxs-disk-takes-no-flushes.md)).
+
+As first shipped, that did not reach sandboxes restored from a template
+(2026-12-09): three such runner sandboxes on a host reported `Writeback`
+from their VMMs' `/vm/config`, the guest saw its disk as `write back`, and
+2000 writes of 4 KiB with `O_DSYNC` took 30.3 s, about 15 ms each. A
+restore keeps the drive its template booted with, so a scratch disk is now
+part of a template's shape.

@@ -9,7 +9,7 @@ import {
   type AccountDeletionBlocker,
   type AccountDeletionPreview,
   type AccountDeletionRequest,
-} from "@opengeni/contracts";
+} from "@opengeni/contracts/account-deletion";
 import { OpenGeniApiError, type OpenGeniClient } from "@opengeni/sdk";
 
 export type { AccountDeletionBlocker, AccountDeletionPreview, AccountDeletionRequest };

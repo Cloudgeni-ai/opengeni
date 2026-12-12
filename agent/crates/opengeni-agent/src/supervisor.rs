@@ -65,6 +65,9 @@ const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(5);
 /// NATS reports the remaining lifetime of the user JWT on the connected socket.
 const NATS_USER_INFO: &str = "$SYS.REQ.USER.INFO";
 const NATS_ROTATION_MARGIN: Duration = Duration::from_secs(30);
+/// How long a stop waits for the server to confirm it has the going-offline
+/// event before the connection closes anyway.
+const GOING_OFFLINE_CONFIRMATION: Duration = Duration::from_secs(2);
 /// Engine housekeeping cadence (registry GC + queue-wait expiry) — pacing.
 const HOUSEKEEPING_TICK: Duration = Duration::from_secs(30);
 /// Host-capacity resample cadence (budgets track the host over time) — pacing.
@@ -3294,6 +3297,11 @@ impl<P: Platform + 'static> Supervisor<P> {
             run_as: link.platform.run_as_supported(),
             // OpRelease is served: a release is confirmed in its answer.
             op_release: true,
+            // ExecRequest.github_gateway is honored: gh in that one command
+            // reaches GitHub through a private proxy to the Opengeni gateway.
+            // Not where Unix sockets don't work (Windows before 10 1803): gh
+            // there keeps the machine's login, as with an older agent.
+            github_gateway_proxy: opengeni_agent_platform::github_gateway_proxy_supported(),
         }
     }
 
@@ -3394,7 +3402,8 @@ impl<P: Platform + 'static> Supervisor<P> {
     }
 
     /// Publishes a clean [`GoingOffline`] event so the lease flips offline
-    /// immediately (§23.0), then flushes so the message leaves before we close.
+    /// immediately (§23.0), then waits for the server to confirm it has it
+    /// before the connection closes.
     async fn announce_going_offline(&self, link: &WorkspaceLink<P>, client: &async_nats::Client) {
         // Removing a link or stopping the daemon retires the runner. Replacing
         // settings on the same exact link does not: GoingOffline would clear
@@ -3443,15 +3452,18 @@ impl<P: Platform + 'static> Supervisor<P> {
                 },
             })),
         };
-        if let Err(e) = client
-            .publish(link.events_subject(), event.encode_to_vec().into())
-            .await
-        {
-            warn!(error = %e, "failed to publish going-offline");
+        // A flush only writes the event to the socket, and the connection
+        // closes right after this; on Windows, closing right after a flush
+        // has lost the event. The server answers the PING sent right behind
+        // the event, on the same connection, only after handling the event.
+        // A server that doesn't answer in time doesn't hold up the stop.
+        let announcement =
+            client.publish_round_trip(link.events_subject(), event.encode_to_vec().into());
+        match tokio::time::timeout(GOING_OFFLINE_CONFIRMATION, announcement).await {
+            Ok(Ok(())) => info!("announced going-offline; closing cleanly"),
+            Ok(Err(error)) => warn!(%error, "server did not confirm going-offline; closing"),
+            Err(_) => warn!("server did not confirm going-offline in time; closing"),
         }
-        // Best-effort flush so the offline signal is on the wire before we drop.
-        let _ = client.flush().await;
-        info!("announced going-offline; closing cleanly");
     }
 }
 
@@ -5347,8 +5359,10 @@ mod tests {
         let mut inbound = first_generation.subscribe("progress.in").await.unwrap();
         let mut replies = observer.subscribe("progress.out").await.unwrap();
         let mut events = observer.subscribe(link.events_subject()).await.unwrap();
-        observer.flush().await.unwrap();
-        first_generation.flush().await.unwrap();
+        // Replies, events and the request below each come from another
+        // connection: make sure the server already routes every subject.
+        it::subscriptions_applied(&observer).await;
+        it::subscriptions_applied(&first_generation).await;
         *link.control.write().unwrap() = Some(first_generation.clone());
 
         // Routed work keeps the update waiting for idle.
@@ -6999,7 +7013,7 @@ mod tests {
             .subscribe(link.hello_subject())
             .await
             .expect("subscribe hello");
-        host.flush().await.expect("flush");
+        it::subscriptions_applied(&host).await;
         let asked = Instant::now();
         reconnect.request();
         let _ = it::next_hello(&mut hellos).await;
@@ -7058,7 +7072,7 @@ mod tests {
             .subscribe(link.events_subject())
             .await
             .expect("subscribe events");
-        host.flush().await.expect("flush");
+        it::subscriptions_applied(&host).await;
 
         let supervisor = Supervisor::new_links(&[definition], "test-0.0.0");
         let shutdown = supervisor.shutdown_handle();
@@ -7169,7 +7183,7 @@ mod tests {
             .subscribe(link.hello_subject())
             .await
             .expect("subscribe hello");
-        host.flush().await.expect("flush");
+        it::subscriptions_applied(&host).await;
 
         let supervisor = Supervisor::new_links(&[definition], "test-0.0.0");
         let shutdown = supervisor.shutdown_handle();
@@ -7517,7 +7531,7 @@ mod tests {
             .subscribe(link.op_subject("renewal-inflight"))
             .await
             .unwrap();
-        client.flush().await.unwrap();
+        it::subscriptions_applied(&client).await;
         let supervisor = Supervisor::new_links(std::slice::from_ref(&definition), "test");
         let shutdown = supervisor.shutdown_handle();
         let (updates, rx) = tokio::sync::watch::channel(vec![definition.clone()]);
@@ -9218,6 +9232,19 @@ mod tests {
                     Err(e) => panic!("could not connect to test nats-server: {e}"),
                 }
             }
+        }
+
+        /// Returns once the server applies every subscription `client` made
+        /// before this call. `flush` only writes them to the socket, and the
+        /// server reads each connection on its own, so a message another
+        /// connection publishes right after `flush` can be routed first and
+        /// dropped. The server handles one connection's operations in order
+        /// and answers a PING after them.
+        pub async fn subscriptions_applied(client: &async_nats::Client) {
+            tokio::time::timeout(Duration::from_secs(5), client.round_trip())
+                .await
+                .expect("server answer in time")
+                .expect("connection open");
         }
 
         /// The next `Hello` on a hello subject, within ten seconds.

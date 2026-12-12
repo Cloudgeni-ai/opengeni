@@ -37,6 +37,7 @@ import { useErrorMessage } from "../lib/error-message";
 import type { Notice, SlashCommand } from "../commands/types";
 import type { ComposerState } from "../hooks/use-composer";
 import { shouldSteerOnKey, shouldSubmitOnKey } from "../hooks/use-composer";
+import { useSettlingStop } from "../hooks/use-settling-stop";
 import type { UseFileAttachmentsResult } from "../hooks/use-file-attachments";
 import {
   shouldRecallQueuedOnKey,
@@ -69,11 +70,12 @@ import type { PickerModelRow } from "../model-policy";
 import { readStoredFilePreviewUrl, useStoredFiles } from "../stored-file-preview";
 import { OPEN_WORKSTREAM_CONTROL_EVENT } from "../workstream-control-event";
 import { CommandPalette as CommandPaletteView } from "./command-palette";
-import { ModelPicker as ModelPickerView } from "./model-picker";
+import { ModelPolicyPicker } from "./model-policy-picker";
 import { TooltipProvider } from "./tooltip";
 import { useOpenGeniText } from "../messages/runtime";
 import { useComposerImageTags } from "../hooks/use-composer-image-tags";
 import { restoredImageKey } from "../lib/image-markers";
+import { escapeStopsRun } from "./composer-escape";
 import {
   AttachmentChips,
   ComposerTip,
@@ -115,11 +117,11 @@ export type ComposerDraftState = Pick<
   | "restoredResources"
   | "removeRestoredResource"
 > &
-  Partial<Pick<ComposerState, "fileSource">>;
+  Partial<Pick<ComposerState, "fileSource" | "draftLoading">>;
 
 export type ComposerControlState = Pick<
   ComposerState,
-  "pause" | "pausing" | "resume" | "resumeScope" | "resuming"
+  "pause" | "pausing" | "resume" | "resumeScope" | "resuming" | "stop" | "stopping"
 >;
 
 export type ComposerControlLinks = {
@@ -138,6 +140,123 @@ export type ComposerSubmitMode = "queue" | "steer";
  */
 const HELD_SEND_LIMIT_MS = 30_000;
 
+/** Pasted text longer than this becomes a "Pasted text" chip instead of filling the box. */
+const PASTED_TEXT_CHIP_MAX_LINES = 20;
+const PASTED_TEXT_CHIP_MAX_CHARS = 2_000;
+
+/**
+ * The line count when a plain-text paste is long enough to become a chip
+ * (over 20 lines or 2,000 characters), or `null` when it goes into the box as
+ * usual.
+ */
+export function pastedTextAttachmentLines(text: string): number | null {
+  if (!text.trim()) return null;
+  const lines = text.replace(/(\r?\n)+$/, "").split("\n").length;
+  return lines > PASTED_TEXT_CHIP_MAX_LINES || text.length > PASTED_TEXT_CHIP_MAX_CHARS
+    ? lines
+    : null;
+}
+
+// Keys a screen keyboard doesn't send: pressing one shows a hardware keyboard.
+const HARDWARE_KEYBOARD_KEY =
+  /^(?:Arrow(?:Up|Down|Left|Right)|Escape|Home|End|PageUp|PageDown|F(?:[1-9]|1[0-2]))$/u;
+// A screen keyboard takes far more of the page than this; a hardware
+// keyboard's shortcut bar (iPad) or rounding takes less.
+const SCREEN_KEYBOARD_MIN_HEIGHT = 120;
+// The tallest the page has been at each width: where a screen keyboard
+// resizes the whole page (an app's web view, `interactive-widget=
+// resizes-content`), it still shows as height lost from that.
+const tallestViewportByWidth = new Map<number, number>();
+
+/** Whether this key press could only come from a hardware keyboard. */
+export function isHardwareKeyboardKey(event: {
+  key: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+}): boolean {
+  return (
+    Boolean(event.metaKey || event.ctrlKey || event.altKey) || HARDWARE_KEYBOARD_KEY.test(event.key)
+  );
+}
+
+/**
+ * Whether a screen keyboard shows now: "covers" when it lies over the page,
+ * "shrinks" when the whole page got shorter than it was at this width (a
+ * keyboard in an app's web view, or a split screen), false when neither, and
+ * null where that can't be measured (no visual viewport, inside another page's
+ * frame, or a width not seen before a keyboard could rise, as after rotating).
+ */
+function screenKeyboardShown(): "covers" | "shrinks" | false | null {
+  const viewport = window.visualViewport;
+  if (!viewport) return null;
+  try {
+    if (window.top !== window.self) return null;
+  } catch {
+    return null;
+  }
+  const visible = viewport.height * viewport.scale;
+  if (window.innerHeight - visible > SCREEN_KEYBOARD_MIN_HEIGHT) return "covers";
+  const tallest = tallestViewportByWidth.get(window.innerWidth);
+  if (tallest === undefined) return null;
+  return tallest - visible > SCREEN_KEYBOARD_MIN_HEIGHT ? "shrinks" : false;
+}
+
+/**
+ * Note the page's height before a screen keyboard can shrink it: as focus
+ * arrives (the keyboard has not risen yet), or while nothing takes typing.
+ */
+function noteViewportHeight(focusArrived?: Event): void {
+  if (typeof window === "undefined") return;
+  const active = document.activeElement;
+  if (
+    !focusArrived &&
+    active instanceof HTMLElement &&
+    (active.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/u.test(active.tagName))
+  ) {
+    return;
+  }
+  const width = window.innerWidth;
+  const height = Math.max(window.innerHeight, window.visualViewport?.height ?? 0);
+  if (height > (tallestViewportByWidth.get(width) ?? 0)) tallestViewportByWidth.set(width, height);
+}
+
+/**
+ * True while the person types on a phone or tablet's screen keyboard: there
+ * Return adds a new line and the send button sends, as in the iOS app. A
+ * device with a mouse or trackpad keeps Enter to send, and so does a
+ * touch-only tablet typing on a hardware keyboard: no screen keyboard shows,
+ * or (where the page only got shorter, or nothing can be measured) it pressed
+ * a key only hardware sends.
+ */
+export function returnAddsNewLine(hardwareKeyboardSeen = false): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  if (
+    !window.matchMedia("(pointer: coarse)").matches ||
+    window.matchMedia("(any-pointer: fine)").matches
+  ) {
+    return false;
+  }
+  const keyboard = screenKeyboardShown();
+  if (keyboard === "covers") return true;
+  if (keyboard === false) return false;
+  return !hardwareKeyboardSeen;
+}
+
+/**
+ * The send a key press asks for, or null when it edits the text. Enter sends
+ * (Cmd/Ctrl+Enter the other way), except that plain Return adds a new line on
+ * a screen keyboard.
+ */
+export function composerKeySubmitMode(
+  event: Parameters<typeof shouldSubmitOnKey>[0],
+  screenKeyboard: boolean,
+): ComposerSubmitMode | null {
+  if (!shouldSubmitOnKey(event)) return null;
+  if (shouldSteerOnKey(event)) return "steer";
+  return screenKeyboard ? null : "queue";
+}
+
 export type ComposerSubmitBlocker =
   | "disabled"
   | "attachment"
@@ -149,11 +268,11 @@ export type ComposerSubmitBlocker =
 
 /**
  * How the composer offers run control.
- * - `pause`: the workstream Pause control and paused-state strip (default; the
- *   Opengeni console).
- * - `stop`: a Stop control only while a response runs. Stopping pauses this
- *   conversation; the next message continues it, so people never see a paused
- *   state they have to resume. Pauses applied elsewhere still show.
+ * - `stop` (default): a Stop control while the conversation works. Stop (or
+ *   Escape in the chat) ends what runs now; the chat is left idle, not paused,
+ *   and nothing starts again until the next message. Pauses applied elsewhere
+ *   still show the paused strip.
+ * - `pause`: the workstream Pause control instead of Stop.
  * - `none`: no run control.
  */
 export type ComposerRunControl = "pause" | "stop" | "none";
@@ -173,13 +292,12 @@ export type UseChatComposerControllerOptions = {
   onClearView?: (() => void) | undefined;
   onPaste?: ((event: ClipboardEvent<HTMLTextAreaElement>) => void) | undefined;
   messages?: Partial<ChatComposerMessages> | undefined;
-  /** Run control presentation. Defaults to `pause`. */
+  /** Run control presentation. Defaults to `stop`. */
   runControl?: ComposerRunControl | undefined;
   /**
-   * A response is in progress; shows the Stop control under `runControl="stop"`.
-   * Under `pause` it keeps Pause available while this conversation is idle,
-   * for example while work it started is still running or a wake (an agent's
-   * timed wait or a scheduled run) is pending.
+   * A response is in progress, or work this conversation started is still
+   * running or a wake (an agent's timed wait or a scheduled run) is pending:
+   * keeps Stop (or Pause) available while the conversation itself is idle.
    */
   running?: boolean | undefined;
   /** Up in an empty composer pulls the latest waiting prompt back for editing. */
@@ -253,7 +371,32 @@ function measureComposerContentHeight(textarea: HTMLTextAreaElement): number {
 }
 
 /**
- * Autosize a composer textarea up to `maxPx`. Never writes intermediate
+ * How many lines the message box grows to before it scrolls, unless the
+ * `--og-composer-max-lines` token says otherwise: 9 on wider screens, 5 on a
+ * phone, where the keyboard leaves little room.
+ */
+export const COMPOSER_MAX_LINES = 9;
+export const COMPOSER_PHONE_MAX_LINES = 5;
+
+function defaultComposerMaxLines(): number {
+  return typeof window !== "undefined" && window.matchMedia?.("(max-width: 639px)").matches
+    ? COMPOSER_PHONE_MAX_LINES
+    : COMPOSER_MAX_LINES;
+}
+
+/** The message box's height at its line cap, from its own line height and padding. */
+export function composerTextareaMaxHeight(textarea: HTMLTextAreaElement): number {
+  const style = getComputedStyle(textarea);
+  const lineHeight = Number.parseFloat(style.lineHeight);
+  const line = Number.isFinite(lineHeight) ? lineHeight : 24;
+  const padding =
+    (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+  const lines = Number.parseFloat(style.getPropertyValue("--og-composer-max-lines"));
+  return Math.round(line * (lines > 0 ? lines : defaultComposerMaxLines()) + padding);
+}
+
+/**
+ * Autosize a composer textarea up to `maxPx` (the line cap by default). Never writes intermediate
  * `height: auto` / `0` on the live element — only the final pixel height.
  *
  * `measure` is injectable for unit tests; production always uses the off-DOM
@@ -261,7 +404,7 @@ function measureComposerContentHeight(textarea: HTMLTextAreaElement): number {
  */
 export function applyComposerTextareaHeight(
   textarea: HTMLTextAreaElement,
-  maxPx: number = 220,
+  maxPx: number = composerTextareaMaxHeight(textarea),
   measure: (el: HTMLTextAreaElement) => number = measureComposerContentHeight,
 ): void {
   const before = textarea.offsetHeight;
@@ -278,25 +421,27 @@ export function applyComposerTextareaHeight(
 }
 
 /**
- * How long Pause stays after the work stops. Between a turn and the queued
- * message that follows it, the session and its queue settle through separate
- * updates; this keeps Pause from blinking across that gap, and still clears
- * it soon after the agent is done.
+ * How long Pause stays after the work stops when a message was queued just
+ * before. Between a turn and that message, the session and its queue settle
+ * through separate updates; this keeps Pause from blinking across that gap.
+ * With nothing queued lately, Pause leaves with the work, so it never sits
+ * beside "Done".
  */
 const WORKING_CONTROLS_LINGER_MS = 1_000;
 const NO_ATTACHMENTS: UseFileAttachmentsResult["attachments"] = [];
 const NO_RESOURCES: ComposerState["restoredResources"] = [];
 
 /**
- * `value`, but a `true` that just ended stays `true` for `lingerMs`. The
- * falling edge is derived during render, so no frame paints the cleared
- * state before the linger starts; the rising edge is immediate.
+ * `value`, but a `true` that just ended stays `true` for `lingerMs` when
+ * `linger` holds at that moment. The falling edge is derived during render,
+ * so no frame paints the cleared state before the linger starts; the rising
+ * edge is immediate.
  */
-function useLingeringTrue(value: boolean, lingerMs: number): boolean {
+function useLingeringTrue(value: boolean, lingerMs: number, linger = true): boolean {
   const [state, setState] = useState({ value, lingering: false });
   let current = state;
   if (state.value !== value) {
-    current = { value, lingering: state.value && !value };
+    current = { value, lingering: state.value && !value && linger };
     setState(current);
   }
   const { lingering } = current;
@@ -332,7 +477,7 @@ export function useChatComposerController({
   onClearView,
   onPaste,
   messages: messageOverrides,
-  runControl = "pause",
+  runControl = "stop",
   running = false,
   queuedRecall,
   imageTags = false,
@@ -346,13 +491,17 @@ export function useChatComposerController({
   // report `working` keeps the working controls, as before.
   const deliveryWorking = delivery.working ?? true;
   // Send's wording follows what Send does right now, like the Steer/Queue
-  // choice beside it. Only Pause lingers: pausing just after work stops is
+  // choice beside it. Only Stop lingers: stopping just after work ends is
   // harmless, while a lingering "Queue message" would describe a Send that no
   // longer queues.
   const working = deliveryWorking;
+  // The queue empties as its message is admitted, often in the same update
+  // that ends `working`, so "a message follows" is the queue seen lately.
+  const queuedLately = useLingeringTrue(queuedAheadCount > 0, WORKING_CONTROLS_LINGER_MS);
   const workstreamWorking = useLingeringTrue(
     deliveryWorking || running,
     WORKING_CONTROLS_LINGER_MS,
+    queuedLately,
   );
   const messages = useMemo(
     () => ({
@@ -367,24 +516,9 @@ export function useChatComposerController({
   const pauseButtonRef = useRef<HTMLButtonElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const listboxId = useId();
-  const controlPaused = effectiveControl?.state === "paused";
-  // Set when this composer's Stop paused the conversation; cleared once it runs
-  // again. Pauses from anyone or anywhere else are never reinterpreted.
-  const [stoppedHere, setStoppedHere] = useState(false);
-  useEffect(() => {
-    if (!controlPaused) setStoppedHere(false);
-  }, [controlPaused]);
-  // Under Stop, the stopped response is not a state to manage: hide it and let
-  // the next message continue (a Steer resumes a paused branch). It applies
-  // only to this conversation's own pause with nothing queued behind it.
-  const resumesOnSend =
-    runControl === "stop" &&
-    stoppedHere &&
-    controlPaused &&
-    effectiveControl?.directState === "paused" &&
-    effectiveControl.additionalBlockerCount === 0 &&
-    queuedAheadCount === 0;
-  const paused = controlPaused && !resumesOnSend;
+  // Paused only by a pause applied elsewhere (a person or agent pausing the
+  // workstream or workspace); Stop never pauses.
+  const paused = effectiveControl?.state === "paused";
   const [controlDetailsOpen, setControlDetailsOpen] = useState(false);
   const [paletteMounted, setPaletteMounted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -530,7 +664,7 @@ export function useChatComposerController({
       if (!textarea) {
         return;
       }
-      applyComposerTextareaHeight(textarea, 220);
+      applyComposerTextareaHeight(textarea);
     });
   }, []);
   useEffect(() => resizeInput(), [resizeInput, visibleValue]);
@@ -597,9 +731,9 @@ export function useChatComposerController({
     setNotice((current) => (current === shown ? null : current));
   }, []);
   // A held Send uses the composer as it is when it is released.
-  const latestSendRef = useRef({ delivery, resumesOnSend, singleSend });
+  const latestSendRef = useRef({ delivery, singleSend });
   useLayoutEffect(() => {
-    latestSendRef.current = { delivery, resumesOnSend, singleSend };
+    latestSendRef.current = { delivery, singleSend };
   });
   const deliveryCanSend = delivery.canSend;
   useEffect(() => {
@@ -683,7 +817,6 @@ export function useChatComposerController({
           }
         }
         const current = latestSendRef.current;
-        if (current.resumesOnSend) return await current.delivery.steer();
         // With one Send, Cmd/Ctrl+Enter is just Send.
         if (mode !== "steer" || current.singleSend) return await current.delivery.send();
         // Cmd/Ctrl+Enter and the button beside Send send the other way:
@@ -757,6 +890,17 @@ export function useChatComposerController({
     }
   }, [messages.queuedPromptAlreadySent, placeCaretAtEnd, queuedRecall, t]);
 
+  // The visible page height when a key only a hardware keyboard sends was
+  // last pressed. It counts only while the page keeps that height: a screen
+  // keyboard rising later (the hardware one put away) changes it.
+  const hardwareKeyHeight = useRef<number | null>(null);
+  // The page's height before a screen keyboard opens: on mount, and as focus
+  // arrives, before the keyboard has risen.
+  useEffect(() => {
+    noteViewportHeight();
+    window.addEventListener("focusin", noteViewportHeight);
+    return () => window.removeEventListener("focusin", noteViewportHeight);
+  }, []);
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
       if (paletteEnabled && paletteMounted && palette.onKeyDown(event)) return;
@@ -778,9 +922,17 @@ export function useChatComposerController({
         void recallQueued();
         return;
       }
-      if (!shouldSubmitOnKey(event)) return;
+      const visibleHeight = window.visualViewport
+        ? window.visualViewport.height * window.visualViewport.scale
+        : -1;
+      if (isHardwareKeyboardKey(event)) hardwareKeyHeight.current = visibleHeight;
+      const hardwareKeyboard =
+        hardwareKeyHeight.current !== null &&
+        Math.abs(hardwareKeyHeight.current - visibleHeight) < 1;
+      const mode = composerKeySubmitMode(event, returnAddsNewLine(hardwareKeyboard));
+      if (!mode) return;
       event.preventDefault();
-      void submit(shouldSteerOnKey(event) ? "steer" : "queue");
+      void submit(mode);
     },
     [
       attachments,
@@ -799,10 +951,123 @@ export function useChatComposerController({
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       if (disabled) return;
       onPaste?.(event);
+      // A wall of pasted text (logs, an email, a document) becomes one chip, so
+      // the person's own words stay readable and the box keeps its size. The
+      // agent still reads it in full, inside the message. Only where the chip
+      // can be put back as text (`pastedTextFile`) and the host knows who will
+      // see the chat (`pasteAsFile`, opt-in); otherwise the native paste.
+      const clipboard = event.clipboardData;
+      if (
+        attachments?.pastedTextFile &&
+        attachments.pasteAsFile === true &&
+        clipboard &&
+        !event.defaultPrevented &&
+        !clipboard.files?.length
+      ) {
+        const text = clipboard.getData("text/plain");
+        const lines = pastedTextAttachmentLines(text);
+        if (lines !== null) {
+          event.preventDefault();
+          attachments.addFiles([new File([text], "Pasted text.txt", { type: "text/plain" })], {
+            pastedText: { lines },
+          });
+          return;
+        }
+      }
       attachments?.addFromPaste(event);
     },
     [attachments, disabled, onPaste],
   );
+  // A pasted-text chip goes back into the box as text: on request (to edit
+  // it), or on its own when its upload fails, so a paste is never stuck.
+  const attachmentListRef = useRef(attachments?.attachments);
+  attachmentListRef.current = attachments?.attachments;
+  // One restore per chip, whether asked for or on a failed upload.
+  const restoringPastes = useRef(new Set<string>());
+  // The caret to settle once the restored text has rendered.
+  const restoredCaretRef = useRef<{
+    start: number;
+    end: number;
+    focus: boolean;
+    value: string;
+  } | null>(null);
+  const settleRestoredCaret = useCallback(() => {
+    const caret = restoredCaretRef.current;
+    const textarea = textareaRef.current;
+    // Only once the restored text is in the box; React may not have drawn it yet.
+    if (!caret || !textarea || textarea.value !== caret.value) return;
+    restoredCaretRef.current = null;
+    if (caret.focus) textarea.focus();
+    textarea.setSelectionRange(caret.start, caret.end);
+  }, []);
+  useLayoutEffect(() => settleRestoredCaret(), [settleRestoredCaret, visibleValue]);
+  const editPastedText = useCallback(
+    async (attachmentId: string, { focus = true }: { focus?: boolean } = {}) => {
+      const file = attachments?.pastedTextFile?.(attachmentId);
+      if (!file || restoringPastes.current.has(attachmentId)) return;
+      restoringPastes.current.add(attachmentId);
+      let text: string;
+      try {
+        // A textarea reads Windows line endings as "\n"; match it, so the
+        // caret settles once the restored text is in the box.
+        text = (await file.text()).replace(/\r\n?/gu, "\n");
+      } catch {
+        restoringPastes.current.delete(attachmentId);
+        return;
+      }
+      // The chip may be gone, or this composer (another chat now shows).
+      if (
+        !mountedRef.current ||
+        !attachmentListRef.current?.some((attachment) => attachment.id === attachmentId)
+      ) {
+        restoringPastes.current.delete(attachmentId);
+        return;
+      }
+      attachments?.remove(attachmentId);
+      // Where the paste was: the box keeps its caret while a chip has focus.
+      const textarea = textareaRef.current;
+      const current = liveValueRef.current;
+      // A failed upload restores on its own, after the person may have
+      // selected other words: it goes at the end, never over a selection.
+      const caret = focus && textarea !== null && textarea.value === current;
+      const start = caret ? textarea.selectionStart : current.length;
+      const end = caret ? textarea.selectionEnd : current.length;
+      // Appended on its own: the person's caret or selection stays put.
+      const kept = textarea && !focus ? [textarea.selectionStart, textarea.selectionEnd] : null;
+      const next = current.slice(0, start) + text + current.slice(end);
+      // A failed upload restores on its own; it must not open a phone's
+      // keyboard the person didn't ask for.
+      if (textarea && (focus || textarea.ownerDocument.activeElement === textarea)) {
+        restoredCaretRef.current = kept
+          ? { start: kept[0]!, end: kept[1]!, focus, value: next }
+          : { start: start + text.length, end: start + text.length, focus, value: next };
+        // Settled when the text renders, or next frame if it already had.
+        requestAnimationFrame(settleRestoredCaret);
+      }
+      setComposerValue(next);
+    },
+    [attachments, setComposerValue, settleRestoredCaret],
+  );
+  const restoredFailedPastes = useRef(new Set<string>());
+  const canReadPastes = Boolean(attachments?.pastedTextFile);
+  // A saved draft still loading would replace the box's text when it lands:
+  // a failed paste goes back after it, appended to the saved text.
+  const draftLoading = draft?.draftLoading === true;
+  useEffect(() => {
+    // Until the pasted text can be read (a host may withhold it briefly), wait
+    // rather than mark the chip as handled.
+    if (!canReadPastes || draftLoading) return;
+    for (const attachment of attachments?.attachments ?? []) {
+      if (
+        attachment.pastedText &&
+        attachment.status === "failed" &&
+        !restoredFailedPastes.current.has(attachment.id)
+      ) {
+        restoredFailedPastes.current.add(attachment.id);
+        void editPastedText(attachment.id, { focus: false });
+      }
+    }
+  }, [attachments?.attachments, canReadPastes, draftLoading, editPastedText]);
   const handleFileChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
       if (!disabled && event.target.files) attachments?.addFiles(event.target.files);
@@ -884,33 +1149,64 @@ export function useChatComposerController({
     }
   }, []);
 
+  const controlBusy = Boolean(control?.pausing || control?.resuming || control?.stopping);
   const pause = useCallback(
     async (reason?: string): Promise<boolean> => {
-      if (!control || control.pausing || control.resuming) return false;
+      if (!control || controlBusy) return false;
       return await runControlOperation(() => control.pause(reason));
     },
-    [control, runControlOperation],
+    [control, controlBusy, runControlOperation],
   );
   const resume = useCallback(
     async (reason?: string): Promise<boolean> => {
-      if (!control || control.pausing || control.resuming) return false;
+      if (!control || controlBusy) return false;
       return await runControlOperation(() => control.resume(reason));
     },
-    [control, runControlOperation],
+    [control, controlBusy, runControlOperation],
   );
   const resumeScope = useCallback(
     async (option: EffectiveSessionControl["resumeOptions"][number]): Promise<boolean> => {
-      if (!control || control.pausing || control.resuming) return false;
+      if (!control || controlBusy) return false;
       return await runControlOperation(() => control.resumeScope(option));
     },
-    [control, runControlOperation],
+    [control, controlBusy, runControlOperation],
   );
 
+  // A host without Stop (an older custom composer state) keeps Pause.
+  // An accepted Stop stays "stopping" until Stop would go away anyway (the
+  // same lingering signal), so the button never comes back in between.
+  const settling = useSettlingStop(control?.stop, Boolean(control?.stopping), workstreamWorking);
   const stop = useCallback(async (): Promise<boolean> => {
-    const stopped = await pause();
-    if (stopped && mountedRef.current) setStoppedHere(true);
-    return stopped;
-  }, [pause]);
+    if (!control || controlBusy) return false;
+    const stopRun = settling.stop;
+    if (!stopRun) return await pause();
+    let accepted = false;
+    const ran = await runControlOperation(async () => {
+      accepted = await stopRun();
+    });
+    return ran && accepted;
+  }, [control, controlBusy, pause, runControlOperation, settling.stop]);
+  const stopping = settling.stopping;
+  // Escape in the chat stops the run, like Stop, whenever Stop is offered.
+  const stopOffered =
+    runControl === "stop" &&
+    !paused &&
+    control !== undefined &&
+    (effectiveControl ? workstreamWorking : running);
+  const escapeBlocked = helpOpen || confirmState !== null;
+  useEffect(() => {
+    if (!stopOffered || escapeBlocked) return;
+    // On window, so every handler nearer the target (menus, the palette, an
+    // IME, dictation) has had Escape first and could mark it handled.
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const root = rootRef.current;
+      if (!root || !escapeStopsRun(event, root)) return;
+      event.preventDefault();
+      void stop();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [escapeBlocked, stop, stopOffered]);
 
   return {
     id,
@@ -933,6 +1229,7 @@ export function useChatComposerController({
     hasDraftState: draft !== undefined,
     draftConflict: draft?.draftConflict ?? null,
     draftSaving: draft?.draftSaving ?? false,
+    draftLoading: draft?.draftLoading ?? false,
     restoredResources: draft?.restoredResources ?? [],
     removeRestoredResource: draft?.removeRestoredResource,
     fileSource: draft?.fileSource,
@@ -942,6 +1239,7 @@ export function useChatComposerController({
     running,
     pausing: control?.pausing ?? false,
     resuming: control?.resuming ?? false,
+    stopping,
     pause,
     stop,
     resume,
@@ -984,12 +1282,23 @@ export function useChatComposerController({
     focusInput: () => textareaRef.current?.focus(),
     setValue: setComposerValue,
     value: visibleValue,
+    editPastedText,
   };
 }
 
 export type ChatComposerController = ReturnType<typeof useChatComposerController>;
 
 const ComposerContext = createContext<ChatComposerController | null>(null);
+
+/**
+ * Whether a {@link SendButton} is mounted in this composer. While one is, Send
+ * is the Stop control and {@link StopButton} renders nothing; a custom
+ * composer with its own send control keeps the standalone Stop.
+ */
+const ComposerSendPresenceContext = createContext<{
+  sendMounted: boolean;
+  registerSend: () => () => void;
+} | null>(null);
 
 function useComposerController(): ChatComposerController {
   const controller = useContext(ComposerContext);
@@ -1051,26 +1360,37 @@ export const Root = forwardRef<HTMLDivElement, ComposerRootProps>(function Compo
     () => ({ responsiveBasis, rootRef: responsiveRootRef }),
     [responsiveBasis],
   );
+  const [sendCount, setSendCount] = useState(0);
+  const registerSend = useCallback(() => {
+    setSendCount((count) => count + 1);
+    return () => setSendCount((count) => count - 1);
+  }, []);
+  const sendPresence = useMemo(
+    () => ({ sendMounted: sendCount > 0, registerSend }),
+    [sendCount, registerSend],
+  );
   // Provider stays on Root so optional Radix tip surfaces (voice input) work.
   // Ordinary composer actions use native `title` via ComposerTip to avoid
   // pulling Popper into every tip hotspot.
   return (
     <ComposerContext.Provider value={controller}>
-      <ComposerResponsiveContext.Provider value={responsiveContext}>
-        <TooltipProvider delayDuration={300}>
-          <div
-            {...props}
-            ref={mergeRefs(controller.rootRef, responsiveRootRef, forwardedRef)}
-            data-og-composer-id={controller.id}
-            data-og-responsive-basis={responsiveBasis}
-            className={cn("og-root og-composer", className)}
-            style={{ paddingBottom: "env(safe-area-inset-bottom)", ...style }}
-          >
-            {children}
-            <ComposerAnnouncements />
-          </div>
-        </TooltipProvider>
-      </ComposerResponsiveContext.Provider>
+      <ComposerSendPresenceContext.Provider value={sendPresence}>
+        <ComposerResponsiveContext.Provider value={responsiveContext}>
+          <TooltipProvider delayDuration={300}>
+            <div
+              {...props}
+              ref={mergeRefs(controller.rootRef, responsiveRootRef, forwardedRef)}
+              data-og-composer-id={controller.id}
+              data-og-responsive-basis={responsiveBasis}
+              className={cn("og-root og-composer", className)}
+              style={{ paddingBottom: "env(safe-area-inset-bottom)", ...style }}
+            >
+              {children}
+              <ComposerAnnouncements />
+            </div>
+          </TooltipProvider>
+        </ComposerResponsiveContext.Provider>
+      </ComposerSendPresenceContext.Provider>
     </ComposerContext.Provider>
   );
 });
@@ -1125,13 +1445,21 @@ export const Surface = forwardRef<HTMLDivElement, ComposerSurfaceProps>(function
   return (
     <div
       data-og-composer-surface=""
+      // Nothing to send and nothing running: a voice control styled
+      // `primary="when-empty"` becomes the one filled button.
+      data-og-composer-empty={
+        controller.submitBlocker === "empty" && !controller.working && !controller.running
+          ? ""
+          : undefined
+      }
       {...props}
       ref={ref}
       onDragOver={controller.attachments ? controller.handleDragOver : undefined}
       onDragLeave={controller.attachments ? controller.handleDragLeave : undefined}
       onDrop={controller.attachments ? controller.handleDrop : undefined}
       className={cn(
-        "relative rounded-og-lg border border-og-border/90 bg-og-surface-1 shadow-og-sm",
+        // Round like a pill, yet roomy enough for nine lines of text.
+        "group/og-composer relative rounded-og-composer border border-og-border/90 bg-og-surface-1 shadow-og-sm",
         "transition-[border-color,box-shadow] duration-200 ease-og-out",
         "focus-within:border-og-accent/50 focus-within:shadow-og-glow",
         controller.dragging && "border-dashed border-og-accent",
@@ -1143,7 +1471,7 @@ export const Surface = forwardRef<HTMLDivElement, ComposerSurfaceProps>(function
           aria-hidden
           className={cn(
             "pointer-events-none absolute inset-0 z-10 flex items-center justify-center",
-            "rounded-og-lg bg-og-surface-1/85 text-og-menu font-medium text-og-accent backdrop-blur-[1px]",
+            "rounded-og-composer bg-og-surface-1/85 text-og-menu font-medium text-og-accent backdrop-blur-[1px]",
           )}
         >
           <span className="inline-flex items-center gap-2">
@@ -1301,6 +1629,11 @@ export function Attachments() {
       disabled={controller.disabled}
       onRemove={controller.attachments.remove}
       onRetry={controller.attachments.retry}
+      editPastedText={(id) =>
+        controller.attachments?.pastedTextFile?.(id)
+          ? () => void controller.editPastedText(id)
+          : undefined
+      }
       onRetainPreview={controller.attachments.retainPreview}
       onLoadPreview={controller.attachments.loadPreview}
       imageNumbers={controller.imageNumbers}
@@ -1384,7 +1717,7 @@ export const Input = forwardRef<HTMLTextAreaElement, ComposerInputProps>(functio
       if (frame !== null) return;
       frame = window.requestAnimationFrame(() => {
         frame = null;
-        applyComposerTextareaHeight(textarea, 220);
+        applyComposerTextareaHeight(textarea);
       });
     });
     observer.observe(textarea);
@@ -1419,7 +1752,10 @@ export const Input = forwardRef<HTMLTextAreaElement, ComposerInputProps>(functio
         paletteOpen ? `${controller.listboxId}-option-${controller.palette.highlight}` : undefined
       }
       className={cn(
-        "og-composer-input block w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-og-composer md:px-4 md:text-og-composer-wide pointer-coarse:min-h-11",
+        "og-composer-input block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-og-composer md:px-5 md:text-og-composer-wide pointer-coarse:min-h-11",
+        // Scrolled text fades out in the top padding instead of running into
+        // the rounded edge; unscrolled text starts below it, so it never fades.
+        "[mask-image:linear-gradient(to_bottom,transparent,#000_0.875rem)]",
         "text-og-fg placeholder:text-og-fg-subtle focus:outline-hidden focus-visible:outline-hidden",
         "disabled:cursor-not-allowed disabled:opacity-60",
         className,
@@ -1564,7 +1900,7 @@ export const AttachButton = forwardRef<HTMLButtonElement, ComposerAttachButtonPr
             onClick={() => controller.fileInputRef.current?.click()}
             aria-label={ariaLabel ?? tip}
             className={cn(
-              "inline-flex size-8 items-center justify-center rounded-og-md",
+              "inline-flex size-8 items-center justify-center rounded-full",
               "text-og-fg-muted transition-colors duration-150 hover:bg-og-surface-2 hover:text-og-fg",
               "disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:size-11",
               className,
@@ -1590,6 +1926,12 @@ export type ComposerModelPickerProps = {
   codexOnly?: boolean | undefined;
 };
 
+const keepModelOption = () => undefined;
+
+/**
+ * The composer's model choice: the same picker as the app's composer, in its
+ * model-only form (this API chooses a model, not effort or speed).
+ */
 export function ModelPicker({
   models,
   rows,
@@ -1600,14 +1942,26 @@ export function ModelPicker({
   codexOnly,
 }: ComposerModelPickerProps) {
   const controller = useComposerController();
+  // Empty catalog rows (still loading) fall back to `models`, as the select did.
+  const catalogRows = rows?.length ? rows : undefined;
+  // Nothing to choose yet: no control, as the select did.
+  if (!catalogRows && !models?.length) return null;
   return (
-    <ModelPickerView
+    <ModelPolicyPicker
       models={models}
-      rows={rows}
-      value={value}
-      onChange={(modelId) => onChange?.(modelId)}
+      rows={catalogRows}
+      // Without a value, show the first model, as the select it replaces did.
+      model={value ?? catalogRows?.find((row) => row.selectable)?.id ?? models?.[0]?.id ?? ""}
+      effort="medium"
+      latencyMode="standard"
+      allowLatencyMode={false}
+      allowModelOptions={false}
+      menuSide="top"
+      onModelChange={(modelId) => onChange?.(modelId)}
+      onEffortChange={keepModelOption}
+      onLatencyModeChange={keepModelOption}
       disabled={controller.disabled}
-      label={label ?? controller.messages.modelLabel}
+      messages={{ label: label ?? controller.messages.modelLabel }}
       className={className}
       codexOnly={codexOnly}
     />
@@ -1620,20 +1974,29 @@ export type ComposerPauseButtonProps = Omit<
 >;
 
 /**
- * Whether Pause is offered: `shown` while this conversation (or work it
- * started, or a pending wake) keeps it working; `reserved` when Pause would be
- * offered but nothing is working, so its room stays in the row (see
- * {@link PauseButtonSlot}); `none` otherwise.
+ * Whether the run control (Stop, or Pause under `runControl="pause"`) is
+ * offered: `shown` while this conversation (or work it started, or a pending
+ * wake) keeps it working; `reserved` when it would be offered but nothing is
+ * working, so its room stays in the row (see {@link PauseButtonSlot}); `none`
+ * otherwise. A host that tracks no workstream control shows Stop only while
+ * `running`.
  */
-function pausePresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
-  if (
-    controller.runControl !== "pause" ||
-    !controller.effectiveControl ||
-    controller.paused ||
-    !controller.hasControl
-  )
+function runControlPresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
+  if (controller.runControl === "none" || controller.paused || !controller.hasControl)
     return "none";
+  if (!controller.effectiveControl) {
+    if (controller.runControl !== "stop") return "none";
+    return controller.running ? "shown" : "none";
+  }
   return controller.workstreamWorking ? "shown" : "reserved";
+}
+
+function pausePresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
+  return controller.runControl === "pause" ? runControlPresence(controller) : "none";
+}
+
+function stopPresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
+  return controller.runControl === "stop" ? runControlPresence(controller) : "none";
 }
 
 /** Pause's box, shared by the button and the room it keeps when hidden. */
@@ -1651,6 +2014,7 @@ const PAUSE_YIELDS_CLASS = "og-composer-pause-yields max-sm:hidden";
  */
 export function PauseButtonSlot() {
   const controller = useComposerController();
+  // Stop lives in Send, so only a separate Pause needs its room kept.
   if (pausePresence(controller) !== "reserved") return null;
   return (
     <span
@@ -1690,7 +2054,7 @@ export const PauseButton = forwardRef<HTMLButtonElement, ComposerPauseButtonProp
           aria-label={ariaLabel ?? controller.messages.pauseAriaLabel}
           className={cn(
             PAUSE_BOX_CLASS,
-            "rounded-og-md border border-og-border",
+            "rounded-full border border-og-border",
             "bg-og-surface-2 text-og-fg-muted transition-colors duration-150",
             "hover:border-og-status-waiting/50 hover:text-og-status-waiting",
             "disabled:opacity-50",
@@ -1716,9 +2080,10 @@ export type ComposerStopButtonProps = Omit<
 >;
 
 /**
- * Stop the running response. Rendered only under `runControl="stop"` while a
- * response runs; stopping pauses this conversation and the next message
- * continues it.
+ * The standalone Stop, for custom composers with their own send control: shown
+ * under `runControl="stop"` while the conversation works. Beside a
+ * {@link SendButton} it renders nothing, since Send turns into Stop while the
+ * conversation works and there is no draft, so a layout never shows two Stops.
  */
 export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>(
   function ComposerStopButton(
@@ -1727,14 +2092,9 @@ export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>
   ) {
     const t = useOpenGeniText();
     const controller = useComposerController();
-    if (
-      controller.runControl !== "stop" ||
-      !controller.running ||
-      !controller.hasControl ||
-      controller.effectiveControl?.state === "paused"
-    )
-      return null;
-    const busy = controller.pausing;
+    const sendPresence = useContext(ComposerSendPresenceContext);
+    if (sendPresence?.sendMounted || stopPresence(controller) !== "shown") return null;
+    const busy = controller.stopping || controller.pausing || controller.resuming;
     const label = ariaLabel ?? controller.messages.stopAriaLabel ?? t("composer.stop");
     const tip = title ?? controller.messages.stopTitle ?? label;
     return (
@@ -1748,8 +2108,9 @@ export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>
           onClick={() => void controller.stop()}
           disabled={busy}
           aria-label={label}
+          aria-keyshortcuts="Escape"
           className={cn(
-            "inline-flex size-8 items-center justify-center rounded-og-md border border-og-border pointer-coarse:size-11",
+            "inline-flex size-8 items-center justify-center rounded-full border border-og-border pointer-coarse:size-11",
             "bg-og-surface-1 text-og-fg transition-colors duration-150",
             "hover:bg-og-surface-2 disabled:opacity-50",
             className,
@@ -1770,9 +2131,17 @@ export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>
 export type ComposerSendButtonProps = Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
   OwnedButtonProps
->;
+> & {
+  /**
+   * Shown in Send's place while there is nothing to send and nothing runs (for
+   * example voice). `null`: for a host whose voice control already sits beside
+   * Send. Either way Send steps aside only while a voice control is on screen
+   * in this composer, so the row never loses its main button.
+   */
+  idleAction?: ReactNode | undefined;
+};
 
-export type ComposerAlternateSendButtonProps = ComposerSendButtonProps;
+export type ComposerAlternateSendButtonProps = Omit<ComposerSendButtonProps, "idleAction">;
 
 /**
  * The other way to send while the agent works, beside Send: Steer when Send
@@ -1828,7 +2197,7 @@ export const AlternateSendButton = forwardRef<HTMLButtonElement, ComposerAlterna
           aria-label={ariaLabel ?? label}
           aria-keyshortcuts="Meta+Enter Control+Enter"
           className={cn(
-            "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-og-md px-2.5 pointer-coarse:h-11 pointer-coarse:px-3.5",
+            "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 pointer-coarse:h-11 pointer-coarse:px-4",
             "border border-og-border bg-og-surface-1 text-og-control font-medium text-og-fg",
             "transition-[background-color,transform,opacity] duration-150 ease-og-spring",
             "hover:bg-og-surface-2 active:scale-95",
@@ -1853,10 +2222,74 @@ export const AlternateSendButton = forwardRef<HTMLButtonElement, ComposerAlterna
 
 export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>(
   function ComposerSendButton(
-    { className, "aria-label": ariaLabel, title, children, ...props },
+    { className, "aria-label": ariaLabel, title, children, idleAction, ...props },
     ref,
   ) {
+    const t = useOpenGeniText();
     const controller = useComposerController();
+    // While Send is on screen it is the Stop control, so a StopButton in the
+    // same composer steps aside. A layout effect registers it before paint.
+    const registerSend = useContext(ComposerSendPresenceContext)?.registerSend;
+    useLayoutEffect(() => registerSend?.(), [registerSend]);
+    // While the conversation works and there is nothing to send, Send is
+    // Stop, in the same place and size (Escape in the chat does the same).
+    // Typing turns it back into Send, which queues as usual.
+    const stopMode =
+      stopPresence(controller) === "shown" &&
+      (controller.submitBlocker === "empty" || controller.stopping);
+    if (stopMode) {
+      const busy = controller.stopping || controller.pausing || controller.resuming;
+      const label = controller.messages.stopAriaLabel ?? t("composer.stop");
+      const tip = controller.messages.stopTitle ?? label;
+      return (
+        <ComposerTip tip={tip}>
+          <button
+            data-analytics-action="stop"
+            data-og-composer-stop=""
+            {...props}
+            ref={mergeRefs(controller.pauseButtonRef, ref)}
+            type="button"
+            onClick={(event) => {
+              // A keyboard press (detail 0) would leave focus on a button that
+              // disables and then turns back into Send; keep it in the box.
+              const fromKeyboard = event.detail === 0;
+              void controller.stop();
+              if (fromKeyboard) controller.focusInput();
+            }}
+            disabled={busy}
+            data-og-tip={tip}
+            aria-label={label}
+            aria-keyshortcuts="Escape"
+            className={cn(
+              "inline-flex size-8 items-center justify-center rounded-full pointer-coarse:size-11",
+              "border border-og-primary-border bg-og-primary text-og-primary-fg",
+              "transition-[background-color,transform,opacity] duration-150 ease-og-spring",
+              "hover:bg-og-primary-hover active:scale-95",
+              "disabled:cursor-not-allowed disabled:opacity-50",
+              className,
+            )}
+          >
+            {busy ? (
+              <LoaderCircleIcon className="size-4 animate-og-spin" />
+            ) : (
+              <SquareIcon className="size-3 fill-current" />
+            )}
+          </button>
+        </ComposerTip>
+      );
+    }
+    // With nothing to send and nothing running, the host's idle action (voice)
+    // takes Send's place: one round primary button, as in a pill composer.
+    // Until voice actually shows (its models load, or none exists here) a
+    // disabled Send keeps the place, so the row never loses its main button.
+    const idleSlot =
+      idleAction !== undefined &&
+      controller.submitBlocker === "empty" &&
+      !controller.working &&
+      !controller.running;
+    // The same single-button mode while it runs: Stop is the one
+    // primary button until there is something to send.
+    if (!idleSlot && idleAction !== undefined && controller.submitBlocker === "empty") return null;
     const tip =
       title ??
       (controller.submitBlocker === "annotations"
@@ -1869,45 +2302,50 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
               ? (controller.messages.steerSendTitle ?? controller.messages.sendTitle)
               : controller.messages.sendTitle);
     return (
-      <ComposerTip tip={tip}>
-        <button
-          data-analytics-action="send"
-          {...props}
-          ref={ref}
-          type="button"
-          onClick={(event) => {
-            // Send is disabled once the draft is sent; keep keyboard and
-            // screen-reader focus in the message box.
-            const hadFocus = event.currentTarget === document.activeElement;
-            void controller.submit("queue").then((sent) => {
-              if (sent && hadFocus) controller.focusInput();
-            });
-          }}
-          disabled={!controller.canSubmit}
-          data-og-tip={tip}
-          aria-label={
-            ariaLabel ??
-            (controller.paused
-              ? controller.messages.sendAndResumeAriaLabel
-              : controller.messages.sendMessageAriaLabel)
-          }
-          className={cn(
-            "inline-flex size-8 items-center justify-center rounded-og-md pointer-coarse:size-11",
-            "border border-og-primary-border bg-og-primary text-og-primary-fg",
-            "transition-[background-color,transform,opacity] duration-150 ease-og-spring",
-            "hover:bg-og-primary-hover active:scale-95",
-            "disabled:cursor-not-allowed disabled:opacity-50",
-            className,
-          )}
-        >
-          {children ??
-            (controller.sending && controller.submittingMode !== "steer" ? (
-              <LoaderCircleIcon className="size-4 animate-og-spin" />
-            ) : (
-              <ArrowUpIcon className="size-4" />
-            ))}
-        </button>
-      </ComposerTip>
+      <>
+        {idleSlot ? idleAction : null}
+        <ComposerTip tip={tip}>
+          <button
+            data-analytics-action="send"
+            {...props}
+            ref={ref}
+            type="button"
+            onClick={(event) => {
+              // Send is disabled once the draft is sent; keep keyboard and
+              // screen-reader focus in the message box.
+              const hadFocus = event.currentTarget === document.activeElement;
+              void controller.submit("queue").then((sent) => {
+                if (sent && hadFocus) controller.focusInput();
+              });
+            }}
+            disabled={!controller.canSubmit}
+            data-og-tip={tip}
+            aria-label={
+              ariaLabel ??
+              (controller.paused
+                ? controller.messages.sendAndResumeAriaLabel
+                : controller.messages.sendMessageAriaLabel)
+            }
+            className={cn(
+              "inline-flex size-8 items-center justify-center rounded-full pointer-coarse:size-11",
+              "border border-og-primary-border bg-og-primary text-og-primary-fg",
+              "transition-[background-color,transform,opacity] duration-150 ease-og-spring",
+              "hover:bg-og-primary-hover active:scale-95",
+              "disabled:cursor-not-allowed disabled:opacity-50",
+              // Voice on screen right before it is the one main button then.
+              idleSlot && "[&:is(.og-realtime-control~*)]:hidden",
+              className,
+            )}
+          >
+            {children ??
+              (controller.sending && controller.submittingMode !== "steer" ? (
+                <LoaderCircleIcon className="size-4 animate-og-spin" />
+              ) : (
+                <ArrowUpIcon className="size-4" />
+              ))}
+          </button>
+        </ComposerTip>
+      </>
     );
   },
 );

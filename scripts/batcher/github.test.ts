@@ -204,6 +204,39 @@ describe("RestGitHub comments", () => {
   });
 });
 
+describe("RestGitHub runs", () => {
+  test("a run carries when GitHub last changed it, and its latest jobs and one attempt are read", async () => {
+    const { gh, requests } = client(({ url }) => {
+      if (url.includes("/jobs")) return { total_count: 0, jobs: [] };
+      if (url.includes("/attempts/1")) return { status: "completed", conclusion: "failure" };
+      return {
+        workflow_runs: [
+          {
+            id: 43,
+            path: ".github/workflows/ci.yml",
+            event: "push",
+            head_branch: "batch/x",
+            head_sha: SHA,
+            status: "queued",
+            conclusion: null,
+            run_attempt: 1,
+            html_url: "https://github.com/owner/repo/actions/runs/43",
+            updated_at: "2026-12-09T16:47:42Z",
+          },
+        ],
+      };
+    });
+    const [run] = await gh.runs("batch/x", SHA);
+    expect(run!.updatedAt).toBe(Date.UTC(2026, 11, 9, 16, 47, 42));
+    expect(await gh.jobCount(43)).toBe(0);
+    expect(await gh.runAttempt(43, 1)).toEqual({ status: "completed", conclusion: "failure" });
+    expect(requests.slice(1).map((r) => r.url.replace(/^.*\/repos\/owner\/repo\//, ""))).toEqual([
+      "actions/runs/43/jobs?filter=latest&per_page=1",
+      "actions/runs/43/attempts/1",
+    ]);
+  });
+});
+
 describe("RestGitHub compare", () => {
   test("compareFiles keeps the merge base when there are too many files to list", async () => {
     const many = Array.from({ length: 300 }, (_, i) => ({ filename: `f${i}` }));

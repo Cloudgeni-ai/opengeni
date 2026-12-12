@@ -92,12 +92,15 @@ async function loadAsset(file: string): Promise<string> {
 // the per-SHA binary baked into THIS image, via the /agent/* routes below — so
 // `curl https://<this-host>/install.sh | sh` installs the exact agent that
 // matches the API it enrolls against, with NO dependency on a public CDN (which a
-// private/air-gapped deploy may not even resolve). When a public base URL is
-// configured we therefore rewrite each script's release-asset AND connection-API
-// default markers to that origin before serving. The user's
-// OPENGENI_INSTALL_BASE_URL / OPENGENI_API_URL overrides still win at run time;
-// only the built-in defaults change. The marker lines are kept shape-stable in
-// agent/install/install.{sh,ps1}.
+// private/air-gapped deploy may not even resolve). We therefore rewrite each
+// served script's release-asset AND connection-API default markers before
+// serving: to the configured public base URL, or without one to the address the
+// request itself reached (see installRequestOrigin). A served script never keeps
+// the managed application as its default, so a deployment that has no
+// OPENGENI_PUBLIC_BASE_URL does not send a machine to the hosted service. The
+// user's OPENGENI_INSTALL_BASE_URL / OPENGENI_API_URL overrides still win at run
+// time; only the built-in defaults change. The marker lines are kept
+// shape-stable in agent/install/install.{sh,ps1}.
 type DefaultRewrite = { from: string; to: string };
 
 const DEFAULT_BASE_REWRITES: Record<string, (base: string) => DefaultRewrite[]> = {
@@ -123,22 +126,54 @@ const DEFAULT_BASE_REWRITES: Record<string, (base: string) => DefaultRewrite[]> 
   ],
 };
 
-// Rewrite a served script's default release-asset and connection-API URLs to this
-// deployment's own public origin. A no-op when no public base URL is configured,
-// when the URL is not absolute http(s), or when either marker is absent (script
-// drift — fail safe to serving it verbatim rather than splitting the two origins).
-function rewriteDefaultBaseUrl(
-  file: string,
-  body: string,
-  publicBaseUrl: string | undefined,
-): string {
-  if (!publicBaseUrl || !/^https?:\/\//.test(publicBaseUrl)) {
-    return body;
+// A `hostname[:port]` made only of characters that are inert inside the
+// double-quoted sh string and the single-quoted PowerShell string the markers
+// use. The WHATWG URL parser accepts `$`, quotes and backticks in a host, so the
+// request's host is checked against this before it is written into a script.
+// One trailing root dot is kept: `example.test.` is a valid absolute DNS name.
+const SCRIPT_SAFE_HOST =
+  /^(?:[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?\.?|\[[0-9a-f:.]{2,45}\])(?::[0-9]{1,5})?$/u;
+
+function firstHeaderValue(value: string | null): string | undefined {
+  return value?.split(",")[0]?.trim().toLowerCase() || undefined;
+}
+
+/**
+ * The origin a request for an install script reached this deployment at, for a
+ * deployment with no OPENGENI_PUBLIC_BASE_URL: the machine fetched the script
+ * from this address, so the same address serves its agent and its enrollment.
+ * A TLS-terminating proxy's `X-Forwarded-Proto` and `X-Forwarded-Host` are
+ * used when present, as the request URL then names the internal hop; a
+ * forwarded host that is not a plain `hostname[:port]` is ignored. Returns
+ * null when the request's own host is not one either.
+ *
+ * The result depends on request headers a shared cache does not key on, so the
+ * caller must not let the response be stored.
+ */
+export function installRequestOrigin(request: Request): string | null {
+  let url: URL;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return null;
   }
-  const base = publicBaseUrl.replace(/\/+$/, "");
-  const rules = DEFAULT_BASE_REWRITES[file]?.(base);
+  const forwardedHost = firstHeaderValue(request.headers.get("x-forwarded-host"));
+  const host =
+    forwardedHost && SCRIPT_SAFE_HOST.test(forwardedHost) ? forwardedHost : url.host.toLowerCase();
+  if (!SCRIPT_SAFE_HOST.test(host)) return null;
+  const forwardedProto = firstHeaderValue(request.headers.get("x-forwarded-proto"));
+  const https = forwardedProto ? forwardedProto === "https" : url.protocol === "https:";
+  return `${https ? "https" : "http"}://${host}`;
+}
+
+// Rewrite a served script's default release-asset and connection-API URLs to
+// `base`. Returns null when the script has no markers (uninstall.sh, the public
+// key) or either marker is absent (script drift — the caller serves it verbatim
+// rather than splitting the two origins).
+function rewriteDefaultBaseUrl(file: string, body: string, base: string): string | null {
+  const rules = DEFAULT_BASE_REWRITES[file]?.(base.replace(/\/+$/, ""));
   if (!rules || rules.some((rule) => !body.includes(rule.from))) {
-    return body;
+    return null;
   }
   return rules.reduce((rewritten, rule) => rewritten.replace(rule.from, rule.to), body);
 }
@@ -231,17 +266,34 @@ export function registerInstallRoutes(app: Hono, deps: ApiRouteDeps): void {
   const stableVersion = async (): Promise<string | null> =>
     (await releases.resolve("stable")) ?? stableAgentVersion(deps.settings);
 
+  const configuredBase =
+    deps.settings.publicBaseUrl && /^https?:\/\//.test(deps.settings.publicBaseUrl)
+      ? deps.settings.publicBaseUrl
+      : null;
+
   for (const [path, { file, contentType }] of Object.entries(TEXT_ASSETS)) {
     app.get(path, async (c) => {
+      const committed = await loadAsset(file);
       // Serve the committed body, but rewrite the install scripts' default
       // asset base URL to THIS deployment's origin so the agent is pulled from
       // the same control plane it enrolls against (see rewriteDefaultBaseUrl).
-      const body = rewriteDefaultBaseUrl(file, await loadAsset(file), deps.settings.publicBaseUrl);
-      return c.text(body, 200, {
+      const hasDefaults = file in DEFAULT_BASE_REWRITES;
+      const base = hasDefaults ? (configuredBase ?? installRequestOrigin(c.req.raw)) : null;
+      if (hasDefaults && !base) {
+        // Never fall back to the committed default: it names the hosted service.
+        throw new HTTPException(400, {
+          message:
+            "This deployment has no OPENGENI_PUBLIC_BASE_URL and the request's host is not a plain hostname, so the installer cannot be pointed at this deployment. Set OPENGENI_PUBLIC_BASE_URL to the address machines reach it at.",
+        });
+      }
+      const rewritten = base ? rewriteDefaultBaseUrl(file, committed, base) : null;
+      return c.text(rewritten ?? committed, 200, {
         "content-type": contentType,
         // Short cache: the edge serves the latest committed copy; new installs
         // should pick up script fixes promptly, but a brief cache absorbs bursts.
-        "cache-control": "public, max-age=300",
+        // A script addressed from the request itself is never stored: a shared
+        // cache does not key on the forwarded headers it was built from.
+        "cache-control": rewritten !== null && !configuredBase ? "no-store" : "public, max-age=300",
       });
     });
   }

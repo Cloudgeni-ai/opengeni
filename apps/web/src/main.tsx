@@ -35,12 +35,14 @@ import { retainIdentityLinkContinuation } from "./lib/identity-link-continuation
 import { setAnalyticsConsentDecisionSender } from "@opengeni/react/app/lib/analytics-consent";
 import { recordErrorToasts } from "@opengeni/react/app/lib/recent-errors";
 import { installFeedbackTrail } from "@opengeni/react/app/lib/feedback-trail";
+import { holdDuringPageWarmup } from "@opengeni/react/app/lib/warm-pages";
 import { reportCaughtExceptionToAnalytics } from "./lib/caught-exception-analytics";
 import { ANALYTICS_CONSENT_PATH } from "@opengeni/contracts/analytics-consent-report";
 import {
   availableSessionStorage,
   currentViteBuildId,
   installVitePreloadRecovery,
+  installWarmupPreloadErrorFilter,
 } from "./lib/vite-preload-recovery";
 import { SimplifiedInterfaceChrome } from "./components/simplified-interface-chrome";
 import "./styles.css";
@@ -81,6 +83,8 @@ if (reportClientSignals) {
 installGlobalClientErrorReporting({ target: window, routePattern: appRoutePattern });
 // Content-free count of analytics banner answers; see lib/analytics-consent.ts.
 setAnalyticsConsentDecisionSender(beaconSender(`${apiBaseUrl}${ANALYTICS_CONSENT_PATH}`));
+// A failed idle page warm-up is not the person's request: no report, no reload.
+installWarmupPreloadErrorFilter({ target: window, hold: holdDuringPageWarmup });
 // Before the recovery listener, so the report is sent before a reload starts.
 installVitePreloadErrorReporting({ target: window, routePattern: appDestinationRoutePattern });
 const preloadRecoveryStorage = availableSessionStorage(window);

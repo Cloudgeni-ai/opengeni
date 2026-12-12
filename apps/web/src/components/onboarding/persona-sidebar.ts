@@ -1,5 +1,5 @@
 /**
- * First run: the answer to "What do you do?" fills the person's OWN sidebar
+ * First run: the answer to "How will you use Opengeni?" fills the person's OWN sidebar
  * once (docs/sidebar-layout.md, personal changes) with its preset's
  * suggestions (./presets, one file per answer). Never the workspace default:
  * everyone else's sidebar is unchanged, and the person can edit or reset
@@ -29,7 +29,7 @@ type SidebarClient = {
   ): Promise<SidebarLayoutResponse>;
 };
 
-/** The preset for each answer: "cloud" is Software engineer, "everyday" Not an engineer. */
+/** The preset for each answer: "cloud" is For engineering, "everyday" For everything else. */
 export const PERSONA_PRESETS: Record<"cloud" | "everyday", PersonaPreset> = {
   cloud: SOFTWARE_ENGINEER_PRESET,
   everyday: NOT_AN_ENGINEER_PRESET,

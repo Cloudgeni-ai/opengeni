@@ -44,6 +44,23 @@ const test = quarantineTest(bunTest, import.meta.path);
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const ownerHeaders = { "x-opengeni-subject": "sessionpin-owner" };
+
+/**
+ * Pause a chat as its owner. The composer has no Pause button (Stop is the
+ * send button and cancels); Pause stays an API and header action, and a paused
+ * chat's composer still offers Resume.
+ */
+async function pauseWorkstream(apiBaseUrl: string, workspaceId: string, sessionId: string) {
+  const response = await fetch(
+    `${apiBaseUrl}/v1/workspaces/${workspaceId}/sessions/${sessionId}/control`,
+    {
+      method: "POST",
+      headers: { ...ownerHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ action: "pause", clientEventId: crypto.randomUUID() }),
+    },
+  );
+  if (!response.ok) throw new Error(`Pause failed: ${response.status} ${await response.text()}`);
+}
 const otherMemberHeaders = { "x-opengeni-subject": "sessionpin-other-member" };
 const ACKNOWLEDGEMENT_TIMEOUT_MS = 30_000;
 const workflowClient: SessionWorkflowClient = {
@@ -663,6 +680,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       viewport: { width: 1280, height: 900 },
       extraHTTPHeaders: ownerHeaders,
     });
+    // Idle page warming, which would fetch Agents and Capabilities and their
+    // settings rows ahead of time, is off in `configuredContext`, so this
+    // checks only what a page load itself fetches.
     const page = await context.newPage();
     const errors: string[] = [];
     const managementRequests: string[] = [];
@@ -3580,15 +3600,14 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       );
       await queueChip.getByText("2 queued", { exact: true }).waitFor();
 
-      // Pause's mutation receipt updates the toolbar before the independent
-      // queue read necessarily catches up. Hold that old read deliberately:
-      // Steer must reject its stale control fence, not silently resume Pause.
+      // Hold an old queue read deliberately while the chat is paused, so the
+      // page still carries the pre-pause control fence: Steer must reject that
+      // stale fence, not silently resume Pause.
       const queueUrl = `${apiBaseUrl}/v1/workspaces/${workspaceId}/sessions/${manager.id}/queue`;
       const staleQueue = await (await desktopPage.request.get(queueUrl)).json();
       expect(staleQueue.effectiveControl.state).toBe("active");
       await desktopPage.route(queueUrl, (route) => route.fulfill({ json: staleQueue }));
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).click();
-      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
+      await pauseWorkstream(apiBaseUrl, workspaceId, manager.id);
       const staleSteerResponsePromise = desktopPage.waitForResponse(
         (response) => response.request().method() === "POST" && response.url().endsWith("/steer"),
       );
@@ -3639,7 +3658,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         status: 200,
         receipt: { snapshot: { effectiveControl: { state: "active" } } },
       });
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).waitFor();
+      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor({
+        state: "detached",
+      });
       try {
         await timeline
           .getByText("A second prompt queued from the composer (edited)", { exact: true })
@@ -3697,8 +3718,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       // header breadcrumb remains bounded and exposes every ancestor: the
       // earlier ones share one explicit menu, and the parent stays a visible
       // link even with the paused control and a long title on the same row.
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).click();
-      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
+      await pauseWorkstream(apiBaseUrl, workspaceId, manager.id);
       const deepChildUrl = `${webBaseUrl}/workspaces/${workspaceId}/sessions/${deepChild.id}`;
       await desktopPage.goto(deepChildUrl);
       const ancestry = desktopPage.getByRole("navigation", {
@@ -3710,10 +3730,10 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       expect(await parentLink.count()).toBe(1);
       const parentBox = await parentLink.boundingBox();
       expect(parentBox?.width ?? 0).toBeGreaterThanOrEqual(40);
+      // The calm header shows no state: the composer says who paused it.
       await desktopPage
-        .getByRole("button", {
-          name: /^Paused by .*\. Open workstream controls$/,
-        })
+        .getByRole("button", { name: /^Paused by \S/ })
+        .first()
         .waitFor();
       await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
       await expectContainedInViewport(ancestry, 1280);
@@ -3737,7 +3757,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await desktopPage.goto(managerUrl);
       await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
       await desktopPage.getByRole("button", { name: "Resume this workstream" }).click();
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).waitFor();
+      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor({
+        state: "detached",
+      });
       // The session record and lineage tree are independent reads. Navigation
       // must not require one to block the other, so await both independently
       // owned chips before asserting the settled control stack.
@@ -3911,6 +3933,93 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         );
       }
     }
+    expect(browserPageErrors.get(context)).toEqual([]);
+    await context.close();
+  }, 90_000);
+
+  test("a subscription agent chat keeps every header control tappable at 320px", async () => {
+    const context = await configuredContext(browser, {
+      viewport: { width: 320, height: 740 },
+      hasTouch: true,
+      isMobile: true,
+      extraHTTPHeaders: ownerHeaders,
+    });
+    // An account list that can't be read still offers the account picker,
+    // so the top right holds a real 44px control, as it does for a person
+    // with subscription accounts.
+    await context.route(/\/codex-accounts(\?.*)?$/, (route) =>
+      route.fulfill({ status: 503, json: { message: "unavailable" } }),
+    );
+    const page = await context.newPage();
+    await page.goto(webBaseUrl);
+    const workspaceId = await workspaceFromPage(page, null);
+    const agent = await page.evaluate(
+      async ({ apiUrl, ws }) => {
+        const response = await fetch(`${apiUrl}/v1/workspaces/${ws}/agents`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "Release manager" }),
+        });
+        if (!response.ok) throw new Error(`agent create failed: ${response.status}`);
+        return (await response.json()) as { id?: string; agent?: { id: string } };
+      },
+      { apiUrl: apiBaseUrl, ws: workspaceId },
+    );
+    const agentId = agent.id ?? agent.agent!.id;
+    const target = await createSessionThroughApi(
+      page,
+      apiBaseUrl,
+      workspaceId,
+      `Subscription agent chat ${"long title ".repeat(8)}`.slice(0, 120),
+      { agentId },
+    );
+    // The harness catalog lists no subscription models: move the chat to a
+    // ChatGPT subscription model in place.
+    await shared.admin`update sessions set model = 'codex/gpt-5.6-sol' where id = ${target.id}`;
+    await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/sessions/${target.id}`);
+    const header = page.locator("header", {
+      has: page.getByRole("button", { name: "More session actions" }),
+    });
+    const account = header.locator("[data-session-header-account] button");
+    await account.waitFor();
+    const expectWholeTargets = async (agentControl: ReturnType<Page["getByRole"]>) => {
+      for (const width of [320, 375]) {
+        await page.setViewportSize({ width, height: 740 });
+        await expectNoPageOverflow(page);
+        for (const control of [
+          header.locator("[data-session-visibility]"),
+          agentControl,
+          account,
+          header.getByRole("button", { name: /^(Open|Hide) workspace$/ }),
+          header.getByRole("button", { name: "More session actions" }),
+        ]) {
+          // Its whole 44px target is its own: nothing beside it covers any side.
+          const box = await control.boundingBox();
+          expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+          await expectTouchTarget(control as ReturnType<Page["getByRole"]>);
+          const own = await control.evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            const y = rect.top + rect.height / 2;
+            return [rect.left + 2, rect.left + rect.width / 2, rect.right - 2].every((x) => {
+              const hit = document.elementFromPoint(x, y);
+              return hit !== null && element.contains(hit);
+            });
+          });
+          expect(own).toBe(true);
+        }
+      }
+    };
+    await expectWholeTargets(header.getByRole("link", { name: "Open Release manager" }));
+    // An agent that can't be read keeps its place, and its target, too.
+    await context.route(new RegExp(`/agents/${agentId}(\\?.*)?$`), (route) =>
+      route.fulfill({ status: 404, json: { message: "not found" } }),
+    );
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.reload();
+    await account.waitFor();
+    const unavailable = header.locator("[data-session-agent-unavailable]");
+    await unavailable.waitFor();
+    await expectWholeTargets(unavailable as unknown as ReturnType<Page["getByRole"]>);
     expect(browserPageErrors.get(context)).toEqual([]);
     await context.close();
   }, 90_000);
@@ -4459,6 +4568,16 @@ async function configuredContext(
   context.on("page", (page) => {
     page.on("pageerror", (error) => pageErrors.push(String(error)));
   });
+  // These cases don't cover idle page warming (session-lazy-panels does in a
+  // production build). Left on, every new browser here fetches and compiles
+  // about ten pages' code once idle, which slows each case on a shared runner.
+  // A browser asking to save data skips warming.
+  await context.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, "connection", {
+      configurable: true,
+      get: () => ({ saveData: true }),
+    });
+  });
   await context.addInitScript(() => {
     const windowWithReactProbe = window as Window & {
       __opengeniReactCommitCount?: number;
@@ -4587,6 +4706,7 @@ async function createSessionThroughApi(
   initialMessage: string,
   options: {
     channelId?: string;
+    agentId?: string;
     goal?: {
       text: string;
       successCriteria?: string;

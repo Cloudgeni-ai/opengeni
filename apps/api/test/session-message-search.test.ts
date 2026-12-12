@@ -171,7 +171,13 @@ test("HTTP newest-first order starts at the latest message and binds its cursor"
   const first = SessionMessageSearchResponse.parse((await read(query)).body);
   const { order: _order, ...oldest } = query;
   expect((await read({ ...oldest, cursor: first.nextCursor! })).status).toBe(400);
-  expect((await read({ query: "twice", groupBy: "session", order: "newest" })).status).toBe(400);
+  // Workspace grouping accepts newest first and returns the chat's newest hit.
+  const grouped = await read({ query: "twice", groupBy: "session", order: "newest" });
+  expect(grouped.status).toBe(200);
+  const groupedPage = SessionMessageSearchResponse.parse(grouped.body);
+  expect(groupedPage.matches.map((match) => [match.sessionId, match.sequence])).toEqual([
+    [f.session.id, 4],
+  ]);
 }, 180_000);
 
 test("HTTP cancelled searches return an empty client-closed response, not a server error", async () => {

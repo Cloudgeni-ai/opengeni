@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::protocol::{ImageId, SandboxConfig};
 
 /// A sandbox shape: what a memory image fixes, and the image its disk
-/// started as.
+/// started as. A restore keeps the devices its image was saved with, so
+/// the shape fixes its disk's flush behaviour too: a scratch sandbox
+/// restores only from a template booted with a scratch disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shape {
@@ -19,16 +21,22 @@ pub struct Shape {
     /// The image (ADR 19); `None` for the host's base image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageId>,
+    /// Its disk offers the guest no flush (ADR 48); see
+    /// [`SandboxConfig::scratch_disk`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scratch_disk: bool,
 }
 
 impl Shape {
-    /// `vcpus` processors and `memory_mib` of memory, from the base image.
+    /// `vcpus` processors and `memory_mib` of memory, from the base image,
+    /// on a disk that passes its guest's flushes on.
     #[must_use]
     pub const fn new(vcpus: u8, memory_mib: u32) -> Self {
         Self {
             vcpus,
             memory_mib,
             image: None,
+            scratch_disk: false,
         }
     }
 
@@ -39,6 +47,7 @@ impl Shape {
             vcpus: config.vcpus,
             memory_mib: config.memory_mib,
             image: config.image,
+            scratch_disk: config.scratch_disk,
         }
     }
 
@@ -82,21 +91,31 @@ impl Shape {
 impl fmt::Display for Shape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}x{}", self.vcpus, self.memory_mib)?;
-        match self.image {
-            Some(image) => write!(f, "@{image}"),
-            None => Ok(()),
+        if let Some(image) = self.image {
+            write!(f, "@{image}")?;
         }
+        if self.scratch_disk {
+            f.write_str(SCRATCH)?;
+        }
+        Ok(())
     }
 }
+
+/// The suffix of a shape whose disk is scratch.
+const SCRATCH: &str = "+scratch";
 
 impl FromStr for Shape {
     type Err = String;
 
-    /// Parses `VCPUSxMEMORY_MIB[@IMAGE]`, such as `2x1024`.
+    /// Parses `VCPUSxMEMORY_MIB[@IMAGE][+scratch]`, such as `2x1024`.
     fn from_str(text: &str) -> Result<Self, String> {
-        let (size, image) = match text.split_once('@') {
+        let (rest, scratch_disk) = match text.strip_suffix(SCRATCH) {
+            Some(rest) => (rest, true),
+            None => (text, false),
+        };
+        let (size, image) = match rest.split_once('@') {
             Some((size, image)) => (size, Some(image.parse::<ImageId>()?)),
-            None => (text, None),
+            None => (rest, None),
         };
         let (vcpus, memory) = size
             .split_once('x')
@@ -109,6 +128,7 @@ impl FromStr for Shape {
                 .parse()
                 .map_err(|error| format!("memory in {text:?}: {error}"))?,
             image,
+            scratch_disk,
         };
         SandboxConfig::new(
             shape.vcpus,

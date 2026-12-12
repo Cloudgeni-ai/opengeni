@@ -52,6 +52,8 @@ old one; old records stay as history.
 | 45 | [The leader removes a spare host, keeping programs](0045-the-leader-removes-a-spare-host-keeping-programs.md) | Accepted |
 | 46 | [A full host tells a request it cannot wake](0046-a-full-host-tells-a-request-it-cannot-wake.md) | Accepted |
 | 47 | [A sandbox's disk passes its guest's flushes on](0047-a-sandboxs-disk-passes-its-guests-flushes-on.md) | Accepted |
+| 48 | [A scratch sandbox's disk takes no flushes](0048-a-scratch-sandboxs-disk-takes-no-flushes.md) | Accepted |
+| 49 | [A disk grows where its sandbox runs](0049-a-disk-grows-where-its-sandbox-runs.md) | Accepted |
 
 ## Format
 

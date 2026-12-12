@@ -1,6 +1,27 @@
-import type { AccessGrant } from "@opengeni/contracts";
+import { ATTACHED_BROWSER_UNAVAILABLE_CODE, type AccessGrant } from "@opengeni/contracts";
 import { requireLiveAgentAttemptAuthorization, type ApiRouteDeps } from "@opengeni/core";
 import type { AttachedBrowserViewer } from "@opengeni/db";
+import { ApiHttpError } from "./http/api-error";
+
+/**
+ * The refusal for a person's own Chrome that can't be reached now: the
+ * profile is disconnected, or the computer it is on is offline. The person
+ * fixes it themselves (opening Chrome, turning the computer and its agent
+ * back on, or reconnecting the browser extension), so it carries the code
+ * that puts the Chrome setup card in an agent's chat.
+ */
+export function attachedBrowserUnavailableError(
+  reason: "disconnected" | "machine_unavailable",
+): ApiHttpError {
+  return new ApiHttpError(409, {
+    code: ATTACHED_BROWSER_UNAVAILABLE_CODE,
+    message:
+      reason === "disconnected"
+        ? "This Chrome profile isn't connected now: Chrome or its browser extension isn't running on its computer, or the computer is offline. The person reconnects it on that computer."
+        : "The computer this Chrome profile is on isn't connected now. The person reconnects it on that computer.",
+    retryable: false,
+  });
+}
 
 /**
  * The person whose machine access decides which attached browsers a caller

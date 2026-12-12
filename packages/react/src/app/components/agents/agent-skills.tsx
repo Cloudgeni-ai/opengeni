@@ -12,6 +12,7 @@ import { DetailSection } from "../../../ui/detail-sheet";
 import { SelectMenu } from "../../../ui/select-menu";
 import { SettingRow } from "../../../ui/setting-row";
 import { useAppContext } from "../../app-context";
+import { useAgentSave } from "./agent-save-queue";
 import { useNavigate } from "../../lib/navigation";
 import { skillDisplayName, skillShortDescription } from "../../lib/skill-names";
 
@@ -112,6 +113,7 @@ export function AgentSkills({
   onError: (error: unknown) => void;
 }) {
   const { client } = useAppContext();
+  const saveAgent = useAgentSave(agent, workspaceId);
   const navigate = useNavigate();
   const [catalog, setCatalog] = useState<SkillSummary[] | null>(null);
   const [saving, setSaving] = useState(false);
@@ -126,12 +128,11 @@ export function AgentSkills({
       live = false;
     };
   }, [client, workspaceId]);
-  const save = async (skills: AgentSkillRef[]) => {
+  // An edit of the newest saved list, made when the save runs.
+  const save = async (edit: (skills: AgentSkillRef[]) => AgentSkillRef[]) => {
     setSaving(true);
     try {
-      onSaved(
-        await client.updateAgent(workspaceId, agent.id, { expectedVersion: agent.version, skills }),
-      );
+      onSaved(await saveAgent((current) => ({ skills: edit(current.skills) })));
     } catch (error) {
       onError(error);
     } finally {
@@ -204,7 +205,7 @@ export function AgentSkills({
                   aria-label={`Remove ${choice.name}`}
                   disabled={saving}
                   onClick={() =>
-                    void save(agent.skills.filter((entry) => entry.name !== choice.ref))
+                    void save((skills) => skills.filter((entry) => entry.name !== choice.ref))
                   }
                 >
                   <XIcon />
@@ -232,7 +233,11 @@ export function AgentSkills({
             emptyMessage="No other Skills in this workspace."
             options={options}
             onValueChange={(name) => {
-              if (name) void save([...agent.skills, { name }]);
+              if (name) {
+                void save((skills) =>
+                  skills.some((entry) => entry.name === name) ? skills : [...skills, { name }],
+                );
+              }
             }}
           />
         </div>

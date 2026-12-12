@@ -18,6 +18,7 @@ import {
   canEmulateJurisdiction,
   primarySiteDbNamespace,
   siteDbStub,
+  SITE_DB_LEGACY_ERASE_HEADER,
   SITE_DB_LOCATION_HEADER,
   SITE_DB_RELOCATION_ERROR_HEADER,
   SITE_DB_ROLE_HEADER,
@@ -187,7 +188,11 @@ export async function handleSiteDbInternal(
   const headers = applySecurityHeaders(new Headers(), security);
   headers.set("Content-Type", "application/json; charset=utf-8");
   headers.set("Cache-Control", "no-store");
-  for (const name of [SITE_DB_LOCATION_HEADER, SITE_DB_RELOCATION_ERROR_HEADER]) {
+  for (const name of [
+    SITE_DB_LOCATION_HEADER,
+    SITE_DB_RELOCATION_ERROR_HEADER,
+    SITE_DB_LEGACY_ERASE_HEADER,
+  ]) {
     const value = response.headers.get(name);
     if (value) headers.set(name, value);
   }

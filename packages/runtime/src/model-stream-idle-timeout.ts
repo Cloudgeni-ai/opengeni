@@ -5,16 +5,15 @@ import {
   parseModelRequestTransport,
   markModelSocketFailure,
 } from "@opengeni/network/responses-websocket";
-import { SseProgressScanner } from "@opengeni/network/stream-progress";
+import { SseProgressScanner, type StreamTimeoutEvidence } from "@opengeni/network/stream-progress";
 
 export const MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE = "opengeni_model_stream_idle_timeout";
 
 /**
  * `bytes`: the provider delivered no response bytes for the window.
- * `progress`: bytes arrived, but only keepalive/heartbeat traffic (SSE
- * comments, `ping`/`keepalive` events, repeated `response.in_progress`) and no
- * model-progress event for the window - a wedged generation behind a live
- * connection.
+ * `progress`: bytes arrived, but no event carrying model output for the window
+ * (only SSE comments, keepalive, status, structural or unknown events) - a
+ * wedged generation behind a live connection.
  */
 export type ModelStreamIdleTimeoutKind = "bytes" | "progress";
 
@@ -27,6 +26,11 @@ export type ModelStreamIdleTimeoutKind = "bytes" | "progress";
 export class ModelStreamIdleTimeoutError extends Error {
   readonly code = MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE;
   readonly type = MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE;
+  /**
+   * Record-only evidence of what the stream sent before it stalled; the time
+   * since progress counts only time the consumer spent waiting.
+   */
+  streamEvidence?: StreamTimeoutEvidence;
 
   constructor(
     readonly provider: string,
@@ -48,6 +52,7 @@ export type ModelStreamIdleTimeoutInfo = {
   kind: ModelStreamIdleTimeoutKind | null;
   idleTimeoutMs: number | null;
   bytesObserved: number | null;
+  streamEvidence?: StreamTimeoutEvidence;
   message: string;
 };
 
@@ -70,6 +75,9 @@ export function classifyModelStreamIdleTimeoutError(
         kind: value.kind === "bytes" || value.kind === "progress" ? value.kind : null,
         idleTimeoutMs: typeof value.idleTimeoutMs === "number" ? value.idleTimeoutMs : null,
         bytesObserved: typeof value.bytesObserved === "number" ? value.bytesObserved : null,
+        ...(value.streamEvidence && typeof value.streamEvidence === "object"
+          ? { streamEvidence: value.streamEvidence as StreamTimeoutEvidence }
+          : {}),
         message: typeof value.message === "string" ? value.message : "Model stream idle timeout",
       };
     }
@@ -81,7 +89,7 @@ export function classifyModelStreamIdleTimeoutError(
 export type ModelStreamIdlePolicy = {
   /** Maximum wait for the next response byte. */
   idleTimeoutMs: number;
-  /** Maximum wait across keepalive-only traffic for the next model-progress event. */
+  /** Maximum wait across events without model output for the next one that has it. */
   progressTimeoutMs: number;
 };
 
@@ -107,21 +115,24 @@ function withBodyIdleTimeout(
           progressRemainingMs < policy.idleTimeoutMs ? "progress" : "bytes";
         const deadlineMs = kind === "progress" ? progressRemainingMs : policy.idleTimeoutMs;
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const idle = new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(
-            () =>
-              reject(
-                new ModelStreamIdleTimeoutError(
-                  provider,
-                  kind,
-                  kind === "progress" ? policy.progressTimeoutMs : policy.idleTimeoutMs,
-                  bytesObserved,
-                ),
-              ),
-            deadlineMs,
-          );
-        });
         const startedAt = performance.now();
+        const idle = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            const error = new ModelStreamIdleTimeoutError(
+              provider,
+              kind,
+              kind === "progress" ? policy.progressTimeoutMs : policy.idleTimeoutMs,
+              bytesObserved,
+            );
+            error.streamEvidence = {
+              ...scanner.evidence(),
+              msSinceProgress: Math.round(
+                waitedWithoutProgressMs + (performance.now() - startedAt),
+              ),
+            };
+            reject(error);
+          }, deadlineMs);
+        });
         const read = reader.read();
         // The read may settle after an idle timeout; never leave it unhandled.
         read.catch(() => undefined);

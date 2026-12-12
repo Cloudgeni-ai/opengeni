@@ -318,7 +318,9 @@ function OrgCodexResets({
 }) {
   const { client, organizationId } = codex;
   const query = useOrganizationCodexOverview(client, organizationId, account);
-  const overview = query.data ?? undefined;
+  // Reset details come only from the live read; the saved reading carries a
+  // count at most, so the section waits for the live read.
+  const overview = query.live ?? undefined;
   const afterRedemption = useCallback(async () => {
     await invalidateSharedQueries(client, ["model-settings"]);
     onRedeemed();
@@ -334,7 +336,7 @@ function OrgCodexResets({
           label={
             query.error ? (
               "Couldn't check usage limit resets."
-            ) : query.loading ? (
+            ) : query.loading || query.fetching ? (
               <ModelSettingsPlaceholder />
             ) : (
               "Sign in to check usage limit resets."

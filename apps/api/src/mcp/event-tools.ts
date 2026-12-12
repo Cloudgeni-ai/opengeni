@@ -48,7 +48,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import * as z4 from "zod/v4";
 import { githubAppWebhookPort } from "../github-access";
-import { ToolArgumentError } from "./tool-argument-error";
+import { ToolArgumentError } from "./tool-refusal";
 
 type JsonResult = (value: unknown) => { content: Array<{ type: "text"; text: string }> };
 
@@ -451,7 +451,7 @@ export function registerEventTools(
     "event_sources_create_webhook",
     {
       description:
-        "Add a webhook source so another app's webhooks can start automations. Pass preset for Linear, Sentry or Tailscale, or a format written from the app's webhook docs as the event-triggers Skill explains. Pass signingSecret as a saved secret's reference; without it the source refuses deliveries until event_sources_update sets one. Give the app the returned registerUrl, then check its deliveries with event_sources_list and the sourceId.",
+        "Add a webhook source so another app's webhooks can start automations. Pass preset for Linear, Sentry, Tailscale or Azure Monitor (azure-monitor), or a format written from the app's webhook docs as the event-triggers Skill explains. Pass signingSecret as a saved secret's reference; without it the source refuses deliveries until event_sources_update sets one. Give the app the returned registerUrl, then check its deliveries with event_sources_list and the sourceId.",
       inputSchema: {
         name: EventSourceName,
         preset: z4

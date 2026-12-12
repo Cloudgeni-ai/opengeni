@@ -201,3 +201,52 @@ test("a deployment's price is versioned: a repeat is a no-op and a stale edit co
         ${crypto.randomUUID()}, ${"a".repeat(64)}, ${actor.actorSubjectId})`,
   ).rejects.toThrow("organization_model_provider_custom_models_list_price_chk");
 });
+
+test("an Azure deployment's price keeps its deployment type, and only Azure has one", async () => {
+  if (!available) return;
+  const created = await createOrganizationModelProviderCustomModel(client.db, {
+    ...actor,
+    providerKind: "azure_openai",
+    upstreamModelId: `zoned-${crypto.randomUUID().slice(0, 8)}`,
+    operationId: crypto.randomUUID(),
+    listPrice: { basis: "model", modelId: "gpt-6-astra" },
+  });
+  expect(created).toMatchObject({ listPricingAzureDeployment: null });
+  const zoned = await setOrganizationModelProviderCustomModelListPrice(client.db, {
+    ...actor,
+    providerKind: "azure_openai",
+    customModelId: created.id,
+    expectedVersion: created.version,
+    price: { basis: "model", modelId: "gpt-6-astra", azureDeployment: "data_zone_eu" },
+  });
+  expect(zoned).toMatchObject({
+    listPricingModelId: "gpt-6-astra",
+    listPricingAzureDeployment: "data_zone_eu",
+    version: created.version + 1,
+  });
+  const listed = await listOrganizationModelProviderCustomModels(client.db, {
+    ...actor,
+    providerKind: "azure_openai",
+  });
+  expect(listed.find((model) => model.id === created.id)).toMatchObject({
+    listPricingAzureDeployment: "data_zone_eu",
+  });
+  // Back to the declared default: the type is cleared with the change.
+  const plain = await setOrganizationModelProviderCustomModelListPrice(client.db, {
+    ...actor,
+    providerKind: "azure_openai",
+    customModelId: created.id,
+    expectedVersion: zoned.version,
+    price: { basis: "model", modelId: "gpt-6-astra" },
+  });
+  expect(plain).toMatchObject({ listPricingAzureDeployment: null, version: zoned.version + 1 });
+  await expect(
+    shared!.admin`
+      insert into organization_model_provider_custom_models
+        (account_id, provider_kind, upstream_model_id, price_basis_model_id,
+         price_basis_azure_deployment, create_operation_id, create_request_hash,
+         created_by_subject_id)
+      values (${actor.organizationId}, 'openai', 'gpt-zoned', 'gpt-6-astra', 'data_zone_us',
+        ${crypto.randomUUID()}, ${"a".repeat(64)}, ${actor.actorSubjectId})`,
+  ).rejects.toThrow("organization_model_provider_custom_models_azure_deployment_chk");
+});

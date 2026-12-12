@@ -2,11 +2,38 @@ import {
   NativeKeyboardFrameProvider,
   type NativeKeyboardFrame,
 } from "@opengeni/react-native/timeline";
-import { useMemo, type ReactNode } from "react";
-import { Platform } from "react-native";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Keyboard, Platform } from "react-native";
 import { KeyboardProvider, useKeyboardHandler } from "react-native-keyboard-controller";
 import { useSharedValue } from "react-native-reanimated";
 import { keyboardFrameHandler } from "@/keyboard-frame-handler";
+
+/**
+ * Whether a keyboard at least `minHeight` tall is up. iOS hears it as it
+ * starts to rise (Will), Android once it is shown (Did, the only events it
+ * sends). A shorter one, such as a hardware keyboard's suggestion strip,
+ * counts as down.
+ */
+export function useKeyboardShown(minHeight = 0): boolean {
+  const [shown, setShown] = useState(
+    () => Keyboard.isVisible() && (Keyboard.metrics()?.height ?? 0) >= minHeight,
+  );
+  useEffect(() => {
+    const ios = Platform.OS === "ios";
+    setShown(Keyboard.isVisible() && (Keyboard.metrics()?.height ?? 0) >= minHeight);
+    const show = Keyboard.addListener(ios ? "keyboardWillShow" : "keyboardDidShow", (event) =>
+      setShown(event.endCoordinates.height >= minHeight),
+    );
+    const hide = Keyboard.addListener(ios ? "keyboardWillHide" : "keyboardDidHide", () =>
+      setShown(false),
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, [minHeight]);
+  return shown;
+}
 
 /**
  * The keyboard's live frame for the chat and new-chat composers. On iOS,

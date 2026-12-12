@@ -26,6 +26,14 @@ export type CapabilityCatalogRowProps = Omit<
    * row itself opens it.
    */
   statusLine?: string | undefined;
+  /**
+   * What tells this row apart from others with the same name, such as the
+   * account it uses. It leads the status line on the same line and is cut
+   * short first, so the status itself ("Signed out") always shows.
+   */
+  statusDetail?: string | undefined;
+  /** The host shows the fix next to the row, so the row shows no glyph of its own. */
+  hideIndicator?: boolean;
   onOpen: () => void;
 };
 
@@ -81,11 +89,14 @@ export function CapabilityCatalogRow({
   statusLabel,
   showStatusLabel = false,
   statusLine,
+  statusDetail,
+  hideIndicator = false,
   onOpen,
   className = "",
   ...props
 }: CapabilityCatalogRowProps) {
-  const quiet = statusLine !== undefined && (status === "added" || status === "available");
+  const quiet =
+    statusLine !== undefined && (hideIndicator || status === "added" || status === "available");
   return (
     <button
       {...props}
@@ -99,7 +110,13 @@ export function CapabilityCatalogRow({
       {icon ? <span className="og-capability-catalog-icon">{icon}</span> : null}
       <span className="og-capability-catalog-copy">
         <strong>{name}</strong>
-        {statusLine !== undefined ? (
+        {statusLine !== undefined && statusDetail ? (
+          <span className="og-capability-catalog-status-line" data-detail="">
+            <span className="og-capability-catalog-status-detail">{statusDetail}</span>
+            <span aria-hidden="true">·</span>
+            <span className="og-capability-catalog-status-text">{statusLine}</span>
+          </span>
+        ) : statusLine !== undefined ? (
           <span className="og-capability-catalog-status-line">{statusLine}</span>
         ) : description ? (
           <span>{description}</span>

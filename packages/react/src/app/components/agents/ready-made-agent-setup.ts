@@ -45,9 +45,9 @@ export function readyMadeAgentSetup(
   if (setup?.repository) {
     needs.push({
       key: "repository",
-      label: "A repository",
+      label: "Repositories",
       required: setup.repository === "required",
-      detail: "Chosen when you turn it on",
+      detail: "The ones it works on, chosen when you set it up",
     });
   }
   const partner = setup?.worksWellWith ?? null;

@@ -41,8 +41,10 @@ test("server images set the per-release version only after their heavy, stable l
     }
   }
   const worker = stage(dockerfile, "worker");
-  expect(worker.indexOf("COPY --link --from=speakers-build /out-models/ /")).toBeGreaterThan(0);
-  expect(worker.indexOf("COPY --link --from=speakers-build /out-models/ /")).toBeLessThan(
+  expect(worker.indexOf("COPY --link --from=worker-speaker-models /out-models/ /")).toBeGreaterThan(
+    0,
+  );
+  expect(worker.indexOf("COPY --link --from=worker-speaker-models /out-models/ /")).toBeLessThan(
     worker.indexOf("ARG OPENGENI_SERVER_VERSION"),
   );
   // The baked agents travel in a layer of their own, so a bake reused for
@@ -69,8 +71,11 @@ test("Bun, the speaker models and Lightpanda are byte-reproducible --link layers
   expect(stage(server, "server-runtime-base")).toContain("COPY --link --from=bun-layer /out/ /\n");
   expect(stage(server, "bun-layer")).toContain("chown -R 0:0 /out");
   expect(stage(server, "bun-layer")).toContain("find /out -exec touch -h -d @0 {} +");
-  expect(stage(server, "speakers-build")).toContain("find /out-models -exec touch -h -d @0 {} +");
-  expect(stage(server, "speakers-build")).toContain("chown -R 0:0 /out-models");
+  expect(stage(server, "speaker-models")).toContain("find /out-models -exec touch -h -d @0 {} +");
+  expect(stage(server, "speaker-models")).toContain("chown -R 0:0 /out-models");
+  expect(stage(server, "speaker-models-cache")).toContain(
+    "find /out-models -exec touch -h -d @0 {} +",
+  );
   for (const path of ["docker/sandbox.Dockerfile", "docker/desktop.Dockerfile"]) {
     const dockerfile = await read(path);
     const lightpanda = stage(dockerfile, "lightpanda");

@@ -19,10 +19,13 @@ import {
   agentTriggerOnError,
   agentTriggerWithSources,
   agentTriggerRepositoryEvents,
+  agentTriggerStartRepositoryEvents,
   addAgentSuggestedTrigger,
   agentTriggerOffers,
   agentUsesGitHub,
   availableCommonTriggers,
+  mentionHint,
+  suggestionMentionHint,
   AGENT_TRIGGER_OFFERS_MAX,
 } from "../src/app/components/agents/agent-trigger-model";
 import {
@@ -234,6 +237,16 @@ test("a pasted webhook waiting for its secret can be picked, and a short secret 
     "Paste the signing secret Linear shows.",
   );
   expect(agentTriggerSecretIssue("lin_wh_0123456789", setup)).toBeUndefined();
+  // An app that can't sign shows no secret: the person pastes the one they added to the URL.
+  // The server keeps such a secret only from 24 characters, so the form asks for that too.
+  const own = { app: "Azure Monitor", secretName: "secret", ownSecret: true as const };
+  const ownIssue = "Paste the secret you added to the URL, at least 24 letters and digits.";
+  expect(agentTriggerSecretIssue("short", own)).toBe(ownIssue);
+  expect(agentTriggerSecretIssue("a".repeat(23), own)).toBe(ownIssue);
+  expect(agentTriggerSecretIssue(` ${"a".repeat(23)} `, own)).toBe(ownIssue);
+  expect(agentTriggerSecretIssue("a".repeat(24), own)).toBeUndefined();
+  // A secret the app shows keeps the shorter check.
+  expect(agentTriggerSecretIssue("a".repeat(8), setup)).toBeUndefined();
 });
 
 test("the picker offers a schedule, the person's sources and every kind they can still add", () => {
@@ -258,6 +271,7 @@ test("the picker offers a schedule, the person's sources and every kind they can
   expect(setupOf("new:linear")).toBe("create_pasted");
   expect(setupOf("new:sentry")).toBe("create_pasted");
   expect(setupOf("new:tailscale")).toBe("create_pasted");
+  expect(setupOf("new:azure-monitor")).toBe("create_pasted");
   expect(setupOf("new:mcp")).toBe("add_source");
   expect(setupOf("new:gmail")).toBe("add_source");
   expect(options.find((option) => option.key === "new:webhook")?.label).toBe("Create a webhook");
@@ -426,6 +440,25 @@ test("it saves as a new chat with the agent each run, shared like the agent", ()
   expect(personal.visibility).toBe("private");
   expect(personal.agentConfig.prompt).toBe(AGENT_TRIGGER_SCHEDULE_MESSAGE);
   expect(personal.schedule.type).toBe("calendar");
+  expect(personal).not.toHaveProperty("runAs");
+  // Runs as: The workspace is sent only when chosen.
+  const workspace = agentTriggerCreateRequest(t, {
+    agent: { ...AGENT, visibility: "workspace" },
+    draft: schedule,
+    sources: [],
+    now: NOW,
+    runAs: "workspace",
+  }) as Record<string, any>;
+  expect(workspace.runAs).toBe("workspace");
+  expect(
+    agentTriggerCreateRequest(t, {
+      agent: { ...AGENT, visibility: "workspace" },
+      draft: schedule,
+      sources: [],
+      now: NOW,
+      runAs: "creator",
+    }),
+  ).not.toHaveProperty("runAs");
 });
 
 test("a suggestion's run policy reaches the saved automation, and only when it sets one", () => {
@@ -524,6 +557,84 @@ test("chosen repositories narrow only GitHub triggers; none chosen covers every 
   ]);
 });
 
+test("the full form's GitHub triggers start narrowed when they come onto a GitHub source", () => {
+  const github = { ...newEventTriggerDraft("github-source"), eventTypes: ["pull_request.opened"] };
+  const unpicked = newEventTriggerDraft("");
+  const events = { triggers: [github, unpicked], once: false, maxRunsPerHour: 20 };
+  const onGitHub = (trigger: { sourceId: string }) => trigger.sourceId.startsWith("github-");
+  const repositoryOf = (trigger: { conditions: Parameters<typeof eventConditionFromDraft>[0][] }) =>
+    trigger.conditions.map(eventConditionFromDraft);
+  const narrowed = [
+    { field: "data.repository.full_name", op: "equals" as const, value: "acme/api" },
+  ];
+  const none = new Map<string, string>();
+  const start = (
+    from: Parameters<typeof agentTriggerStartRepositoryEvents>[0],
+    seeded: ReadonlyMap<string, string>,
+    known: Parameters<typeof agentTriggerStartRepositoryEvents>[1] = onGitHub,
+  ) => agentTriggerStartRepositoryEvents(from, known, ["acme/api"], seeded);
+
+  // None chosen: nothing to narrow, and nothing is marked seen.
+  const unchosen = agentTriggerStartRepositoryEvents(events, onGitHub, [], none);
+  expect(unchosen.events).toBe(events);
+  expect(unchosen.seeded).toBe(none);
+
+  const first = start(events, none);
+  expect([...first.seeded]).toEqual([[github.key, "github-source"]]);
+  expect(repositoryOf(first.events.triggers[0]!)).toEqual(narrowed);
+  expect(first.events.triggers[1]!.conditions).toEqual([]);
+
+  // The person removes the condition: it stays removed.
+  const again = start(events, first.seeded);
+  expect(again.events).toBe(events);
+  expect(again.seeded).toBe(first.seeded);
+
+  // A trigger whose GitHub source is picked later is narrowed then.
+  const picked = { ...events, triggers: [github, { ...unpicked, sourceId: "github-source" }] };
+  const later = start(picked, first.seeded);
+  expect([...later.seeded.keys()]).toEqual([github.key, unpicked.key]);
+  expect(later.events.triggers[0]!.conditions).toEqual([]);
+  expect(repositoryOf(later.events.triggers[1]!)).toEqual(narrowed);
+
+  // Another kind of source and back: the change cleared the conditions, so it is narrowed again.
+  const away = { ...events, triggers: [{ ...github, sourceId: "slack-source" }, unpicked] };
+  const left = start(away, first.seeded);
+  expect(left.events).toBe(away);
+  expect(left.seeded.size).toBe(0);
+  expect(repositoryOf(start(events, left.seeded).events.triggers[0]!)).toEqual(narrowed);
+
+  // Another GitHub source clears the conditions too, so it is narrowed there as well.
+  const other = { ...events, triggers: [{ ...github, sourceId: "github-other" }, unpicked] };
+  const moved = start(other, first.seeded);
+  expect(repositoryOf(moved.events.triggers[0]!)).toEqual(narrowed);
+  expect(moved.seeded.get(github.key)).toBe("github-other");
+
+  // A template's trigger seen before it had a source is the same trigger once it gets one.
+  const template = {
+    ...newEventTriggerDraft(""),
+    templateSource: { kind: "github" as const },
+  };
+  const fromTemplate = { ...events, triggers: [template] };
+  const templated = start(fromTemplate, none, () => true);
+  expect(repositoryOf(templated.events.triggers[0]!)).toEqual(narrowed);
+  const given = { ...events, triggers: [{ ...template, sourceId: "github-source" }] };
+  const resolved = start(given, templated.seeded, () => true);
+  expect(resolved.events).toBe(given);
+  expect(resolved.seeded.get(template.key)).toBe("github-source");
+
+  // While its source isn't known yet, what was seen is kept and nothing new is narrowed.
+  const unknown = start(events, first.seeded, () => null);
+  expect(unknown.events).toBe(events);
+  expect(unknown.seeded).toBe(first.seeded);
+  expect(start(events, none, () => null).seeded).toBe(none);
+
+  // A trigger that already names repositories keeps its own condition.
+  const own = agentTriggerRepositoryEvents(events, onGitHub, ["acme/web"]);
+  const kept = start(own, none);
+  expect([...kept.seeded.keys()]).toEqual([github.key]);
+  expect(kept.events).toBe(own);
+});
+
 test("common triggers need GitHub unless its connection is off or the agent blocks it", () => {
   expect(agentUsesGitHub([], null)).toBe(true);
   expect(agentUsesGitHub([], false)).toBe(false);
@@ -617,6 +728,32 @@ test("named for an agent, a PR mention must also say its name", () => {
   ).not.toContain("data.comment.body");
 });
 
+test("a mention trigger's hint says the GitHub App's handle and what the comment must say", () => {
+  // A ready-made agent's own trigger: any mention of the App starts it.
+  expect(suggestionMentionHint(MENTIONED, "Opengeni", "@opengeni-ai")).toBe(
+    "A comment that mentions @opengeni-ai",
+  );
+  // A common trigger also needs the agent's name in the comment.
+  const common = availableCommonTriggers({ usesGitHub: true, agentName: "Bug fixer" }).find(
+    (entry) => entry.key === "mentioned_on_pull_request",
+  )!;
+  expect(suggestionMentionHint(common.trigger, "Opengeni", "@opengeni-ai")).toBe(
+    "A comment that mentions @opengeni-ai and says “Bug fixer”",
+  );
+  expect(mentionHint("Bug fixer", "Opengeni", "@opengeni-ai")).toBe(
+    "A comment that mentions @opengeni-ai and says “Bug fixer”",
+  );
+  // Before the handle is known, the hint names the product, as it did.
+  expect(suggestionMentionHint(common.trigger, "Acme")).toBe(
+    "A comment that mentions Acme and says “Bug fixer”",
+  );
+  // A trigger that doesn't wait for a mention has no such hint.
+  const opened = availableCommonTriggers({ usesGitHub: true }).find(
+    (entry) => entry.key === "pull_request_opened",
+  )!;
+  expect(suggestionMentionHint(opened.trigger, "Opengeni", "@opengeni-ai")).toBeNull();
+});
+
 test("after a rename, the PR mention for the new name is offered again", () => {
   const old = availableCommonTriggers({ usesGitHub: true, agentName: "Reviewer" }).find(
     (entry) => entry.key === "mentioned_on_pull_request",
@@ -634,7 +771,7 @@ test("after a rename, the PR mention for the new name is offered again", () => {
   expect(offered("Critic")).toContain("mentioned_on_pull_request");
 });
 
-test("a schedule isn't offered to every agent; Add trigger's On a schedule sets one up", () => {
+test("a schedule isn't offered to every agent; Add automation's On a schedule sets one up", () => {
   const offered = (usesGitHub: boolean) =>
     agentTriggerOffers({ templateSuggestions: [], usesGitHub, tasks: [] }).map(
       (offer) => offer.common,

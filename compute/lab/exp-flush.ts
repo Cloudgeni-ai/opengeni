@@ -193,19 +193,18 @@ sync; echo u > /proc/sysrq-trigger; sleep 1
 
 async function crash() {
   const { loop, sectors } = cutSetup();
+  // The VM running on the cut disk, if any: it is killed before the disk is
+  // torn down, whatever failed, so no VMM holds the disk past this run.
+  let live: Vm | undefined;
   try {
     for (let round = 0; round < rounds; round++) {
       for (const mode of MODES) {
         const id = `cut-${mode.toLowerCase()}`;
         const vm = new Vm(id, CUT_DIR);
+        live = vm;
         // A full copy, made durable before the VM starts: only what the
         // guest writes can be lost.
-        await vm
-          .boot({ cacheType: mode, reflink: "never", vcpus: 2, memMib: 2048 })
-          .catch(async (e) => {
-            await vm.kill();
-            throw e;
-          });
+        await vm.boot({ cacheType: mode, reflink: "never", vcpus: 2, memMib: 2048 });
         sh(`sync -f ${vm.dir}/rootfs.ext4`);
         // The boot itself wrote (journal, logs); make it durable too, so the
         // count starts from a booted, synced disk in both modes.
@@ -224,6 +223,7 @@ async function crash() {
         const fsckLines = (fsckBefore.stdout.toString() + fsckBefore.stderr.toString()).split("\n");
         // The guest's own journal replay runs at its mount, as it would on a host's restart.
         const after = new Vm(id, CUT_DIR);
+        live = after;
         let check = "";
         let bootError = "";
         try {
@@ -255,6 +255,7 @@ async function crash() {
       }
     }
   } finally {
+    await live?.kill();
     cutTeardown();
   }
 }

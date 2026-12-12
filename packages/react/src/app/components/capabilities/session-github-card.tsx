@@ -592,10 +592,7 @@ function GitHubRepositoryPanel({
   ) : null;
 
   return (
-    <div
-      data-slot="github-repositories"
-      className="border-t border-border px-[19px] pt-3 pb-4 max-[480px]:px-3.5"
-    >
+    <div data-slot="github-repositories" className="px-[19px] pt-3 pb-4 max-[480px]:px-3.5">
       {chooser.loading ? (
         chooser.loadFailed ? (
           <Notice
@@ -779,7 +776,7 @@ function GitHubRepositoryPanel({
           >
             {chooser.outcome}
           </p>
-          <div className="mt-3 space-y-1.5 border-t border-border pt-3 text-xs leading-[1.6] text-fg-muted">
+          <div className="mt-3 space-y-1.5 text-xs leading-[1.6] text-fg-muted">
             <p className="m-0">
               {!canMessage
                 ? "Only people who can message this chat can add a repository to it."

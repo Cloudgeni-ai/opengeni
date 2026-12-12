@@ -40,7 +40,17 @@ import {
   type AzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
 import { modelEndpointFetch } from "@opengeni/network";
-import { COMPATIBLE_MODEL_NO_API_KEY } from "@opengeni/contracts";
+import {
+  COMPATIBLE_MODEL_NO_API_KEY,
+  googleServiceAccountKeyOf,
+  isVertexAiHost,
+  vertexAiEndpointOf,
+} from "@opengeni/contracts";
+import {
+  googleAccessTokenBearerFetch,
+  sharedGoogleServiceAccountAccessTokenSource,
+  type GoogleAccessTokenSource,
+} from "@opengeni/network/google-service-account";
 import {
   XAI_RESPONSE_SDK_OUTER_TIMEOUT_MS,
   xaiSubscriptionFetch,
@@ -625,6 +635,72 @@ function azureEntraRefusedResponse(): Response {
 }
 
 /**
+ * The cached Google access token source for a workspace's or organization's
+ * OpenAI-compatible endpoint that is Vertex AI, which takes no long-lived
+ * key: the endpoint's stored key is a Google service account key file, and
+ * only access tokens made from it reach Vertex AI. Null for any other
+ * endpoint. A Vertex AI endpoint without a usable service account key fails
+ * closed, so the key file itself is never sent as a bearer.
+ */
+function vertexAiAccessTokenSource(
+  provider: ResolvedModelProvider,
+): GoogleAccessTokenSource | null {
+  if (
+    provider.kind !== "direct-compatible-workspace" &&
+    provider.kind !== "direct-compatible-organization"
+  )
+    return null;
+  if (!isVertexAiHost(provider.baseUrl)) return null;
+  const key = vertexAiEndpointOf(provider.baseUrl)
+    ? googleServiceAccountKeyOf(provider.apiKey)
+    : null;
+  if (!key)
+    throw new Error(
+      "This Vertex AI connection has no usable service account key. Reconnect it in Models.",
+    );
+  return sharedGoogleServiceAccountAccessTokenSource(key);
+}
+
+/**
+ * The fetch that carries a workspace's or organization's OpenAI-compatible
+ * endpoint requests over its pinned transport, signed the way the endpoint
+ * signs in: a Google access token for Vertex AI (renewed before it expires),
+ * the endpoint's own key as the SDK set it, or no Authorization at all for an
+ * endpoint connected without a key (the SDK's no-key marker never reaches the
+ * wire).
+ */
+export function compatibleEndpointFetch(
+  provider: ResolvedModelProvider,
+  settings: Settings,
+  transport: typeof fetch = compatibleModelEndpointFetch(settings),
+): typeof fetch {
+  const vertexAiTokenSource = vertexAiAccessTokenSource(provider);
+  if (vertexAiTokenSource)
+    return googleAccessTokenBearerFetch(
+      transport,
+      vertexAiTokenSource,
+      vertexAiSignInRefusedResponse,
+    );
+  return provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
+    ? withoutAuthenticationHeaders(transport)
+    : transport;
+}
+
+function vertexAiSignInRefusedResponse(): Response {
+  return Response.json(
+    {
+      error: {
+        message:
+          "Google didn’t accept this Vertex AI connection’s service account key. Reconnect it in Models with a new key.",
+        type: "invalid_request_error",
+        code: "google_service_account_sign_in_refused",
+      },
+    },
+    { status: 401 },
+  );
+}
+
+/**
  * An authenticated fetch for a request the OpenAI SDK does not send (the
  * embeddings endpoint) to an organization OpenAI or Azure OpenAI route,
  * signed exactly as its model client signs: the organization's OpenAI key as
@@ -676,6 +752,7 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
   if (provider.kind === "direct-openai-organization" && !provider.apiKey?.trim()) {
     throw new OrganizationOpenAIUnavailableError();
   }
+  const vertexAiTokenSource = vertexAiAccessTokenSource(provider);
   const azureEntraTokenSource = organizationAzureEntraTokenSource(provider, settings);
   if (
     provider.kind === "direct-azure-organization" &&
@@ -841,27 +918,37 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                     organization: null,
                     project: null,
                   }
-                : provider.apiKey
-                  ? { apiKey: provider.apiKey }
-                  : azureEntraTokenSource
-                    ? {
-                        // The SDK requires a constructor credential; every
-                        // request is re-signed with a current Entra token.
-                        apiKey: "opengeni-azure-entra",
-                        organization: null,
-                        project: null,
-                      }
-                    : provider.bedrock
+                : vertexAiTokenSource
+                  ? {
+                      // The SDK requires a constructor credential. The stored
+                      // key is a service account key file, which is never
+                      // sent: every request is signed with a current Google
+                      // access token instead.
+                      apiKey: "opengeni-google-vertex-ai",
+                      organization: null,
+                      project: null,
+                    }
+                  : provider.apiKey
+                    ? { apiKey: provider.apiKey }
+                    : azureEntraTokenSource
                       ? {
-                          // The SDK requires a constructor credential. Bedrock
-                          // requests go through bedrockFetch or bedrockChatFetch,
-                          // which drop it and sign each request with SigV4.
-                          apiKey: "opengeni-amazon-bedrock",
-                          adminAPIKey: null,
+                          // The SDK requires a constructor credential; every
+                          // request is re-signed with a current Entra token.
+                          apiKey: "opengeni-azure-entra",
                           organization: null,
                           project: null,
                         }
-                      : {}),
+                      : provider.bedrock
+                        ? {
+                            // The SDK requires a constructor credential. Bedrock
+                            // requests go through bedrockFetch or bedrockChatFetch,
+                            // which drop it and sign each request with SigV4.
+                            apiKey: "opengeni-amazon-bedrock",
+                            adminAPIKey: null,
+                            organization: null,
+                            project: null,
+                          }
+                        : {}),
               ...(provider.baseUrl ? { baseURL: provider.baseUrl } : {}),
               maxRetries: registryMaxRetries,
               ...(provider.defaultQuery ? { defaultQuery: provider.defaultQuery } : {}),
@@ -912,13 +999,7 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
                                 provider.id,
                                 compatibleCacheControlFallbackFetch(
                                   provider.id,
-                                  // Connected without a key: the SDK's bearer (the
-                                  // no-key marker) never reaches the wire.
-                                  provider.apiKey === COMPATIBLE_MODEL_NO_API_KEY
-                                    ? withoutAuthenticationHeaders(
-                                        compatibleModelEndpointFetch(settings),
-                                      )
-                                    : compatibleModelEndpointFetch(settings),
+                                  compatibleEndpointFetch(provider, settings),
                                 ),
                                 false,
                                 residency,

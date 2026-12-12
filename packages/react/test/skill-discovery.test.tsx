@@ -146,3 +146,32 @@ test("concurrent skill discovery views share the pending request", async () => {
     await second.unmount();
   }
 });
+
+test("with public search turned off, only the workspace's own skills are listed and nothing is searched", async () => {
+  const client = { searchPublicSkills: mock(async () => ({ items: [skill], nextCursor: null })) };
+  const onImport = mock(() => {});
+  const props = {
+    client,
+    workspaceId: "public-off",
+    canManage: true,
+    onImport,
+    publicSearch: false,
+    localSkills: [{ id: "local", name: "My skill", onOpen: () => {} }],
+  };
+  const view = await renderComponent(<SkillDiscovery {...props} query="" />);
+  try {
+    await flush(350);
+    await view.rerender(<SkillDiscovery {...props} query="research" />);
+    await flush(350);
+    expect(client.searchPublicSkills).not.toHaveBeenCalled();
+    const rows = [...view.container.querySelectorAll(".og-capability-catalog-row")];
+    expect(rows.map((row) => row.textContent)).toEqual([expect.stringContaining("My skill")]);
+    // skills.sh is neither linked nor named.
+    expect(view.container.querySelector('a[href^="https://skills.sh"]')).toBeNull();
+    expect(view.container.textContent).not.toContain("skills.sh");
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.container.querySelector("[aria-busy='true']")).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});

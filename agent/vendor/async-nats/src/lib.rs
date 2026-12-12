@@ -378,6 +378,10 @@ pub(crate) enum Command {
         message: OutboundMessage,
         observer: oneshot::Sender<()>,
     },
+    PublishRoundTrip {
+        message: OutboundMessage,
+        observer: oneshot::Sender<()>,
+    },
     Request {
         subject: Subject,
         payload: Bytes,
@@ -396,6 +400,9 @@ pub(crate) enum Command {
         max: Option<u64>,
     },
     Flush {
+        observer: oneshot::Sender<()>,
+    },
+    RoundTrip {
         observer: oneshot::Sender<()>,
     },
     Drain {
@@ -457,6 +464,9 @@ pub(crate) struct ConnectionHandler {
     publish_flush_observers: Vec<oneshot::Sender<()>>,
     is_draining: bool,
     drain_pings: VecDeque<u64>,
+    /// One entry per PING in flight on this connection, in order: the
+    /// server answers PINGs in order, so each PONG settles the front one.
+    pong_observers: VecDeque<Option<oneshot::Sender<()>>>,
 }
 
 impl ConnectionHandler {
@@ -482,6 +492,7 @@ impl ConnectionHandler {
             publish_flush_observers: Vec::new(),
             is_draining: false,
             drain_pings: VecDeque::new(),
+            pong_observers: VecDeque::new(),
         }
     }
 
@@ -498,6 +509,8 @@ impl ConnectionHandler {
                 // Reconnect, exit, cancellation or panic cannot transfer them
                 // to a replacement socket that never wrote their PUB bytes.
                 self.handler.publish_flush_observers.clear();
+                // Nor can a replacement socket answer this one's PINGs.
+                self.handler.pong_observers.clear();
             }
         }
 
@@ -524,6 +537,7 @@ impl ConnectionHandler {
                     Poll::Ready(ExitReason::Disconnected(None))
                 } else {
                     self.handler.connection.enqueue_write_op(&ClientOp::Ping);
+                    self.handler.pong_observers.push_back(None);
 
                     Poll::Pending
                 }
@@ -717,6 +731,9 @@ impl ConnectionHandler {
             ServerOp::Pong => {
                 debug!("received PONG");
                 self.pending_pings = self.pending_pings.saturating_sub(1);
+                if let Some(Some(observer)) = self.pong_observers.pop_front() {
+                    let _ = observer.send(());
+                }
             }
             ServerOp::Error(error) => {
                 debug!("received ERROR: {:?}", error);
@@ -831,6 +848,12 @@ impl ConnectionHandler {
                 self.handle_command(Command::Publish(message));
                 self.publish_flush_observers.push(observer);
             }
+            Command::PublishRoundTrip { message, observer } => {
+                // The PUB and its PING go on the same connection, or the
+                // receipt fails with it.
+                self.handle_command(Command::Publish(message));
+                self.handle_command(Command::RoundTrip { observer });
+            }
             Command::Unsubscribe { sid, max } => {
                 if let Some(subscription) = self.subscriptions.get_mut(&sid) {
                     subscription.max = max;
@@ -852,6 +875,12 @@ impl ConnectionHandler {
             Command::Flush { observer } => {
                 self.flush_observers.push(observer);
             }
+            Command::RoundTrip { observer } => {
+                // Not counted as a keepalive PING: concurrent round trips must
+                // not look like an unresponsive server.
+                self.connection.enqueue_write_op(&ClientOp::Ping);
+                self.pong_observers.push_back(Some(observer));
+            }
             Command::Drain { sid } => {
                 let mut drain_sub = |sid: u64| {
                     self.drain_pings.push_back(sid);
@@ -872,6 +901,7 @@ impl ConnectionHandler {
                     }
                 }
                 self.connection.enqueue_write_op(&ClientOp::Ping);
+                self.pong_observers.push_back(None);
             }
             Command::Subscribe {
                 sid,

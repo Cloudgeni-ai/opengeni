@@ -10,6 +10,7 @@ import {
 } from "@opengeni/contracts";
 import { requireAccessGrantAuthorization, type ApiRouteDeps } from "@opengeni/core";
 import {
+  getConnectionMetadata,
   setWorkspaceModelKeyListPrice,
   type ConnectionMetadataWithVerification,
 } from "@opengeni/db";
@@ -61,16 +62,30 @@ export function registerWorkspaceModelKeyPriceRoutes(app: Hono, deps: ApiRouteDe
     // settings action, like connecting it.
     requireWorkspaceIntegrationAdministration(access.grant);
     const payload = await parseRequestJson(c, SetWorkspaceModelKeyListPriceRequest);
+    // Only an Azure OpenAI key's model has a deployment type that sets its rate.
+    const azure =
+      payload.listPrice?.basis === "model" && payload.listPrice.azureDeployment !== undefined
+        ? isAzureModelKey(await getConnectionMetadata(db, workspaceId, connectionId.data))
+        : false;
     const connection = await setWorkspaceModelKeyListPrice(db, {
       accountId: access.grant.accountId,
       workspaceId,
       connectionId: connectionId.data,
       actorSubjectId: access.grant.subjectId,
-      price: acceptedListPrice(settings, payload.listPrice),
+      price: acceptedListPrice(settings, payload.listPrice, { azure }),
     });
     if (!connection) throw new HTTPException(404, { message: "model key not found" });
     return c.json(
       ConnectionResponse.parse({ connection: withModelKeyListPriceKnown(settings, connection) }),
     );
   });
+}
+
+function isAzureModelKey(connection: ConnectionMetadataWithVerification | null): boolean {
+  const direct = connection?.metadata.directModelProvider;
+  return (
+    typeof direct === "object" &&
+    direct !== null &&
+    (direct as { provider?: unknown }).provider === "azure_openai"
+  );
 }

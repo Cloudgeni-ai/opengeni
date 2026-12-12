@@ -1,0 +1,107 @@
+From 551f6bb815a20a8ed28434c2ceb2ac9a3dae2a05 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?J=C3=B8rgen=20Sandhaug?=
+ <55702375+jorgensandhaug@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 11:10:41 +0000
+Subject: [PATCH 1/3] packet, tap: Don't zero packet descriptors when setting
+ up pools
+
+tap_sock_update_pool() assigns a complete initialised pool to each tap
+pool, so the compiler zeroes every descriptor of every pool: about 9 MiB
+for the IPv4 and IPv6 pools and their per-sequence L4 pools. All of that
+memory is then resident in every process, before a single packet goes
+through, although descriptors are only ever read up to the pool's count,
+after packet_add() has written them.
+
+Add pool_init(), which sets up the header of a pool only, and use it
+instead of the PACKET_INIT() assignments, which have no other users.
+An idle pasta instance goes from about 13 MiB to about 4 MiB resident.
+---
+ packet.c | 20 ++++++++++++++++++++
+ packet.h | 11 +----------
+ tap.c    |  8 ++++----
+ 3 files changed, 25 insertions(+), 14 deletions(-)
+
+diff --git a/packet.c b/packet.c
+index e0069f4..08ac481 100644
+--- a/packet.c
++++ b/packet.c
+@@ -199,6 +199,26 @@ bool packet_get_do(const struct pool *p, size_t idx,
+ 	return true;
+ }
+ 
++/**
++ * pool_init() - Point a packet pool at a buffer, with no packets in it
++ * @p:		Pointer to packet pool
++ * @size:	Number of descriptors the pool can hold
++ * @buf:	Buffer storing packets
++ * @buf_size:	Total size of buffer, 0 for passt vhost-user mode
++ *
++ * Only the pool's header is written. Descriptors are written as packets are
++ * added, so pools that are never filled use no memory for them: assigning a
++ * whole initialised pool instead zeroes every descriptor, several megabytes
++ * for the tap pools of each process.
++ */
++void pool_init(struct pool *p, size_t size, char *buf, size_t buf_size)
++{
++	p->buf = buf;
++	p->buf_size = buf_size;
++	p->size = size;
++	p->count = 0;
++}
++
+ /**
+  * pool_flush() - Flush a packet pool
+  * @p:		Pointer to packet pool
+diff --git a/packet.h b/packet.h
+index 03821f6..57c4bb2 100644
+--- a/packet.h
++++ b/packet.h
+@@ -41,6 +41,7 @@ bool packet_get_do(const struct pool *p, const size_t idx,
+ 		   struct iov_tail *data, const char *func, int line);
+ bool pool_can_fit(const struct pool *p, struct iov_tail *data);
+ void pool_flush(struct pool *p);
++void pool_init(struct pool *p, size_t size, char *buf, size_t buf_size);
+ size_t packet_next(const struct pool *p, size_t idx);
+ 
+ #define packet_add(p, data)					\
+@@ -57,16 +58,6 @@ struct _name ## _t {							\
+ 	struct iovec pkt[_size];					\
+ }
+ 
+-#define PACKET_POOL_INIT_NOCAST(_size, _buf, _buf_size)			\
+-{									\
+-	.buf_size = _buf_size,						\
+-	.buf = _buf,							\
+-	.size = _size,							\
+-}
+-
+-#define PACKET_INIT(name, size, buf, buf_size)				\
+-	(struct name ## _t) PACKET_POOL_INIT_NOCAST(size, buf, buf_size)
+-
+ #define PACKET_POOL_NOINIT(name, size)					\
+ 	PACKET_POOL_DECL(name, size) name ## _storage;			\
+ 	static struct pool *name = (struct pool *)&name ## _storage
+diff --git a/tap.c b/tap.c
+index 235b2f5..0c326be 100644
+--- a/tap.c
++++ b/tap.c
+@@ -1622,12 +1622,12 @@ static void tap_sock_update_pool(void *base, size_t size)
+ {
+ 	int i;
+ 
+-	pool_tap4_storage = PACKET_INIT(pool_tap4, TAP_MSGS_IP4, base, size);
+-	pool_tap6_storage = PACKET_INIT(pool_tap6, TAP_MSGS_IP6, base, size);
++	pool_init(pool_tap4, TAP_MSGS_IP4, base, size);
++	pool_init(pool_tap6, TAP_MSGS_IP6, base, size);
+ 
+ 	for (i = 0; i < TAP_SEQS; i++) {
+-		tap4_l4[i].p = PACKET_INIT(pool_l4, UIO_MAXIOV, base, size);
+-		tap6_l4[i].p = PACKET_INIT(pool_l4, UIO_MAXIOV, base, size);
++		pool_init((struct pool *)&tap4_l4[i].p, UIO_MAXIOV, base, size);
++		pool_init((struct pool *)&tap6_l4[i].p, UIO_MAXIOV, base, size);
+ 	}
+ }
+ 
+-- 
+2.47.3
+

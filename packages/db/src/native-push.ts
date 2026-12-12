@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { rawRows, type Database, withRlsContext } from "./database";
+import { rawRows, type Database, withRlsContext, withWorkspaceSubjectRls } from "./database";
 
 // Native app push storage (0639). Every access goes through the owner-run
 // functions; the application role never reads the tables directly.
@@ -185,6 +185,17 @@ export type ClaimedNativePushDelivery = {
      * the web app.
      */
     link?: string;
+    /**
+     * The thread a note belongs to, such as `schedule:<task id>` for a
+     * schedule's notes (1957): its notifications replace one another on the
+     * phone instead of piling up.
+     */
+    collapseKey?: string;
+    /**
+     * Where a thread's push stands among the thread's pushes (1957), in the
+     * order they were queued under the thread lock: a later one is newer.
+     */
+    threadOrder?: number;
   };
   attempts: number;
 };
@@ -223,6 +234,38 @@ export async function claimNativePushDeliveries(
 }
 
 export type NativePushOutcome = "delivered" | "retry" | "failed" | "unregistered";
+
+/**
+ * Whether a person has already read a chat through `sequence`: their read
+ * marker for it (`session_pins.acknowledged_sequence`, which the web and phone
+ * apps advance while the chat is on screen) covers that event. A reply push
+ * (1987) is not sent for an answer its person is already reading.
+ */
+export async function nativePushReplyRead(
+  db: Database,
+  input: { workspaceId: string; subjectId: string; sessionId: string; sequence: number },
+): Promise<boolean> {
+  return await withWorkspaceSubjectRls(
+    db,
+    input.workspaceId,
+    input.subjectId,
+    async (scoped) => {
+      const [row] = await rawRows<{ read: boolean }>(
+        scoped,
+        sql`select exists (
+          select 1 from session_pins pin
+          where pin.workspace_id = ${input.workspaceId}::uuid
+            and pin.subject_id = ${input.subjectId}::text
+            and pin.session_id = ${input.sessionId}::uuid
+            and pin.acknowledged_sequence >= ${input.sequence}::integer
+        ) as read`,
+      );
+      return row?.read === true;
+    },
+    undefined,
+    "none",
+  );
+}
 
 export async function settleNativePushDelivery(
   db: Database,

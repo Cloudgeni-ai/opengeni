@@ -32,6 +32,7 @@ import {
   isOpeningToolLoadResponse,
 } from "./lazy-tool-transport";
 import { toolCallIdFromSdkItem } from "./tool-call-identity";
+import { chatOutputTokensWithReasoning } from "./usage-telemetry";
 import { isPreemptedModelResponse } from "./model-preemption";
 import { isConnectedMachineOutcomeUnknownOutput } from "@opengeni/sdk";
 
@@ -50,6 +51,12 @@ export type NormalizeSdkEventOptions = {
    * keeping the result's text.
    */
   toolOutputTransform?: (output: unknown) => unknown;
+  /**
+   * Trusted worker edit of a retained MCP result (kept out of band for the
+   * event) before anything else, for example hiding saved secret values in a
+   * copy that did not pass through the tool's own redaction.
+   */
+  retainedResultTransform?: (result: unknown, callId: string | null) => unknown;
   /** Separately trusted receipt for the event truncation boundary. */
   retainedOutputEvidence?: unknown;
   /** Per-stream phase memory; without it only a completion's own declared phase is known. */
@@ -622,7 +629,14 @@ export function normalizeSdkEvent(
       },
     });
   } else if (item.type === "tool_call_output_item") {
-    const retainedMcpResult = mcpResultFromCustomData(item.customData);
+    const retainedResult = mcpResultFromCustomData(item.customData);
+    const retainedMcpResult =
+      retainedResult !== undefined && retainedResult !== null && options.retainedResultTransform
+        ? options.retainedResultTransform(
+            retainedResult,
+            toolCallIdFromSdkItem(item.rawItem) ?? item.id ?? null,
+          )
+        : retainedResult;
     const output =
       "toolOutputOverride" in options
         ? options.toolOutputOverride
@@ -934,6 +948,7 @@ function usageFromResponse(response: unknown): ModelResponseUsage["usage"] | nul
       providerData?: { usage?: { prompt_tokens_details?: unknown } };
     }
   )?.providerData?.usage?.prompt_tokens_details;
+  const chatOutputTokens = chatOutputTokensWithReasoning(record);
   const usage = {
     ...numberProp(
       record,
@@ -943,14 +958,19 @@ function usageFromResponse(response: unknown): ModelResponseUsage["usage"] | nul
       "promptTokens",
       "prompt_tokens",
     ),
-    ...numberProp(
-      record,
-      "outputTokens",
-      "outputTokens",
-      "output_tokens",
-      "completionTokens",
-      "completion_tokens",
-    ),
+    // A raw Chat Completions usage that counts reasoning outside
+    // completion_tokens gets it added here; the Agents SDK path corrects its
+    // own usage in OpenGeniChatCompletionsModel before it reaches this reader.
+    ...(chatOutputTokens === undefined
+      ? numberProp(
+          record,
+          "outputTokens",
+          "outputTokens",
+          "output_tokens",
+          "completionTokens",
+          "completion_tokens",
+        )
+      : { outputTokens: chatOutputTokens }),
     ...numberProp(record, "totalTokens", "totalTokens", "total_tokens"),
     ...inputTokenDetailsProp(
       chatDetails === undefined ? record : { prompt_tokens_details: chatDetails },

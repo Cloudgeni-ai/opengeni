@@ -6,8 +6,8 @@ import { useLogoInk } from "../use-logo-ink";
 
 /*
  * Connector logos in tool rows. The host resolves a provider domain to a logo
- * it serves itself (the same `resolveProviderLogo` MessageTimeline already
- * takes). Rows from a connector draw that logo in place of their generic icon;
+ * (the same `resolveProviderLogo` MessageTimeline already takes); remote ones
+ * load through the image proxy. Rows from a connector draw that logo in place of their generic icon;
  * without one they keep it.
  */
 

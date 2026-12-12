@@ -398,19 +398,19 @@ export function AgentLearningDraftEditor(props: {
           {UPDATE_PERMISSION_HELP}
         </p>
       )}
-      <div className={props.compact ? "divide-y divide-border" : "grid gap-3"}>
+      <div className={props.compact ? "flex flex-col" : "grid gap-3"}>
         {CATEGORIES.map(({ key, label }) => (
           <div
             key={key}
             className={
               props.compact
-                ? "flex flex-wrap items-center justify-between gap-3 py-3"
+                ? "flex flex-wrap items-center justify-between gap-3 py-1.5"
                 : "flex flex-wrap items-center justify-between gap-2"
             }
           >
             <label
               htmlFor={`${id}-${key}`}
-              className={props.compact ? "min-w-0 flex-1 text-sm font-medium" : "text-sm"}
+              className={props.compact ? "min-w-0 flex-1 text-sm" : "text-sm"}
             >
               {label}
             </label>
@@ -432,8 +432,9 @@ export function AgentLearningDraftEditor(props: {
         ))}
       </div>
       {props.compact ? (
-        <p className="mt-3 text-xs text-fg-muted">
-          Off stops agent changes. Agents still use what's already there.
+        <p className="mt-2 text-xs leading-4.5 text-fg-muted">
+          Automatic applies changes right away, Review first waits for your OK, Off stops them.
+          Agents still use what's already there.
         </p>
       ) : null}
       {error ? (

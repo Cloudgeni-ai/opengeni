@@ -588,8 +588,8 @@ export function scheduledTaskRunSessionAccess(
   options: { canReadSessionIds: boolean },
 ): ScheduledTaskRunSessionAccess {
   if (run.sessionId) return "open";
-  // With the id readable, a null genuinely means no session was created (a
-  // run that never reached dispatch).
+  // With the id readable, a null genuinely means there is no chat to open: the
+  // run never reached dispatch, or its chat was deleted afterwards.
   if (options.canReadSessionIds) return "none";
   if (run.actionKind !== "agent_turn") return "none";
   return run.status === "dispatched" || run.status === "succeeded" ? "restricted" : "none";
@@ -600,6 +600,7 @@ export async function loadSessionSchedules(
   client: Pick<ChatClient<OpenGeniClient>, "listScheduledTasks">,
   workspaceId: string,
   sessionId: string,
+  options: { include?: ReadonlyArray<"runSummary"> } = {},
 ): Promise<ScheduledTask[]> {
   const tasks = new Map<string, ScheduledTask>();
   const limit = 100;
@@ -609,6 +610,7 @@ export async function loadSessionSchedules(
       sessionId,
       limit,
       offset,
+      ...(options.include ? { include: options.include } : {}),
     });
     for (const task of page) tasks.set(task.id, task);
     if (page.length < limit) return [...tasks.values()];

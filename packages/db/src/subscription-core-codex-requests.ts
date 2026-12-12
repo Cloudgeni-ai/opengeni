@@ -15,6 +15,7 @@ import { SUBSCRIPTION_CORE_CODEX } from "./subscription-core-codex-adapter";
 export {
   SubscriptionCoreCodexRequestOutcomeUnknownError,
   SubscriptionCoreCodexSourceDisconnectedError,
+  SubscriptionCoreCodexSourceUnavailableError,
 } from "./subscription-core-codex-errors";
 
 export type SubscriptionCoreCodexRequestOutcome = SubscriptionCoreRequestOutcome;

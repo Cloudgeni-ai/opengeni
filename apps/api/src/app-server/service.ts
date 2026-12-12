@@ -620,6 +620,65 @@ function runStateFor(
   return state;
 }
 
+/**
+ * The connectors a version's data may come from: its declared tools' routes
+ * (through the deployer's inventory, kept in `cache` for the run) and the vault.
+ */
+async function toolDataSourcesOf(
+  deps: AppServerDeps,
+  manifest: AppServerManifest,
+  grant: AccessGrant,
+  cache: { inventory?: Promise<SiteToolAccountInventory> | undefined },
+): Promise<SiteToolDataSource[]> {
+  let inventory: SiteToolAccountInventory | null = null;
+  try {
+    cache.inventory ??= (deps.appServerToolInventory ?? readSiteToolAccountInventory)(deps, grant);
+    inventory = await cache.inventory;
+  } catch {
+    cache.inventory = undefined;
+  }
+  const declared = appServerDeclaredTools(manifest);
+  const sources: SiteToolDataSource[] = declared.map((tool) => {
+    const canonical =
+      inventory?.accounts.find((account) => account.serverId === tool.serverId)
+        ?.canonicalServerId ?? tool.serverId;
+    try {
+      if (!inventory) throw new Error("no inventory");
+      const routed = routeAppServerTool(inventory, declared, tool);
+      return { target: "", connector: canonical, route: routed.serverId, shared: true };
+    } catch {
+      return { target: "", connector: canonical, route: canonical, shared: false };
+    }
+  });
+  if (manifest.secrets.length > 0)
+    sources.push({ target: "", connector: "vault", route: "vault", shared: false });
+  return sources;
+}
+
+/**
+ * What a data sync must mark before it stores an answer of the app's server
+ * code, as the code's own writes are marked: from the version that ran,
+ * nothing for code that reaches no shared accounts. Refused once that version
+ * is no longer current or the deployer can't run it.
+ */
+export async function appServerSyncDataSources(
+  deps: AppServerDeps,
+  scope: { accountId: string; workspaceId: string },
+  siteId: string,
+  versionId: string,
+): Promise<SiteToolDataSource[]> {
+  const deployment = await getAppServerDeployment(deps.db, scope.workspaceId, siteId, versionId);
+  if (!deployment)
+    throw new AppServerError(
+      "conflict",
+      "The app's server code changed during this run, so nothing was stored. The next run uses the new code.",
+      { reason: "version_replaced" },
+    );
+  if (!deployment.manifest || !appServerReachesSharedAccounts(deployment.manifest)) return [];
+  const authority = await serverAuthority(deps, deployment);
+  return await toolDataSourcesOf(deps, deployment.manifest, authority.grant, {});
+}
+
 // --- running ---------------------------------------------------------------------
 
 const moduleCache = new Map<string, string>();
@@ -693,6 +752,8 @@ export type AppServerRunInput = {
   viewer: AppServerViewer | null;
   trigger: AppServerTrigger;
   request: unknown;
+  /** The automation chain depth of the sync run that started it, carried by its writes. */
+  chainDepth?: number;
 };
 
 /**
@@ -774,6 +835,7 @@ export async function runAppServer(
       siteId: input.siteId,
       versionId: deployment.versionId,
       expiresAt: startedAt + APP_SERVER_RUN_TIMEOUT_MS + 5_000,
+      ...(input.chainDepth === undefined ? {} : { chainDepth: input.chainDepth }),
     });
     const headers = Object.entries(request.headers ?? {})
       .filter(([name]) => !/^(?:host|cookie|authorization|content-length|x-opengeni-)/iu.test(name))
@@ -1428,35 +1490,8 @@ export async function handleAppServerHostCall(
     }
   };
   /** The connectors this version's data may come from: its declared tools' routes and the vault. */
-  const serverToolDataSources = async (): Promise<SiteToolDataSource[]> => {
-    const manifest = deployment.manifest!;
-    let inventory: SiteToolAccountInventory | null = null;
-    try {
-      state.inventory ??= (deps.appServerToolInventory ?? readSiteToolAccountInventory)(
-        deps,
-        authority.grant,
-      );
-      inventory = await state.inventory;
-    } catch {
-      state.inventory = undefined;
-    }
-    const declared = appServerDeclaredTools(manifest);
-    const sources: SiteToolDataSource[] = declared.map((tool) => {
-      const canonical =
-        inventory?.accounts.find((account) => account.serverId === tool.serverId)
-          ?.canonicalServerId ?? tool.serverId;
-      try {
-        if (!inventory) throw new Error("no inventory");
-        const routed = routeAppServerTool(inventory, declared, tool);
-        return { target: "", connector: canonical, route: routed.serverId, shared: true };
-      } catch {
-        return { target: "", connector: canonical, route: canonical, shared: false };
-      }
-    });
-    if (manifest.secrets.length > 0)
-      sources.push({ target: "", connector: "vault", route: "vault", shared: false });
-    return sources;
-  };
+  const serverToolDataSources = () =>
+    toolDataSourcesOf(deps, deployment.manifest!, authority.grant, state);
   /** The run's viewer as a live member of the workspace, or a refusal. */
   const viewerGrant = async (): Promise<AccessGrant> => {
     const subjectId = viewerSubjectOf(claimed.viewerSubjectId);
@@ -1606,7 +1641,14 @@ export async function handleAppServerHostCall(
         return {
           result: await writeSiteDataWithAccess(
             deps,
-            asAppAutomation({ ...authority.access }),
+            asAppAutomation({
+              ...authority.access,
+              // A sync run's depth carries on, so a loop through change events stops.
+              caller: {
+                ...authority.access.caller,
+                chainDepth: Math.max(APP_SERVER_CHAIN_DEPTH, claims.chainDepth ?? 0),
+              },
+            }),
             write.operations as SiteDataWriteOp[],
           ),
         };
@@ -1795,12 +1837,16 @@ async function withheldUnlessPermitted(
   };
 }
 
-/** A manager (or their agent) tries the app's server code: a recorded `manual` run as themselves. */
+/**
+ * A manager (or their agent) tries the app's server code: a recorded `manual`
+ * run as themselves; `sync` when the manager's data sync runs it.
+ */
 export async function testAppServer(
   deps: AppServerDeps,
   grant: AccessGrant,
   siteId: string,
   request: unknown,
+  sync?: { chainDepth: number },
 ): Promise<AppServerFetchResponse> {
   const { access, scope } = await managerScope(deps, grant, siteId);
   // An agent runs it as the person whose turn it is (its own subject is never a member).
@@ -1809,7 +1855,39 @@ export async function testAppServer(
     scope,
     siteId: access.site.id,
     viewer: person ? await appServerViewerForGrant(deps, grant, person) : null,
-    trigger: "manual",
+    trigger: sync ? "sync" : "manual",
     request,
+    ...(sync ? { chainDepth: sync.chainDepth } : {}),
   });
+}
+
+/** The most response body `app_server_run` hands back; the page gets all of it. */
+const RUN_BODY_PREVIEW_CHARS = 16_000;
+
+/**
+ * `app_server_run`'s answer: the response (body cut to 16,000 characters for
+ * the agent), the run's logs and error. A data sync (`sync`) gets the whole
+ * body, and the version that ran.
+ */
+export async function appServerRunAnswer(
+  deps: AppServerDeps,
+  grant: AccessGrant,
+  siteId: string,
+  request: unknown,
+  sync?: { chainDepth: number },
+) {
+  const response = await testAppServer(deps, grant, siteId, request, sync);
+  const run = await appServerRun(deps, grant, siteId, response.runId);
+  const cut = !sync && response.body.length > RUN_BODY_PREVIEW_CHARS;
+  return {
+    response: {
+      ...response,
+      body: cut ? response.body.slice(0, RUN_BODY_PREVIEW_CHARS) : response.body,
+      ...(cut ? { bodyTruncated: true, bodyLength: response.body.length } : {}),
+    },
+    logs: run?.logs ?? "",
+    error: run?.error ?? null,
+    durationMs: run?.durationMs ?? null,
+    ...(sync ? { versionId: run?.versionId ?? null } : {}),
+  };
 }

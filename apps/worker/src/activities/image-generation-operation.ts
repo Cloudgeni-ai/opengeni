@@ -116,7 +116,7 @@ export async function executeImageGenerationOperation(
   input: ExecuteImageGenerationOperationInput,
   ports: ImageGenerationOperationPorts = imageGenerationOperationPorts,
 ): Promise<GeneratedImageReceipt> {
-  const identity = imageGenerationOperationIdentity({
+  const identityInput = {
     workspaceId: input.workspaceId,
     sessionId: input.sessionId,
     turnId: input.turnId,
@@ -126,26 +126,34 @@ export async function executeImageGenerationOperation(
     prompt: input.prompt,
     ...(input.referenceDigests ? { referenceDigests: input.referenceDigests } : {}),
     toolCallId: input.toolCallId,
-  });
-  const prepared = await ports.prepare(input.db, {
-    id: identity.operationId,
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: input.turnId,
-    attemptId: input.attemptId,
-    operationKey: identity.operationKey,
-    toolCallId: input.toolCallId,
-    providerId: input.providerId,
-    providerBindingHash: input.providerBindingHash,
-    modelId: input.modelId,
-    requestDigest: identity.requestDigest,
-    expectedArtifactId: identity.artifactId,
-    ...(input.pricedCostMicros ? { pricedCostMicros: input.pricedCostMicros } : {}),
-    ...(input.pricedCostMicros && input.creditUsageModelId
-      ? { creditUsageModelId: input.creditUsageModelId }
-      : {}),
-  });
+  };
+  const identity = imageGenerationOperationIdentity(identityInput);
+  const prepared = await ports.prepare(
+    input.db,
+    {
+      id: identity.operationId,
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      attemptId: input.attemptId,
+      operationKey: identity.operationKey,
+      toolCallId: input.toolCallId,
+      providerId: input.providerId,
+      providerBindingHash: input.providerBindingHash,
+      modelId: input.modelId,
+      requestDigest: identity.requestDigest,
+      expectedArtifactId: identity.artifactId,
+      ...(input.pricedCostMicros ? { pricedCostMicros: input.pricedCostMicros } : {}),
+      ...(input.pricedCostMicros && input.creditUsageModelId
+        ? { creditUsageModelId: input.creditUsageModelId }
+        : {}),
+    },
+    {
+      requestDigestForModel: (modelId) =>
+        imageGenerationOperationIdentity({ ...identityInput, modelId }).requestDigest,
+    },
+  );
 
   if (prepared.operation.status !== "prepared") {
     const recovered = await ports.recover(input, {
@@ -164,6 +172,7 @@ export async function executeImageGenerationOperation(
     operationKey: identity.operationKey,
     providerBindingHash: input.providerBindingHash,
     expectedArtifactId: identity.artifactId,
+    modelId: input.modelId,
   });
   if (!begun.started || begun.operation.status !== "provider_started") {
     const recovered = await ports.recover(input, {

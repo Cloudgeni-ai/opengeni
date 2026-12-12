@@ -54,6 +54,7 @@ const SEEDED = [
   "file_uploads",
   "session_attempt_tool_catalogs",
   "session_attempt_model_context_snapshots",
+  "workspace_content_blobs",
   "video_generation_operations",
   "session_title_operations",
   "retained_screenshot_artifacts",
@@ -76,6 +77,9 @@ beforeAll(async () => {
   for (const { table, name } of checks) {
     await shared.admin.unsafe(`alter table ${table} drop constraint "${name}"`);
   }
+  // Granted to the runtime by a later release (DEFERRED_RUNTIME_PRIVATE_ROUTINES).
+  await shared.admin.unsafe(`grant execute on function
+    opengeni_private.workspace_content_garbage_candidates_v1(integer) to opengeni_app`);
 }, 300_000);
 
 afterAll(async () => {
@@ -479,6 +483,8 @@ async function tenant(name: string) {
       attempt_id: t.compactedAttempt,
       content_refs: { v: 1 },
     });
+    // A value the workspace's sessions share, for the workspace collector.
+    await seed(tx, "workspace_content_blobs", { ...scope, digest: hex(64), value: { v: 1 } });
 
     // A video generation and a chat title due for reconciliation.
     await seed(tx, "video_generation_operations", {
@@ -675,6 +681,12 @@ function calls({ a, b }: { a: Tenant; b: Tenant }): Call[] {
         from opengeni_private.credit_balance_by_account()
         where account_id in (${ids([a.accountId, b.accountId])}) order by 1`,
     },
+    {
+      routine: "workspace_content_garbage_candidates_v1",
+      sql: `select workspace_id::text
+        from opengeni_private.workspace_content_garbage_candidates_v1(1000)
+        where ${workspaces} order by 1`,
+    },
   ];
 }
 
@@ -790,6 +802,9 @@ test("every fixed routine finds the same rows under either owner posture", async
       account_id,
       balance_micros: "1000000",
     })),
+    "22 workspace_content_garbage_candidates_v1": sorted([a.workspaceId, b.workspaceId]).map(
+      (workspace_id) => ({ workspace_id }),
+    ),
   });
   // Both tenants' first turns are still queued.
   expect((rows["18 count_queued_turns"]![0] as { count: number }).count).toBeGreaterThanOrEqual(2);
@@ -1414,16 +1429,17 @@ test("one owner-only policy per table and command tests the registry", async () 
   for (const operation of opened) expect(granted).toContain(operation);
 
   // Rerunning this change's migrations, and the later ones that pin their
-  // routines' paths with pg_temp last or redefine one of them, changes nothing.
+  // routines' paths with pg_temp last, redefine one of them or wrap it (1968),
+  // or revoke the runtime role's EXECUTE on the rest (1989), changes nothing.
   const directory = new URL("../drizzle/", import.meta.url);
   const files = (await readdir(directory))
     .filter((name) =>
-      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read|owner_routines_temp_schema_last|archive_candidates_follow_goal_and_wake_rules)/.test(
+      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read|owner_routines_temp_schema_last|archive_candidates_follow_goal_and_wake_rules|owner_routines_catalog_path_temp_last|runtime_role_owner_trigger_execute)/.test(
         name,
       ),
     )
     .sort();
-  expect(files).toHaveLength(60);
+  expect(files).toHaveLength(63);
   const migrator = postgres(shared.ownerUrl, {
     max: 1,
     onnotice: () => undefined,

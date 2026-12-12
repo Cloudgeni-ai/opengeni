@@ -64,15 +64,34 @@ export function hostErrorText(caught: unknown): string | null {
 }
 
 /**
+ * A screen that shows this computer before the app has a reading reads it
+ * afresh when it appears, instead of waiting for the hook's next try: what the
+ * host refused may be ready by then (the screen often appears because it is).
+ */
+export function useReadWhileUnknown(
+  computer: Pick<UseThisComputerResult, "status" | "refresh"> | null | undefined,
+): void {
+  const unknown = computer !== null && computer !== undefined && computer.status === null;
+  const refresh = computer?.refresh;
+  useEffect(() => {
+    if (unknown) refresh?.();
+  }, [unknown, refresh]);
+}
+
+/**
  * Where this computer stands for the workspace, kept current: the host says
  * when something changes, and the window coming back to the front reads it
- * again (permissions are granted in System Settings, outside the app).
+ * again (permissions are granted in System Settings, outside the app). A read
+ * that fails is tried again, less often each time, until one succeeds: the
+ * host may refuse until something it depends on is ready.
  */
 export function useThisComputer(
   host: ThisComputerHost | null | undefined,
   workspaceId: string,
   options: {
     pollMs?: number;
+    /** How long after a failed read the first new read waits; each later wait doubles. */
+    readRetryMs?: number;
     /** How long asking waits in the app with no system window shown before it stops. */
     askQuietMs?: number;
     /** How long on may stay unusable (`reconnecting`) before it counts as `stalled`. */
@@ -110,11 +129,19 @@ export function useThisComputer(
   const actionInFlight = useRef(false);
   /** The read in flight, and whether another was asked for meanwhile. */
   const reading = useRef<{ generation: number; again: boolean } | null>(null);
+  /** The new read after a failed one: its timer and how long the last wait was. */
+  const retry = useRef<{ timer: number | null; waitMs: number }>({ timer: null, waitMs: 0 });
+  const readRetryMs = options.readRetryMs ?? READ_RETRY_FIRST_MS;
+  const stopRetry = useCallback(() => {
+    if (retry.current.timer !== null) window.clearTimeout(retry.current.timer);
+    retry.current = { timer: null, waitMs: 0 };
+  }, []);
 
   // One read at a time, each result applied: a read can take longer than the
   // polling interval (the host may check permissions with the system), and
   // superseding reads would then never show a change. A read asked for while
-  // one is in flight runs once it is done.
+  // one is in flight runs once it is done. A failed read leaves the last
+  // reading in place and reads again later (see `retry`).
   const refresh = useCallback(() => {
     if (!host) return;
     const inFlight = reading.current;
@@ -128,16 +155,29 @@ export function useThisComputer(
       .status(workspaceId)
       .then((next) => {
         if (!live.current || mine.generation !== generation.current) return;
+        stopRetry();
         setStatus((current) => sameStatus(current, next));
         askNextRef.current(next);
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!live.current || mine.generation !== generation.current) return;
+        if (retry.current.timer !== null) return;
+        const waitMs = Math.min(
+          retry.current.waitMs === 0 ? readRetryMs : retry.current.waitMs * 2,
+          READ_RETRY_MAX_MS,
+        );
+        const timer = window.setTimeout(() => {
+          retry.current.timer = null;
+          if (live.current) refreshRef.current();
+        }, waitMs);
+        retry.current = { timer, waitMs };
+      })
       .finally(() => {
         if (reading.current !== mine) return;
         reading.current = null;
         if (mine.again && live.current) refreshRef.current();
       });
-  }, [host, workspaceId]);
+  }, [host, workspaceId, readRetryMs, stopRetry]);
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
 
@@ -145,6 +185,7 @@ export function useThisComputer(
     live.current = true;
     // Results for an earlier host or workspace no longer apply.
     generation.current += 1;
+    stopRetry();
     setStatus(null);
     setActionError(null);
     stopAsking();
@@ -161,11 +202,12 @@ export function useThisComputer(
     window.addEventListener("focus", onFocus);
     return () => {
       live.current = false;
+      stopRetry();
       stopAsking();
       unsubscribe();
       window.removeEventListener("focus", onFocus);
     };
-  }, [host, refresh, stopAsking]);
+  }, [host, refresh, stopAsking, stopRetry]);
 
   // A service outlives this desktop process; its state changes without the
   // hosted-child notifications (including pause/resume from another client).
@@ -411,6 +453,9 @@ export function useThisComputer(
 
 /** A focus this soon after asking is the system's own prompt closing, not the person coming back. */
 const RETURN_GRACE_MS = 1_500;
+/** After a failed read, the first new read waits this long; each later wait doubles, up to the max. */
+const READ_RETRY_FIRST_MS = 2_000;
+const READ_RETRY_MAX_MS = 30_000;
 /** Asking for a permission with the app still in front this long: no system window came up. */
 const ASK_QUIET_MS = 8_000;
 /**

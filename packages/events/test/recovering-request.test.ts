@@ -48,7 +48,10 @@ function transport() {
       };
     },
     emit(subject: string, data = new Uint8Array([7]), code?: number) {
-      subscriptions.get(subject)?.callback?.(null, { data, headers: { code } } as Msg);
+      // `prefix.*` matches exactly one more token, as NATS does.
+      const wildcard = subject.slice(0, subject.lastIndexOf(".") + 1) + "*";
+      const options = subscriptions.get(subject) ?? subscriptions.get(wildcard);
+      options?.callback?.(null, { data, headers: { code } } as Msg);
     },
     failPublish(error: unknown) {
       publishError = error;
@@ -101,7 +104,7 @@ describe("replay-safe request reconnect notifications", () => {
     expect(fixture.subscriptions.size).toBe(0);
     expect(fixture.reconnects.size).toBe(0);
   });
-  test("resends to the same inbox on responder or requester recovery and cleans everything", async () => {
+  test("resends on responder or requester recovery, each copy with its own reply subject", async () => {
     const fixture = transport();
     const payload = new Uint8Array([1]);
     const pending = recoveringRequest(
@@ -119,13 +122,18 @@ describe("replay-safe request reconnect notifications", () => {
     expect(fixture.publications).toHaveLength(3);
     expect(
       fixture.publications.every(
-        (message) =>
-          message.data === payload &&
-          message.reply === fixture.publications[0]!.reply &&
-          message.subject === "exact.delivery",
+        (message) => message.data === payload && message.subject === "exact.delivery",
       ),
     ).toBe(true);
-    fixture.emit(fixture.publications[0]!.reply);
+    // A responder answers each delivery it receives once, so copies that reach
+    // the same responder connection must not share a reply subject.
+    const replies = fixture.publications.map((message) => message.reply);
+    expect(new Set(replies).size).toBe(3);
+    // One listener covers every copy; an answer to any of them settles it.
+    const listener = replies[0]!.slice(0, replies[0]!.lastIndexOf("."));
+    expect(replies.every((reply) => reply.startsWith(`${listener}.`))).toBe(true);
+    expect([...fixture.subscriptions.keys()]).toContain(`${listener}.*`);
+    fixture.emit(replies[1]!);
     expect((await pending).data).toEqual(new Uint8Array([7]));
     expect(fixture.subscriptions.size).toBe(0);
     expect(fixture.reconnects.size).toBe(0);

@@ -134,7 +134,11 @@ afterEach(() => {
 const tick = (milliseconds = 20) => new Promise((done) => setTimeout(done, milliseconds));
 
 async function recordMeeting(
-  options: { systemAudio?: SystemAudioSource; client?: RecordingTransport } = {},
+  options: {
+    systemAudio?: SystemAudioSource;
+    client?: RecordingTransport;
+    timesliceMilliseconds?: number;
+  } = {},
 ) {
   const { uploader, chunks } = fakeUploader();
   const snapshots: RecorderSnapshot[] = [];
@@ -143,6 +147,9 @@ async function recordMeeting(
     workspaceId: "workspace",
     uploader,
     keepAwake: false,
+    ...(options.timesliceMilliseconds !== undefined
+      ? { timesliceMilliseconds: options.timesliceMilliseconds }
+      : {}),
     ...(options.client ? { liveTranscript: true } : {}),
     ...(options.systemAudio ? { systemAudio: true, systemAudioSource: options.systemAudio } : {}),
     onChange: (snapshot) => snapshots.push(snapshot),
@@ -517,4 +524,125 @@ describe("a microphone that sends only digital silence", () => {
       restoreGlobal("RTCPeerConnection", originalPeerConnection);
     }
   });
+});
+
+describe("a microphone recorder that stops handing over audio", () => {
+  let clock = 0;
+  let nowSpy: ReturnType<typeof spyOn> | null = null;
+
+  beforeEach(() => {
+    clock = 0;
+    const real = performance.now.bind(performance);
+    nowSpy = spyOn(performance, "now").mockImplementation(() => real() + clock);
+  });
+
+  afterEach(() => {
+    nowSpy?.mockRestore();
+  });
+
+  /** Let time pass for the recorder's watch, which looks four times a second. */
+  async function pass(milliseconds: number) {
+    clock += milliseconds;
+    await tick(320);
+  }
+
+  test("is opened again after six timeslices without audio, in the same track", async () => {
+    const { recorder, chunks } = await recordMeeting();
+    FakeMediaRecorder.instances[0]!.slice();
+    await pass(29_000);
+    expect(opened).toHaveLength(1);
+
+    await pass(2_000);
+    // Let go first, so the device is set up afresh.
+    expect(opened).toHaveLength(2);
+    expect(opened[0]!.stopped).toBe(true);
+    expect(FakeMediaRecorder.instances).toHaveLength(2);
+    expect(recorder.snapshot.tracks[0]?.lost).toBeUndefined();
+    expect(recorder.snapshot.state).toBe("recording");
+
+    FakeMediaRecorder.instances[1]!.slice();
+    await recorder.stop();
+    expect(chunks.map((chunk) => [chunk.trackNumber, chunk.chunkNumber])).toEqual([
+      [0, 0],
+      [0, 1],
+      [0, 2],
+      [0, 3],
+    ]);
+  });
+
+  test("is left alone while it hands over audio, and while paused", async () => {
+    const { recorder } = await recordMeeting();
+    const first = FakeMediaRecorder.instances[0]!;
+    await pass(25_000);
+    first.slice();
+    await pass(25_000);
+    first.slice();
+    recorder.pause();
+    await pass(60_000);
+    // Timed afresh after resuming.
+    recorder.resume();
+    await pass(25_000);
+    expect(opened).toHaveLength(1);
+    await pass(10_000);
+    expect(opened).toHaveLength(2);
+    await recorder.stop();
+  });
+
+  test("short or zero timeslices still get the default grace", async () => {
+    for (const timesliceMilliseconds of [10, 0]) {
+      const { recorder } = await recordMeeting({ timesliceMilliseconds });
+      const before = opened.length;
+      const current = FakeMediaRecorder.instances.at(-1)!;
+      for (let step = 0; step < 4; step += 1) {
+        current.slice();
+        await pass(1_000);
+      }
+      expect(opened.length).toBe(before);
+      // Without a timeslice nothing is handed over until Stop, which is no stall.
+      if (timesliceMilliseconds === 0) {
+        await pass(60_000);
+        expect(opened.length).toBe(before);
+      }
+      await recorder.stop();
+    }
+  });
+
+  test("that fails is opened again", async () => {
+    const { recorder } = await recordMeeting();
+    const first = FakeMediaRecorder.instances[0]!;
+    first.state = "inactive";
+    first.dispatchEvent(new Event("error"));
+    await tick();
+    expect(opened).toHaveLength(2);
+    expect(opened[0]!.stopped).toBe(true);
+    expect(FakeMediaRecorder.instances[1]!.state).toBe("recording");
+    expect(recorder.snapshot.tracks[0]?.lost).toBeUndefined();
+    // An error from the replaced recorder changes nothing.
+    first.dispatchEvent(new Event("error"));
+    await tick();
+    expect(opened).toHaveLength(2);
+    await recorder.stop();
+  });
+
+  test("that never reports stopped is given up on, and Stop still finishes", async () => {
+    const { recorder, chunks } = await recordMeeting();
+    const first = FakeMediaRecorder.instances[0]!;
+    first.slice();
+    // A stuck recorder: stop() makes it inactive, but it neither hands over
+    // audio nor reports stopped.
+    first.stop = () => {
+      first.state = "inactive";
+    };
+    microphone.push("none", "none", "none", "none");
+    await pass(31_000);
+    expect(recorder.snapshot.tracks[0]?.lost).toBe("reconnecting");
+    // Stop waits for it only up to the bound.
+    const status = await recorder.stop();
+    expect(status).not.toBeNull();
+    expect(recorder.snapshot.state).toBe("stopped");
+    // Audio it hands over after being given up on is not saved.
+    first.slice();
+    await tick();
+    expect(chunks).toHaveLength(1);
+  }, 20_000);
 });

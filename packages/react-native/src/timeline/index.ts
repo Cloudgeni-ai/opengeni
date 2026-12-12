@@ -51,11 +51,17 @@ export {
   useNativeTimelineMessages,
 } from "./messages";
 export type { NativeTimelineMessages } from "./messages";
-export { ComposerPill, SessionComposer, ToolbarButton as ComposerToolbarButton } from "./composer";
+export {
+  ComposerPill,
+  composerRestingBottom,
+  SessionComposer,
+  ToolbarButton as ComposerToolbarButton,
+} from "./composer";
 export { ModelPickerSheet } from "./model-picker";
 export { ModelLevelControl } from "./model-level-control";
 export { BottomSheet, BottomSheetScrollView } from "./sheet";
 export {
+  KeyboardLiftColumn,
   NativeKeyboardFrameProvider,
   useNativeKeyboardFrame,
   type NativeKeyboardFrame,
@@ -96,6 +102,7 @@ export {
   type NativeInboxClient,
   type NativeInboxListProps,
 } from "./inbox";
+export { nativeInboxHasUpdates } from "./inbox-state";
 export type { ButtonVariant } from "./controls";
 export { NativeMessageAttachments } from "./message-attachments";
 export { NativeImageViewer } from "./image-viewer";

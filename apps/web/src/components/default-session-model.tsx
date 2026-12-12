@@ -282,6 +282,8 @@ export function DefaultSessionModelPreferenceRow(props: {
             if (open) void catalog.refresh();
           }}
           model={draft.model}
+          // The saved or automatic default stays listed while a change saves.
+          keepVisible={[effective.model]}
           effort={draft.reasoningEffort}
           latencyMode="standard"
           allowLatencyMode={false}

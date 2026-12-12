@@ -14,6 +14,12 @@ export type SubscriptionCoreErrors = {
   accessLost(): Error;
   /** The source was disconnected before a physical request was admitted. */
   sourceDisconnected(): Error;
+  /**
+   * The source is in a health quarantine (a 403 or a sign-in that failed
+   * refresh, recorded by any turn) before a physical request was admitted.
+   * The caller's authority over it is intact; only its health changed.
+   */
+  sourceUnavailable(): Error;
   /** An earlier request has an unresolved outcome; automatic replay is unsafe. */
   requestOutcomeUnknown(): Error;
   /** An operation lost its lease, its scope or the enabled cutover. */
@@ -51,6 +57,11 @@ export function subscriptionCoreDefaultErrors(displayName: string): Subscription
       new SubscriptionCoreError(
         "subscription_core_source_disconnected",
         `The ${displayName} subscription source was disconnected before this request was admitted`,
+      ),
+    sourceUnavailable: () =>
+      new SubscriptionCoreError(
+        "subscription_core_source_unavailable",
+        `The ${displayName} subscription source was quarantined before this request was admitted`,
       ),
     requestOutcomeUnknown: () =>
       new SubscriptionCoreError(

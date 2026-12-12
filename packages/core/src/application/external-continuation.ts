@@ -1,17 +1,18 @@
 import { ExternalActorContinuation } from "@opengeni/contracts/external-identities";
 import type { Permission } from "@opengeni/contracts";
 import {
-  ensureExternalIdentity,
+  readLiveExternalIdentity,
   resolveExternalIdentityLink,
   getWorkspaceGrant,
   lockActiveExternalOrganizationKeyAuthority,
   getOrganizationApiKey,
   requireWorkspace,
-  lockExternalWorkspaceMembershipLifecycle,
+  lockExternalWorkspaceMembershipLifecycleInMode,
   managedPersonalWorkspacePermissions,
   nestedPostgresSqlState,
   withWorkspaceSubjectRls,
   type Database,
+  type MembershipFenceMode,
 } from "@opengeni/db";
 import {
   hasPermission,
@@ -23,9 +24,13 @@ import { HTTPException } from "hono/http-exception";
 
 /** Capture verified request authority before asynchronous preflight. Invoke
  * inside the canonical mutation transaction after its lifecycle locks, so a
- * revoked key/generation rolls the write back without changing lock order. */
+ * revoked key/generation rolls the write back without changing lock order.
+ * `membershipFence` is how the recheck holds the organization-membership
+ * fence: exclusive by default; "shared" only for a transaction that already
+ * holds it shared and never asks for it exclusively. */
 export function externalContinuationCommitAuthorizer(
   authorization: AccessGrantAuthorization | undefined,
+  options: { membershipFence?: MembershipFenceMode } = {},
 ): ((tx: Database) => Promise<void>) | undefined {
   const continuation = authorization
     ? externalActorContinuationForAuthorization(authorization)
@@ -39,7 +44,7 @@ export function externalContinuationCommitAuthorizer(
   const permissions = [...authorization.grant.permissions];
   return async (tx) => {
     try {
-      await requireExternalContinuationAuthority(tx, continuation, scope, permissions);
+      await requireExternalContinuationAuthority(tx, continuation, scope, permissions, options);
     } catch (error) {
       const denied =
         nestedPostgresSqlState(error) === "42501" ||
@@ -60,14 +65,16 @@ export async function requireExternalContinuationAuthority(
   raw: unknown,
   scope: { accountId: string; workspaceId: string; subjectId: string },
   permission: Permission | readonly Permission[],
+  options: { membershipFence?: MembershipFenceMode } = {},
 ): Promise<void> {
   const { actor, identity: reference } = ExternalActorContinuation.parse(raw);
   const required = typeof permission === "string" ? [permission] : [...permission];
+  const membershipFence = options.membershipFence ?? "exclusive";
   const deny = () => {
     throw new Error("External continuation authority unavailable");
   };
   if (actor.accountId !== scope.accountId || actor.effectiveSubjectId !== scope.subjectId) deny();
-  await lockExternalWorkspaceMembershipLifecycle(tx, scope.accountId);
+  await lockExternalWorkspaceMembershipLifecycleInMode(tx, scope.accountId, membershipFence);
   const authority = await lockActiveExternalOrganizationKeyAuthority(
     tx,
     scope.accountId,
@@ -88,20 +95,29 @@ export async function requireExternalContinuationAuthority(
     (await requireWorkspace(tx, scope.workspaceId)).kind !== "shared"
   )
     deny();
-  const identity = await ensureExternalIdentity(tx, { accountId: scope.accountId, ...reference });
+  const identity = await readLiveExternalIdentity(
+    tx,
+    { accountId: scope.accountId, ...reference },
+    membershipFence,
+  );
   if (
+    !identity ||
     identity.id !== actor.externalIdentityId ||
     identity.subjectId !== actor.externalSubjectId ||
     identity.authorizationRevision !== actor.externalAuthorizationRevision
   )
-    deny();
+    return deny();
   const linked =
     actor.actingMode === "linked_native"
-      ? await resolveExternalIdentityLink(tx, {
-          identity,
-          linkId: actor.linkId!,
-          expectedRevision: actor.linkRevision!,
-        })
+      ? await resolveExternalIdentityLink(
+          tx,
+          {
+            identity,
+            linkId: actor.linkId!,
+            expectedRevision: actor.linkRevision!,
+          },
+          { membershipFence },
+        )
       : null;
   if (
     actor.actingMode === "linked_native" &&

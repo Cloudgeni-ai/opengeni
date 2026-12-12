@@ -26,6 +26,7 @@ import type {
 } from "@opengeni/runtime";
 import type { XaiSubscriptionRequestContext } from "@opengeni/xai-subscription";
 import type { CodemodeAttemptDispatcher } from "../codemode-dispatcher";
+import type { AttemptSecretOutputRedaction } from "./secret-output-redaction";
 import type { CodemodeTokenRenewalController } from "../codemode-token-renewal";
 import type { GitCredentialRenewalController } from "../git-credential-renewal";
 import type { RunCredentialRenewalController } from "../run-credential-renewal";
@@ -36,7 +37,11 @@ import type {
   TurnOutcome,
   TurnRecoveryCause,
 } from "../../observability-metrics";
-import type { ResumedTurnSandbox, TurnSandboxLeaseHolderId } from "../../sandbox-resume";
+import type {
+  ResumedTurnSandbox,
+  TurnSandboxLeaseHolderId,
+  WarmWorkspaceSnapshotPromise,
+} from "../../sandbox-resume";
 import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage";
 import type { TurnSandboxProvisioner } from "./sandbox-provision";
 import { InitialModelWireDispatchClock } from "./model-wire-dispatch";
@@ -164,7 +169,7 @@ export type SandboxRuntimeState = {
   leaseHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
   rotationPreemptionInFlight: Promise<void> | null;
   deadlineRotationRequested: boolean;
-  snapshotInFlight: Promise<void> | null;
+  snapshotInFlight: WarmWorkspaceSnapshotPromise["settled"] | null;
   firstProviderRequestStarted: boolean;
   turnEndCaptureInProgress: boolean;
   // Backend label for canonical startup milestones. Null until the route
@@ -196,6 +201,11 @@ export type EventingState = {
   toolPreparationReady: Promise<void> | null;
   toolPreparationClosing: boolean;
   codemodeDispatcher: CodemodeAttemptDispatcher | null;
+  /**
+   * Hides saved secret values in this attempt's tool results; shared by the
+   * attempt's resolvers, its tools and finished-command delivery.
+   */
+  secretOutputRedaction: AttemptSecretOutputRedaction | null;
   toolCancellationFenceRef: { current: TurnToolCancellationFence | null };
   publish: TurnEventPublisher | null;
   /** Startup progress receipts that nothing awaits; ordered before later appends. */
@@ -417,6 +427,7 @@ export function createTurnContext(input: {
       toolPreparationReady: null,
       toolPreparationClosing: false,
       codemodeDispatcher: null,
+      secretOutputRedaction: null,
       toolCancellationFenceRef: { current: null },
       publish: null,
       publishInBackground: null,

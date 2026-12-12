@@ -9,17 +9,28 @@ import {
 
 describe("Codex model catalog", () => {
   const expected = [
+    "codex/gpt-6.3-astra",
     "codex/gpt-6.2-astra",
     "codex/gpt-6.2-sol",
     "codex/gpt-6-sol",
     "codex/gpt-6-luna",
   ];
 
-  test("always returns the static approved catalog including GPT-6.2 Astra", () => {
+  test("starts the static approved catalog with GPT-6.3 Astra", () => {
     const models = codexModelsForPicker();
 
     expect(models.map((model) => model.id)).toEqual(expected);
-    expect(models.at(0)?.label).toBe("GPT-6.2 Astra");
+    expect(models.at(0)?.label).toBe("GPT-6.3 Astra");
+  });
+
+  test("offers only the Astra versions the connected account advertises", () => {
+    const settings = getSettings({ OPENGENI_ENV: "test" });
+    expect(codexModelsForPicker(settings, ["gpt-6.2-astra"]).map(({ id }) => id)).toEqual([
+      "codex/gpt-6.2-astra",
+    ]);
+    expect(
+      codexModelsForPicker(settings, ["gpt-6.2-astra", "gpt-6.3-astra"]).map(({ id }) => id),
+    ).toEqual(["codex/gpt-6.3-astra", "codex/gpt-6.2-astra"]);
   });
 
   test("live support filters exact upstream models, without prefix matching or invented rows", () => {

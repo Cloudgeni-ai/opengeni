@@ -13,7 +13,6 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   issueSelfUserResourceGrant,
   readSubscriptionCoreTurnIdentity,
@@ -23,6 +22,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import {
   rawRows,
   setSubjectRlsContext,
@@ -173,7 +173,7 @@ function choose(f: Fixture, person: Person, connectionId: string | null) {
 
 async function send(f: Fixture, person: Person, triggerEventId = crypto.randomUUID()) {
   const turn = await withSessionRlsActorContext({ subjectId: person.subjectId }, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId: f.accountId,
       workspaceId: f.workspaceId,
       sessionId: f.sessionId,

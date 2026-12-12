@@ -31,6 +31,8 @@ export async function setWorkspaceModelKeyListPriceInScope(
     .set({
       priceBasisModelId: input.price?.basis === "model" ? input.price.modelId : null,
       listPricing: input.price?.basis === "custom" ? input.price.pricing : null,
+      priceBasisAzureDeployment:
+        input.price?.basis === "model" ? (input.price.azureDeployment ?? null) : null,
       updatedBySubjectId: input.actorSubjectId,
       updatedAt: new Date(),
     })

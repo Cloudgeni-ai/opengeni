@@ -23,6 +23,7 @@ pub(crate) fn kind(request: &Request) -> RequestKind {
         Request::Adopt { .. } => RequestKind::Adopt,
         Request::HandOff { .. } => RequestKind::HandOff,
         Request::Restart { .. } => RequestKind::Restart,
+        Request::GrowDisk { .. } => RequestKind::GrowDisk,
         Request::Prepare { .. } => RequestKind::Prepare,
         Request::Keep { .. } => RequestKind::Keep,
         Request::Capture { .. } => RequestKind::Capture,
@@ -35,7 +36,8 @@ fn about(request: &Request) -> (Option<Id>, Option<u64>) {
         Request::Create { id, .. }
         | Request::Adopt { id, .. }
         | Request::HandOff { id, .. }
-        | Request::Restart { id } => (Some(*id), None),
+        | Request::Restart { id }
+        | Request::GrowDisk { id, .. } => (Some(*id), None),
         Request::Remove { id, generation }
         | Request::Touch { id, generation, .. }
         | Request::Wake { id, generation, .. }

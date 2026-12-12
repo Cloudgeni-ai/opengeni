@@ -348,6 +348,7 @@ const INTERACTION_OPERATION_REASONS = new Set([
   "frame_stale",
   "locator_not_found",
   "locator_ambiguous",
+  "locator_condition_unmet",
   "unsupported",
   "permission_denied",
   "machine_locked",
@@ -518,6 +519,12 @@ const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   // Refused realtime negotiations (apps/api codex-realtime.ts): the provider's
   // HTTP status for the failed request.
   "providerStatus",
+  // Model requests that ended without a response (worker "model request did
+  // not complete"): how many stream events arrived, how many were model
+  // output, and milliseconds since the last output. Counts only.
+  "streamEvents",
+  "streamProgressEvents",
+  "msSinceProgress",
 ]);
 
 /** Opaque correlation fields require both a reviewed name and a closed value
@@ -534,6 +541,16 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["mcpCallKey", /^mcp_[0-9a-f]{32}$/],
   ["sandboxLeaseKey", /^slk_[0-9a-f]{32}$/],
   ["correlationId", /^[A-Za-z0-9._:-]{1,128}$/],
+  // Managed account placement (apps/api/src/auth/signup-funnel-metrics.ts):
+  // the new account's user id, the organization it landed in (or "none"), and
+  // a closed "how". Operators read these to see who signed up and where they
+  // went. Never an email address or name. Log only, never a metric label.
+  ["managedAuthUserId", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/],
+  [
+    "placementOrganizationId",
+    /^(?:none|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/,
+  ],
+  ["placementVia", /^(?:default_organization|invitation|entra_sso|self_created|onboarding)$/],
   [
     "writerKinds",
     /^(?:tool_call|shell_session|pending_shell_start|remote_operation)(?:,(?:tool_call|shell_session|pending_shell_start|remote_operation)){0,3}$/,
@@ -568,6 +585,11 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   // path or an identifier. Log only, never a metric label.
   ["rejectionTargetKey", /^tgt_[0-9a-f]{32}$/],
   ["rejectionWorkspaceKey", /^wsk_[0-9a-f]{32}$/],
+  // Failed interaction operations, including failed receipts over HTTP 200.
+  // The same lookup scheme as rejected requests; never metric dimensions.
+  ["interactionWorkspaceKey", /^wsk_[0-9a-f]{32}$/],
+  ["interactionTargetKey", /^tgt_[0-9a-f]{32}$/],
+  ["callerSessionKey", /^tgt_[0-9a-f]{32}$/],
   // Web error beacon: a route PATTERN of lowercase literal and `$param`
   // segments (never a concrete path or id) and the bundle revision token, in
   // the exact wire grammar the API route admits.
@@ -613,6 +635,12 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   // provider error fields, and the provider call parameters with their source.
   // Never a provider response body, credential, account or request content.
   ["realtimeStage", /^(?:request|config|call)$/],
+  // Model requests that ended without a response: the closed timeout class,
+  // the closed transport label, and the provider protocol's last stream event
+  // type name (for example `response.output_item.added`). Never event data.
+  ["timeoutClass", /^(?:connect|headers|idle_stream|progress_stream|whole_request)$/],
+  ["transport", /^(?:http|websocket_new|websocket_reused|websocket_incremental)$/],
+  ["lastStreamEventType", /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$|^\[DONE\]$/],
   [
     "realtimeSetupPhase",
     /^(?:owner|candidates|lease|history|token|config|fence|provider_call|release)$/,
@@ -660,6 +688,26 @@ const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
   "transcriptCharacters",
   "audioMeasuredMilliseconds",
   "audioDeclaredMilliseconds",
+  // A live speaker scan: how much of the track it reached, from where, and
+  // how long it took, so a scan that goes through more than the new audio
+  // or slows down as a meeting grows stands out.
+  "audioMilliseconds",
+  "previouslyScannedMilliseconds",
+  "scannedMilliseconds",
+  "elapsedMilliseconds",
+  // Where a meeting track's time went after the meeting ended (and in a
+  // scan): decoding, finding its sound, transcribing, telling its speakers
+  // apart, and of that, how much an earlier scan had already gone through
+  // and how long the speaker models waited for memory and then ran.
+  "decodeMilliseconds",
+  "prepareMilliseconds",
+  "soundMilliseconds",
+  "transcribeMilliseconds",
+  "diarizeMilliseconds",
+  "speakerReusedMilliseconds",
+  "speakerModelChunks",
+  "speakerWaitedMilliseconds",
+  "speakerRanMilliseconds",
 ]);
 
 /** Worker per-activity memory (apps/worker activity-memory-telemetry.ts): the
@@ -743,6 +791,7 @@ const PUBLIC_CHANNEL_A_FAILURE_REASONS = new Set([
   "request_cancelled",
   "provider_read_busy",
   "provider_unavailable",
+  "operation_deadline",
   "lifecycle_conflict",
   "request_rejected",
   "unexpected",
@@ -875,6 +924,7 @@ const PUBLIC_TELEMETRY_ERROR_CODES = new Set([
   "provider_verification_failed",
   "sandbox_channel_a_cancelled",
   "sandbox_channel_a_lifecycle_conflict",
+  "sandbox_channel_a_operation_deadline",
   "sandbox_channel_a_operation_failed",
   "sandbox_channel_a_provider_busy",
   "sandbox_channel_a_provider_unavailable",
@@ -965,14 +1015,70 @@ export const FULL_HEAP_WALK_DEFAULT_METRICS = [
   "nodejs_heap_space_size_available_bytes",
 ] as const;
 
-export function dropFullHeapWalkMetrics(
+/**
+ * Default metrics Bun cannot measure. Bun implements
+ * `process._getActiveHandles()`, `process._getActiveRequests()` and
+ * `process.getActiveResourcesInfo()` as empty lists, so the handle, request
+ * and resource gauges read a constant 0 however many sockets, timers and
+ * requests are live, and `process.memoryUsage().heapTotal`, which the heap
+ * total gauge reads, is about a megabyte while the heap holds hundreds. A
+ * constant that looks like a measurement is worse than no series. The real
+ * heap stays available from `nodejs_heap_size_used_bytes`.
+ */
+export const BUN_UNMEASURED_DEFAULT_METRICS = [
+  "nodejs_active_handles",
+  "nodejs_active_handles_total",
+  "nodejs_active_requests",
+  "nodejs_active_requests_total",
+  "nodejs_active_resources",
+  "nodejs_active_resources_total",
+  "nodejs_heap_size_total_bytes",
+] as const;
+
+/**
+ * The default heap series kept on Bun. prom-client sets them only from the
+ * `collect` of `nodejs_heap_size_total_bytes`, so once that gauge is dropped
+ * they would read their initial 0 forever; each is replaced by a gauge of the
+ * same name and help that reads its own value.
+ */
+const KEPT_DEFAULT_HEAP_SERIES = [
+  {
+    name: "nodejs_heap_size_used_bytes",
+    help: "Process heap size used from Node.js in bytes.",
+    read: (usage: NodeJS.MemoryUsage) => usage.heapUsed,
+  },
+  {
+    name: "nodejs_external_memory_bytes",
+    help: "Node.js external memory size in bytes.",
+    read: (usage: NodeJS.MemoryUsage) => usage.external,
+  },
+] as const;
+
+/** Remove the default metrics that are costly or meaningless on Bun. */
+export function dropBunUnsuitableDefaultMetrics(
   registry: Registry,
   prefix: string,
   runtime: { bun?: string | undefined } = process.versions,
 ): void {
   if (!runtime.bun) return;
-  for (const name of FULL_HEAP_WALK_DEFAULT_METRICS) {
+  for (const name of [...FULL_HEAP_WALK_DEFAULT_METRICS, ...BUN_UNMEASURED_DEFAULT_METRICS]) {
     registry.removeSingleMetric(`${prefix}${name}`);
+  }
+  for (const { name, help, read } of KEPT_DEFAULT_HEAP_SERIES) {
+    const fullName = `${prefix}${name}`;
+    if (!registry.getSingleMetric(fullName)) continue;
+    registry.removeSingleMetric(fullName);
+    registry.registerMetric(
+      new Gauge({
+        name: fullName,
+        help,
+        registers: [],
+        collect() {
+          const value = read(process.memoryUsage());
+          if (Number.isFinite(value)) this.set(value);
+        },
+      }),
+    );
   }
 }
 
@@ -1041,7 +1147,7 @@ export class Observability {
     });
     if (settings.observabilityMetricsEnabled) {
       collectDefaultMetrics({ register: this.registry, prefix: "opengeni_" });
-      dropFullHeapWalkMetrics(this.registry, "opengeni_");
+      dropBunUnsuitableDefaultMetrics(this.registry, "opengeni_");
       this.setGauge({
         name: "opengeni_build_info",
         help: "Opengeni build information.",
@@ -1948,6 +2054,9 @@ function boundedMetricEnum(allowed: ReadonlySet<string>, value: string): string 
 
 const WORKFLOW_WAKE_ADMISSION_BLOCKERS = new Set([
   "pending_agent_steer",
+  "pending_approval_response",
+  "pending_compaction",
+  "pending_goal_continuation",
   "pending_prompt_turn",
   "pending_quiescence",
   "pending_machine_input",
@@ -2114,6 +2223,9 @@ function projectPublicTelemetryAttributes(attributes: Attributes): Attributes {
       Object.entries(attributes).filter(([key, value]) => {
         if (value === undefined) return false;
         if (PUBLIC_TELEMETRY_ATTRIBUTE_KEYS.has(key)) return true;
+        if (key === "interactionReason") {
+          return typeof value === "string" && INTERACTION_OPERATION_REASONS.has(value);
+        }
         if (
           PUBLIC_RECORDING_NUMBER_FIELDS.has(key) ||
           PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS.has(key)
@@ -2489,14 +2601,18 @@ const MANAGED_EMAIL_KINDS = new Set([
 ]);
 const MANAGED_EMAIL_ERROR_CLASS_PATTERN = /^[a-z0-9_-]{1,64}$/;
 const MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+// The SMTP transport's own Message-ID: a digest of the delivery key at the
+// deployment's sender domain, never a recipient or provider-supplied value.
+const MANAGED_EMAIL_MESSAGE_ID_PATTERN = /^<og\.[0-9a-f]{40}@[a-z0-9.-]{1,253}>$/;
 const MANAGED_EMAIL_SENDER_DOMAIN_PATTERN =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "ManagedEmailDeliveryError") return {};
   // The delivery's bounded outcome, the provider's identifier-shaped error name
-  // (its HTTP status travels as `status`) and the deployment's own sender
-  // domain. Recipients, bodies, links and provider message text never cross.
+  // (its HTTP status or SMTP reply code travels as `status`), the deployment's
+  // own sender domain and the SMTP transport's own digest-shaped Message-ID.
+  // Recipients, bodies, links and provider message text never cross.
   const {
     deliveryOutcome,
     deliveryErrorClass,
@@ -2504,6 +2620,7 @@ function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes)
     emailProvider,
     providerErrorName,
     senderDomain,
+    emailMessageId,
     builtInSender,
   } = attributes;
   return {
@@ -2515,7 +2632,10 @@ function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes)
       ? { deliveryErrorClass }
       : {}),
     ...(typeof emailKind === "string" && MANAGED_EMAIL_KINDS.has(emailKind) ? { emailKind } : {}),
-    ...(emailProvider === "resend" || emailProvider === "ses" || emailProvider === "none"
+    ...(emailProvider === "resend" ||
+    emailProvider === "ses" ||
+    emailProvider === "smtp" ||
+    emailProvider === "none"
       ? { emailProvider }
       : {}),
     ...(typeof providerErrorName === "string" &&
@@ -2524,6 +2644,9 @@ function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes)
       : {}),
     ...(typeof senderDomain === "string" && MANAGED_EMAIL_SENDER_DOMAIN_PATTERN.test(senderDomain)
       ? { senderDomain }
+      : {}),
+    ...(typeof emailMessageId === "string" && MANAGED_EMAIL_MESSAGE_ID_PATTERN.test(emailMessageId)
+      ? { emailMessageId }
       : {}),
     ...(typeof builtInSender === "boolean" ? { builtInSender } : {}),
   };

@@ -1,12 +1,127 @@
-import { uploadWorkspaceArchiveSpool, type ObjectStorage } from "@opengeni/storage";
+import {
+  downloadWorkspaceArchiveSpool,
+  uploadWorkspaceArchiveSpool,
+  type ObjectStorage,
+} from "@opengeni/storage";
+import {
+  leaseUsesModalTar,
+  readLease,
+  updateModalTarReader,
+  type Database,
+  type LeaseSnapshot,
+} from "@opengeni/db";
+import { SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS } from "@opengeni/config";
 import { randomUUID } from "node:crypto";
-import type { VerifiedHostWorkspaceArchive } from "@opengeni/runtime/sandbox";
+import {
+  workspaceTarStreamSession,
+  workspaceArchiveDownloadTemporaryDirectory,
+  type VerifiedHostWorkspaceArchive,
+} from "@opengeni/runtime/sandbox";
 import {
   parseWorkspaceArchiveObjectRef,
+  parseWorkspaceArchiveDescriptor,
+  validateWorkspaceArchiveObjectRef,
   workspaceArchiveObjectKey,
   type WorkspaceArchiveDescriptor,
   type WorkspaceArchiveObjectRef,
 } from "@opengeni/contracts";
+
+/** A physical tar read may outlive its activity's wait or be superseded by a
+ * command. Keep it visible to other workers through upload and publication.
+ * Crash recovery still uses the existing repeatable-read takeover contract. */
+export async function startModalTarReader(
+  db: Database,
+  accountId: string,
+  workspaceId: string,
+  lease: LeaseSnapshot,
+  captureId: string,
+  session: unknown,
+  storage?: ObjectStorage | null,
+) {
+  if (
+    !storage ||
+    !leaseUsesModalTar(lease.backend, lease.resumeState) ||
+    (session as { state?: { workspacePersistence?: unknown } })?.state?.workspacePersistence !==
+      "tar" ||
+    !workspaceTarStreamSession(session)
+  )
+    return null;
+  const scope = { accountId, workspaceId, sandboxGroupId: lease.sandboxGroupId };
+  const update = (action: "start" | "renew" | "finish") =>
+    updateModalTarReader(db, {
+      ...scope,
+      leaseId: lease.id,
+      epoch: lease.leaseEpoch,
+      captureId,
+      action,
+    });
+  if (!(await update("start"))) throw new Error("Modal tar reader no longer owns the capture");
+  const started = performance.now();
+  let pending = false;
+  const timer = setInterval(() => {
+    if (performance.now() - started >= SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS) {
+      clearInterval(timer);
+      return;
+    }
+    if (pending) return;
+    pending = true;
+    void update("renew")
+      .catch(() => console.warn("workspace tar reader renewal failed"))
+      .finally(() => {
+        pending = false;
+      });
+  }, 15_000);
+  timer.unref?.();
+  const state = lease.resumeState?.sessionState as Record<string, unknown> | undefined;
+  const meta = parseWorkspaceArchiveDescriptor(state?.workspaceArchiveMeta);
+  const previous = meta?.version === 1 && !meta.omittedPaths?.length ? meta : null;
+  const ref = previous
+    ? validateWorkspaceArchiveObjectRef(state?.workspaceArchiveRef, {
+        ...scope,
+        descriptor: previous,
+      })
+    : null;
+  const at = new Date().toISOString();
+  return {
+    options: {
+      ...(previous && ref?.backend === storage.backend ? { previous } : {}),
+      async reopen(): Promise<VerifiedHostWorkspaceArchive | null> {
+        if (!previous || !ref || ref.backend !== storage.backend) return null;
+        try {
+          const spool = await downloadWorkspaceArchiveSpool(storage, ref.key, ref, {
+            temporaryDirectory: workspaceArchiveDownloadTemporaryDirectory,
+          });
+          return { kind: "host_spool", spool, descriptor: previous, revalidated: { ref, at } };
+        } catch {
+          return null;
+        }
+      },
+    },
+    current: () => update("renew"),
+    // Skip the upload after a real arrival. A successor in the same drain
+    // lineage or the exact provider-loss receipt can still accept a late
+    // result. The publication transaction checks both under the row lock.
+    async mayPublishDrain(providerRequestId: string | undefined) {
+      if (await update("renew")) return true;
+      if (!providerRequestId) return false;
+      const current = await readLease(db, workspaceId, lease.sandboxGroupId);
+      if (!current || current.id !== lease.id) return false;
+      if (current.liveness === "cold") {
+        return current.recovery.lateArchiveCapture?.providerRequestId === providerRequestId;
+      }
+      return (
+        current.liveness === "draining" &&
+        current.leaseEpoch === lease.leaseEpoch &&
+        current.archiveCapture?.providerRequestId === providerRequestId &&
+        !current.archiveCapture.publishedAt
+      );
+    },
+    finish: async () => {
+      clearInterval(timer);
+      await update("finish").catch(() => console.warn("workspace tar reader cleanup failed"));
+    },
+  };
+}
 
 export class WorkspaceArchiveObjectStorageRequiredError extends Error {
   readonly code = "workspace_archive_object_storage_required" as const;
@@ -154,6 +269,9 @@ export async function putVersion1TarArchiveOrInline(input: {
     if ("spool" in input.archive)
       throw new WorkspaceArchiveObjectStorageRequiredError(input.backend);
     return { workspaceArchive: input.archive.base64 };
+  }
+  if ("spool" in input.archive && input.archive.revalidated) {
+    return { workspaceArchiveRef: input.archive.revalidated.ref };
   }
   try {
     const workspaceArchiveRef = await putTarWorkspaceArchiveObject({

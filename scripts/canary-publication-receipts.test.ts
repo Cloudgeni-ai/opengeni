@@ -12,8 +12,13 @@ import {
 } from "./canary-publication-receipts";
 import { PUBLISHER_RECEIPT_FILES } from "./canary-reconciliation-inputs";
 import {
+  CanaryWriteDeadlineExceeded,
+  CanaryWriteNotConfirmed,
+  CANARY_WRITE_ATTEMPTS,
+  CANARY_WRITE_RESEND_WINDOW_MS,
   canarySitePins,
   canaryWriteFailureDiagnostic,
+  classifyCanaryWriteFailure,
   confirmCanaryCohort,
   freezeCanaryCohort,
   publishPreparedCanaries,
@@ -52,6 +57,30 @@ function fixture() {
 }
 function accepted() {
   return { ok: true, status: 201, transparencyLogUrl: "https://search.sigstore.dev/?logIndex=7" };
+}
+/** An npm-registry-fetch style HTTP error, as libnpmpublish throws it. */
+function httpError(status: number, detail: string) {
+  return Object.assign(
+    new Error(`${status} Refused - PUT https://registry.example.test/package - ${detail}`),
+    { code: `E${status}`, statusCode: status },
+  );
+}
+const conflict = () => httpError(409, "Cannot publish over previously staged version");
+function noWait() {
+  const waits: number[] = [];
+  const lines: string[] = [];
+  return {
+    waits,
+    lines,
+    options: {
+      sleep: async (ms: number) => {
+        waits.push(ms);
+      },
+      log: (line: string) => {
+        lines.push(line);
+      },
+    },
+  };
 }
 function metadata(pkg: { integrity: string }, ready = true) {
   return {
@@ -317,7 +346,174 @@ describe("canary acknowledgement and receipt phases", () => {
     expect(f.events().filter((event) => event.kind === "WRITE_INTENT")).toHaveLength(0);
   });
 
-  test("an uncertain library write stops the untouched remainder and excludes secret errors", async () => {
+  test("an uncertain write is resent only while npm shows it absent, then stops the remainder", async () => {
+    const f = fixture();
+    const cohort = freezeCanaryCohort(f.packages, f.store);
+    const written: string[] = [];
+    const wait = noWait();
+    await expect(
+      publishPreparedCanaries(
+        cohort,
+        f.store,
+        "synthetic-secret-token",
+        reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
+        (async (manifest: Record<string, unknown>, packed: Buffer) => {
+          written.push(`${String(manifest.name)}:${packed.toString()}`);
+          throw new Error("synthetic-secret-token");
+        }) as typeof libnpmpublish.publish,
+        120_000,
+        undefined,
+        "canary",
+        wait.options,
+      ),
+    ).rejects.toThrow("outcome is unknown");
+    // Every resend is the identical frozen archive of the first package only.
+    expect(written).toEqual(
+      Array<string>(CANARY_WRITE_ATTEMPTS).fill(`${names[0]}:synthetic-archive-0`),
+    );
+    expect(wait.waits).toEqual([5_000, 15_000, 45_000]);
+    expect(f.events().filter((event) => event.kind === "WRITE_INTENT")).toHaveLength(1);
+    expect(f.events().filter((event) => event.kind === "WRITE_RETRY")).toHaveLength(
+      CANARY_WRITE_ATTEMPTS - 1,
+    );
+    expect(
+      f
+        .events()
+        .filter((event) => event.kind === "WRITE_UNKNOWN")
+        .map((event) => [event.attempt, event.noReplay]),
+    ).toEqual([
+      [1, false],
+      [2, false],
+      [3, false],
+      [4, true],
+    ]);
+    expect(f.events().filter((event) => event.kind === "WRITE_ACKNOWLEDGED")).toHaveLength(0);
+    expect(f.events().filter((event) => event.kind === "WRITE_PHASE_COMPLETE")).toHaveLength(0);
+    expect(JSON.stringify(f.events())).not.toContain("synthetic-secret-token");
+    // One sanitized job-log line per uncertain attempt.
+    expect(wait.lines).toEqual([
+      `${names[0]}@${version} write attempt 1/4 uncertain (publication_or_acknowledgement_failed); rereading npm and resending in 5s`,
+      `${names[0]}@${version} write attempt 2/4 uncertain (publication_or_acknowledgement_failed); rereading npm and resending in 15s`,
+      `${names[0]}@${version} write attempt 3/4 uncertain (publication_or_acknowledgement_failed); rereading npm and resending in 45s`,
+      `${names[0]}@${version} write attempt 4/4 uncertain (publication_or_acknowledgement_failed); not resent`,
+    ]);
+  });
+
+  test("a resend that npm accepts is acknowledged with its attempt", async () => {
+    const f = fixture();
+    const cohort = freezeCanaryCohort(f.packages, f.store);
+    let writes = 0;
+    const wait = noWait();
+    await publishPreparedCanaries(
+      cohort,
+      f.store,
+      "synthetic-token",
+      reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
+      (async () => {
+        if (++writes === 1) throw httpError(503, "Service Unavailable");
+        return accepted();
+      }) as typeof libnpmpublish.publish,
+      120_000,
+      undefined,
+      "canary",
+      wait.options,
+    );
+    expect(writes).toBe(names.length + 1);
+    expect(wait.waits).toEqual([5_000]);
+    const acks = f.events().filter((event) => event.kind === "WRITE_ACKNOWLEDGED");
+    expect(acks.map((event) => event.attempt)).toEqual([2, undefined, undefined, undefined]);
+    expect(f.events().find((event) => event.kind === "WRITE_UNKNOWN")).toMatchObject({
+      attempt: 1,
+      noReplay: false,
+      diagnostic: { category: "registry_or_transport_error", code: "E503" },
+    });
+    expect(f.events().filter((event) => event.kind === "WRITE_PHASE_COMPLETE")).toHaveLength(1);
+  });
+
+  test("an uncertain write that npm already serves identically is not resent", async () => {
+    const f = fixture();
+    const cohort = freezeCanaryCohort(f.packages, f.store);
+    let writes = 0;
+    const wait = noWait();
+    await publishPreparedCanaries(
+      cohort,
+      f.store,
+      "synthetic-token",
+      reader((name) =>
+        // The first package becomes visible after its lost acknowledgement.
+        Response.json(
+          metadata(cohort.find((pkg) => pkg.name === name)!, writes > 0 && name === names[0]),
+        ),
+      ),
+      (async () => {
+        if (++writes === 1) throw new Error("synthetic timeout");
+        return accepted();
+      }) as typeof libnpmpublish.publish,
+      120_000,
+      undefined,
+      "canary",
+      wait.options,
+    );
+    expect(writes).toBe(names.length);
+    expect(f.events().filter((event) => event.kind === "WRITE_RETRY")).toHaveLength(0);
+    expect(f.events().find((event) => event.kind === "WRITE_PRESENT")).toMatchObject({
+      package: names[0],
+      attempt: 2,
+      evidence: "registry_serves_identical_archive",
+    });
+    expect(f.events().filter((event) => event.kind === "WRITE_PHASE_COMPLETE")).toHaveLength(1);
+  });
+
+  test("npm's conflict on a resend counts as held; the confirm job still proves its bytes", async () => {
+    const f = fixture();
+    const cohort = freezeCanaryCohort(f.packages, f.store);
+    let writes = 0,
+      elapsed = 0;
+    const wait = noWait();
+    const read = reader((name) => {
+      const pkg = cohort.find((entry) => entry.name === name)!;
+      // npm serves nothing until every write is in, as when it processes slowly.
+      return Response.json(metadata(pkg, writes >= names.length + 1 && elapsed > 0));
+    });
+    await publishPreparedCanaries(
+      cohort,
+      f.store,
+      "synthetic-token",
+      read,
+      (async () => {
+        writes++;
+        if (writes === 1) throw new Error("synthetic timeout after npm accepted the write");
+        if (writes === 2) throw conflict();
+        return accepted();
+      }) as typeof libnpmpublish.publish,
+      120_000,
+      undefined,
+      "canary",
+      wait.options,
+    );
+    expect(writes).toBe(names.length + 1);
+    expect(f.events().find((event) => event.kind === "WRITE_PRESENT")).toMatchObject({
+      package: names[0],
+      attempt: 2,
+      evidence: "npm_reports_version_held_not_yet_served",
+    });
+    expect(f.events().filter((event) => event.kind === "WRITE_ACKNOWLEDGED")).toHaveLength(
+      names.length - 1,
+    );
+    await confirmCanaryCohort(cohort, read, {
+      custody: f.store,
+      now: () => elapsed,
+      sleep: async (ms) => {
+        elapsed += ms;
+      },
+      timeoutMs: 5_000,
+      pollIntervalMs: 1_000,
+      maxPollIntervalMs: 1_000,
+    });
+    expect(f.events().filter((event) => event.kind === "COHORT_READS_MATCHED")).toHaveLength(1);
+  });
+
+  test("a held version with a different archive fails before the next package", async () => {
     const f = fixture();
     const cohort = freezeCanaryCohort(f.packages, f.store);
     let writes = 0;
@@ -325,18 +521,267 @@ describe("canary acknowledgement and receipt phases", () => {
       publishPreparedCanaries(
         cohort,
         f.store,
-        "synthetic-secret-token",
+        "synthetic-token",
+        reader((name) => {
+          const pkg = cohort.find((entry) => entry.name === name)!;
+          return Response.json(
+            metadata(writes > 0 ? { integrity: "sha512-other" } : pkg, writes > 0),
+          );
+        }),
+        (async () => {
+          writes++;
+          throw httpError(504, "Gateway Timeout");
+        }) as typeof libnpmpublish.publish,
+        120_000,
+        undefined,
+        "canary",
+        noWait().options,
+      ),
+    ).rejects.toThrow("integrity differs");
+    expect(writes).toBe(1);
+    expect(f.events().filter((event) => event.kind === "WRITE_PRESENT")).toHaveLength(0);
+  });
+
+  test("a first write that npm calls a conflict fails closed, served or not", async () => {
+    for (const servedAfterWrite of [false, true]) {
+      const f = fixture();
+      const cohort = freezeCanaryCohort(f.packages, f.store);
+      let writes = 0;
+      await expect(
+        publishPreparedCanaries(
+          cohort,
+          f.store,
+          "synthetic-token",
+          reader((name) =>
+            Response.json(
+              metadata(cohort.find((pkg) => pkg.name === name)!, servedAfterWrite && writes > 0),
+            ),
+          ),
+          (async () => {
+            writes++;
+            throw httpError(403, "You cannot publish over the previously published versions: x");
+          }) as typeof libnpmpublish.publish,
+          120_000,
+          undefined,
+          "canary",
+          noWait().options,
+        ),
+      ).rejects.toThrow("exists before this run wrote it");
+      expect(writes).toBe(1);
+      expect(f.events().filter((event) => event.kind === "WRITE_PRESENT")).toHaveLength(0);
+      expect(f.events().find((event) => event.kind === "WRITE_UNKNOWN").noReplay).toBe(true);
+    }
+  });
+
+  test("an npm answer without confirmed provenance is never resent", async () => {
+    const f = fixture();
+    const cohort = freezeCanaryCohort(f.packages, f.store);
+    let writes = 0;
+    const wait = noWait();
+    await expect(
+      publishPreparedCanaries(
+        cohort,
+        f.store,
+        "synthetic-token",
+        // npm would answer a resend with a conflict; it must never get one.
         reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
         (async () => {
           writes++;
-          throw new Error("synthetic-secret-token");
+          if (writes > 1) throw conflict();
+          return { ok: true, status: 202 };
         }) as typeof libnpmpublish.publish,
+        120_000,
+        undefined,
+        "canary",
+        wait.options,
       ),
-    ).rejects.toThrow("outcome is unknown");
+    ).rejects.toThrow("without confirmed provenance");
     expect(writes).toBe(1);
-    expect(f.events().filter((event) => event.kind === "WRITE_UNKNOWN")).toHaveLength(1);
+    expect(wait.waits).toEqual([]);
+    expect(f.events().find((event) => event.kind === "WRITE_UNKNOWN")).toMatchObject({
+      attempt: 1,
+      noReplay: true,
+      diagnostic: { category: "response_without_confirmed_provenance" },
+    });
+    expect(f.events().filter((event) => event.kind === "WRITE_PRESENT")).toHaveLength(0);
     expect(f.events().filter((event) => event.kind === "WRITE_ACKNOWLEDGED")).toHaveLength(0);
-    expect(JSON.stringify(f.events())).not.toContain("synthetic-secret-token");
+  });
+
+  test("no resend starts that could not finish inside the publish job's window", async () => {
+    const f = fixture();
+    const cohort = freezeCanaryCohort(f.packages, f.store);
+    let writes = 0,
+      clock = 0;
+    const wait = noWait();
+    await expect(
+      publishPreparedCanaries(
+        cohort,
+        f.store,
+        "synthetic-token",
+        reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
+        (async () => {
+          writes++;
+          // Every write fails only after a long wait, as npm's timeouts do.
+          clock += 7 * 60_000;
+          throw Object.assign(new Error("network timeout"), {
+            code: "FETCH_ERROR",
+            type: "request-timeout",
+          });
+        }) as typeof libnpmpublish.publish,
+        120_000,
+        undefined,
+        "canary",
+        { ...wait.options, now: () => clock },
+      ),
+    ).rejects.toThrow("no time remains in the publish job for a resend");
+    // The second write fails at 14 minutes; another resend with its wait, reread
+    // and full write deadline would end past the 15-minute window, so none starts.
+    expect(CANARY_WRITE_RESEND_WINDOW_MS).toBe(15 * 60_000);
+    expect(writes).toBe(2);
+    expect(wait.waits).toEqual([5_000]);
+    expect(
+      f
+        .events()
+        .filter((event) => event.kind === "WRITE_UNKNOWN")
+        .map((event) => [event.attempt, event.noReplay]),
+    ).toEqual([
+      [1, false],
+      [2, true],
+    ]);
+  });
+
+  test("a definitive refusal is not resent", async () => {
+    for (const error of [
+      httpError(401, "Unauthorized"),
+      httpError(403, "Forbidden"),
+      Object.assign(new Error("provenance subject mismatch"), { code: "EUSAGE" }),
+    ]) {
+      const f = fixture();
+      const cohort = freezeCanaryCohort(f.packages, f.store);
+      let writes = 0;
+      const wait = noWait();
+      await expect(
+        publishPreparedCanaries(
+          cohort,
+          f.store,
+          "synthetic-token",
+          reader((name) =>
+            Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false)),
+          ),
+          (async () => {
+            writes++;
+            throw error;
+          }) as typeof libnpmpublish.publish,
+          120_000,
+          undefined,
+          "canary",
+          wait.options,
+        ),
+      ).rejects.toThrow("refused it");
+      expect(writes).toBe(1);
+      expect(wait.waits).toEqual([]);
+      expect(f.events().find((event) => event.kind === "WRITE_UNKNOWN").noReplay).toBe(true);
+    }
+  });
+
+  test("a stable tag moved between attempts stops the resend", async () => {
+    const f = fixture();
+    const cohort = freezeCanaryCohort(f.packages, f.store);
+    let writes = 0;
+    await expect(
+      publishPreparedCanaries(
+        cohort,
+        f.store,
+        "synthetic-token",
+        reader(() =>
+          Response.json(
+            writes > 0
+              ? { "dist-tags": { latest: "1.1.0" }, versions: {} }
+              : { "dist-tags": { latest: "1.0.0" }, versions: {} },
+          ),
+        ),
+        (async () => {
+          writes++;
+          throw httpError(502, "Bad Gateway");
+        }) as typeof libnpmpublish.publish,
+        120_000,
+        undefined,
+        "canary",
+        noWait().options,
+      ),
+    ).rejects.toThrow("Stable tag changed during");
+    expect(writes).toBe(1);
+  });
+
+  test("classifies npm conflicts, refusals and uncertain failures", () => {
+    expect(classifyCanaryWriteFailure(conflict())).toBe("conflict");
+    expect(
+      classifyCanaryWriteFailure(
+        httpError(403, "You cannot publish over the previously published versions: 1.0.1"),
+      ),
+    ).toBe("conflict");
+    expect(classifyCanaryWriteFailure(httpError(403, "Forbidden"))).toBe("refused");
+    expect(classifyCanaryWriteFailure(Object.assign(new Error("x"), { code: "ENEEDAUTH" }))).toBe(
+      "refused",
+    );
+    expect(classifyCanaryWriteFailure(new Error("root was signed by 0/3 keys"))).toBe("refused");
+    expect(classifyCanaryWriteFailure(new CanaryWriteNotConfirmed("x"))).toBe("unconfirmed");
+    for (const error of [
+      httpError(500, "Internal Server Error"),
+      httpError(429, "Too Many Requests"),
+      httpError(422, "Unprocessable Entity"),
+      Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+      Object.assign(new Error("tlog"), { code: "TLOG_CREATE_ENTRY_ERROR" }),
+      new Error("Canary library publication deadline exceeded; outcome unknown"),
+      new CanaryWriteDeadlineExceeded("deadline"),
+      "not an error",
+    ]) {
+      expect(classifyCanaryWriteFailure(error)).toBe("uncertain");
+    }
+  });
+
+  test("timeout and abort diagnostics keep only allowlisted fields", () => {
+    // minipass-fetch's FetchError and AbortError, as npm-registry-fetch throws them.
+    class FetchError extends Error {
+      code = "FETCH_ERROR";
+      type = "request-timeout";
+      get name() {
+        return "FetchError";
+      }
+    }
+    class AbortError extends Error {
+      code = "FETCH_ABORTED";
+      type = "aborted";
+      get name() {
+        return "AbortError";
+      }
+    }
+    expect(canaryWriteFailureDiagnostic(new FetchError("synthetic-secret-token"))).toEqual({
+      category: "registry_or_transport_error",
+      code: "FETCH_ERROR",
+      type: "request-timeout",
+      name: "FetchError",
+    });
+    expect(canaryWriteFailureDiagnostic(new AbortError("synthetic-secret-token"))).toEqual({
+      category: "registry_or_transport_error",
+      code: "FETCH_ABORTED",
+      type: "aborted",
+      name: "AbortError",
+    });
+    expect(canaryWriteFailureDiagnostic(new CanaryWriteDeadlineExceeded("x"))).toEqual({
+      category: "publisher_deadline_exceeded",
+    });
+    expect(canaryWriteFailureDiagnostic(new CanaryWriteNotConfirmed("x"))).toEqual({
+      category: "response_without_confirmed_provenance",
+    });
+    expect(
+      canaryWriteFailureDiagnostic(
+        Object.assign(new Error("x"), {
+          name: "synthetic-secret-token",
+          type: "synthetic-secret-token",
+        }),
+      ),
+    ).toEqual({ category: "publication_or_acknowledgement_failed" });
   });
 
   test("lost acknowledgement storage leaves the original actual intent without permitting another write", async () => {
@@ -396,14 +841,20 @@ describe("canary acknowledgement and receipt phases", () => {
         reader((name) => Response.json(metadata(cohort.find((pkg) => pkg.name === name)!, false))),
         publish as typeof libnpmpublish.publish,
         10,
+        undefined,
+        "canary",
+        { sleep: async () => {} },
       ),
     ).rejects.toThrow("outcome is unknown");
     expect(signal?.aborted).toBe(true);
     complete(accepted());
     await pending;
     await Bun.sleep(0);
-    expect(writes).toBe(1);
-    expect(f.events().filter((event) => event.kind === "WRITE_UNKNOWN")).toHaveLength(1);
+    // Each timed-out attempt resends the same archive; none counts as acknowledged.
+    expect(writes).toBe(CANARY_WRITE_ATTEMPTS);
+    expect(f.events().filter((event) => event.kind === "WRITE_UNKNOWN")).toHaveLength(
+      CANARY_WRITE_ATTEMPTS,
+    );
     expect(f.events().filter((event) => event.kind === "WRITE_ACKNOWLEDGED")).toHaveLength(0);
   });
 

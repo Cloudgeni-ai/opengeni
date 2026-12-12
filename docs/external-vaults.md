@@ -17,6 +17,7 @@ execution time. Connection credentials are encrypted separately from the mirror.
 | Keeper Secrets Manager | One-time token exchanged for bound SDK configuration | Shared folders are vaults; create and update logins, notes, API keys, cards, identities and SSH keys; no Archive or permanent-delete action. |
 | Bitwarden Password Manager (bitwarden.com, bitwarden.eu, self-hosted, Vaultwarden) | The account's personal API key plus its master password once, over the server's client API; decrypted inside Opengeni | My vault and each organization collection the account can open are vaults; create, read and update every item type, SSH keys included; add, replace and remove attachments; Archive (per person) where the server has it, otherwise Trash. Not Bitwarden Secrets Manager. |
 | External vault | Signed remote provider implemented by the embedding product | One connection can expose several vaults, with explicit operation capabilities. |
+| AWS Secrets Manager, Azure Key Vault, Google Secret Manager | The workspace's [cloud identity](credentials.md#cloud-identities); no stored credential | Read-only. Each region, key vault or project is a vault; each secret is an `api_key` item with one concealed field, `value`. |
 | In-process host | Existing `connectionCredentials.vaultProvider` port | Remains supported; no remote endpoint is required. |
 
 Do not infer every operation from a generic read-write label. Provider and
@@ -251,6 +252,59 @@ which everyone with the vault shares; archived items stay in the mirror with
 `archivedAt` set (1Password does not report when an item was archived, so its
 last change time stands in) and are listed with `includeArchived=true`.
 Passkeys cannot be created by service accounts.
+
+## Cloud secret stores
+
+AWS Secrets Manager, Azure Key Vault and Google Secret Manager connect like
+any other provider (Settings › Secrets › Connect, or
+`POST /v1/workspaces/<id>/vault-providers/connections`), with only the names of
+the stores and no credential:
+
+```json
+{ "ownership": "workspace", "credentials": { "provider": "azurekeyvault", "vaults": ["contoso-prod-kv"] } }
+```
+
+`awssecretsmanager` takes `regions`, `azurekeyvault` key vault names in
+`vaults`, and `gcpsecretmanager` project IDs in `projects`. Every request
+authenticates as the [cloud identity](credentials.md#cloud-identities) of the
+connection's workspace, issued the same way agent commands get it: the AWS
+role, the Azure identity (token for `https://vault.azure.net`) or the GCP
+identity. Saving the connection lists each store once: it succeeds when at
+least one store answers, and a missing identity or permission shows up then,
+with the cloud's own words and what to grant. A store that failed reports its
+error when it is next listed or read. Cloud secret stores connect for a
+workspace or the organization, never as one person's connection, because
+they read with the workspace's identity.
+
+Each store is linked as a read-only vault and follows the ordinary
+availability controls, so an admin can give one key vault to some workspaces
+and not others. A vault linked into another workspace still reads as the
+connection's workspace identity, so the per-workspace boundary is the link:
+every workspace a store is linked into reads what that identity can read.
+Changing the identity of a workspace whose organization store others use
+takes an organization owner or admin. Opengeni mirrors secret names only; values
+are read from the cloud when a `{{secret:<vault>/<secret>/value}}` reference
+resolves, never copied. Opengeni never writes, rotates or deletes cloud
+secrets: change them in the cloud.
+
+Permissions the identity needs, on exactly the stores and secrets agents may
+read:
+
+- AWS: `secretsmanager:ListSecrets` (account-wide in IAM) and
+  `secretsmanager:GetSecretValue` on the secrets' ARNs, plus `kms:Decrypt` on
+  a customer-managed key that encrypts them. A binary secret
+  (`SecretBinary`) resolves to its base64 text.
+- Azure: Key Vault Secrets User on the key vault (RBAC permission model).
+  Certificate-backed and disabled secrets are not listed.
+- GCP: Secret Manager Secret Accessor (`roles/secretmanager.secretAccessor`)
+  and Secret Manager Viewer (`roles/secretmanager.viewer`) on the project or
+  the secrets. Viewer is required: Opengeni lists the secret names to check
+  the connection and to resolve references. The latest version is read; a
+  payload that is not UTF-8 text resolves to its base64 text.
+
+A store the identity cannot list or read reports `provider_permission_denied`
+with the cloud's message; a workspace without the cloud's identity reports
+which identity to set.
 
 ## When an operation is not available
 

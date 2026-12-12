@@ -5,6 +5,7 @@ import {
 } from "./orchestrator/workflow-client";
 // ---- end Postgres orchestrator ----
 import { startAccountDeletionDispatch } from "./account-deletion";
+import { checkDefaultOrganizationAtStartup } from "./auth/default-organization";
 import {
   dbSearchPath,
   getSettings,
@@ -25,6 +26,7 @@ import type {
 import {
   assertRuntimeDatabaseReadiness,
   isRetryableRuntimeDatabaseStartupError,
+  computeSandboxOfEnrollment,
   createDb,
   databasePasswordFileOptions,
   databasePoolOptions,
@@ -79,6 +81,7 @@ import { observabilityEventBusOptions } from "./observability";
 import { startAuthCalloutResponder } from "./sandbox/auth-callout";
 import { startHelloIngestion, startMetricsIngestion } from "./sandbox/metrics-ingestion";
 import { createAutomaticAgentUpdater } from "./sandbox/agent-update";
+import { createComputeDiskGrowth } from "./sandbox/compute-disk-growth";
 import { startTeamsBotPump } from "./integrations/teams-bot";
 import { startSlackInteractionPump } from "./integrations/slack-interactions";
 import { startSlackAgentUpdatePump } from "./integrations/slack-agent-updates";
@@ -87,6 +90,7 @@ import {
   scheduleCleanupDeleteInput,
   startTemporalScheduleCleanupPump,
 } from "./temporal-schedule-cleanup";
+import { startWorkspaceDeletionCleanupPump } from "./workspace-deletion-cleanup";
 import { closeNativeExternalVaultProviders } from "./integrations/external-vault-providers";
 import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
 import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
@@ -96,9 +100,11 @@ import { startAppSyncPump } from "./app-sync/service";
 import { startAppPackageExportSweepPump } from "./app-packages/exports";
 import {
   startEventIntakePrunePump,
+  startGitHubWebhookReconcilerPump,
   startEventTriggerDispatchPump,
   startEventSubscriptionPump,
 } from "./event-trigger-dispatch";
+import { githubWebhookRedeliveryPort } from "./github-access";
 import {
   EDITABLE_ARTIFACT_LIVE_WEBSOCKET_MAX_MESSAGE_BYTES,
   EditableArtifactWebSocketTransport,
@@ -648,6 +654,12 @@ export async function startApi(options: StartApiOptions = {}) {
     },
     observability,
   });
+  const stopWorkspaceDeletionCleanupPump = startWorkspaceDeletionCleanupPump({
+    db: dbClient.db,
+    settings,
+    objectStorage: routeDeps.objectStorage ?? null,
+    observability,
+  });
   const stopAccountDeletionDispatch = startAccountDeletionDispatch(routeDeps);
   const stopScheduledTaskLifecyclePump = startScheduledTaskLifecyclePump({
     db: dbClient.db,
@@ -672,6 +684,15 @@ export async function startApi(options: StartApiOptions = {}) {
     observability,
   });
   const stopEventIntakePrunePump = startEventIntakePrunePump({ db: dbClient.db, observability });
+  const githubRedelivery = githubWebhookRedeliveryPort(routeDeps);
+  const stopGitHubWebhookReconcilerPump = githubRedelivery
+    ? startGitHubWebhookReconcilerPump({
+        db: dbClient.db,
+        settings,
+        github: githubRedelivery,
+        observability,
+      })
+    : async () => undefined;
   const stopBrowserHoldRenewalPump = startBrowserHoldRenewalPump(renewBrowserHolds, observability);
   const stopEventSubscriptionPump = startEventSubscriptionPump({
     db: dbClient.db,
@@ -707,6 +728,14 @@ export async function startApi(options: StartApiOptions = {}) {
         settings,
         observability,
       }),
+      diskGrowth: computeGateway
+        ? createComputeDiskGrowth({
+            control: computeGateway.control,
+            sandboxOf: (agent, bound) => computeSandboxOfEnrollment(dbClient.db, agent, bound),
+            maxMib: settings.computeDiskGrowthMaxMib,
+            observability,
+          })
+        : null,
     });
     stopHelloIngestion = startHelloIngestion({
       db: dbClient.db,
@@ -745,6 +774,9 @@ export async function startApi(options: StartApiOptions = {}) {
     port: settings.apiPort,
     ...(metricsServer ? { metricsPort: settings.apiMetricsPort } : {}),
   });
+  // A configured default organization that doesn't exist warns; sign-in
+  // carries on as if it were unset. Never blocks startup.
+  void checkDefaultOrganizationAtStartup(dbClient.db, settings, observability);
   return {
     server,
     close: async () => {
@@ -769,12 +801,14 @@ export async function startApi(options: StartApiOptions = {}) {
       stopMetricsIngestion?.();
       stopHelloIngestion?.();
       await stopTemporalScheduleCleanupPump();
+      await stopWorkspaceDeletionCleanupPump();
       await stopAccountDeletionDispatch();
       await stopScheduledTaskLifecyclePump();
       await stopEventTriggerDispatchPump();
       await stopAppSyncPump();
       await stopAppPackageExportSweepPump();
       await stopEventIntakePrunePump();
+      await stopGitHubWebhookReconcilerPump();
       await stopBrowserHoldRenewalPump();
       await stopEventSubscriptionPump();
       await stopWorkspaceWebhookDispatchPump();

@@ -38,6 +38,8 @@ const activeControl: SessionListEntry["effectiveControl"] = {
   settlement: null,
 };
 
+const scheduler = { kind: "service", subjectId: "scheduler" } as const;
+
 function entry(overrides: Partial<SessionListEntry> = {}): SessionListEntry {
   return {
     id: "00000000-0000-4000-8000-000000000001",
@@ -268,9 +270,9 @@ describe("SessionRowHoverDetails", () => {
   });
 
   test("automation and Site origins appear when relevant", () => {
-    expect(render(entry({ scheduledTaskId: "task-1" })).textContent).toContain(
-      "Started by an automation",
-    );
+    expect(
+      render(entry({ scheduledTaskId: "task-1", createdBy: scheduler })).textContent,
+    ).toContain("Started by an automation");
     expect(render(entry({ hasSchedules: true })).textContent).toContain("On a schedule");
     expect(render(entry({ hasSchedules: true, hasUpcomingSchedules: true })).textContent).toContain(
       "On a schedule",
@@ -281,6 +283,7 @@ describe("SessionRowHoverDetails", () => {
       render(
         entry({
           scheduledTaskId: "task-1",
+          createdBy: scheduler,
           hasSchedules: true,
           hasUpcomingSchedules: true,
           waitingForEvents: true,

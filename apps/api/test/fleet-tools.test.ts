@@ -1438,21 +1438,14 @@ describe("M7 fleet service — list / attach / swap / run_on / provision", () =>
       expect(self.verificationUri).toBe(`${settings.publicBaseUrl}/device`);
     }
 
-    const managedDefault = await provisionSandbox(
-      {
-        ...services,
-        settings: { ...services.settings, publicBaseUrl: undefined },
-      },
-      ctx,
-      { kind: "selfhosted" },
-    );
-    expect(managedDefault.kind).toBe("selfhosted");
-    if (managedDefault.kind === "selfhosted") {
-      expect(managedDefault.installCommandUnix).toContain(
-        "OPENGENI_API_URL=https://app.opengeni.ai",
-      );
-      expect(managedDefault.verificationUri).toBe("https://app.opengeni.ai/device");
-    }
+    // No public base URL: refuse, never the hosted service's address.
+    await expect(
+      provisionSandbox(
+        { ...services, settings: { ...services.settings, publicBaseUrl: undefined } },
+        ctx,
+        { kind: "selfhosted" },
+      ),
+    ).rejects.toThrow("OPENGENI_PUBLIC_BASE_URL");
 
     const modal = await provisionSandbox(services, ctx, {
       kind: "modal",

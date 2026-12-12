@@ -13,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "../../../ui/dropdown-menu";
 import { t } from "../../lib/console-text";
+import type { ConnectionLogos } from "../../lib/connection-logos";
 import { CapabilityLogo } from "./capability-logo";
 import { ownLoginCanStopHere } from "./own-login-turned-on";
 import type {
@@ -129,6 +130,18 @@ export function ownLoginsInUse(
     }
   }
   return labelOwnLogins(used);
+}
+
+/**
+ * Each login's logo, the same one the Connectors picker shows: found by the
+ * connector it is used through, so services whose mark ships with the app
+ * (Gmail, Google Calendar, Google Drive) and servers the workspace added
+ * itself show theirs, not only those the catalog stores a logo file for.
+ */
+export function ownLoginLogoResolver(
+  logos: ConnectionLogos,
+): (login: Pick<OwnLoginInUse, "serverId" | "accounts">) => string | null {
+  return (login) => logos.forServer(login.serverId, login.accounts[0]?.providerDomain);
 }
 
 /** A change in flight (`pending`), or done and waiting for the account list

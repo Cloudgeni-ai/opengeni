@@ -128,6 +128,26 @@ describe("bundle rows", () => {
     expect(row.detail.model.footer.kind).toBe("locked");
   });
 
+  test("with public Skill sources off, an installed public Skill offers Remove but no update", () => {
+    const footerFor = (canUpdate: boolean | undefined) => {
+      const row = importedSkillBundleRow(importedSkill(), {
+        canManage: true,
+        ...(canUpdate === undefined ? {} : { canUpdate }),
+        busy: false,
+        onUpdate: () => {},
+        onRemove: () => {},
+      });
+      if (row.detail.kind !== "sheet") throw new Error("expected a sheet detail");
+      const footer = row.detail.model.footer;
+      if (footer.kind !== "actions") throw new Error("expected an actions footer");
+      return footer;
+    };
+    expect(footerFor(undefined).primary?.label).toBe("Check for update");
+    const off = footerFor(false);
+    expect(off.primary).toBeUndefined();
+    expect(off.secondary?.label).toBe("Remove");
+  });
+
   test("a Plugin with no retained source URL explains why its update is unavailable", () => {
     const row = pluginBundleRow(installedPlugin({ sourceUrl: null }), {
       canManage: true,

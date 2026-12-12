@@ -186,6 +186,8 @@ describe("call_user", () => {
       json: () => ({ content: [] }),
     });
     expect(description).toContain("A missed call leaves them a missed-call notice");
+    expect(description).toContain("what you need and what it is for");
+    expect(description).toContain("lock screen");
     expect(description).toContain("weigh how urgent it is and whether they asked you to call");
     expect(description).not.toMatch(/never call again|don't call again/i);
   });
@@ -216,6 +218,7 @@ describe("call_user", () => {
     const result = await pending;
     expect(result).toMatchObject({ placed: true, callId, outcome: "answered", phones: 1 });
     expect(result.message).toContain("End this turn");
+    expect(result.message).toContain("without repeating the introduction or reason");
     expect(await eventTypes()).toEqual(["session.agentCall.ringing", "session.agentCall.settled"]);
   });
 

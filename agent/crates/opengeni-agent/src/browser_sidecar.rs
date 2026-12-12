@@ -35,12 +35,17 @@ use tokio::{
 const BROWSERD_BINARY_ENV: &str = "OPENGENI_BROWSERD_BINARY";
 const LIGHTPANDA_BINARY_ENV: &str = "OPENGENI_BROWSERD_LIGHTPANDA_BINARY";
 const COMPUTER_NATIVE_BINARY_ENV: &str = "OPENGENI_BROWSERD_COMPUTER_NATIVE_BINARY";
+/// The pasta browserd runs managed Linux browsers in their own network
+/// namespace through (`packages/browserd/src/browser-network-isolation.ts`).
+const PASTA_BINARY_ENV: &str = "OPENGENI_BROWSERD_PASTA_BINARY";
 const COMPUTER_BACKEND_ENV: &str = "OPENGENI_BROWSERD_COMPUTER_BACKEND";
 /// Helper file names. People see them as process names (Activity Monitor, Task
 /// Manager), so they carry no product name: an app that runs this agent under its
 /// own name shows only that name.
 pub(crate) const BROWSERD_FILE: &str = "browserd";
 pub(crate) const COMPUTER_NATIVE_FILE: &str = "computer-native";
+/// passt chooses its mode by its file name, which must contain "pasta".
+pub(crate) const PASTA_FILE: &str = "pasta";
 /// The names installer layouts and earlier releases put beside the agent.
 const LEGACY_BROWSERD_FILE: &str = "opengeni-browserd";
 const LEGACY_COMPUTER_NATIVE_FILE: &str = "opengeni-computer-native";
@@ -615,6 +620,7 @@ fn configure_companion_binaries(command: &mut Command, browserd_binary: &Path) {
             COMPUTER_NATIVE_BINARY_ENV,
             &[COMPUTER_NATIVE_FILE, LEGACY_COMPUTER_NATIVE_FILE][..],
         ),
+        (PASTA_BINARY_ENV, &[PASTA_FILE][..]),
     ] {
         // Explicit operator overrides remain authoritative. Release and local
         // app bundles need no configuration: companions installed beside
@@ -2432,7 +2438,11 @@ mod tests {
         let mut command = Command::new(&binary);
         configure_companion_binaries(&mut command, &binary);
         let environment = command.as_std().get_envs().collect::<HashMap<_, _>>();
-        for (key, name) in [(COMPUTER_NATIVE_BINARY_ENV, COMPUTER_NATIVE_FILE)] {
+        let mut expected_companions = vec![(COMPUTER_NATIVE_BINARY_ENV, COMPUTER_NATIVE_FILE)];
+        if cfg!(opengeni_embedded_pasta) {
+            expected_companions.push((PASTA_BINARY_ENV, PASTA_FILE));
+        }
+        for (key, name) in expected_companions {
             let expected = runtime.join(companion_name(name));
             assert_eq!(
                 environment
@@ -2636,7 +2646,8 @@ mod tests {
         let environment_capture = temporary.path().join("sidecar-environment");
         let lightpanda = temporary.path().join(companion_name("lightpanda"));
         let computer_native = temporary.path().join(companion_name(COMPUTER_NATIVE_FILE));
-        for companion in [&lightpanda, &computer_native] {
+        let pasta = temporary.path().join(companion_name(PASTA_FILE));
+        for companion in [&lightpanda, &computer_native, &pasta] {
             std::fs::write(companion, "companion").expect("write sidecar companion");
             std::fs::set_permissions(companion, std::fs::Permissions::from_mode(0o700))
                 .expect("make sidecar companion executable");
@@ -2646,7 +2657,7 @@ mod tests {
             format!(
                 concat!(
                     "#!/bin/sh\n",
-                    "printf '%s\\n%s\\n' \"$OPENGENI_BROWSERD_LIGHTPANDA_BINARY\" \"$OPENGENI_BROWSERD_COMPUTER_NATIVE_BINARY\" > '{capture}'\n",
+                    "printf '%s\\n%s\\n%s\\n' \"$OPENGENI_BROWSERD_LIGHTPANDA_BINARY\" \"$OPENGENI_BROWSERD_COMPUTER_NATIVE_BINARY\" \"$OPENGENI_BROWSERD_PASTA_BINARY\" > '{capture}'\n",
                     "printf '%s\\n' '{{\"service\":\"opengeni-browserd\",\"status\":\"ready\",",
                     "\"protocolVersion\":1,\"runtimeBuildId\":\"{build_id}\",\"computer\":true,\"hostname\":\"127.0.0.1\",\"port\":{port}}}'\n",
                     "exec sleep 30\n",
@@ -2676,7 +2687,7 @@ mod tests {
                 .lines()
                 .map(PathBuf::from)
                 .collect::<Vec<_>>(),
-            [lightpanda, computer_native],
+            [lightpanda, computer_native, pasta],
         );
         let replay = manager
             .ensure(&request)

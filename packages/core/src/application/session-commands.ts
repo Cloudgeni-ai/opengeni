@@ -48,6 +48,7 @@ import {
   isCodexBilledTurn,
   moveQueuedTurnInTransaction,
   mutateSessionControlInTransaction,
+  stopSessionWorkstreamInTransaction,
   mutateWorkspaceControlInTransaction,
   setWorkspacePauseTimerInTransaction,
   projectEffectiveControlForRelatedAccess,
@@ -962,28 +963,51 @@ export async function controlHumanSessionWorkstreamWithOutcome(
   replay: boolean;
 }> {
   const authorization = await authorizeHumanSessionCommand(deps, context, "session.control");
-  const result = await runSessionCommandPersistenceTransaction(
-    deps,
-    { workspaceId: context.workspaceId },
-    {
-      stage: "session_commands.human_control",
-      eventTypes: [
-        input.action === "resume" ? "session.control.resumed" : "session.control.paused",
-      ],
-      transaction: async (tx) =>
-        await mutateSessionControlInTransaction(tx, {
-          accountId: context.accountId,
-          workspaceId: context.workspaceId,
-          sessionId: context.sessionId,
-          actor: { type: "human", subjectId: context.subjectId },
-          operationKey: input.clientEventId,
-          action: input.action,
-          reason: input.reason ?? null,
-          expectedControlEtag: input.expectedControlEtag ?? null,
-          controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
-        }),
-    },
-  );
+  const action = input.action;
+  const result =
+    action === "stop"
+      ? // Stop returns the person's own queued messages to their composer,
+        // so it runs as them: drafts are per person.
+        await runSessionCommandPersistenceTransaction(
+          deps,
+          { workspaceId: context.workspaceId, subjectId: context.subjectId },
+          {
+            stage: "session_commands.human_stop",
+            eventTypes: ["session.status.changed", "turn.cancelled", "session.queue.changed"],
+            transaction: async (tx) =>
+              await stopSessionWorkstreamInTransaction(tx, {
+                accountId: context.accountId,
+                workspaceId: context.workspaceId,
+                sessionId: context.sessionId,
+                actor: { type: "human", subjectId: context.subjectId },
+                operationKey: input.clientEventId,
+                reason: input.reason ?? null,
+                controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
+              }),
+          },
+        )
+      : await runSessionCommandPersistenceTransaction(
+          deps,
+          { workspaceId: context.workspaceId },
+          {
+            stage: "session_commands.human_control",
+            eventTypes: [
+              action === "resume" ? "session.control.resumed" : "session.control.paused",
+            ],
+            transaction: async (tx) =>
+              await mutateSessionControlInTransaction(tx, {
+                accountId: context.accountId,
+                workspaceId: context.workspaceId,
+                sessionId: context.sessionId,
+                actor: { type: "human", subjectId: context.subjectId },
+                operationKey: input.clientEventId,
+                action,
+                reason: input.reason ?? null,
+                expectedControlEtag: input.expectedControlEtag ?? null,
+                controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
+              }),
+          },
+        );
   const response = {
     receipt: receipt(result.receipt),
     effectiveControl: projectEffectiveControlForRelatedAccess(
@@ -1004,7 +1028,7 @@ function scheduleHumanControlPostCommit(
   deps: Parameters<typeof controlHumanSessionWorkstreamWithOutcome>[0],
   workspaceId: string,
   result: Awaited<ReturnType<typeof mutateSessionControlInTransaction>>,
-  action: "pause" | "resume" | "cancel",
+  action: SessionControlRequest["action"],
 ): void {
   scheduleSessionCommandPostCommit(deps, "human_control", [
     ...sessionEventFanout(deps, workspaceId, result.affectedSessionEvents),
@@ -1041,7 +1065,7 @@ function scheduleHumanControlPostCommit(
           wakeRevision: result.workflowWake.wakeRevision,
           shouldSignal: true,
           interruptionCount: result.interruptionCount,
-          controlRequested: action === "pause",
+          controlRequested: action === "pause" || action === "stop",
         });
       },
     },

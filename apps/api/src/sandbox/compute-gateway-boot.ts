@@ -82,6 +82,8 @@ export function databaseComputeAgentLinkStore(db: Database): ComputeAgentLinkSto
 
 export type ComputeGatewayHandle = {
   gateway: ComputeAgentGateway;
+  /** The compute control service the gateway reads its keys from. */
+  control: ComputeControlClient;
   close(): Promise<void>;
 };
 
@@ -151,6 +153,7 @@ export async function startComputeAgentGateway(input: {
   observability?.info("Opengeni compute agent gateway started", { path: gateway.path });
   return {
     gateway,
+    control,
     close: async () => {
       await gateway.close();
       await nats.close();

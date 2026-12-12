@@ -1,0 +1,2980 @@
+diff --git a/.changeset/secret-output-redaction.md b/.changeset/secret-output-redaction.md
+new file mode 100644
+index 0000000000..5756b98c6a
+--- /dev/null
++++ b/.changeset/secret-output-redaction.md
+@@ -0,0 +1,11 @@
++---
++"@opengeni/vaults": patch
++"@opengeni/config": patch
++"@opengeni/db": patch
++"@opengeni/runtime": patch
++"@opengeni/core": patch
++"@opengeni/worker-bundle": patch
++"@opengeni/api-router": patch
++---
++
++Saved secret values no longer come back to the agent in tool output. When a chat uses a saved secret, its exact value (and its JSON-escaped, URL-encoded and base64 forms) in command output (including what a Codemode program prints), file reads, browser and connector results and tool errors is replaced with `[redacted secret: Item/field]` before the result is stored or sent to the model. Values shorter than 8 characters, usernames, URLs and one-time codes are left as they are, and `secret_get` still returns the value when asked for it. Redacting command output as it is stored for the timeline is off by default for this release; turn it on with `OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED=true` once no older release runs.
+diff --git a/AGENTS.md b/AGENTS.md
+index e4bbd0cc95..85508a7a82 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -369,2 +369,2 @@ Three principles here are load-bearing and easy to break by accident:
+-- **Exact content and configured-secret authority are separate concerns.** Never add a central heuristic/exact-value redactor to model context, history, events, memory, tool calls/results, failures, diagnostics, transcription, or UI data. Configured secrets remain authenticated-encrypted at rest. Plaintext list/read/write is an explicit permissioned operation (`secrets:list|use|write|read`; the old `variable-sets:*` names are read-time aliases), tenant/session constrained and metadata-only audited; audit rows never contain the value. Agents use secrets only through `{{secret:…}}` references resolved at the execution boundary (`docs/secrets.md`); never inject vault values into sandbox environments. Masking is allowed only at a genuinely public or third-party sink and must not mutate Opengeni's stored or agent-visible data. Historical bytes already rewritten by older releases are irrecoverable. The one sanctioned rewrite of stored history is the explicit, admin-only secret scrub (`POST /v1/workspaces/:workspaceId/secret-redactions`, `docs/secrets.md`), which replaces only matches of a chosen vault value or built-in secret shape in chosen sessions with a `[redacted: …]` marker.
+-- **Agent-visible content.** Opengeni never rewrites what an agent sees to hide secrets (`docs/secrets.md`, "Agent-visible content"). (1) Model context is append-only: nothing already sent to a model is rewritten, re-masked or reordered later. (2) Agent-visible content is never rewritten for secrecy: secrets flow by reference, delivery keeps values out of output, and leaks are removed by the explicit operator scrub. (3) No heuristics that guess whether text is secret in the agent path. (4) Protection may leave a field value out by standard markup; it never refuses an action the agent is authorized to take and never fails closed. The one exception is the exact-value guard that refuses a `git commit` or `git push` carrying a value Opengeni resolved in that sandbox (`docs/secrets.md`, "Keeping values out of commits"); it too runs when its check fails. (5) A change touching this must state whether it can change bytes already sent to a model (the answer must be no), what non-secret content it can hide, and its latency. (6) The second fallout fix to one protection mechanism must evaluate removing it.
++- **Exact content and configured-secret authority are separate concerns.** Never add a central heuristic/exact-value redactor to model context, history, events, memory, tool calls/results, failures, diagnostics, transcription, or UI data; the one exception is the redaction of saved secret values a session resolved, applied once to each tool result as it is produced (`docs/secrets.md`, "Secret values in tool output"). Configured secrets remain authenticated-encrypted at rest. Plaintext list/read/write is an explicit permissioned operation (`secrets:list|use|write|read`; the old `variable-sets:*` names are read-time aliases), tenant/session constrained and metadata-only audited; audit rows never contain the value. Agents use secrets only through `{{secret:…}}` references resolved at the execution boundary (`docs/secrets.md`); never inject vault values into sandbox environments. Masking is allowed only at a genuinely public or third-party sink and must not mutate Opengeni's stored or agent-visible data. Historical bytes already rewritten by older releases are irrecoverable. The one sanctioned rewrite of stored history is the explicit, admin-only secret scrub (`POST /v1/workspaces/:workspaceId/secret-redactions`, `docs/secrets.md`), which replaces only matches of a chosen vault value or built-in secret shape in chosen sessions with a `[redacted: …]` marker.
++- **Agent-visible content.** Opengeni never rewrites what an agent sees to hide secrets (`docs/secrets.md`, "Agent-visible content"). (1) Model context is append-only: nothing already sent to a model is rewritten, re-masked or reordered later. (2) Agent-visible content is never rewritten for secrecy: secrets flow by reference, delivery keeps values out of output, and leaks are removed by the explicit operator scrub. The one exception replaces the exact values (8 characters or more, and their JSON, percent and base64 encodings) of saved secrets the session resolved, in each tool result once as it is produced and before it is stored or sent, with `[redacted secret: Item/field]` (`docs/secrets.md`, "Secret values in tool output"); it never touches tool names, arguments or text already sent, and never guesses. (3) No heuristics that guess whether text is secret in the agent path. (4) Protection may leave a field value out by standard markup; it never refuses an action the agent is authorized to take and never fails closed. The one exception is the exact-value guard that refuses a `git commit` or `git push` carrying a value Opengeni resolved in that sandbox (`docs/secrets.md`, "Keeping values out of commits"); it too runs when its check fails. (5) A change touching this must state whether it can change bytes already sent to a model (the answer must be no), what non-secret content it can hide, and its latency. (6) The second fallout fix to one protection mechanism must evaluate removing it.
+diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
+index 4cc76cbab9..0bd1fb6d4b 100644
+--- a/apps/api/src/app.ts
++++ b/apps/api/src/app.ts
+@@ -106,0 +107 @@ import {
++import { configureSecretRedactionKey } from "@opengeni/vaults";
+@@ -151,0 +153 @@ import {
++  configureStoredCommandOutputRedaction,
+@@ -683,0 +686,6 @@ export function createAppComposition(
++  // Saved secret values in tool output are fingerprinted with this key, the
++  // same in every API and worker process (docs/secrets.md).
++  configureSecretRedactionKey(environmentsEncryptionKeyBytes(deps.settings));
++  configureStoredCommandOutputRedaction({
++    enabled: deps.settings.storedCommandOutputRedactionEnabled,
++  });
+diff --git a/apps/worker/src/activities/agent-turn/agent-build.ts b/apps/worker/src/activities/agent-turn/agent-build.ts
+index e4931a21ba..0c455affbd 100644
+--- a/apps/worker/src/activities/agent-turn/agent-build.ts
++++ b/apps/worker/src/activities/agent-turn/agent-build.ts
+@@ -128,0 +129 @@ import {
++import { attemptSecretOutputRedaction } from "./secret-output-redaction";
+@@ -869,13 +870,17 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
+-  const attemptResolver = createAttemptSecretResolver({
+-    db,
+-    bus,
+-    settings: eventing.modelRunSettings,
+-    accountId: input.accountId,
+-    workspaceId: input.workspaceId,
+-    sessionId: input.sessionId,
+-    turnId: turn.id,
+-    attemptId: input.attemptId,
+-    executionGeneration: turn.executionGeneration,
+-    agent: session.agent,
+-    vaultAccess: deps.vaultAccess,
+-  });
++  // Every value it delivers is hidden in later tool results.
++  const secretOutputRedaction = attemptSecretOutputRedaction(eventing, db, input);
++  const attemptResolver = secretOutputRedaction.wrapResolver(
++    createAttemptSecretResolver({
++      db,
++      bus,
++      settings: eventing.modelRunSettings,
++      accountId: input.accountId,
++      workspaceId: input.workspaceId,
++      sessionId: input.sessionId,
++      turnId: turn.id,
++      attemptId: input.attemptId,
++      executionGeneration: turn.executionGeneration,
++      agent: session.agent,
++      vaultAccess: deps.vaultAccess,
++    }),
++  );
+@@ -968,0 +974 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
++        toolOutputSecretRedaction: secretOutputRedaction,
+@@ -1057,0 +1064,2 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
++                // Stored results already hide the session's stored entries;
++                // this adds values only this attempt knows.
+@@ -1059,6 +1067,8 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
+-                  await claimPendingBackgroundCommandResults(db, {
+-                    accountId: input.accountId,
+-                    workspaceId: input.workspaceId,
+-                    sessionId: input.sessionId,
+-                    maxBytes,
+-                  }),
++                  (
++                    await claimPendingBackgroundCommandResults(db, {
++                      accountId: input.accountId,
++                      workspaceId: input.workspaceId,
++                      sessionId: input.sessionId,
++                      maxBytes,
++                    })
++                  ).map((result) => secretOutputRedaction.redactKnown(result)),
+diff --git a/apps/worker/src/activities/agent-turn/secret-output-redaction.ts b/apps/worker/src/activities/agent-turn/secret-output-redaction.ts
+new file mode 100644
+index 0000000000..63bde8bba8
+--- /dev/null
++++ b/apps/worker/src/activities/agent-turn/secret-output-redaction.ts
+@@ -0,0 +1,256 @@
++/**
++ * One attempt's redaction of saved secret values in tool results
++ * (docs/secrets.md, "Secret values in tool output").
++ *
++ * Values this attempt's resolvers deliver are added in memory as they
++ * resolve. Values the session resolved elsewhere (earlier turns, the API's
++ * browser and computer typing, `run_on`) are read from the
++ * session's stored entries, starting when the attempt starts, and again for
++ * any result produced while a call whose arguments carry a reference this
++ * attempt's resolvers did not resolve during that call is running or has
++ * returned since the last read (including a Codemode program's own calls).
++ * A reference resolved here before the call started doesn't count: its value
++ * may have changed since (a rotated password typed through the API). Nor does
++ * one that another call carried while this one ran: that call's resolution
++ * could be the one seen here.
++ * Entries are keyed fingerprints, never values, and nothing here is logged.
++ */
++import { collectReferencesDeep, referenceKey, type SecretResolver } from "@opengeni/contracts";
++import { listSessionSecretRedactions, type Database } from "@opengeni/db";
++import type {
++  NormalizeSdkEventOptions,
++  ToolOutputSecretRedaction,
++  ToolOutputSecretRedactionCall,
++} from "@opengeni/runtime";
++import {
++  SecretOutputRedactor,
++  secretRedactionEntriesFor,
++  secretRedactionKeyForWorkspace,
++  type SecretRedactionEntry,
++} from "@opengeni/vaults";
++
++/** How long a call that never returned keeps later results reading stored entries. */
++const STALE_RUNNING_CALL_MS = 10 * 60_000;
++
++export type SecretOutputRedactionScope = {
++  accountId: string;
++  workspaceId: string;
++  sessionId: string;
++};
++
++export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
++  readonly redactor: SecretOutputRedactor;
++  /** Calls of the explicit plaintext read (`secret_get`), whose results stay as they are. */
++  readonly plaintextCallIds = new Set<string>();
++  private stored: Promise<void> | null = null;
++  /** Counts this attempt's resolutions, so each call knows which came after it started. */
++  private resolveSeq = 0;
++  /** References this attempt's resolvers delivered, with the sequence of their latest delivery. */
++  private readonly resolvedAt = new Map<string, number>();
++  /**
++   * Running calls whose arguments carry references: those references, when
++   * the call started, and which of them another call carried meanwhile.
++   */
++  private readonly running = new Map<
++    ToolOutputSecretRedactionCall,
++    { keys: string[]; startedAt: number; startSeq: number; shared: Set<string> }
++  >();
++  /** A call returned without a result here, after a reference was resolved elsewhere. */
++  private pendingReload = false;
++
++  constructor(
++    db: Database,
++    scope: SecretOutputRedactionScope,
++    /** The session's stored entries (injectable for tests). */
++    private readonly readStored: () => Promise<SecretRedactionEntry[]> = async () =>
++      await listSessionSecretRedactions(db, scope),
++  ) {
++    this.redactor = new SecretOutputRedactor(secretRedactionKeyForWorkspace(scope.workspaceId));
++    // Start reading now, so the first tool result rarely waits for it.
++    void this.loadStored(false);
++  }
++
++  /** The resolver, with every value it delivers hidden from later tool results. */
++  wrapResolver(resolver: SecretResolver): SecretResolver {
++    return {
++      get principal() {
++        return resolver.principal;
++      },
++      get enabled() {
++        return resolver.enabled;
++      },
++      resolve: async (refs, use) => {
++        const values = await resolver.resolve(refs, use);
++        this.redactor.add(secretRedactionEntriesFor(this.redactor.key, values.values()));
++        const seq = ++this.resolveSeq;
++        for (const key of values.keys()) this.resolvedAt.set(key, seq);
++        return values;
++      },
++    };
++  }
++
++  /** Reads the session's stored entries: once, or again after earlier reads. */
++  private async loadStored(again: boolean): Promise<void> {
++    if (this.stored && !again) return await this.stored;
++    const previous = this.stored;
++    const load: Promise<void> = (previous ?? Promise.resolve()).then(
++      async () => await this.read(load),
++    );
++    this.stored = load;
++    await load;
++  }
++
++  private async read(load: Promise<void>): Promise<void> {
++    try {
++      this.redactor.add(await this.readStored());
++    } catch {
++      // Best effort: values this attempt resolved are still hidden, and the
++      // next result reads again (unless a newer read already replaced this one).
++      if (this.stored === load) this.stored = null;
++    }
++  }
++
++  /** References in a call's arguments, by key. */
++  private referenceKeys(input: unknown): string[] {
++    try {
++      return collectReferencesDeep(input).map(referenceKey);
++    } catch {
++      return [];
++    }
++  }
++
++  noteCallStart(call: ToolOutputSecretRedactionCall): void {
++    const keys = this.referenceKeys(call.input);
++    if (keys.length > 0) this.track(call, keys, this.resolveSeq);
++  }
++
++  private track(call: ToolOutputSecretRedactionCall, keys: string[], startSeq: number): void {
++    const shared = new Set<string>();
++    for (const [other, entry] of this.running) {
++      if (other === call) continue;
++      for (const key of keys) {
++        if (entry.keys.includes(key)) {
++          shared.add(key);
++          entry.shared.add(key);
++        }
++      }
++    }
++    this.running.set(call, { keys, startedAt: Date.now(), startSeq, shared });
++  }
++
++  /**
++   * Whether this attempt resolved every key after the call started, with no
++   * other call carrying it meanwhile (so the call's own values are known here).
++   */
++  private resolvedDuring(entry: { keys: string[]; startSeq: number; shared: Set<string> }) {
++    return entry.keys.every(
++      (key) => !entry.shared.has(key) && (this.resolvedAt.get(key) ?? -1) > entry.startSeq,
++    );
++  }
++
++  noteCallEnd(call: ToolOutputSecretRedactionCall): void {
++    // A call dropped as stale while it ran (or never noted) still counts when
++    // it ends, as resolved elsewhere.
++    const running = this.running.get(call);
++    this.running.delete(call);
++    const keys = running?.keys ?? this.referenceKeys(call.input);
++    if (keys.length > 0 && !(running && this.resolvedDuring(running))) {
++      this.pendingReload = true;
++    }
++  }
++
++  private async prepare(call: ToolOutputSecretRedactionCall): Promise<void> {
++    // A reference this attempt's resolvers did not resolve during the call,
++    // in this call or in one still running beside it, was resolved elsewhere
++    // (the API's browser typing, `run_on`): its entries are in the database.
++    // A call that was never noted counts as resolved elsewhere.
++    if (!this.running.has(call)) {
++      const keys = this.referenceKeys(call.input);
++      if (keys.length > 0) this.track(call, keys, Infinity);
++    }
++    // A call that never returned (abandoned with its turn) stops counting
++    // after a while, so later results don't read the entries every time.
++    const staleBefore = Date.now() - STALE_RUNNING_CALL_MS;
++    let elsewhere = this.pendingReload;
++    this.pendingReload = false;
++    for (const [running, entry] of this.running) {
++      if (running !== call && entry.startedAt < staleBefore) {
++        this.running.delete(running);
++        continue;
++      }
++      if (!elsewhere && !this.resolvedDuring(entry)) elsewhere = true;
++    }
++    this.running.delete(call);
++    await this.loadStored(elsewhere);
++  }
++
++  async redact<T>(value: T, call: ToolOutputSecretRedactionCall): Promise<T> {
++    await this.prepare(call);
++    return this.redactor.redact(value);
++  }
++
++  async redactError(error: unknown, call: ToolOutputSecretRedactionCall): Promise<unknown> {
++    await this.prepare(call);
++    return this.redactor.redactError(error);
++  }
++
++  notePlaintextCall(callId: string): void {
++    this.plaintextCallIds.add(callId);
++  }
++
++  inputCarriesMarker(call: ToolOutputSecretRedactionCall): boolean {
++    if (this.redactor.size === 0) return false;
++    let found = false;
++    const visit = (value: unknown, depth: number): void => {
++      if (found || depth > 32) return;
++      if (typeof value === "string") {
++        found = this.redactor.hasKnownMarker(value);
++      } else if (Array.isArray(value)) {
++        for (const each of value) visit(each, depth + 1);
++      } else if (value && typeof value === "object") {
++        for (const each of Object.values(value)) visit(each, depth + 1);
++      }
++    };
++    visit(call.input, 0);
++    return found;
++  }
++
++  /** Redacts with what is already known, without reading stored entries. */
++  redactKnown<T>(value: T): T {
++    return this.redactor.redact(value);
++  }
++}
++
++/** The attempt's redaction, created on first use. */
++export function attemptSecretOutputRedaction(
++  eventing: { secretOutputRedaction: AttemptSecretOutputRedaction | null },
++  db: Database,
++  scope: SecretOutputRedactionScope,
++): AttemptSecretOutputRedaction {
++  return (eventing.secretOutputRedaction ??= new AttemptSecretOutputRedaction(db, {
++    accountId: scope.accountId,
++    workspaceId: scope.workspaceId,
++    sessionId: scope.sessionId,
++  }));
++}
++
++/**
++ * Event options that hide saved secret values in a retained MCP result, the
++ * one copy of a result an event can show that is kept out of band. A tool's
++ * own result was redacted when the tool returned it (the event shows those
++ * same bytes); a retained copy normally is too, and this covers a server
++ * that retains it outside the attempt's tools. `secret_get` stays as it is.
++ */
++export function withRetainedResultRedaction(
++  redaction: AttemptSecretOutputRedaction | null,
++  options: NormalizeSdkEventOptions,
++): NormalizeSdkEventOptions {
++  if (!redaction) return options;
++  return {
++    ...options,
++    retainedResultTransform: (result: unknown, callId: string | null) =>
++      callId !== null && redaction.plaintextCallIds.has(callId)
++        ? result
++        : redaction.redactKnown(result),
++  };
++}
+diff --git a/apps/worker/src/activities/agent-turn/stream-attempt.ts b/apps/worker/src/activities/agent-turn/stream-attempt.ts
+index fdf0fcdd8f..c20ee98783 100644
+--- a/apps/worker/src/activities/agent-turn/stream-attempt.ts
++++ b/apps/worker/src/activities/agent-turn/stream-attempt.ts
+@@ -42,0 +43 @@ import { handOverWaitToSteer } from "./waiting-steer";
++import { withRetainedResultRedaction } from "./secret-output-redaction";
+@@ -2144,12 +2145,3 @@ export async function runTurnStreamAttempt(
+-            retainedScreenshotMetadata
+-              ? {
+-                  messagePhases,
+-                  toolOutputOverride: retainedScreenshotMetadata,
+-                  retainedOutputEvidence: retainedScreenshotMetadata.available
+-                    ? retainedScreenshotMetadata
+-                    : {
+-                        available: false,
+-                        reason: retainedScreenshotMetadata.reason,
+-                      },
+-                }
+-              : retainedToolImages
++            withRetainedResultRedaction(
++              eventing.secretOutputRedaction,
++              retainedScreenshotMetadata
+@@ -2158,2 +2150,7 @@ export async function runTurnStreamAttempt(
+-                    toolOutputTransform: (output) =>
+-                      retainedToolImagesEventOutput(output, retainedToolImages),
++                    toolOutputOverride: retainedScreenshotMetadata,
++                    retainedOutputEvidence: retainedScreenshotMetadata.available
++                      ? retainedScreenshotMetadata
++                      : {
++                          available: false,
++                          reason: retainedScreenshotMetadata.reason,
++                        },
+@@ -2161 +2158 @@ export async function runTurnStreamAttempt(
+-                : eventing.commandCompletionNotices && eventing.commandCompletionNotices.size > 0
++                : retainedToolImages
+@@ -2163,2 +2159,0 @@ export async function runTurnStreamAttempt(
+-                      // The model reads finished commands after this tool's
+-                      // result; the timeline shows the tool's own output.
+@@ -2167,4 +2162 @@ export async function runTurnStreamAttempt(
+-                        withoutAppendedCommandCompletions(
+-                          output,
+-                          eventing.commandCompletionNotices ?? new Set(),
+-                        ),
++                        retainedToolImagesEventOutput(output, retainedToolImages),
+@@ -2172 +2164,13 @@ export async function runTurnStreamAttempt(
+-                  : { messagePhases },
++                  : eventing.commandCompletionNotices && eventing.commandCompletionNotices.size > 0
++                    ? {
++                        // The model reads finished commands after this tool's
++                        // result; the timeline shows the tool's own output.
++                        messagePhases,
++                        toolOutputTransform: (output) =>
++                          withoutAppendedCommandCompletions(
++                            output,
++                            eventing.commandCompletionNotices ?? new Set(),
++                          ),
++                      }
++                    : { messagePhases },
++            ),
+@@ -2258,12 +2262,15 @@ export async function runTurnStreamAttempt(
+-            retainedScreenshotMetadata
+-              ? {
+-                  messagePhases,
+-                  toolOutputOverride: retainedScreenshotMetadata,
+-                  retainedOutputEvidence: retainedScreenshotMetadata.available
+-                    ? retainedScreenshotMetadata
+-                    : {
+-                        available: false,
+-                        reason: retainedScreenshotMetadata.reason,
+-                      },
+-                }
+-              : { messagePhases },
++            withRetainedResultRedaction(
++              eventing.secretOutputRedaction,
++              retainedScreenshotMetadata
++                ? {
++                    messagePhases,
++                    toolOutputOverride: retainedScreenshotMetadata,
++                    retainedOutputEvidence: retainedScreenshotMetadata.available
++                      ? retainedScreenshotMetadata
++                      : {
++                          available: false,
++                          reason: retainedScreenshotMetadata.reason,
++                        },
++                  }
++                : { messagePhases },
++            ),
+diff --git a/apps/worker/src/activities/agent-turn/tool-environment.ts b/apps/worker/src/activities/agent-turn/tool-environment.ts
+index 4069af326a..b139b30e26 100644
+--- a/apps/worker/src/activities/agent-turn/tool-environment.ts
++++ b/apps/worker/src/activities/agent-turn/tool-environment.ts
+@@ -202,0 +203 @@ import { attemptSecretResolver, type AttemptVaultAccess } from "./secret-resolve
++import { attemptSecretOutputRedaction } from "./secret-output-redaction";
+@@ -1641,0 +1643 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
++  const secretOutputRedaction = attemptSecretOutputRedaction(eventing, db, input);
+@@ -1668,13 +1670,16 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
+-        secretResolver: attemptSecretResolver({
+-          db,
+-          bus,
+-          settings: githubRestMcp.settings,
+-          agentConfig: session.agent,
+-          vaultAccess: deps.vaultAccess,
+-          accountId: input.accountId,
+-          workspaceId: input.workspaceId,
+-          sessionId: input.sessionId,
+-          turnId: turn.id,
+-          attemptId: input.attemptId,
+-          executionGeneration: attempt.executionGeneration,
+-        }),
++        secretResolver: secretOutputRedaction.wrapResolver(
++          attemptSecretResolver({
++            db,
++            bus,
++            settings: githubRestMcp.settings,
++            agentConfig: session.agent,
++            vaultAccess: deps.vaultAccess,
++            accountId: input.accountId,
++            workspaceId: input.workspaceId,
++            sessionId: input.sessionId,
++            turnId: turn.id,
++            attemptId: input.attemptId,
++            executionGeneration: attempt.executionGeneration,
++          }),
++        ),
++        toolOutputSecretRedaction: secretOutputRedaction,
+@@ -1867,0 +1873,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
++      // The timeline's copy hides saved secret values; the program reads the real result.
++      async (output, operation) =>
++        await secretOutputRedaction.redact(output, {
++          toolName: operation.identity.toolName,
++          input: operation.arguments,
++        }),
+diff --git a/apps/worker/src/activities/agent-turn/turn-context.ts b/apps/worker/src/activities/agent-turn/turn-context.ts
+index cadfc61658..ba4343ec69 100644
+--- a/apps/worker/src/activities/agent-turn/turn-context.ts
++++ b/apps/worker/src/activities/agent-turn/turn-context.ts
+@@ -28,0 +29 @@ import type { CodemodeAttemptDispatcher } from "../codemode-dispatcher";
++import type { AttemptSecretOutputRedaction } from "./secret-output-redaction";
+@@ -198,0 +200,5 @@ export type EventingState = {
++  /**
++   * Hides saved secret values in this attempt's tool results; shared by the
++   * attempt's resolvers, its tools and finished-command delivery.
++   */
++  secretOutputRedaction: AttemptSecretOutputRedaction | null;
+@@ -419,0 +426 @@ export function createTurnContext(input: {
++      secretOutputRedaction: null,
+diff --git a/apps/worker/src/activities/codemode-dispatcher.ts b/apps/worker/src/activities/codemode-dispatcher.ts
+index dcb3f44583..05f26ac502 100644
+--- a/apps/worker/src/activities/codemode-dispatcher.ts
++++ b/apps/worker/src/activities/codemode-dispatcher.ts
+@@ -24,0 +25 @@ import {
++  type AttemptToolResult,
+@@ -42,0 +44 @@ import {
++  codemodeSettlementOutput,
+@@ -105,0 +108,9 @@ export class CodemodeAttemptDispatcher {
++    /**
++     * The stored event's copy of a settled call with saved secret values
++     * redacted (docs/secrets.md, "Secret values in tool output"); the
++     * program itself reads the real result.
++     */
++    private readonly redactEventOutput?: (
++      output: AttemptToolResult,
++      operation: CodemodeOperation,
++    ) => Promise<AttemptToolResult>,
+@@ -645,0 +657 @@ export class CodemodeAttemptDispatcher {
++    const eventOutput = await this.redactedEventOutput(operation, settlement);
+@@ -650,0 +663 @@ export class CodemodeAttemptDispatcher {
++      ...(eventOutput ? { eventOutput } : {}),
+@@ -662,0 +676,17 @@ export class CodemodeAttemptDispatcher {
++  /** The event's redacted copy of the settlement, when it differs. */
++  private async redactedEventOutput(
++    operation: CodemodeOperation,
++    settlement: Parameters<CodemodeAttemptDispatcher["settleWithOutput"]>[2],
++  ): Promise<AttemptToolResult | undefined> {
++    if (!this.redactEventOutput) return undefined;
++    const output = codemodeSettlementOutput(settlement);
++    try {
++      const redacted = await this.redactEventOutput(output, operation);
++      return redacted === output ? undefined : redacted;
++    } catch {
++      // Never fail a settlement over its event copy; the redactor never throws
++      // on its own, so this only guards a broken hook.
++      return undefined;
++    }
++  }
++
+diff --git a/apps/worker/src/activity-services.ts b/apps/worker/src/activity-services.ts
+index 747130e4f3..adf8ab1966 100644
+--- a/apps/worker/src/activity-services.ts
++++ b/apps/worker/src/activity-services.ts
+@@ -10,0 +11 @@ import {
++  configureStoredCommandOutputRedaction,
+@@ -17,0 +19 @@ import { createNatsEventBus } from "@opengeni/events";
++import { configureSecretRedactionKey, secretRedactionKeyConfigured } from "@opengeni/vaults";
+@@ -67,0 +70,13 @@ export function createSharedActivityServices(
++      // Saved secret values in tool output (docs/secrets.md): the key that
++      // shares fingerprints between processes, and whether stored command
++      // output is redacted too.
++      configureSecretRedactionKey(environmentsEncryptionKeyBytes(settings));
++      configureStoredCommandOutputRedaction({
++        enabled: settings.storedCommandOutputRedactionEnabled,
++      });
++      if (!secretRedactionKeyConfigured()) {
++        observability.warn(
++          "no environments encryption key: saved secret values are hidden only in output of the process that resolved them",
++          {},
++        );
++      }
+diff --git a/apps/worker/src/index.ts b/apps/worker/src/index.ts
+index 072379ff8a..0928c97308 100644
+--- a/apps/worker/src/index.ts
++++ b/apps/worker/src/index.ts
+@@ -2,0 +3 @@ import {
++  environmentsEncryptionKeyBytes,
+@@ -10,0 +12 @@ import { startBedrockModelDiscovery } from "@opengeni/runtime/bedrock";
++import { configureSecretRedactionKey } from "@opengeni/vaults";
+@@ -247,0 +250,5 @@ export async function createDefaultWorkerActivities(
++  // Saved secret values in tool output are fingerprinted with this key, the
++  // same in every API and worker process (docs/secrets.md).
++  configureSecretRedactionKey(
++    environmentsEncryptionKeyBytes(dependencies.settings ?? getSettings()),
++  );
+diff --git a/bun.lock b/bun.lock
+index c1ad799396..084c85edd4 100644
+--- a/bun.lock
++++ b/bun.lock
+@@ -570,0 +571 @@
++        "@opengeni/vaults": "workspace:*",
+diff --git a/docs/secrets.md b/docs/secrets.md
+index 5042f499f7..9b2427a146 100644
+--- a/docs/secrets.md
++++ b/docs/secrets.md
+@@ -489,0 +490,171 @@ UI yet. Profiles hold references, never values.
++## Secret values in tool output
++
++A command that prints a resolved value (`echo {{secret:X}}`, `env`, `cat` of a
++file the value was written to) no longer puts it in the chat. Every tool
++result is checked once, when the tool returns it, and every saved secret value
++the session resolved is replaced with `[redacted secret: Item/field]` before
++the result is stored, shown or sent to the model. The marker names the item
++and field, never the value, and has no braces, so it can never resolve again.
++
++**What is matched.** Only exact text of concealed fields (or fields of unknown
++kind) the session's references resolved: usernames, emails, URLs, file fields
++and TOTP codes are not. A value matches when it appears trimmed, as written,
++JSON-escaped, percent-encoded (either hex case), or base64-encoded in the
++standard or URL alphabet: alone, inside longer encoded data at any byte
++offset (every bit of the value is confirmed, including the 2 or 4 bits in
++the character at each edge, and the marker covers those characters too), or
++wrapped at 64 or 76 characters. In a multi-line value, each line of 16
++characters or more made only of base64 characters (a PEM or key body, also
++inside JSON) matches on its own; other lines, such as
++`"type": "service_account",`, never do. Nothing else: no patterns, no
++guessing, and no hex or other encodings. A string that is entirely a base64
++data URL of an image, audio or video, and the base64 or byte data of image
++and audio parts, are not scanned (file parts are, since a text file's base64
++holds its text); every other string is, at any depth,
++including an error's message, stack, own fields, `cause` and nested errors,
++the fields of class instances, Maps and Sets, and the JSON form of objects
++such as URLs. An error that can't be changed (frozen, or with a read-only
++message) is replaced by a plain error with the redacted text.
++
++**Minimum length.** Values shorter than 8 characters (after trimming) are
++never redacted, because matching them would hide ordinary text. A value
++shorter than 16 characters matches only as a whole word: no letter, digit or
++`_` directly before or after it, nor a `-` or `.` with one of those beyond
++it. So a password like `postgres` never hides part of `postgresql://`,
++`postgres-db`, `postgres_backup` or `db.postgres.internal`, while
++`user=postgres`, `"postgres"`, a sentence ending `postgres.` and a whole path
++segment (`/srv/postgres/`) are still hidden. The same rule leaves a short
++value glued to a letter visible, as in `mysql -pFakePass9`; save passwords of
++16 characters or more, which match anywhere. JSON-escaped and percent-encoded
++forms match from 12 characters (as whole words below 16). Base64 forms match
++from 8 characters and never need a word boundary, because inside longer
++encoded data a base64 character is always next to them: a short password in
++an `Authorization: Basic` header is found whatever the username, with no
++part of it left encoded beside the marker, and base64 of a different value
++that merely begins the same way (`postgraduate` for `postgres`) is never hidden.
++
++**What non-secret text can be hidden.** Only text identical to a saved
++concealed value. Save identifiers you want to read back (tenant, client or
++subscription IDs, usernames) as plain fields: a value saved in a concealed
++field, or in a connected vault field of unknown kind, is hidden wherever it
++appears in the chat's output, including paths and URLs. The marker is plain
++text, so an agent that reads a file holding a value and writes the file back
++writes the marker; it should write the `{{secret:Item/field}}` reference
++instead, which the marker names. A call whose input contains one of the
++chat's markers (a command, a patch, a typed text) gets a one-line note
++saying so at the end of its result; other results are unchanged. Output can
++also contain text that only looks like a marker, and printing candidate
++values shows which one is hidden; neither tells an agent with shell access
++anything it couldn't already learn.
++
++**Where it runs.** In the agent's tool boundary, innermost: every function
++tool (`exec_command`, background command reads, file reads, `apply_patch`
++and the hosted patch editor, browser and computer reads, connectors and
++first-party tools, `tool_result_read`, child session results), a thrown tool
++error (an Error is redacted in place, a thrown string or object is replaced
++by a redacted copy), and finished background command results delivered with
++a tool result. A Codemode program's own tool calls get real results, so a
++program can copy a value it is allowed to use from one tool to another (rule
++4 below); what the program prints reaches the model only through its
++command's output, which is redacted like any other (a reference such a call
++resolved elsewhere makes the next result read the stored entries again; so
++does a reference the attempt resolved only before the call started, since
++its value may have been rotated and typed through the API meanwhile). A
++value a program reads with `secret_get` is a plaintext read, like the
++model's own, and is hidden only if the chat also resolved it by reference.
++The timeline's copy of a program's call (its `agent.toolCall.output` event)
++is redacted; the program's own journal keeps the real result.
++The oversized-result store, the stored tool-output event, the history item
++and the model input all receive the same redacted bytes, produced once per
++call. A retained connector copy shown in the timeline is redacted when its
++event is built, so it can hide a value learned after the model got the
++result; it never shows more than the model got. The output a background
++command result carries is redacted from the joined text, so a value split
++across output chunks is replaced whole there.
++`secret_get`, the explicit plaintext read, is left as it is. Attempt tools
++are exempted by identity (server `opengeni`, tool `secret_get`), so a
++connector's tool of the same name is still redacted; the model-facing
++wrapper outside them skips the first-party name only to avoid scanning the
++same result twice.
++
++**Stored command output.** Command output stored for the chat
++(`sandbox.command.output.delta`, shown in the timeline) is redacted when it
++is stored once `OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED=true`. It
++is off by default for one release: a release without it rejects a replayed
++output frame that differs from its stored copy, so a stored redacted frame
++would stall its command's completion during a rolling deploy or after a
++rollback. Turn it on once every running release and the rollback floor
++include it. With it on, each output frame is matched on its own, so a
++replay of any frame stores the same text: a value split across two frames
++stays in both stored frames (the timeline shows it), while the agent's
++background command result, matched on the joined text, shows the marker.
++
++**Not covered.** Interactive terminal output (`terminal.pty.output.delta`),
++commands the API runs with streamed output, text inside screenshots and
++recordings, values only a child session resolved (its answer is matched
++against the parent's values), base64 of a larger file wrapped into lines
++where a line break falls inside the value's encoding, and the part of a value
++left at a cut: where a long result's head-and-tail window or a
++`command_read` page ends inside a value, neither piece is the whole value,
++so neither is hidden. A value a running command prints in two pieces
++on either side of the point where `exec_command` yields: the partial result
++returned at the yield shows the first piece (the redactor only holds
++fingerprints, so it cannot tell an unfinished value from other text), while
++later reads and the final result show the marker. These are mostly started
++by a person or need a deliberate split; rotate a value that leaked there, or
++remove it with the
++[scrub](#removing-secrets-from-stored-history).
++
++**Which values.** The attempt's resolvers add each value as it is delivered,
++in memory. Every resolution by a live attempt (the worker, the API's browser
++and computer typing, `run_on`) also stores entries in
++`session_secret_redactions`: a 128-bit HMAC of each matched text, keyed with
++a key derived from `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` and scoped to the
++workspace, the marker's label, and the length with two short keyed hashes
++(a 16-bit anchor of the first 8 characters and a 32-bit hash of the last 8)
++sealed with AES-256-GCM under another key derived from the same secret,
++bound to the row's HMAC and label. No value is stored, and no row helps
++recover or confirm one without the server key, which already decrypts the
++workspace's vault connections: unsealed, the short hashes of a short value
++could be solved from a dump. Without the key a reader still sees the
++labels, how many rows each value has (a rough length band) and whether two
++chats or items of the workspace used the same value. Each row names its key
++(`key_id`), so rows from before a key rotation are skipped rather than
++misread: after rotating `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY`, values an
++old chat resolved before the rotation are hidden again only once it
++resolves them again. A failed write of the rows never fails the use; it
++logs a warning that names no value, and that value is then hidden only by
++the process that resolved it. Rows are never changed; the runtime role may only read and add
++them, and a private chat's rows are visible only to those who can see the
++chat. An attempt starts reading them
++when it starts, and reads them again before a result while a call is running
++whose references its own resolver did not resolve (another process resolved
++them). Entries belong to one chat and leave with it; a fork copies them.
++Values used only in another chat are not matched. Without an encryption key
++nothing is stored, each process matches only the values it resolved itself,
++and the worker reports that at start.
++
++**Prompt cache.** The redaction is deterministic for a value set and only
++ever applies to a result as it is produced, so nothing already sent to a
++model changes and every replay sends the same bytes. Learning a new value
++changes only later results.
++
++**Speed.** One pass per text with an 8-character rolling hash. A candidate
++must match an anchor, a length and the tail hash before its HMAC is
++computed, so a common run (spaces, zeros) that shares an anchor costs no
++HMAC. On one core: about 6 ms per MiB of varied output with 50 saved values
++(258 matched texts), about 80 ms per MiB for output made entirely of runs
++that share anchors, and nothing at all when the chat has resolved no secret.
++Stored command output reads its entries and finds matches before it takes
++the chat's event-write lock.
++
++**Rollout.** The table is new, and a release that predates it never reads or
++writes it. A retry that stores a chunk again accepts the stored copy when it
++differs only where the session's saved values match (each run of
++overlapping matches the earlier writer knew replaced by one marker, the rest
++left as it is, so learning a value that contains or overlaps a known one
++later is fine), and rejects any other change. Only a
++stored copy holding a marker of values this process doesn't know (another
++key) is compared more loosely, as the same chunk with some text replaced by
++markers.
++
+@@ -499 +670,4 @@ also in `AGENTS.md`:
+-   explicit operator scrub.
++   explicit operator scrub. The one exception is
++   [Secret values in tool output](#secret-values-in-tool-output): exact values
++   of saved secrets the session resolved are replaced in each tool result
++   once, as it is produced, before it is stored or sent.
+@@ -517,3 +691,6 @@ How secrets stay out of the chat instead:
+-- What a tool returns is what the agent sees and what is stored. A command
+-  that prints a secret puts that secret in the chat; rotate it, or remove it
+-  with the [scrub](#removing-secrets-from-stored-history).
++- What a tool returns is what the agent sees and what is stored, with the
++  values of saved secrets the session resolved replaced by a marker
++  ([Secret values in tool output](#secret-values-in-tool-output)). Anything
++  else a command prints, such as a value that was never saved or one shorter
++  than 8 characters, stays in the chat; rotate it, or remove it with the
++  [scrub](#removing-secrets-from-stored-history).
+diff --git a/packages/config/src/index.ts b/packages/config/src/index.ts
+index 2efdc72300..7caef05532 100644
+--- a/packages/config/src/index.ts
++++ b/packages/config/src/index.ts
+@@ -1068,0 +1069,10 @@ const SettingsSchema = z.object({
++  // Saved secret values in stored command output (docs/secrets.md, "Secret
++  // values in tool output"): when on, `sandbox.command.output.delta` events
++  // are stored with saved secret values replaced. Tool results the model and
++  // the timeline receive are redacted either way. Off by default for one
++  // release: an image from before redaction rejects a replayed frame that a
++  // newer image stored redacted ("retry changed the captured chunk"), so
++  // enable it only once no such image can run or be rolled back to. The API
++  // and both workers install the value into @opengeni/db once at boot.
++  // Env: OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED.
++  storedCommandOutputRedactionEnabled: EnvBoolean.default(false),
+@@ -7012,0 +7023,3 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
++    storedCommandOutputRedactionEnabled: optional(
++      "OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED",
++    ),
+diff --git a/packages/core/src/domain/vaults/secret-resolver.ts b/packages/core/src/domain/vaults/secret-resolver.ts
+index 29d7a3a728..e602346536 100644
+--- a/packages/core/src/domain/vaults/secret-resolver.ts
++++ b/packages/core/src/domain/vaults/secret-resolver.ts
+@@ -53,0 +54 @@ import {
++  recordSessionSecretRedactions,
+@@ -66,0 +68,3 @@ import {
++  secretRedactionEntriesFor,
++  secretRedactionKeyConfigured,
++  secretRedactionKeyForWorkspace,
+@@ -914,10 +918,13 @@ export function createSecretResolver(
+-    await recordVaultSecretUse(deps.db, context, {
+-      use: approvalIds.size > 0 ? { ...audited, approvalIds: [...approvalIds] } : audited,
+-      items: [...resolved.values()].map((value) => ({
+-        itemId: value.itemId,
+-        vaultId: value.vaultId,
+-        fieldId: value.fieldId,
+-        fieldName: value.fieldName,
+-        reference: value.reference.raw,
+-      })),
+-    });
++    await Promise.all([
++      recordVaultSecretUse(deps.db, context, {
++        use: approvalIds.size > 0 ? { ...audited, approvalIds: [...approvalIds] } : audited,
++        items: [...resolved.values()].map((value) => ({
++          itemId: value.itemId,
++          vaultId: value.vaultId,
++          fieldId: value.fieldId,
++          fieldName: value.fieldName,
++          reference: value.reference.raw,
++        })),
++      }),
++      recordResolvedForRedaction(resolved),
++    ]);
+@@ -926,0 +934,42 @@ export function createSecretResolver(
++  /** MACs of redaction entries this resolver stored. */
++  const recordedRedactionMacs = new Set<string>();
++
++  /**
++   * The session's tools hide these values in their output from now on
++   * (docs/secrets.md, "Secret values in tool output"): command output this
++   * or another process stores for the session reads the entries. Written
++   * before the value is delivered, so output can never precede them. Best
++   * effort: the attempt also hides values it resolved itself in memory.
++   * Kept apart from the use audit, which is written in the vault's scope
++   * rather than the session's; entries this resolver already wrote are
++   * skipped.
++   */
++  async function recordResolvedForRedaction(resolved: Map<string, ResolvedSecretValue>) {
++    if (principal.kind !== "attempt" || !secretRedactionKeyConfigured()) return;
++    try {
++      const entries = secretRedactionEntriesFor(
++        secretRedactionKeyForWorkspace(principal.workspaceId),
++        resolved.values(),
++      ).filter((entry) => !recordedRedactionMacs.has(entry.mac));
++      if (entries.length === 0) return;
++      await recordSessionSecretRedactions(
++        deps.db,
++        {
++          accountId: principal.accountId,
++          workspaceId: principal.workspaceId,
++          sessionId: principal.sessionId,
++        },
++        entries,
++      );
++      for (const entry of entries) recordedRedactionMacs.add(entry.mac);
++    } catch (error) {
++      // Never fail a use over its redaction entries. The warning names no
++      // value: only the error's class and SQLSTATE, never its message.
++      console.warn("[vaults] secret redaction entries not recorded; output may show the value", {
++        errorClass: error instanceof Error ? error.name : typeof error,
++        errorCode: sqlStateOf(error),
++        origin: "core",
++      });
++    }
++  }
++
+@@ -928,0 +978,5 @@ export function createSecretResolver(
++
++function sqlStateOf(error: unknown): string | null {
++  const code = (error as { code?: unknown } | null)?.code;
++  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : null;
++}
+diff --git a/packages/db/drizzle/1921_session_secret_redactions.sql b/packages/db/drizzle/1921_session_secret_redactions.sql
+new file mode 100644
+index 0000000000..c204078bc0
+--- /dev/null
++++ b/packages/db/drizzle/1921_session_secret_redactions.sql
+@@ -0,0 +1,70 @@
++-- deployment-mode: rolling
++-- Secret values in tool output (docs/secrets.md, "Secret values in tool
++-- output"). Every saved secret a session's tools resolve leaves redaction
++-- entries here: a keyed 128-bit HMAC of the value and of each encoded form,
++-- the id of the key, the length and two short keyed hashes sealed with
++-- AES-256-GCM (`sealed`), and the `Item/field` label the marker shows.
++-- Never a value, and nothing usable without the server secret. Command
++-- output stored for the session, and the output a background command
++-- result carries, replace matches with `[redacted secret: Item/field]`.
++-- Rows are never changed: the runtime role may only read and insert them,
++-- and they go with their session or workspace.
++--
++-- Expand step. Rolling: a new FORCE-RLS table with runtime SELECT and
++-- INSERT (the previous release's forward-compatible posture evaluator
++-- accepts it). The previous
++-- release never reads or writes it, so its command output is stored as
++-- before. No rows are read or written.
++SET LOCAL lock_timeout = '5s';
++SET LOCAL statement_timeout = '1min';
++
++CREATE TABLE session_secret_redactions (
++  account_id uuid NOT NULL,
++  workspace_id uuid NOT NULL,
++  session_id uuid NOT NULL,
++  mac text NOT NULL,
++  key_id text NOT NULL,
++  sealed text NOT NULL,
++  label text NOT NULL,
++  created_at timestamptz NOT NULL DEFAULT now(),
++  -- Leading workspace_id also serves the workspace cascade below.
++  CONSTRAINT session_secret_redactions_pkey PRIMARY KEY (workspace_id, session_id, mac),
++  CONSTRAINT session_secret_redactions_mac_check CHECK (mac ~ '^[0-9a-f]{32}$'),
++  CONSTRAINT session_secret_redactions_key_id_check CHECK (key_id ~ '^[0-9a-f]{16}$'),
++  CONSTRAINT session_secret_redactions_sealed_check CHECK (char_length(sealed) BETWEEN 1 AND 256),
++  CONSTRAINT session_secret_redactions_label_check CHECK (char_length(label) BETWEEN 1 AND 512),
++  -- Workspaces before sessions, the usual lock order.
++  CONSTRAINT session_secret_redactions_workspace_account_fk FOREIGN KEY (workspace_id, account_id)
++    REFERENCES workspaces(id, account_id) ON DELETE CASCADE,
++  CONSTRAINT session_secret_redactions_session_fk FOREIGN KEY (workspace_id, session_id)
++    REFERENCES sessions(workspace_id, id) ON DELETE CASCADE
++);
++COMMENT ON TABLE session_secret_redactions IS 'Keyed fingerprints (never values) of saved secrets a session resolved, for hiding them in its tool output.';
++
++ALTER TABLE session_secret_redactions ENABLE ROW LEVEL SECURITY;
++ALTER TABLE session_secret_redactions FORCE ROW LEVEL SECURITY;
++CREATE POLICY workspace_isolation ON session_secret_redactions
++  USING (opengeni_private.workspace_rls_visible(account_id, workspace_id))
++  WITH CHECK (opengeni_private.workspace_rls_visible(account_id, workspace_id));
++-- A private chat's rows are seen only by those who can see the chat.
++CREATE POLICY session_visibility_isolation ON session_secret_redactions AS RESTRICTIVE
++  USING (session_reference_visible(account_id, workspace_id, session_id))
++  WITH CHECK (session_reference_visible(account_id, workspace_id, session_id));
++
++REVOKE ALL ON TABLE session_secret_redactions FROM PUBLIC;
++DO $$
++DECLARE application_role text;
++BEGIN
++  FOR application_role IN
++    SELECT r.rolname
++    FROM jsonb_array_elements_text(
++      coalesce(nullif(current_setting('opengeni.migration_application_roles', true), ''), '[]')::jsonb
++    ) configured(value)
++    JOIN pg_roles r ON r.rolname = configured.value
++    UNION SELECT 'opengeni_app' WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'opengeni_app')
++  LOOP
++    -- Older databases can still have default grants for newly created tables.
++    EXECUTE format('REVOKE ALL ON TABLE session_secret_redactions FROM %I', application_role);
++    EXECUTE format('GRANT SELECT, INSERT ON TABLE session_secret_redactions TO %I', application_role);
++  END LOOP;
++END $$;
+diff --git a/packages/db/package.json b/packages/db/package.json
+index 3d3e602dcb..1f6457fa4c 100644
+--- a/packages/db/package.json
++++ b/packages/db/package.json
+@@ -138,0 +139 @@
++    "@opengeni/vaults": "workspace:*",
+diff --git a/packages/db/src/index.ts b/packages/db/src/index.ts
+index dfeb193427..ba955dd45f 100644
+--- a/packages/db/src/index.ts
++++ b/packages/db/src/index.ts
+@@ -2,0 +3 @@ export * from "./account-denial";
++export * from "./session-secret-output-redactions";
+@@ -102965,0 +102967,6 @@ export type SettleCodemodeOperationWithOutputInput = {
++  /**
++   * What the stored `agent.toolCall.output` event shows, when it differs from
++   * what the program reads back (saved secret values redacted for the
++   * timeline; the operation keeps the real result).
++   */
++  eventOutput?: AttemptToolResult;
+@@ -103025,0 +103033,21 @@ export async function adoptCodemodeApprovalWithOutput(
++/** The tool output a settled Codemode call's `agent.toolCall.output` event shows. */
++export function codemodeSettlementOutput(
++  settlement: SettleCodemodeOperationWithOutputInput["settlement"],
++): AttemptToolResult {
++  return settlement.state === "completed"
++    ? settlement.result
++    : {
++        content: [
++          {
++            type: "text",
++            text: settlement.errorMessage.slice(0, 4_096),
++          },
++        ],
++        isError: true,
++        _meta: {
++          codemodeState: settlement.state,
++          errorCode: settlement.errorCode.slice(0, 128),
++        },
++      };
++}
++
+@@ -103032,16 +103060 @@ export async function settleCodemodeOperationWithOutput(
+-  const output: AttemptToolResult =
+-    settlement.state === "completed"
+-      ? settlement.result
+-      : {
+-          content: [
+-            {
+-              type: "text",
+-              text: settlement.errorMessage.slice(0, 4_096),
+-            },
+-          ],
+-          isError: true,
+-          _meta: {
+-            codemodeState: settlement.state,
+-            errorCode: settlement.errorCode.slice(0, 128),
+-          },
+-        };
++  const output = codemodeSettlementOutput(settlement);
+@@ -103064 +103077 @@ export async function settleCodemodeOperationWithOutput(
+-          output,
++          output: input.eventOutput ?? output,
+diff --git a/packages/db/src/runtime-posture.ts b/packages/db/src/runtime-posture.ts
+index 6a158f5a3e..cd9449a63e 100644
+--- a/packages/db/src/runtime-posture.ts
++++ b/packages/db/src/runtime-posture.ts
+@@ -2566,0 +2567 @@ export const FORCE_RLS_TABLES = [
++  "session_secret_redactions",
+@@ -3305,0 +3307,2 @@ export const RUNTIME_READ_INSERT_TABLES = [
++  // 1921_session_secret_redactions: fingerprints of secrets a session resolved, never changed.
++  "session_secret_redactions",
+diff --git a/packages/db/src/schema.ts b/packages/db/src/schema.ts
+index e090031ef8..a48c0b56bc 100644
+--- a/packages/db/src/schema.ts
++++ b/packages/db/src/schema.ts
+@@ -6027,0 +6028,51 @@ export const deletedSessionTurns = pgTable(
++/**
++ * Keyed fingerprints of saved secrets a session resolved (migration 1921),
++ * never a value: a 128-bit HMAC of each value and of its encoded forms, and
++ * its length, anchor and tail hash sealed with AES-256-GCM, both keyed from
++ * the server key (`key_id` names which). Command output and tool results
++ * replace matches with `[redacted secret: label]` (docs/secrets.md, "Secret
++ * values in tool output"). Rows are immutable and leave with their session.
++ */
++export const sessionSecretRedactions = pgTable(
++  "session_secret_redactions",
++  {
++    accountId: uuid("account_id").notNull(),
++    workspaceId: uuid("workspace_id").notNull(),
++    sessionId: uuid("session_id").notNull(),
++    mac: text("mac").notNull(),
++    keyId: text("key_id").notNull(),
++    sealed: text("sealed").notNull(),
++    label: text("label").notNull(),
++    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
++  },
++  (table) => ({
++    pk: primaryKey({
++      name: "session_secret_redactions_pkey",
++      columns: [table.workspaceId, table.sessionId, table.mac],
++    }),
++    workspaceAccount: foreignKey({
++      name: "session_secret_redactions_workspace_account_fk",
++      columns: [table.workspaceId, table.accountId],
++      foreignColumns: [workspaces.id, workspaces.accountId],
++    }).onDelete("cascade"),
++    session: foreignKey({
++      name: "session_secret_redactions_session_fk",
++      columns: [table.workspaceId, table.sessionId],
++      foreignColumns: [sessions.workspaceId, sessions.id],
++    }).onDelete("cascade"),
++    macValid: check("session_secret_redactions_mac_check", sql`${table.mac} ~ '^[0-9a-f]{32}$'`),
++    keyIdValid: check(
++      "session_secret_redactions_key_id_check",
++      sql`${table.keyId} ~ '^[0-9a-f]{16}$'`,
++    ),
++    sealedValid: check(
++      "session_secret_redactions_sealed_check",
++      sql`char_length(${table.sealed}) BETWEEN 1 AND 256`,
++    ),
++    labelValid: check(
++      "session_secret_redactions_label_check",
++      sql`char_length(${table.label}) BETWEEN 1 AND 512`,
++    ),
++  }),
++);
++
+diff --git a/packages/db/src/session-background-commands.ts b/packages/db/src/session-background-commands.ts
+index 7de93cb153..cee34ef0fa 100644
+--- a/packages/db/src/session-background-commands.ts
++++ b/packages/db/src/session-background-commands.ts
+@@ -15,0 +16 @@ import { commandOutputClientEventIdPrefix } from "./session-command-output";
++import { sessionSecretRedactorInTransaction } from "./session-secret-output-redactions";
+@@ -2447,2 +2448,2 @@ export async function backgroundCommandResultOutputInTransaction(
+-    const text = await tx.transaction(async (savepoint) =>
+-      commandOutputWindowText(
++    const text = await tx.transaction(async (savepoint) => {
++      const window = commandOutputWindowText(
+@@ -2460,2 +2461,6 @@ export async function backgroundCommandResultOutputInTransaction(
+-      ),
+-    );
++      );
++      // Stored parts hide whole matches; a value split across two stored
++      // chunks is only whole once they are joined here.
++      const redactor = await sessionSecretRedactorInTransaction(savepoint, input);
++      return redactor ? redactor.redactText(window) : window;
++    });
+diff --git a/packages/db/src/session-command-output.ts b/packages/db/src/session-command-output.ts
+index ec67e7f5cb..38fb313f8c 100644
+--- a/packages/db/src/session-command-output.ts
++++ b/packages/db/src/session-command-output.ts
+@@ -2,0 +3,9 @@ import type { SessionEvent } from "@opengeni/contracts";
++import {
++  isSecretRedactionInRange,
++  isSecretRedactionOf,
++  mergeSecretRedactionSpans,
++  replaceSecretRedactionSpansInRange,
++  SECRET_REDACTION_MARKER_AT_END,
++  type SecretOutputRedactor,
++  type SecretRedactionSpan,
++} from "@opengeni/vaults";
+@@ -7,0 +17,4 @@ import * as schema from "./schema";
++import {
++  sessionSecretRedactorInTransaction,
++  storedCommandOutputRedactionEnabled,
++} from "./session-secret-output-redactions";
+@@ -101,0 +115,52 @@ export async function appendSessionCommandOutputs(
++    // Saved secrets this session resolved are hidden before output is stored
++    // (docs/secrets.md, "Secret values in tool output"). A match that spans
++    // two parts of one chunk is still found: spans come from the whole chunk.
++    // Each frame is matched on its own, so a replay always recomputes the
++    // same copy (a value split across two frames stays in both; the result
++    // the agent gets is matched on the joined output). Read and scanned
++    // before the session lock, so other writers never wait on it; entries
++    // are stored before a value is delivered, so none is missed by reading
++    // early.
++    const redactor = storedCommandOutputRedactionEnabled()
++      ? await sessionSecretRedactorInTransaction(tx, input)
++      : null;
++    // A provider page can hold megabytes. Read and write its parts a
++    // statement at a time so the session event lock is held briefly.
++    const parts: Array<{
++      clientEventId: string;
++      chunk: string;
++      raw: string;
++      /** The whole chunk, its (unmerged) matches and this part's range in it (with a redactor). */
++      redaction: {
++        redactor: SecretOutputRedactor;
++        text: string;
++        matches: SecretRedactionSpan[];
++        start: number;
++        end: number;
++      } | null;
++      previousClientEventId: string | null;
++      stream: "stdout" | "stderr";
++      streamFidelity: "separate" | "merged";
++    }> = [];
++    for (const each of chunks) {
++      const matches: SecretRedactionSpan[] = redactor ? redactor.matches(each.chunk) : [];
++      const spans = mergeSecretRedactionSpans(matches);
++      for (let offset = 0, part = 0; offset < each.chunk.length; part++) {
++        let end = Math.min(offset + 16_384, each.chunk.length);
++        if (end < each.chunk.length && /[\uD800-\uDBFF]/u.test(each.chunk[end - 1]!)) end -= 1;
++        const raw = each.chunk.slice(offset, end);
++        const partId = `${commandOutputClientEventIdPrefix(each.commandId)}${each.chunkId}:${each.stream}:`;
++        parts.push({
++          clientEventId: `${partId}${part}`,
++          previousClientEventId: part > 0 ? `${partId}${part - 1}` : null,
++          chunk: spans.length
++            ? replaceSecretRedactionSpansInRange(each.chunk, spans, offset, end)
++            : raw,
++          raw,
++          redaction: redactor ? { redactor, text: each.chunk, matches, start: offset, end } : null,
++          stream: each.stream,
++          streamFidelity: each.streamFidelity ?? "separate",
++        });
++        offset = end;
++      }
++    }
+@@ -137,21 +201,0 @@ export async function appendSessionCommandOutputs(
+-    // A provider page can hold megabytes. Read and write its parts a
+-    // statement at a time so the session event lock is held briefly.
+-    const parts: Array<{
+-      clientEventId: string;
+-      chunk: string;
+-      stream: "stdout" | "stderr";
+-      streamFidelity: "separate" | "merged";
+-    }> = [];
+-    for (const each of chunks) {
+-      for (let offset = 0, part = 0; offset < each.chunk.length; part++) {
+-        let end = Math.min(offset + 16_384, each.chunk.length);
+-        if (end < each.chunk.length && /[\uD800-\uDBFF]/u.test(each.chunk[end - 1]!)) end -= 1;
+-        parts.push({
+-          clientEventId: `${commandOutputClientEventIdPrefix(each.commandId)}${each.chunkId}:${each.stream}:${part}`,
+-          chunk: each.chunk.slice(offset, end),
+-          stream: each.stream,
+-          streamFidelity: each.streamFidelity ?? "separate",
+-        });
+-        offset = end;
+-      }
+-    }
+@@ -192 +236,10 @@ export async function appendSessionCommandOutputs(
+-        payload.chunk !== part.chunk ||
++        // A retry may know other secrets of the session than the first write
++        // did (or one of them stored output unredacted): the stored copy is
++        // then the same chunk with other matches replaced.
++        (payload.chunk !== part.chunk &&
++          (typeof payload.chunk !== "string" ||
++            !isStoredRedactionOf(payload.chunk, part, () =>
++              part.previousClientEventId
++                ? storedChunkEndsWithMarker(existing.get(part.previousClientEventId))
++                : false,
++            ))) ||
+@@ -261,0 +315,57 @@ export async function appendSessionCommandOutputs(
++
++/**
++ * Whether a stored part is this part with some matches replaced. With this
++ * session's entries, only text they match may differ, unless the stored
++ * part carries a marker of entries this process doesn't know (another key)
++ * that the raw output doesn't hold itself; then, as without entries, any
++ * text a marker could stand for is accepted.
++ */
++function isStoredRedactionOf(
++  stored: string,
++  part: {
++    raw: string;
++    redaction: {
++      redactor: SecretOutputRedactor;
++      text: string;
++      matches: SecretRedactionSpan[];
++      start: number;
++      end: number;
++    } | null;
++  },
++  afterMarker: () => boolean,
++): boolean {
++  const { redaction } = part;
++  if (
++    redaction &&
++    isSecretRedactionInRange(
++      stored,
++      redaction.text,
++      redaction.matches,
++      redaction.start,
++      redaction.end,
++    )
++  ) {
++    return true;
++  }
++  // Markers that were already in the raw output are text, not redactions.
++  if (
++    redaction &&
++    !redaction.redactor.foreignMarkers(stored).some((marker) => !part.raw.includes(marker))
++  ) {
++    return false;
++  }
++  return isSecretRedactionOf(stored, part.raw, { afterMarker: afterMarker() });
++}
++
++function storedChunkEndsWithMarker(
++  row:
++    | {
++        payload: unknown;
++        version: (typeof schema.sessionEvents.$inferSelect)["payloadCodecVersion"];
++      }
++    | undefined,
++): boolean {
++  if (!row) return false;
++  const chunk = (fromPostgresLosslessJson(row.payload, row.version) as { chunk?: unknown }).chunk;
++  return typeof chunk === "string" && SECRET_REDACTION_MARKER_AT_END.test(chunk);
++}
+diff --git a/packages/db/src/session-secret-output-redactions.ts b/packages/db/src/session-secret-output-redactions.ts
+new file mode 100644
+index 0000000000..fbd557555f
+--- /dev/null
++++ b/packages/db/src/session-secret-output-redactions.ts
+@@ -0,0 +1,163 @@
++import { and, asc, desc, eq, sql } from "drizzle-orm";
++import {
++  isValidSecretRedactionEntry,
++  type SealedSecretRedactionEntry,
++  SecretOutputRedactor,
++  secretRedactionKeyConfigured,
++  secretRedactionKeyForWorkspace,
++  type SecretRedactionEntry,
++} from "@opengeni/vaults";
++import { withRlsContext, type Database } from "./database";
++import * as schema from "./schema";
++
++/**
++ * Secret values in tool output (migration 1921, docs/secrets.md, "Secret
++ * values in tool output"). The resolver records keyed fingerprints of every
++ * saved secret a session's tools resolve; command output stored for the
++ * session and the output a background command result carries replace
++ * matches with a marker. Entries are only shared when the process has a
++ * server key (`configureSecretRedactionKey`); without one nothing is written
++ * or read here.
++ */
++export type SessionSecretOutputScope = {
++  accountId: string;
++  workspaceId: string;
++  sessionId: string;
++};
++
++const INSERT_ROWS_PER_STATEMENT = 500;
++
++let storedCommandOutputRedaction = false;
++
++/**
++ * Whether command output is stored redacted (`sandbox.command.output.delta`),
++ * installed once at boot from `settings.storedCommandOutputRedactionEnabled`.
++ * Off until no image from before redaction can run: such an image rejects a
++ * replayed frame that differs from the stored one.
++ */
++export function configureStoredCommandOutputRedaction(input: { enabled: boolean }): void {
++  storedCommandOutputRedaction = input.enabled === true;
++}
++
++export function storedCommandOutputRedactionEnabled(): boolean {
++  return storedCommandOutputRedaction;
++}
++/** Entries a session keeps: a bound, far above what any session resolves. */
++export const SESSION_SECRET_REDACTION_ENTRY_LIMIT = 20_000;
++
++/** Store a session's entries (idempotent). */
++export async function recordSessionSecretRedactions(
++  db: Database,
++  scope: SessionSecretOutputScope,
++  entries: readonly SecretRedactionEntry[],
++): Promise<void> {
++  const valid = entries.filter(isValidSecretRedactionEntry);
++  if (valid.length === 0 || !secretRedactionKeyConfigured()) return;
++  const key = secretRedactionKeyForWorkspace(scope.workspaceId);
++  await withRlsContext(db, scope, async (tx) => {
++    for (let start = 0; start < valid.length; start += INSERT_ROWS_PER_STATEMENT) {
++      await tx
++        .insert(schema.sessionSecretRedactions)
++        .values(
++          valid.slice(start, start + INSERT_ROWS_PER_STATEMENT).map((entry) => {
++            const sealed = key.seal({ ...entry, label: entry.label.slice(0, 512) });
++            return {
++              accountId: scope.accountId,
++              workspaceId: scope.workspaceId,
++              sessionId: scope.sessionId,
++              mac: sealed.mac,
++              keyId: sealed.keyId,
++              sealed: sealed.sealed,
++              label: sealed.label,
++            };
++          }),
++        )
++        .onConflictDoNothing();
++    }
++  });
++}
++
++/**
++ * A session's entries. Always the whole set: rows committed out of
++ * `created_at` order would slip past an incremental read. Rows sealed with
++ * another key (before a key rotation) or altered are skipped.
++ */
++export async function listSessionSecretRedactions(
++  db: Database,
++  scope: SessionSecretOutputScope,
++): Promise<SecretRedactionEntry[]> {
++  if (!secretRedactionKeyConfigured()) return [];
++  return await withRlsContext(db, scope, (tx) => listInTransaction(tx, scope));
++}
++
++async function listInTransaction(
++  tx: Database,
++  scope: SessionSecretOutputScope,
++): Promise<SecretRedactionEntry[]> {
++  const table = schema.sessionSecretRedactions;
++  const rows: SealedSecretRedactionEntry[] = await tx
++    .select({
++      mac: table.mac,
++      keyId: table.keyId,
++      sealed: table.sealed,
++      label: table.label,
++    })
++    .from(table)
++    .where(
++      and(
++        eq(table.workspaceId, scope.workspaceId),
++        eq(table.sessionId, scope.sessionId),
++        eq(table.accountId, scope.accountId),
++      ),
++    )
++    // Should a session ever pass the limit: the newest values, the same
++    // subset on every read.
++    .orderBy(desc(table.createdAt), asc(table.mac))
++    .limit(SESSION_SECRET_REDACTION_ENTRY_LIMIT);
++  if (rows.length === 0) return [];
++  const key = secretRedactionKeyForWorkspace(scope.workspaceId);
++  const entries: SecretRedactionEntry[] = [];
++  for (const row of rows) {
++    const entry = key.unseal(row);
++    if (entry && isValidSecretRedactionEntry(entry)) entries.push(entry);
++  }
++  return entries;
++}
++
++/**
++ * Copies a session's entries to another session of the workspace (a fork).
++ * MACs and seals are keyed per workspace, so this is only valid within one
++ * workspace; a cross-workspace fork would have to skip them.
++ */
++export async function copySessionSecretRedactions(
++  tx: Database,
++  input: { accountId: string; workspaceId: string; fromSessionId: string; toSessionId: string },
++): Promise<void> {
++  if (input.fromSessionId === input.toSessionId) return;
++  await tx.execute(sql`
++    insert into session_secret_redactions
++      (account_id, workspace_id, session_id, mac, key_id, sealed, label)
++    select account_id, workspace_id, ${input.toSessionId}::uuid, mac, key_id, sealed, label
++    from session_secret_redactions
++    where workspace_id = ${input.workspaceId}::uuid
++      and session_id = ${input.fromSessionId}::uuid
++      and account_id = ${input.accountId}::uuid
++    order by created_at, mac
++    limit ${SESSION_SECRET_REDACTION_ENTRY_LIMIT}
++    on conflict do nothing`);
++}
++
++/**
++ * The redactor for a session's stored output, read in the caller's
++ * transaction; null when the session resolved no secret (or no server key
++ * is configured).
++ */
++export async function sessionSecretRedactorInTransaction(
++  tx: Database,
++  scope: SessionSecretOutputScope,
++): Promise<SecretOutputRedactor | null> {
++  if (!secretRedactionKeyConfigured()) return null;
++  const entries = await listInTransaction(tx, scope);
++  if (entries.length === 0) return null;
++  return new SecretOutputRedactor(secretRedactionKeyForWorkspace(scope.workspaceId), entries);
++}
+diff --git a/packages/db/src/session-tenancy.ts b/packages/db/src/session-tenancy.ts
+index f53166d179..027c46fbb6 100644
+--- a/packages/db/src/session-tenancy.ts
++++ b/packages/db/src/session-tenancy.ts
+@@ -18,0 +19 @@ import { endSessionRealtimeForPrivateTransitionInTransaction } from "./session-r
++import { copySessionSecretRedactions } from "./session-secret-output-redactions";
+@@ -938,0 +940,6 @@ export async function forkSessionContent(
++          await copySessionSecretRedactions(scopedDb, {
++            accountId,
++            workspaceId: input.sourceWorkspaceId,
++            fromSessionId: input.sourceSessionId,
++            toSessionId: result.sessionId,
++          });
+@@ -972,0 +980,8 @@ export async function forkSessionContent(
++        // The fork's copied history and sandbox can show values the source
++        // resolved: hide them there too.
++        await copySessionSecretRedactions(scopedDb, {
++          accountId,
++          workspaceId: input.sourceWorkspaceId,
++          fromSessionId: input.sourceSessionId,
++          toSessionId: result.sessionId,
++        });
+diff --git a/packages/deployment/src/index.ts b/packages/deployment/src/index.ts
+index 51a406209d..b0dd4a3ff5 100644
+--- a/packages/deployment/src/index.ts
++++ b/packages/deployment/src/index.ts
+@@ -230,0 +231,8 @@ export const CHILD_LIFECYCLE_NOTICES_PASSTHROUGH_ENV: readonly string[] = [
++/** Stored command output redaction (API + both workers). Default off in
++ * @opengeni/config; a valueEnv passthrough emitted only when set. Enable only
++ * once no image from before secret output redaction can run or be rolled
++ * back to (it rejects a replayed frame a newer image stored redacted). */
++export const STORED_COMMAND_OUTPUT_REDACTION_PASSTHROUGH_ENV: readonly string[] = [
++  "OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED",
++];
++
+@@ -3088,0 +3097,3 @@ function runtimeEnvValues(
++  for (const key of STORED_COMMAND_OUTPUT_REDACTION_PASSTHROUGH_ENV) {
++    entries.push(valueEnv(key, env[key]));
++  }
+diff --git a/packages/runtime/src/index.ts b/packages/runtime/src/index.ts
+index e0243db4c4..7822b87ab3 100644
+--- a/packages/runtime/src/index.ts
++++ b/packages/runtime/src/index.ts
+@@ -35,0 +36,6 @@ import { installRepeatedToolCallGuard } from "./repeated-tool-call-guard";
++import {
++  installToolOutputSecretRedaction,
++  redactingAttemptToolDefinitions,
++  secretRedactingExecute,
++  type ToolOutputSecretRedaction,
++} from "./tool-output-secret-redaction";
+@@ -48,0 +55,7 @@ export { queueSandboxSetupNotice, takeSandboxSetupNotices } from "./sandbox-setu
++export {
++  installToolOutputSecretRedaction,
++  isPlaintextSecretReadTool,
++  secretRedactingTool,
++  type ToolOutputSecretRedaction,
++  type ToolOutputSecretRedactionCall,
++} from "./tool-output-secret-redaction";
+@@ -3260,0 +3274,6 @@ export type BuildAgentOptions = {
++  /**
++   * Hides saved secret values the session resolved in every tool result
++   * before the model, the stored events or the oversized-result store see it
++   * (tool-output-secret-redaction.ts). Omitted: results are kept as produced.
++   */
++  toolOutputSecretRedaction?: ToolOutputSecretRedaction | null;
+@@ -4545,0 +4565,3 @@ export function buildOpenGeniAgent(
++    if (options.toolOutputSecretRedaction) {
++      installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
++    }
+@@ -4715,0 +4738,3 @@ export function buildOpenGeniAgent(
++  if (options.toolOutputSecretRedaction) {
++    installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
++  }
+@@ -6820,0 +6846,6 @@ export type PrepareToolsOptions = {
++  /**
++   * Hides saved secret values the session resolved in every attempt tool's
++   * result and errors, for model and Codemode callers alike, before the
++   * result store sees them (tool-output-secret-redaction.ts).
++   */
++  toolOutputSecretRedaction?: ToolOutputSecretRedaction | null;
+@@ -7227 +7258,4 @@ export async function prepareAgentTools(
+-    options.attemptToolDefinitions ?? [],
++    redactingAttemptToolDefinitions(
++      options.attemptToolDefinitions ?? [],
++      options.toolOutputSecretRedaction,
++    ),
+@@ -8234 +8268,6 @@ async function prepareAttemptToolEnvironment(
+-              async (argumentsValue, context) => await definition.execute(argumentsValue, context),
++              secretRedactingExecute(
++                async (argumentsValue: Parameters<typeof definition.execute>[0], context) =>
++                  await definition.execute(argumentsValue, context),
++                options.toolOutputSecretRedaction,
++                definition.identity,
++              ),
+@@ -8245 +8284,4 @@ async function prepareAttemptToolEnvironment(
+-        options.attemptToolDefinitions ?? [],
++        redactingAttemptToolDefinitions(
++          options.attemptToolDefinitions ?? [],
++          options.toolOutputSecretRedaction,
++        ),
+diff --git a/packages/runtime/src/open-suffix.ts b/packages/runtime/src/open-suffix.ts
+index f62985e910..4f0ff0d00d 100644
+--- a/packages/runtime/src/open-suffix.ts
++++ b/packages/runtime/src/open-suffix.ts
+@@ -5,0 +6 @@ import { agentModelToolResultStoringTool } from "./model-tool-result-store";
++import { agentSecretRedactingTool } from "./tool-output-secret-redaction";
+@@ -192,2 +193,5 @@ export async function invokePreparedAgentTool(input: {
+-  // Stored and shown as a view like any call of this agent when oversized.
+-  const tool = found ? agentModelToolResultStoringTool(input.agent, found) : found;
++  // Saved secret values redacted, then stored and shown as a view like any
++  // call of this agent when oversized.
++  const tool = found
++    ? agentModelToolResultStoringTool(input.agent, agentSecretRedactingTool(input.agent, found))
++    : found;
+diff --git a/packages/runtime/src/run-events.ts b/packages/runtime/src/run-events.ts
+index eb730271bb..5564cd45cb 100644
+--- a/packages/runtime/src/run-events.ts
++++ b/packages/runtime/src/run-events.ts
+@@ -52,0 +53,6 @@ export type NormalizeSdkEventOptions = {
++  /**
++   * Trusted worker edit of a retained MCP result (kept out of band for the
++   * event) before anything else, for example hiding saved secret values in a
++   * copy that did not pass through the tool's own redaction.
++   */
++  retainedResultTransform?: (result: unknown, callId: string | null) => unknown;
+@@ -625 +631,8 @@ export function normalizeSdkEvent(
+-    const retainedMcpResult = mcpResultFromCustomData(item.customData);
++    const retainedResult = mcpResultFromCustomData(item.customData);
++    const retainedMcpResult =
++      retainedResult !== undefined && retainedResult !== null && options.retainedResultTransform
++        ? options.retainedResultTransform(
++            retainedResult,
++            toolCallIdFromSdkItem(item.rawItem) ?? item.id ?? null,
++          )
++        : retainedResult;
+diff --git a/packages/runtime/src/tool-output-secret-redaction.ts b/packages/runtime/src/tool-output-secret-redaction.ts
+new file mode 100644
+index 0000000000..b097b03543
+--- /dev/null
++++ b/packages/runtime/src/tool-output-secret-redaction.ts
+@@ -0,0 +1,267 @@
++/**
++ * Saved secret values in tool results (docs/secrets.md, "Secret values in
++ * tool output"). Every function tool's result, error and every hosted
++ * `apply_patch` editor result is passed through the attempt's redaction
++ * before anything else sees it: the result the model receives, the stored
++ * tool-output event and history item, and an oversized result's spilled
++ * text are all the same redacted bytes. The redaction itself replaces exact
++ * values (and their encoded forms) the session resolved; it never looks at
++ * tool names or arguments, and never rewrites text already produced.
++ */
++import type { Tool } from "@openai/agents";
++import type { AttemptToolDefinition } from "@opengeni/codemode";
++import { registerAgentToolDecorator } from "./agent-tool-view";
++
++export type ToolOutputSecretRedactionCall = { toolName: string; input: unknown };
++
++export interface ToolOutputSecretRedaction {
++  /**
++   * Notes a call as it starts, with the same call object later passed to
++   * `redact` or `redactError`: a reference it carries may be resolved in
++   * another process while other calls run.
++   */
++  noteCallStart?(call: ToolOutputSecretRedactionCall): void;
++  /**
++   * Notes that a call noted at its start returned without `redact` (a
++   * Codemode program's own call): a reference it carried may have been
++   * resolved elsewhere, and what the program prints reaches later results.
++   */
++  noteCallEnd?(call: ToolOutputSecretRedactionCall): void;
++  /** The value with saved secret values replaced (the same value when none). */
++  redact<T>(value: T, call: ToolOutputSecretRedactionCall): Promise<T>;
++  /**
++   * What to throw instead of `error`: an Error redacted in place, or a
++   * redacted copy of a thrown string or object (undefined: throw `error`).
++   */
++  redactError(error: unknown, call: ToolOutputSecretRedactionCall): Promise<unknown>;
++  /** Notes a call whose result is an explicit plaintext read, left as is. */
++  notePlaintextCall?(callId: string): void;
++  /** Whether the call's input holds a marker this chat's output showed (written back as text). */
++  inputCarriesMarker?(call: ToolOutputSecretRedactionCall): boolean;
++}
++
++/**
++ * Added to the result of a call that wrote a marker (into a file, a command
++ * or a page): the marker is plain text, and the value needs its reference.
++ * Only on such calls, so other results keep their bytes.
++ */
++export const SECRET_MARKER_WRITTEN_NOTE = `Note: this call's input contains a [redacted secret: …] marker. A marker is plain text, not the value; to use a saved value, write its reference (${["{", "{secret:Item/field}}"].join("")}) instead.`;
++
++function withMarkerNote(
++  result: unknown,
++  redaction: ToolOutputSecretRedaction,
++  call: ToolOutputSecretRedactionCall,
++): unknown {
++  try {
++    if (!redaction.inputCarriesMarker?.(call)) return result;
++  } catch {
++    // The note is a hint; a tool never fails over it.
++    return result;
++  }
++  if (typeof result === "string") return `${result}\n\n${SECRET_MARKER_WRITTEN_NOTE}`;
++  if (result && typeof result === "object" && !Array.isArray(result)) {
++    const record = result as { output?: unknown };
++    if (record.output === undefined || typeof record.output === "string") {
++      const output = record.output ? `${record.output}\n\n` : "";
++      return { ...record, output: `${output}${SECRET_MARKER_WRITTEN_NOTE}` };
++    }
++  }
++  return result;
++}
++
++/**
++ * Opengeni's own `secret_get` is the one explicit plaintext read: it needs a
++ * literal `secrets:read` grant, and its value is the result the agent asked
++ * for. A connector's tool of the same name is redacted like any other.
++ */
++export function isPlaintextSecretReadTool(name: string): boolean {
++  return name === "secret_get" || name === "opengeni__secret_get";
++}
++
++function isPlaintextSecretReadIdentity(identity: { serverId: string; toolName: string }): boolean {
++  return identity.serverId === "opengeni" && identity.toolName === "secret_get";
++}
++
++async function redactedThrow(
++  redaction: ToolOutputSecretRedaction,
++  error: unknown,
++  call: ToolOutputSecretRedactionCall,
++): Promise<unknown> {
++  const thrown = await redaction.redactError(error, call);
++  return thrown === undefined ? error : thrown;
++}
++
++const redactingTools = new WeakMap<ToolOutputSecretRedaction, WeakMap<object, Tool<any>>>();
++
++type EditorLike = Record<"createFile" | "updateFile" | "deleteFile", (...args: any[]) => unknown>;
++
++function redactingEditor(editor: EditorLike, redaction: ToolOutputSecretRedaction): EditorLike {
++  const wrap =
++    (method: keyof EditorLike) =>
++    async (...args: unknown[]) => {
++      const call = { toolName: "apply_patch", input: args[0] };
++      redaction.noteCallStart?.(call);
++      try {
++        return withMarkerNote(
++          await redaction.redact(await editor[method](...args), call),
++          redaction,
++          call,
++        );
++      } catch (error) {
++        throw await redactedThrow(redaction, error, call);
++      }
++    };
++  return {
++    ...editor,
++    createFile: wrap("createFile"),
++    updateFile: wrap("updateFile"),
++    deleteFile: wrap("deleteFile"),
++  };
++}
++
++/** The same tool with its results redacted. Stable per tool. */
++export function secretRedactingTool<T extends Tool<any>>(
++  tool: T,
++  redaction: ToolOutputSecretRedaction,
++): T {
++  let cache = redactingTools.get(redaction);
++  if (!cache) {
++    cache = new WeakMap();
++    redactingTools.set(redaction, cache);
++  }
++  const existing = cache.get(tool);
++  if (existing) return existing as T;
++  let next: T = tool;
++  if (tool.type === "function" && isPlaintextSecretReadTool(tool.name)) {
++    const invoke = tool.invoke.bind(tool);
++    next = {
++      ...tool,
++      invoke: async (...args: Parameters<typeof invoke>) => {
++        const callId = (args[2] as { toolCall?: { callId?: unknown } } | undefined)?.toolCall
++          ?.callId;
++        if (typeof callId === "string") redaction.notePlaintextCall?.(callId);
++        return await invoke(...args);
++      },
++    } as T;
++  } else if (tool.type === "function") {
++    const invoke = tool.invoke.bind(tool);
++    next = {
++      ...tool,
++      invoke: async (...args: Parameters<typeof invoke>) => {
++        const call = { toolName: tool.name, input: args[1] };
++        redaction.noteCallStart?.(call);
++        try {
++          return withMarkerNote(
++            await redaction.redact(await invoke(...args), call),
++            redaction,
++            call,
++          );
++        } catch (error) {
++          throw await redactedThrow(redaction, error, call);
++        }
++      },
++    } as T;
++  } else if (tool.type === "apply_patch") {
++    const record = tool as unknown as { editor?: unknown };
++    if (record.editor && typeof record.editor === "object") {
++      next = {
++        ...tool,
++        editor: redactingEditor(record.editor as EditorLike, redaction),
++      } as T;
++    }
++  }
++  cache.set(tool, next);
++  cache.set(next, next);
++  return next;
++}
++
++type RedactingAgent = {
++  getAllTools: (runContext: any) => Promise<Tool<any>[]>;
++  clone?: (config: any) => RedactingAgent;
++};
++
++const agentRedactions = new WeakMap<object, ToolOutputSecretRedaction>();
++
++/**
++ * Redact every tool result of the agent. Installed innermost (before the
++ * repeated-call guard, the oversized-result store and finished-command
++ * delivery), so everything after it, including the stored copy of an
++ * oversized result, sees only redacted text. Clones get it too.
++ */
++export function installToolOutputSecretRedaction(
++  agent: RedactingAgent,
++  redaction: ToolOutputSecretRedaction,
++): void {
++  if (agentRedactions.has(agent)) return;
++  agentRedactions.set(agent, redaction);
++  registerAgentToolDecorator(agent, (tool) => secretRedactingTool(tool, redaction));
++  const getAllTools = agent.getAllTools.bind(agent);
++  agent.getAllTools = async (runContext: unknown) =>
++    (await getAllTools(runContext)).map((tool) => secretRedactingTool(tool, redaction));
++  const clone = agent.clone?.bind(agent);
++  if (clone) {
++    agent.clone = (config: unknown) => {
++      const cloned = clone(config);
++      installToolOutputSecretRedaction(cloned, redaction);
++      return cloned;
++    };
++  }
++}
++
++/** The tool as the agent runs it with redaction, for callers outside `getAllTools`. */
++export function agentSecretRedactingTool<T extends Tool<any>>(agent: object, tool: T): T {
++  const redaction = agentRedactions.get(agent);
++  return redaction ? secretRedactingTool(tool, redaction) : tool;
++}
++
++/**
++ * An attempt tool's `execute` (connectors, first-party tools) with its result
++ * and errors redacted for the model, before the oversized-result store sees
++ * them. A Codemode program's own calls get the real result: a program may
++ * copy a value it is allowed to use from one tool to another, and what it
++ * prints reaches the model only through its command's output, which is
++ * redacted there.
++ */
++export function secretRedactingExecute<A, C, R>(
++  execute: (args: A, context: C) => R | Promise<R>,
++  redaction: ToolOutputSecretRedaction | null | undefined,
++  identity: { serverId: string; toolName: string },
++): (args: A, context: C) => Promise<R> {
++  if (!redaction || isPlaintextSecretReadIdentity(identity)) {
++    return async (args, context) => await execute(args, context);
++  }
++  const toolName = identity.toolName;
++  return async (args, context) => {
++    const call = { toolName, input: args };
++    redaction.noteCallStart?.(call);
++    if (isCodemodeCaller(context)) {
++      try {
++        return await execute(args, context);
++      } finally {
++        redaction.noteCallEnd?.(call);
++      }
++    }
++    try {
++      return await redaction.redact(await execute(args, context), call);
++    } catch (error) {
++      throw await redactedThrow(redaction, error, call);
++    }
++  };
++}
++
++function isCodemodeCaller(context: unknown): boolean {
++  const caller = (context as { caller?: { kind?: unknown } } | null | undefined)?.caller;
++  return caller?.kind === "codemode";
++}
++
++/** Attempt tool definitions with results redacted for the model. */
++export function redactingAttemptToolDefinitions(
++  definitions: readonly AttemptToolDefinition[],
++  redaction: ToolOutputSecretRedaction | null | undefined,
++): AttemptToolDefinition[] {
++  if (!redaction) return [...definitions];
++  return definitions.map((definition) => ({
++    ...definition,
++    execute: secretRedactingExecute(definition.execute, redaction, definition.identity),
++  }));
++}
+diff --git a/packages/testing/src/settings.ts b/packages/testing/src/settings.ts
+index f0c7b23c2b..12a00378b8 100644
+--- a/packages/testing/src/settings.ts
++++ b/packages/testing/src/settings.ts
+@@ -233,0 +234 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
++    storedCommandOutputRedactionEnabled: false,
+diff --git a/packages/vaults/src/index.ts b/packages/vaults/src/index.ts
+index ef1bb72c18..7b6814c9a6 100644
+--- a/packages/vaults/src/index.ts
++++ b/packages/vaults/src/index.ts
+@@ -8,0 +9 @@ export * from "./ssh-keys";
++export * from "./output-redaction";
+diff --git a/packages/vaults/src/output-redaction.ts b/packages/vaults/src/output-redaction.ts
+new file mode 100644
+index 0000000000..cc98d35785
+--- /dev/null
++++ b/packages/vaults/src/output-redaction.ts
+@@ -0,0 +1,1116 @@
++/**
++ * Hides saved secret values in what tools return (docs/secrets.md, "Secret
++ * values in tool output").
++ *
++ * Every value a session's resolver delivers becomes redaction entries: the
++ * value's length, a 16-bit keyed anchor of its first characters, a 32-bit
++ * keyed hash of its last characters and a keyed HMAC, never the value. A
++ * tool result is scanned once, when it is produced, before it is stored or
++ * sent to the model: an 8-character keyed rolling hash finds candidate
++ * positions, the tail hash discards almost every false candidate in a few
++ * multiplications, and the HMAC of the candidate text confirms an exact
++ * match. A match becomes `[redacted secret: Item/field]`. Nothing else
++ * is matched: no patterns, no guessing, and text already sent is never
++ * rewritten, so the result is the same bytes every time it is replayed.
++ */
++import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
++import type { ResolvedSecretValue } from "@opengeni/contracts";
++
++/**
++ * Shorter values are never redacted: matching them would hide ordinary text.
++ * Each base64 line of a multi-line value (a PEM body) is matched from
++ * SECRET_OUTPUT_REDACTION_MIN_LINE_CHARS, and encoded forms from
++ * SECRET_OUTPUT_REDACTION_MIN_ENCODED_CHARS.
++ */
++export const SECRET_OUTPUT_REDACTION_MIN_CHARS = 8;
++export const SECRET_OUTPUT_REDACTION_MIN_LINE_CHARS = 16;
++export const SECRET_OUTPUT_REDACTION_MIN_ENCODED_CHARS = 12;
++/** Base64 forms (alone or inside longer encoded data) match from this length. */
++export const SECRET_OUTPUT_REDACTION_MIN_BASE64_CHARS = 8;
++/** Values longer than this are matched by their lines and encodings only. */
++export const SECRET_OUTPUT_REDACTION_MAX_CHARS = 64 * 1024;
++const ANCHOR_CHARS = 8;
++const ANCHOR_BITS = 16;
++const ANCHOR_SPACE = 1 << ANCHOR_BITS;
++const MAX_LABEL_CHARS = 80;
++/**
++ * Texts shorter than this (other than base64 forms) match only as a whole
++ * word: no letter, digit or `_` on either side, nor a `-` or `.` that one
++ * follows. So `postgres` is hidden in `user=postgres` and at the end of a
++ * sentence, but not in `postgresql://`, `/srv/postgres-data` or
++ * `postgres_backup`.
++ */
++const WORD_BOUNDED_BELOW_CHARS = 16;
++/** A line of a PEM body or other base64 block: only these lines match alone. */
++const BASE64_LINE = /^[A-Za-z0-9+/_-]+={0,2}$/u;
++/** Line breaks, and the escaped ones of a key kept inside JSON. */
++const VALUE_LINE_BREAK = /\r?\n|\r|\\r\\n|\\n|\\r/u;
++/** A whole media data URL: image, audio or video bytes, never printed text. */
++const MEDIA_DATA_URL =
++  /^data:(?:image|audio|video)\/[\w.+-]+(?:;[\w.+-]+=[^;,]*)*;base64,[A-Za-z0-9+/=\s]*$/u;
++/** Base64 bytes of a binary part's data field. */
++const BASE64_DATA = /^[A-Za-z0-9+/=_\s-]*$/u;
++const MAX_REDACT_DEPTH = 256;
++/** `base64` wraps at 76 characters, PEM and `openssl base64` at 64. */
++const BASE64_LINE_WIDTHS = [64, 76];
++/** Anchor hits in one text after which tail hashes come from one rolling pass. */
++const ROLLING_TAIL_AFTER_HITS = 256;
++const KEY_LABEL = "opengeni secret output redaction v1";
++
++export type SecretRedactionEntry = {
++  /** Characters (UTF-16 code units) of the matched text. */
++  length: number;
++  /** Keyed rolling hash of the first 8 characters, 16 bits. */
++  anchor: number;
++  /** Keyed rolling hash of the last 8 characters, 32 bits (signed). */
++  tail: number;
++  /** Keyed HMAC-SHA256 of the text, 128 bits, hex. */
++  mac: string;
++  /** What the marker names: `Item/field`. Never a value. */
++  label: string;
++  /**
++   * Matched only as a whole word (a short value as written). Base64 forms
++   * are not: inside longer encoded data a base64 character is always next
++   * to them, and the HMAC already confirms the exact text.
++   */
++  wordBounded: boolean;
++  /**
++   * A base64 form inside longer encoded data: how many of the value's bits
++   * sit in the base64 character before (`edges >> 2`, in pairs) and after
++   * (`edges & 3`, in pairs) the matched text. The MAC covers those bits, so
++   * the match confirms every bit of the value, and the span covers those
++   * characters. Absent or 0 for every other form.
++   */
++  edges?: number;
++};
++
++export type SecretRedactionSpan = { start: number; end: number; label: string };
++
++/**
++ * An entry as stored: the MAC and label, and the length, anchor and tail
++ * sealed with AES-256-GCM under a key derived from the same server secret.
++ * Unsealed, those three are linear hashes of a few characters and give away
++ * short values to anyone who can read them, so they never leave a process
++ * in the clear. `keyId` names the key, so rows of a rotated key are skipped
++ * knowingly.
++ */
++export type SealedSecretRedactionEntry = {
++  mac: string;
++  keyId: string;
++  sealed: string;
++  label: string;
++};
++
++const SEAL_NONCE_BYTES = 12;
++const SEAL_TAG_BYTES = 16;
++const SEAL_PLAIN_BYTES = 12;
++
++/**
++ * The key every entry is computed with: derived from a server secret, then
++ * scoped to one workspace. A sealed entry reveals no value, and without the
++ * server secret it cannot confirm a guessed one.
++ */
++export class SecretRedactionKey {
++  /** Odd multiplier of the rolling hash (mod 2^32). */
++  readonly base: number;
++  /** base^8 mod 2^32, to drop the character leaving the window. */
++  readonly dropFactor: number;
++  /** Names this key in stored rows (64 bits of a keyed hash, hex). */
++  readonly keyId: string;
++  private readonly key: Buffer;
++  private readonly sealKey: Buffer;
++
++  constructor(material: Uint8Array | string | null | undefined) {
++    const bytes =
++      material === null || material === undefined || material.length === 0
++        ? randomBytes(32)
++        : Buffer.from(material);
++    this.key = createHmac("sha256", bytes).update(KEY_LABEL).digest();
++    this.base = (this.hmac("base").readUInt32BE(0) | 1) >>> 0;
++    this.keyId = this.hmac("key id").subarray(0, 8).toString("hex");
++    this.sealKey = this.hmac("seal");
++    let factor = 1;
++    for (let index = 0; index < ANCHOR_CHARS; index += 1) {
++      factor = Math.imul(factor, this.base);
++    }
++    this.dropFactor = factor;
++  }
++
++  private hmac(text: string): Buffer {
++    return createHmac("sha256", this.key).update(text, "utf8").digest();
++  }
++
++  /** The entry as stored: length, anchor and tail sealed, bound to its MAC and label. */
++  seal(entry: SecretRedactionEntry): SealedSecretRedactionEntry {
++    const plain = Buffer.alloc(SEAL_PLAIN_BYTES);
++    plain.writeUInt32BE(entry.length >>> 0, 0);
++    plain.writeUInt16BE(entry.anchor & 0xffff, 4);
++    plain.writeInt32BE(entry.tail | 0, 6);
++    plain.writeUInt8(entry.wordBounded ? 1 : 0, 10);
++    plain.writeUInt8((entry.edges ?? 0) & 0xff, 11);
++    const nonce = randomBytes(SEAL_NONCE_BYTES);
++    const cipher = createCipheriv("aes-256-gcm", this.sealKey, nonce);
++    cipher.setAAD(sealAad(entry.mac, entry.label));
++    const body = Buffer.concat([cipher.update(plain), cipher.final()]);
++    return {
++      mac: entry.mac,
++      keyId: this.keyId,
++      sealed: Buffer.concat([nonce, body, cipher.getAuthTag()]).toString("base64url"),
++      label: entry.label,
++    };
++  }
++
++  /** The entry, or null when it was sealed with another key or was altered. */
++  unseal(stored: SealedSecretRedactionEntry): SecretRedactionEntry | null {
++    if (stored.keyId !== this.keyId) return null;
++    try {
++      const bytes = Buffer.from(stored.sealed, "base64url");
++      if (bytes.length !== SEAL_NONCE_BYTES + SEAL_PLAIN_BYTES + SEAL_TAG_BYTES) return null;
++      const decipher = createDecipheriv(
++        "aes-256-gcm",
++        this.sealKey,
++        bytes.subarray(0, SEAL_NONCE_BYTES),
++      );
++      decipher.setAAD(sealAad(stored.mac, stored.label));
++      decipher.setAuthTag(bytes.subarray(bytes.length - SEAL_TAG_BYTES));
++      const plain = Buffer.concat([
++        decipher.update(bytes.subarray(SEAL_NONCE_BYTES, bytes.length - SEAL_TAG_BYTES)),
++        decipher.final(),
++      ]);
++      const edges = plain.readUInt8(11);
++      return {
++        length: plain.readUInt32BE(0),
++        anchor: plain.readUInt16BE(4),
++        tail: plain.readInt32BE(6),
++        mac: stored.mac,
++        label: stored.label,
++        wordBounded: plain.readUInt8(10) === 1,
++        ...(edges === 0 ? {} : { edges }),
++      };
++    } catch {
++      return null;
++    }
++  }
++
++  /** The key for one scope, such as a workspace. */
++  scoped(scope: string): SecretRedactionKey {
++    return new SecretRedactionKey(this.hmac(`scope\0${scope}`));
++  }
++
++  mac(text: string): string {
++    return createHmac("sha256", this.key)
++      .update("value\0")
++      .update(text, "utf8")
++      .digest()
++      .subarray(0, 16)
++      .toString("hex");
++  }
++
++  /** The MAC of a base64 form with the value's bits in the characters at its edges. */
++  edgeMac(text: string, edges: number, leadValue: number, tailValue: number): string {
++    return createHmac("sha256", this.key)
++      .update(`base64 edges\0${edges}\0${leadValue}\0${tailValue}\0`)
++      .update(text, "utf8")
++      .digest()
++      .subarray(0, 16)
++      .toString("hex");
++  }
++
++  /** The anchor of a text's first 8 characters. */
++  anchor(text: string): number {
++    return anchorBits(this.windowHash(text, 0));
++  }
++
++  /** The tail of a text: the hash of its last 8 characters. */
++  tail(text: string): number {
++    return this.windowHash(text, text.length - ANCHOR_CHARS);
++  }
++
++  /** The rolling hash of the 8 characters from `start` (signed 32 bits). */
++  windowHash(text: string, start: number): number {
++    let hash = 0;
++    for (let index = start; index < start + ANCHOR_CHARS; index += 1) {
++      hash = (Math.imul(hash, this.base) + text.charCodeAt(index)) | 0;
++    }
++    return hash;
++  }
++}
++
++function isLowSurrogate(text: string, index: number): boolean {
++  const code = text.charCodeAt(index);
++  return code >= 0xdc00 && code <= 0xdfff;
++}
++
++function sealAad(mac: string, label: string): Buffer {
++  return Buffer.from(`${mac}\0${label}`, "utf8");
++}
++
++function isAlnumOrUnderscore(code: number): boolean {
++  return (
++    (code >= 0x30 && code <= 0x39) ||
++    (code >= 0x41 && code <= 0x5a) ||
++    (code >= 0x61 && code <= 0x7a) ||
++    code === 0x5f
++  );
++}
++
++/**
++ * Whether the character at `index` continues a word, a path segment or an
++ * identifier next to a match: a letter, digit or `_`, or a `-` or `.` with
++ * one of those beyond it (`step` is -1 before a match, 1 after it). So a
++ * sentence's closing period never protects a value, and `-db` does.
++ */
++function continuesWord(text: string, index: number, step: 1 | -1): boolean {
++  const code = text.charCodeAt(index);
++  if (isAlnumOrUnderscore(code)) return true;
++  return (code === 0x2d || code === 0x2e) && isAlnumOrUnderscore(text.charCodeAt(index + step));
++}
++
++function anchorBits(hash: number): number {
++  return (hash >>> (32 - ANCHOR_BITS)) & (ANCHOR_SPACE - 1);
++}
++
++/** The 6 bits a base64 character (standard or URL alphabet) encodes, or -1. */
++function base64Digit(code: number): number {
++  if (code >= 0x41 && code <= 0x5a) return code - 0x41;
++  if (code >= 0x61 && code <= 0x7a) return code - 0x61 + 26;
++  if (code >= 0x30 && code <= 0x39) return code - 0x30 + 52;
++  if (code === 0x2b || code === 0x2d) return 62;
++  if (code === 0x2f || code === 0x5f) return 63;
++  return -1;
++}
++
++function isValidEdges(edges: number): boolean {
++  return Number.isInteger(edges) && edges >= 0 && edges < 16 && edges >> 2 < 3 && (edges & 3) < 3;
++}
++
++let configuredMaterial: Buffer | null = null;
++let configuredKey: SecretRedactionKey | null = null;
++let processKey: SecretRedactionKey | null = null;
++const workspaceKeys = new Map<string, SecretRedactionKey>();
++const WORKSPACE_KEY_CACHE_LIMIT = 512;
++
++/**
++ * Set the server secret entries are computed with, once at process start
++ * (the environments encryption key). Every process that resolves secrets or
++ * stores command output must use the same one; without it entries are kept
++ * in memory only, under a random per-process key.
++ */
++export function configureSecretRedactionKey(material: Uint8Array | string | null | undefined) {
++  const bytes = material && material.length > 0 ? Buffer.from(material) : null;
++  if (
++    bytes === configuredMaterial ||
++    (bytes && configuredMaterial && bytes.equals(configuredMaterial))
++  ) {
++    return;
++  }
++  configuredMaterial = bytes;
++  configuredKey = bytes ? new SecretRedactionKey(bytes) : null;
++  workspaceKeys.clear();
++}
++
++/** Whether entries can be shared through the database (a server secret is set). */
++export function secretRedactionKeyConfigured(): boolean {
++  return configuredKey !== null;
++}
++
++/** The workspace's key: the configured one, else this process's random one. */
++export function secretRedactionKeyForWorkspace(workspaceId: string): SecretRedactionKey {
++  let key = workspaceKeys.get(workspaceId);
++  if (key) return key;
++  const root = configuredKey ?? (processKey ??= new SecretRedactionKey(null));
++  key = root.scoped(`workspace\0${workspaceId}`);
++  workspaceKeys.set(workspaceId, key);
++  while (workspaceKeys.size > WORKSPACE_KEY_CACHE_LIMIT) {
++    workspaceKeys.delete(workspaceKeys.keys().next().value!);
++  }
++  return key;
++}
++
++type Base64Form = { text: string; edges: number; leadValue: number; tailValue: number };
++
++function base64Forms(bytes: Buffer, url: boolean): Base64Form[] {
++  const encode = (data: Buffer) => {
++    const text = data.toString("base64");
++    return url ? text.replace(/\+/gu, "-").replace(/\//gu, "_") : text;
++  };
++  const forms: Base64Form[] = [];
++  const plain = (text: string) => forms.push({ text, edges: 0, leadValue: 0, tailValue: 0 });
++  const whole = encode(bytes);
++  plain(whole);
++  plain(whole.replace(/=+$/u, ""));
++  // The value inside longer encoded data, at each byte offset: the
++  // characters made only of the value's bits are the same whatever surrounds
++  // them, and the value's remaining bits (2 or 4 at each end) sit in the
++  // characters either side, which the MAC covers too. So every bit of the
++  // value is confirmed, never just a prefix (`postgr` of `postgres`).
++  for (let offset = 0; offset < 3; offset += 1) {
++    const encoded = encode(Buffer.concat([Buffer.alloc(offset), bytes, Buffer.alloc(3)]));
++    const first = Math.ceil((8 * offset) / 6);
++    const end = Math.floor((8 * (offset + bytes.length)) / 6);
++    const leadBits = 6 * first - 8 * offset;
++    const tailBits = 8 * (offset + bytes.length) - 6 * end;
++    forms.push({
++      text: encoded.slice(first, end),
++      edges: ((leadBits / 2) << 2) | (tailBits / 2),
++      leadValue: leadBits ? base64Digit(encoded.charCodeAt(first - 1)) & ((1 << leadBits) - 1) : 0,
++      tailValue: tailBits ? base64Digit(encoded.charCodeAt(end)) >> (6 - tailBits) : 0,
++    });
++  }
++  for (const width of url ? [] : BASE64_LINE_WIDTHS) {
++    if (whole.length <= width) continue;
++    for (let start = 0; start < whole.length; start += width) {
++      const line = whole.slice(start, start + width).replace(/=+$/u, "");
++      if (line.length >= SECRET_OUTPUT_REDACTION_MIN_LINE_CHARS) plain(line);
++    }
++  }
++  return forms.filter((form) => form.text.length >= SECRET_OUTPUT_REDACTION_MIN_BASE64_CHARS);
++}
++
++function percentEncode(value: string): string | null {
++  try {
++    return encodeURIComponent(value);
++  } catch {
++    // Lone surrogates have no UTF-8 form.
++    return null;
++  }
++}
++
++/**
++ * The texts matched for one value: the value and its trimmed form, each long
++ * line of a multi-line value, and the value JSON-escaped, percent-encoded
++ * and base64-encoded (standard and URL alphabets, alone or inside longer
++ * encoded data, and wrapped at 64 or 76 characters).
++ */
++export function secretRedactionTexts(value: string): string[] {
++  return secretRedactionForms(value).map((form) => form.text);
++}
++
++type SecretRedactionForm = {
++  text: string;
++  base64: boolean;
++  edges: number;
++  leadValue: number;
++  tailValue: number;
++};
++
++function secretRedactionForms(value: string): SecretRedactionForm[] {
++  const texts = new Map<string, boolean>();
++  /** Base64 forms with value bits in their edge characters, by shape and text. */
++  const edged = new Map<string, SecretRedactionForm>();
++  const plain: string[] = [];
++  const add = (text: string, min: number) => {
++    if (text.length >= min && text.length <= SECRET_OUTPUT_REDACTION_MAX_CHARS) {
++      if (!texts.has(text)) texts.set(text, false);
++      plain.push(text);
++    }
++  };
++  // Trimmed only: the edge whitespace of a value adds nothing to hide, and
++  // matching it would make runs of spaces in output look like candidates.
++  add(value.trim(), SECRET_OUTPUT_REDACTION_MIN_CHARS);
++  const lines = value.split(VALUE_LINE_BREAK);
++  if (lines.length > 1) {
++    for (const line of lines) {
++      // Only base64 lines (a PEM body, also inside JSON): other lines of a
++      // saved file, such as `"type": "service_account",`, are ordinary text.
++      const trimmed = line.trim();
++      if (BASE64_LINE.test(trimmed)) add(trimmed, SECRET_OUTPUT_REDACTION_MIN_LINE_CHARS);
++    }
++  }
++  const forms = (): SecretRedactionForm[] => [
++    ...[...texts].map(([text, base64]) => ({ text, base64, edges: 0, leadValue: 0, tailValue: 0 })),
++    ...edged.values(),
++  ];
++  if (value.trim().length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return forms();
++  const encoded = (text: string | null, base64 = false) => {
++    if (
++      text !== null &&
++      text.length >=
++        (base64
++          ? SECRET_OUTPUT_REDACTION_MIN_BASE64_CHARS
++          : SECRET_OUTPUT_REDACTION_MIN_ENCODED_CHARS) &&
++      text.length <= SECRET_OUTPUT_REDACTION_MAX_CHARS * 4 &&
++      !texts.has(text)
++    ) {
++      texts.set(text, base64);
++    }
++  };
++  for (const text of [value.trim()]) {
++    encoded(JSON.stringify(text).slice(1, -1));
++    const percent = percentEncode(text);
++    encoded(percent);
++    encoded(percent?.replace(/%[0-9A-F]{2}/gu, (escape) => escape.toLowerCase()) ?? null);
++    const bytes = Buffer.from(text, "utf8");
++    if (bytes.length > SECRET_OUTPUT_REDACTION_MAX_CHARS) continue;
++    for (const form of [...base64Forms(bytes, false), ...base64Forms(bytes, true)]) {
++      if (form.edges === 0) {
++        encoded(form.text, true);
++      } else if (form.text.length <= SECRET_OUTPUT_REDACTION_MAX_CHARS * 4) {
++        const id = `${form.edges}\0${form.leadValue}\0${form.tailValue}\0${form.text}`;
++        if (!edged.has(id)) edged.set(id, { ...form, base64: true });
++      }
++    }
++  }
++  return forms();
++}
++
++/** The label a marker shows for a value: `Item/field`, never braces. */
++export function secretRedactionLabel(value: Pick<ResolvedSecretValue, "itemName" | "fieldName">) {
++  const name = value.fieldName ? `${value.itemName}/${value.fieldName}` : value.itemName;
++  const clean = name.replace(/[{}[\]\r\n]/gu, "").trim();
++  return (clean.length > 0 ? clean : "secret").slice(0, MAX_LABEL_CHARS);
++}
++
++/** Whether a resolved value is redacted: text of a concealed field (or of unknown kind). */
++export function isRedactedSecretValue(value: ResolvedSecretValue): boolean {
++  if (value.material.type !== "text") return false;
++  if (value.fieldKind && value.fieldKind !== "concealed") return false;
++  return value.material.value.trim().length >= SECRET_OUTPUT_REDACTION_MIN_CHARS;
++}
++
++/**
++ * Redaction entries for resolved values. Usernames, emails, URLs, TOTP codes
++ * and file bytes are not redacted: only concealed text fields.
++ */
++export function secretRedactionEntriesFor(
++  key: SecretRedactionKey,
++  values: Iterable<ResolvedSecretValue>,
++): SecretRedactionEntry[] {
++  const entries: SecretRedactionEntry[] = [];
++  const seen = new Set<string>();
++  for (const value of values) {
++    if (!isRedactedSecretValue(value) || value.material.type !== "text") continue;
++    const label = secretRedactionLabel(value);
++    for (const form of secretRedactionForms(value.material.value)) {
++      const { text, base64, edges } = form;
++      const mac =
++        edges === 0 ? key.mac(text) : key.edgeMac(text, edges, form.leadValue, form.tailValue);
++      if (seen.has(mac)) continue;
++      seen.add(mac);
++      entries.push({
++        length: text.length,
++        anchor: key.anchor(text),
++        tail: key.tail(text),
++        mac,
++        label,
++        wordBounded: !base64 && text.length < WORD_BOUNDED_BELOW_CHARS,
++        ...(edges === 0 ? {} : { edges }),
++      });
++    }
++  }
++  return entries;
++}
++
++export function secretRedactionMarker(label: string): string {
++  return `[redacted secret: ${label}]`;
++}
++
++export function isValidSecretRedactionEntry(entry: SecretRedactionEntry): boolean {
++  return (
++    Number.isSafeInteger(entry.length) &&
++    entry.length >= SECRET_OUTPUT_REDACTION_MIN_CHARS &&
++    Number.isSafeInteger(entry.anchor) &&
++    entry.anchor >= 0 &&
++    entry.anchor < ANCHOR_SPACE &&
++    Number.isSafeInteger(entry.tail) &&
++    entry.tail === (entry.tail | 0) &&
++    /^[0-9a-f]{32}$/u.test(entry.mac) &&
++    entry.label.length > 0 &&
++    typeof entry.wordBounded === "boolean" &&
++    (entry.edges === undefined ||
++      (isValidEdges(entry.edges) && (entry.edges === 0 || !entry.wordBounded)))
++  );
++}
++
++type AnchorGroup = {
++  length: number;
++  tails: Set<number>;
++  /** Per MAC: the label, and whether the text matches only as a whole word. */
++  labels: Map<string, { label: string; wordBounded: boolean }>;
++  /** Every text of the group matches only as a whole word. */
++  allWordBounded: boolean;
++  /** The edge shapes of the group's texts (0: none), each tried in turn. */
++  shapes: number[];
++};
++
++/** Parts whose data is media; file parts are scanned (a text file's base64 holds its text). */
++const BINARY_PART_TYPES = new Set([
++  "image",
++  "input_image",
++  "output_image",
++  "image_url",
++  "audio",
++  "input_audio",
++]);
++const BINARY_FIELDS = new Set(["data", "image", "image_url", "imageUrl", "file_data", "fileData"]);
++
++/**
++ * Finds and replaces entries' texts in tool results. Holds lengths, anchors,
++ * MACs and labels only, never a value, and never logs.
++ */
++export class SecretOutputRedactor {
++  private readonly anchors = new Uint8Array(ANCHOR_SPACE);
++  /** Per anchor: groups by length, longest first. */
++  private readonly groups = new Map<number, AnchorGroup[]>();
++  /** Markers this redactor writes. */
++  private readonly markers = new Set<string>();
++  private count = 0;
++
++  constructor(
++    readonly key: SecretRedactionKey,
++    entries: Iterable<SecretRedactionEntry> = [],
++  ) {
++    this.add(entries);
++  }
++
++  /** Number of distinct texts matched. */
++  get size(): number {
++    return this.count;
++  }
++
++  /** Adds entries; returns how many were new. */
++  add(entries: Iterable<SecretRedactionEntry>): number {
++    let added = 0;
++    for (const entry of entries) {
++      if (!isValidSecretRedactionEntry(entry)) continue;
++      let groups = this.groups.get(entry.anchor);
++      if (!groups) {
++        groups = [];
++        this.groups.set(entry.anchor, groups);
++      }
++      let group = groups.find((candidate) => candidate.length === entry.length);
++      if (!group) {
++        group = {
++          length: entry.length,
++          tails: new Set(),
++          labels: new Map(),
++          allWordBounded: true,
++          shapes: [],
++        };
++        groups.push(group);
++        groups.sort((left, right) => right.length - left.length);
++      }
++      if (group.labels.has(entry.mac)) continue;
++      const edges = entry.edges ?? 0;
++      if (!group.shapes.includes(edges)) group.shapes.push(edges);
++      group.tails.add(entry.tail);
++      group.labels.set(entry.mac, {
++        label: entry.label.slice(0, MAX_LABEL_CHARS),
++        wordBounded: entry.wordBounded,
++      });
++      if (!entry.wordBounded) group.allWordBounded = false;
++      this.markers.add(secretRedactionMarker(entry.label.slice(0, MAX_LABEL_CHARS)));
++      this.anchors[entry.anchor] = 1;
++      this.count += 1;
++      added += 1;
++    }
++    return added;
++  }
++
++  /** Whether `text` holds a marker this redactor writes. */
++  hasKnownMarker(text: string): boolean {
++    if (!text.includes("[redacted secret: ")) return false;
++    for (const match of text.matchAll(MARKER_PATTERN)) {
++      if (this.markers.has(match[0])) return true;
++    }
++    return false;
++  }
++
++  /** Markers in `text` this redactor would not write (another key's entries). */
++  foreignMarkers(text: string): string[] {
++    if (!text.includes("[redacted secret: ")) return [];
++    const foreign: string[] = [];
++    for (const match of text.matchAll(MARKER_PATTERN)) {
++      if (!this.markers.has(match[0])) foreign.push(match[0]);
++    }
++    return foreign;
++  }
++
++  /** Matched spans in `text`, sorted, overlapping ones merged. */
++  spans(text: string): SecretRedactionSpan[] {
++    return mergeSecretRedactionSpans(this.matches(text));
++  }
++
++  /**
++   * Every match in `text`, sorted by start and not merged: overlapping or
++   * nested values each appear once (what `isSecretRedactionInRange` needs to
++   * recognise a copy stored by a writer that knew only some of them).
++   */
++  matches(text: string): SecretRedactionSpan[] {
++    if (this.count === 0 || text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return [];
++    const { base, dropFactor } = this.key;
++    const anchors = this.anchors;
++    const found: SecretRedactionSpan[] = [];
++    // Tail hashes are computed per candidate until a text has many anchor
++    // hits (a common run sharing an anchor), then read from one rolling pass.
++    let hits = 0;
++    let rolling: Int32Array | null = null;
++    let edged = false;
++    let hash = 0;
++    for (let index = 0; index < text.length; index += 1) {
++      hash = (Math.imul(hash, base) + text.charCodeAt(index)) | 0;
++      if (index >= ANCHOR_CHARS) {
++        hash = (hash - Math.imul(text.charCodeAt(index - ANCHOR_CHARS), dropFactor)) | 0;
++      }
++      if (index < ANCHOR_CHARS - 1) continue;
++      const anchor = anchorBits(hash);
++      if (anchors[anchor] === 0) continue;
++      const start = index + 1 - ANCHOR_CHARS;
++      for (const group of this.groups.get(anchor) ?? []) {
++        const end = start + group.length;
++        if (end > text.length) continue;
++        // A common run (spaces, zeros) can share an anchor: the tail hash
++        // rules it out before any HMAC.
++        hits += 1;
++        if (rolling === null && hits > ROLLING_TAIL_AFTER_HITS) rolling = this.rollingHashes(text);
++        const tail = rolling ? rolling[end - 1]! : this.key.windowHash(text, end - ANCHOR_CHARS);
++        if (!group.tails.has(tail)) continue;
++        // Never split a surrogate pair; short texts match whole words only.
++        if (isLowSurrogate(text, start) || isLowSurrogate(text, end)) continue;
++        const inWord = continuesWord(text, start - 1, -1) || continuesWord(text, end, 1);
++        if (inWord && group.allWordBounded) continue;
++        const slice = text.slice(start, end);
++        for (const edges of group.shapes) {
++          let from = start;
++          let to = end;
++          let mac: string;
++          if (edges === 0) {
++            mac = this.key.mac(slice);
++          } else {
++            // The value's bits in the base64 characters either side: the
++            // match covers those characters too.
++            const leadBits = (edges >> 2) * 2;
++            const tailBits = (edges & 3) * 2;
++            let leadValue = 0;
++            let tailValue = 0;
++            if (leadBits > 0) {
++              const digit = base64Digit(text.charCodeAt(start - 1));
++              if (digit < 0) continue;
++              leadValue = digit & ((1 << leadBits) - 1);
++              from = start - 1;
++            }
++            if (tailBits > 0) {
++              const digit = base64Digit(text.charCodeAt(end));
++              if (digit < 0) continue;
++              tailValue = digit >> (6 - tailBits);
++              to = end + 1;
++            }
++            mac = this.key.edgeMac(slice, edges, leadValue, tailValue);
++          }
++          const match = group.labels.get(mac);
++          if (match === undefined || (inWord && match.wordBounded)) continue;
++          // Every match is kept, also a shorter one at the same start (a known
++          // value that a later-learned one begins with) and a wider one of
++          // the same text with edge characters (a saved field that equals
++          // the inside of another's base64): merged spans cover all of them,
++          // and the retry check needs each.
++          found.push({ start: from, end: to, label: match.label });
++          if (edges !== 0) edged = true;
++        }
++      }
++    }
++    // A match widened to its edge characters can start before one found
++    // earlier, or end after one at the same start: longest first per start.
++    if (edged) found.sort((left, right) => left.start - right.start || right.end - left.end);
++    return found;
++  }
++
++  /** The rolling hash of the 8 characters ending at each index of `text`. */
++  private rollingHashes(text: string): Int32Array {
++    const { base, dropFactor } = this.key;
++    const out = new Int32Array(text.length);
++    let hash = 0;
++    for (let index = 0; index < text.length; index += 1) {
++      hash = (Math.imul(hash, base) + text.charCodeAt(index)) | 0;
++      if (index >= ANCHOR_CHARS) {
++        hash = (hash - Math.imul(text.charCodeAt(index - ANCHOR_CHARS), dropFactor)) | 0;
++      }
++      out[index] = hash;
++    }
++    return out;
++  }
++
++  /** `text` with every match replaced by its marker (the same string when none). */
++  redactText(text: string): string {
++    return replaceSecretRedactionSpans(text, this.spans(text));
++  }
++
++  /**
++   * Redacts every string in a JSON-like value. Unchanged values keep their
++   * identity; binary parts (images, files, data URLs) are left alone.
++   */
++  redact<T>(value: T): T {
++    if (this.count === 0) return value;
++    return this.redactValue(value, 0) as T;
++  }
++
++  private redactValue(value: unknown, depth: number): unknown {
++    if (typeof value === "string") {
++      return MEDIA_DATA_URL.test(value) ? value : this.redactText(value);
++    }
++    if (value === null || typeof value !== "object") return value;
++    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value;
++    if (depth > MAX_REDACT_DEPTH) return this.redactAsJson(value);
++    if (Array.isArray(value)) {
++      let copy: unknown[] | null = null;
++      for (let index = 0; index < value.length; index += 1) {
++        const next = this.redactValue(value[index], depth + 1);
++        if (next !== value[index]) {
++          copy ??= value.slice();
++          copy[index] = next;
++        }
++      }
++      return copy ?? value;
++    }
++    const prototype = Object.getPrototypeOf(value);
++    if (prototype !== Object.prototype && prototype !== null) {
++      return this.redactInstance(value, prototype, depth);
++    }
++    const record = value as Record<string, unknown>;
++    const binary = typeof record.type === "string" && BINARY_PART_TYPES.has(record.type);
++    let copy: Record<string, unknown> | null = null;
++    for (const [field, child] of Object.entries(record)) {
++      // The bytes of image, audio and file parts are left as they are; text
++      // or objects under the same names are scanned.
++      if (binary && BINARY_FIELDS.has(field) && isBinaryData(child)) continue;
++      const next = this.redactValue(child, depth + 1);
++      if (next !== child) {
++        copy ??= { ...record };
++        copy[field] = next;
++      }
++    }
++    return copy ?? value;
++  }
++
++  /**
++   * An object that is not plain data: an error is redacted in place; one
++   * with `toJSON` (a URL) is replaced by its redacted JSON form when that
++   * holds a match; a Map, Set or class instance gets a copy with its
++   * entries or own fields redacted.
++   */
++  private redactInstance(value: object, prototype: object, depth: number): unknown {
++    if (value instanceof Error) {
++      this.redactErrorFields(value, new Set(), depth);
++      return value;
++    }
++    if (value instanceof Date || value instanceof RegExp || value instanceof Promise) return value;
++    if (value instanceof Map) {
++      let changed = false;
++      const entries = [...value].map(([key, child]) => {
++        const next = this.redactValue(child, depth + 1);
++        if (next !== child) changed = true;
++        return [key, next] as const;
++      });
++      return changed ? new Map(entries) : value;
++    }
++    if (value instanceof Set) {
++      let changed = false;
++      const items = [...value].map((child) => {
++        const next = this.redactValue(child, depth + 1);
++        if (next !== child) changed = true;
++        return next;
++      });
++      return changed ? new Set(items) : value;
++    }
++    const toJson = (value as { toJSON?: unknown }).toJSON;
++    if (typeof toJson === "function") {
++      try {
++        const json: unknown = toJson.call(value);
++        const next = this.redactValue(json, depth + 1);
++        return next === json ? value : next;
++      } catch {
++        return value;
++      }
++    }
++    const record = value as Record<string, unknown>;
++    let copy: Record<string, unknown> | null = null;
++    for (const [field, child] of Object.entries(record)) {
++      const next = this.redactValue(child, depth + 1);
++      if (next !== child) {
++        copy ??= Object.assign(Object.create(prototype) as Record<string, unknown>, record);
++        copy[field] = next;
++      }
++    }
++    return copy ?? value;
++  }
++
++  /** A value nested too deep to walk: its JSON text, redacted, when that holds a match. */
++  private redactAsJson(value: object): unknown {
++    try {
++      const json = JSON.stringify(value);
++      if (typeof json !== "string") return value;
++      const redacted = this.redactText(json);
++      return redacted === json ? value : redacted;
++    } catch {
++      return value;
++    }
++  }
++
++  /**
++   * What to throw instead of a thrown value. An Error is redacted in place
++   * (errors are rethrown as they are): its message and stack, its own string
++   * fields (such as `stderr`), its `cause` chain and an `AggregateError`'s
++   * errors; a read-only field is left as it is. A thrown string or object is
++   * returned redacted like a result.
++   */
++  redactError<T>(error: T): T {
++    if (this.count === 0) return error;
++    if (!(error instanceof Error)) return this.redact(error);
++    this.redactErrorFields(error, new Set(), 0);
++    // A frozen error, or one whose message is a getter, keeps its text: throw
++    // a plain copy with the redacted text instead.
++    let message: string;
++    let stack: string | undefined;
++    try {
++      message = String(error.message);
++      stack = error.stack;
++    } catch {
++      return error;
++    }
++    const redactedMessage = this.redactText(message);
++    const redactedStack = stack === undefined ? undefined : this.redactText(String(stack));
++    if (redactedMessage === message && redactedStack === stack) return error;
++    const replacement = new Error(redactedMessage);
++    replacement.name = error.name;
++    if (redactedStack !== undefined) replacement.stack = redactedStack;
++    return replacement as T;
++  }
++
++  private redactErrorFields(error: Error, seen: Set<object>, depth: number): void {
++    if (seen.has(error) || depth > 16) return;
++    seen.add(error);
++    // `cause` and `errors` aren't enumerable, so they are named here.
++    const fields = new Set<PropertyKey>([
++      "message",
++      "stack",
++      "cause",
++      "errors",
++      ...Object.keys(error),
++    ]);
++    for (const field of fields) {
++      const value = (error as unknown as Record<PropertyKey, unknown>)[field];
++      if (value instanceof Error) {
++        this.redactErrorFields(value, seen, depth + 1);
++        continue;
++      }
++      if (field === "errors" && Array.isArray(value)) {
++        for (const each of value) {
++          if (each instanceof Error) this.redactErrorFields(each, seen, depth + 1);
++        }
++      }
++      const next = this.redactValue(value, depth + 1);
++      if (next === value) continue;
++      try {
++        (error as unknown as Record<PropertyKey, unknown>)[field] = next;
++      } catch {
++        // A getter-only or frozen field keeps its text.
++      }
++    }
++  }
++}
++
++/** `matches` (sorted by start) with overlapping ones merged into one span. */
++export function mergeSecretRedactionSpans(
++  matches: readonly SecretRedactionSpan[],
++): SecretRedactionSpan[] {
++  if (matches.length <= 1) return matches.map((span) => ({ ...span }));
++  const merged: SecretRedactionSpan[] = [];
++  for (const span of matches) {
++    const last = merged.at(-1);
++    if (last && span.start < last.end) {
++      if (span.end > last.end) last.end = span.end;
++    } else {
++      merged.push({ ...span });
++    }
++  }
++  return merged;
++}
++
++function isBinaryData(value: unknown): boolean {
++  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return true;
++  return typeof value === "string" && (BASE64_DATA.test(value) || MEDIA_DATA_URL.test(value));
++}
++
++export function replaceSecretRedactionSpans(
++  text: string,
++  spans: readonly SecretRedactionSpan[],
++): string {
++  return replaceSecretRedactionSpansInRange(text, spans, 0, text.length);
++}
++
++/**
++ * `text.slice(start, end)` with matches replaced, for text stored in parts:
++ * a match's marker goes in the part where it starts, and a match that began
++ * in an earlier part is dropped from this one.
++ */
++export function replaceSecretRedactionSpansInRange(
++  text: string,
++  spans: readonly SecretRedactionSpan[],
++  start: number,
++  end: number,
++): string {
++  let out = "";
++  let cursor = start;
++  for (const span of spans) {
++    if (span.end <= start || span.start >= end) continue;
++    if (span.start >= cursor) {
++      out += text.slice(cursor, span.start) + secretRedactionMarker(span.label);
++    }
++    cursor = Math.max(cursor, Math.min(span.end, end));
++  }
++  if (cursor === start && out === "") return text.slice(start, end);
++  return out + text.slice(cursor, end);
++}
++
++const MARKER_PATTERN = /\[redacted secret: [^\]\r\n]{1,200}\]/gu;
++/** A stored part that ends with a marker (a match that may continue in the next part). */
++export const SECRET_REDACTION_MARKER_AT_END = /\[redacted secret: [^\]\r\n]{1,200}\]$/u;
++
++/**
++ * Whether `candidate` is `raw` with some of it replaced by markers: how a
++ * stored copy written with other entries is recognised on retry. With
++ * `afterMarker` (the previous part ended with a marker), the start of `raw`
++ * may also be missing, as the rest of a match that began there.
++ */
++export function isSecretRedactionOf(
++  candidate: string,
++  raw: string,
++  options: { afterMarker?: boolean } = {},
++): boolean {
++  if (candidate === raw) return true;
++  const pieces = candidate.split(MARKER_PATTERN);
++  if (pieces.length === 1) {
++    return options.afterMarker === true && candidate.length < raw.length && raw.endsWith(candidate);
++  }
++  let cursor = options.afterMarker ? raw.indexOf(pieces[0]!) : raw.startsWith(pieces[0]!) ? 0 : -1;
++  if (cursor < 0) return false;
++  cursor += pieces[0]!.length;
++  // Each marker stands for at least one character of `raw`.
++  for (let index = 1; index < pieces.length - 1; index += 1) {
++    const found = raw.indexOf(pieces[index]!, cursor + 1);
++    if (found < 0) return false;
++    cursor = found + pieces[index]!.length;
++  }
++  const last = pieces.at(-1)!;
++  return last === ""
++    ? cursor < raw.length
++    : raw.length - last.length > cursor && raw.endsWith(last);
++}
++
++const MARKER_AT = /\[redacted secret: [^\]\r\n]{1,200}\]/uy;
++/** Above this many overlapping matches in one run, a marker ends at its match or covers the whole chain from it. */
++const MAX_CHAINED_MATCHES = 16;
++
++/**
++ * Whether `candidate` is `text.slice(start, end)` as stored by a writer that
++ * knew some of `matches` (every match this process found, unmerged): each
++ * run of overlapping matches the writer knew is one marker, the rest is
++ * left as it is, and a run that began before `start` is missing (its
++ * marker is in the previous part). Nothing else may differ, so a stored
++ * marker never stands for text that is not a match.
++ */
++export function isSecretRedactionInRange(
++  candidate: string,
++  text: string,
++  matches: readonly SecretRedactionSpan[],
++  start: number,
++  end: number,
++): boolean {
++  const inRange = matches.filter((span) => span.end > start && span.start < end);
++  const count = inRange.length;
++  // How many matches each run of overlapping ones has.
++  const runSize = new Array<number>(count);
++  for (let first = 0; first < count;) {
++    let last = first;
++    let reach = inRange[first]!.end;
++    while (last + 1 < count && inRange[last + 1]!.start < reach) {
++      last += 1;
++      reach = Math.max(reach, inRange[last]!.end);
++    }
++    runSize.fill(last - first + 1, first, last + 1);
++    first = last + 1;
++  }
++  // Where a marker starting at match `k` may end: one match, or a chain of
++  // overlapping later ones (each starting before the chain's end). In a long
++  // run only the match itself or the whole chain from it.
++  const endsCache = new Map<number, number[]>();
++  const endsFrom = (k: number): number[] => {
++    const cached = endsCache.get(k);
++    if (cached) return cached;
++    const ends = new Set([inRange[k]!.end]);
++    if (runSize[k]! <= MAX_CHAINED_MATCHES) {
++      const queue = [inRange[k]!.end];
++      while (queue.length) {
++        const reach = queue.pop()!;
++        for (let next = k + 1; next < count && inRange[next]!.start < reach; next += 1) {
++          const extended = Math.max(reach, inRange[next]!.end);
++          if (!ends.has(extended)) {
++            ends.add(extended);
++            queue.push(extended);
++          }
++        }
++      }
++    } else {
++      let reach = inRange[k]!.end;
++      for (let next = k + 1; next < count && inRange[next]!.start < reach; next += 1) {
++        reach = Math.max(reach, inRange[next]!.end);
++      }
++      ends.add(reach);
++    }
++    const out = [...ends];
++    endsCache.set(k, out);
++    return out;
++  };
++  const firstFrom = (cursor: number, from: number): number => {
++    let k = from;
++    while (k < count && inRange[k]!.start < cursor) k += 1;
++    return k;
++  };
++  const failed = new Set<number>();
++  // From match `k` (the first starting at or after `cursor`) with the
++  // candidate at `at`. Skipping a match (the writer didn't know it) is a
++  // loop, so recursion is only as deep as the candidate has markers.
++  const walk = (k: number, cursor: number, at: number): boolean => {
++    const visited: number[] = [];
++    let result = false;
++    for (;;) {
++      const span = inRange[k];
++      if (!span || span.start >= end) {
++        result =
++          candidate.length - at === end - cursor &&
++          candidate.startsWith(text.slice(cursor, end), at);
++        break;
++      }
++      // Raw text up to this match is the same whether or not a marker starts here.
++      if (!candidate.startsWith(text.slice(cursor, span.start), at)) break;
++      at += span.start - cursor;
++      cursor = span.start;
++      const state = k * (candidate.length + 1) + at;
++      if (failed.has(state)) break;
++      visited.push(state);
++      MARKER_AT.lastIndex = at;
++      const marker = MARKER_AT.exec(candidate);
++      if (marker) {
++        const after = at + marker[0].length;
++        if (
++          endsFrom(k).some((reach) => walk(firstFrom(reach, k + 1), Math.min(reach, end), after))
++        ) {
++          result = true;
++          break;
++        }
++      }
++      k += 1;
++    }
++    if (!result) for (const state of visited) failed.add(state);
++    return result;
++  };
++  const first = firstFrom(start, 0);
++  if (walk(first, start, 0)) return true;
++  // A run that began in the previous part covers the start of this one.
++  for (let k = 0; k < first; k += 1) {
++    for (const reach of endsFrom(k)) {
++      if (reach > start && walk(firstFrom(reach, k + 1), Math.min(reach, end), 0)) return true;
++    }
++  }
++  return false;
++}

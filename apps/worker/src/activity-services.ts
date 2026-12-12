@@ -8,6 +8,8 @@ import {
 } from "@opengeni/config";
 import {
   configureChildLifecycleNotices,
+  configurePolicyPredecessorResolver,
+  configureStoredCommandOutputRedaction,
   configureCodeSearchDeploymentPolicy,
   createDb,
   databasePasswordFileOptions,
@@ -15,10 +17,13 @@ import {
   observeDatabaseCredentialEvents,
 } from "@opengeni/db";
 import { createNatsEventBus } from "@opengeni/events";
+import { configureSecretRedactionKey, secretRedactionKeyConfigured } from "@opengeni/vaults";
 import { createObservability } from "@opengeni/observability";
 import {
+  cloudSecretStoreFactories,
   createRemoteExternalVaultFactories,
   installComputeAgentPlane,
+  deploymentPolicyPredecessorResolver,
   resolveCatalogSettings,
 } from "@opengeni/core";
 import { createObjectStorage } from "@opengeni/storage";
@@ -62,9 +67,25 @@ export function createSharedActivityServices(
       const controlPlaneAuth = resolveNatsComponentAuth(settings, "worker");
       const db = dependencies.db ?? dbClient!.db;
       const resolvedSettings = (await resolveCatalogSettings(db, settings)).settings;
+      // Model policies that include newer models read catalog predecessors in
+      // subscription placement and funding too.
+      configurePolicyPredecessorResolver(deploymentPolicyPredecessorResolver(db, settings));
       // Child lifecycle notice producers are process-global in @opengeni/db;
       // install the boot-validated rollout flag once for this worker.
       configureChildLifecycleNotices({ enabled: settings.childLifecycleNoticesEnabled });
+      // Saved secret values in tool output (docs/secrets.md): the key that
+      // shares fingerprints between processes, and whether stored command
+      // output is redacted too.
+      configureSecretRedactionKey(environmentsEncryptionKeyBytes(settings));
+      configureStoredCommandOutputRedaction({
+        enabled: settings.storedCommandOutputRedactionEnabled,
+      });
+      if (!secretRedactionKeyConfigured()) {
+        observability.warn(
+          "no environments encryption key: saved secret values are hidden only in output of the process that resolved them",
+          {},
+        );
+      }
       // Child, scheduled and automation sessions created here freeze their
       // code_search decision from the same deployment policy as the API.
       configureCodeSearchDeploymentPolicy(codeSearchDeploymentPolicy(settings));
@@ -118,6 +139,7 @@ export function createSharedActivityServices(
             ? {
                 ...createRemoteExternalVaultFactories(settings),
                 ...createNativeExternalVaultFactories(settings),
+                ...cloudSecretStoreFactories(db, settings),
               }
             : dependencies.externalVaultProviders,
       };

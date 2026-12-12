@@ -16,9 +16,15 @@ export type IdentityLinkAccountsClient = {
 export function IdentityLinkAccounts({
   client,
   workspaceId,
+  hideWhenEmpty = false,
 }: {
   client: IdentityLinkAccountsClient;
   workspaceId: string;
+  /**
+   * Show the section only once there is a link to manage, never an empty
+   * card. Nothing shows while it loads, so it never appears and vanishes.
+   */
+  hideWhenEmpty?: boolean;
 }) {
   const t = useOpenGeniText();
   const [links, setLinks] = useState<ExternalIdentityLink[]>([]);
@@ -91,6 +97,7 @@ export function IdentityLinkAccounts({
       }
     }
   }
+  if (hideWhenEmpty && !error && links.length === 0) return null;
   return (
     <section
       className="og-connect og-identity-link"

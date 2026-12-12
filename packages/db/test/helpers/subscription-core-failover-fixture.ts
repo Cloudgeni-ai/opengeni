@@ -5,7 +5,6 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   withSessionRlsActorContext,
   applySessionTurnSettlement,
@@ -14,6 +13,7 @@ import {
   retryFailedSessionInTransaction,
   listSessionEvents,
 } from "../../src";
+import { enqueueSessionTurnForTest } from "../../src/session-turn-fixtures";
 import { withWorkspaceSubjectSessionActivityRls } from "../../src/database";
 import {
   writeSubscriptionSessionBinding,
@@ -187,7 +187,7 @@ export function failoverFixture(
       });
     } else
       await withSessionRlsActorContext(actor, () =>
-        enqueueSessionTurn(client.db, {
+        enqueueSessionTurnForTest(client.db, {
           accountId: org.accountId,
           workspaceId,
           sessionId,

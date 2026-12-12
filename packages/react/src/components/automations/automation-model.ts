@@ -316,6 +316,7 @@ const RUN_ERROR_KEYS: Readonly<Record<string, RunErrorKey>> = {
   scheduled_session_not_idle: "automations.run.error.chatBusy",
   scheduled_session_waiting_capacity: "automations.run.error.chatWaitingForAccount",
   scheduled_session_paused: "automations.run.error.chatPaused",
+  scheduled_previous_run_paused: "automations.run.error.previousRunPaused",
   session_cancelled: "automations.run.error.chatEnded",
   scheduled_target_session_unavailable: "automations.run.error.chatGone",
   scheduled_agent_unavailable: "automations.run.error.agentUnavailable",

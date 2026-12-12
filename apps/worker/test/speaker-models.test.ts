@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { getSettings } from "@opengeni/config";
@@ -26,8 +26,10 @@ import {
   setFetchedSpeakerModelsDir,
   speakerModelsBackoffMs,
   speakerModelsDirFor,
+  speakerModelsPending,
   speakerModelsPlan,
   startSpeakerModelsProvisioner,
+  waitForSpeakerModels,
 } from "../src/speaker-models/provision";
 
 const root = resolve(import.meta.dir, "../../..");
@@ -43,7 +45,9 @@ function modelFile(name: string, content: string): SpeakerModelFile & { content:
 }
 
 const FILES = [
-  modelFile("segmentation.onnx", "segmentation model bytes"),
+  modelFile("sortformer.onnx", "sortformer model bytes"),
+  modelFile("sortformer-mel-filterbank.f32", "mel filterbank bytes"),
+  modelFile("sortformer-silence.f32", "silence embedding bytes"),
   modelFile("embedding.onnx", "embedding model bytes"),
   modelFile("alignment.onnx", "alignment model bytes"),
 ];
@@ -170,6 +174,33 @@ describe("the pinned speaker models artifact", () => {
     );
   });
 
+  test("leaves the models out of the worker image by default, with a one-line way back", () => {
+    const dockerfile = readFileSync(join(root, "docker/opengeni.Dockerfile"), "utf8");
+    // The default image fetches; `baked` is the rollback and the offline build.
+    expect(dockerfile).toContain("\nARG OPENGENI_WORKER_SPEAKER_MODELS=fetched\n");
+    const stageBody = (name: string) => {
+      const start = dockerfile.indexOf(` AS ${name}\n`);
+      expect(start, name).toBeGreaterThan(0);
+      const end = dockerfile.indexOf("\nFROM ", start);
+      return dockerfile.slice(start, end === -1 ? undefined : end);
+    };
+    expect(stageBody("worker-speaker-models-fetched")).not.toContain("--from=speaker-models ");
+    expect(stageBody("worker-speaker-models-baked")).toContain(
+      "COPY --from=speaker-models /out-models/ /out-models/",
+    );
+    expect(dockerfile).toContain(
+      "FROM worker-speaker-models-${OPENGENI_WORKER_SPEAKER_MODELS} AS worker-speaker-models\n",
+    );
+    const worker = stageBody("worker");
+    expect(worker).toContain("COPY --link --from=worker-speaker-models /out-models/ /");
+    expect(worker).not.toContain("--from=speaker-models ");
+    expect(worker).toContain(
+      "OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR=/var/cache/opengeni/speaker-models",
+    );
+    // The models' downloads live in a stage only the baked variant reads.
+    expect(stageBody("speakers-build")).not.toContain("--checksum=");
+  });
+
   test("is the configured default, and self-host examples carry it", () => {
     expect(getSettings({}).recordingSpeakerModelsArtifact).toBe(SPEAKER_MODELS_ARTIFACT_REFERENCE);
     expect(
@@ -260,7 +291,7 @@ describe("fetching the speaker models", () => {
   test("rejects a manifest whose layers differ from the pinned files", async () => {
     const registry = fakeRegistry();
     const pinned = FILES.map((file) =>
-      file.name === "segmentation.onnx" ? { ...file, sha256: "f".repeat(64) } : file,
+      file.name === "sortformer.onnx" ? { ...file, sha256: "f".repeat(64) } : file,
     );
     const error = await fetchSpeakerModels({
       reference: REFERENCE,
@@ -313,7 +344,7 @@ describe("provisioning the speaker models", () => {
     );
     // Even with a fetched copy present, the baked directory wins.
     setFetchedSpeakerModelsDir(join(directory, "cache"));
-    expect(speakerModelsDirFor(baked, ["segmentation.onnx", "embedding.onnx"])).toBe(baked);
+    expect(speakerModelsDirFor(baked, ["sortformer.onnx", "embedding.onnx"])).toBe(baked);
   });
 
   test("turn workers never fetch, even without a baked copy", async () => {
@@ -371,7 +402,7 @@ describe("provisioning the speaker models", () => {
     // Two registry outages, then one corrupt download, then success.
     let corrupt = true;
     const flaky = fakeRegistry({ failures: 2 });
-    const corrupted = fakeRegistry({ blobs: { "segmentation.onnx": "tampered bytes!!!!!!!!!!" } });
+    const corrupted = fakeRegistry({ blobs: { "sortformer.onnx": "tampered bytes!!!!!!!!" } });
     const fetchImpl: FetchLike = async (input, init) => {
       const response = await flaky.fetch(input, init);
       if (corrupt && response.status !== 503 && input.startsWith("https://blobs.test/")) {
@@ -442,13 +473,79 @@ describe("provisioning the speaker models", () => {
     await provisioner.done;
   });
 
+  test("meeting work can wait for a fetch under way, which settles once the copy is in place", async () => {
+    const settings = {
+      recordingSpeakersBinaryPath: await binary(),
+      recordingSpeakerModelsArtifact: REFERENCE,
+      recordingSpeakerModelsCacheDir: join(directory, "cache"),
+    };
+    const never = new AbortController().signal;
+    // Nothing under way: ready at once.
+    expect(speakerModelsPending()).toBe(false);
+    expect(await waitForSpeakerModels(never, 60_000)).toBe("ready");
+
+    let release!: () => void;
+    const gate = new Promise<void>((open) => {
+      release = open;
+    });
+    const registry = fakeRegistry();
+    const gated: FetchLike = async (input, init) => {
+      if (input.startsWith("https://blobs.test/")) await gate;
+      return registry.fetch(input, init);
+    };
+    const provisioner = startSpeakerModelsProvisioner({
+      role: "control",
+      settings,
+      observability: observability(),
+      fetch: gated,
+      files: FILES,
+    })!;
+    expect(speakerModelsPending()).toBe(true);
+    // Past its time a wait gives up; aborted, it rejects with the reason.
+    expect(await waitForSpeakerModels(never, 5)).toBe("timeout");
+    const job = new AbortController();
+    const aborted = waitForSpeakerModels(job.signal, 60_000);
+    job.abort(new Error("budget"));
+    await expect(aborted).rejects.toThrow("budget");
+    const waiting = waitForSpeakerModels(never, 60_000);
+    release();
+    expect(await waiting).toBe("ready");
+    expect(speakerModelsPending()).toBe(false);
+    expect(
+      recordingSpeakersConfig({ ...settings, voiceInputFfmpegPath: "ffmpeg" })?.modelsDir,
+    ).toBe(join(directory, "cache", REFERENCE.split("@sha256:")[1]!));
+    await provisioner.done;
+  });
+
+  test("a worker that stops fetching tells its waiters, and leaves nothing pending", async () => {
+    const down: FetchLike = async () => new Response("", { status: 503 });
+    const provisioner = startSpeakerModelsProvisioner({
+      role: "control",
+      settings: {
+        recordingSpeakersBinaryPath: await binary(),
+        recordingSpeakerModelsArtifact: REFERENCE,
+        recordingSpeakerModelsCacheDir: join(directory, "cache"),
+      },
+      observability: observability(),
+      fetch: down,
+      files: FILES,
+      initialBackoffMs: 60_000,
+    })!;
+    const waiting = waitForSpeakerModels(new AbortController().signal, 60_000);
+    await Bun.sleep(20);
+    expect(speakerModelsPending()).toBe(true);
+    await provisioner.close();
+    expect(await waiting).toBe("stopped");
+    expect(speakerModelsPending()).toBe(false);
+  });
+
   test("slows right down after repeated checksum mismatches", async () => {
     const settings = {
       recordingSpeakersBinaryPath: await binary(),
       recordingSpeakerModelsArtifact: REFERENCE,
       recordingSpeakerModelsCacheDir: join(directory, "cache"),
     };
-    const tampered = fakeRegistry({ blobs: { "segmentation.onnx": "segmentation model BYTES" } });
+    const tampered = fakeRegistry({ blobs: { "sortformer.onnx": "sortformer model BYTES" } });
     const delays: number[] = [];
     const provisioner = startSpeakerModelsProvisioner({
       role: "control",
@@ -546,6 +643,34 @@ describe("provisioning the speaker models", () => {
       }),
     ).toMatchObject({ cacheRoot: join(directory, "cache"), privateRoot: false });
   });
+
+  test("a running worker keeps marking its copy, so a worker sharing the cache never prunes it", async () => {
+    const cacheRoot = join(directory, "cache");
+    const provisioner = startSpeakerModelsProvisioner({
+      role: "control",
+      settings: {
+        recordingSpeakersBinaryPath: await binary(),
+        recordingSpeakerModelsArtifact: REFERENCE,
+        recordingSpeakerModelsCacheDir: cacheRoot,
+      },
+      observability: observability(),
+      fetch: fakeRegistry().fetch,
+      files: FILES,
+      inUseIntervalMs: 20,
+    })!;
+    await provisioner.done;
+    const dir = join(cacheRoot, REFERENCE.split("@sha256:")[1]!);
+    // Long after it started, as if the pod had run for two days.
+    const stale = new Date(Date.now() - 2 * 24 * 60 * 60 * 1_000);
+    await utimes(dir, stale, stale);
+    await Bun.sleep(100);
+    expect(Date.now() - statSync(dir).mtimeMs).toBeLessThan(60_000);
+    // Stopped, it no longer marks the copy.
+    await provisioner.close();
+    await utimes(dir, stale, stale);
+    await Bun.sleep(100);
+    expect(statSync(dir).mtimeMs).toBe(stale.getTime());
+  });
 });
 
 describe("the speaker models cache", () => {
@@ -580,7 +705,7 @@ describe("the speaker models cache", () => {
   test("replaces an incomplete copy in the way instead of failing forever", async () => {
     const cacheRoot = join(directory, "cache");
     await mkdir(join(cacheRoot, finalName), { recursive: true });
-    await writeFile(join(cacheRoot, finalName, "segmentation.onnx"), "partial");
+    await writeFile(join(cacheRoot, finalName, "sortformer.onnx"), "partial");
     const registry = fakeRegistry();
     const dir = await fetchSpeakerModels({
       reference: REFERENCE,
@@ -590,6 +715,42 @@ describe("the speaker models cache", () => {
     });
     for (const file of FILES) expect(readFileSync(join(dir, file.name), "utf8")).toBe(file.content);
     expect(readdirSync(cacheRoot)).toEqual([finalName]);
+  });
+
+  test("removes other digests' copies once no worker has started with them for a day", async () => {
+    const cacheRoot = join(directory, "cache");
+    const day = 24 * 60 * 60 * 1_000;
+    const copy = async (name: string, ageMs: number) => {
+      await mkdir(join(cacheRoot, name), { recursive: true });
+      await writeFile(join(cacheRoot, name, "alignment.onnx"), "old bytes");
+      const when = new Date(Date.now() - ageMs);
+      await utimes(join(cacheRoot, name), when, when);
+    };
+    const old = "a".repeat(64);
+    const recent = "b".repeat(64);
+    await copy(old, day + 60_000);
+    await copy(recent, day - 60_000);
+    // Not a digest copy: never touched.
+    await copy("operator-notes", 10 * day);
+    const dir = await fetchSpeakerModels({
+      reference: REFERENCE,
+      cacheRoot,
+      files: FILES,
+      fetch: fakeRegistry().fetch,
+    });
+    expect(readdirSync(cacheRoot).toSorted()).toEqual(
+      [finalName, recent, "operator-notes"].toSorted(),
+    );
+    // The copy in use is marked used each time a worker starts with it.
+    const stale = new Date(Date.now() - 2 * day);
+    await utimes(dir, stale, stale);
+    await fetchSpeakerModels({
+      reference: REFERENCE,
+      cacheRoot,
+      files: FILES,
+      fetch: fakeRegistry().fetch,
+    });
+    expect(Date.now() - statSync(dir).mtimeMs).toBeLessThan(60_000);
   });
 
   test("an aborted download leaves no staging directory behind", async () => {

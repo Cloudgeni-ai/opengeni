@@ -6,7 +6,6 @@ import {
   countQueuedTurns,
   createDb,
   createSession,
-  enqueueSessionTurn,
   initializeSessionStartAtomically,
   mutateSessionControlInTransaction,
   mutateWorkspaceControlInTransaction,
@@ -16,6 +15,7 @@ import {
   withWorkspaceSessionActivityRls as withWorkspaceRls,
   type QueuedTurnHold,
 } from "../src/index";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 
 // The summary is a global, cross-workspace aggregate. This file owns its
 // database, so every assertion below is an exact absolute count.
@@ -248,7 +248,7 @@ describe("queued turns classified by what holds them (migration 0988)", () => {
       trigger: { kind: "next" },
     });
     expect(claimed.action).toBe("claimed");
-    await enqueueSessionTurn(client.db, {
+    await enqueueSessionTurnForTest(client.db, {
       accountId: active.grant.accountId,
       workspaceId: active.workspaceId,
       sessionId: active.root.id,

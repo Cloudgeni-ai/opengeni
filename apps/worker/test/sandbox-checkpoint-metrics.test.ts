@@ -16,6 +16,8 @@ import {
   runtimeMetricsHooksForObservability,
 } from "../src/observability-metrics";
 import { recordWorkspaceCaptureCompleted } from "../src/activities/workspace-capture";
+import { checkpointDeleteFailureOutcome } from "../src/activities/sandbox-lease";
+import { ModalCheckpointBindingFencedError } from "@opengeni/runtime/sandbox";
 
 function workerObservability() {
   return createObservability(testSettings(), { component: "worker" });
@@ -122,6 +124,8 @@ describe("sandbox checkpoint and deadline metrics", () => {
       delete_pending: 4,
       deleting: 5,
       delete_failed: 6,
+      delete_fenced: 13,
+      delete_reserved: 14,
       deleted: 7,
     });
     recordSandboxRotationBacklogGauges(observability, {
@@ -141,6 +145,8 @@ describe("sandbox checkpoint and deadline metrics", () => {
       delete_pending: 4,
       deleting: 5,
       delete_failed: 6,
+      delete_fenced: 13,
+      delete_reserved: 14,
       deleted: 7,
     })) {
       expect(metrics).toMatch(
@@ -178,6 +184,24 @@ describe("sandbox checkpoint and deadline metrics", () => {
       /opengeni_sandbox_checkpoint_artifact_operations_total\{outcome="deleted"/,
     );
     expect(metrics).toMatch(/opengeni_sandbox_deadline_rotations_requested_total\{[^}]*\} 2\b/);
+  });
+
+  test("a credential fence refusal counts apart from other deletion failures", async () => {
+    expect(checkpointDeleteFailureOutcome(new ModalCheckpointBindingFencedError())).toBe(
+      "delete_refused",
+    );
+    // Only the class counts; the same text from elsewhere is an ordinary failure.
+    expect(
+      checkpointDeleteFailureOutcome(new Error(new ModalCheckpointBindingFencedError().message)),
+    ).toBe("delete_failed");
+    expect(checkpointDeleteFailureOutcome(new Error("Modal API unavailable"))).toBe(
+      "delete_failed",
+    );
+    const observability = workerObservability();
+    recordSandboxCheckpointArtifactOutcome(observability, "delete_refused");
+    expect(await observability.prometheusMetrics()).toMatch(
+      /opengeni_sandbox_checkpoint_artifact_operations_total\{[^}]*outcome="delete_refused"[^}]*\} 1\b/,
+    );
   });
 
   test("provider-before-capture loss has only a bounded backend label", async () => {

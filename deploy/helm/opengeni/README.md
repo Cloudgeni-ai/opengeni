@@ -224,11 +224,13 @@ bun scripts/check-worker-queue-demand.ts
 ```
 
 The focused suite requires real binaries: `OPENGENI_HELM` and
-`OPENGENI_PROMTOOL` (or `PATH`) override the test tools. On Linux x64 it downloads
-official Helm 3.19.0 and Prometheus 3.5.0 into a temporary cache, verifies their
-official archive checksums and checks cached binary hashes. It fails rather
-than silently skipping when tooling is unavailable. Application dependencies
-and the lockfile are untouched.
+`OPENGENI_PROMTOOL` (or `PATH`) override the test tools. The pinned versions and
+their official archive digests are in `test/test-tools.json`. CI installs them
+up front with `.github/actions/test-tools` and tests never download on a CI
+runner; locally on Linux x64 the suite downloads the same pinned archives into a
+temporary cache, verifies the pinned digests and reuses a verified install. It
+fails rather than silently skipping when tooling is unavailable. Application
+dependencies and the lockfile are untouched.
 
 ## Upgrade guard
 

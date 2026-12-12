@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { testSettings } from "@opengeni/testing/settings";
 import type { RunCredentialsResolution } from "@opengeni/contracts";
 import {
+  RUN_CREDENTIAL_FILES_DIRECTORY,
   RunCredentialValidationError,
   clearRunCredentials,
   clearRunCredentialsForAttempt,
@@ -396,6 +398,7 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     const firstRead = await wrapped.exec({
       cmd: `printf '%s|%s|' "$AWS_ACCESS_KEY_ID" "$KUBECONFIG"; cat "$KUBECONFIG"`,
     });
+    // Ordinary files stay pinned to the generation whose environment names them.
     expect(firstRead.stdout).toContain(`access|${runCredentialRoot(sessionId)}/versions/`);
     expect(firstRead.stdout).toEndWith("cluster: first\n");
     expect(JSON.stringify(session.state.manifest?.entries ?? {})).not.toContain("run-credentials");
@@ -422,6 +425,58 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       cmd: `printf '%s|%s' "\${AWS_ACCESS_KEY_ID-unset}" "\${KUBECONFIG-unset}"`,
     });
     expect(cleared.stdout).toBe("unset|unset");
+  });
+
+  test("renewable files keep their path and name each other; other files keep their bytes", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    // A provider's shell snippet that expands the variable itself, later.
+    const opaque = `export X="${RUN_CREDENTIAL_FILES_DIRECTORY}/x"\n`;
+    const generation = (token: string) =>
+      normalizeRunCredentialsResolution(
+        resolution({
+          environment: {},
+          files: [
+            { path: "gcp/subject-token.jwt", content: token, mode: "0400", renewable: true },
+            {
+              path: "gcp/credentials.json",
+              content: `{"credential_source":{"file":"${RUN_CREDENTIAL_FILES_DIRECTORY}/gcp/subject-token.jwt"}}\n`,
+              mode: "0400",
+              renewable: true,
+            },
+            { path: "shell/profile", content: opaque },
+          ],
+          fileEnvironment: {
+            GOOGLE_APPLICATION_CREDENTIALS: "gcp/credentials.json",
+            PROFILE_FILE: "shell/profile",
+          },
+        }),
+        expected,
+      );
+    const options = { sessionId, attemptId, executionGeneration: 1 };
+    await materializeRunCredentials(session as never, generation("first"), options);
+    const wrapped = withRunCredentialsSession(session, sessionId);
+    const readNamedFile = `cat "$(sed -E 's/.*"file":"([^"]+)".*/\\1/' "$GOOGLE_APPLICATION_CREDENTIALS")"`;
+    expect((await wrapped.exec({ cmd: readNamedFile })).stdout).toBe("first");
+    const named = (await wrapped.exec({ cmd: `cat "$GOOGLE_APPLICATION_CREDENTIALS"` })).stdout;
+    expect(named).toContain(`${runCredentialRoot(sessionId)}/live/files/gcp/subject-token.jwt`);
+    expect((await wrapped.exec({ cmd: `cat "$PROFILE_FILE"` })).stdout).toBe(opaque);
+    // A long-running process keeps the renewable path it started with.
+    const startedWith = (
+      await wrapped.exec({ cmd: `printf '%s' "$GOOGLE_APPLICATION_CREDENTIALS"` })
+    ).stdout;
+    expect(startedWith).toContain("/live/files/");
+    // Three renewals, so the first generation is pruned; the path still reads.
+    for (const round of ["second", "third", "fourth"]) {
+      await materializeRunCredentials(session as never, generation(round), {
+        ...options,
+        pruneSupersededGenerations: true,
+      });
+    }
+    expect((await wrapped.exec({ cmd: readNamedFile })).stdout).toBe("fourth");
+    const readStarted = `cat "$(sed -E 's/.*"file":"([^"]+)".*/\\1/' ${startedWith})"`;
+    expect((await session.exec({ cmd: readStarted })).stdout).toBe("fourth");
   });
 
   test("an empty auth-needed generation removes material from an earlier generation", async () => {
@@ -541,5 +596,325 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       attemptId: successorAttempt,
       executionGeneration: 2,
     });
+  });
+
+  // A stand-in for the real az, later on PATH as an installed CLI is, behind
+  // a wrapper like the box's Git CLI wrapper that runs the first other az.
+  // The CLI directory the wrapper gives one identity.
+  const azureProfile = (root: string, client = "client-a", subscription = "subscription-a") =>
+    `${root}/azure-cli/profiles/${createHash("sha256").update(`tenant-a ${client} ${subscription}`).digest("hex")}`;
+
+  async function installFakeAz(session: LiveLocalSession, sessionId: string) {
+    const fakeDirectory = `/tmp/opengeni-fake-az-${sessionId}`;
+    const chainDirectory = `${fakeDirectory}/chain`;
+    const log = `${fakeDirectory}/log`;
+    const installed = await session.exec({
+      cmd: [
+        `mkdir -p ${chainDirectory}`,
+        `cat > ${chainDirectory}/az <<'SH'`,
+        "#!/bin/sh",
+        'self="$(readlink -f "$0")"',
+        "IFS=:",
+        'for dir in $PATH; do [ -x "$dir/az" ] && [ "$(readlink -f "$dir/az")" != "$self" ] && exec "$dir/az" "$@"; done',
+        "exit 127",
+        "SH",
+        `chmod 0755 ${chainDirectory}/az`,
+        `cat > ${fakeDirectory}/az <<'SH'`,
+        "#!/bin/sh",
+        `printf '%s\\n' "$*" >> ${log}`,
+        'case "$1" in',
+        "  login)",
+        '    for arg in "$@"; do case "$arg" in --help) exit 0 ;; @*) token=$(cat "${arg#@}") ;; esac; done',
+        '    [ "${token:-}" != bad ] || { echo "AADSTS700213: No matching federated identity record found" >&2; exit 1; }',
+        '    printf %s "${token:-}" > "$AZURE_CONFIG_DIR/msal_token_cache.json"',
+        '    printf %s "$*" > "$AZURE_CONFIG_DIR/azureProfile.json"',
+        "    ;;",
+        "  account)",
+        '    case "$2" in',
+        '      show) printf "signed-in:%s" "$(cat "$AZURE_CONFIG_DIR/msal_token_cache.json" 2>/dev/null)" ;;',
+        '      clear) rm -f "$AZURE_CONFIG_DIR/msal_token_cache.json" "$AZURE_CONFIG_DIR/azureProfile.json" ;;',
+        '      set) [ "$4" != missing ] || { echo "Subscription missing not found" >&2; exit 1; } ;;',
+        "    esac",
+        "    ;;",
+        "esac",
+        "SH",
+        `chmod 0755 ${fakeDirectory}/az`,
+      ].join("\n"),
+    });
+    expect(installed.exitCode).toBe(0);
+    const azure = (token: string, overrides: Record<string, string> = {}) =>
+      normalizeRunCredentialsResolution(
+        resolution({
+          environment: {
+            AZURE_TENANT_ID: "tenant-a",
+            AZURE_CLIENT_ID: "client-a",
+            AZURE_SUBSCRIPTION_ID: "subscription-a",
+            ...overrides,
+          },
+          files: [
+            {
+              path: "azure/federated-token.jwt",
+              content: token,
+              mode: "0400",
+              renewable: true,
+            },
+          ],
+          fileEnvironment: {
+            AZURE_FEDERATED_TOKEN_FILE: "azure/federated-token.jwt",
+          },
+        }),
+        expected,
+      );
+    const wrapped = withRunCredentialsSession(session, sessionId);
+    // The wrapper's directory stays first, ahead of any az the box ships.
+    const az = async (args: string) =>
+      await wrapped.exec({
+        cmd: `PATH="\${PATH%%:*}:${chainDirectory}:${fakeDirectory}:$PATH"; timeout 20 az ${args}`,
+      });
+    const calls = async () =>
+      (await session.exec({ cmd: `cat ${log} 2>/dev/null || :` })).stdout.split("\n");
+    // Automatic sign-ins: the only logins that read the token file.
+    const signIns = async () =>
+      (await calls()).filter((line) => line.startsWith("login ") && line.includes(" @"));
+    return { fakeDirectory, log, azure, wrapped, az, calls, signIns };
+  }
+
+  test("an Azure federated token file signs the Azure CLI in, again after renewal, outside the workspace", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const { fakeDirectory, log, azure, wrapped, az, calls, signIns } = await installFakeAz(
+      session,
+      sessionId,
+    );
+    const options = { sessionId, attemptId, executionGeneration: 1 };
+    const renew = async (material: ReturnType<typeof azure>) =>
+      await materializeRunCredentials(session as never, material, {
+        ...options,
+        pruneSupersededGenerations: true,
+      });
+
+    await materializeRunCredentials(session as never, azure("token-one"), options);
+    const configDirectory = (await wrapped.exec({ cmd: `printf %s "$AZURE_CONFIG_DIR"` })).stdout;
+    expect(configDirectory).toBe(`${root}/azure-cli`);
+    expect((await az("account show")).stdout).toBe("signed-in:token-one");
+    expect(await signIns()).toEqual([
+      `login --service-principal --username client-a --tenant tenant-a --federated-token @${root}/live/files/azure/federated-token.jwt --allow-no-subscriptions --output none --only-show-errors`,
+    ]);
+    // The token itself never reaches a command line.
+    expect((await session.exec({ cmd: `cat ${log}` })).stdout).not.toContain("token-one");
+    expect(await calls()).toContain("account set --subscription subscription-a --only-show-errors");
+    expect((await session.exec({ cmd: `stat -c %a ${configDirectory}` })).stdout.trim()).toBe(
+      "700",
+    );
+
+    // Signed in once: later commands reuse it.
+    // Azure DevOps and local commands never wait for a sign-in.
+    await renew(azure("token-devops"));
+    expect((await az("repos list")).exitCode).toBe(0);
+    expect(await signIns()).toHaveLength(1);
+    await renew(azure("token-one"));
+    expect((await az("account show")).stdout).toBe("signed-in:token-one");
+    expect((await az("version")).exitCode).toBe(0);
+    expect(await signIns()).toHaveLength(1);
+
+    // A renewed token signs in again, so az outlives the first token.
+    await renew(azure("token-two"));
+    expect((await az("account show")).stdout).toBe("signed-in:token-two");
+    expect(await signIns()).toHaveLength(2);
+
+    // Help keeps automatic sign-in on, and a CLI that lost its sign-in
+    // (az account clear) signs in again.
+    expect((await az("login --help")).exitCode).toBe(0);
+    await az("account clear");
+    expect((await az("account show")).stdout).toBe("signed-in:token-two");
+    expect(await signIns()).toHaveLength(3);
+
+    // A trust the cloud refuses does not block the command: it runs, with the
+    // cloud's reason, and the same token is not tried again.
+    await renew(azure("bad"));
+    const refused = await az("group list");
+    expect(refused.exitCode).toBe(0);
+    expect(refused.stderr).toContain("could not sign the Azure CLI in");
+    expect(refused.stderr).toContain("AADSTS700213");
+    expect(await calls()).toContain("group list");
+    expect((await az("group show")).stderr).toContain("AADSTS700213");
+    expect(await signIns()).toHaveLength(4);
+    // A minute later it is tried again: a role assignment may have taken effect.
+    await session.exec({
+      cmd: `touch -d '2 minutes ago' ${azureProfile(root)}/.opengeni-sign-in-failed`,
+    });
+    expect((await az("group show")).stderr).toContain("AADSTS700213");
+    expect(await signIns()).toHaveLength(5);
+
+    // So does a subscription the identity cannot use.
+    await renew(azure("token-three", { AZURE_SUBSCRIPTION_ID: "missing" }));
+    const noSubscription = await az("group list");
+    expect(noSubscription.exitCode).toBe(0);
+    expect(noSubscription.stderr).toContain("cannot use subscription missing");
+    // Signed out, never left on another subscription.
+    expect((await az("account show")).stdout).toBe("signed-in:");
+    expect(await signIns()).toHaveLength(6);
+
+    // An agent's own sign-in as the workspace identity keeps it on, and
+    // forgets the failure: the next command signs in again from the file.
+    await renew(azure("token-four"));
+    expect((await az("account show")).stdout).toBe("signed-in:token-four");
+    await session.exec({
+      cmd: `printf 'stale\\nOpengeni could not sign the Azure CLI in\\n' > ${azureProfile(root)}/.opengeni-sign-in-failed`,
+    });
+    expect(
+      (await az("login --service-principal --username client-a --tenant tenant-a")).exitCode,
+    ).toBe(0);
+    expect(
+      (
+        await session.exec({
+          cmd: `test -e ${azureProfile(root)}/.opengeni-sign-in-failed; echo $?`,
+        })
+      ).stdout.trim(),
+    ).toBe("1");
+    const afterOwnLogin = await az("account show");
+    expect(afterOwnLogin.stdout).toBe("signed-in:token-four");
+    expect(afterOwnLogin.stderr).toBe("");
+    expect(await signIns()).toHaveLength(8);
+
+    // A new identity never reads the previous one's sign-in, even when its
+    // own sign-in is refused: each has its own CLI directory.
+    await renew(azure("bad", { AZURE_CLIENT_ID: "client-b" }));
+    expect((await az("account show")).stdout).toBe("signed-in:");
+    expect(await signIns()).toHaveLength(9);
+    await renew(azure("token-five", { AZURE_CLIENT_ID: "client-b" }));
+    expect((await az("account show")).stdout).toBe("signed-in:token-five");
+    expect((await signIns()).at(-1)).toBe(
+      `login --service-principal --username client-b --tenant tenant-a --federated-token @${root}/live/files/azure/federated-token.jwt --allow-no-subscriptions --output none --only-show-errors`,
+    );
+    // The sign-in was made apart and moved in: nothing is left beside it.
+    expect(
+      (
+        await session.exec({
+          cmd: `test -e ${azureProfile(root, "client-b")}/.opengeni-staging; echo $?`,
+        })
+      ).stdout.trim(),
+    ).toBe("1");
+    // The previous identity's sign-in stays until the credentials go (a
+    // command may still be using it), however long it has been idle.
+    await session.exec({ cmd: `touch -d '20 minutes ago' ${azureProfile(root)}` });
+    await az("account show");
+    expect(
+      (await session.exec({ cmd: `test -e ${azureProfile(root)}; echo $?` })).stdout.trim(),
+    ).toBe("0");
+
+    // A person's own sign-in as someone else turns it off.
+    await az("login --identity");
+    await renew(azure("token-six", { AZURE_CLIENT_ID: "client-b" }));
+    await az("group list");
+    expect(await signIns()).toHaveLength(10);
+
+    // The sign-in goes with the attempt's credentials, and all of it on clear.
+    await clearRunCredentialsForAttempt(session as never, options);
+    expect((await session.exec({ cmd: `test -e ${configDirectory}; echo $?` })).stdout.trim()).toBe(
+      "1",
+    );
+    await clearRunCredentials(session as never, sessionId);
+    expect((await session.exec({ cmd: `test -e ${root}/bin; echo $?` })).stdout.trim()).toBe("1");
+    await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
+  });
+
+  test("an az command runs without waiting past the deadline for another's sign-in", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const { fakeDirectory, azure, wrapped, calls } = await installFakeAz(session, sessionId);
+    const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    await materializeRunCredentials(session as never, azure("token-one"), options);
+    // A sign-in in flight holds the lock past the deadline.
+    await session.exec({
+      cmd: `mkdir -p ${azureProfile(root)} && (flock ${azureProfile(root)}/.opengeni-sign-in.lock sleep 6 >/dev/null 2>&1 &) && sleep 0.3`,
+    });
+    const waited = await wrapped.exec({
+      cmd: `OPENGENI_AZURE_CLI_SIGN_IN_SECONDS=2; export OPENGENI_AZURE_CLI_SIGN_IN_SECONDS; PATH="\${PATH%%:*}:${fakeDirectory}:$PATH"; timeout 20 az group list`,
+    });
+    expect(waited.exitCode).toBe(0);
+    expect(waited.stderr).toContain("still signing the Azure CLI in");
+    expect(await calls()).toContain("group list");
+    expect((await calls()).some((line) => line.startsWith("login "))).toBe(false);
+    await session.exec({ cmd: `sleep 5; rm -rf ${fakeDirectory}` });
+  });
+
+  test("credentials without the Azure identity remove the Azure CLI's sign-in", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const { fakeDirectory, azure, az } = await installFakeAz(session, sessionId);
+    const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    await materializeRunCredentials(session as never, azure("token-one"), options);
+    expect((await az("account show")).stdout).toBe("signed-in:token-one");
+    expect(
+      (
+        await session.exec({ cmd: `test -e ${azureProfile(root)}/azureProfile.json; echo $?` })
+      ).stdout.trim(),
+    ).toBe("0");
+
+    await materializeRunCredentials(
+      session as never,
+      normalizeRunCredentialsResolution(resolution(), expected),
+      { ...options, pruneSupersededGenerations: true },
+    );
+    const remaining = await session.exec({
+      cmd: `test -e ${root}/azure-cli; echo $?; test -e ${root}/bin; echo $?`,
+    });
+    expect(remaining.stdout.trim().split("\n")).toEqual(["1", "1"]);
+    await clearRunCredentials(session as never, sessionId);
+    await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
+  });
+
+  // Needs root to mount; CI runners without it skip.
+  test.skipIf(process.getuid?.() !== 0)(
+    "on a box that mounts /tmp noexec, the az wrapper runs from HOME",
+    async () => {
+      const session = await makeBox();
+      const sessionId = crypto.randomUUID();
+      const root = runCredentialRoot(sessionId);
+      const { fakeDirectory, azure, az, signIns } = await installFakeAz(session, sessionId);
+      const mounted = await session.exec({
+        cmd: `mkdir -p ${root} && mount -t tmpfs -o noexec,mode=0700 tmpfs ${root}`,
+      });
+      if (mounted.exitCode !== 0) return;
+      try {
+        const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+        await materializeRunCredentials(session as never, azure("token-one"), options);
+        expect((await az("account show")).stdout).toBe("signed-in:token-one");
+        expect(await signIns()).toHaveLength(1);
+        const home = await session.exec({
+          cmd: `test -x "\${HOME:-/workspace}/.opengeni/run-credential-bin/${sessionId}/az"; echo $?; test -e ${root}/bin/az; echo $?`,
+        });
+        expect(home.stdout.trim().split("\n")).toEqual(["0", "1"]);
+        await clearRunCredentials(session as never, sessionId);
+        const cleared = await session.exec({
+          cmd: `test -e "\${HOME:-/workspace}/.opengeni/run-credential-bin/${sessionId}"; echo $?`,
+        });
+        expect(cleared.stdout.trim()).toBe("1");
+      } finally {
+        await session.exec({ cmd: `umount ${root}; rm -rf ${root} ${fakeDirectory}` });
+      }
+    },
+  );
+
+  test("material without an Azure federated token leaves az and PATH alone", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    await materializeRunCredentials(
+      session as never,
+      normalizeRunCredentialsResolution(resolution(), expected),
+      { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 },
+    );
+    const wrapped = withRunCredentialsSession(session, sessionId);
+    const result = await wrapped.exec({
+      cmd: `printf '%s|%s' "$PATH" "\${AZURE_CONFIG_DIR-unset}"`,
+    });
+    expect(result.stdout).not.toContain(runCredentialRoot(sessionId));
+    expect(result.stdout).toEndWith("|unset");
+    await clearRunCredentials(session as never, sessionId);
   });
 });

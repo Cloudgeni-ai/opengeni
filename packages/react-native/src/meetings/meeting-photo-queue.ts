@@ -1,0 +1,110 @@
+/**
+ * Photos taken during a meeting, kept on the phone until the meeting has
+ * them. A photo is saved before anything is sent, so one taken offline, or
+ * just before the app is closed, is added the next time the account is
+ * active. Each keeps its own image id, so sending it again after a failure
+ * never adds it twice.
+ *
+ * Storage is passed in (the app's documents on a phone), which keeps this
+ * part free of native modules.
+ */
+import type { RecordingImageMimeType } from "@opengeni/contracts";
+
+export type PendingMeetingPhoto = {
+  imageId: string;
+  workspaceId: string;
+  recordingId: string;
+  /** Where it belongs, in milliseconds of recorded time. */
+  positionMilliseconds: number;
+  capturedAt: string;
+  mimeType: RecordingImageMimeType;
+  width: number | null;
+  height: number | null;
+  /** The saved picture on the phone, to show it until the meeting has it. */
+  uri: string;
+};
+
+export type MeetingPhotoStorage = {
+  /** Every photo still waiting, as saved. */
+  list: () => PendingMeetingPhoto[];
+  /** Keep the picture at `from` with its details; returns where it is now. */
+  save: (photo: Omit<PendingMeetingPhoto, "uri">, from: string) => Promise<PendingMeetingPhoto>;
+  read: (photo: PendingMeetingPhoto) => Promise<Uint8Array>;
+  remove: (photo: PendingMeetingPhoto) => void;
+};
+
+export type MeetingPhotoSend = (photo: PendingMeetingPhoto, bytes: Uint8Array) => Promise<void>;
+
+export type MeetingPhotoQueue = {
+  photos: () => readonly PendingMeetingPhoto[];
+  subscribe: (listener: () => void) => () => void;
+  add: (photo: Omit<PendingMeetingPhoto, "uri">, from: string) => Promise<PendingMeetingPhoto>;
+  /**
+   * Send every waiting photo, oldest first, one at a time. Resolves true when
+   * none is left that could still be sent; false when one waits for a retry.
+   * A call while one is running joins it.
+   */
+  send: (send: MeetingPhotoSend) => Promise<boolean>;
+};
+
+/**
+ * Whether a failed send can't succeed later: the meeting is gone, or this
+ * account may not add to it. The photo is then let go; anything else (no
+ * network, a server error, storage refusing for a while) is tried again.
+ */
+export function meetingPhotoGivenUp(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" && [400, 403, 404, 410, 422].includes(status);
+}
+
+export function createMeetingPhotoQueue(storage: MeetingPhotoStorage): MeetingPhotoQueue {
+  let photos: readonly PendingMeetingPhoto[] = sorted(storage.list());
+  let running: Promise<boolean> | null = null;
+  const listeners = new Set<() => void>();
+  const publish = (next: readonly PendingMeetingPhoto[]) => {
+    photos = next;
+    for (const listener of listeners) listener();
+  };
+  // One pass sends each photo once, including any taken while it runs.
+  const drain = async (send: MeetingPhotoSend): Promise<boolean> => {
+    const tried = new Set<string>();
+    for (;;) {
+      const photo = photos.find((candidate) => !tried.has(candidate.imageId));
+      if (!photo) return true;
+      tried.add(photo.imageId);
+      // A picture that can't be read is gone from the phone; nothing to send.
+      const bytes = await storage.read(photo).catch(() => null);
+      if (bytes) {
+        try {
+          await send(photo, bytes);
+        } catch (error) {
+          if (!meetingPhotoGivenUp(error)) return false;
+        }
+      }
+      storage.remove(photo);
+      publish(photos.filter((candidate) => candidate.imageId !== photo.imageId));
+    }
+  };
+  return {
+    photos: () => photos,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    add: async (photo, from) => {
+      const saved = await storage.save(photo, from);
+      publish(sorted([...photos.filter((p) => p.imageId !== saved.imageId), saved]));
+      return saved;
+    },
+    send: (send) => {
+      running ??= drain(send).finally(() => {
+        running = null;
+      });
+      return running;
+    },
+  };
+}
+
+function sorted(photos: readonly PendingMeetingPhoto[]): readonly PendingMeetingPhoto[] {
+  return [...photos].sort((a, b) => a.capturedAt.localeCompare(b.capturedAt));
+}

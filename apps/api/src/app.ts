@@ -104,6 +104,7 @@ import {
   type Settings,
   type FirstPartyMcpToolPolicySettings,
 } from "@opengeni/config";
+import { configureSecretRedactionKey } from "@opengeni/vaults";
 import {
   AGENT_CAPABILITY_IDS,
   ClientConfig,
@@ -132,6 +133,7 @@ import {
   type ErrorCode,
   type FirstPartyMcpToolName,
   type Session,
+  API_MAX_REQUEST_BODY_BYTES,
 } from "@opengeni/contracts";
 import {
   createDocumentServices,
@@ -149,6 +151,8 @@ import {
   ConnectAttemptConflictError,
   ConnectAttemptNotFoundError,
   configureChildLifecycleNotices,
+  configurePolicyPredecessorResolver,
+  configureStoredCommandOutputRedaction,
   configureCodeSearchDeploymentPolicy,
   configureWorkspaceControlRequestLockTimeoutMs,
   setConnectAttemptTransitionObserver,
@@ -274,6 +278,7 @@ import {
   requireAccessContext,
   requirePermission,
   releaseManagedAuthRequestActorLease,
+  deploymentPolicyPredecessorResolver,
   resolveCatalogSettings,
   resolveWorkspaceCatalogSettings,
   resolveCallerWorkspaceModelSelections,
@@ -468,6 +473,7 @@ import { registerChannelRoutes } from "./routes/channels";
 import { registerSidebarLayoutRoutes } from "./routes/sidebar-layout";
 import { registerRigRoutes } from "./routes/rigs";
 import { registerScheduledTaskRoutes } from "./routes/scheduled-tasks";
+import { registerWorkspaceAttentionRoutes } from "./routes/workspace-attention";
 import { registerEventSourceRoutes } from "./routes/event-sources";
 import { registerAutomationTemplateRoutes } from "./routes/automation-templates";
 import { registerAgentRoutes } from "./routes/agents";
@@ -551,6 +557,7 @@ import {
 } from "./routes/ai-processing-consent";
 import { registerAccountDeletionRoutes } from "./routes/account-deletion";
 import { registerAppearanceRoutes } from "./routes/appearance";
+import { registerModelPickerPreferencesRoutes } from "./routes/model-picker-preferences";
 import { registerConsoleSignInRoutes } from "./routes/console-sign-in";
 import { registerOfficeWorkbookRoutes } from "./routes/office-workbooks";
 import {
@@ -595,7 +602,7 @@ export { workflowIdForSession } from "@opengeni/core";
 import { nangoBackendsFor, nangoReplacedSocialProviders } from "@opengeni/core";
 export { replaySessionEvents, sseSessionStream, sseWorkspaceControlStream } from "./http/sse";
 
-export const API_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
+export { API_MAX_REQUEST_BODY_BYTES };
 const managedAuthReaperDatabases = new WeakSet<object>();
 const MANAGED_AUTH_REAPER_INTERVAL_MS = 60_000;
 
@@ -679,8 +686,17 @@ export function createAppComposition(
   // Pause) run inside API-originated db commands; install the boot-validated
   // rollout flag once for this process.
   configureChildLifecycleNotices({ enabled: deps.settings.childLifecycleNoticesEnabled });
+  // Model policies that include newer models read catalog predecessors in
+  // subscription funding checks too.
+  configurePolicyPredecessorResolver(deploymentPolicyPredecessorResolver(deps.db, deps.settings));
   // Internal accounts on the billing terms from before the app/API split.
   configureBillingLegacyAccounts(deps.settings.billingLegacyAccountIds);
+  // Saved secret values in tool output are fingerprinted with this key, the
+  // same in every API and worker process (docs/secrets.md).
+  configureSecretRedactionKey(environmentsEncryptionKeyBytes(deps.settings));
+  configureStoredCommandOutputRedaction({
+    enabled: deps.settings.storedCommandOutputRedactionEnabled,
+  });
   // Sessions created by this process freeze their code_search decision from
   // the boot-parsed deployment policy.
   configureCodeSearchDeploymentPolicy(codeSearchDeploymentPolicy(deps.settings));
@@ -1272,7 +1288,8 @@ export function createAppComposition(
                   },
                 )
               : null;
-          observeInteractionRouteOutcome(observability, {
+          const interactionFailure = observeInteractionRouteOutcome(observability, {
+            context: c,
             method: c.req.method,
             route,
             status,
@@ -1305,6 +1322,7 @@ export function createAppComposition(
             spanId: span.spanId,
             correlationId,
             ...(sdkVersion ? { sdkVersion } : {}),
+            ...interactionFailure,
             ...(rejection ? rejectionLogAttributes(rejection) : {}),
             ...(rejection ? rejectedTargetLogAttributes(url.pathname) : {}),
             ...(rejection
@@ -1316,6 +1334,7 @@ export function createAppComposition(
             ...(await delegatedRequestLogAttributes(
               c.req.raw.headers,
               resolveFirstPartyDelegationVerificationSecrets(deps.settings),
+              { interactionFailed: !!interactionFailure },
             )),
           });
         } catch (error) {
@@ -1329,7 +1348,8 @@ export function createAppComposition(
             durationSeconds,
           });
           const rejection = httpRejectionFactsFromError(error, errorCode, status);
-          observeInteractionRouteOutcome(observability, {
+          const interactionFailure = observeInteractionRouteOutcome(observability, {
+            context: c,
             method: c.req.method,
             route,
             status,
@@ -1352,6 +1372,25 @@ export function createAppComposition(
             error,
           });
           logHttpFailure(c, status, errorCode, error);
+          // An exception escaping onError has no HTTP completion line.
+          if (interactionFailure) {
+            try {
+              observability.info("Interaction request failed", {
+                method: c.req.method,
+                route,
+                status,
+                correlationId,
+                ...interactionFailure,
+                ...(await delegatedRequestLogAttributes(
+                  c.req.raw.headers,
+                  resolveFirstPartyDelegationVerificationSecrets(deps.settings),
+                  { interactionFailed: true },
+                )),
+              });
+            } catch {
+              // Preserve the original failure.
+            }
+          }
           throw error;
         }
       }),
@@ -1501,6 +1540,7 @@ export function createAppComposition(
   registerNativeAppAuthRoutes(app, routeDeps);
   registerAiProcessingConsentRoutes(app, routeDeps);
   registerAppearanceRoutes(app, routeDeps);
+  registerModelPickerPreferencesRoutes(app, routeDeps);
   registerAccountDeletionRoutes(app, routeDeps);
   registerConsoleSignInRoutes(app, routeDeps);
   if (managedAuth) {
@@ -2048,8 +2088,15 @@ export function createAppComposition(
           ? { azureOpenAIDeploymentIdentity: true }
           : {}),
         connectedMachines: deps.settings.sandboxSelfhostedEnabled,
+        publicSkillSources: deps.settings.publicSkillSourcesEnabled,
+        remoteImageFetch: deps.settings.remoteImageFetchEnabled,
         ...(orgAgentsEnabled ? { orgAgents: true } : {}),
         artifactExport: deps.settings.artifactMaterializerDeployed,
+        mcpRegistryDiscovery: deps.settings.mcpRegistryDiscoveryEnabled,
+        // The /desktop routes answer 404 when the release lookup is off and no
+        // version is pinned, so the console must not link to them then.
+        desktopDownloads:
+          deps.settings.desktopReleaseLookupEnabled || Boolean(deps.settings.desktopStableVersion),
         browserExtension: browserExtension(deps.settings),
         apiContractRevision: OPENGENI_API_CONTRACT_REVISION,
         ...(deps.settings.serverVersion ? { serverVersion: deps.settings.serverVersion } : {}),
@@ -2095,6 +2142,8 @@ export function createAppComposition(
           enabled: sessionUsageLimitsProducerEnabled(deps.settings),
         },
         eventTriggers: { enabled: eventTriggersEnabled(deps.settings) },
+        // Clients offer "Runs as: The workspace" only on servers that accept it.
+        scheduledTaskRunAsWorkspace: true,
         fileUploads: {
           enabled: objectStorage !== null,
           maxSizeBytes: objectStorage?.maxSinglePutSizeBytes ?? 5_000_000_000,
@@ -3127,6 +3176,7 @@ export function createAppComposition(
   registerOrganizationIntegrationRoutes(app, routeDeps);
   registerEntraSsoRoutes(app, routeDeps);
   registerScheduledTaskRoutes(app, routeDeps);
+  registerWorkspaceAttentionRoutes(app, routeDeps);
   registerEventSourceRoutes(app, routeDeps);
   registerAutomationTemplateRoutes(app, routeDeps);
   registerBotTemplateRoutes(app, routeDeps);
@@ -4705,6 +4755,10 @@ const routeLabelPatterns: Array<{
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/social\/posts$/,
     label: "/v1/workspaces/:workspaceId/social/posts",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/attention-counts$/,
+    label: "/v1/workspaces/:workspaceId/attention-counts",
   },
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/connections$/,

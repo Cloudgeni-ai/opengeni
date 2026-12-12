@@ -296,7 +296,20 @@ describe("fail-closed change impact", () => {
     expect(plan.guards).toContain("migration-test-budgets");
     expect(plan.guards).toContain("subscription-contract");
     expect(plan.guards).toContain("public-api");
+    expect(plan.guards).toContain("development-bootstrap");
     expect(plan.reasons.some((reason) => reason.path === path)).toBe(true);
+  });
+
+  test("the fresh-clone development bootstrap guard follows scripts/ and the root manifest", () => {
+    for (const path of ["scripts/install-development-tools.ts", "scripts/dev-stack.sh"]) {
+      expect(createImpactPlan([path]).guards, path).toContain("development-bootstrap");
+    }
+    expect(createImpactPlan(["apps/web/src/main.tsx"]).guards).not.toContain(
+      "development-bootstrap",
+    );
+    expect(createImpactPlan(["docs/local-development.md"]).guards).not.toContain(
+      "development-bootstrap",
+    );
   });
 
   test("docs and changeset notes alongside code select only the code's tests", () => {
@@ -401,7 +414,9 @@ describe("fail-closed change impact", () => {
     expect(sdk.typecheckProjects).toContain("packages/sdk");
     expect(sdk.unitTests).toContain("packages/sdk/test/client.test.ts");
     expect(sdk.e2eTests).toEqual([
+      "packages/react/test/rolling-activity-reel.browser.e2e.ts",
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "packages/runtime/test/litellm-gateway.e2e.ts",
       "test/e2e/admin-step-up-page-load.browser.e2e.ts",
       "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,
@@ -1072,7 +1087,9 @@ describe("fail-closed change impact", () => {
     const tests = discoverTestFiles();
     expect(tests.integration.length).toBeGreaterThan(0);
     expect(tests.e2e).toEqual([
+      "packages/react/test/rolling-activity-reel.browser.e2e.ts",
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "packages/runtime/test/litellm-gateway.e2e.ts",
       "test/e2e/admin-step-up-page-load.browser.e2e.ts",
       "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,
@@ -1383,8 +1400,8 @@ describe("orchestrator fault-injection selection", () => {
       "packages/orchestrator/src/sessions/coordinator.ts",
       "apps/worker/src/orchestrator/runtime.ts",
       "apps/api/src/orchestrator/workflow-client.ts",
-      "packages/db/drizzle/1895_orchestrator_sessions.sql",
-      "packages/db/drizzle/1897_scheduled_task_orchestration.sql",
+      "packages/db/drizzle/1999_orchestrator_sessions.sql",
+      "packages/db/drizzle/2001_scheduled_task_orchestration.sql",
       "test/fault-injection/run.ts",
     ])
       expect(createImpactPlan([path]).faultInjectionRequired).toBe(true);

@@ -78,10 +78,23 @@ export type AgentRecord = {
    * this release can't read, are `creator_and_admins`.
    */
   editAccess: AgentEditAccessValue;
+  /**
+   * The model its chats and triggers run on when they name none (1939). Null
+   * follows the workspace default.
+   */
+  model: string | null;
+  /**
+   * The reasoning level its chats and triggers use when they name none
+   * (1939), with or without a model of its own. Null uses the default of the
+   * model that runs.
+   */
+  reasoningEffort: string | null;
   /** Can use rules as stored (1517); read them through the contract's schema. */
   toolPermissions: unknown[];
   /** Skills listed on its page, as stored (1517). */
   skills: unknown[];
+  /** Its repositories as stored (1986); read them through the contract's schema. */
+  repositories: unknown[];
   /** The ready-made agent it was added from. */
   templateKey: string | null;
   currentRevision: number;
@@ -138,8 +151,11 @@ type AgentRow = {
   memory_collection_id: string | null;
   organization_access?: boolean | null;
   edit_access?: string | null;
+  model?: string | null;
+  reasoning_effort?: string | null;
   tool_permissions?: unknown;
   skills?: unknown;
+  repositories?: unknown;
   template_key?: string | null;
   current_revision: number;
   origin: string;
@@ -179,8 +195,11 @@ function mapAgent(row: AgentRow, withContent: boolean): AgentRecord {
     memoryCollectionId: row.memory_collection_id,
     organizationAccess: row.visibility !== "private" && row.organization_access === true,
     editAccess: row.edit_access === "everyone" ? "everyone" : "creator_and_admins",
+    model: row.model || null,
+    reasoningEffort: row.reasoning_effort || null,
     toolPermissions: Array.isArray(row.tool_permissions) ? row.tool_permissions : [],
     skills: Array.isArray(row.skills) ? row.skills : [],
+    repositories: Array.isArray(row.repositories) ? row.repositories : [],
     templateKey: row.template_key ?? null,
     currentRevision: Number(row.current_revision),
     origin: row.origin as AgentOriginValue,
@@ -230,7 +249,8 @@ function mapInstall(row: InstallRow): AgentSlackInstallRecord {
 const AGENT_COLUMNS = sql.raw(`a.id::text as id, a.account_id::text as account_id,
   a.workspace_id::text as workspace_id, a.visibility, a.owner_subject_id, a.name, a.description,
   a.avatar, a.memory_enabled, a.memory_collection_id::text as memory_collection_id,
-  a.organization_access, a.edit_access, a.tool_permissions, a.skills, a.template_key,
+  a.organization_access, a.edit_access, a.model, a.reasoning_effort, a.tool_permissions, a.skills,
+  a.repositories, a.template_key,
   a.current_revision, a.origin, a.source_session_id::text as source_session_id,
   a.created_by_subject_id, a.version, a.created_at, a.updated_at`);
 
@@ -427,10 +447,16 @@ export type CreateAgentInput = {
   organizationAccess?: boolean;
   /** Who can edit it when shared. New agents default to everyone in the workspace. */
   editAccess?: AgentEditAccessValue;
+  /** Its own model, already validated; null or omitted follows the workspace default. */
+  model?: string | null;
+  /** Its own reasoning level, already validated. */
+  reasoningEffort?: string | null;
   /** Can use rules, already validated. */
   toolPermissions?: readonly unknown[];
   /** Skills listed on its page, already validated. */
   skills?: readonly unknown[];
+  /** Its repositories, already validated. */
+  repositories?: readonly unknown[];
   /** The ready-made agent it is added from. */
   templateKey?: string | null;
   origin: AgentOriginValue;
@@ -473,7 +499,7 @@ async function insertAgentRows(tx: Database, home: AgentHome, input: CreateAgent
     tx,
     sql`insert into agents (${sql.raw(input.id ? "id, " : "")}account_id, workspace_id, visibility,
         owner_subject_id, name, name_key, description, avatar, memory_enabled, organization_access,
-        edit_access, tool_permissions, skills, template_key,
+        edit_access, model, reasoning_effort, tool_permissions, skills, repositories, template_key,
         current_revision, origin, source_session_id, created_by_subject_id)
       values (${input.id ? sql`${input.id}::uuid, ` : sql``}${home.accountId}::uuid,
         ${home.workspaceId}::uuid, ${input.visibility}, ${input.ownerSubjectId}, ${input.name},
@@ -482,14 +508,16 @@ async function insertAgentRows(tx: Database, home: AgentHome, input: CreateAgent
         ${input.memoryEnabled},
         ${input.visibility === "workspace" && input.organizationAccess === true},
         ${input.editAccess ?? "creator_and_admins"},
+        ${input.model ?? null}, ${input.reasoningEffort ?? null},
         ${JSON.stringify(input.toolPermissions ?? [])}::jsonb, ${JSON.stringify(input.skills ?? [])}::jsonb,
+        ${JSON.stringify(input.repositories ?? [])}::jsonb,
         ${input.templateKey ?? null}, 1,
         ${input.origin}, ${input.sourceSessionId}::uuid,
         ${input.createdBySubjectId})
       returning ${sql.raw(`id::text as id, account_id::text as account_id,
         workspace_id::text as workspace_id, visibility, owner_subject_id, name, description, avatar,
         memory_enabled, memory_collection_id::text as memory_collection_id, organization_access,
-        edit_access, tool_permissions, skills, template_key,
+        edit_access, model, reasoning_effort, tool_permissions, skills, repositories, template_key,
         current_revision, origin, source_session_id::text as source_session_id, created_by_subject_id, version,
         created_at, updated_at`)}`,
   );
@@ -566,6 +594,8 @@ export type AgentPatch = {
   toolPermissions?: readonly unknown[];
   /** Replaces the Skills list, already validated. */
   skills?: readonly unknown[];
+  /** Replaces its repositories, already validated. */
+  repositories?: readonly unknown[];
   /**
    * Anyone in the organization can use it. Written to the agent and, for the
    * previous release during the rollout, as `open` on every Slack
@@ -574,6 +604,10 @@ export type AgentPatch = {
   organizationAccess?: boolean;
   /** Who can edit it when shared (1561). */
   editAccess?: AgentEditAccessValue;
+  /** Its own model, already validated; null goes back to the workspace default. */
+  model?: string | null;
+  /** Its own reasoning level; null uses the default of the model that runs. */
+  reasoningEffort?: string | null;
   /** Forget the current Memory collection (for example after a visibility change). */
   clearMemoryCollection?: boolean;
 };
@@ -676,6 +710,9 @@ export async function updateAgent(
       const organizationAccess =
         visibility === "workspace" && (patch.organizationAccess ?? current.organizationAccess);
       const avatar = patch.avatar !== undefined ? patch.avatar : current.avatar;
+      const model = patch.model !== undefined ? patch.model : current.model;
+      const reasoningEffort =
+        patch.reasoningEffort !== undefined ? patch.reasoningEffort : current.reasoningEffort;
       await tx.execute(sql`update agents set
           name = ${name},
           name_key = lower(btrim(${name})),
@@ -687,8 +724,11 @@ export async function updateAgent(
           memory_collection_id = ${patch.clearMemoryCollection ? null : current.memoryCollectionId}::uuid,
           organization_access = ${organizationAccess},
           edit_access = ${patch.editAccess ?? current.editAccess},
+          model = ${model},
+          reasoning_effort = ${reasoningEffort},
           tool_permissions = ${JSON.stringify(patch.toolPermissions ?? current.toolPermissions)}::jsonb,
           skills = ${JSON.stringify(patch.skills ?? current.skills)}::jsonb,
+          repositories = ${JSON.stringify(patch.repositories ?? current.repositories)}::jsonb,
           current_revision = ${nextRevision}::integer,
           version = version + 1,
           updated_at = now()

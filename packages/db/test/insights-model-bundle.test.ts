@@ -468,6 +468,67 @@ describe("Workspace Insights model bundle", () => {
       });
   }, 180_000);
 
+  test("a settled workspace with nothing queued is not rewritten", async () => {
+    if (!shared || !client) return;
+    const seeded = await fixture();
+    // Each fixture is its own workspace; scan it to completion first.
+    const window = (day: string) => ({
+      workspaceId: seeded.workspaceId,
+      since: new Date(`2026-08-${day}T00:00:00Z`),
+      until: new Date(`2026-08-${day}T12:00:00Z`),
+    });
+    for (let n = 0; ; n++) {
+      if (!(await reconcileModelCallFacts(client.db, window("15"))).truncated) break;
+      if (n === 20) throw new Error("Bootstrap scan did not finish");
+    }
+    const progressRow = async () => {
+      const [row] = await shared!.admin<{ version: string; checkpoint: unknown }[]>`
+        select xmin::text || '/' || xmax::text || '/' || ctid::text as version, checkpoint
+        from model_call_fact_reconciliation_progress where workspace_id = ${seeded.workspaceId}`;
+      return row!;
+    };
+    const settled = await progressRow();
+    expect(settled.checkpoint).toMatchObject({ complete: true });
+
+    // Later runs with nothing queued leave the row exactly as it is: no row
+    // lock and no new tuple version.
+    for (const day of ["16", "17"]) {
+      expect(await reconcileModelCallFacts(client.db, window(day))).toEqual({
+        missing: 0,
+        repaired: 0,
+        unrepaired: 0,
+        truncated: false,
+      });
+    }
+    expect(await progressRow()).toEqual(settled);
+
+    // A queued key still opens a new scan and is processed.
+    const turnId = crypto.randomUUID();
+    await shared.admin`insert into session_turns (id,account_id,workspace_id,session_id,trigger_event_id,
+      temporal_workflow_id,status,position,prompt,model,reasoning_effort,latency_mode,sandbox_backend,resources,tools,metadata)
+      values (${turnId},${seeded.accountId},${seeded.workspaceId},${seeded.sharedSessionId},${crypto.randomUUID()},
+        ${`session-${seeded.sharedSessionId}`},'completed',100,'settled fixture','fixture','medium','standard','none','[]','[]','{}')`;
+    await shared.admin`insert into usage_events
+      (account_id,workspace_id,event_type,quantity,unit,source_resource_type,source_resource_id,session_id,turn_id,occurred_at,idempotency_key)
+      values (${seeded.accountId},${seeded.workspaceId},'model.cost',1,'usd_micros','model_response',
+        ${turnId + ":queued"},${seeded.sharedSessionId},${turnId},'2026-08-17T06:00:00Z',${turnId + ":queued"})`;
+    const [queued] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from model_call_fact_reconciliation_candidates
+      where workspace_id = ${seeded.workspaceId}`;
+    expect(queued!.count).toBe(1);
+    expect(await reconcileModelCallFacts(client.db, window("17"))).toMatchObject({
+      missing: 1,
+      truncated: false,
+    });
+    const reopened = await progressRow();
+    expect(reopened.version).not.toBe(settled.version);
+    expect(reopened.checkpoint).toMatchObject({ complete: true });
+    const [drained] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from model_call_fact_reconciliation_candidates
+      where workspace_id = ${seeded.workspaceId}`;
+    expect(drained!.count).toBe(0);
+  });
+
   test("an arrival behind a claimed history cursor is reopened, not lost", async () => {
     if (!shared || !client) return;
     const seeded = await fixture();
@@ -705,12 +766,11 @@ describe("Workspace Insights model bundle", () => {
       since: new Date("2026-08-18"),
       until: new Date("2026-08-19"),
     });
-    const [bridged] =
+    // With nothing queued, a later run leaves the finished checkpoint as it
+    // is; only bootstrap reads the window, so there is nothing to bridge.
+    const [after] =
       await shared.admin`select checkpoint from model_call_fact_reconciliation_progress where workspace_id=${seeded.workspaceId}`;
-    expect(bridged?.checkpoint).toMatchObject({
-      since: "2026-08-16T00:00:00.000Z",
-      until: "2026-08-19T00:00:00.000Z",
-    });
+    expect(after?.checkpoint).toEqual(progress?.checkpoint);
   });
 
   test("reconciliation scales with ledger history under application RLS", async () => {

@@ -2,7 +2,8 @@ import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { secretValue } from "./secret-value";
 import { z } from "zod";
-import { IntegrationInstanceKey, IntegrationSource } from "./index";
+import { IntegrationInstanceKey } from "./integration-instance-key";
+import { IntegrationSource } from "./integration-sources";
 import { PreparedMcpSetup } from "./prepared-mcp-setup";
 
 export { PreparedMcpSetup, preparedMcpHeaders } from "./prepared-mcp-setup";

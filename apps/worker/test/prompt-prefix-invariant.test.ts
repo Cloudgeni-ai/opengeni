@@ -9,6 +9,10 @@
  * transition, runs the next turn, and compares the two requests. A transition
  * that legitimately starts a new prefix (compaction replaces the history) is
  * still held to an unchanged system prompt and tool list.
+ *
+ * The chat keeps prompt epochs (docs/prompt-epochs.md): a change that only
+ * rewords the system prompt or a tool description waits for the next epoch,
+ * so these cases hold only for what the request appends or adds.
  */
 import { describe, expect, test } from "bun:test";
 import { storedToolResultView } from "@opengeni/runtime";
@@ -117,6 +121,11 @@ export const TRANSITIONS: readonly Transition[] = [
   { name: "the last Skill is removed", after: { skills: [] } },
   { name: "workspace governance changes", after: { governance: "Write in plain Norwegian." } },
   { name: "the agent's instructions are edited", after: { agentInstructions: "Ship carefully." } },
+  {
+    name: "the session's instructions are edited",
+    after: { sessionInstructions: "Track the migration and its rollback." },
+  },
+  { name: "the session's instructions are removed", after: { sessionInstructions: null } },
   { name: "the chat gets a title", before: { titled: false }, after: { titled: true } },
   { name: "the chat is switched to work unattended", after: { unattendedNow: true } },
   { name: "the workspace turns off agent questions", after: { humanInputEnabled: false } },
@@ -142,11 +151,9 @@ const ACCEPTED_CHANGES: Readonly<Record<string, string>> = {
   // compute (#3516), so attaching or detaching a machine changes both.
   "a Connected Machine is attached": "background-command tools follow compute",
   "the Connected Machine is detached": "background-command tools follow compute",
-  // request_human_input follows the workspace setting at each turn.
+  // request_human_input follows the workspace setting at each turn. Its
+  // system-prompt clause stays as the epoch sent it; the tool itself does not.
   "the workspace turns off agent questions": "request_human_input follows the setting",
-  // A learning mode set to Off drops its save guidance from the system prompt
-  // (prompt-tool-availability.ts).
-  "the workspace turns Knowledge learning off": "learning modes render into the system prompt",
 };
 
 /** How a case is expected to end: passing, a known break or an accepted change. */
@@ -226,18 +233,12 @@ export function prefixBreaks(
 
 async function runTransition(wire: Wire, transition: Transition) {
   const chat = prefixChat(wire);
-  // Earlier turns' tool output is cleared where the workspace opts in, so
-  // every transition runs with that on and must keep the outputs in place.
-  const before: SessionState = {
-    ...INITIAL_STATE,
-    earlierTurnToolOutput: "clear",
-    ...transition.before,
-  };
+  const before: SessionState = { ...INITIAL_STATE, ...transition.before };
   // Three turns before the transition, so the compared request carries a
   // conversation of earlier turns, not only the first message. Each takes
   // screenshots and reads a large output; the third follows a long pause, so
-  // the first turn's output is already cleared: every transition must also
-  // keep history images and cleared and whole tool output in place.
+  // some images are already omitted: every transition must also keep history
+  // images, omission notes and whole tool output in place.
   await chat.turn(before, { kind: "message", text: "Hello." });
   for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-1-${index}`);
   chat.addToolResult("call-read-1", "exec_command", "line 1\n".repeat(2_000));
@@ -247,15 +248,18 @@ async function runTransition(wire: Wire, transition: Transition) {
   chat.wait(31 * 60_000);
   await chat.turn(before, MESSAGE);
   chat.addToolResult("call-read-3", "exec_command", "line 3\n".repeat(2_000));
-  if (before.earlierTurnToolOutput === "clear") {
-    expect(chat.requests.at(-1)!.prefix.items.join("\n")).toContain("is left out to save context");
-  }
+  expect(chat.requests.at(-1)!.prefix.items.join("\n")).toContain("An earlier image was omitted");
   chat.transition(transition.name);
   transition.act?.(chat);
   await chat.turn({ ...before, ...transition.after }, transition.trigger ?? MESSAGE);
   const transitioned = chat.requests.findIndex((request) => request.transition === transition.name);
   expect(transitioned).toBeGreaterThan(0);
   return prefixBreaks(chat.requests[transitioned - 1]!, chat.requests[transitioned]!, transition);
+}
+
+// Responses wires send the system prompt as the conversation's first item.
+function systemPrompt(request: CapturedRequest) {
+  return request.prefix.system === "null" ? request.prefix.items[0]! : request.prefix.system;
 }
 
 for (const wire of WIRES) {
@@ -271,6 +275,36 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("material gaps are covered once in the stable system prompt, not per turn", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Check the integration." });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const previous = chat.requests.at(-2)!;
+      const next = chat.requests.at(-1)!;
+      expect(prefixBreaks(previous, next)).toEqual([]);
+      const rule = "If a gap or substitution changes what the user can rely on";
+      expect(systemPrompt(next)).toContain(rule);
+      expect([next.prefix.system, ...next.prefix.items].join("\n").split(rule)).toHaveLength(2);
+    }, 60_000);
+    test("an edit of the session's instructions reaches the next request as an appended item", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Start." });
+      const edited = "Track the migration and its rollback.";
+      await chat.turn({ ...INITIAL_STATE, sessionInstructions: edited }, MESSAGE);
+      const previous = chat.requests.at(-2)!;
+      const next = chat.requests.at(-1)!;
+      expect(prefixBreaks(previous, next)).toEqual([]);
+      expect(systemPrompt(next)).toContain(INITIAL_STATE.sessionInstructions!);
+      expect(systemPrompt(next)).not.toContain(edited);
+      expect(next.prefix.items.join("\n")).toContain(edited);
+      // Compaction folds it into the next epoch's system prompt.
+      chat.compact();
+      await chat.turn({ ...INITIAL_STATE, sessionInstructions: edited }, MESSAGE);
+      const compacted = chat.requests.at(-1)!;
+      expect(systemPrompt(compacted)).toContain(edited);
+      expect(systemPrompt(compacted)).not.toContain(INITIAL_STATE.sessionInstructions!);
+      expect(compacted.prefix.items.join("\n")).not.toContain("<opengeni_session_instructions>");
+    }, 60_000);
     test("a new child capacity explanation appends without changing a delivered notice", async () => {
       const chat = prefixChat(wire);
       const before =
@@ -345,67 +379,6 @@ for (const wire of WIRES) {
         "An earlier image was omitted",
       );
     }, 60_000);
-    test("earlier turns' tool output is cleared only where the cache is already lost", async () => {
-      // A long review chat: every turn reads a large diff and listing. With
-      // the workspace setting on, outputs older than the previous turn give
-      // way to a note only at a turn after a long idle gap.
-      const chat = prefixChat(wire);
-      const state: SessionState = { ...INITIAL_STATE, earlierTurnToolOutput: "clear" };
-      const reads = (turn: number, size = 8_000) => {
-        chat.addToolResult(`call-diff-${turn}`, "exec_command", `diff ${turn} `.repeat(size / 8));
-        chat.addToolResult(`call-list-${turn}`, "exec_command", `list ${turn} `.repeat(size / 8));
-      };
-      const sent = (request: CapturedRequest) => request.prefix.items.join("\n");
-      await chat.turn(state, { kind: "message", text: "Review the PR." });
-      reads(1);
-      chat.wait(60_000);
-      await chat.turn(state, MESSAGE);
-      reads(2);
-      // Turns that follow closely, or within the time a provider may keep the
-      // cache, clear nothing however much piles up, and the prefix holds.
-      chat.wait(20 * 60_000);
-      await chat.turn(state, MESSAGE);
-      {
-        const [previous, next] = chat.requests.slice(-2);
-        expect(prefixBreaks(previous!, next!)).toEqual([]);
-        expect(sent(next!)).toContain("diff 1 diff 1");
-        expect(sent(next!)).not.toContain("is left out to save context");
-      }
-      // After a long idle gap the cache is gone, so older outputs clear; the
-      // turn that just ended keeps what it read.
-      reads(3);
-      chat.wait(31 * 60_000);
-      await chat.turn(state, MESSAGE);
-      const cleared = chat.requests.at(-1)!;
-      expect(sent(cleared)).not.toContain("diff 1 diff 1");
-      expect(sent(cleared)).not.toContain("list 2 list 2");
-      expect(sent(cleared)).toContain("list 3 list 3");
-      expect(sent(cleared)).toContain("is left out to save context");
-      expect(sent(cleared)).toContain("tool_result_read");
-      // The tools and system prompt never follow the clearing.
-      expect(prefixBreaks(chat.requests.at(-2)!, cleared, { conversationResets: true })).toEqual(
-        [],
-      );
-      // Every later close turn repeats the cleared prefix byte for byte.
-      for (let turn = 4; turn < 10; turn++) {
-        reads(turn, 16_000);
-        chat.wait(60_000);
-        await chat.turn(state, MESSAGE);
-        const [previous, next] = chat.requests.slice(-2);
-        expect(prefixBreaks(previous!, next!)).toEqual([]);
-      }
-    }, 120_000);
-    test("earlier turns' tool output stays whole by default", async () => {
-      const chat = prefixChat(wire);
-      await chat.turn(INITIAL_STATE, { kind: "message", text: "Review the PR." });
-      chat.addToolResult("call-diff-1", "exec_command", "diff 1 ".repeat(1_000));
-      chat.wait(10 * 60_000);
-      await chat.turn(INITIAL_STATE, MESSAGE);
-      const [previous, next] = chat.requests.slice(-2);
-      expect(prefixBreaks(previous!, next!)).toEqual([]);
-      expect(next!.prefix.items.join("\n")).toContain("diff 1 diff 1");
-      expect(next!.prefix.items.join("\n")).not.toContain("is left out to save context");
-    }, 60_000);
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous
     // request, so the checkpoint reads the cache the chat already warmed.
@@ -467,6 +440,25 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("an answered call appends its handoff without rewriting an earlier call", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("earlier-ring", "call_user", "They answered. End this turn now.");
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult(
+        "new-ring",
+        "call_user",
+        "End this turn without repeating the introduction or reason.",
+      );
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const earlier = chat.requests.at(-2)!;
+      const later = chat.requests.at(-1)!;
+      expect(prefixBreaks(earlier, later)).toEqual([]);
+      expect(earlier.prefix.items.join("\n")).toContain("They answered. End this turn now.");
+      expect(later.prefix.items.slice(earlier.prefix.items.length).join("\n")).toContain(
+        "without repeating the introduction or reason",
+      );
+    }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {
         const chat = prefixChat(wire);

@@ -1,5 +1,5 @@
 // Places in settings: one rail row whose related pages open as tabs at the top
-// of the page. Usage holds Your usage, Spend and Activity; Machines holds
+// of the page. Usage holds Spend, Activity and Your usage; Machines holds
 // Sandbox environments; Developer holds API keys; What agents can use holds
 // the organization's shared view; Billing holds the organization's usage.
 // Each tab keeps its own URL, so old links still open the same page, and the
@@ -17,12 +17,14 @@ import type { LucideIcon } from "lucide-react";
 import { LineTabsLink, LineTabsNav } from "@opengeni/react/ui/line-tabs";
 
 export interface SettingsPlaceTab {
-  /** The rail id of the page the tab opens: "workspace:usage". */
+  /** The rail id of the page the tab opens: "workspace:api-keys". */
   id: string;
   /** The tab's name: "Your usage". */
   label: string;
   /** The page's own name, for settings search: "Insights". Defaults to `label`. */
   searchLabel?: string;
+  /** Other words search finds the tab by when it isn't its place's row. Defaults to the page's. */
+  searchKeywords?: readonly string[];
   icon: LucideIcon;
   /** The router link, without children. */
   link: ReactElement;

@@ -2,6 +2,7 @@ import {
   CompatibleModelBaseUrl,
   CompatibleModelName,
   REASONING_EFFORT_LEVELS,
+  vertexAiEndpointOf,
   type CompatibleModelApi,
   type CompatibleModelReasoning,
   type ReasoningEffort,
@@ -135,7 +136,30 @@ async function once<T>(mutate: () => Promise<T>): Promise<T> {
   }
 }
 
-function presentation(endpoint: Pick<Endpoint, "label" | "baseUrl"> | undefined) {
+function presentation(
+  endpoint: Pick<Endpoint, "label" | "baseUrl"> | undefined,
+): ProviderPresentation {
+  const compatible = compatiblePresentation(endpoint);
+  // Vertex AI signs in with a service account key file and names models by publisher.
+  return endpoint && vertexAiEndpointOf(endpoint.baseUrl)
+    ? {
+        ...compatible,
+        mark: "google_vertex",
+        billedTo: "Your Google Cloud project",
+        summary:
+          "Use Gemini and the other models your Google Cloud project serves through Vertex AI, billed to that project.",
+        keyHelp:
+          "The JSON key file of a service account with the Vertex AI User role on the project.",
+        credentialLabelText: "Service account key",
+        keyAriaLabel: "Service account key file",
+        customModelsDescription:
+          "Exact model IDs Vertex AI serves in this project and region. Each one is checked with Vertex AI before it is saved.",
+        customModelPlaceholder: "google/gemini-3.8-flash",
+      }
+    : compatible;
+}
+
+function compatiblePresentation(endpoint: Pick<Endpoint, "label" | "baseUrl"> | undefined) {
   return {
     title: endpoint ? compatibleEndpointTitle(endpoint) : COMPATIBLE_ENDPOINT_CHOICE.title,
     provider: "openai_compatible",
@@ -432,7 +456,8 @@ export function useCompatibleEndpointConnection({
     endpoint: endpoint?.baseUrl,
     saveKey,
     hasKey: endpoint?.hasKey ?? true,
-    removeKey: () => writeKey(""),
+    // Vertex AI always signs in with its key file, so there is no keyless form of it.
+    ...(endpoint && vertexAiEndpointOf(endpoint.baseUrl) ? {} : { removeKey: () => writeKey("") }),
     disconnect,
     addCustomModel,
     removeCustomModel,

@@ -24,6 +24,38 @@ export type BrowserTextNode = {
   valueChars?: number | undefined;
 };
 
+/** A page request that failed: a network error or an HTTP error status. */
+export type BrowserTextFailedRequest = {
+  method: string | null;
+  url: string | null;
+  message: string;
+};
+
+/**
+ * A request's URL without its query and fragment, which can carry tokens and
+ * are rarely what tells requests apart; a URL that does not parse is cut.
+ */
+export function failedRequestUrl(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "data:" || parsed.protocol === "blob:") return `${parsed.protocol}…`;
+    parsed.search = "";
+    parsed.hash = "";
+    parsed.username = "";
+    parsed.password = "";
+    const text = parsed.toString();
+    return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+  } catch {
+    return url.length > 300 ? `${url.slice(0, 300)}…` : url;
+  }
+}
+
+function failedRequestLine(request: BrowserTextFailedRequest): string {
+  const what = [request.method, request.url].filter(Boolean).join(" ") || "a request";
+  return `- failed request: ${what}: ${request.message.slice(0, 300)}`;
+}
+
 export type BrowserTextTarget = {
   id: string;
   kind: string;
@@ -57,6 +89,11 @@ export type BrowserTextObservation = {
       }
     | null
     | undefined;
+  /** The counts are those since the model's last reading of the tab, not
+   * since the tab opened. */
+  diagnosticsSinceLastReading?: boolean | undefined;
+  /** The most recent of the failed requests the counts report. */
+  failedRequests?: readonly BrowserTextFailedRequest[] | undefined;
   dialog?: { type: string; message: string; defaultPrompt?: string | undefined } | null | undefined;
   screenshot?: unknown;
   notice?: string | undefined;
@@ -267,7 +304,19 @@ export function browserObservationText(
         : null,
       diagnostics.downloadCount ? plural(diagnostics.downloadCount, "download") : null,
     ].filter((entry): entry is string => entry !== null);
-    if (reported.length) lines.push(`Page reported ${reported.join(", ")}`);
+    if (reported.length) {
+      lines.push(
+        observation.diagnosticsSinceLastReading
+          ? `Since your last reading, the page reported ${reported.join(", ")}`
+          : `Page reported ${reported.join(", ")}`,
+      );
+      const failed = observation.failedRequests ?? [];
+      for (const request of failed) lines.push(failedRequestLine(request));
+      const unlisted = diagnostics.failedRequestCount - failed.length;
+      if (failed.length > 0 && unlisted > 0) {
+        lines.push(`- and ${plural(unlisted, "more failed request")} (browser_debug lists them)`);
+      }
+    }
   }
   if (observation.changedRegions && observation.changedRegions.length > 0) {
     lines.push(`Changed regions: ${JSON.stringify(observation.changedRegions)}`);

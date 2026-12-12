@@ -6,8 +6,8 @@ import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import type { OnboardingUseCase } from "@opengeni/react/app/lib/onboarding-use-case";
 
 /**
- * The two answers. They keep the stored use-case values: "Software engineer"
- * is `cloud` (then the guided setups), "Not an engineer" is `everyday` (then
+ * The two answers. They keep the stored use-case values: "For engineering"
+ * is `cloud` (then the guided setups), "For everything else" is `everyday` (then
  * the simplified interface). `embed` is the small link below them.
  */
 const USE_CASES: Array<{
@@ -18,13 +18,13 @@ const USE_CASES: Array<{
 }> = [
   {
     id: "cloud",
-    title: "Software engineer",
+    title: "For engineering",
     description: "Agents that review code, triage issues and watch your product.",
     icon: <CodeXmlIcon />,
   },
   {
     id: "everyday",
-    title: "Not an engineer",
+    title: "For everything else",
     description: "A simple chat for writing, research and everyday work.",
     icon: <MessageCircleIcon />,
   },
@@ -46,7 +46,7 @@ export function OnboardingUseCaseStep({
   return (
     <section className="og-page-glow flex flex-1 items-center justify-center px-4 py-8">
       <div className="w-full max-w-lg rounded-xl border border-border bg-surface p-6 shadow-sm sm:p-8">
-        <h1 className="text-xl font-semibold tracking-tight">What do you do?</h1>
+        <h1 className="text-xl font-semibold tracking-tight">How will you use {productName}?</h1>
         <p className="mt-2 text-sm leading-relaxed text-fg-muted">
           We'll set up {productName} to fit. You can switch later.
         </p>
@@ -77,7 +77,7 @@ export function OnboardingUseCaseStep({
               onClick={() => onChoose("embed")}
               className="cursor-pointer rounded-sm underline-offset-2 outline-none hover:text-fg hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
             >
-              Adding agents to your own product?
+              {productName} inside your product
             </button>
           </p>
         ) : null}

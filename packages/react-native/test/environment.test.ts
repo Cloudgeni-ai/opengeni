@@ -68,6 +68,155 @@ function installWithLifecycle() {
 }
 
 describe("installOpenGeniReactNativeEnvironment", () => {
+  test("its own session storage wins over a host window's storage getter", () => {
+    const hostStorage = { getItem: () => "host" };
+    const previousWindow = Reflect.get(globalThis, "window");
+    const hostWindow = {};
+    Object.defineProperty(hostWindow, "sessionStorage", { get: () => hostStorage });
+    Reflect.set(globalThis, "window", hostWindow);
+    const installed = installOpenGeniReactNativeEnvironment(adapters());
+    try {
+      const nativeWindow = Reflect.get(globalThis, "window") as Window;
+      expect(nativeWindow.sessionStorage).not.toBe(hostStorage);
+      expect(nativeWindow.sessionStorage).toBe(
+        Reflect.get(globalThis, "sessionStorage") as Storage,
+      );
+    } finally {
+      installed.cleanup();
+      Reflect.set(globalThis, "window", previousWindow);
+      if (previousWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+    }
+  });
+
+  test("the system's connection changes reach window as online and offline", () => {
+    const listeners = new Set<(online: boolean) => void>();
+    const previousWindow = Reflect.get(globalThis, "window");
+    Reflect.set(globalThis, "window", {});
+    const installed = installOpenGeniReactNativeEnvironment({
+      ...adapters(),
+      network: {
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    });
+    const seen: string[] = [];
+    try {
+      const nativeWindow = Reflect.get(globalThis, "window") as Window;
+      nativeWindow.addEventListener("online", () => seen.push("online"));
+      nativeWindow.addEventListener("offline", () => seen.push("offline"));
+      const report = (online: boolean) => {
+        for (const listener of listeners) listener(online);
+      };
+      report(false);
+      report(false);
+      report(true);
+      report(true);
+      report(false);
+      expect(seen).toEqual(["offline", "online", "offline"]);
+    } finally {
+      installed.cleanup();
+      if (previousWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+      else Reflect.set(globalThis, "window", previousWindow);
+    }
+    expect(listeners.size).toBe(0);
+  });
+
+  test("a host window with its own event target still gets the app's and the system's events", () => {
+    // Found on an Android emulator: Expo's runtime gives the global window
+    // an event target, so listeners went there while the shim dispatched
+    // pageshow, online and offline on its own, and nothing heard them.
+    const listeners = new Set<(online: boolean) => void>();
+    const lifecycle = new Set<(state: AppState) => void>();
+    let state: AppState = "active";
+    const previousWindow = Reflect.get(globalThis, "window");
+    const host = new EventTarget();
+    Reflect.set(globalThis, "window", host);
+    const installed = installOpenGeniReactNativeEnvironment({
+      ...adapters(),
+      lifecycle: {
+        currentState: () => state,
+        subscribe: (listener) => {
+          lifecycle.add(listener);
+          return () => lifecycle.delete(listener);
+        },
+      },
+      network: {
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    });
+    const seen: string[] = [];
+    try {
+      const nativeWindow = Reflect.get(globalThis, "window") as Window;
+      const record = (event: Event) => void seen.push(event.type);
+      for (const type of ["online", "offline", "pageshow", "host-only"]) {
+        nativeWindow.addEventListener(type, record);
+      }
+      for (const listener of listeners) listener(false);
+      for (const listener of listeners) listener(true);
+      for (const next of ["background", "active"] as const) {
+        state = next;
+        for (const listener of lifecycle) listener(next);
+      }
+      // An event the host dispatches itself still arrives.
+      host.dispatchEvent(new Event("host-only"));
+      expect(seen).toEqual(["offline", "online", "pageshow", "host-only"]);
+
+      nativeWindow.removeEventListener("host-only", record);
+      host.dispatchEvent(new Event("host-only"));
+      expect(seen).toHaveLength(4);
+
+      // A capture listener leaves the host window too.
+      nativeWindow.addEventListener("host-capture", record, { capture: true });
+      nativeWindow.removeEventListener("host-capture", record, { capture: true });
+      host.dispatchEvent(new Event("host-capture"));
+      expect(seen).toHaveLength(4);
+    } finally {
+      installed.cleanup();
+      if (previousWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+      else Reflect.set(globalThis, "window", previousWindow);
+    }
+  });
+
+  test("session storage lists the persistence adapter's keys", () => {
+    const held = new Map([["opengeni.optimistic-sends.v1:a", "[]"]]);
+    const base = adapters();
+    const installed = installOpenGeniReactNativeEnvironment({
+      ...base,
+      persistence: {
+        ...base.persistence,
+        getItem: (key) => held.get(key) ?? null,
+        setItem: (key, value) => void held.set(key, value),
+        keys: () => [...held.keys()],
+      },
+    });
+    try {
+      const storage = Reflect.get(globalThis, "sessionStorage") as Storage;
+      expect(storage.length).toBe(1);
+      expect(storage.key(0)).toBe("opengeni.optimistic-sends.v1:a");
+      expect(storage.key(1)).toBeNull();
+      storage.setItem("b", "1");
+      expect(storage.length).toBe(2);
+    } finally {
+      installed.cleanup();
+    }
+  });
+
+  test("without a key listing, session storage reads as empty, as before", () => {
+    const installed = installOpenGeniReactNativeEnvironment(adapters());
+    try {
+      const storage = Reflect.get(globalThis, "sessionStorage") as Storage;
+      expect(storage.length).toBe(0);
+      expect(storage.key(0)).toBeNull();
+    } finally {
+      installed.cleanup();
+    }
+  });
+
   test("installs isolated browser-compatible globals and restores the previous environment", () => {
     const previousWindow = Reflect.get(globalThis, "window");
     const previousDocument = Reflect.get(globalThis, "document");

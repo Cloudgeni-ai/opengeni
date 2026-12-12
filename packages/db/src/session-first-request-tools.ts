@@ -59,25 +59,6 @@ export async function settleSessionFirstRequestToolsRevision(
 }
 
 /**
- * The session's recorded first-request tools revision, or null when none is
- * recorded yet (no attempt of it has reached tool preparation).
- */
-export async function getSessionFirstRequestToolsRevision(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-): Promise<number | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({ revision: schema.sessions.firstRequestToolsRevision })
-      .from(schema.sessions)
-      .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
-      .limit(1);
-    return row?.revision ?? null;
-  });
-}
-
-/**
  * The given sessions whose requests find `list_models` and `privacy_facts`
  * through tool search (revision 1 or later). A session with no revision yet
  * counts: its first attempt will record the current revision.

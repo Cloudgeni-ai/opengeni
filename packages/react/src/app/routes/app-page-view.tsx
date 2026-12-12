@@ -16,10 +16,12 @@ import { useAppearance } from "../lib/appearance";
 import { useConsoleSiteToolBridge, useConsoleSiteViewer } from "../lib/console-site";
 import { useNavigate } from "../lib/navigation";
 import { hasWorkspacePermission } from "../lib/permissions";
+import { useSessionUiFeature } from "../lib/session-ui-features";
 import { useSiteChatPanelLayout } from "../lib/site-chat-panel";
 import { useRecordSiteOpened } from "../lib/site-opened";
 import { useSiteLiveVersion } from "../lib/site-live-version";
 import { cn } from "../lib/utils";
+import { useSideOpener, useWorkbench } from "../lib/workbench";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
 import { APP_PAGE_ROUTE, splitAppSiteHref } from "./app-page";
 
@@ -91,6 +93,20 @@ export function AppPage({
     setFocus("show");
   }, []);
   const onChatOpen = useCallback((open: boolean) => setChatOpen(open), []);
+  // Before its chat has opened, a chat dropped or opened to the side opens
+  // there; once open, the chat panel takes it over itself.
+  const workbench = useWorkbench();
+  const anyChat = useSessionUiFeature("workbench") && workbench !== null;
+  const [firstConversation, setFirstConversation] = useState<string | undefined>(undefined);
+  useSideOpener(
+    anyChat && active && canChat && !chatMounted
+      ? (chat) => {
+          if (chat.workspaceId !== workspaceId) return;
+          setFirstConversation(chat.sessionId);
+          openChat();
+        }
+      : null,
+  );
   // Showing and hiding move focus to the control that undoes it, once it is there.
   useEffect(() => {
     if (!focus) return;
@@ -239,6 +255,8 @@ export function AppPage({
             workspaceId={workspaceId}
             siteId={appId}
             live={live}
+            initialConversation={firstConversation}
+            onScreen={active}
             layout={layout}
             updateLayout={updateLayout}
             open={chatOpen}

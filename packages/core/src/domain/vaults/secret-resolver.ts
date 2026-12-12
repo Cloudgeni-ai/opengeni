@@ -51,6 +51,7 @@ import {
   listUsableSecretUseGrants,
   listVaultsForSubject,
   postSecretUseApprovalCard,
+  recordSessionSecretRedactions,
   recordVaultSecretUse,
   requestSecretUseApproval,
   resolveSecretReferenceCandidates,
@@ -64,6 +65,9 @@ import {
   createProviderCallBudget,
   EMPTY_VAULT_PROVIDER_REGISTRY,
   isVaultProviderError,
+  secretRedactionEntriesFor,
+  secretRedactionKeyConfigured,
+  secretRedactionKeyForWorkspace,
   type ProviderCallBudget,
   type VaultProviderErrorCode,
   type VaultProviderRegistry,
@@ -911,18 +915,68 @@ export function createSecretResolver(
     }
 
     const { lookupDestination: _lookup, ...audited } = use;
-    await recordVaultSecretUse(deps.db, context, {
-      use: approvalIds.size > 0 ? { ...audited, approvalIds: [...approvalIds] } : audited,
-      items: [...resolved.values()].map((value) => ({
-        itemId: value.itemId,
-        vaultId: value.vaultId,
-        fieldId: value.fieldId,
-        fieldName: value.fieldName,
-        reference: value.reference.raw,
-      })),
-    });
+    await Promise.all([
+      recordVaultSecretUse(deps.db, context, {
+        use: approvalIds.size > 0 ? { ...audited, approvalIds: [...approvalIds] } : audited,
+        items: [...resolved.values()].map((value) => ({
+          itemId: value.itemId,
+          vaultId: value.vaultId,
+          fieldId: value.fieldId,
+          fieldName: value.fieldName,
+          reference: value.reference.raw,
+        })),
+      }),
+      recordResolvedForRedaction(resolved),
+    ]);
     return resolved;
   }
 
+  /** MACs of redaction entries this resolver stored. */
+  const recordedRedactionMacs = new Set<string>();
+
+  /**
+   * The session's tools hide these values in their output from now on
+   * (docs/secrets.md, "Secret values in tool output"): command output this
+   * or another process stores for the session reads the entries. Written
+   * before the value is delivered, so output can never precede them. Best
+   * effort: the attempt also hides values it resolved itself in memory.
+   * Kept apart from the use audit, which is written in the vault's scope
+   * rather than the session's; entries this resolver already wrote are
+   * skipped.
+   */
+  async function recordResolvedForRedaction(resolved: Map<string, ResolvedSecretValue>) {
+    if (principal.kind !== "attempt" || !secretRedactionKeyConfigured()) return;
+    try {
+      const entries = secretRedactionEntriesFor(
+        secretRedactionKeyForWorkspace(principal.workspaceId),
+        resolved.values(),
+      ).filter((entry) => !recordedRedactionMacs.has(entry.mac));
+      if (entries.length === 0) return;
+      await recordSessionSecretRedactions(
+        deps.db,
+        {
+          accountId: principal.accountId,
+          workspaceId: principal.workspaceId,
+          sessionId: principal.sessionId,
+        },
+        entries,
+      );
+      for (const entry of entries) recordedRedactionMacs.add(entry.mac);
+    } catch (error) {
+      // Never fail a use over its redaction entries. The warning names no
+      // value: only the error's class and SQLSTATE, never its message.
+      console.warn("[vaults] secret redaction entries not recorded; output may show the value", {
+        errorClass: error instanceof Error ? error.name : typeof error,
+        errorCode: sqlStateOf(error),
+        origin: "core",
+      });
+    }
+  }
+
   return { principal, enabled: opts.capabilityEnabled, resolve };
+}
+
+function sqlStateOf(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/u.test(code) ? code : null;
 }

@@ -162,7 +162,12 @@ type CachedAgent = { name: string; avatar: SessionAvatar | null } | null;
 
 // One read per agent, shared by every header that shows it. An entry belongs
 // to the client that read it, so another account or access key reads again.
-const agentCache = new Map<string, { client: object; pending: Promise<CachedAgent> }>();
+// `read` holds the answer once it's in, so a header shown later names the
+// agent from its first paint.
+const agentCache = new Map<
+  string,
+  { client: object; pending: Promise<CachedAgent>; read?: { value: CachedAgent } }
+>();
 
 /** Read the agent again next time a header shows it, after a change here. */
 export function forgetSessionAgent(workspaceId: string, agentId: string): void {
@@ -178,6 +183,18 @@ export function useSessionAgentInfo(
   ref: SessionAgentRef | null,
   resolveClient: () => SessionAgentClient | null | undefined,
 ): SessionAgentInfo | null {
+  return useSessionAgentRead(workspaceId, ref, resolveClient).info;
+}
+
+/**
+ * `useSessionAgentInfo`, and whether the agent's read is still on its way
+ * (so a header can hold the agent's place instead of showing something else).
+ */
+export function useSessionAgentRead(
+  workspaceId: string,
+  ref: SessionAgentRef | null,
+  resolveClient: () => SessionAgentClient | null | undefined,
+): { info: SessionAgentInfo | null; loading: boolean } {
   // An organization agent isn't a workspace agent: there is nothing to read.
   const id = ref && !ref.managed ? ref.id : null;
   const [loaded, setLoaded] = useState<{ key: string; value: CachedAgent } | null>(null);
@@ -196,7 +213,15 @@ export function useSessionAgentInfo(
           return null;
         },
       );
-      entry = { client, pending };
+      const created: {
+        client: object;
+        pending: Promise<CachedAgent>;
+        read?: { value: CachedAgent };
+      } = { client, pending };
+      void pending.then((value) => {
+        if (value) created.read = { value };
+      });
+      entry = created;
       agentCache.set(key, entry);
     }
     void entry.pending.then((value) => {
@@ -206,21 +231,35 @@ export function useSessionAgentInfo(
       live = false;
     };
   }, [client, id, key, workspaceId]);
-  if (!ref) return null;
-  const current = loaded?.key === key ? loaded.value : null;
+  if (!ref) return { info: null, loading: false };
+  const cached = key ? agentCache.get(key) : undefined;
+  const read =
+    loaded?.key === key
+      ? { value: loaded.value }
+      : cached && client && cached.client === client
+        ? (cached.read ?? null)
+        : null;
+  const loading = Boolean(key && typeof client?.getAgent === "function" && !read);
+  const current = read?.value ?? null;
   if (current) {
     return {
-      id: ref.id,
-      name: current.name,
-      avatar: agentAvatar({ id: ref.id, name: current.name, avatar: current.avatar }),
-      live: true,
+      info: {
+        id: ref.id,
+        name: current.name,
+        avatar: agentAvatar({ id: ref.id, name: current.name, avatar: current.avatar }),
+        live: true,
+      },
+      loading: false,
     };
   }
-  if (!ref.name) return null;
+  if (!ref.name) return { info: null, loading };
   return {
-    id: ref.id,
-    name: ref.name,
-    avatar: agentAvatar({ id: ref.id, name: ref.name, avatar: null }),
-    live: false,
+    info: {
+      id: ref.id,
+      name: ref.name,
+      avatar: agentAvatar({ id: ref.id, name: ref.name, avatar: null }),
+      live: false,
+    },
+    loading,
   };
 }

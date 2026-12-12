@@ -14,9 +14,9 @@ import {
   createDb,
   createEventSource,
   createSession,
-  enqueueSessionTurn,
   withWorkspaceRls,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { migrate } from "../src/migrate";
 
@@ -56,7 +56,7 @@ try {
     subjectId,
     createdBy: { kind: "subject", subjectId },
   } as Parameters<typeof createSession>[1]);
-  const turn = await enqueueSessionTurn(client.db, {
+  const turn = await enqueueSessionTurnForTest(client.db, {
     accountId,
     workspaceId,
     sessionId: session.id,

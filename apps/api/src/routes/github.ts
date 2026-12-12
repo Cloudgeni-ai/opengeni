@@ -75,7 +75,7 @@ import {
 import {
   githubBindingStatus,
   GitHubRepositoryBranchAuthorityError,
-  isTransientGitHubRepositoryListFailure,
+  githubRepositoryListRouteError,
   listWorkspaceGitHubInstallationBindings,
   listWorkspaceGitHubRepositoryBranches,
   listWorkspaceGitHubRepositories,
@@ -110,7 +110,6 @@ import {
 import { parseRequestJson, parseRequestQuery } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 import { requestGitHubInstallationRepositorySync } from "../github-installation-sync";
-import { errorMessage } from "@opengeni/contracts/values";
 
 const githubStateCookie = "opengeni_github_state";
 /** Where the browser pages' form submissions redirect (GitHub's own pages). */
@@ -241,6 +240,9 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
       appId: setupMode === "operator" ? (settings.githubAppId ?? null) : null,
       clientId: setupMode === "operator" ? (settings.githubClientId ?? null) : null,
       appSlug: setupMode === "operator" ? slug : null,
+      // The handle a comment mentions the App by. It is public (the App's page
+      // and its comments show it), so platform deployments return it too.
+      mentionHandle: missing.length === 0 && slug ? `@${slug}` : null,
       installUrl: connectUrl,
       linkUrl: connectUrl,
       installations: installationViews,
@@ -1153,25 +1155,6 @@ function githubAuthorityHttpError(error: unknown): HTTPException {
     return new HTTPException(502, { message: error.message });
   }
   return new HTTPException(502, { message: "GitHub authority verification failed" });
-}
-
-/**
- * A GitHub outage (5xx, rate limit, timeout, network) stays a 502 that clients
- * may retry. GitHub refusing the installation (401, 403, 404) is not an outage:
- * it is a 409 that asks for a reconnect, so background reads stop retrying it.
- */
-function githubRepositoryListRouteError(error: unknown): HTTPException {
-  if (error instanceof GitHubAppConfigurationError) {
-    return new HTTPException(409, {
-      message: JSON.stringify({ message: error.message, missing: error.missing }),
-    });
-  }
-  if (error instanceof GitHubAppApiError && !isTransientGitHubRepositoryListFailure(error)) {
-    return new HTTPException(409, {
-      message: "GitHub no longer grants access to this installation; reconnect GitHub",
-    });
-  }
-  return new HTTPException(502, { message: errorMessage(error) });
 }
 
 function githubRepositoryBranchesRouteError(error: unknown): Error {

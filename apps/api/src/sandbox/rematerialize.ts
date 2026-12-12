@@ -19,6 +19,7 @@ import {
   workspaceArchiveObjectRestoresFromSpool,
   describeLegacyNativeSnapshotArchive,
   establishSandboxSessionFromEnvelope,
+  establishedSandboxSizeBilling,
   isProviderSandboxNotFoundError,
   modalSessionMatchesCheckpointProviderBinding,
   parseWorkspaceArchiveDescriptor,
@@ -410,6 +411,8 @@ export async function establishApiSandboxSpawner(input: {
       dataPlaneUrl: input.dataPlaneUrl,
       resumeBackendId: established.backendId,
       resumeState,
+      // Prices the box's warm time for the size it actually has.
+      sandboxSize: establishedSandboxSizeBilling(input.settings, established),
       ...(freshWorkspaceRecoveryId
         ? { freshWorkspace: { operationId: freshWorkspaceRecoveryId } }
         : established.providerContinuity

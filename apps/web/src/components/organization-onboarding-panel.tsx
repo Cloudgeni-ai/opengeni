@@ -168,7 +168,7 @@ export function OrganizationOnboardingPanel({
     if (!previewState) storeOnboardingUseCase(choice);
     setUseCaseState(choice);
   };
-  // "Not an engineer" gets the simplified interface; "Software engineer" the
+  // "For everything else" gets the simplified interface; "For engineering" the
   // full console with its guided setups. Either can be switched back from the
   // account menu. It applies at once, so the next steps already fit (one
   // credits model), and never from the preview page.

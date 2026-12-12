@@ -7,7 +7,7 @@ import {
 
 test("the turn worker keeps warm connections by default; the control worker none", () => {
   expect(workerDatabaseWarmConnections("turn", {})).toBe(TURN_WORKER_DATABASE_WARM_CONNECTIONS);
-  expect(TURN_WORKER_DATABASE_WARM_CONNECTIONS).toBe(4);
+  expect(TURN_WORKER_DATABASE_WARM_CONNECTIONS).toBe(8);
   expect(workerDatabaseWarmConnections("control", {})).toBe(0);
   expect(workerDatabaseWarmConnections("turn", { workerDatabaseWarmConnections: 0 })).toBe(0);
   expect(workerDatabaseWarmConnections("control", { workerDatabaseWarmConnections: 2 })).toBe(2);

@@ -473,8 +473,17 @@ export interface DetailSectionProps {
   title?: ReactNode | undefined;
   /** One line under the title. */
   description?: ReactNode | undefined;
+  /** The description's id, for a control that it describes (`aria-describedby`). */
+  descriptionId?: string | undefined;
   /** A small action, vertically centred with the title: "Edit", "Add variable". */
   action?: ReactNode | undefined;
+  /**
+   * `select`: the action is a select, 15rem beside the title and the full
+   * width under it on a narrow section, like a setting row's select.
+   * `icon`: a small icon action that stays right of the title on its line at
+   * every width, with the description under the title only.
+   */
+  actionWidth?: "auto" | "select" | "icon" | undefined;
   children?: ReactNode | undefined;
   className?: string | undefined;
 }
@@ -486,7 +495,9 @@ export interface DetailSectionProps {
 export function DetailSection({
   title,
   description,
+  descriptionId,
   action,
+  actionWidth = "auto",
   children,
   className,
 }: DetailSectionProps) {
@@ -503,8 +514,15 @@ export function DetailSection({
       {title || action ? (
         // On a narrow page a long action wraps under the title instead of
         // squeezing the description into a sliver beside it.
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-3">
-          <div className="min-w-0 grow basis-[min(100%,14rem)]">
+        <div
+          className={cn(
+            actionWidth === "icon"
+              ? "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3"
+              : "flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-3",
+            actionWidth === "select" && "@container/detail-section",
+          )}
+        >
+          <div className={cn("min-w-0", actionWidth !== "icon" && "grow basis-[min(100%,14rem)]")}>
             {title ? (
               <Heading
                 id={headingId}
@@ -518,10 +536,23 @@ export function DetailSection({
               </Heading>
             ) : null}
             {description ? (
-              <p className="mt-1 text-xs leading-4.5 text-fg-muted">{description}</p>
+              <p id={descriptionId} className="mt-1 text-xs leading-4.5 text-fg-muted">
+                {description}
+              </p>
             ) : null}
           </div>
-          {action ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}
+          {action ? (
+            <div
+              className={cn(
+                "flex shrink-0 items-center gap-2",
+                actionWidth === "select" && "w-full *:w-full @[640px]/detail-section:w-60",
+                // Centred on the 24px title line, whatever the button's size.
+                actionWidth === "icon" && "-my-1 pointer-coarse:-my-2.5",
+              )}
+            >
+              {action}
+            </div>
+          ) : null}
         </div>
       ) : null}
       {children ? <div className={cn(title || action ? "mt-3" : null)}>{children}</div> : null}

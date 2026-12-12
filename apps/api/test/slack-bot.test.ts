@@ -24,6 +24,9 @@ import {
   ensureExternalIdentity,
   createMemorySlackPublicationConfiguration,
   createSession,
+  findSlackBotDirectMessageThread,
+  prepareBotMessage,
+  readPreparedBotMessage,
   enqueueMemorySlackPublication,
   getConnectionMetadata,
   getSlackBotDeleteOperation,
@@ -48,6 +51,8 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
+import { buildOpenGeniMcpServer } from "../src/mcp/server";
+import type { ApiRouteDeps } from "@opengeni/core";
 import {
   createSlackFilesListCursor,
   createOpenGeniSlackBotClient,
@@ -55,7 +60,9 @@ import {
   nextSlackFilesListPage,
   prepareScheduledSlackBotPost,
   prepareSlackBotPost,
+  requireReadableSlackBotConversation,
   sendSlackBotPost,
+  slackBotDirectMessageOperationId,
   resolveSlackFilesListPage,
   resolveSlackBotConnectionForTool,
   sendScheduledSlackBotPost,
@@ -209,6 +216,514 @@ describe("organization bot posting from ordinary chats", () => {
     });
     await f.setAccess(false);
     expect(await send()).toMatchObject({ alreadySent: true, timestamp: posted.timestamp });
+  });
+
+  const DIRECT = "D0DIRECT1";
+  const slackPerson = (id: string, facts: Record<string, unknown> = {}) => ({
+    id,
+    team_id: "T_OPEN_GENI",
+    is_bot: false,
+    deleted: false,
+    is_restricted: false,
+    is_ultra_restricted: false,
+    profile: { display_name: id },
+    ...facts,
+  });
+
+  test("a message to a person is checked, links the chat, opens the DM at send and posts once", async () => {
+    if (!available) throw new Error("PostgreSQL required");
+    const slack = fakeSlack({
+      dmChannelId: DIRECT,
+      dmUserId: "U0MEMBER1",
+      slackUsers: { U0MEMBER1: slackPerson("U0MEMBER1") },
+      loseFirstPostResponse: true,
+    });
+    const f = await fixture(slack);
+    await f.setAccess(true);
+    const prepare = (extra: { threadTimestamp?: string } = {}) =>
+      prepareSlackBotPost({
+        db: client.db,
+        settings,
+        slackFetch: slack.fetch,
+        grant: f.grant,
+        sessionId: f.session.id,
+        userId: "U0MEMBER1",
+        text: "The nightly import failed.",
+        ...extra,
+      });
+    const prepared = await prepare();
+    const chatUrl = new URL(
+      `/workspaces/${f.target.workspaceId}/sessions/${f.session.id}`,
+      settings.webBaseUrl ?? settings.publicBaseUrl!,
+    ).toString();
+    expect(prepared).toMatchObject({
+      identity: "organization_bot",
+      // The DM's conversation id stays server-side; the model sees the person.
+      channelId: "U0MEMBER1",
+      threadTimestamp: null,
+      text: `The nightly import failed.\n\n<${chatUrl}|Open in Opengeni>`,
+      sent: false,
+    });
+    expect(JSON.stringify(prepared)).not.toContain(DIRECT);
+    // Preparing only checks the person; the DM is opened when sending.
+    expect(
+      slack.calls.filter((call) =>
+        ["conversations.open", "chat.postMessage"].includes(call.method),
+      ),
+    ).toEqual([]);
+    const send = () =>
+      sendSlackBotPost({
+        db: client.db,
+        settings,
+        grant: f.grant,
+        sessionId: f.session.id,
+        messageId: prepared.messageId,
+        slackFetch: slack.fetch,
+      });
+    // The first response is lost after Slack committed the post; the retry
+    // with the same messageId finds it instead of posting again.
+    await expect(send()).rejects.toThrow();
+    const posted = await send();
+    expect(posted).toMatchObject({ channelId: "U0MEMBER1" });
+    const replayed = await send();
+    expect(replayed).toMatchObject({
+      channelId: "U0MEMBER1",
+      alreadySent: true,
+      timestamp: posted.timestamp,
+    });
+    expect(JSON.stringify([posted, replayed])).not.toContain(DIRECT);
+    expect(slack.calls.filter((call) => call.method === "chat.postMessage")).toHaveLength(1);
+    expect(slack.committedPosts).toEqual([
+      expect.objectContaining({
+        channel: DIRECT,
+        clientMessageId: slackBotDirectMessageOperationId(prepared.messageId),
+        text: prepared.text,
+        threadTimestamp: null,
+      }),
+    ]);
+    // A reply in the DM's thread carries no second link.
+    const reply = await prepare({ threadTimestamp: posted.timestamp! });
+    expect(reply).toMatchObject({
+      channelId: "U0MEMBER1",
+      threadTimestamp: posted.timestamp,
+      text: "The nightly import failed.",
+    });
+    expect(slack.committedPosts).toHaveLength(1);
+  });
+
+  test("a person's message records their name, and its thread once sent, for this chat", async () => {
+    if (!available) throw new Error("PostgreSQL required");
+    const slack = fakeSlack({
+      dmChannelId: DIRECT,
+      dmUserId: "U0MEMBER1",
+      slackUsers: {
+        U0MEMBER1: slackPerson("U0MEMBER1", {
+          name: "ada",
+          profile: { display_name: "ada", real_name: "Ada Lovelace" },
+        }),
+      },
+    });
+    const f = await fixture(slack);
+    await f.setAccess(true);
+    const scope = { ...f.target, sessionId: f.session.id };
+    const prepare = (threadTimestamp?: string) =>
+      prepareSlackBotPost({
+        db: client.db,
+        settings,
+        slackFetch: slack.fetch,
+        grant: f.grant,
+        sessionId: f.session.id,
+        userId: "U0MEMBER1",
+        text: "The nightly import failed.",
+        ...(threadTimestamp ? { threadTimestamp } : {}),
+      });
+    const send = (messageId: string) =>
+      sendSlackBotPost({
+        db: client.db,
+        settings,
+        grant: f.grant,
+        sessionId: f.session.id,
+        messageId,
+        slackFetch: slack.fetch,
+      });
+    const prepared = await prepare();
+    // The send approval card reads the person's name with the message.
+    expect(
+      await readPreparedBotMessage(client.db, { ...scope, id: prepared.messageId }),
+    ).toMatchObject({
+      channelId: "U0MEMBER1",
+      recipientName: "Ada Lovelace",
+    });
+    const target = await resolveSlackBotConnectionForTool({
+      db: client.db,
+      grant: f.grant,
+      sessionId: f.session.id,
+      requestedConnectionId: f.connectionId,
+    });
+    const readable = (sessionId: string, channelId: string, threadTimestamp?: string) =>
+      requireReadableSlackBotConversation({
+        db: client.db,
+        grant: f.grant,
+        sessionId,
+        target,
+        channelId,
+        ...(threadTimestamp ? { threadTimestamp } : {}),
+      });
+    const refused = "This chat can read a direct message only if it started there";
+    // Channels read as before; a person's direct message does not.
+    await readable(f.session.id, CHANNEL);
+    await expect(readable(f.session.id, DIRECT, "1.000")).rejects.toThrow(refused);
+
+    const posted = await send(prepared.messageId);
+    const home = { accountId: f.home.accountId, workspaceId: f.home.workspaceId };
+    const thread = (slackThreadTs: string) =>
+      findSlackBotDirectMessageThread(client.db, {
+        ...home,
+        connectionId: f.connectionId,
+        slackChannelId: DIRECT,
+        slackThreadTs,
+      });
+    expect(await thread(posted.timestamp!)).toEqual({
+      sessionWorkspaceId: f.target.workspaceId,
+      sessionId: f.session.id,
+      slackUserId: "U0MEMBER1",
+    });
+    // The chat reads the thread it sent, but not the rest of the person's
+    // direct message, and no other chat reads it.
+    await readable(f.session.id, DIRECT, posted.timestamp!);
+    await expect(readable(f.session.id, DIRECT)).rejects.toThrow(refused);
+    await expect(readable(f.session.id, DIRECT, "9.000")).rejects.toThrow(refused);
+    const otherChat = await createSession(client.db, {
+      ...f.target,
+      initialMessage: "Another chat",
+      resources: [],
+      metadata: {},
+      createdBy: { kind: "subject", subjectId: "subject-a" },
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    await expect(readable(otherChat.id, DIRECT, posted.timestamp!)).rejects.toThrow(refused);
+    await expect(readable(otherChat.id, DIRECT)).rejects.toThrow(refused);
+    // A chat started in a direct message reads that conversation.
+    await shared!.admin`
+      insert into slack_interactions (account_id, workspace_id, connection_id, slack_team_id,
+        slack_channel_id, slack_thread_ts, route_key, triggering_provider_event_id,
+        initiating_slack_user_id, owning_subject_id, visibility, session_reservation_id, session_id)
+      values (${f.target.accountId}, ${f.target.workspaceId}, ${f.connectionId}, 'T_OPEN_GENI',
+        ${DIRECT}, '2.000', ${`${DIRECT}:2.000`}, ${`E_${randomUUID()}`},
+        'U0MEMBER1', 'subject-a', 'workspace', ${otherChat.id}, ${otherChat.id})`;
+    await readable(otherChat.id, DIRECT);
+    await readable(otherChat.id, DIRECT, "7.000");
+
+    // A reply the chat sends in that thread keeps it the thread replies arrive in.
+    const reply = await prepare(posted.timestamp!);
+    const replied = await send(reply.messageId);
+    expect(replied.timestamp).not.toBe(posted.timestamp);
+    expect(await thread(replied.timestamp!)).toBeNull();
+    expect(await thread(posted.timestamp!)).toMatchObject({ sessionId: f.session.id });
+
+    // A message prepared before this release recorded anything (no name, no
+    // row) still shows the person's id, and records its thread when sent.
+    const earlier = await prepareBotMessage(client.db, {
+      ...scope,
+      scheduledTaskId: null,
+      connectionId: f.connectionId,
+      connectionVersion: target.connection.version,
+      homeWorkspaceId: f.home.workspaceId,
+      sharingGeneration: target.sharingGeneration ?? 0,
+      channelId: "U0MEMBER1",
+      threadTimestamp: null,
+      text: "Prepared by the previous release",
+    });
+    expect(await readPreparedBotMessage(client.db, { ...scope, id: earlier.id })).toMatchObject({
+      recipientName: null,
+    });
+    const earlierPosted = await send(earlier.id);
+    expect(await thread(earlierPosted.timestamp!)).toMatchObject({ sessionId: f.session.id });
+  });
+
+  test("a chat reads the thread of a direct message it sent by the person's id, and no other direct message", async () => {
+    if (!available) throw new Error("PostgreSQL required");
+    const slack = fakeSlack({
+      dmChannelId: DIRECT,
+      dmUserId: "U0MEMBER1",
+      slackUsers: { U0MEMBER1: slackPerson("U0MEMBER1") },
+    });
+    const f = await fixture(slack);
+    await f.setAccess(true);
+    const otherChat = await createSession(client.db, {
+      ...f.target,
+      initialMessage: "Another chat",
+      resources: [],
+      metadata: {},
+      createdBy: { kind: "subject", subjectId: "subject-a" },
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const dm = async (sessionId: string, text: string, threadTimestamp?: string) => {
+      const prepared = await prepareSlackBotPost({
+        db: client.db,
+        settings,
+        slackFetch: slack.fetch,
+        grant: f.grant,
+        sessionId,
+        userId: "U0MEMBER1",
+        text,
+        ...(threadTimestamp ? { threadTimestamp } : {}),
+      });
+      return await sendSlackBotPost({
+        db: client.db,
+        settings,
+        grant: f.grant,
+        sessionId,
+        messageId: prepared.messageId,
+        slackFetch: slack.fetch,
+      });
+    };
+    const tool = async (sessionId: string, name: string, args: Record<string, unknown>) => {
+      const server = buildOpenGeniMcpServer(
+        { db: client.db, settings, slackFetch: slack.fetch } as unknown as ApiRouteDeps,
+        {
+          ...f.grant,
+          metadata: {
+            sessionId,
+            firstPartyMcpTools: [
+              "slack_bot_channel_history",
+              "slack_bot_thread_replies",
+              "slack_bot_list_files",
+              "slack_bot_file_info",
+              "slack_bot_file_content",
+            ],
+          },
+        },
+        { slackBotAvailable: true },
+      ) as unknown as {
+        _registeredTools: Record<
+          string,
+          { handler: (args: Record<string, unknown>, extra: unknown) => Promise<unknown> }
+        >;
+      };
+      const result = (await server._registeredTools[name]!.handler(
+        { connectionId: f.connectionId, ...args },
+        {},
+      )) as { content: Array<{ text: string }>; isError?: boolean };
+      if (result.isError) throw new Error(result.content[0]!.text);
+      return result.content[0]!.text;
+    };
+    const refused = "This chat can read a direct message only if it started there";
+    const posted = await dm(f.session.id, "The nightly import failed.");
+
+    // The chat names the thread by the person, reads it from the bot's direct
+    // message, and never sees that conversation's id.
+    const before = slack.calls.length;
+    const read = await tool(f.session.id, "slack_bot_thread_replies", {
+      channelId: "U0MEMBER1",
+      threadTimestamp: posted.timestamp,
+    });
+    expect(JSON.parse(read)).toMatchObject({
+      channel: { id: "U0MEMBER1", isDirectMessage: true },
+      threadTimestamp: posted.timestamp,
+      messages: expect.any(Array),
+    });
+    expect(read).not.toContain(DIRECT);
+    expect(
+      slack.calls.slice(before).find((call) => call.method === "conversations.replies"),
+    ).toMatchObject({ channel: DIRECT });
+
+    // Nothing else of the direct message is readable: another thread, the
+    // history, its files, or the thread from another chat. Slack is not asked.
+    const asked = slack.calls.length;
+    await expect(
+      tool(f.session.id, "slack_bot_thread_replies", {
+        channelId: "U0MEMBER1",
+        threadTimestamp: "9.000",
+      }),
+    ).rejects.toThrow(refused);
+    await expect(
+      tool(otherChat.id, "slack_bot_thread_replies", {
+        channelId: "U0MEMBER1",
+        threadTimestamp: posted.timestamp,
+      }),
+    ).rejects.toThrow(refused);
+    for (const channelId of [DIRECT, "U0MEMBER1"]) {
+      await expect(tool(f.session.id, "slack_bot_channel_history", { channelId })).rejects.toThrow(
+        refused,
+      );
+      await expect(tool(f.session.id, "slack_bot_list_files", { channelId })).rejects.toThrow(
+        refused,
+      );
+      await expect(
+        tool(f.session.id, "slack_bot_file_info", { channelId, fileId: "F_IMAGE" }),
+      ).rejects.toThrow(refused);
+      await expect(
+        tool(f.session.id, "slack_bot_file_content", { channelId, fileId: "F_IMAGE" }),
+      ).rejects.toThrow(refused);
+    }
+    expect(slack.calls.length).toBe(asked);
+    // Channels are unaffected.
+    expect(
+      JSON.parse(await tool(f.session.id, "slack_bot_list_files", { channelId: "C_MEMBER" })),
+    ).toMatchObject({ files: expect.any(Array) });
+
+    // Another chat replying in that thread does not take it over, and a reply
+    // into a thread no chat recorded claims nothing.
+    const home = { accountId: f.home.accountId, workspaceId: f.home.workspaceId };
+    const thread = (slackThreadTs: string) =>
+      findSlackBotDirectMessageThread(client.db, {
+        ...home,
+        connectionId: f.connectionId,
+        slackChannelId: DIRECT,
+        slackThreadTs,
+      });
+    await dm(otherChat.id, "Me too.", posted.timestamp!);
+    await expect(
+      tool(otherChat.id, "slack_bot_thread_replies", {
+        channelId: "U0MEMBER1",
+        threadTimestamp: posted.timestamp,
+      }),
+    ).rejects.toThrow(refused);
+    expect(await thread(posted.timestamp!)).toMatchObject({ sessionId: f.session.id });
+    await dm(f.session.id, "In a thread the person started.", "5.000");
+    expect(await thread("5.000")).toBeNull();
+    await expect(
+      tool(f.session.id, "slack_bot_thread_replies", {
+        channelId: "U0MEMBER1",
+        threadTimestamp: "5.000",
+      }),
+    ).rejects.toThrow(refused);
+  });
+
+  test("a server on the previous release never sends a person's message or reveals its DM", async () => {
+    if (!available) throw new Error("PostgreSQL required");
+    const slack = fakeSlack({
+      dmChannelId: DIRECT,
+      dmUserId: "U0MEMBER1",
+      slackUsers: { U0MEMBER1: slackPerson("U0MEMBER1") },
+    });
+    const f = await fixture(slack);
+    await f.setAccess(true);
+    const prepared = await prepareSlackBotPost({
+      db: client.db,
+      settings,
+      slackFetch: slack.fetch,
+      grant: f.grant,
+      sessionId: f.session.id,
+      userId: "U0MEMBER1",
+      text: "Mixed releases",
+    });
+    expect(prepared.channelId).toBe("U0MEMBER1");
+    const target = await resolveSlackBotConnectionForTool({
+      db: client.db,
+      grant: f.grant,
+      sessionId: f.session.id,
+      requestedConnectionId: f.connectionId,
+    });
+    const bot = createOpenGeniSlackBotClient(
+      { db: client.db, settings, slackFetch: slack.fetch },
+      target,
+    );
+    // The previous release's send: the saved destination as a channel, under
+    // the prepared message id, with its channel check.
+    const oldServerSend = () =>
+      bot.postMessage({
+        operationId: prepared.messageId,
+        channelId: prepared.channelId,
+        text: prepared.text,
+        requireActiveNonSharedChannel: true,
+      });
+    const oldServerReplay = () =>
+      getSlackBotPostOperation(
+        client.db,
+        target.connection.workspaceId,
+        f.connectionId,
+        prepared.messageId,
+      );
+    await expect(oldServerSend()).rejects.toThrow("channel_not_found");
+    expect(slack.committedPosts).toHaveLength(0);
+    const posted = await sendSlackBotPost({
+      db: client.db,
+      settings,
+      grant: f.grant,
+      sessionId: f.session.id,
+      messageId: prepared.messageId,
+      slackFetch: slack.fetch,
+    });
+    expect(posted).toMatchObject({ channelId: "U0MEMBER1" });
+    // After the new release posted it, the old one still finds no completed
+    // post to replay and cannot post it again.
+    expect((await oldServerReplay())?.status).not.toBe("completed");
+    await expect(oldServerSend()).rejects.toThrow("channel_not_found");
+    expect(slack.committedPosts).toEqual([expect.objectContaining({ channel: DIRECT })]);
+  });
+
+  test("bots, deactivated people and people outside the Slack workspace are refused", async () => {
+    if (!available) throw new Error("PostgreSQL required");
+    const slack = fakeSlack({
+      dmChannelId: DIRECT,
+      slackUsers: {
+        U0BOT0001: slackPerson("U0BOT0001", { is_bot: true }),
+        U0APP0001: slackPerson("U0APP0001", { is_app_user: true }),
+        U0GONE001: slackPerson("U0GONE001", { deleted: true }),
+        U0EXTERN1: slackPerson("U0EXTERN1", { team_id: "T0OTHERORG" }),
+        U0STRANGE: slackPerson("U0STRANGE", { is_stranger: true }),
+        W0NOTEAM1: slackPerson("W0NOTEAM1", { team_id: undefined }),
+        // Enterprise Grid: home workspace elsewhere, listed in this one or not.
+        W0GRIDUSR: slackPerson("W0GRIDUSR", {
+          team_id: "T0SIBLING",
+          enterprise_user: { id: "W0GRIDUSR", teams: ["T_OPEN_GENI", "T0SIBLING"] },
+        }),
+        W0GRIDOUT: slackPerson("W0GRIDOUT", {
+          team_id: "T0SIBLING",
+          enterprise_user: { id: "W0GRIDOUT", teams: ["T0SIBLING"] },
+        }),
+        U0GUEST01: slackPerson("U0GUEST01", { is_restricted: true }),
+      },
+    });
+    const f = await fixture(slack);
+    await f.setAccess(true);
+    const prepare = (userId: string, text = "Heads up") =>
+      prepareSlackBotPost({
+        db: client.db,
+        settings,
+        slackFetch: slack.fetch,
+        grant: f.grant,
+        sessionId: f.session.id,
+        userId,
+        text,
+      });
+    // An over-long message is refused before Slack is asked anything.
+    const callsBefore = slack.calls.length;
+    await expect(prepare("U0GUEST01", "x".repeat(40_000))).rejects.toThrow(
+      "Shorten the message by",
+    );
+    expect(slack.calls).toHaveLength(callsBefore);
+    await expect(prepare("U0BOT0001")).rejects.toThrow("is an app or bot in Slack");
+    await expect(prepare("U0APP0001")).rejects.toThrow("is an app or bot in Slack");
+    await expect(prepare("U0GONE001")).rejects.toThrow("is deactivated in Slack");
+    for (const outsider of ["U0EXTERN1", "U0STRANGE", "W0NOTEAM1", "W0GRIDOUT"]) {
+      await expect(prepare(outsider)).rejects.toThrow("is not a member of this Slack workspace");
+    }
+    expect(slack.calls.some((call) => call.method === "conversations.open")).toBe(false);
+    // A guest is still a member of the workspace, and so is a Grid member
+    // whose home workspace is a sibling.
+    expect(await prepare("U0GUEST01")).toMatchObject({ channelId: "U0GUEST01" });
+    expect(await prepare("W0GRIDUSR")).toMatchObject({ channelId: "W0GRIDUSR" });
+    await expect(
+      prepareSlackBotPost({
+        db: client.db,
+        settings,
+        slackFetch: slack.fetch,
+        grant: f.grant,
+        sessionId: f.session.id,
+        channelId: CHANNEL,
+        userId: "U0GUEST01",
+        text: "Both",
+      }),
+    ).rejects.toThrow("either channelId or userId");
   });
 
   test("revocation and re-enabling do not authorize an old prepared message", async () => {
@@ -626,6 +1141,10 @@ function fakeSlack(
     /** Extra channels, with realistic IDs, that the bot is a member of. */
     extraMemberChannels?: string[];
     dmUserId?: string;
+    /** People `users.info` returns by id; anyone else reads as the bot's own user. */
+    slackUsers?: Record<string, Record<string, unknown>>;
+    /** The direct-message id `conversations.open` returns. */
+    dmChannelId?: string;
   } = {},
 ) {
   const isMemberChannel = (channel: string) =>
@@ -777,6 +1296,8 @@ function fakeSlack(
       );
     }
     if (method === "users.info") {
+      const person = options.slackUsers?.[params.get("user") ?? ""];
+      if (person) return Response.json({ ok: true, user: person });
       return Response.json({
         ok: true,
         user: {
@@ -869,6 +1390,8 @@ function fakeSlack(
         return Response.json({ ok: false, error: "not_in_channel" });
       }
       const channel = params.get("channel") ?? "";
+      // Slack names conversations, not people, here.
+      if (/^[UW]/.test(channel)) return Response.json({ ok: false, error: "channel_not_found" });
       return Response.json({
         ok: true,
         channel: {
@@ -1053,7 +1576,7 @@ function fakeSlack(
       });
     }
     if (method === "conversations.open") {
-      return Response.json({ ok: true, channel: { id: "D_MEMBER" } });
+      return Response.json({ ok: true, channel: { id: options.dmChannelId ?? "D_MEMBER" } });
     }
     if (method === "chat.postMessage") {
       const clientMessageId = params.get("client_msg_id");
@@ -3714,8 +4237,9 @@ describe("Opengeni Slack bot connection", () => {
           call.method === "chat.postMessage" && call.clientMessageId === threadedOperationId,
       ),
     ).toHaveLength(1);
+    const channelDeleteId = crypto.randomUUID();
     const deleted = await bot.deleteMessage({
-      operationId: crypto.randomUUID(),
+      operationId: channelDeleteId,
       channelId: "C_MEMBER",
       timestamp: threadedPost.timestamp,
     });
@@ -3730,6 +4254,131 @@ describe("Opengeni Slack bot connection", () => {
       parentTimestamp: "3.000",
       hasText: false,
     });
+    // A direct message is deleted by the person's user ID; the conversation
+    // id stays server-side. A server on the previous release that took the
+    // first attempt treats the person's id as a channel and refuses it; the
+    // same operationId then deletes on this release.
+    const directDeleteId = crypto.randomUUID();
+    await expect(
+      bot["deleteConversationMessage"]({
+        operationId: directDeleteId,
+        channelId: "U0MEMBER1",
+        timestamp: "4.000",
+      }),
+    ).rejects.toThrow("channel_not_found");
+    const deletedDirect = await bot.deleteMessage({
+      operationId: directDeleteId,
+      channelId: "U0MEMBER1",
+      timestamp: "4.000",
+    });
+    expect(deletedDirect).toMatchObject({
+      channelId: "U0MEMBER1",
+      deleted: true,
+      receipt: { operationId: directDeleteId },
+    });
+    expect(JSON.stringify(deletedDirect)).not.toContain("D_MEMBER");
+    expect(slack.calls.filter((call) => call.method === "chat.delete").at(-1)).toMatchObject({
+      channel: "D_MEMBER",
+    });
+    // One operationId names one delete, whether it names a channel or a person.
+    await expect(
+      bot.deleteMessage({
+        operationId: channelDeleteId,
+        channelId: "U0MEMBER1",
+        timestamp: "3.000",
+      }),
+    ).rejects.toThrow("different Slack delete request");
+    await expect(
+      bot.deleteMessage({ operationId: directDeleteId, channelId: "C_MEMBER", timestamp: "4.000" }),
+    ).rejects.toThrow("different Slack delete request");
+    // A previous-release attempt that hashed an upper-case spelling is the
+    // same request on this release, in any spelling.
+    const spelledDeleteId = "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D";
+    await expect(
+      bot["deleteConversationMessage"]({
+        operationId: spelledDeleteId,
+        channelId: "U0MEMBER1",
+        timestamp: "8.000",
+      }),
+    ).rejects.toThrow("channel_not_found");
+    expect(
+      await bot.deleteMessage({
+        operationId: spelledDeleteId.toLowerCase(),
+        channelId: "U0MEMBER1",
+        timestamp: "8.000",
+      }),
+    ).toMatchObject({
+      channelId: "U0MEMBER1",
+      deleted: true,
+      receipt: { operationId: spelledDeleteId.toLowerCase() },
+    });
+    // A channel delete and a person's delete racing on one operationId share
+    // one ledger row, so Slack is asked to delete once.
+    const racedDeleteId = crypto.randomUUID();
+    const deletesBeforeRace = slack.calls.filter((call) => call.method === "chat.delete").length;
+    const raced = await Promise.allSettled([
+      bot.deleteMessage({ operationId: racedDeleteId, channelId: "C_MEMBER", timestamp: "5.000" }),
+      bot.deleteMessage({ operationId: racedDeleteId, channelId: "U0MEMBER1", timestamp: "5.000" }),
+    ]);
+    expect(raced.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(slack.calls.filter((call) => call.method === "chat.delete")).toHaveLength(
+      deletesBeforeRace + 1,
+    );
+    // A completed delete of a direct message replays from the ledger alone,
+    // however the operationId is spelled; another person or message under the
+    // same operationId is refused, also without asking Slack.
+    const freshDeleteId = "0f9e8d7c-6b5a-4c3d-8e2f-1a0b9c8d7e6f";
+    await bot.deleteMessage({
+      operationId: freshDeleteId,
+      channelId: "U0MEMBER1",
+      timestamp: "6.000",
+    });
+    const callsBeforeReplay = slack.calls.length;
+    for (const replayId of [
+      directDeleteId,
+      freshDeleteId,
+      freshDeleteId.toUpperCase(),
+      spelledDeleteId,
+      spelledDeleteId.toLowerCase(),
+    ]) {
+      const replayed = await bot.deleteMessage({
+        operationId: replayId,
+        channelId: "U0MEMBER1",
+        timestamp:
+          replayId === directDeleteId
+            ? "4.000"
+            : replayId.toLowerCase() === freshDeleteId
+              ? "6.000"
+              : "8.000",
+      });
+      expect(replayed).toMatchObject({
+        channelId: "U0MEMBER1",
+        deleted: true,
+        receipt: { operationId: replayId },
+      });
+      expect(JSON.stringify(replayed)).not.toContain("D_MEMBER");
+    }
+    expect(slack.calls).toHaveLength(callsBeforeReplay);
+    for (const changed of [
+      { channelId: "U0OTHER01", timestamp: "6.000" },
+      { channelId: "U0MEMBER1", timestamp: "7.000" },
+    ]) {
+      await expect(bot.deleteMessage({ operationId: freshDeleteId, ...changed })).rejects.toThrow(
+        "different Slack delete request",
+      );
+    }
+    expect(slack.calls).toHaveLength(callsBeforeReplay);
+    // The ledger names the person as the result too, so a previous-release
+    // server replaying the completed delete never returns the conversation id.
+    const directLedger = await shared!.admin<Array<{ slack_channel_id: string | null }>>`
+      select slack_channel_id from slack_bot_delete_operations
+      where workspace_id = ${workspace.workspaceId}
+        and operation_id in (${directDeleteId}, ${freshDeleteId}, ${spelledDeleteId})`;
+    expect(directLedger.map((row) => row.slack_channel_id)).toEqual([
+      "U0MEMBER1",
+      "U0MEMBER1",
+      "U0MEMBER1",
+    ]);
 
     const audits = await shared!.admin<
       Array<{ action: string; metadata: Record<string, unknown> }>
@@ -5013,6 +5662,31 @@ describe("Opengeni Slack bot connection", () => {
         claimHolderId: crypto.randomUUID(),
       }),
     ).toMatchObject({ kind: "in_progress" });
+    // A person's delete matches the row on its request fields, whatever spelling
+    // of the operationId produced the stored digest.
+    expect(
+      await claimSlackBotDeleteOperation(client.db, {
+        ...baseClaim,
+        requestDigest: "c".repeat(64),
+        claimHolderId: crypto.randomUUID(),
+      }),
+    ).toEqual({ kind: "conflict" });
+    expect(
+      await claimSlackBotDeleteOperation(client.db, {
+        ...baseClaim,
+        requestDigest: "c".repeat(64),
+        matchRequestFields: true,
+        claimHolderId: crypto.randomUUID(),
+      }),
+    ).toMatchObject({ kind: "in_progress" });
+    expect(
+      await claimSlackBotDeleteOperation(client.db, {
+        ...baseClaim,
+        messageTimestamp: "8.000",
+        matchRequestFields: true,
+        claimHolderId: crypto.randomUUID(),
+      }),
+    ).toEqual({ kind: "conflict" });
     expect(
       await claimSlackBotDeleteOperation(client.db, {
         ...baseClaim,

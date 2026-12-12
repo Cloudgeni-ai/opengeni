@@ -6,6 +6,7 @@ import { createRoot as createReactRoot } from "react-dom/client";
 import { AppContext, type AppContextValue } from "../../app-context";
 import { AppHostProvider, type AppHost } from "../../lib/app-host";
 import { useMemoryNavigation } from "../../embed/memory-navigation";
+import { SessionUiFeaturesProvider } from "../../lib/session-ui-features";
 import type { Session } from "../../types";
 
 import { SessionHeader } from "./session-header";
@@ -21,11 +22,19 @@ const appContext = new Proxy({} as AppContextValue, {
   },
 });
 
-function createRoot(container: Element) {
+// Most of these tests cover the full header embeds keep (`workbench` off);
+// the calm workbench header has its own tests at the end.
+function createRoot(container: Element, options?: { calm?: boolean }) {
   const root = createReactRoot(container);
   return {
     render: (node: ReactNode) =>
-      root.render(<AppContext.Provider value={appContext}>{node}</AppContext.Provider>),
+      root.render(
+        <AppContext.Provider value={appContext}>
+          <SessionUiFeaturesProvider preset="app" features={{ workbench: options?.calm ?? false }}>
+            {node}
+          </SessionUiFeaturesProvider>
+        </AppContext.Provider>,
+      ),
     unmount: () => root.unmount(),
   };
 }
@@ -597,6 +606,18 @@ function MemoryHost({ children }: { children: ReactNode }) {
   return <AppHostProvider host={{ navigation } as unknown as AppHost}>{children}</AppHostProvider>;
 }
 
+// An agent that can't be read (deleted, or out of reach).
+const failedAgentContext = {
+  accessContext: { subjectId: "user-me" },
+  client: { getAgent: async () => Promise.reject(new Error("Agent not found")) },
+} as unknown as AppContextValue;
+
+// An agent whose read never finishes.
+const pendingAgentContext = {
+  accessContext: { subjectId: "user-me" },
+  client: { getAgent: () => new Promise(() => undefined) },
+} as unknown as AppContextValue;
+
 const agentReads: string[] = [];
 const agentContext = {
   accessContext: { subjectId: "user-me" },
@@ -666,4 +687,373 @@ test("a chat with an agent names it beside its title, says where it started, and
     await act(async () => root.unmount());
     container.remove();
   }
+});
+
+describe("the calm workbench header", () => {
+  const render = (value: Session, status: Session["status"], connection = "live" as const) => (
+    <SessionHeader
+      session={value}
+      ancestors={[]}
+      connectionState={connection}
+      status={status}
+      keyAuthRequired={false}
+      onForgetAccessKey={() => undefined}
+      inspectorOpen={false}
+      onToggleInspector={() => undefined}
+      onRename={async () => null}
+      onPin={async () => null}
+      accessSlot={<span data-testid="session-access-slot">Private</span>}
+    />
+  );
+
+  test("shows no status, dot or connection state, whatever the chat is doing", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      const paused = {
+        ...session,
+        effectiveControl: { ...session.effectiveControl, state: "paused", directState: "paused" },
+      } as Session;
+      const waiting = {
+        ...session,
+        inputWait: { deadlineAt: "2026-09-25T12:00:00.000Z", reason: "Waiting for CI" },
+      } as Session;
+      for (const [value, status] of [
+        [session, "running"],
+        [session, "idle"],
+        [session, "failed"],
+        [session, "requires_action"],
+        [session, "waiting_capacity"],
+        [paused, "idle"],
+        [waiting, "idle"],
+      ] as const) {
+        await act(async () => root.render(render(value, status)));
+        const header = container.querySelector("header");
+        expect(header).not.toBeNull();
+        expect(container.querySelector("[data-compact-session-status]")).toBeNull();
+        expect(container.querySelector("[data-session-wait-badge]")).toBeNull();
+        expect(container.querySelector("[data-session-waiting-on]")).toBeNull();
+        for (const word of ["Done", "Working", "Waiting", "Paused", "Failed", "Connection"]) {
+          expect(header?.textContent).not.toContain(word);
+        }
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("a credits chat: who can see it beside the title, no model in the bar or …; Share, the panel and More on the right", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      // A model on Opengeni credits (the shared fixture is a Codex subscription chat).
+      const credits = { ...session, model: "anthropic/claude-opus-5-5" } as Session;
+      await act(async () => root.render(render(credits, "idle")));
+      const row = container.querySelector("[data-session-title-row]");
+      // Who can see it sits right after the title.
+      const access = row?.querySelector('[data-testid="session-access-slot"]');
+      expect(access).not.toBeNull();
+      expect(
+        row!.querySelector('button[title$="· click to rename"]')!.compareDocumentPosition(access!) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      // The composer names a credits chat's model; the header doesn't repeat it.
+      const header = container.querySelector("header")!;
+      expect(header.querySelector("[data-session-header-model]")).toBeNull();
+      expect(header.querySelector("[data-session-header-account]")).toBeNull();
+      expect(header.textContent).not.toContain("High");
+      expect(container.querySelector("[data-session-share-trigger]")).not.toBeNull();
+      expect(container.querySelector('[aria-label="Open workspace"]')).not.toBeNull();
+      expect(container.querySelector('[aria-label="More session actions"]')).not.toBeNull();
+      expect(container.querySelector("[data-conversation-find-trigger]")).toBeNull();
+      // "…" holding actions only is checked in session-header-copy.test.tsx.
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("a phone-narrow row keeps the panel button: the title gives way, nothing moves into …", async () => {
+    // Every box measures 100px in a 200px row, so the title has less than its
+    // readable width and the header would move parts into "…". The calm header
+    // keeps the panel button and who can see the chat in the row.
+    const proto = HTMLElement.prototype;
+    const overrides: Record<string, PropertyDescriptor> = {
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 0, 100, 24) },
+      scrollWidth: { configurable: true, get: () => 500 },
+      clientWidth: { configurable: true, get: () => 200 },
+    };
+    // Whatever HTMLElement.prototype had of its own comes back afterwards.
+    const saved = Object.keys(overrides).map(
+      (key) => [key, Object.getOwnPropertyDescriptor(proto, key)] as const,
+    );
+    for (const [key, descriptor] of Object.entries(overrides)) {
+      Object.defineProperty(proto, key, descriptor);
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      await act(async () => root.render(render(session, "idle")));
+      expect(container.querySelector('header button[aria-label="Open workspace"]')).not.toBeNull();
+      const row = container.querySelector("[data-session-title-row]");
+      expect(row?.querySelector('[data-testid="session-access-slot"]')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(proto, key, descriptor);
+        else delete (proto as unknown as Record<string, unknown>)[key];
+      }
+    }
+    for (const [key, descriptor] of saved) {
+      expect(Object.getOwnPropertyDescriptor(proto, key)).toEqual(descriptor);
+    }
+  });
+
+  test("a chat with an agent shows the agent beside the title, and no model", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createReactRoot(container);
+    const agentId = "22222222-2222-4222-8222-222222222222";
+    try {
+      await act(async () =>
+        root.render(
+          <MemoryHost>
+            <AppContext.Provider value={agentContext}>
+              <SessionUiFeaturesProvider preset="app" features={{ workbench: true }}>
+                <SessionHeader
+                  session={{ ...session, agentId } as Session}
+                  ancestors={[]}
+                  connectionState="live"
+                  status="idle"
+                  keyAuthRequired={false}
+                  onForgetAccessKey={() => undefined}
+                  inspectorOpen={false}
+                  onRename={async () => null}
+                  onPin={async () => null}
+                  accessSlot={<span data-testid="session-access-slot">Workspace</span>}
+                />
+              </SessionUiFeaturesProvider>
+            </AppContext.Provider>
+          </MemoryHost>,
+        ),
+      );
+      const row = container.querySelector("[data-session-title-row]");
+      expect(row?.querySelector("[data-session-agent]")?.textContent).toBe("Data desk");
+      expect(row?.querySelector('[data-testid="session-access-slot"]')).not.toBeNull();
+      expect(container.querySelector("[data-session-header-model]")).toBeNull();
+      // Quiet like who can see it: no fill, and its name still says where it goes when narrow.
+      const link = row!.querySelector("[data-session-agent]")!.closest("a");
+      expect(link?.className).not.toContain("bg-surface-2");
+      expect(link?.getAttribute("aria-label")).toBe("Open Data desk");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("a subscription chat shows its account and model at the top right, never beside the title or in …", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      await act(async () =>
+        root.render(
+          <SessionHeader
+            session={{ ...session, model: "organization-claude-subscription/claude-opus-5-5" }}
+            ancestors={[]}
+            connectionState="live"
+            status="idle"
+            keyAuthRequired={false}
+            onForgetAccessKey={() => undefined}
+            inspectorOpen={false}
+            onToggleInspector={() => undefined}
+            onRename={async () => null}
+            onPin={async () => null}
+            billingClass="claude_subscription"
+            accountSlot={<button type="button" data-testid="account-control" />}
+          />,
+        ),
+      );
+      const account = container.querySelector("[data-session-header-account]");
+      expect(account).not.toBeNull();
+      // The account control opens what is left on each subscription account.
+      expect(account!.querySelector('[data-testid="account-control"]')).not.toBeNull();
+      expect(account!.textContent).toContain("Opus 5.5");
+      // On the action side, before Share, the panel and More; not beside the title.
+      expect(account!.closest("[data-session-title-row]")).toBeNull();
+      expect(
+        account!.compareDocumentPosition(
+          container.querySelector('[aria-label="Open workspace"]')!,
+        ) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      // Visible at every width: a phone keeps the account control; the words
+      // show where the header itself has room.
+      expect(account!.className).not.toContain("hidden");
+      expect(
+        account!.querySelector(String.raw`.\@min-\[40rem\]\/titlebar\:block`)?.textContent,
+      ).toContain("Opus 5.5");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("a Claude subscription chat without a catalog row still shows its account control", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      for (const model of ["claude/claude-opus-5-5", "codex/gpt-5.6-sol"]) {
+        await act(async () =>
+          root.render(
+            <SessionHeader
+              session={{ ...session, model }}
+              ancestors={[]}
+              connectionState="live"
+              status="idle"
+              keyAuthRequired={false}
+              onForgetAccessKey={() => undefined}
+              inspectorOpen={false}
+              onToggleInspector={() => undefined}
+              onRename={async () => null}
+              onPin={async () => null}
+              accountSlot={<button type="button" data-testid="account-control" />}
+            />,
+          ),
+        );
+        expect(
+          container.querySelector('[data-session-header-account] [data-testid="account-control"]'),
+        ).not.toBeNull();
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("an agent already read names itself from a header's first paint, with no placeholder", async () => {
+    const agentId = "44444444-4444-4444-8444-444444444444";
+    const header = (
+      <MemoryHost>
+        <AppContext.Provider value={agentContext}>
+          <SessionUiFeaturesProvider preset="app" features={{ workbench: true }}>
+            <SessionHeader
+              session={{ ...session, agentId } as Session}
+              ancestors={[]}
+              connectionState="live"
+              status="idle"
+              keyAuthRequired={false}
+              onForgetAccessKey={() => undefined}
+              inspectorOpen={false}
+              onRename={async () => null}
+              onPin={async () => null}
+            />
+          </SessionUiFeaturesProvider>
+        </AppContext.Provider>
+      </MemoryHost>
+    );
+    const first = document.createElement("div");
+    const second = document.createElement("div");
+    document.body.append(first, second);
+    const firstRoot = createReactRoot(first);
+    const secondRoot = createReactRoot(second);
+    try {
+      await act(async () => firstRoot.render(header));
+      expect(first.querySelector("[data-session-agent]")?.textContent).toBe("Data desk");
+      // Another chat with the same agent opens: its first commit, before any read settles.
+      act(() => secondRoot.render(header));
+      expect(second.querySelector("[data-session-agent-loading]")).toBeNull();
+      expect(second.querySelector("[data-session-agent]")?.textContent).toBe("Data desk");
+    } finally {
+      await act(async () => {
+        firstRoot.unmount();
+        secondRoot.unmount();
+      });
+      first.remove();
+      second.remove();
+    }
+  });
+
+  test("an agent chat whose agent can't be read says so and never offers the model", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createReactRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <MemoryHost>
+            <AppContext.Provider value={failedAgentContext}>
+              <SessionUiFeaturesProvider preset="app" features={{ workbench: true }}>
+                <SessionHeader
+                  session={
+                    { ...session, agentId: "55555555-5555-4555-8555-555555555555" } as Session
+                  }
+                  ancestors={[]}
+                  connectionState="live"
+                  status="idle"
+                  keyAuthRequired={false}
+                  onForgetAccessKey={() => undefined}
+                  inspectorOpen={false}
+                  onRename={async () => null}
+                  onPin={async () => null}
+                />
+              </SessionUiFeaturesProvider>
+            </AppContext.Provider>
+          </MemoryHost>,
+        ),
+      );
+      const row = container.querySelector("[data-session-title-row]");
+      const mark = row?.querySelector("[data-session-agent-unavailable]");
+      expect(mark?.getAttribute("role")).toBe("img");
+      expect(mark?.getAttribute("aria-label")).toBe("Agent unavailable");
+      expect(container.querySelector("[data-session-agent-loading]")).toBeNull();
+      expect(container.querySelector("[data-session-header-model]")).toBeNull();
+      expect(container.querySelector("[data-session-choose-model]")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("an agent chat holds the agent's place while it loads, never showing the model first", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createReactRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <MemoryHost>
+            <AppContext.Provider value={pendingAgentContext}>
+              <SessionUiFeaturesProvider preset="app" features={{ workbench: true }}>
+                <SessionHeader
+                  session={
+                    { ...session, agentId: "33333333-3333-4333-8333-333333333333" } as Session
+                  }
+                  ancestors={[]}
+                  connectionState="live"
+                  status="idle"
+                  keyAuthRequired={false}
+                  onForgetAccessKey={() => undefined}
+                  inspectorOpen={false}
+                  onRename={async () => null}
+                  onPin={async () => null}
+                />
+              </SessionUiFeaturesProvider>
+            </AppContext.Provider>
+          </MemoryHost>,
+        ),
+      );
+      const row = container.querySelector("[data-session-title-row]");
+      expect(row?.querySelector("[data-session-agent-loading]")).not.toBeNull();
+      expect(container.querySelector("[data-session-header-model]")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 });

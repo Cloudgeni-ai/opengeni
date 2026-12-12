@@ -1,0 +1,1768 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { InsightsCallsQuery, InsightsUsageQuery } from "@opengeni/contracts/insights-usage";
+import {
+  acquireRestrictedRuntimeTestDatabase,
+  type RestrictedRuntimeTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import postgres from "postgres";
+import {
+  appendSessionEvents,
+  backfillModelCallFactsFromSessionEvents,
+  createDb,
+  createChannel,
+  createScheduledTask,
+  createSession,
+  createWorkspace,
+  ensureManagedAccessForUser,
+  getOrganizationPrivateSessionSettings,
+  insightsUsageChargeRollupMaintenanceAvailable,
+  maintainInsightsUsageChargeRollups,
+  readInsightsCalls,
+  readInsightsUsage,
+  reconcileModelCallFacts,
+  transitionSessionVisibility,
+  updateOrganizationPrivateSessionSettings,
+  withSessionRlsActorContext,
+} from "../src";
+
+// Spend's charged amounts for complete hours come from hourly charge rollups
+// (1972). Writers only append to two queues (debits, and call keys whose call
+// changed); the worker folds them into the rollups and backfills scopes that
+// are not ready. These pin that the rollups plus the unfolded queue rows
+// always equal the debits' hourly groups, in one snapshot, through every
+// write, move, deletion, batched fold, concurrent writer and backfill step;
+// that the rollups alone equal them once folded; that no writer waits for
+// another writer or for the fold; that Spend reads the same amounts whether a
+// scope is ready, not ready, partly backfilled or not folded yet; and that
+// recent calls filtered on call columns list exactly the calls the filter
+// accepts (1973).
+//
+// The strictest posture (docs/deployment.md's non-superuser owner without
+// BYPASSRLS, dedicated schema): the maintenance definer, the triggers and the
+// readers run as that owner.
+
+const NIL = "00000000-0000-0000-0000-000000000000";
+const MAINTAIN = "opengeni_private.maintain_insights_usage_charge_rollups_v1(integer, boolean)";
+
+/** Seeded 32-bit LCG; `Math.imul` keeps it exact and the high bits are the random ones. */
+const lcg = (seed: number) => (n: number) => {
+  seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+  return (seed >>> 16) % n;
+};
+
+let shared: RestrictedRuntimeTestDatabase;
+let client: ReturnType<typeof createDb>;
+let owner: postgres.Sql;
+beforeAll(async () => {
+  const acquired = await acquireRestrictedRuntimeTestDatabase(
+    "insights-usage-charge-rollups",
+    "charge_rollups_data",
+  );
+  if (!acquired) throw new Error("PostgreSQL restricted-runtime fixture unavailable");
+  shared = acquired;
+  client = createDb(shared.appUrl, { max: 4, searchPath: shared.schema });
+  owner = postgres(shared.ownerUrl, {
+    max: 4,
+    connection: { search_path: shared.schema },
+    onnotice: () => {},
+  });
+}, 600_000);
+afterAll(async () => {
+  await owner?.end();
+  await client?.close();
+  await shared?.release();
+}, 60_000);
+
+/**
+ * One round of the worker's maintenance, run as the owner: a fold pass, then
+ * a backfill step, each its own transaction.
+ */
+async function maintainOnce(maxRows = 5_000, sql: postgres.Sql = owner): Promise<number> {
+  const [fold] = await sql<{ units: number }[]>`
+    select opengeni_private.maintain_insights_usage_charge_rollups_v1(${maxRows}::integer, false) as units`;
+  const [step] = await sql<{ units: number }[]>`
+    select opengeni_private.maintain_insights_usage_charge_rollups_v1(${maxRows}::integer, true) as units`;
+  return fold!.units + step!.units;
+}
+
+/** Fold every queue and finish every backfill. */
+async function maintain(maxRows = 5_000): Promise<void> {
+  for (let calls = 0; calls < 10_000; calls++) {
+    if ((await maintainOnce(maxRows)) === 0) return;
+  }
+  throw new Error("charge rollup maintenance did not finish");
+}
+
+/**
+ * The rows by which one scope's rollups plus its unfolded queue rows differ
+ * from its debits' hourly groups, all read in one statement (one snapshot);
+ * empty when exact. With folded, the rollups alone.
+ */
+async function rollupDifference(accountId: string, scope: string | null, folded = false) {
+  return [
+    ...(await shared.admin`
+    with raw as (
+      select hour, session_id, provider, model, scheduled_task_id, charged_micros, debits
+      from opengeni_insights_internal.insights_usage_charge_scan(${accountId}::uuid, ${scope}::uuid,
+        '2000-01-01', '2100-01-01')
+    ), combined as (
+      select hour, session_id, provider, model, scheduled_task_id, sum(charged_micros)::bigint as charged_micros,
+        sum(debits)::bigint as debits
+      from (
+        select hour, session_id, provider, model, scheduled_task_id, charged_micros, debits
+        from opengeni_private.insights_usage_charge_rollups
+        where account_id = ${accountId}::uuid and workspace_id is not distinct from ${scope}::uuid
+        union all
+        select * from opengeni_insights_internal.insights_usage_charge_unfolded(${accountId}::uuid,
+          coalesce(${scope}::uuid, ${NIL}::uuid), 9223372036854775807, 9223372036854775807, '-infinity', 'infinity')
+        where not ${folded}::boolean
+      ) x
+      group by 1, 2, 3, 4, 5 having sum(charged_micros) <> 0 or sum(debits) <> 0
+    )
+    select 'missing' as side, * from (select * from raw except all select * from combined) m
+    union all
+    select 'extra', * from (select * from combined except all select * from raw) e
+    order by 2, 3, 4, 5, 6, 1`),
+  ];
+}
+
+/** Queue rows of one account not folded yet. */
+async function queued(accountId: string): Promise<number> {
+  const [row] = await shared.admin<{ n: number }[]>`
+    select (select count(*)::int from opengeni_private.insights_usage_charge_pending
+        where account_id = ${accountId}::uuid)
+      + (select count(*)::int from opengeni_private.insights_usage_charge_call_changes
+        where account_id = ${accountId}::uuid)
+      + (select count(*)::int from opengeni_private.insights_usage_call_deltas
+        where account_id = ${accountId}::uuid)
+      + (select count(*)::int from opengeni_private.insights_usage_attr_changes
+        where account_id = ${accountId}::uuid) as n`;
+  return row!.n;
+}
+
+/**
+ * The rows by which one folded scope's day rollups (1977) differ from its
+ * hourly call rollups plus charge rollups summed per UTC day under each
+ * chat's recorded attribute set, plus every chat whose recorded set is not
+ * its current one; empty when exact.
+ */
+async function dayDifference(accountId: string, scope: string | null) {
+  return [
+    ...(await shared.admin`
+    with absent as (
+      select opengeni_insights_internal.insights_usage_dim_key(row(null, null, false, null, null, null, false, null,
+        false, null, null, null, false, null, null, null, false)::opengeni_private.insights_usage_chat_attrs) as key
+    ), source as (
+      select c.hour, c.session_id, c.provider, c.model, c.payer, c.scheduled_task_id, c.calls, c."uncachedInput",
+        c.output, c."listMicros", c."pricedCalls", 0::bigint as charged_micros, 0::bigint as debits
+      from opengeni_private.insights_usage_hourly_rollups c
+      where c.account_id = ${accountId}::uuid and c.workspace_id = ${scope}::uuid
+      union all
+      select d.hour, d.session_id, d.provider, d.model, 'opengeni_credits', d.scheduled_task_id, 0, 0, 0, 0, 0,
+        d.charged_micros, d.debits
+      from opengeni_private.insights_usage_charge_rollups d
+      where d.account_id = ${accountId}::uuid and d.workspace_id is not distinct from ${scope}::uuid
+    ), expected as (
+      select date_trunc('day', s.hour at time zone 'UTC') at time zone 'UTC' as day,
+        case when ${scope}::uuid is null then null else coalesce(k.attrs_key, (select key from absent)) end as attrs,
+        s.provider, s.model, s.payer, s.scheduled_task_id, sum(s.calls)::bigint as calls,
+        sum(s."uncachedInput")::bigint as uncached, sum(s.output)::bigint as output,
+        sum(s."listMicros")::bigint as list, sum(s."pricedCalls")::bigint as priced,
+        sum(s.charged_micros)::bigint as charged, sum(s.debits)::bigint as debits
+      from source s
+      left join opengeni_private.insights_usage_chat_dims cd on cd.account_id = ${accountId}::uuid
+        and cd.workspace_id = ${scope}::uuid and cd.session_id = s.session_id
+      left join opengeni_private.insights_usage_dims k on k.id = cd.dim_id
+      group by 1, 2, 3, 4, 5, 6
+      having sum(s.calls) <> 0 or sum(s.debits) <> 0
+    ), actual as (
+      select r.day, k.attrs_key as attrs, r.provider, r.model, r.payer, r.scheduled_task_id, r.calls,
+        r."uncachedInput", r.output, r."listMicros", r."pricedCalls", r.charged_micros, r.debits
+      from opengeni_private.insights_usage_day_rollups r
+      left join opengeni_private.insights_usage_dims k on k.id = r.dim_id
+      where r.account_id = ${accountId}::uuid and r.workspace_id is not distinct from ${scope}::uuid
+    ), stale as (
+      select cd.session_id, k.attrs_key as recorded,
+        (select opengeni_insights_internal.insights_usage_dim_key(t)
+          from opengeni_insights_internal.insights_usage_chat_attrs_of(cd.account_id, cd.workspace_id,
+            array[cd.session_id]) t) as current
+      from opengeni_private.insights_usage_chat_dims cd
+      join opengeni_private.insights_usage_dims k on k.id = cd.dim_id
+      where cd.account_id = ${accountId}::uuid and cd.workspace_id = ${scope}::uuid
+    )
+    select 'missing' as side, to_jsonb(m) as row from (select * from expected except all select * from actual) m
+    union all
+    select 'extra', to_jsonb(e) from (select * from actual except all select * from expected) e
+    union all
+    select 'stale', to_jsonb(s) from stale s where s.recorded is distinct from s.current
+    order by 1, 2`),
+  ];
+}
+
+/**
+ * Empties one account's charge rollups as before the charge triggers, taking
+ * their amounts out of the day rollups (1977) the way a fold would, so the
+ * day rollups stay exact while the charge backfill refills them.
+ */
+async function forgetChargeRollups(accountId: string) {
+  const scopes = await shared.admin<{ workspace_id: string | null }[]>`
+    select distinct workspace_id from opengeni_private.insights_usage_charge_rollups
+    where account_id = ${accountId}::uuid`;
+  for (const { workspace_id: scope } of scopes) {
+    await owner`select opengeni_insights_internal.insights_usage_day_charges(array(
+      select row(d.account_id, d.workspace_id, d.hour, d.session_id, d.provider, d.model, d.scheduled_task_id,
+        -d.charged_micros, -d.debits)::opengeni_private.insights_usage_charge_rollups
+      from opengeni_private.insights_usage_charge_rollups d
+      where d.account_id = ${accountId}::uuid and d.workspace_id is not distinct from ${scope}::uuid))`;
+  }
+  await shared.admin`delete from opengeni_private.insights_usage_charge_rollups
+    where account_id = ${accountId}::uuid`;
+}
+
+/**
+ * Each scope's rollups plus its unfolded queue equal its debits; after a
+ * full fold (unless fold is false), the rollups alone do, nothing is
+ * queued, and each ready scope's day rollups equal its call and charge
+ * rollups per day and chat attribute set (1977).
+ */
+async function expectRollupsExact(
+  accountId: string,
+  scopes: Array<string | null>,
+  options: { fold?: boolean } = {},
+) {
+  for (const scope of scopes) {
+    expect({ scope, rows: await rollupDifference(accountId, scope) }).toEqual({ scope, rows: [] });
+  }
+  if (options.fold === false) return;
+  await maintain();
+  expect(await queued(accountId)).toBe(0);
+  for (const scope of scopes) {
+    expect({ scope, rows: await rollupDifference(accountId, scope, true) }).toEqual({
+      scope,
+      rows: [],
+    });
+    const [day] = await shared.admin<{ ready: boolean }[]>`
+      select ready from opengeni_private.insights_usage_day_rollup_scopes
+      where account_id = ${accountId}::uuid and workspace_id is not distinct from ${scope}::uuid`;
+    // A scope without usage has no day scope row and reads per chat.
+    expect({ scope, ready: day?.ready ?? true }).toEqual({ scope, ready: true });
+    expect({ scope, rows: await dayDifference(accountId, scope) }).toEqual({ scope, rows: [] });
+  }
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+type Grant = { accountId: string; workspaceId: string; subjectId: string };
+
+/** A workspace whose owner can make chats private. */
+async function workspace(): Promise<Grant> {
+  const suffix = crypto.randomUUID();
+  const userId = `charge-rollups-${suffix}`;
+  const subjectId = `user:${userId}`;
+  const access = await ensureManagedAccessForUser(client.db, {
+    userId,
+    email: `${userId}@example.test`,
+    name: "Charge rollups owner",
+  });
+  const grant = access.workspaceGrants[0]!;
+  const accountId = grant.accountId;
+  await shared.admin`
+    insert into session_tenancy_activations (
+      account_id, activation_version, inventory_digest, parity_digest, activated_by
+    ) values (${accountId}, 1, ${"0".repeat(64)}, ${"1".repeat(64)}, 'database-test')
+    on conflict (account_id) do nothing`;
+  const settings = await getOrganizationPrivateSessionSettings(client.db, {
+    organizationId: accountId,
+    actorSubjectId: subjectId,
+  });
+  await updateOrganizationPrivateSessionSettings(client.db, {
+    organizationId: accountId,
+    actorSubjectId: subjectId,
+    enabled: true,
+    expectedVersion: settings.version,
+    operationId: crypto.randomUUID(),
+  });
+  return { accountId, workspaceId: grant.workspaceId!, subjectId };
+}
+
+async function chat(grant: Grant, options: { parentSessionId?: string; private?: boolean } = {}) {
+  const session = await withSessionRlsActorContext({ subjectId: grant.subjectId }, () =>
+    createSession(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      initialMessage: "Run",
+      resources: [],
+      metadata: {},
+      model: "m",
+      reasoningEffort: "low",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      parentSessionId: options.parentSessionId ?? null,
+      createdBy: { kind: "subject", subjectId: grant.subjectId },
+      createdByContext: {},
+    }),
+  );
+  if (options.private) {
+    await transitionSessionVisibility(client.db, {
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      actorSubjectId: grant.subjectId,
+      targetVisibility: "user_private",
+      expectedAuthorityEpoch: 1,
+      operationKey: `charge-rollups-private-${session.id}`,
+    });
+  }
+  return session.id;
+}
+
+async function schedule(grant: Grant, targetSessionId: string) {
+  const task = await createScheduledTask(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    name: "Charge rollups schedule",
+    status: "active",
+    schedule: { type: "manual" },
+    temporalScheduleId: `charge-rollups-${crypto.randomUUID()}`,
+    runMode: "existing_session",
+    overlapPolicy: "allow_concurrent",
+    agentConfig: { prompt: "Check", resources: [], tools: [], metadata: {} },
+    createdBy: { kind: "service", subjectId: "scheduler" },
+    targetSessionId,
+    metadata: {},
+  });
+  return task.id;
+}
+
+type Call = {
+  id: string;
+  turnId: string;
+  sourceKey: string;
+  sessionId: string;
+  provider: string;
+  model: string;
+  billing: "opengeni_credits" | "external";
+  scheduleId: string | null;
+  siteId: string | null;
+  at: Date;
+};
+
+/** A model call, recorded like the worker records one (triggers on). */
+async function call(
+  grant: Grant,
+  input: Partial<Omit<Call, "id" | "turnId" | "sourceKey">> & { sessionId: string; at: Date },
+  known?: { turnId: string; sourceKey: string },
+): Promise<Call> {
+  const turnId = known?.turnId ?? crypto.randomUUID();
+  const sourceKey = known?.sourceKey ?? `response:${crypto.randomUUID()}`;
+  const value = {
+    provider: "openai",
+    model: "m-a",
+    billing: "opengeni_credits" as const,
+    scheduleId: null,
+    siteId: null,
+    ...input,
+  };
+  const [row] = await shared.admin<{ id: string }[]>`
+    insert into model_call_facts (account_id, workspace_id, session_id, turn_id, source_key, provider,
+      provider_api, model, billing_path, priced_cost_micros, input_tokens, output_tokens, occurred_at,
+      scheduled_task_id, site_id)
+    values (${grant.accountId}, ${grant.workspaceId}, ${value.sessionId}, ${turnId}, ${sourceKey},
+      ${value.provider}, 'responses', ${value.model}, ${value.billing}, 1, 10, 5, ${value.at},
+      ${value.scheduleId}, ${value.siteId})
+    returning id`;
+  return { ...value, id: row!.id, turnId, sourceKey };
+}
+
+/** A charge, written like the turn worker settles one (triggers on). */
+async function debit(
+  grant: Grant,
+  input: {
+    of?: { turnId: string; sourceKey: string };
+    at: Date;
+    micros: number;
+    sessionId?: string;
+    workspaceId?: string | null;
+    type?: string;
+    sourceType?: string;
+  },
+) {
+  const [row] = await shared.admin<{ id: string }[]>`
+    insert into credit_ledger_entries (account_id, workspace_id, type, amount_micros, source_type,
+      source_id, idempotency_key, occurred_at, metadata)
+    values (${grant.accountId}, ${input.workspaceId === undefined ? grant.workspaceId : input.workspaceId},
+      ${input.type ?? "model_usage_debit"}, ${-input.micros}, ${input.sourceType ?? "model_response"},
+      ${input.of ? `${input.of.turnId}:${input.of.sourceKey}` : `not-a-call-${crypto.randomUUID()}`},
+      ${`charge-rollups-${crypto.randomUUID()}`}, ${input.at},
+      ${shared.admin.json(input.sessionId ? { sessionId: input.sessionId } : {})})
+    returning id`;
+  return row!.id;
+}
+
+test("charge rollups plus the queues equal the debits through every write, move and deletion", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const scopes = [workspaceId, null];
+  const first = await chat(grant);
+  const second = await chat(grant);
+  const task = await schedule(grant, first);
+  const base = new Date(Math.floor((Date.now() - 3 * DAY) / HOUR) * HOUR + 10 * MINUTE);
+  const later = new Date(base.getTime() + 2 * HOUR);
+
+  // A call, then its charge; a second charge of it in a later hour.
+  const charged = await call(grant, { sessionId: first, at: base, scheduleId: task });
+  await debit(grant, { of: charged, at: base, micros: 100, sessionId: first });
+  const repeat = await debit(grant, { of: charged, at: later, micros: 7, sessionId: first });
+  // A charge before its call is recorded: first under its metadata chat, then
+  // moved to the call's identity when the call arrives, folded or not.
+  const early = { turnId: crypto.randomUUID(), sourceKey: `response:${crypto.randomUUID()}` };
+  await debit(grant, { of: early, at: base, micros: 30, sessionId: second });
+  await expectRollupsExact(accountId, scopes);
+  const earlyCall = await call(grant, { sessionId: second, at: base, model: "m-b" }, early);
+  await expectRollupsExact(accountId, scopes, { fold: false });
+  // The same with the turn id written in uppercase, which the raw reader
+  // matches too.
+  const shouted = { turnId: crypto.randomUUID(), sourceKey: `response:${crypto.randomUUID()}` };
+  await debit(grant, {
+    of: { turnId: shouted.turnId.toUpperCase(), sourceKey: shouted.sourceKey },
+    at: later,
+    micros: 40,
+    sessionId: second,
+  });
+  await call(grant, { sessionId: first, at: later, model: "m-c" }, shouted);
+  await expectRollupsExact(accountId, scopes);
+  // A charge naming its chat but no call, one naming neither, one outside any
+  // workspace, and entries that never count.
+  await debit(grant, { at: base, micros: 55, sessionId: second });
+  await debit(grant, { at: later, micros: 66 });
+  await debit(grant, { at: later, micros: 77, sessionId: first, workspaceId: null });
+  await debit(grant, { of: charged, at: base, micros: -9 });
+  await debit(grant, { of: charged, at: base, micros: 11, type: "credit_purchase" });
+  await debit(grant, { of: charged, at: base, micros: 12, sourceType: "site_platform" });
+  // A call paid with the person's own key that was still charged.
+  const ownKey = await call(grant, { sessionId: first, at: later, billing: "external" });
+  await debit(grant, { of: ownKey, at: later, micros: 5 });
+  await expectRollupsExact(accountId, scopes, { fold: false });
+  await expectRollupsExact(accountId, scopes);
+
+  // Many calls and charges in one statement each.
+  await shared.admin`
+    insert into model_call_facts (account_id, workspace_id, session_id, turn_id, source_key, provider,
+      provider_api, model, billing_path, priced_cost_micros, occurred_at, scheduled_task_id)
+    select ${accountId}::uuid, ${workspaceId}::uuid,
+      case when n % 2 = 0 then ${first}::uuid else ${second}::uuid end, md5('bulk' || n || ${accountId})::uuid,
+      'k', 'anthropic', 'messages', 'm-' || (n % 3), 'opengeni_credits', 1,
+      ${base}::timestamptz + n * interval '17 minutes', case when n % 4 = 0 then ${task}::uuid end
+    from generate_series(1, 40) n`;
+  await shared.admin`
+    insert into credit_ledger_entries (account_id, workspace_id, type, amount_micros, source_type,
+      source_id, idempotency_key, occurred_at)
+    select ${accountId}::uuid, ${workspaceId}::uuid, 'model_usage_debit', -n, 'model_response',
+      md5('bulk' || (n % 45) || ${accountId})::uuid::text || ':k', 'bulk-' || n || ${accountId},
+      ${base}::timestamptz + n * interval '13 minutes'
+    from generate_series(1, 60) n`;
+  await expectRollupsExact(accountId, scopes, { fold: false });
+  await expectRollupsExact(accountId, scopes);
+
+  // Calls change identity and key; charges change amount, hour and workspace.
+  await shared.admin`update model_call_facts set model = 'm-moved', scheduled_task_id = null
+    where id = ${charged.id}::uuid`;
+  await shared.admin`update model_call_facts set session_id = ${first}::uuid
+    where account_id = ${accountId}::uuid and source_key = 'k' and model = 'm-1'`;
+  await expectRollupsExact(accountId, scopes, { fold: false });
+  // A call whose key moves to a key that already has a charge: the old key's
+  // charges lose the call, the new key's gain it.
+  const waiting = { turnId: crypto.randomUUID(), sourceKey: `response:${crypto.randomUUID()}` };
+  await debit(grant, { of: waiting, at: later, micros: 19, sessionId: second });
+  await shared.admin`update model_call_facts set turn_id = ${waiting.turnId}::uuid,
+      source_key = ${waiting.sourceKey}, model = 'm-rekeyed'
+    where id = ${ownKey.id}::uuid`;
+  await shared.admin`update credit_ledger_entries set amount_micros = -70, occurred_at = ${base}
+    where id = ${repeat}::uuid`;
+  await shared.admin`update credit_ledger_entries set workspace_id = null
+    where account_id = ${accountId}::uuid and idempotency_key like 'bulk-1%'`;
+  await expectRollupsExact(accountId, scopes, { fold: false });
+  await expectRollupsExact(accountId, scopes);
+
+  // Deleted charges and calls, and a call recorded again after its deletion.
+  await shared.admin`delete from credit_ledger_entries where id = ${repeat}::uuid`;
+  await shared.admin`delete from model_call_facts where id = ${earlyCall.id}::uuid`;
+  await expectRollupsExact(accountId, scopes, { fold: false });
+  await call(grant, { sessionId: first, at: base, model: "m-again" }, early);
+  await shared.admin`delete from model_call_facts
+    where account_id = ${accountId}::uuid and source_key = 'k' and model = 'm-2'`;
+  await expectRollupsExact(accountId, scopes, { fold: false });
+  await expectRollupsExact(accountId, scopes);
+
+  // A deleted workspace: its calls go, its charges move outside any
+  // workspace, and its queue rows are dropped.
+  await debit(grant, { of: charged, at: later, micros: 3, sessionId: first });
+  await shared.admin`delete from workspaces where id = ${workspaceId}::uuid`;
+  await maintain();
+  const [left] = await shared.admin<{ rollups: number; scopes: number; queued: number }[]>`
+    select (select count(*)::int from opengeni_private.insights_usage_charge_rollups
+        where workspace_id = ${workspaceId}::uuid) as rollups,
+      (select count(*)::int from opengeni_private.insights_usage_charge_rollup_scopes
+        where workspace_id = ${workspaceId}::uuid) as scopes,
+      (select count(*)::int from opengeni_private.insights_usage_charge_pending
+        where workspace_key = ${workspaceId}::uuid)
+      + (select count(*)::int from opengeni_private.insights_usage_charge_call_changes
+        where workspace_id = ${workspaceId}::uuid) as queued`;
+  expect(left).toEqual({ rollups: 0, scopes: 0, queued: 0 });
+  await expectRollupsExact(accountId, [null]);
+  const [outside] = await shared.admin<{ debits: string }[]>`
+    select coalesce(sum(debits), 0)::text as debits from opengeni_private.insights_usage_charge_rollups
+    where account_id = ${accountId}::uuid and workspace_id is null`;
+  expect(Number(outside!.debits)).toBeGreaterThan(60);
+
+  // A deleted account leaves nothing behind.
+  await debit(grant, { at: later, micros: 4, workspaceId: null });
+  await shared.admin`delete from session_tenancy_activations where account_id = ${accountId}::uuid`;
+  await shared.admin`delete from managed_accounts where id = ${accountId}::uuid`;
+  await maintain();
+  const [gone] = await shared.admin<{ rows: number }[]>`
+    select (select count(*)::int from opengeni_private.insights_usage_charge_rollups
+        where account_id = ${accountId}::uuid)
+      + (select count(*)::int from opengeni_private.insights_usage_charge_rollup_scopes
+        where account_id = ${accountId}::uuid) as rows`;
+  expect(gone!.rows).toBe(0);
+  expect(await queued(accountId)).toBe(0);
+}, 300_000);
+
+// Folds take a bounded batch of each queue. Whatever the batch boundaries,
+// between any two folds the rollups plus what is still queued equal the
+// debits, and a call change and the charges it moves may land in different
+// batches.
+test("folds in small batches stay exact between every batch", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const chats = [await chat(grant), await chat(grant), await chat(grant)];
+  const task = await schedule(grant, chats[0]!);
+  const base = Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR;
+  const keys = Array.from({ length: 12 }, () => ({
+    turnId: crypto.randomUUID(),
+    sourceKey: `response:${crypto.randomUUID()}`,
+  }));
+  const calls = new Map<number, string>();
+  const debits: string[] = [];
+  const next = lcg(7);
+  for (let op = 0; op < 160; op++) {
+    const k = next(keys.length);
+    const at = new Date(base + next(6) * HOUR + next(50) * MINUTE);
+    const sessionId = chats[next(3)]!;
+    switch (next(6)) {
+      case 0:
+      case 1:
+        debits.push(await debit(grant, { of: keys[k]!, at, micros: 1 + next(500), sessionId }));
+        break;
+      case 2:
+        if (calls.has(k)) {
+          await shared.admin`update model_call_facts set model = ${`m-${next(3)}`},
+              session_id = ${sessionId}::uuid, scheduled_task_id = ${next(2) === 0 ? task : null}
+            where id = ${calls.get(k)!}::uuid`;
+        } else {
+          calls.set(k, (await call(grant, { sessionId, at, model: `m-${next(3)}` }, keys[k])).id);
+        }
+        break;
+      case 3:
+        if (calls.has(k)) {
+          await shared.admin`delete from model_call_facts where id = ${calls.get(k)!}::uuid`;
+          calls.delete(k);
+        }
+        break;
+      case 4:
+        if (debits.length > 0) {
+          const id = debits.splice(next(debits.length), 1)[0]!;
+          if (next(2) === 0) {
+            await shared.admin`delete from credit_ledger_entries where id = ${id}::uuid`;
+          } else {
+            await shared.admin`update credit_ledger_entries set occurred_at = ${at},
+                amount_micros = ${-1 - next(90)}, source_id = ${`${keys[k]!.turnId}:${keys[k]!.sourceKey}`}
+              where id = ${id}::uuid`;
+            debits.push(id);
+          }
+        }
+        break;
+      default:
+        await maintainOnce(1 + next(3));
+    }
+    if (op % 8 === 7) {
+      expect({ op, rows: await rollupDifference(accountId, workspaceId) }).toEqual({
+        op,
+        rows: [],
+      });
+    }
+  }
+  await expectRollupsExact(accountId, [workspaceId, null]);
+}, 300_000);
+
+// Many writers at once in one workspace and across workspaces (debits,
+// calls, call changes and deletions, some rolled back), with several workers
+// folding concurrently: the rollups plus the queues stay exact in every
+// snapshot, and exact alone once folded.
+test("concurrent writers and folds keep the totals exact", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const second = await createWorkspace(client.db, {
+    accountId,
+    name: `Charge rollups concurrent ${crypto.randomUUID()}`,
+  });
+  const chats = [await chat(grant), await chat(grant)];
+  const base = Math.floor((Date.now() - DAY) / HOUR) * HOUR;
+  const keys = Array.from({ length: 24 }, (_, n) => ({
+    turnId: crypto.randomUUID(),
+    sourceKey: `response:${n}`,
+    workspaceId: n % 4 === 0 ? second.id : workspaceId,
+  }));
+  const writers = postgres(shared.adminUrl, {
+    max: 12,
+    // Main's account credit and workspace allowance locks deadlock these
+    // random transactions often; detect it quickly instead of after 1 s.
+    connection: { search_path: shared.schema, deadlock_timeout: "50ms" },
+    onnotice: () => {},
+  });
+  const run = { stop: false };
+  let folds = 0;
+  let committed = 0;
+  const folding = Array.from({ length: 3 }, async () => {
+    while (!run.stop) {
+      folds += await maintainOnce(7);
+      await Bun.sleep(5);
+    }
+  });
+  const checks: unknown[][] = [];
+  const checking = (async () => {
+    while (!run.stop) {
+      checks.push(await rollupDifference(accountId, workspaceId));
+      await Bun.sleep(25);
+    }
+  })();
+  try {
+    await Promise.all(
+      Array.from({ length: 12 }, async (_, writer) => {
+        const next = lcg(writer + 1);
+        for (let op = 0; op < 60; op++) {
+          const key = keys[next(keys.length)]!;
+          const at = new Date(base + next(4) * HOUR + next(59) * MINUTE);
+          const sessionId = chats[next(2)]!;
+          const rollback = next(8) === 0;
+          await writers
+            .begin(async (tx) => {
+              for (let step = 0; step < 1 + next(3); step++) {
+                switch (next(4)) {
+                  case 0:
+                  case 1:
+                    await tx`insert into credit_ledger_entries (account_id, workspace_id, type, amount_micros,
+                        source_type, source_id, idempotency_key, occurred_at, metadata)
+                      values (${accountId}::uuid, ${key.workspaceId}::uuid, 'model_usage_debit', ${-1 - next(100)},
+                        'model_response', ${`${key.turnId}:${key.sourceKey}`},
+                        ${`charge-rollups-${crypto.randomUUID()}`}, ${at}, ${tx.json({ sessionId })})`;
+                    break;
+                  case 2:
+                    await tx`insert into model_call_facts (account_id, workspace_id, session_id, turn_id,
+                        source_key, provider, provider_api, model, billing_path, priced_cost_micros, occurred_at)
+                      values (${accountId}::uuid, ${key.workspaceId}::uuid, ${sessionId}::uuid, ${key.turnId}::uuid,
+                        ${key.sourceKey}, 'openai', 'responses', ${`m-${next(3)}`}, 'opengeni_credits', 1, ${at})
+                      on conflict (workspace_id, turn_id, source_key) do update set model = excluded.model,
+                        session_id = excluded.session_id`;
+                    break;
+                  default:
+                    if (next(2) === 0) {
+                      await tx`delete from model_call_facts where workspace_id = ${key.workspaceId}::uuid
+                        and turn_id = ${key.turnId}::uuid and source_key = ${key.sourceKey}`;
+                    } else {
+                      await tx`delete from credit_ledger_entries where id = (
+                          select id from credit_ledger_entries where account_id = ${accountId}::uuid
+                            and source_id = ${`${key.turnId}:${key.sourceKey}`} limit 1)`;
+                    }
+                }
+              }
+              if (rollback) throw new Error("rollback");
+            })
+            .then(() => {
+              committed += 1;
+            })
+            .catch((error: Error) => {
+              // Rolled back on purpose, or lost a deadlock on main's own
+              // locks (call rows, account credit, workspace allowance);
+              // either way nothing of the transaction remains.
+              if (error.message !== "rollback" && !/deadlock/.test(error.message)) throw error;
+            });
+        }
+      }),
+    );
+  } finally {
+    run.stop = true;
+    await Promise.all([...folding, checking]);
+    await writers.end();
+  }
+  expect(folds).toBeGreaterThan(0);
+  // About two thirds of the 720 transactions commit; most must, or the race
+  // tests nothing.
+  expect(committed).toBeGreaterThan(200);
+  expect(checks.length).toBeGreaterThan(0);
+  expect(checks.filter((rows) => rows.length > 0)).toEqual([]);
+  await expectRollupsExact(accountId, [workspaceId, second.id, null]);
+}, 300_000);
+
+// Recording a charge or a call takes no lock that other writers of the
+// workspace or the fold hold: with an open transaction that wrote the same
+// call and charged it, an open call-by-call repair, an open fold and an open
+// backfill step, every write still completes at once. (Under this PR's
+// earlier per-workspace lock design the same-workspace charge waited for the
+// open call write.)
+test("charges and calls never wait for other writers of the workspace or the fold", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  // The open transactions write calls of other chats and no charge: a call
+  // write updates its chat's hourly call rollup row (main's
+  // insights_usage_hourly_maintain), and a charge takes its workspace's
+  // usage-allowance lock (main's count_workspace_allowance_debit), so those
+  // already queue on main, unchanged here.
+  const sessionId = await chat(grant);
+  const heldChat = await chat(grant);
+  const repairChat = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  const held = { turnId: crypto.randomUUID(), sourceKey: "response:held" };
+  const repaired = [0, 1].map((n) => ({
+    turnId: crypto.randomUUID(),
+    sourceKey: `response:r${n}`,
+  }));
+  const fresh = { turnId: crypto.randomUUID(), sourceKey: "response:fresh" };
+  await debit(grant, { of: repaired[1]!, at, micros: 30, sessionId });
+  // A scope that is not ready, so a backfill step has work.
+  const other = await createWorkspace(client.db, {
+    accountId,
+    name: `Charge rollups ${fresh.turnId}`,
+  });
+  await debit({ ...grant, workspaceId: other.id }, { at, micros: 8, sessionId });
+  await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes
+    set ready = false, backfilled_from = null where workspace_id = ${other.id}::uuid`;
+  await debit(grant, { of: fresh, at, micros: 1, sessionId });
+
+  const insertFact = (
+    sql: postgres.Sql | postgres.TransactionSql,
+    keys: typeof held,
+    chatId = sessionId,
+  ) => sql`
+    insert into model_call_facts (account_id, workspace_id, session_id, turn_id, source_key, provider,
+      provider_api, model, billing_path, priced_cost_micros, input_tokens, output_tokens, occurred_at)
+    values (${accountId}, ${workspaceId}, ${chatId}, ${keys.turnId}, ${keys.sourceKey}, 'openai',
+      'responses', 'm-a', 'opengeni_credits', 1, 10, 5, ${at})`;
+  const charge = (
+    sql: postgres.Sql | postgres.TransactionSql,
+    keys: typeof held,
+    micros: number,
+  ) => sql`
+    insert into credit_ledger_entries (account_id, workspace_id, type, amount_micros, source_type,
+      source_id, idempotency_key, occurred_at, metadata)
+    values (${accountId}::uuid, ${workspaceId}::uuid, 'model_usage_debit', ${-micros}, 'model_response',
+      ${`${keys.turnId}:${keys.sourceKey}`}, ${`charge-rollups-${crypto.randomUUID()}`},
+      ${new Date(at.getTime() + MINUTE)}, ${shared.admin.json({ sessionId })})`;
+  const holders = postgres(shared.adminUrl, {
+    max: 3,
+    connection: { search_path: shared.schema },
+    onnotice: () => {},
+  });
+  const opened: Array<Promise<unknown>> = [];
+  let release!: () => void;
+  const released = new Promise<void>((done) => {
+    release = done;
+  });
+  const hold = async (open: (tx: postgres.TransactionSql) => Promise<unknown>, sql = holders) => {
+    let holding!: () => void;
+    const ready = new Promise<void>((done) => {
+      holding = done;
+    });
+    const transaction = sql.begin(async (tx) => {
+      await open(tx);
+      holding();
+      await released;
+    });
+    void transaction.catch(() => undefined);
+    opened.push(transaction);
+    // A transaction that fails before it holds fails the test at once.
+    await Promise.race([ready, transaction]);
+  };
+  try {
+    // A live turn's call, not committed yet.
+    await hold(async (tx) => await insertFact(tx, held, heldChat));
+    // The previous release's reconciler: one repaired call of a page so far.
+    await hold(async (tx) => await insertFact(tx, repaired[0]!, repairChat));
+    // A fold of this workspace and a backfill step of the other, both open.
+    await hold(async (tx) => {
+      await tx`select set_config('opengeni.session_variable_set_attachments_v1', '1', true)`;
+      const [row] = await tx<{ units: number }[]>`
+        select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false) as units`;
+      expect(row!.units).toBeGreaterThan(0);
+      await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, true)`;
+    }, owner);
+    // Every write of the workspace completes meanwhile, the open call's
+    // charge included.
+    await shared.admin.begin(async (tx) => {
+      await tx`select set_config('lock_timeout', '2s', true), set_config('statement_timeout', '5s', true)`;
+      const started = performance.now();
+      await charge(tx, held, 7);
+      await charge(tx, repaired[1]!, 11);
+      await insertFact(tx, fresh);
+      await tx`update model_call_facts set model = 'm-b' where workspace_id = ${workspaceId}::uuid
+        and turn_id = ${fresh.turnId}::uuid`;
+      await charge(tx, fresh, 13);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    });
+    // Another worker's fold skips the busy scopes instead of waiting.
+    const started = performance.now();
+    await maintainOnce();
+    expect(performance.now() - started).toBeLessThan(2_000);
+    release();
+    await Promise.all(opened);
+  } finally {
+    release();
+    await holders.end();
+  }
+  // The repair's next call, then everything folds exactly.
+  await insertFact(shared.admin, repaired[1]!, repairChat);
+  await expectRollupsExact(accountId, [workspaceId, other.id, null]);
+  const [scope] = await shared.admin<{ ready: boolean }[]>`
+    select ready from opengeni_private.insights_usage_charge_rollup_scopes
+    where workspace_id = ${other.id}::uuid`;
+  expect(scope!.ready).toBe(true);
+}, 300_000);
+
+// Both repair paths rebuild missing calls from their usage events; their
+// charges, written first, move to the calls exactly.
+test("repaired calls move their charges exactly", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const sessionId = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR + 5 * MINUTE);
+  const turnId = crypto.randomUUID();
+  // A finished turn of the chat (a fixture row: its runtime triggers are off).
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`
+      insert into session_turns (
+        id, account_id, workspace_id, session_id, trigger_event_id, temporal_workflow_id, status,
+        position, prompt, model, reasoning_effort, latency_mode, sandbox_backend, resources, tools,
+        metadata, started_at, finished_at
+      ) values (
+        ${turnId}, ${accountId}, ${workspaceId}, ${sessionId}, ${crypto.randomUUID()},
+        ${`session-${sessionId}`}, 'completed', 1, 'repair fixture', 'm', 'medium', 'standard',
+        'none', '[]'::jsonb, '[]'::jsonb, '{}'::jsonb, ${at}, ${at}
+      )`;
+  });
+  const keys = Array.from({ length: 6 }, (_, n) => `response:repair-${n}`);
+  for (const [n, sourceKey] of keys.entries()) {
+    const occurred = new Date(at.getTime() + n * 20 * MINUTE);
+    await debit(grant, { of: { turnId, sourceKey }, at: occurred, micros: 10 + n, sessionId });
+    await shared.admin`insert into usage_events (account_id, workspace_id, event_type, quantity, unit,
+        source_resource_type, source_resource_id, session_id, turn_id, occurred_at, idempotency_key)
+      values (${accountId}, ${workspaceId}, 'model.cost', ${10 + n}, 'usd_micros', 'model_response',
+        ${`${turnId}:${sourceKey}`}, ${sessionId}, ${turnId}, ${occurred},
+        ${`usage:model.cost:${turnId}:${sourceKey}`})`;
+    await appendSessionEvents(client.db, workspaceId, sessionId, [
+      {
+        type: "agent.model.usage",
+        turnId,
+        payload: {
+          sourceKey,
+          provider: "anthropic",
+          providerApi: "messages",
+          model: `m-${n % 2}`,
+          billingPath: "opengeni_credits",
+          inputTokens: 10,
+          outputTokens: 2,
+        },
+      },
+    ]);
+  }
+  await expectRollupsExact(accountId, [workspaceId]);
+  const repairedFacts = async () => {
+    const [row] = await shared.admin<{ n: number }[]>`
+      select count(*)::int as n from model_call_facts
+      where workspace_id = ${workspaceId}::uuid and turn_id = ${turnId}::uuid`;
+    return row!.n;
+  };
+  const window = { since: new Date(at.getTime() - HOUR), until: new Date(Date.now() + HOUR) };
+  let repaired = 0;
+  for (let page = 0; page < 20; page++) {
+    const result = await reconcileModelCallFacts(client.db, { workspaceId, ...window });
+    repaired += result.repaired;
+    if (!result.truncated) break;
+  }
+  expect(repaired).toBe(keys.length);
+  expect(await repairedFacts()).toBe(keys.length);
+  await expectRollupsExact(accountId, [workspaceId], { fold: false });
+  await expectRollupsExact(accountId, [workspaceId]);
+
+  // Calls lost again: their charges move back, then the event backfill
+  // rebuilds them.
+  await shared.admin`delete from model_call_facts
+    where workspace_id = ${workspaceId}::uuid and turn_id = ${turnId}::uuid`;
+  await expectRollupsExact(accountId, [workspaceId]);
+  expect(
+    await backfillModelCallFactsFromSessionEvents(client.db, { workspaceId, ...window }),
+  ).toEqual({ considered: keys.length, upserted: keys.length });
+  expect(await repairedFacts()).toBe(keys.length);
+  await expectRollupsExact(accountId, [workspaceId]);
+  const [group] = await shared.admin<{ charged: string }[]>`
+    select sum(charged_micros)::text as charged from opengeni_private.insights_usage_charge_rollups
+    where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid and provider = 'anthropic'`;
+  expect(group!.charged).toBe(String(keys.reduce((sum, _, n) => sum + 10 + n, 0)));
+}, 300_000);
+
+test("Spend reads the same amounts before, during and after the backfill, folded or not", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const shared1 = await chat(grant);
+  const child = await chat(grant, { parentSessionId: shared1 });
+  const privateChat = await chat(grant, { private: true });
+  const task = await schedule(grant, shared1);
+  const now = new Date();
+  const start = Math.floor((now.getTime() - 9 * DAY) / HOUR) * HOUR;
+  const chats = [shared1, child, privateChat];
+  let n = 0;
+  // Calls every few hours for nine days and in the current hour (the ragged
+  // edges), across chats, models, a schedule, a site call and an own-key call.
+  for (let at = start + 7 * MINUTE; at < now.getTime(); at += 5 * HOUR + 11 * MINUTE) {
+    n += 1;
+    const made = await call(grant, {
+      sessionId: chats[n % 3]!,
+      at: new Date(at),
+      provider: n % 5 === 0 ? "anthropic" : "openai",
+      model: `m-${n % 4}`,
+      billing: n % 7 === 0 ? "external" : "opengeni_credits",
+      scheduleId: n % 3 === 0 ? task : null,
+      siteId: n % 11 === 0 ? crypto.randomUUID() : null,
+    });
+    await debit(grant, { of: made, at: new Date(at), micros: 100 + n, sessionId: made.sessionId });
+    if (n % 4 === 0) {
+      await debit(grant, {
+        of: made,
+        at: new Date(at + 2 * HOUR),
+        micros: 3,
+        sessionId: made.sessionId,
+      });
+    }
+  }
+  for (const minutes of [50, 20, 3]) {
+    n += 1;
+    const at = new Date(now.getTime() - minutes * MINUTE);
+    const made = await call(grant, { sessionId: chats[n % 3]!, at, model: "m-now" });
+    await debit(grant, { of: made, at, micros: 1_000 + n, sessionId: made.sessionId });
+  }
+  await debit(grant, { at: new Date(start + DAY), micros: 55, sessionId: privateChat });
+  await debit(grant, { at: new Date(start + 2 * DAY), micros: 66 });
+  await debit(grant, {
+    at: new Date(start + DAY),
+    micros: 77,
+    sessionId: shared1,
+    workspaceId: null,
+  });
+
+  const stranger = `user:charge-rollups-stranger-${crypto.randomUUID()}`;
+  const read = async () => {
+    const responses: Record<string, unknown> = {};
+    for (const subject of [subjectId, stranger]) {
+      for (const range of ["1h", "24h", "week", "30d"]) {
+        for (const scope of [workspaceId, null]) {
+          for (const groupBy of ["model", "rootSession", "person", "schedule"] as const) {
+            responses[`${subject}/${range}/${scope}/${groupBy}`] = await withSessionRlsActorContext(
+              { subjectId: subject },
+              () =>
+                readInsightsUsage(client.db, {
+                  accountId,
+                  workspaceId: scope,
+                  detailsWorkspaceIds: [workspaceId],
+                  now,
+                  query: InsightsUsageQuery.parse({ range, groupBy, seriesGroups: true }),
+                }),
+            );
+          }
+        }
+      }
+    }
+    return responses;
+  };
+  const setReady = async (ready: boolean) =>
+    await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = ${ready}
+      where account_id = ${accountId}::uuid`;
+  // What the debits say now: read with no scope ready, then restore.
+  const rawRead = async () => {
+    const saved = await shared.admin<{ workspace_id: string | null; ready: boolean }[]>`
+      select workspace_id, ready from opengeni_private.insights_usage_charge_rollup_scopes
+      where account_id = ${accountId}::uuid`;
+    await setReady(false);
+    const raw = await read();
+    for (const scope of saved) {
+      await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = ${scope.ready}
+        where account_id = ${accountId}::uuid and workspace_id is not distinct from ${scope.workspace_id}::uuid`;
+    }
+    return raw;
+  };
+
+  // The account began after the triggers: once folded, its scopes are ready.
+  await expectRollupsExact(accountId, [workspaceId, null], { fold: false });
+  const unfolded = await read();
+  await maintain();
+  const scopes = await shared.admin<{ workspace_id: string | null; ready: boolean }[]>`
+    select workspace_id, ready from opengeni_private.insights_usage_charge_rollup_scopes
+    where account_id = ${accountId}::uuid order by workspace_id nulls first`;
+  expect(scopes.map((scope) => [scope.workspace_id, scope.ready])).toEqual([
+    [null, true],
+    [workspaceId, true],
+  ]);
+  await expectRollupsExact(accountId, [workspaceId, null]);
+  const merged = await read();
+  expect(merged).toEqual(unfolded);
+  const totals = merged[`${subjectId}/30d/${workspaceId}/model`] as {
+    totals: { chargedMicros: number };
+  };
+  expect(totals.totals.chargedMicros).toBeGreaterThan(5_000);
+
+  // Not ready: the raw debits.
+  await setReady(false);
+  expect(await read()).toEqual(merged);
+
+  // As before the triggers: no rollups, nothing queued, nothing ready (other
+  // accounts' scopes are complete, so the steps are this account's). Each
+  // maintenance call takes one backfill step, newest first, about a week of
+  // a scope's debits; reads stay exact after every step.
+  await maintain();
+  await shared.admin`delete from opengeni_private.insights_usage_charge_rollups
+    where account_id = ${accountId}::uuid`;
+  await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes
+    set ready = (account_id <> ${accountId}::uuid), backfilled_from = null`;
+  // The day rollups (1977) likewise start empty and not ready.
+  await shared.admin`delete from opengeni_private.insights_usage_day_rollups
+    where account_id = ${accountId}::uuid`;
+  await shared.admin`delete from opengeni_private.insights_usage_chat_dims
+    where account_id = ${accountId}::uuid`;
+  await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+    set ready = (account_id <> ${accountId}::uuid), backfilled_from = null`;
+  expect(await read()).toEqual(merged);
+  const [role] =
+    await owner`select rolsuper, rolbypassrls from pg_roles where rolname = current_user`;
+  expect(role).toMatchObject({ rolsuper: false, rolbypassrls: false });
+  let partial: Date | null = null;
+  let expected = merged;
+  for (let step = 0; step < 40; step++) {
+    expect(await maintainOnce()).toBeGreaterThan(0);
+    expect(await read()).toEqual(expected);
+    const [workspaceScope] = await shared.admin<{ ready: boolean; backfilled_from: Date | null }[]>`
+      select ready, backfilled_from from opengeni_private.insights_usage_charge_rollup_scopes
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    if (!workspaceScope!.ready && workspaceScope!.backfilled_from && !partial) {
+      // The workspace's nine days fill about a week per step.
+      partial = workspaceScope!.backfilled_from;
+      expect(partial.getTime() % HOUR).toBe(0);
+      expect(partial.getTime()).toBeGreaterThan(start + HOUR);
+      expect(partial.getTime()).toBeLessThan(now.getTime() - 6 * DAY);
+      // Debits moved between the filled and the unfilled hours meanwhile
+      // count once, in their new hours.
+      const [older] = await shared.admin<{ id: string }[]>`
+        select id from credit_ledger_entries where account_id = ${accountId}::uuid
+          and workspace_id = ${workspaceId}::uuid and type = 'model_usage_debit' and occurred_at < ${partial}
+        order by occurred_at limit 1`;
+      const [newer] = await shared.admin<{ id: string }[]>`
+        select id from credit_ledger_entries where account_id = ${accountId}::uuid
+          and workspace_id = ${workspaceId}::uuid and type = 'model_usage_debit' and occurred_at >= ${partial}
+          and occurred_at < ${new Date(now.getTime() - 2 * DAY)}
+        order by occurred_at limit 1`;
+      await shared.admin`update credit_ledger_entries set occurred_at = ${new Date(now.getTime() - DAY)}
+        where id = ${older!.id}::uuid`;
+      await shared.admin`update credit_ledger_entries set occurred_at = ${new Date(start + 30 * MINUTE)}
+        where id = ${newer!.id}::uuid`;
+      // A call and charge written mid-backfill, in the hours still to fill,
+      // count once.
+      const late = await call(grant, {
+        sessionId: shared1,
+        at: new Date(start + 3 * DAY),
+        model: "m-late",
+      });
+      await debit(grant, { of: late, at: late.at, micros: 4_321, sessionId: shared1 });
+      expected = await rawRead();
+      expect(await read()).toEqual(expected);
+    }
+    const states = await shared.admin<{ ready: boolean }[]>`
+      select ready from opengeni_private.insights_usage_charge_rollup_scopes
+      where account_id = ${accountId}::uuid
+      union all select ready from opengeni_private.insights_usage_day_rollup_scopes
+      where account_id = ${accountId}::uuid`;
+    if (states.every((scope) => scope.ready)) break;
+  }
+  expect(partial).not.toBeNull();
+  await maintain();
+  const after = await shared.admin<{ ready: boolean }[]>`
+    select ready from opengeni_private.insights_usage_charge_rollup_scopes
+    where account_id = ${accountId}::uuid`;
+  expect(after.every((scope) => scope.ready)).toBe(true);
+  await expectRollupsExact(accountId, [workspaceId, null]);
+  const backfilled = await read();
+  const lateTotals = backfilled[`${subjectId}/30d/${workspaceId}/model`] as typeof totals;
+  expect(lateTotals.totals.chargedMicros).toBe(totals.totals.chargedMicros + 4_321);
+  await setReady(false);
+  expect(await read()).toEqual(backfilled);
+  await setReady(true);
+
+  // Writes not folded yet read the same as the raw debits.
+  const recent = await call(grant, {
+    sessionId: child,
+    at: new Date(now.getTime() - 3 * HOUR),
+    model: "m-recent",
+  });
+  await debit(grant, { of: recent, at: recent.at, micros: 999, sessionId: child });
+  await shared.admin`update model_call_facts set model = 'm-recent-2' where id = ${recent.id}::uuid`;
+  await expectRollupsExact(accountId, [workspaceId, null], { fold: false });
+  const pending = await read();
+  await setReady(false);
+  expect(await read()).toEqual(pending);
+  await setReady(true);
+  await maintain();
+  expect(await read()).toEqual(pending);
+}, 600_000);
+
+// Spend's day buckets read daily sums per kind of
+// chat (1977), whatever the number of chats. They must read exactly what the
+// per-chat read does, for every viewer, grouping and scope, through every
+// change of a chat that decides how a viewer sees its usage (visibility,
+// project, agent, site audience, deletion, calls moving between chats),
+// folded or not, and during a backfill. Only "data through" may be later
+// after a chat is hidden or deleted, so it is left out of the comparison.
+test("Spend's day buckets read per kind of chat exactly as per chat through every chat change", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const root = await chat(grant);
+  const child = await chat(grant, { parentSessionId: root });
+  const privateChat = await chat(grant, { private: true });
+  const doomed = await chat(grant);
+  const siteChat = await chat(grant);
+  const hidden = await chat(grant);
+  const task = await schedule(grant, root);
+  const now = new Date();
+  const start = Math.floor((now.getTime() - 9 * DAY) / DAY) * DAY;
+  const chats = [root, child, privateChat, doomed, siteChat, hidden];
+  const rand = lcg(8_683);
+  const made: Call[] = [];
+  // Calls and their charges at random hours of the last nine days and in the
+  // current day (the ragged edge), and a charge without a call.
+  const write = async (count: number) => {
+    for (let i = 0; i < count; i++) {
+      const sessionId = chats[rand(chats.length)]!;
+      const at = new Date(
+        Math.min(start + rand(9 * 24 + 12) * HOUR + rand(60) * MINUTE, now.getTime() - MINUTE),
+      );
+      const one = await call(grant, {
+        sessionId,
+        at,
+        provider: rand(4) === 0 ? "anthropic" : "openai",
+        model: `m-${rand(3)}`,
+        billing: rand(6) === 0 ? "external" : "opengeni_credits",
+        scheduleId: rand(4) === 0 ? task : null,
+        siteId: sessionId === siteChat && rand(2) === 0 ? crypto.randomUUID() : null,
+      });
+      made.push(one);
+      if (one.billing === "opengeni_credits") {
+        await debit(grant, { of: one, at, micros: 10 + rand(1_000), sessionId });
+      }
+    }
+    await debit(grant, { at: new Date(start + rand(9 * 24) * HOUR), micros: 5, sessionId: hidden });
+    await debit(grant, { at: new Date(start + rand(9 * 24) * HOUR), micros: 9, workspaceId: null });
+  };
+
+  const stranger = `user:charge-rollups-stranger-${crypto.randomUUID()}`;
+  const read = async () => {
+    const responses: Record<string, unknown> = {};
+    for (const subject of [subjectId, stranger]) {
+      for (const range of ["week", "30d"]) {
+        for (const scope of [workspaceId, null]) {
+          for (const groupBy of [
+            "model",
+            "payer",
+            "project",
+            "person",
+            "schedule",
+            "agent",
+          ] as const) {
+            const response = (await withSessionRlsActorContext({ subjectId: subject }, () =>
+              readInsightsUsage(client.db, {
+                accountId,
+                workspaceId: scope,
+                detailsWorkspaceIds: [workspaceId],
+                now,
+                query: InsightsUsageQuery.parse({ range, groupBy, seriesGroups: true }),
+              }),
+            )) as Record<string, unknown>;
+            delete response.dataThrough;
+            responses[`${subject}/${range}/${scope}/${groupBy}`] = response;
+          }
+          // Filters keep their attributes in the day rows' grain.
+          const filtered = [
+            { groupBy: "project", provider: ["openai"] },
+            { groupBy: "agent", model: ["anthropic/m-1"] },
+            { groupBy: "person", scheduleId: [task] },
+            { groupBy: "model", projectId: ["unfiled"], payer: ["opengeni_credits"] },
+          ] as const;
+          for (const [index, filter] of filtered.entries()) {
+            const response = (await withSessionRlsActorContext({ subjectId: subject }, () =>
+              readInsightsUsage(client.db, {
+                accountId,
+                workspaceId: scope,
+                detailsWorkspaceIds: [workspaceId],
+                now,
+                query: InsightsUsageQuery.parse({ range, seriesGroups: true, ...filter }),
+              }),
+            )) as Record<string, unknown>;
+            delete response.dataThrough;
+            responses[`${subject}/${range}/${scope}/filtered-${index}`] = response;
+          }
+        }
+      }
+    }
+    return responses;
+  };
+  // The per-chat read: the same request with the day scopes not ready.
+  const perChat = async () => {
+    const saved = await shared.admin<{ workspace_id: string | null; ready: boolean }[]>`
+      select workspace_id, ready from opengeni_private.insights_usage_day_rollup_scopes
+      where account_id = ${accountId}::uuid`;
+    await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes set ready = false
+      where account_id = ${accountId}::uuid`;
+    try {
+      return await read();
+    } finally {
+      for (const scope of saved) {
+        await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes set ready = ${scope.ready}
+          where account_id = ${accountId}::uuid and workspace_id is not distinct from ${scope.workspace_id}::uuid`;
+      }
+    }
+  };
+  const same = async () => {
+    const daily = await read();
+    const expected = await perChat();
+    expect(daily).toEqual(expected);
+    return daily;
+  };
+  // Each change is read unfolded (the readers swap the changed chats and add
+  // the queues), then folded, then checked exact against the rollups.
+  const settle = async () => {
+    await write(6);
+    await same();
+    await maintain();
+    await expectRollupsExact(accountId, [workspaceId, null]);
+    return await same();
+  };
+
+  await write(40);
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId, null]);
+  const ready = await shared.admin<{ workspace_id: string | null; ready: boolean }[]>`
+    select workspace_id, ready from opengeni_private.insights_usage_day_rollup_scopes
+    where account_id = ${accountId}::uuid order by workspace_id nulls first`;
+  expect(ready.map((scope) => [scope.workspace_id, scope.ready])).toEqual([
+    [null, true],
+    [workspaceId, true],
+  ]);
+  const first = await same();
+  // The day buckets come from the day rollups: changing a sum changes them.
+  await shared.admin`update opengeni_private.insights_usage_day_rollups set charged_micros = charged_micros + 1000000
+    where ctid = (select ctid from opengeni_private.insights_usage_day_rollups
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid and debits > 0 limit 1)`;
+  expect(await read()).not.toEqual(first);
+  await shared.admin`update opengeni_private.insights_usage_day_rollups set charged_micros = charged_micros - 1000000
+    where account_id = ${accountId}::uuid and charged_micros >= 1000000`;
+  expect(await read()).toEqual(first);
+
+  // Visibility: a shared chat becomes private.
+  await transitionSessionVisibility(client.db, {
+    workspaceId,
+    sessionId: hidden,
+    actorSubjectId: subjectId,
+    targetVisibility: "user_private",
+    expectedAuthorityEpoch: 1,
+    operationKey: `charge-rollups-private-${hidden}`,
+  });
+  await settle();
+  // Project and agent of a root chat: its worker chat follows.
+  const project = await withSessionRlsActorContext({ subjectId }, () =>
+    createChannel(client.db, { accountId, workspaceId, name: "Rollups project" }),
+  );
+  await shared.admin`update sessions set channel_id = ${project.id}::uuid where id = ${root}::uuid`;
+  const [agent] = await shared.admin<{ id: string }[]>`
+    insert into agents (account_id, workspace_id, scope, visibility, name, name_key, origin)
+    values (${accountId}::uuid, ${workspaceId}::uuid, 'workspace', 'workspace', 'Rollups agent',
+      ${`rollups-agent-${crypto.randomUUID()}`}, 'app')
+    returning id`;
+  await shared.admin`update sessions set agent_id = ${agent!.id}::uuid where id = ${root}::uuid`;
+  const filed = await settle();
+  const projects = filed[`${subjectId}/30d/${workspaceId}/project`] as {
+    groups: Array<{ key: string }>;
+  };
+  expect(projects.groups.map((group) => group.key)).toContain(`item:${project.id}`);
+  // A chat with site calls becomes a site conversation of the owner's, which
+  // other viewers cannot see. (A site audience is fixed when a chat is
+  // created; the test sets it afterwards with that guard off.)
+  await shared.admin.begin(async (tx) => {
+    await tx`alter table sessions disable trigger zz_sessions_site_audience`;
+    await tx`update sessions set site_id = ${crypto.randomUUID()}::uuid, site_access_root_id = id,
+      site_owner_subject_id = ${subjectId} where id = ${siteChat}::uuid`;
+    await tx`alter table sessions enable trigger zz_sessions_site_audience`;
+  });
+  await settle();
+  // Calls move between chats.
+  for (const moved of made.slice(0, 4)) {
+    await shared.admin`update model_call_facts set session_id = ${privateChat}::uuid where id = ${moved.id}::uuid`;
+  }
+  await settle();
+  // A deleted chat and a chat filed out of its project.
+  await shared.admin`delete from sessions where id = ${doomed}::uuid`;
+  await shared.admin`update sessions set channel_id = null where id = ${root}::uuid`;
+  const settled = await settle();
+
+  // A backfill from nothing, as at rollout: every step reads the same.
+  await shared.admin`delete from opengeni_private.insights_usage_day_rollups where account_id = ${accountId}::uuid`;
+  await shared.admin`delete from opengeni_private.insights_usage_chat_dims where account_id = ${accountId}::uuid`;
+  await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+    set ready = (account_id <> ${accountId}::uuid), backfilled_from = null`;
+  for (let step = 0; step < 40; step++) {
+    await maintainOnce(5);
+    expect(await read()).toEqual(settled);
+    const states = await shared.admin<{ ready: boolean }[]>`
+      select ready from opengeni_private.insights_usage_day_rollup_scopes where account_id = ${accountId}::uuid`;
+    if (states.every((scope) => scope.ready)) break;
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId, null]);
+  expect(await same()).toEqual(settled);
+}, 900_000);
+
+// What a day bucket reads grows with days and kinds of chat, not with chats:
+// many chats of one kind add no day rollup row (before 1977, Spend read and
+// classified one row per chat and hour).
+test("Spend's day rollups hold one row per day and kind of chat, whatever the number of chats", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const at = new Date(Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR + 10 * MINUTE);
+  for (let i = 0; i < 120; i++) {
+    const sessionId = await chat(grant);
+    const made = await call(grant, { sessionId, at: new Date(at.getTime() + i * 1_000) });
+    await debit(grant, { of: made, at: made.at, micros: 10, sessionId });
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const [stored] = await shared.admin<{ days: number; chats: number; kinds: number }[]>`
+    select (select count(*)::int from opengeni_private.insights_usage_day_rollups
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as days,
+      (select count(*)::int from opengeni_private.insights_usage_chat_dims
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as chats,
+      (select count(*)::int from opengeni_private.insights_usage_dims
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as kinds`;
+  expect(stored).toEqual({ days: 1, chats: 120, kinds: 2 });
+  const usage = (await withSessionRlsActorContext({ subjectId }, () =>
+    readInsightsUsage(client.db, {
+      accountId,
+      workspaceId,
+      detailsWorkspaceIds: [workspaceId],
+      now: new Date(),
+      query: InsightsUsageQuery.parse({ range: "30d", groupBy: "person" }),
+    }),
+  )) as { totals: { calls: number; chargedMicros: number } };
+  expect(usage.totals).toMatchObject({ calls: 120, chargedMicros: 1_200 });
+}, 300_000);
+
+// A workspace whose calls are all billed to its own key has no debit, so no
+// charge scope: its day rollups still become ready.
+test("a workspace with calls but no charges reads Spend from its day rollups", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const sessionId = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR + 10 * MINUTE);
+  await call(grant, { sessionId, at, billing: "external" });
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const [state] = await shared.admin<{ ready: boolean; charge_scopes: number }[]>`
+    select opengeni_insights_internal.insights_usage_day_ready(${accountId}::uuid, ${workspaceId}::uuid) as ready,
+      (select count(*)::int from opengeni_private.insights_usage_charge_rollup_scopes
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as charge_scopes`;
+  expect(state).toEqual({ ready: true, charge_scopes: 0 });
+}, 300_000);
+
+// A chat's folded amounts are summed per day, however many hours it spans,
+// so moving a chat between kinds costs one row per chat and day.
+test("a chat's folded amounts come back as one row per day", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const sessionId = await chat(grant);
+  const day = Math.floor((Date.now() - 3 * DAY) / DAY) * DAY;
+  for (const offset of [1, 5, 9, 13, 26, 30]) {
+    const made = await call(grant, { sessionId, at: new Date(day + offset * HOUR + 10 * MINUTE) });
+    await debit(grant, { of: made, at: made.at, micros: 10, sessionId });
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const rows = await shared.admin<{ day: Date; charged: string; debits: string }[]>`
+    select f.day, f.charged_micros::text as charged, f.debits::text as debits
+    from opengeni_insights_internal.insights_usage_day_chat_folded(${accountId}::uuid, ${workspaceId}::uuid,
+      ${sessionId}::uuid, '-infinity', 'infinity') f
+    order by f.day`;
+  expect(rows.map((row) => [new Date(row.day).getTime(), row.charged, row.debits])).toEqual([
+    [day, "40", "4"],
+    [day + DAY, "20", "2"],
+  ]);
+}, 300_000);
+
+// A backfill step's range ends on UTC hours whatever the session time zone:
+// a week back across a 30-minute daylight-saving change still starts on the
+// hour, so a step never fills part of an hour.
+test("backfill steps stay on UTC hours across a fractional daylight-saving change", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const sessionId = await chat(grant);
+  // Lord Howe Island moves from +10:30 to +11:00 on 2026-10-04.
+  for (const [iso, micros] of [
+    ["2026-10-05T00:10:00Z", 1],
+    ["2026-09-28T00:10:00Z", 20],
+    ["2026-09-28T00:40:00Z", 300],
+  ] as const) {
+    await debit(grant, { at: new Date(iso), micros, sessionId });
+  }
+  await maintain();
+  await forgetChargeRollups(accountId);
+  await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes
+    set ready = (account_id <> ${accountId}::uuid or workspace_id is null), backfilled_from = null`;
+  const zoned = postgres(shared.ownerUrl, {
+    max: 1,
+    connection: { search_path: shared.schema, TimeZone: "Australia/Lord_Howe" },
+    onnotice: () => {},
+  });
+  try {
+    const [zone] = await zoned<{ zone: string }[]>`select current_setting('TimeZone') as zone`;
+    expect(zone!.zone).toBe("Australia/Lord_Howe");
+    for (let step = 0; step < 10 && (await maintainOnce(5_000, zoned)) > 0; step++);
+  } finally {
+    await zoned.end();
+  }
+  const [scope] = await shared.admin<{ ready: boolean }[]>`
+    select ready from opengeni_private.insights_usage_charge_rollup_scopes
+    where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+  expect(scope!.ready).toBe(true);
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
+
+// A backfill step reads a bounded number of debits however busy the scope:
+// two per fold row of the call's batch, rounded out to whole UTC hours.
+test("a backfill step stops at the hour of its debit cap", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const sessionId = await chat(grant);
+  const top = Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR;
+  for (let hour = 0; hour < 5; hour++) {
+    for (const minute of [10, 20, 30]) {
+      await debit(grant, {
+        at: new Date(top - hour * HOUR + minute * MINUTE),
+        micros: 1 + hour,
+        sessionId,
+      });
+    }
+  }
+  await maintain();
+  await forgetChargeRollups(accountId);
+  await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes
+    set ready = (account_id <> ${accountId}::uuid or workspace_id is null), backfilled_from = null`;
+  const scope = async () =>
+    (
+      await shared.admin<{ ready: boolean; from: Date | null }[]>`
+        select ready, backfilled_from as from from opengeni_private.insights_usage_charge_rollup_scopes
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`
+    )[0]!;
+  // A batch of 5 caps the step at 10 debits: the 10th latest is in the
+  // fourth hour from the top, so the step covers four whole hours.
+  expect(await maintainOnce(5)).toBe(1);
+  expect(await scope()).toEqual({ ready: false, from: new Date(top - 3 * HOUR) });
+  expect(await maintainOnce(5)).toBe(1);
+  expect((await scope()).ready).toBe(true);
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
+
+// Fold passes take the scopes with queued rows in turn: a scope with a long
+// backlog gets one batch per pass and the others are folded meanwhile. (Old
+// main had no fold; this PR's first queue design always folded the scope of
+// the oldest queued rows, so the small scope waited for the whole backlog.)
+test("a scope's backlog does not hold up the folds of other scopes", async () => {
+  const busy = await workspace();
+  const quiet = await workspace();
+  const busyChat = await chat(busy);
+  const quietChat = await chat(quiet);
+  // New chats queue their attributes for the day rollups (1977): fold them
+  // first, so the passes below count charges only.
+  await maintain();
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  // The backlog is queued first, so its rows are the oldest.
+  await shared.admin`
+    insert into credit_ledger_entries (account_id, workspace_id, type, amount_micros, source_type,
+      source_id, idempotency_key, occurred_at, metadata)
+    select ${busy.accountId}::uuid, ${busy.workspaceId}::uuid, 'model_usage_debit', -1 - n % 7, 'model_response',
+      'not-a-call-' || gen_random_uuid(), 'charge-rollups-' || gen_random_uuid(), ${at}::timestamptz,
+      jsonb_build_object('sessionId', ${busyChat}::text)
+    from generate_series(1, 300) n`;
+  await debit(quiet, { at, micros: 5, sessionId: quietChat });
+  const fold = async () =>
+    (
+      await owner<{ units: number }[]>`
+        select opengeni_private.maintain_insights_usage_charge_rollups_v1(50, false) as units`
+    )[0]!.units;
+  // Two passes of 50 rows: the quiet scope's turn comes in one of them.
+  expect(await fold()).toBe(50);
+  expect(await fold()).toBe(50);
+  expect(await queued(quiet.accountId)).toBe(0);
+  expect(await queued(busy.accountId)).toBeGreaterThanOrEqual(200);
+  await expectRollupsExact(quiet.accountId, [quiet.workspaceId]);
+  await maintain();
+  await expectRollupsExact(busy.accountId, [busy.workspaceId]);
+}, 300_000);
+
+// A fold pass holds the ledger and the calls against a TRUNCATE until it
+// commits, so one never lands between the fold's reads and writes.
+test("a fold pass keeps a TRUNCATE of the ledger out until it commits", async () => {
+  await maintain();
+  const grant = await workspace();
+  const sessionId = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  await debit(grant, { at, micros: 9, sessionId });
+  await owner.begin(async (tx) => {
+    const [row] = await tx<{ units: number }[]>`
+      select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false) as units`;
+    expect(row!.units).toBeGreaterThan(0);
+    // What a TRUNCATE needs, without truncating anything.
+    await expect(
+      shared.admin.begin(async (other) => {
+        await other`lock table credit_ledger_entries in access exclusive mode nowait`;
+      }),
+    ).rejects.toThrow(/could not obtain lock/);
+  });
+  await expectRollupsExact(grant.accountId, [grant.workspaceId]);
+}, 300_000);
+
+// The control worker runs the definer as the runtime role once a release
+// grants it; until then it finds it unavailable and does nothing.
+test("the worker's maintenance folds through the runtime role once granted", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const sessionId = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  const made = await call(grant, { sessionId, at });
+  await debit(grant, { of: made, at, micros: 21, sessionId });
+  expect(await insightsUsageChargeRollupMaintenanceAvailable(client.db)).toBe(false);
+  await shared.admin.unsafe(`grant execute on function ${MAINTAIN} to opengeni_app`);
+  try {
+    expect(await insightsUsageChargeRollupMaintenanceAvailable(client.db)).toBe(true);
+    const result = await maintainInsightsUsageChargeRollups(client.db, { budgetMs: 10_000 });
+    expect(result.units).toBeGreaterThan(0);
+    expect(await queued(accountId)).toBe(0);
+    expect(await maintainInsightsUsageChargeRollups(client.db)).toEqual({ calls: 2, units: 0 });
+  } finally {
+    await shared.admin.unsafe(`revoke execute on function ${MAINTAIN} from opengeni_app`);
+  }
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
+
+test("recent calls filtered on call columns list exactly the calls the filter accepts", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const root = await chat(grant);
+  const child = await chat(grant, { parentSessionId: root });
+  const privateRoot = await chat(grant, { private: true });
+  const other = await chat(grant);
+  const tasks = [await schedule(grant, root), await schedule(grant, other)];
+  const now = new Date();
+  const calls: Call[] = [];
+  const chats = [root, child, privateRoot, other];
+  const models = [
+    ["openai", "m-a"],
+    ["openai", "m-b"],
+    ["anthropic", "m-a"],
+    ["openrouter", "meta/llama"],
+  ] as const;
+  for (let n = 1; n <= 48; n += 1) {
+    // Every tenth call is a subscription's (billed externally, like own keys).
+    const [provider, model] =
+      n % 10 === 0 ? (["codex-subscription", "gpt-sub"] as const) : models[n % 4]!;
+    const made = await call(grant, {
+      sessionId: chats[Math.floor(n / 4) % 4]!,
+      at: new Date(now.getTime() - n * 37 * MINUTE),
+      provider,
+      model,
+      billing: n % 5 === 0 ? "external" : "opengeni_credits",
+      scheduleId: n % 3 === 0 ? tasks[n % 2]! : n % 7 === 0 ? crypto.randomUUID() : null,
+    });
+    await debit(grant, { of: made, at: made.at, micros: n, sessionId: made.sessionId });
+    calls.push(made);
+  }
+  const byId = new Map(calls.map((made) => [made.id, made]));
+  const rootOf = new Map([
+    [root, root],
+    [child, root],
+    [privateRoot, privateRoot],
+    [other, other],
+  ]);
+  const read = async (subject: string, filter: Record<string, string[]>) =>
+    await withSessionRlsActorContext({ subjectId: subject }, () =>
+      readInsightsCalls(client.db, {
+        accountId,
+        workspaceId,
+        detailsWorkspaceIds: [workspaceId],
+        now,
+        query: InsightsCallsQuery.parse({ range: "week", limit: 100, ...filter }),
+      }),
+    );
+  const stranger = `user:charge-rollups-stranger-${crypto.randomUUID()}`;
+  const upper = (id: string) => id.toUpperCase();
+  const filters: Array<Record<string, string[]>> = [
+    { provider: ["openai"] },
+    { provider: ["anthropic", "openrouter"] },
+    { model: ["openai/m-a"] },
+    { model: ["openrouter/meta/llama", "anthropic/m-a"] },
+    { model: ["openai/nothing"] },
+    { payer: ["opengeni_credits"] },
+    { payer: ["own_key"] },
+    { payer: ["subscription"] },
+    { payer: ["subscription", "own_key"] },
+    { payer: ["opengeni_credits", "subscription"] },
+    { scheduleId: [tasks[0]!] },
+    { scheduleId: [tasks[0]!, tasks[1]!] },
+    { scheduleId: [upper(tasks[0]!)] },
+    { rootSessionId: [root] },
+    { rootSessionId: [privateRoot] },
+    { rootSessionId: [root, other] },
+    { rootSessionId: [child] },
+    { rootSessionId: [upper(root)] },
+    { rootSessionId: [root], model: ["openai/m-b"], payer: ["opengeni_credits"] },
+    { provider: ["openai"], scheduleId: [tasks[1]!] },
+  ];
+  for (const subject of [subjectId, stranger]) {
+    const all = (await read(subject, {})).calls;
+    expect(all.length).toBeGreaterThan(20);
+    // The stranger sees no call of the private chat.
+    expect(all.some((listed) => byId.get(listed.id)!.sessionId === privateRoot)).toBe(
+      subject === subjectId,
+    );
+    let matching = 0;
+    for (const filter of filters) {
+      // insights_usage_filter's rule: every filtered field holds one of the values.
+      const accepted = all.filter((listed) => {
+        const made = byId.get(listed.id)!;
+        const knownSchedule = tasks.includes(made.scheduleId ?? "") ? made.scheduleId : null;
+        const fields: Record<string, string | null> = {
+          provider: listed.provider,
+          model: `${listed.provider}/${listed.model}`,
+          payer: listed.payer,
+          scheduleId: knownSchedule,
+          rootSessionId: rootOf.get(made.sessionId)!,
+        };
+        return Object.entries(filter).every(([key, values]) => values.includes(fields[key] ?? ""));
+      });
+      if (accepted.length > 0) matching += 1;
+      const filtered = (await read(subject, filter)).calls;
+      expect({ filter, ids: filtered.map((listed) => listed.id) }).toEqual({
+        filter,
+        ids: accepted.map((listed) => listed.id),
+      });
+    }
+    // Most filters match some calls, so the comparison is not vacuous.
+    expect(matching).toBeGreaterThanOrEqual(10);
+  }
+}, 300_000);
+
+// A TRUNCATE of the calls changes every debit's attribution without queueing
+// it, so every scope is backfilled again (and read from the debits until
+// then); one of the ledger leaves no charge. Last: it empties shared tables.
+test("truncating the calls or the ledger keeps the totals exact", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const sessionId = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  const made = await call(grant, { sessionId, at, model: "m-truncated" });
+  await debit(grant, { of: made, at, micros: 17, sessionId });
+  await expectRollupsExact(accountId, [workspaceId]);
+  await shared.admin`truncate model_call_facts cascade`;
+  const [cleared] = await shared.admin<{ ready: number }[]>`
+    select count(*)::int as ready from opengeni_private.insights_usage_charge_rollup_scopes where ready`;
+  expect(cleared!.ready).toBe(0);
+  const [attributes] = await shared.admin<{ rows: number }[]>`
+    select (select count(*)::int from opengeni_private.insights_usage_chat_dims)
+      + (select count(*)::int from opengeni_private.insights_usage_dims)
+      + (select count(*)::int from opengeni_private.insights_usage_day_rollups) as rows`;
+  expect(attributes!.rows).toBe(0);
+  // Not ready, so the rollups are not read until the backfill is done.
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId, null]);
+  const [refilled] = await shared.admin<{ waiting: number }[]>`
+    select count(*)::int as waiting from opengeni_private.insights_usage_charge_rollup_scopes where not ready`;
+  expect(refilled!.waiting).toBe(0);
+  const [unmatched] = await shared.admin<{ model: string | null; charged: string }[]>`
+    select model, charged_micros::text as charged from opengeni_private.insights_usage_charge_rollups
+    where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+  expect(unmatched).toEqual({ model: null, charged: "17" });
+
+  await debit(grant, { of: made, at, micros: 4, sessionId });
+  await shared.admin`truncate credit_ledger_entries cascade`;
+  const [empty] = await shared.admin<{ rows: number }[]>`
+    select (select count(*)::int from opengeni_private.insights_usage_charge_rollups)
+      + (select count(*)::int from opengeni_private.insights_usage_charge_pending) as rows`;
+  expect(empty!.rows).toBe(0);
+  await debit(grant, { at, micros: 6, sessionId });
+  await expectRollupsExact(accountId, [workspaceId, null]);
+}, 300_000);
+
+// A root chat's change moves its whole tree of chats in the day rollups. A
+// fold moves at most its batch of chats, so a large tree moves over several
+// bounded folds and Spend reads exactly meanwhile. (Before, one fold moved
+// the whole tree: a big enough tree failed every pass at the statement
+// timeout and held up every other scope's folds.)
+test("a root's tree moves over several bounded folds and reads exactly meanwhile", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const root = await chat(grant);
+  const tree = [root];
+  for (let i = 0; i < 7; i++) tree.push(await chat(grant, { parentSessionId: root }));
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  for (const sessionId of tree) {
+    const made = await call(grant, { sessionId, at });
+    await debit(grant, { of: made, at, micros: 13, sessionId });
+  }
+  await maintain();
+  const project = await withSessionRlsActorContext({ subjectId }, () =>
+    createChannel(client.db, { accountId, workspaceId, name: "Bounded moves" }),
+  );
+  await shared.admin`update sessions set channel_id = ${project.id}::uuid where id = ${root}::uuid`;
+  const groups = async () => {
+    const response = (await withSessionRlsActorContext({ subjectId }, () =>
+      readInsightsUsage(client.db, {
+        accountId,
+        workspaceId,
+        detailsWorkspaceIds: [workspaceId],
+        now: new Date(),
+        query: InsightsUsageQuery.parse({ range: "30d", groupBy: "project" }),
+      }),
+    )) as unknown as { groups: Array<{ key: string; measures: { chargedMicros: number } }> };
+    return response.groups.map((group) => [group.key, group.measures.chargedMicros]);
+  };
+  const expected = [[`item:${project.id}`, 8 * 13]];
+  expect(await groups()).toEqual(expected);
+  const queuedChanges = async () =>
+    (
+      await shared.admin<{ rows: number }[]>`
+        select count(*)::int as rows from opengeni_private.insights_usage_attr_changes
+        where account_id = ${accountId}::uuid`
+    )[0]!.rows;
+  let folds = 0;
+  while ((await queuedChanges()) > 0) {
+    if (++folds > 20) throw new Error("the tree did not finish moving");
+    await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(3, false)`;
+    expect(await groups()).toEqual(expected);
+  }
+  // Eight chats, three per fold.
+  expect(folds).toBe(3);
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);

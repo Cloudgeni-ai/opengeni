@@ -49,8 +49,12 @@ describe("consistent production composer menus", () => {
     await Promise.allSettled([browser?.close(), web?.stop()]);
   });
   const state = async () => JSON.parse(await page.getByTestId("fixture-state").innerText());
+  // The + menu root holds files, Repositories, Connectors and More; Secrets and
+  // Chat settings sit one level down under More.
+  const underMore = new Set(["Chat settings", "Secrets"]);
   async function open(name: string) {
     await page.getByRole("button", { name: "More composer actions" }).click();
+    if (underMore.has(name)) await page.getByRole("menuitem", { name: /^More\b/ }).click();
     await page.getByRole("menuitem", { name: new RegExp(name) }).click();
   }
   test("real resource menus share geometry and settings keep one home at desktop and mobile", async () => {
@@ -157,12 +161,11 @@ describe("consistent production composer menus", () => {
     expect(await vault("Vault 2").getAttribute("aria-checked")).toBe("false");
     await page.screenshot({ path: `${root}/test-results/composer-secrets-mobile.png` });
     await page.keyboard.press("Escape");
-    expect(
-      await page
-        .getByRole("button", { name: "More composer actions" })
-        .click()
-        .then(() => page.getByRole("menuitem", { name: /Secrets/ }).innerText()),
-    ).toContain("18 vaults");
+    await page.getByRole("button", { name: "More composer actions" }).click();
+    await page.getByRole("menuitem", { name: /^More\b/ }).click();
+    expect(await page.getByRole("menuitem", { name: /Secrets/ }).innerText()).toContain(
+      "18 vaults",
+    );
     await page.getByRole("menuitem", { name: /Secrets/ }).click();
     await all.click();
     expect((await state()).vaultPolicy).toEqual({ mode: "all" });
@@ -173,7 +176,7 @@ describe("consistent production composer menus", () => {
     await page.setViewportSize({ width: 1000, height: 800 });
     await page.goto(url, { waitUntil: "networkidle" });
     await open("Connectors");
-    await page.getByRole("menuitemcheckbox", { name: "Customize connectors", exact: true }).click();
+    // Every row is a switch: turning one off starts this chat's own choices.
     await page.getByRole("menuitemcheckbox", { name: "Slack", exact: true }).click();
     expect((await state()).connectors).toContain("files");
     expect((await state()).connectors).not.toContain("connector-1");

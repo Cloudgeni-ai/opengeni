@@ -101,6 +101,12 @@ Opengeni creates a sandbox with the native API (`POST /v1/sandboxes`,
   `created_ms`. A caller that tags its sandboxes, as Opengeni
   does with its gateway's address, finds every one it made, so it can
   delete those its own records no longer name.
+- `POST /v1/sandboxes/{id}/grow-disk` with `{"disk_mib": n}` makes its
+  disk at least `n` MiB long where it is, keeping its programs running,
+  and answers its view (ADR 49). Asking for a length it has already is a
+  no-op. `409 busy`, `503 no_capacity` and `503 unavailable` mean not
+  now, with nothing moved: ask again later. Opengeni asks when its agent's
+  heartbeat reports under 2 GiB free on the workspace file system.
 - The API serves TLS when the control service is given a certificate
   (`--api-tls-cert`, `--api-tls-key`); a deployment that Opengeni reaches
   over a network it does not own must.

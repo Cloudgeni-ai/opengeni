@@ -31,13 +31,16 @@ import {
   markEventOccurrenceStarted,
   markSiteToolData,
   recordEventDelivery,
+  withWorkspaceRls,
   type DbClient,
 } from "@opengeni/db";
+import { insertSessionTurnRowForTest } from "@opengeni/db/session-turn-fixtures";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { HTTPException } from "hono/http-exception";
 import postgres from "postgres";
+import { sql as dbSql } from "drizzle-orm";
 import { createApp, type AppDependencies } from "../src/app";
 import {
   readSiteToolAccountInventory,
@@ -59,13 +62,17 @@ import { keepSyncToolDataMarked, markToolData } from "../src/site-tool-data";
 // Data writes and access rules) is real. No session or model is involved.
 let shared: SharedTestDatabase;
 let db: DbClient;
+/** Superuser writer for fixture rows built by hand. */
+let adminDb: DbClient;
 beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("app-sync");
   if (!acquired) throw new Error("App sync tests require real PostgreSQL");
   shared = acquired;
   db = createDb(shared.appUrl);
+  adminDb = createDb(shared.adminUrl, { max: 1 });
 }, 180_000);
 afterAll(async () => {
+  await adminDb?.close();
   await db?.close();
   await shared?.release();
 });
@@ -480,6 +487,123 @@ test("a personal sync fills only the opted-in person's own records", async () =>
   expect(fake.calls).toHaveLength(1);
 });
 
+test("a paused sync runs when someone runs it now, and its schedule stays off", async () => {
+  const f = await fixture();
+  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared_read",
+  });
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    schedule: { type: "interval", everySeconds: 900 },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+  const paused = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
+    status: "paused",
+  });
+  expect(paused.status, JSON.stringify(paused.json)).toBe(200);
+  expect((await getScheduledTask(f.deps.db, f.workspace.id, syncId))?.status).toBe("paused");
+
+  // Trying a sync out before turning it on: run now works while it is paused.
+  const fake = fakeTool(() => ({ items: [{ id: "a" }, { id: "b" }] }));
+  const run = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, fake.callTool);
+  expect(run.lastRun).toMatchObject({ status: "succeeded", error: null, summary: { written: 2 } });
+  expect(fake.calls).toHaveLength(1);
+  const [settled] = await listScheduledTaskRuns(f.deps.db, f.workspace.id, syncId);
+  expect(settled).toMatchObject({ status: "succeeded", triggerType: "manual" });
+  expect((await getScheduledTask(f.deps.db, f.workspace.id, syncId))?.status).toBe("paused");
+
+  // Before it is turned on, only its owner can run it: another manager can't
+  // run it on the owner's connection, and nothing is recorded.
+  const notOwner = await runAppSyncNow(
+    f.deps,
+    f.teammate.grant,
+    f.siteId,
+    syncId,
+    fake.callTool,
+  ).catch((error: unknown) => error);
+  expect(notOwner).toBeInstanceOf(SiteDataError);
+  expect(notOwner).toMatchObject({
+    code: "conflict",
+    details: { reason: "paused_sync_owner_only" },
+  });
+  const viaApi = await f.request(f.teammate, "POST", `/${f.siteId}/syncs/${syncId}/run`, {});
+  expect(viaApi.status, JSON.stringify(viaApi.json)).toBe(409);
+  expect(fake.calls).toHaveLength(1);
+  expect(await listScheduledTaskRuns(f.deps.db, f.workspace.id, syncId)).toHaveLength(1);
+
+  // An installed sync arrives paused and can be tried the same way.
+  const [definition] = await listAppSyncDefinitions(f.deps, f.owner.grant, f.siteId);
+  const installed = await createAppSyncFromDefinition(f.deps, f.owner.grant, f.siteId, {
+    ...definition!,
+    name: "Orders (installed)",
+  });
+  expect(installed.status).toBe("paused");
+  const tried = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, installed.id, fake.callTool);
+  expect(tried.lastRun.status).toBe("succeeded");
+
+  // The paused schedule itself still can't start a run, and a deleted sync
+  // can't be run at all.
+  for (const triggerType of ["scheduled", "event"] as const) {
+    const refused = await createScheduledTaskRun(f.deps.db, {
+      workspaceId: f.workspace.id,
+      taskId: syncId,
+      triggerType,
+      producerKey: `test-fire:${crypto.randomUUID()}`,
+    }).catch((error: unknown) => error);
+    expect(refusalMessage(refused)).toContain("lifecycle changed during admission");
+  }
+  const removed = await f.request(f.owner, "DELETE", `/${f.siteId}/syncs/${syncId}`);
+  expect(removed.status, JSON.stringify(removed.json)).toBe(200);
+  const gone = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, fake.callTool).catch(
+    (error: unknown) => error,
+  );
+  expect(gone).toBeInstanceOf(SiteDataError);
+  expect(fake.calls).toHaveLength(2);
+  expect(await listScheduledTaskRuns(f.deps.db, f.workspace.id, syncId)).toHaveLength(1);
+
+  // A paused automation's agent still can't be started by a manual run row.
+  const automation = await createScheduledTask(f.deps.db, {
+    accountId: f.accountId,
+    workspaceId: f.workspace.id,
+    name: "Paused automation",
+    status: "paused",
+    schedule: { type: "manual" },
+    temporalScheduleId: `paused-automation-${crypto.randomUUID()}`,
+    runMode: "new_session",
+    overlapPolicy: "skip",
+    agentConfig: { prompt: "Check", resources: [], tools: [], metadata: {} },
+    createdBy: { kind: "service", subjectId: "scheduler" },
+    metadata: {},
+  });
+  const manualRun = (taskId: string, actionKind: "agent_turn" | "app_sync") =>
+    withWorkspaceRls(f.deps.db, f.workspace.id, (tx) =>
+      tx.execute(dbSql`insert into scheduled_task_runs
+        (account_id, workspace_id, task_id, trigger_type, status, action_kind, accepted_execution_snapshot)
+        values (${f.accountId}::uuid, ${f.workspace.id}::uuid, ${taskId}::uuid,
+          'manual', 'queued', ${actionKind}, '{}'::jsonb)`),
+    ).catch((error: unknown) => error);
+  expect(refusalMessage(await manualRun(automation.id, "agent_turn"))).toContain(
+    "lifecycle changed during admission",
+  );
+  // Only an app sync's own manual run skips the paused check: not a run of
+  // another kind on a paused task, and not a run of a deleted sync.
+  expect(refusalMessage(await manualRun(automation.id, "app_sync"))).toContain(
+    "lifecycle changed during admission",
+  );
+  expect(refusalMessage(await manualRun(syncId, "app_sync"))).toContain(
+    "lifecycle changed during admission",
+  );
+});
+
+function refusalMessage(error: unknown): string {
+  const refusal = error as { message?: string; cause?: { message?: string } } | undefined;
+  return `${refusal?.message} ${refusal?.cause?.message}`;
+}
+
 test("queued runs from the worker execute; syncs export and install paused", async () => {
   const f = await fixture();
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
@@ -656,32 +780,43 @@ test("an automation woken by a sync's changes can't loop through app_sync_run pa
     });
     // The turn the automation's run started (fixture rows, so database
     // guards for real dispatch are bypassed).
-    const [turn] = await shared.admin.begin(async (tx) => {
-      await tx`set local session_replication_role = replica`;
-      return await tx<{ id: string }[]>`
-      INSERT INTO session_turns (
-        account_id, workspace_id, session_id, trigger_event_id, temporal_workflow_id,
-        status, position, prompt, model, reasoning_effort, sandbox_backend,
-        execution_generation, initiator_kind, initiator_subject_id, initiator_context,
-        scheduled_task_run_id
-      ) VALUES (
-        ${f.accountId}, ${f.workspace.id}, ${session.id}, gen_random_uuid(),
-        ${`app-sync-loop-${crypto.randomUUID()}`}, 'running', 0, 'Refresh the orders',
-        'gpt-5.6-sol', 'medium', 'none', 1, 'subject', ${f.owner.subjectId}, '{"accepted":true}'::jsonb,
-        ${run.id}
-      ) RETURNING id`;
+    const turn = await adminDb.db.transaction(async (tx) => {
+      await tx.execute(dbSql`set local session_replication_role = replica`);
+      const now = new Date();
+      return await insertSessionTurnRowForTest(tx, {
+        turn: {
+          accountId: f.accountId,
+          workspaceId: f.workspace.id,
+          sessionId: session.id,
+          triggerEventId: crypto.randomUUID(),
+          temporalWorkflowId: `app-sync-loop-${crypto.randomUUID()}`,
+          status: "running",
+          position: 0,
+          prompt: "Refresh the orders",
+          model: "gpt-5.6-sol",
+          reasoningEffort: "medium",
+          sandboxBackend: "none",
+          executionGeneration: 1,
+          createdAt: now,
+          updatedAt: now,
+        },
+        initiator: { kind: "subject", subjectId: f.owner.subjectId },
+        initiatorContext: { accepted: true },
+        initiatingHumanSubjectId: null,
+        scheduledTaskRunId: run.id,
+      });
     });
     const attemptId = crypto.randomUUID();
     await shared.admin.begin(async (tx) => {
-      await tx`UPDATE sessions SET active_turn_id = ${turn!.id} WHERE id = ${session.id}`;
-      await tx`UPDATE session_turns SET active_attempt_id = ${attemptId} WHERE id = ${turn!.id}`;
+      await tx`UPDATE sessions SET active_turn_id = ${turn.id} WHERE id = ${session.id}`;
+      await tx`UPDATE session_turns SET active_attempt_id = ${attemptId} WHERE id = ${turn.id}`;
       await tx`
         INSERT INTO session_turn_attempts (
           id, account_id, workspace_id, session_id, turn_id, execution_generation,
           state, temporal_workflow_id, temporal_workflow_run_id, temporal_activity_id,
           verified_control_revision, mcp_approval_policies
         ) VALUES (
-          ${attemptId}, ${f.accountId}, ${f.workspace.id}, ${session.id}, ${turn!.id}, 1,
+          ${attemptId}, ${f.accountId}, ${f.workspace.id}, ${session.id}, ${turn.id}, 1,
           'running', 'app-sync-wf', ${`run-${attemptId}`}, ${`activity-${attemptId}`}, 0, '{}'::jsonb
         )`;
     });
@@ -691,7 +826,7 @@ test("an automation woken by a sync's changes can't loop through app_sync_run pa
       subjectId: "worker:first-party-mcp",
       permissions: ["artifacts:read", "artifacts:publish", "scheduled_tasks:run"],
       principalKind: "agent_attempt",
-      metadata: { sessionId: session.id, turnId: turn!.id, attemptId, executionGeneration: 1 },
+      metadata: { sessionId: session.id, turnId: turn.id, attemptId, executionGeneration: 1 },
     };
   };
   const newestEventDepth = async () => {

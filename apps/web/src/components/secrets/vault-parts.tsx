@@ -37,6 +37,7 @@ import {
 import {
   everListed,
   healthLabel,
+  isCloudStore,
   isSelfHosted,
   providerOfVault,
   PROVIDERS,
@@ -275,6 +276,22 @@ export function VaultSyncNotice({
         </Notice>
       );
     case "auth_expired":
+      // A cloud store's fix is the identity's trust, not new regions: show the
+      // cloud's own words, which name the issuer, subject and audience to trust.
+      if (isCloudStore(provider)) {
+        return (
+          <Notice
+            tone="waiting"
+            title={healthLabel(health, provider)}
+            actionLayout="responsive"
+            action={checkAgain("Check again")}
+          >
+            {health.message ??
+              "The cloud refused the workspace's cloud identity. Check the identity's trust and permissions."}
+            {synced}
+          </Notice>
+        );
+      }
       return (
         <Notice
           tone="waiting"

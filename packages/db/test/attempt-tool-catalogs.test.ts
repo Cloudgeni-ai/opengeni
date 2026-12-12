@@ -1,8 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type postgres from "postgres";
 import { AttemptToolCatalogIntegrityError, createAttemptToolEnvironment } from "@opengeni/codemode";
-import type { AttemptToolCall, McpConnectionAccountBinding } from "@opengeni/contracts";
+import type {
+  AttemptToolCall,
+  AttemptToolResult,
+  McpConnectionAccountBinding,
+} from "@opengeni/contracts";
+import { CODEMODE_RESULT_MAX_BYTES } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { eq } from "drizzle-orm";
 import {
   getSessionTurn,
   settleSessionAttemptInterruptions,
@@ -26,11 +32,13 @@ import {
   AttemptToolCatalogAuthorityError,
   AttemptToolCatalogConflictError,
   CodemodeOperationConflictError,
+  CodemodePayloadTooLargeError,
   CodemodeToolApprovalRequiredError,
   CodemodeToolNotInCatalogError,
   bootstrapWorkspace,
   claimCodemodeOperation,
   claimSessionWorkForAttempt,
+  cancelQueuedCodemodeOperationsForAttempt,
   createDb,
   createSession,
   completeCodemodeOperation,
@@ -43,7 +51,12 @@ import {
   getCodemodeCallExecutionSandboxId,
   createConnection,
   encryptEnvironmentValue,
+  listSessionEvents,
+  settleCodemodeOperationWithOutput,
+  withRlsContext,
 } from "../src";
+import { toPostgresLosslessJson, toPostgresLosslessText } from "../src/lossless-json";
+import { sessionAttemptCodemodeCalls } from "../src/schema";
 
 let available = true;
 let shared: SharedTestDatabase | null = null;
@@ -459,6 +472,156 @@ describe("durable attempt tool catalogs", () => {
     });
   });
 
+  test("preserves NUL in a durable Code Mode result", async () => {
+    if (!available) return;
+    const scope = await fixture();
+    const exactCatalog = catalog(scope);
+    await persistAttemptToolCatalog(client.db, exactCatalog);
+    const call = codemodeCall(exactCatalog.digest);
+    await submitCodemodeOperation(client.db, { ...scope, call });
+    const claimId = crypto.randomUUID();
+    const authority = { ...scope, operationId: call.operationId, claimId };
+    const claimed = await claimCodemodeOperation(client.db, {
+      ...authority,
+      catalogDigest: exactCatalog.digest,
+    });
+    expect(claimed.status).toBe("claimed");
+    expect(await markCodemodeOperationExecutionStarted(client.db, authority)).toBe(true);
+
+    const result: AttemptToolResult = {
+      content: [{ type: "text", text: "PDF\u0000extract" }],
+      structuredContent: { "page\u00001": "value\u0000", loneSurrogate: "\ud800" },
+    };
+    const settlement = await settleCodemodeOperationWithOutput(client.db, {
+      ...authority,
+      producerId: call.caller.subjectId,
+      settlement: { state: "completed", result },
+    });
+    expect(settlement).toMatchObject({ committed: true, accepted: true });
+    expect(await getCodemodeOperation(client.db, authority)).toMatchObject({
+      state: "completed",
+      result,
+    });
+    expect((await submitCodemodeOperation(client.db, { ...scope, call })).operation.result).toEqual(
+      result,
+    );
+    expect(
+      await listSessionEvents(client.db, scope.workspaceId, scope.sessionId, {
+        includeTypes: ["agent.toolCall.output"],
+      }),
+    ).toMatchObject([{ payload: { id: call.operationId, output: result } }]);
+  });
+
+  test("preserves Code Mode terminal diagnostics without decoding legacy text", async () => {
+    if (!available) return;
+    const scope = await fixture();
+    const exactCatalog = catalog(scope);
+    await persistAttemptToolCatalog(client.db, exactCatalog);
+    const call = codemodeCall(exactCatalog.digest);
+    await submitCodemodeOperation(client.db, { ...scope, call });
+    const authority = { ...scope, operationId: call.operationId, claimId: crypto.randomUUID() };
+    await claimCodemodeOperation(client.db, { ...authority, catalogDigest: exactCatalog.digest });
+    const errorCode = "synthetic\u0000code";
+    const errorMessage = "Archive\u0000could not be read";
+    const failure = await settleCodemodeOperationWithOutput(client.db, {
+      ...authority,
+      producerId: call.caller.subjectId,
+      settlement: { state: "failed", errorCode, errorMessage },
+    });
+    expect(failure).toMatchObject({ committed: true, accepted: true });
+    expect(await getCodemodeOperation(client.db, authority)).toMatchObject({
+      state: "failed",
+      errorCode,
+      errorMessage,
+    });
+
+    const cancelled = codemodeCall(exactCatalog.digest);
+    await submitCodemodeOperation(client.db, { ...scope, call: cancelled });
+    const reason = "Stopped\u0000by request";
+    expect(await cancelQueuedCodemodeOperationsForAttempt(client.db, { ...scope, reason })).toBe(1);
+    expect(
+      await getCodemodeOperation(client.db, { ...scope, operationId: cancelled.operationId }),
+    ).toMatchObject({ state: "cancelled", errorMessage: reason });
+
+    // An old binary could already store literal marker-like strings. Its
+    // column list did not include a codec version, and the new reader must
+    // not guess from the value. Check the converse (new literal write) too.
+    const legacy = codemodeCall(exactCatalog.digest);
+    await submitCodemodeOperation(client.db, { ...scope, call: legacy });
+    const literalMarker = toPostgresLosslessText("looks\u0000encoded");
+    await withRlsContext(client.db, scope, (tx) =>
+      tx
+        .update(sessionAttemptCodemodeCalls)
+        .set({
+          state: "cancelled",
+          errorCode: "attempt_ended",
+          errorMessage: literalMarker,
+          completedAt: new Date(),
+        })
+        .where(eq(sessionAttemptCodemodeCalls.operationId, legacy.operationId)),
+    );
+    expect(
+      await getCodemodeOperation(client.db, { ...scope, operationId: legacy.operationId }),
+    ).toMatchObject({ errorMessage: literalMarker });
+
+    const literal = codemodeCall(exactCatalog.digest);
+    await submitCodemodeOperation(client.db, { ...scope, call: literal });
+    const literalAuthority = {
+      ...scope,
+      operationId: literal.operationId,
+      claimId: crypto.randomUUID(),
+    };
+    await claimCodemodeOperation(client.db, {
+      ...literalAuthority,
+      catalogDigest: exactCatalog.digest,
+    });
+    await markCodemodeOperationExecutionStarted(client.db, literalAuthority);
+    const result = {
+      content: [{ type: "text", text: String(toPostgresLosslessJson("looks\u0000encoded")) }],
+    } as const;
+    const literalResult = { content: [...result.content] };
+    expect(
+      await completeCodemodeOperation(client.db, { ...literalAuthority, result: literalResult }),
+    ).toBe(true);
+    const [raw] = await withRlsContext(client.db, scope, (tx) =>
+      tx
+        .select({
+          codec: sessionAttemptCodemodeCalls.outcomeCodecVersion,
+          result: sessionAttemptCodemodeCalls.result,
+        })
+        .from(sessionAttemptCodemodeCalls)
+        .where(eq(sessionAttemptCodemodeCalls.operationId, literal.operationId)),
+    );
+    expect(raw).toEqual({ codec: null, result: literalResult });
+  });
+
+  test("bounds logical Code Mode output independently of its encoded storage size", async () => {
+    if (!available) return;
+    const scope = await fixture();
+    const exactCatalog = catalog(scope);
+    await persistAttemptToolCatalog(client.db, exactCatalog);
+    const call = codemodeCall(exactCatalog.digest);
+    await submitCodemodeOperation(client.db, { ...scope, call });
+    const authority = { ...scope, operationId: call.operationId, claimId: crypto.randomUUID() };
+    await claimCodemodeOperation(client.db, { ...authority, catalogDigest: exactCatalog.digest });
+    await markCodemodeOperationExecutionStarted(client.db, authority);
+
+    const output = (text: string): AttemptToolResult => ({ content: [{ type: "text", text }] });
+    await expect(
+      completeCodemodeOperation(client.db, {
+        ...authority,
+        result: output("x".repeat(CODEMODE_RESULT_MAX_BYTES) + "\u0000"),
+      }),
+    ).rejects.toBeInstanceOf(CodemodePayloadTooLargeError);
+    // Base64 of UTF-16 makes this result larger than the legacy column cap,
+    // even though the serialized tool result is still within its own limit.
+    const text = "x".repeat(7 * 1024 * 1024) + "\u0000";
+    expect(await completeCodemodeOperation(client.db, { ...authority, result: output(text) })).toBe(
+      true,
+    );
+    expect((await getCodemodeOperation(client.db, authority))?.result).toEqual(output(text));
+  });
+
   test("rejects identities absent from the frozen catalog before reserving execution", async () => {
     if (!available) return;
     const scope = await fixture();
@@ -687,7 +850,14 @@ describe("durable programmatic review", () => {
       availableActions: ["approve", "reject"],
     });
   });
-  for (const crash of ["before_review", "after_review", "after_effect_start"] as const) {
+  for (const crash of [
+    // Lost before its worker claimed or prepared it: no effect digest is bound yet.
+    "before_claim",
+    "before_bind",
+    "before_review",
+    "after_review",
+    "after_effect_start",
+  ] as const) {
     test(`recovers without replay after crash ${crash}`, async () => {
       if (!available) throw new Error("Real database is required");
       const original = await fixture();
@@ -718,23 +888,25 @@ describe("durable programmatic review", () => {
         caller: { kind: "codemode" as const, subjectId: `sandbox:${original.attemptId}` },
       };
       await submitCodemodeOperation(client.db, { ...original, call, durableApproval: true });
-      expect(
-        await claimCodemodeOperation(client.db, {
-          ...original,
-          operationId,
-          claimId,
-          catalogDigest: call.catalogDigest,
-        }),
-      ).toMatchObject({ status: "claimed" });
+      if (crash !== "before_claim")
+        expect(
+          await claimCodemodeOperation(client.db, {
+            ...original,
+            operationId,
+            claimId,
+            catalogDigest: call.catalogDigest,
+          }),
+        ).toMatchObject({ status: "claimed" });
       const effectDigest = environment.effectDigest(call.identity);
-      expect(
-        await bindCodemodePreparation(client.db, {
-          ...original,
-          operationId,
-          claimId,
-          effectDigest,
-        }),
-      ).toBe(true);
+      if (crash !== "before_claim" && crash !== "before_bind")
+        expect(
+          await bindCodemodePreparation(client.db, {
+            ...original,
+            operationId,
+            claimId,
+            effectDigest,
+          }),
+        ).toBe(true);
       if (crash === "after_review") {
         const request = await prepareConnectorActionApproval(
           client.db,
@@ -817,6 +989,26 @@ describe("durable programmatic review", () => {
           claimId,
         }),
       ).toBe(false);
+      if (crash === "before_claim" || crash === "before_bind") {
+        // The adopting attempt binds the executable identity at its own preparation.
+        const nextClaimId = crypto.randomUUID();
+        expect(
+          await claimCodemodeOperation(client.db, {
+            ...current,
+            operationId,
+            claimId: nextClaimId,
+            catalogDigest: next.catalog.digest,
+          }),
+        ).toMatchObject({ status: "claimed" });
+        expect(
+          await bindCodemodePreparation(client.db, {
+            ...current,
+            operationId,
+            claimId: nextClaimId,
+            effectDigest,
+          }),
+        ).toBe(true);
+      }
     });
   }
   for (const outcome of ["approve", "reject", "stale"] as const) {

@@ -588,3 +588,31 @@ function rejectField(rejectedFields: Set<string>, field: string): void {
     rejectedFields.add(field);
   }
 }
+
+/**
+ * Output tokens with reasoning included, for a server that counts reasoning
+ * outside `completion_tokens`.
+ *
+ * OpenAI counts reasoning inside `completion_tokens`. Google's OpenAI-compatible
+ * endpoints (Vertex AI among them) report it only in `completion_tokens_details`
+ * and add it to `total_tokens`, and may omit a zero `completion_tokens`. The
+ * server's own total decides: reasoning is added only when prompt, completion
+ * and reasoning sum to it exactly. Returns undefined when nothing changes.
+ */
+export function chatOutputTokensWithReasoning(usage: unknown): number | undefined {
+  if (!usage || typeof usage !== "object") return undefined;
+  const raw = usage as Record<string, unknown>;
+  const details = raw.completion_tokens_details;
+  const reasoning = modelUsageTokenCountOrNull(
+    details && typeof details === "object" && !Array.isArray(details)
+      ? (details as Record<string, unknown>).reasoning_tokens
+      : undefined,
+  );
+  const prompt = modelUsageTokenCountOrNull(raw.prompt_tokens);
+  const total = modelUsageTokenCountOrNull(raw.total_tokens);
+  const completion =
+    raw.completion_tokens === undefined ? 0 : modelUsageTokenCountOrNull(raw.completion_tokens);
+  if (reasoning === null || reasoning === 0 || prompt === null || total === null) return undefined;
+  if (completion === null || prompt + completion + reasoning !== total) return undefined;
+  return completion + reasoning;
+}

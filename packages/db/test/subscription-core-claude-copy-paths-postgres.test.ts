@@ -20,7 +20,6 @@ import {
   createScheduledTask,
   createSession,
   editQueuedTurnInTransaction,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   getOrCreateSessionSystemUpdateOutbox,
   initializeSessionStartAtomically,
@@ -37,6 +36,7 @@ import {
   type DbClient,
   type SessionCommandActor,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows, withRlsContext } from "../src/database";
 
 setDefaultTimeout(180_000);
@@ -219,7 +219,7 @@ async function managed(): Promise<{ grant: Grant; caller: Agent }> {
     }),
   );
   await withSessionRlsActorContext({ subjectId }, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId,
       workspaceId: grant.workspaceId,
       sessionId: created.id,

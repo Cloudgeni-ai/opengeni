@@ -792,6 +792,23 @@ describe("modular composer: prompt-cache stability", () => {
   });
 });
 
+test("final answers disclose material gaps even with a custom persona or no tools", () => {
+  const settings = testSettings({ sandboxBackend: "none" });
+  for (const options of [
+    {},
+    { instructionsTemplate: "Custom legacy persona" },
+    { agentConfig: config(noneAgentCapabilities(), { from: "none", identity: "Custom agent" }) },
+    { agentConfig: config(allAgentCapabilities()) },
+  ]) {
+    const { composed } = inspectPersistentAgentInstructions(settings, options);
+    const finalAnswer = composed.split("## Final answer\n")[1]!.split("\n### Formatting rules")[0]!;
+    expect(finalAnswer).toContain("compare what you did and verified with what the user asked for");
+    expect(finalAnswer).toContain("If a gap or substitution changes what the user can rely on");
+    expect(finalAnswer).toContain("in the final answer even if you mentioned it earlier");
+    expect(finalAnswer).toContain("Omit setbacks that didn't affect the result.");
+  }
+});
+
 describe("deployment environment instructions", () => {
   test("survive workspace and child identity overrides, governance and legacy rendering", () => {
     const settings = testSettings({

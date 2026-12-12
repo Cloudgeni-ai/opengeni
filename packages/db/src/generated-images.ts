@@ -161,6 +161,15 @@ export type PrepareImageGenerationOperationInput = Omit<
 export async function prepareImageGenerationOperation(
   db: Database,
   input: PrepareImageGenerationOperationInput,
+  options: {
+    /**
+     * This call's request digest computed for another image model. A retry
+     * may switch models only when it would have produced the reserved
+     * operation's digest under that operation's model, so the prompt and
+     * references are still checked across the switch.
+     */
+    requestDigestForModel?: (modelId: string) => string;
+  } = {},
 ): Promise<{ operation: ImageGenerationOperation; created: boolean }> {
   const credit = imageGenerationCreditFields(
     input.pricedCostMicros ?? 0,
@@ -191,7 +200,48 @@ export async function prepareImageGenerationOperation(
           input.operationKey,
         );
         if (existing) {
-          assertImageGenerationOperationStableFieldsMatch(existing, input);
+          // A worker on a different image model (a deployment changing it
+          // mid-rollout) retries the same tool call. Before dispatch it adopts
+          // that model, but only at the same frozen price: a worker from before
+          // this check that was paused between prepare and begin can still
+          // dispatch the old model, which then at worst carries the new model's
+          // name in ledger metadata, never another price. After dispatch the
+          // reserved operation wins and the caller recovers it, so nothing is
+          // dispatched twice.
+          const imageModelChanged = existing.modelId !== input.modelId;
+          assertImageGenerationOperationStableFieldsMatch(existing, input, imageModelChanged);
+          if (imageModelChanged) {
+            if (options.requestDigestForModel?.(existing.modelId) !== existing.requestDigest) {
+              throw new Error("Image generation retry does not match the reserved operation");
+            }
+            if (existing.status !== "prepared") return { operation: existing, created: false };
+            if (
+              existing.pricedCostMicros !== credit.pricedCostMicros ||
+              existing.creditUsageModelId !== credit.creditUsageModelId
+            ) {
+              throw new Error("Image generation retry does not match the reserved operation");
+            }
+            const [row] = await tx
+              .update(schema.imageGenerationOperations)
+              .set({
+                modelId: input.modelId,
+                requestDigest: input.requestDigest,
+                providerBindingHash: input.providerBindingHash,
+                expectedArtifactId: input.expectedArtifactId,
+                ...credit,
+                updatedAt: new Date(),
+              })
+              .where(
+                and(
+                  eq(schema.imageGenerationOperations.id, existing.id),
+                  eq(schema.imageGenerationOperations.status, "prepared"),
+                ),
+              )
+              .returning();
+            if (!row)
+              throw new Error("Image generation retry does not match the reserved operation");
+            return { operation: mapImageGenerationOperation(row), created: false };
+          }
           const bindingChanged = existing.providerBindingHash !== input.providerBindingHash;
           const artifactChanged = existing.expectedArtifactId !== input.expectedArtifactId;
           if (!bindingChanged && !artifactChanged) {
@@ -259,6 +309,8 @@ export async function beginImageGenerationOperation(
     operationKey: string;
     providerBindingHash: string;
     expectedArtifactId: string;
+    /** The image model this worker dispatches; it must still be the reserved one. */
+    modelId: string;
   },
 ): Promise<{ operation: ImageGenerationOperation; started: boolean }> {
   let started = false;
@@ -266,7 +318,8 @@ export async function beginImageGenerationOperation(
     if (current.status !== "prepared") return current;
     if (
       current.providerBindingHash !== input.providerBindingHash ||
-      current.expectedArtifactId !== input.expectedArtifactId
+      current.expectedArtifactId !== input.expectedArtifactId ||
+      current.modelId !== input.modelId
     ) {
       throw new Error("Image generation operation binding changed before provider dispatch");
     }
@@ -1169,6 +1222,7 @@ async function debitImageGenerationCredits(
 function assertImageGenerationOperationStableFieldsMatch(
   operation: ImageGenerationOperation,
   input: PrepareImageGenerationOperationInput,
+  imageModelChanged: boolean,
 ): void {
   if (
     operation.id !== input.id ||
@@ -1179,8 +1233,9 @@ function assertImageGenerationOperationStableFieldsMatch(
     operation.operationKey !== input.operationKey ||
     operation.toolCallId !== input.toolCallId ||
     operation.providerId !== input.providerId ||
-    operation.modelId !== input.modelId ||
-    operation.requestDigest !== input.requestDigest
+    // The request digest covers the image model; across a model change the
+    // caller re-derives it for the reserved model instead.
+    (!imageModelChanged && operation.requestDigest !== input.requestDigest)
   ) {
     throw new Error("Image generation retry does not match the reserved operation");
   }

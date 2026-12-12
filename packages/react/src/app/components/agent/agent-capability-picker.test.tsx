@@ -103,7 +103,7 @@ test("the summary lists what is on, then what is off and what the server doesn't
   expect(container.textContent).toContain("Not enabled on this server: Web search.");
 });
 
-test("composer capabilities: read-only until Customize for this chat, then toggles", async () => {
+test("composer capabilities: plain-word switches; turning one customizes, Use workspace defaults goes back", async () => {
   const onCustomizedChange = mock();
   const onChange = mock();
   const render = (customized: boolean) =>
@@ -117,37 +117,33 @@ test("composer capabilities: read-only until Customize for this chat, then toggl
           onCustomizedChange,
           onChange,
         }}
-        connectorsSelected={2}
-        connectorsTotal={3}
-        onOpenConnectors={() => {}}
       />,
     );
   await act(async () => render(false));
-  const customize = container.querySelector<HTMLButtonElement>(
-    'button[aria-label="Customize for this chat"]',
+  expect(container.querySelector('[aria-label="Customize for this chat"]')).toBeNull();
+  expect(container.querySelector('[aria-label="Use workspace defaults"]')).toBeNull();
+  // The common few show first; the rest are one "Show all" away.
+  expect(container.querySelector('[data-capability="goals"]')).toBeNull();
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Show all capabilities"]')!.click(),
+  );
+  const goals = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Keep working toward a goal"]',
   )!;
-  expect(customize.getAttribute("aria-checked")).toBe("false");
-  const readOnlyGoals = container.querySelector<HTMLButtonElement>(
-    'button[aria-label="Goals, off"]',
-  )!;
-  // Reachable (not disabled) but read as unavailable, and clicking changes nothing.
-  expect(readOnlyGoals.disabled).toBe(false);
-  expect(readOnlyGoals.getAttribute("aria-disabled")).toBe("true");
-  await act(async () => readOnlyGoals.click());
-  expect(onChange).not.toHaveBeenCalled();
-  expect(container.textContent).toContain("2 of 3 connected apps on");
-  await act(async () => customize.click());
-  expect(onCustomizedChange).toHaveBeenCalledWith(true);
-
-  await act(async () => render(true));
-  const goals = container.querySelector<HTMLButtonElement>('button[aria-label="Goals"]')!;
   expect(goals.getAttribute("role")).toBe("switch");
+  expect(goals.getAttribute("aria-checked")).toBe("false");
   await act(async () => goals.click());
   expect(requestFromDraft(onChange.mock.calls[0]![0])).toEqual({
     from: "none",
     goals: true,
     workspaceConnectors: true,
   });
+
+  await act(async () => render(true));
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Use workspace defaults"]')!.click(),
+  );
+  expect(onCustomizedChange).toHaveBeenCalledWith(false);
 });
 
 test("in an EU-only workspace the picker and the composer menu say Not supported in EU", async () => {
@@ -182,9 +178,6 @@ test("in an EU-only workspace the picker and the composer menu say Not supported
           onCustomizedChange: () => {},
           onChange,
         }}
-        connectorsSelected={0}
-        connectorsTotal={0}
-        onOpenConnectors={() => {}}
       />,
     ),
   );
@@ -192,7 +185,7 @@ test("in an EU-only workspace the picker and the composer menu say Not supported
   expect(menuRow.textContent).toContain("Not supported in EU");
   // Even while customizing, it can't be switched on.
   const control = menuRow.querySelector<HTMLButtonElement>("button")!;
-  expect(control.getAttribute("aria-label")).toBe("Web search, Not supported in EU");
+  expect(control.getAttribute("aria-label")).toBe("Search the web, Not supported in EU");
   await act(async () => control.click());
   expect(onChange).not.toHaveBeenCalled();
 });

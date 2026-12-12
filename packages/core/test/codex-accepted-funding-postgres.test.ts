@@ -5,7 +5,6 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   connectSubscriptionCoreCodexConnection,
   encryptEnvironmentValue,
@@ -13,6 +12,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { checkLimit } from "../src/billing/limits";
 
 const real = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
@@ -103,7 +103,7 @@ test.skipIf(!real)(
           createdBy: { kind: "subject", subjectId: subject },
           createdByContext: {},
         });
-        const turn = await enqueueSessionTurn(client.db, {
+        const turn = await enqueueSessionTurnForTest(client.db, {
           accountId,
           workspaceId,
           sessionId: session.id,

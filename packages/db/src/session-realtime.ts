@@ -616,6 +616,21 @@ async function publishStartedRealtimeMode(
       callId: input.incomingCall?.callId,
     });
     if (answeredCall) {
+      // The agent's name and the chat title are separate. On a teammate
+      // call the stored caller label names the person the agent represents.
+      const [agent] = session.agentId
+        ? await db
+            .select({ name: schema.agents.name })
+            .from(schema.agents)
+            .where(
+              and(
+                eq(schema.agents.workspaceId, input.workspaceId),
+                eq(schema.agents.id, session.agentId),
+              ),
+            )
+            .limit(1)
+        : [];
+      const teammate = answeredCall.callerSubjectId !== null;
       await mirrorSessionRealtimeContextInTransaction(db, {
         accountId: input.accountId,
         workspaceId: input.workspaceId,
@@ -624,7 +639,14 @@ async function publishStartedRealtimeMode(
         sourceKind: "agent_call",
         sourceId: answeredCall.id,
         channel: "speakable",
-        text: renderRealtimeAgentCallContext({ reason: answeredCall.reason }),
+        text: renderRealtimeAgentCallContext({
+          reason: answeredCall.reason,
+          caller: {
+            agentName: agent?.name,
+            chatTitle: teammate ? session.title : (answeredCall.callerLabel ?? session.title),
+            onBehalfOf: teammate ? answeredCall.callerLabel : null,
+          },
+        }),
         payload: { callId: answeredCall.id, trigger: "realtime_start" },
         now,
       });

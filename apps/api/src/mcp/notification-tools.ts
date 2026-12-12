@@ -45,7 +45,7 @@ import {
 import { appendAndPublishEvents, appendAndPublishTurnEventsFenced } from "@opengeni/events";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
-import { ToolArgumentError } from "./tool-argument-error";
+import { ToolArgumentError, ToolRefusal } from "./tool-refusal";
 
 type JsonResult = (value: unknown) => {
   content: { type: "text"; text: string }[];
@@ -226,7 +226,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
       events as Parameters<typeof appendAndPublishTurnEventsFenced>[7],
     );
     if (!appended.accepted) {
-      throw new Error("The calling turn was replaced before the notification committed.");
+      throw new ToolRefusal("The calling turn was replaced before the notification committed.");
     }
     return appended.events;
   };
@@ -290,7 +290,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
       if (recipient) {
         // Only a session that works for a person can speak for them to others.
         if (!owner) {
-          throw new Error(
+          throw new ToolRefusal(
             "This session works for no person, so it cannot notify other members of the workspace.",
           );
         }
@@ -303,7 +303,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
             subjectId: member.subjectId,
           }))
         ) {
-          throw new Error(
+          throw new ToolRefusal(
             `${member.label} hasn't allowed other people's agents to notify them in this workspace. They can turn it on in their inbox settings; until then, tell the person you work for instead.`,
           );
         }

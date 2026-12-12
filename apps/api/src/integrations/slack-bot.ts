@@ -42,6 +42,11 @@ import {
   sharedOrganizationSlackBots,
   prepareBotMessage,
   readPreparedBotMessage,
+  recordSlackBotDirectMessage,
+  recordSlackBotDirectMessageThread,
+  sessionSlackBotDirectMessageChannel,
+  getSlackInteractionForSession,
+  type PreparedBotMessage,
   freezeAgentLearningPolicy,
   markSlackBotDeleteOperationProviderStarted,
   markSlackBotPostOperationProviderStarted,
@@ -750,28 +755,46 @@ export async function prepareScheduledSlackBotPost(input: {
 }
 
 /** Every chat uses the same bot capability. Old schedules may retain their
- * saved destination as a default when no explicit destination is supplied. */
+ * saved destination as a default when no explicit destination is supplied.
+ *
+ * A message to one person (`userId`) is checked here and saved with the
+ * person's id as its destination; sending opens the bot's direct message with
+ * them and posts through the same ledger as a channel message. A new direct
+ * message ends with a link to the chat that sent it; the link is part of the
+ * saved text, so every retry sends the same bytes. */
 export async function prepareSlackBotPost(input: {
   db: Database;
   grant: AccessGrant;
   sessionId: string | null;
   text: string;
   channelId?: string;
+  userId?: string;
   connectionId?: string;
   threadTimestamp?: string;
+  /** Needed only for `userId`, which reads Slack while preparing. */
+  settings?: Settings;
+  slackFetch?: typeof fetch;
+  authorizeProviderRequest?: SlackProviderAuthorization;
 }) {
   if (!input.sessionId) throw new Error("Bot posting requires a chat");
   const session = await getSession(input.db, input.grant.workspaceId, input.sessionId);
   if (!session) throw new Error("Bot posting chat is unavailable");
-  if (isTrustedScheduledSlackBotSession(session) && !input.channelId && !input.connectionId) {
+  if (
+    isTrustedScheduledSlackBotSession(session) &&
+    !input.channelId &&
+    !input.userId &&
+    !input.connectionId
+  ) {
     return prepareScheduledSlackBotPost(input);
   }
   await authorizeOrdinaryBotPosting(input);
   if (!input.grant.permissions.includes("connections:read"))
     throw new Error("connections:read is required to post as the bot");
-  if (!input.channelId)
+  if (input.channelId && input.userId)
+    throw new Error("Give either channelId or userId, not both.");
+  if (!input.channelId && !input.userId)
     throw new Error(
-      "Choose the Slack channel for this bot message. Use connectionId to choose between Slack workspaces.",
+      "Choose the Slack channel, or a person's user ID, for this bot message. Use connectionId to choose between Slack workspaces.",
     );
   const target = await resolveSlackBotConnectionForTool({
     db: input.db,
@@ -779,6 +802,38 @@ export async function prepareSlackBotPost(input: {
     sessionId: input.sessionId,
     ...(input.connectionId ? { requestedConnectionId: input.connectionId } : {}),
   });
+  let channelId = input.channelId!;
+  let text = input.text;
+  let recipientName: string | null = null;
+  if (input.userId) {
+    if (!input.settings) throw new Error("Slack settings are required to message a person");
+    // The link is known before Slack is asked anything, so refuse an
+    // over-long message without opening the conversation.
+    const link = input.threadTimestamp
+      ? null
+      : slackBotChatLink(input.settings, input.grant.workspaceId, input.sessionId);
+    if (link) {
+      text = `${text}\n\n${link}`;
+      if (text.length > SLACK_BOT_MESSAGE_TEXT_MAX) {
+        throw new Error(
+          `Shorten the message by ${text.length - SLACK_BOT_MESSAGE_TEXT_MAX} characters to leave room for its link to this chat.`,
+        );
+      }
+    }
+    const client = createOpenGeniSlackBotClient(
+      {
+        db: input.db,
+        settings: input.settings,
+        ...(input.slackFetch ? { slackFetch: input.slackFetch } : {}),
+        ...(input.authorizeProviderRequest
+          ? { authorizeProviderRequest: input.authorizeProviderRequest }
+          : {}),
+      },
+      target,
+    );
+    recipientName = (await client.requireMessageableMember(input.userId)).name;
+    channelId = input.userId;
+  }
   const message = await prepareBotMessage(input.db, {
     accountId: input.grant.accountId,
     workspaceId: input.grant.workspaceId,
@@ -788,10 +843,17 @@ export async function prepareSlackBotPost(input: {
     connectionVersion: target.connection.version,
     homeWorkspaceId: target.connection.workspaceId,
     sharingGeneration: target.sharingGeneration ?? 0,
-    channelId: input.channelId,
+    channelId,
     threadTimestamp: input.threadTimestamp ?? null,
-    text: input.text,
+    text,
   });
+  if (input.userId) {
+    // The approval card names the person from this row.
+    await recordSlackBotDirectMessage(input.db, {
+      ...directMessageIdentity(input.grant, input.sessionId, message),
+      slackUserName: recipientName,
+    });
+  }
   return {
     messageId: message.id,
     identity: "organization_bot" as const,
@@ -800,6 +862,168 @@ export async function prepareSlackBotPost(input: {
     text: message.text,
     sent: false,
   };
+}
+
+/** A prepared message saved for one person: its destination is their user id. */
+function isPersonTarget(channelId: string) {
+  return /^[UW][A-Z0-9]{2,63}$/.test(channelId);
+}
+
+/**
+ * A bot direct message also holds the person's private requests to their own
+ * agents, so a chat reads one only where it came from (a chat started in that
+ * direct message) or, for a thread, one it sent there itself. Channels are
+ * unchanged. A chat knows a direct message it sent by the person's id, so a
+ * thread is also named that way; the returned channel is the Slack
+ * conversation to read, which callers never show.
+ */
+export async function requireReadableSlackBotConversation(input: {
+  db: Database;
+  grant: AccessGrant;
+  sessionId: string | null;
+  target: { connection: Pick<ConnectionMetadata, "id" | "workspaceId"> };
+  channelId: string;
+  threadTimestamp?: string;
+}): Promise<string> {
+  const person = isPersonTarget(input.channelId);
+  if (!person && !input.channelId.startsWith("D")) return input.channelId;
+  if (input.sessionId) {
+    if (!person) {
+      const origin = await getSlackInteractionForSession(input.db, {
+        accountId: input.grant.accountId,
+        workspaceId: input.grant.workspaceId,
+        sessionId: input.sessionId,
+      });
+      if (
+        origin?.connectionId === input.target.connection.id &&
+        origin.slackChannelId === input.channelId
+      ) {
+        return input.channelId;
+      }
+    }
+    if (input.threadTimestamp) {
+      const sent = await sessionSlackBotDirectMessageChannel(input.db, {
+        accountId: input.grant.accountId,
+        workspaceId: input.target.connection.workspaceId,
+        connectionId: input.target.connection.id,
+        sessionId: input.sessionId,
+        slackThreadTs: input.threadTimestamp,
+        conversation: person
+          ? { slackUserId: input.channelId }
+          : { slackChannelId: input.channelId },
+      });
+      if (sent) return sent;
+    }
+  }
+  throw new Error(
+    "This chat can read a direct message only if it started there, or a thread of a direct message it sent.",
+  );
+}
+
+/**
+ * The thread a sent direct message belongs to, for routing replies to this
+ * chat: the message's own when it started one, or the thread it replied in
+ * when this chat already holds that thread. A reply in someone else's thread
+ * claims nothing.
+ */
+async function sentDirectMessageThread(
+  db: Database,
+  identity: ReturnType<typeof directMessageIdentity>,
+  threadTimestamp: string | null,
+  posted: { channelId: string; timestamp: string },
+) {
+  if (!threadTimestamp) return posted.timestamp;
+  const held = await sessionSlackBotDirectMessageChannel(db, {
+    ...identity,
+    slackThreadTs: threadTimestamp,
+    conversation: { slackChannelId: posted.channelId },
+  });
+  return held ? threadTimestamp : null;
+}
+
+async function recordSentDirectMessageThread(
+  db: Database,
+  identity: ReturnType<typeof directMessageIdentity>,
+  threadTimestamp: string | null,
+  posted: { channelId: string; timestamp: string },
+) {
+  const slackThreadTs = await sentDirectMessageThread(db, identity, threadTimestamp, posted);
+  if (!slackThreadTs) return;
+  await recordSlackBotDirectMessageThread(db, {
+    ...identity,
+    slackChannelId: posted.channelId,
+    slackThreadTs,
+  });
+}
+
+/** The direct-message row of a prepared message, kept with the bot's connection. */
+function directMessageIdentity(
+  grant: AccessGrant,
+  sessionId: string,
+  message: Pick<PreparedBotMessage, "id" | "connectionId" | "homeWorkspaceId" | "channelId">,
+) {
+  return {
+    accountId: grant.accountId,
+    workspaceId: message.homeWorkspaceId,
+    connectionId: message.connectionId,
+    messageId: message.id,
+    sessionWorkspaceId: grant.workspaceId,
+    sessionId,
+    slackUserId: message.channelId,
+  };
+}
+
+/**
+ * The post-ledger operation id of a prepared direct message. It differs from
+ * the prepared message id so that a server on the previous release, which
+ * looks the ledger up by message id, never finds the completed post and
+ * returns its conversation id; that server refuses the person's id instead.
+ */
+export function slackBotDirectMessageOperationId(messageId: string) {
+  return derivedSlackBotOperationId("slack-bot-direct-message", messageId);
+}
+
+function derivedSlackBotOperationId(namespace: string, id: string) {
+  // Operation ids are UUIDs, which callers may spell in either case.
+  const hash = createHash("sha256").update(`opengeni:${namespace}:${id.toLowerCase()}`).digest();
+  hash[6] = (hash[6]! & 0x0f) | 0x50;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** Slack's limit for a message's text, which the prepared-message ledger also enforces. */
+const SLACK_BOT_MESSAGE_TEXT_MAX = 40_000;
+
+/** An Opengeni web URL that is safe to put in a Slack message, or null. */
+export function safeSlackWebUrl(
+  settings: Pick<Settings, "webBaseUrl" | "publicBaseUrl">,
+  pathname: string,
+): string | null {
+  const base = settings.webBaseUrl ?? settings.publicBaseUrl;
+  if (!base) return null;
+  try {
+    const url = new URL(pathname, base);
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) {
+      return null;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** The line a direct message ends with: a link to the chat that sent it. */
+function slackBotChatLink(
+  settings: Pick<Settings, "webBaseUrl" | "publicBaseUrl">,
+  workspaceId: string,
+  sessionId: string,
+): string | null {
+  const url = safeSlackWebUrl(
+    settings,
+    `/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}`,
+  );
+  return url ? `<${url}|Open in Opengeni>` : null;
 }
 
 /** The saved server-owned identity, destination, text and sharing generation
@@ -846,13 +1070,31 @@ async function sendPreparedSlackBotPost(input: {
   if (!message) throw new Error("This prepared bot message does not exist in this chat");
   if (message.scheduledTaskId) return sendScheduledSlackBotPost(input);
   await authorizeOrdinaryBotPosting(input);
+  // A direct message's conversation id stays server-side: the read tools
+  // accept direct messages, and that conversation also holds the person's
+  // private requests to their agent. Results name the person instead.
+  const person = isPersonTarget(message.channelId) ? message.channelId : null;
+  const operationId = person ? slackBotDirectMessageOperationId(message.id) : message.id;
   const earlier = await getSlackBotPostOperation(
     input.db,
     message.homeWorkspaceId,
     message.connectionId,
-    message.id,
+    operationId,
   );
-  if (earlier?.status === "completed") return completedPreparedBotPost(message, earlier);
+  if (earlier?.status === "completed") {
+    const completed = completedPreparedBotPost(message, earlier, operationId);
+    if (!person) return completed;
+    // Repairs a thread an interrupted send posted but did not record.
+    if (earlier.slackChannelId && earlier.slackMessageTimestamp) {
+      await recordSentDirectMessageThread(
+        input.db,
+        directMessageIdentity(input.grant, input.sessionId, message),
+        message.threadTimestamp,
+        { channelId: earlier.slackChannelId, timestamp: earlier.slackMessageTimestamp },
+      );
+    }
+    return { ...completed, channelId: person };
+  }
   if (!input.grant.permissions.includes("connections:read"))
     throw new Error("connections:read is required to post as the bot");
   const target = await resolveSlackBotConnectionForTool({
@@ -872,6 +1114,23 @@ async function sendPreparedSlackBotPost(input: {
   }
   const client = createOpenGeniSlackBotClient(input, target);
   const identity = await client.sessionIdentity(input.grant.workspaceId, input.sessionId);
+  if (person) {
+    const posted = await client.postMessage({
+      operationId,
+      userId: person,
+      ...(message.threadTimestamp ? { threadTimestamp: message.threadTimestamp } : {}),
+      text: message.text,
+      ...(identity ? { identity } : {}),
+    });
+    // A reply in the message's thread goes to this chat.
+    await recordSentDirectMessageThread(
+      input.db,
+      directMessageIdentity(input.grant, input.sessionId, message),
+      message.threadTimestamp,
+      posted,
+    );
+    return { ...posted, channelId: person };
+  }
   return client.postMessage({
     operationId: message.id,
     channelId: message.channelId,
@@ -909,6 +1168,7 @@ async function authorizeOrdinaryBotPosting(input: {
 function completedPreparedBotPost(
   message: Awaited<ReturnType<typeof readPreparedBotMessage>> & {},
   operation: { slackChannelId: string | null; slackMessageTimestamp: string | null },
+  operationId = message.id,
 ) {
   return {
     channelId: operation.slackChannelId,
@@ -920,8 +1180,8 @@ function completedPreparedBotPost(
       credentialLabel: OPENGENI_SLACK_BOT_CREDENTIAL_LABEL,
       connectionId: message.connectionId,
       operation: "message.post",
-      operationId: message.id,
-      clientMessageId: message.id,
+      operationId,
+      clientMessageId: operationId,
     },
   };
 }
@@ -1306,9 +1566,57 @@ export class OpenGeniSlackBotClient {
   /** The channel id of the bot's direct message with one person. */
   async openDirectMessage(userId: string) {
     const user = requiredSlackString(userId, "user_id");
-    return await this.withAudit("dm.open", async (headers) => {
-      const opened = await this.call(headers, "conversations.open", { users: user });
-      return { channelId: requiredSlackString(slackRecord(opened.channel)?.id, "channel.id") };
+    return await this.withAudit("dm.open", (headers) => this.openConversationWith(headers, user));
+  }
+
+  private async openConversationWith(headers: SlackCallAuthority, user: string) {
+    const opened = await this.call(headers, "conversations.open", { users: user });
+    return { channelId: requiredSlackString(slackRecord(opened.channel)?.id, "channel.id") };
+  }
+
+  /**
+   * Check a person an agent writes to. Only people in this Slack workspace:
+   * apps, bots, deactivated people and people from other organizations
+   * (Slack Connect) are refused, before any conversation is opened.
+   */
+  async requireMessageableMember(userId: string) {
+    const user = requiredSlackString(userId, "user_id");
+    return await this.withAudit("users.list", async (headers) => {
+      const payload = await this.call(headers, "users.info", { user });
+      const record = slackRecord(payload.user);
+      const member = projectSlackTaskPolicyUser(payload.user, this.metadata.slackTeamId);
+      if (!record || !member || member.id !== user) {
+        throw new SlackBotProviderError("user_not_found");
+      }
+      if (record.is_bot === true || record.is_app_user === true || user === "USLACKBOT") {
+        throw new Error(`${user} is an app or bot in Slack; the bot only messages people.`);
+      }
+      if (record.deleted === true) {
+        throw new Error(`${user} is deactivated in Slack.`);
+      }
+      // Enterprise Grid names a person's home workspace in team_id and every
+      // workspace they belong to in enterprise_user.teams.
+      const enterpriseTeams = slackRecord(record.enterprise_user)?.teams;
+      const gridMember =
+        record.is_external !== true &&
+        Array.isArray(enterpriseTeams) &&
+        enterpriseTeams.includes(this.metadata.slackTeamId);
+      // Unknown counts as outside: Slack names the team of every person it returns.
+      if ((member.isExternal !== false && !gridMember) || record.is_stranger === true) {
+        throw new Error(
+          `${user} is not a member of this Slack workspace (for example a Slack Connect user); the bot only messages its own members.`,
+        );
+      }
+      const profile = slackRecord(record.profile);
+      return {
+        userId: user,
+        // Shown on the send approval card.
+        name:
+          boundedSlackString(profile?.real_name, 256) ||
+          boundedSlackString(profile?.display_name, 256) ||
+          boundedSlackString(record.name, 256) ||
+          null,
+      };
     });
   }
 
@@ -1960,10 +2268,7 @@ export class OpenGeniSlackBotClient {
       const headers = await this.headersFor(operation);
       let channelId = input.channelId;
       if (input.userId) {
-        const opened = await this.call(headers, "conversations.open", {
-          users: input.userId,
-        });
-        channelId = requiredSlackString(slackRecord(opened.channel)?.id, "channel.id");
+        channelId = (await this.openConversationWith(headers, input.userId)).channelId;
       } else if (channelId && !input.requireActiveNonSharedChannel) {
         await this.requireMemberChannel(headers, channelId);
       }
@@ -2234,7 +2539,37 @@ export class OpenGeniSlackBotClient {
   }
 
   async deleteMessage(input: { operationId: string; channelId: string; timestamp: string }) {
+    // Agents name a direct message by the person's user ID; its conversation
+    // id stays server-side (see prepareSlackBotPost). The ledger row is keyed
+    // by the caller's operationId and names the person, both as the request and
+    // as the result: one operationId stays one delete, a previous-release
+    // server's refused attempt is the same request and is simply retried, and a
+    // completed delete replays without Slack and without the conversation id.
+    if (/^[UW][A-Z0-9]{2,63}$/.test(input.channelId)) {
+      return await this.deleteConversationMessage({
+        ...input,
+        openConversation: async (headers) =>
+          (await this.openConversationWith(headers, input.channelId)).channelId,
+      });
+    }
+    return await this.deleteConversationMessage(input);
+  }
+
+  private async deleteConversationMessage(input: {
+    operationId: string;
+    channelId: string;
+    timestamp: string;
+    /**
+     * The Slack conversation, when `channelId` names a person instead. The
+     * ledger then records the person as the result too, and a row naming the
+     * same delete matches whatever spelling of the operationId claimed it (a
+     * previous release hashed the caller's own spelling into the digest).
+     */
+    openConversation?: (headers: SlackCallAuthority) => Promise<string>;
+  }) {
     const operation = "message.delete" as const;
+    const resultChannelId = (conversationId: string) =>
+      input.openConversation ? input.channelId : conversationId;
     const claimHolderId = crypto.randomUUID();
     const principal = this.deletePrincipal();
     const requestDigest = this.deleteRequestDigest(input);
@@ -2255,6 +2590,7 @@ export class OpenGeniSlackBotClient {
         requestDigest,
         claimHolderId,
         claimLeaseMs: SLACK_DELETE_CLAIM_LEASE_MS,
+        matchRequestFields: input.openConversation !== undefined,
       });
       if (claim.kind === "connection_not_found") {
         throw new Error("Opengeni Slack bot connection no longer exists");
@@ -2273,9 +2609,12 @@ export class OpenGeniSlackBotClient {
       claimAcquired = true;
       outcomeUnknown = claim.kind === "reconcile";
       const headers = await this.headersFor(operation);
-      await this.requireMemberChannel(headers, input.channelId);
+      const conversationId = input.openConversation
+        ? await input.openConversation(headers)
+        : input.channelId;
+      await this.requireMemberChannel(headers, conversationId);
       if (claim.kind === "reconcile") {
-        const exists = await this.slackMessageExists(input.channelId, input.timestamp);
+        const exists = await this.slackMessageExists(conversationId, input.timestamp);
         if (!exists) {
           const completed = await completeSlackBotDeleteOperation(this.db, {
             accountId: this.context.accountId,
@@ -2283,7 +2622,7 @@ export class OpenGeniSlackBotClient {
             connectionId: this.connection.id,
             operationId: input.operationId,
             claimHolderId,
-            slackChannelId: input.channelId,
+            slackChannelId: resultChannelId(conversationId),
             slackMessageTimestamp: input.timestamp,
             subjectId: this.context.subjectId,
             auditMetadata: this.auditMetadata(operation, "succeeded", undefined, input.operationId),
@@ -2307,11 +2646,11 @@ export class OpenGeniSlackBotClient {
       }
       providerCallStarted = true;
       const deleted = await this.call(headers, "chat.delete", {
-        channel: input.channelId,
+        channel: conversationId,
         ts: input.timestamp,
       }).catch((error) => {
         if (error instanceof SlackBotProviderError && error.code === "message_not_found") {
-          return { ok: true, channel: input.channelId, ts: input.timestamp };
+          return { ok: true, channel: conversationId, ts: input.timestamp };
         }
         throw error;
       });
@@ -2321,7 +2660,7 @@ export class OpenGeniSlackBotClient {
         connectionId: this.connection.id,
         operationId: input.operationId,
         claimHolderId,
-        slackChannelId: requiredSlackString(deleted.channel, "channel"),
+        slackChannelId: resultChannelId(requiredSlackString(deleted.channel, "channel")),
         slackMessageTimestamp: requiredSlackString(deleted.ts, "ts"),
         subjectId: this.context.subjectId,
         auditMetadata: this.auditMetadata(operation, "succeeded", undefined, input.operationId),

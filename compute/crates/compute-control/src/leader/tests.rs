@@ -180,6 +180,7 @@ const POLICY: ScalePolicy = ScalePolicy {
     host_memory_mib: 64 * GIB,
     min_hosts: 1,
     max_hosts: 10,
+    shrink_to_target: false,
 };
 
 fn member(name: &str) -> Member {
@@ -219,6 +220,86 @@ fn hosts(named: &[(&str, GroupHost)]) -> HashMap<String, GroupHost> {
 /// such member is past.
 const BOOTING: Duration = Duration::from_secs(3_600);
 const STALLED: Duration = Duration::ZERO;
+
+/// Shrinking to the target counts the group as the leader sees it without
+/// the largest of its hosts, which may be the one it drains: while a
+/// smaller template rolls out, an idle old host is not drained into a
+/// group that would grow at once.
+#[tokio::test]
+async fn shrinking_to_the_target_counts_the_largest_host_gone() {
+    let to_target = ScalePolicy {
+        shrink_to_target: true,
+        ..POLICY
+    };
+    let members = [member("hosts-a"), member("hosts-b")];
+    // Two idle hosts of one kind: one goes, which by default it would not.
+    let idle = hosts(&[("hosts-a", live(64)), ("hosts-b", live(64))]);
+    let seen = Boots::default().count(2, &members, &idle, BOOTING, &to_target);
+    assert_eq!(seen.most_memory_mib, 64 * GIB, "{seen:?}");
+    assert_eq!(POLICY.decide(&seen), ScaleDecision::Hold);
+    assert_eq!(to_target.decide(&seen), ScaleDecision::Shrink);
+    // An idle old host of 48 GiB beside a new one of 16 with 4 free.
+    let rolling = ScalePolicy {
+        host_memory_mib: 16 * GIB,
+        ..to_target
+    };
+    let old = GroupHost {
+        memory_mib: 48 * GIB,
+        ..live(48)
+    };
+    let new = GroupHost {
+        memory_mib: 16 * GIB,
+        ..live(4)
+    };
+    let mixed = hosts(&[("hosts-a", old), ("hosts-b", new)]);
+    let seen = Boots::default().count(2, &members, &mixed, BOOTING, &rolling);
+    assert_eq!(rolling.decide(&seen), ScaleDecision::Hold, "{seen:?}");
+    // Drained, the old host would leave a group that grows at once.
+    let draining = hosts(&[
+        (
+            "hosts-a",
+            GroupHost {
+                draining: true,
+                ..old
+            },
+        ),
+        ("hosts-b", new),
+    ]);
+    let seen = Boots::default().count(2, &members, &draining, BOOTING, &rolling);
+    assert!(
+        matches!(rolling.decide(&seen), ScaleDecision::Grow { .. }),
+        "{seen:?}"
+    );
+    // A new template too small for the largest sandbox: the live hosts
+    // still take it, so their rooms are kept. Three 16 GiB hosts, one
+    // idle and the others with 15 GiB and 1 processor, or 2 GiB and 29,
+    // free: the two left would have no rooms.
+    let small_new = ScalePolicy {
+        host_memory_mib: 3584,
+        ..to_target
+    };
+    let sixteen = |free_gib: u64, free_cpu_millis: u64| GroupHost {
+        memory_mib: 16 * GIB,
+        free_cpu_millis,
+        ..live(free_gib)
+    };
+    let three = [member("hosts-a"), member("hosts-b"), member("hosts-c")];
+    let rolling = hosts(&[
+        ("hosts-a", sixteen(16, 30_000)),
+        ("hosts-b", sixteen(15, 1000)),
+        ("hosts-c", sixteen(2, 29_000)),
+    ]);
+    let seen = Boots::default().count(3, &three, &rolling, BOOTING, &small_new);
+    assert_eq!((seen.rooms, seen.most_rooms), (4, 4), "{seen:?}");
+    assert_eq!(small_new.decide(&seen), ScaleDecision::Hold);
+    let idle = hosts(&[
+        ("hosts-a", sixteen(16, 30_000)),
+        ("hosts-b", sixteen(16, 30_000)),
+        ("hosts-c", sixteen(16, 30_000)),
+    ]);
+    let seen = Boots::default().count(3, &three, &idle, BOOTING, &small_new);
+    assert_eq!(small_new.decide(&seen), ScaleDecision::Shrink, "{seen:?}");
+}
 
 #[tokio::test]
 async fn a_registered_host_the_listing_does_not_name_takes_one_place() {

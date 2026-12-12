@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { LEARNING_REFUSAL_MESSAGES } from "../src/learning-refusals";
+import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
 
 // Every SQLSTATE 42501 refusal a Knowledge, workspace instruction or Skill
 // write can raise must be classified on purpose in learning-refusals.ts: a
@@ -112,7 +113,16 @@ describe("learning write refusals", () => {
       JOIN pg_class c ON c.oid = t.tgrelid
       JOIN pg_proc p ON p.oid = t.tgfoid
       WHERE NOT t.tgisinternal`;
-    const sources = new Map(routines.map((routine) => [routine.name, routine.source]));
+    // The owner check at the top of every owner SECURITY DEFINER trigger
+    // refuses only a table whose owner lacks the function owner's rights,
+    // never a learning write on Opengeni's own tables, so it is not a
+    // learning refusal.
+    const sources = new Map(
+      routines.map((routine) => [
+        routine.name,
+        routine.source.replaceAll(OWNER_TRIGGER_GUARD_PREFIX, "BEGIN\n"),
+      ]),
+    );
     const triggersOn = new Map<string, string[]>();
     for (const trigger of triggers)
       triggersOn.set(trigger.tableName, [

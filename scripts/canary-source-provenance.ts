@@ -89,6 +89,9 @@ function transientTransparencyFailure(error: unknown): boolean {
   );
 }
 
+/** Complete attestation attempts for transient Rekor failures (about a minute of backoff). */
+export const CANARY_SIGN_ATTEMPTS = 6;
+
 async function attestWithTransportRecovery(
   payload: Buffer,
   sign: typeof attest,
@@ -101,13 +104,13 @@ async function attestWithTransportRecovery(
         timeout: 30_000,
       });
     } catch (error) {
-      if (attempt >= 2 || !transientTransparencyFailure(error)) throw error;
+      if (attempt >= CANARY_SIGN_ATTEMPTS - 1 || !transientTransparencyFailure(error)) throw error;
       // Retry the entire attestation, including response-body consumption (which
       // Sigstore's HTTP retry does not cover). A lost Rekor response may already
       // have appended evidence: we do not infer absence or replay an npm write.
       // Fresh signing can append another signature for this identical statement;
       // only a returned bundle, verified by libnpmpublish, can authorize the PUT.
-      await wait(1_000 * 2 ** attempt);
+      await wait(Math.min(30_000, 2_000 * 2 ** attempt));
     }
   }
 }

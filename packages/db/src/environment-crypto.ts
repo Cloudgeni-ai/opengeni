@@ -43,7 +43,8 @@ export function decryptEnvironmentValue(key: Uint8Array, stored: string): string
   }
   const iv = Buffer.from(parts[1]!, "base64");
   const payload = Buffer.from(parts[2]!, "base64");
-  if (iv.length !== IV_BYTES || payload.length <= GCM_TAG_BYTES) {
+  // A tag-only payload is the valid encryption of an empty value.
+  if (iv.length !== IV_BYTES || payload.length < GCM_TAG_BYTES) {
     throw new Error("unsupported environment value format");
   }
   const tag = payload.subarray(payload.length - GCM_TAG_BYTES);

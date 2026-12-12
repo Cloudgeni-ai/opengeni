@@ -19,7 +19,7 @@ const ageMs = (column: string) =>
   sql.raw(`(extract(epoch from (now() - ${column})) * 1000)::float8`);
 
 // ---------------------------------------------------------------------------
-// Sessions (orchestrator_sessions, migration 1895)
+// Sessions (orchestrator_sessions, migration 1999)
 
 export type StuckSessionRow = {
   sessionId: string;
@@ -129,7 +129,7 @@ export async function releaseStuckSessionLeases(
 }
 
 // ---------------------------------------------------------------------------
-// Turn dispatches (orchestrator_turn_dispatches, migration 1895)
+// Turn dispatches (orchestrator_turn_dispatches, migration 1999)
 
 export type StuckDispatchRow = {
   dispatchId: string;
@@ -350,7 +350,7 @@ export async function findStuckCancelledTurns(
 }
 
 // ---------------------------------------------------------------------------
-// User schedules (scheduled_task_orchestration_claims, migration 1897)
+// User schedules (scheduled_task_orchestration_claims, migration 2001)
 
 /** The tick's longest claim (`scheduledTaskFireClaimQuery` accepts 5 to 600 seconds). */
 const MAX_SCHEDULE_CLAIM_SECONDS = 600;
@@ -422,7 +422,7 @@ export async function clearStuckScheduleClaims(
 }
 
 // ---------------------------------------------------------------------------
-// pg-boss jobs (migration 1896's schema)
+// pg-boss jobs (migration 2000's schema)
 
 export type StuckJobRow = {
   jobId: string;

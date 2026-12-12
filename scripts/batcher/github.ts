@@ -74,6 +74,8 @@ export interface RunSummary {
   conclusion: string | null;
   attempt: number;
   url: string;
+  /** When GitHub last changed the run (epoch ms), when known. */
+  updatedAt?: number;
 }
 
 export interface CommitSummary {
@@ -107,6 +109,13 @@ export interface GitHub {
   runs(branch: string, sha: string): Promise<RunSummary[]>;
   /** Names of the jobs that failed or timed out in this attempt of a run. */
   failedJobs(runId: number, attempt: number): Promise<string[]>;
+  /** How many jobs the latest attempt of a run has; 0 while GitHub has not started it. */
+  jobCount(runId: number): Promise<number>;
+  /** The status and conclusion of one attempt of a run. */
+  runAttempt(
+    runId: number,
+    attempt: number,
+  ): Promise<{ status: string; conclusion: string | null }>;
   /** Runs of the regeneration workflow for exactly this PR head, newest first. */
   regenerations(pull: number, head: string): Promise<RunSummary[]>;
   /** Start the regeneration workflow from main: merge `main` into the PR head and regenerate. */
@@ -517,18 +526,23 @@ export class RestGitHub implements GitHub {
         conclusion: string | null;
         run_attempt: number;
         html_url: string;
+        updated_at: string;
       }[];
     }>(`actions/runs?branch=${encodeURIComponent(branch)}&head_sha=${sha}&event=push&per_page=100`);
     return data.workflow_runs
       .filter((r) => r.head_branch === branch && r.head_sha === sha && r.event === "push")
-      .map((r) => ({
-        id: r.id,
-        workflow: r.path,
-        status: r.status,
-        conclusion: r.conclusion,
-        attempt: r.run_attempt,
-        url: r.html_url,
-      }));
+      .map((r) => {
+        const updatedAt = time(r.updated_at);
+        return {
+          id: r.id,
+          workflow: r.path,
+          status: r.status,
+          conclusion: r.conclusion,
+          attempt: r.run_attempt,
+          url: r.html_url,
+          ...(updatedAt === null ? {} : { updatedAt }),
+        };
+      });
   }
 
   async failedJobs(runId: number, attempt: number) {
@@ -544,6 +558,20 @@ export class RestGitHub implements GitHub {
       if (page * 100 >= data.total_count || !data.jobs.length) return failed;
     }
     throw new Error(`Run ${runId} has more jobs than the batcher lists`);
+  }
+
+  async jobCount(runId: number) {
+    const data = await this.get<{ total_count: number }>(
+      `actions/runs/${runId}/jobs?filter=latest&per_page=1`,
+    );
+    return data.total_count;
+  }
+
+  async runAttempt(runId: number, attempt: number) {
+    const data = await this.get<{ status: string; conclusion: string | null }>(
+      `actions/runs/${runId}/attempts/${attempt}`,
+    );
+    return { status: data.status, conclusion: data.conclusion };
   }
 
   async regenerations(pull: number, head: string) {

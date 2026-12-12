@@ -36,6 +36,7 @@ import {
   type RefreshScheduledTaskAccessRequest,
   type ScheduledTask,
   type ScheduledTaskAccountPlan,
+  type ScheduledTaskAccountPlanConnectorState,
   type ScheduledTaskAccessAttention,
   type ScheduledTaskAccessConnector,
   type ScheduledTaskPolicyDrift,
@@ -62,14 +63,10 @@ import {
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import {
-  hasPermission,
-  hasVerifiedOwningUserAuthorization,
-  requirePermission,
-  type AccessGrantAuthorization,
-} from "../access";
+import { hasPermission, requirePermission, type AccessGrantAuthorization } from "../access";
 import type { ObjectStorageDependency } from "../dependencies";
 import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
+import { signedOutMcpAccounts, type SignedOutMcpAccount } from "./mcp-account-bindings";
 import {
   availableMcpAccountBindings,
   personalConnectionDelegationSourceForGrant,
@@ -78,6 +75,7 @@ import {
 } from "./personal-connection-delegations";
 import { scheduledTaskRunTools, withWorkspaceDefaultMcpTools } from "./resources";
 import { requireVisibleScheduledTask } from "./scheduled-task-audience";
+import { isSignedInSchedulePerson } from "./scheduled-task-run-as";
 import {
   assertScheduledTaskMutationOwner,
   scheduledConnectionTools,
@@ -209,6 +207,9 @@ export function planScheduledTaskPinnedAccounts(input: {
  * connectors right now, resolved the way a run resolves them. A connector
  * without pins follows those accounts (Default); a pinned connector uses only
  * the pinned accounts that still resolve and names the ones that do not.
+ * `signedOut` are the accounts that would also resolve if their sign-in still
+ * worked; they explain an empty or degraded connector (`state`), and
+ * `addresses` name the domain each connector reaches.
  * Special first-party surfaces keep their own account contract and are not
  * listed; neither are host-supplied connectors (absent from
  * `connectionServerIds`).
@@ -223,8 +224,12 @@ export function planScheduledTaskAccounts(input: {
     >
   >;
   names: ReadonlyMap<string, string>;
+  signedOut?: ReadonlyArray<SignedOutMcpAccount>;
+  addresses?: ReadonlyMap<string, string>;
 }): ScheduledTaskAccountPlan {
   const connectors: ScheduledTaskAccountPlan["connectors"] = [];
+  const scope = (subjectScope: "workspace" | "subject") =>
+    subjectScope === "subject" ? ("personal" as const) : ("shared" as const);
   for (const serverId of new Set(input.connectionServerIds)) {
     if (PRESERVED_ACCOUNT_SURFACES.has(serverId)) continue;
     if (connectors.length === SCHEDULED_TASK_ACCESS_CONNECTORS_MAX) break;
@@ -237,21 +242,87 @@ export function planScheduledTaskAccounts(input: {
         (pinned.size === 0 || pinned.has(binding.connectionId)),
     );
     const resolved = new Set(usable.map((binding) => binding.connectionId));
+    const unavailablePins = [...pinned].filter((connectionId) => !resolved.has(connectionId));
+    // In Default mode every signed-out account would be used again once it
+    // works; with pins, only a pinned one would.
+    const signedOut = (input.signedOut ?? []).filter(
+      (account) =>
+        account.canonicalServerId === serverId &&
+        !resolved.has(account.connectionId) &&
+        (pinned.size === 0 || pinned.has(account.connectionId)),
+    );
+    const address = input.addresses?.get(serverId);
     connectors.push({
       ...connector(serverId, input.names),
+      ...(address ? { address } : {}),
+      state: scheduledTaskAccountPlanState({
+        pinned: pinned.size > 0,
+        accounts: usable.length,
+        unavailablePins,
+        signedOut: signedOut.map((account) => account.connectionId),
+      }),
       mode: pinned.size === 0 ? "default" : "pinned",
       accounts: usable.slice(0, SCHEDULED_TASK_ACCOUNT_PLAN_ACCOUNTS_MAX).map((binding) => ({
         connectionId: binding.connectionId,
         label: binding.accountLabel,
-        scope: binding.subjectScope === "subject" ? ("personal" as const) : ("shared" as const),
+        scope: scope(binding.subjectScope),
       })),
-      unavailablePins: [...pinned]
-        .filter((connectionId) => !resolved.has(connectionId))
+      unavailablePins: unavailablePins
         .slice(0, SCHEDULED_TASK_ACCOUNT_PLAN_ACCOUNTS_MAX)
         .map((connectionId) => ({ connectionId })),
+      signedOutAccounts: signedOut
+        .slice(0, SCHEDULED_TASK_ACCOUNT_PLAN_ACCOUNTS_MAX)
+        .map((account) => ({
+          connectionId: account.connectionId,
+          label: account.accountLabel,
+          scope: scope(account.subjectScope),
+          status: account.status,
+        })),
     });
   }
   return { connectors };
+}
+
+/**
+ * One connector's state. Pinned: a signed-out pinned account wins, then a
+ * pinned account that is gone for another reason, then having no account.
+ * Default: `ready` whenever any account works (even if another of the owner's
+ * accounts is signed out; `signedOutAccounts` still names it), else
+ * `signed_out` when one would work after signing in again, else
+ * `not_connected`.
+ */
+export function scheduledTaskAccountPlanState(input: {
+  pinned: boolean;
+  accounts: number;
+  unavailablePins: readonly string[];
+  signedOut: readonly string[];
+}): ScheduledTaskAccountPlanConnectorState {
+  const signedOut = new Set(input.signedOut);
+  if (input.pinned) {
+    if (input.unavailablePins.some((connectionId) => signedOut.has(connectionId))) {
+      return "signed_out";
+    }
+    if (input.unavailablePins.length > 0) return "pin_unavailable";
+    return input.accounts > 0 ? "ready" : "not_connected";
+  }
+  if (input.accounts > 0) return "ready";
+  return signedOut.size > 0 ? "signed_out" : "not_connected";
+}
+
+/**
+ * The domain each connector reaches, for telling apart connectors with the
+ * same name: its connection's provider domain. Only a plain domain is kept;
+ * a URL is never exposed, since some carry keys.
+ */
+function connectorAddresses(settings: Pick<Settings, "mcpServers">): Map<string, string> {
+  const addresses = new Map<string, string>();
+  for (const server of settings.mcpServers) {
+    const domain = server.connectionRef?.providerDomain?.trim().toLowerCase();
+    if (domain && /^[a-z0-9.-]{1,253}(?::[0-9]{1,5})?$/u.test(domain)) {
+      addresses.set(server.id, domain);
+    }
+  }
+  return addresses;
 }
 
 export type ScheduledTaskOpenGeniToolPlan = {
@@ -391,30 +462,14 @@ export function scheduledTaskAccessSource(
 }
 
 /**
- * A signed-in person: the canonical managed cookie session (or a verified
- * external owning user) or the exact built-in local human. Provenance stamps,
- * never grant shape; API keys, services, delegated bearers and agent attempts
- * do not qualify.
+ * A signed-in person may refresh access; the same provenance rule lets a
+ * person make a schedule run as the workspace (see `isSignedInSchedulePerson`).
  */
 export function isScheduledTaskAccessRefreshHuman(
   authorization: AccessGrantAuthorization,
   workspaceId: string,
 ): boolean {
-  const { grant } = authorization;
-  if (grant.workspaceId !== workspaceId) return false;
-  if (
-    authorization.canonicalLocalHumanSession &&
-    authorization.contextIntegrity &&
-    authorization.authenticatedSubjectId === grant.subjectId &&
-    grant.principalKind === "human_session" &&
-    grant.metadata?.delegated !== true &&
-    !grant.serviceInitiator
-  )
-    return true;
-  return (
-    hasVerifiedOwningUserAuthorization(authorization) &&
-    personalConnectionDelegationSourceForGrant(grant).kind === "subject"
-  );
+  return isSignedInSchedulePerson(authorization, workspaceId);
 }
 
 function scheduledTaskToolsFollowTask(task: Pick<ScheduledTask, "runMode" | "reusableSessionId">) {
@@ -603,6 +658,22 @@ export async function computeScheduledTaskAccessPlan(input: {
     .map((server) => server.id);
   const source = input.source;
   const pins = task.agentConfig.pinnedAccounts ?? [];
+  // Also the accounts that stopped working: they never bind (only active
+  // accounts do), but they say why a connector has no account.
+  const visibleConnections =
+    connectionServerIds.length === 0
+      ? []
+      : await cached(
+          cache.connections,
+          source.kind === "subject" ? `subject:${source.subjectId}` : "workspace",
+          () =>
+            visibleMcpAccountConnections(db, {
+              accountId: task.accountId,
+              workspaceId: task.workspaceId,
+              source,
+              includeInactive: true,
+            }),
+        );
   const availableBindings =
     connectionServerIds.length === 0
       ? []
@@ -613,17 +684,16 @@ export async function computeScheduledTaskAccessPlan(input: {
           settings: accountRegistry,
           tools: connectionTools,
           source,
-          connections: await cached(
-            cache.connections,
-            source.kind === "subject" ? `subject:${source.subjectId}` : "workspace",
-            () =>
-              visibleMcpAccountConnections(db, {
-                accountId: task.accountId,
-                workspaceId: task.workspaceId,
-                source,
-              }),
-          ),
+          connections: visibleConnections,
         });
+  const connectionServers = new Set(connectionServerIds);
+  const signedOut = signedOutMcpAccounts({
+    accountId: task.accountId,
+    workspaceId: task.workspaceId,
+    subjectId: source.kind === "subject" ? source.subjectId : null,
+    servers: accountRegistry.mcpServers.filter((server) => connectionServers.has(server.id)),
+    connections: visibleConnections,
+  });
   const accounts = planScheduledTaskPinnedAccounts({
     pins,
     connectionServerIds,
@@ -658,6 +728,8 @@ export async function computeScheduledTaskAccessPlan(input: {
       pins,
       bindings: availableBindings,
       names,
+      signedOut,
+      addresses: connectorAddresses(accountRegistry),
     }),
     droppedPins: accounts.dropped,
     tools: connectors.tools,

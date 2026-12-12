@@ -43,6 +43,11 @@ describe("production session conditional loading", () => {
   let baseUrl: string;
   let panelAsset: string;
   let workspaceFilesAsset: string;
+  let inboxAsset: string;
+  let agentsAsset: string;
+  let agentsStylesheets: string[];
+  let sharedWithCapabilities: string[];
+  let sharedWithSettings: string[];
   const evidenceDir = `${repoRoot}/.agent/evidence/session-lazy-panels`;
 
   beforeAll(async () => {
@@ -56,13 +61,18 @@ describe("production session conditional loading", () => {
       throw new Error(`Production build failed:\n${build.stderr}\n${build.stdout.slice(-6000)}`);
     const manifest = JSON.parse(
       await readFile(`${repoRoot}/apps/web/dist/.vite/manifest.json`, "utf8"),
-    ) as Record<string, { file: string; name?: string; imports?: string[]; isEntry?: boolean }>;
+    ) as Record<
+      string,
+      { file: string; name?: string; imports?: string[]; css?: string[]; isEntry?: boolean }
+    >;
     const panelKey = Object.keys(manifest).find(
       (key) => manifest[key]?.name === "session-conditional-panels",
     )!;
     panelAsset = manifest[panelKey]!.file;
     const filesKey = "../../packages/react/src/components/sandbox-files.tsx";
     workspaceFilesAsset = manifest[filesKey]!.file;
+    inboxAsset = manifest["src/routes/inbox.tsx"]!.file;
+    agentsAsset = manifest["src/routes/agents.tsx"]!.file;
     const eager = new Set<string>();
     const visit = (key: string) => {
       if (eager.has(key)) return;
@@ -72,6 +82,35 @@ describe("production session conditional loading", () => {
     for (const [key, entry] of Object.entries(manifest))
       if (entry.isEntry || key === "src/routes/session-route.tsx") visit(key);
     expect(eager.has(filesKey)).toBe(false);
+    // The stylesheets only the Agents page brings, which a warm-up fetches.
+    const eagerCss = new Set([...eager].flatMap((key) => manifest[key]?.css ?? []));
+    const pageStylesheets = (root: string) => {
+      const graph = new Set<string>();
+      const visitPage = (key: string) => {
+        if (graph.has(key) || eager.has(key)) return;
+        graph.add(key);
+        for (const dependency of manifest[key]?.imports ?? []) visitPage(dependency);
+      };
+      visitPage(root);
+      return [
+        ...new Set(
+          [...graph]
+            .flatMap((key) => manifest[key]?.css ?? [])
+            .filter((file) => !eagerCss.has(file)),
+        ),
+      ];
+    };
+    agentsStylesheets = pageStylesheets("src/routes/agents.tsx");
+    // More than one, so a blip that fails them all is covered.
+    expect(agentsStylesheets.length).toBeGreaterThan(1);
+    // Capabilities, warmed after Agents, shares some of them.
+    const capabilitiesStylesheets = new Set(pageStylesheets("src/routes/capabilities.tsx"));
+    sharedWithCapabilities = agentsStylesheets.filter((file) => capabilitiesStylesheets.has(file));
+    expect(sharedWithCapabilities.length).toBeGreaterThan(0);
+    // Workspace settings, which is never warmed, shares some too.
+    const settingsStylesheets = new Set(pageStylesheets("src/routes/workspace-settings.tsx"));
+    sharedWithSettings = agentsStylesheets.filter((file) => settingsStylesheets.has(file));
+    expect(sharedWithSettings.length).toBeGreaterThan(0);
     // Shared conversation state must not pull the embedded view's optional
     // question/command implementations into the direct session's static graph.
     expect(eager.has(panelKey)).toBe(false);
@@ -124,6 +163,618 @@ describe("production session conditional loading", () => {
     await Promise.allSettled([browser?.close(), web?.stop()]);
   });
 
+  test("a page warm-up that fails to load leaves the open chat alone", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    const documents: string[] = [];
+    let inboxFetches = 0;
+    let agentsFetched!: () => void;
+    const agentsWarmed = new Promise<void>((resolve) => {
+      agentsFetched = resolve;
+    });
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("request", (request) => {
+      if (request.resourceType() === "document") documents.push(request.url());
+    });
+    // The Inbox's code fails once while the app is idle, as during a deploy.
+    await page.route(`${baseUrl}/${inboxAsset}`, async (route) => {
+      inboxFetches++;
+      if (inboxFetches === 1) await route.fulfill({ status: 503, body: "" });
+      else await route.continue();
+    });
+    await page.route(`${baseUrl}/${agentsAsset}`, async (route) => {
+      agentsFetched();
+      await route.continue();
+    });
+    await installApi(page, baseUrl, {
+      mode: "variables",
+      answers: [],
+      stops: 0,
+      commandReads: 0,
+      fileReads: 0,
+    });
+    try {
+      await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      const transcript = page
+        .locator('[data-testid="timeline-user"]')
+        .getByText("Keep this message visible.", { exact: true });
+      await transcript.waitFor();
+      // Warming moves on past the failed page to the next one.
+      await agentsWarmed;
+      expect(inboxFetches).toBe(1);
+      // No reload: the person never navigated, and the one reload kept for a
+      // deploy that removed the page's code is still unused.
+      expect(documents).toHaveLength(1);
+      expect(
+        await page.evaluate(() => sessionStorage.getItem("opengeni:vite-preload-recovery-build")),
+      ).toBeNull();
+      expect(await transcript.isVisible()).toBe(true);
+      expect(errors).toEqual([]);
+    } catch (error) {
+      throw new Error(
+        `failed-warmup: ${JSON.stringify({ errors, documents, inboxFetches })}\n${await page.locator("body").innerText()}`,
+        { cause: error },
+      );
+    } finally {
+      await context.close();
+    }
+  }, 45_000);
+
+  test("a panel the person opens that fails during a warm-up still reloads to recover", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    const documents: string[] = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "document") documents.push(request.url());
+    });
+    let inboxStarted!: () => void;
+    const inboxWarming = new Promise<void>((resolve) => {
+      inboxStarted = resolve;
+    });
+    let releaseInbox!: () => void;
+    const inboxHeld = new Promise<void>((resolve) => {
+      releaseInbox = resolve;
+    });
+    // The Inbox warm-up stays in flight while the person opens Files.
+    await page.route(`${baseUrl}/${inboxAsset}`, async (route) => {
+      inboxStarted();
+      await inboxHeld;
+      await route.continue();
+    });
+    // Files' code is gone, as after a deploy.
+    await page.route(`${baseUrl}/${workspaceFilesAsset}`, (route) =>
+      route.fulfill({ status: 503, body: "" }),
+    );
+    await installApi(page, baseUrl, {
+      mode: "variables",
+      answers: [],
+      stops: 0,
+      commandReads: 0,
+      fileReads: 0,
+    });
+    try {
+      await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      const transcript = page
+        .locator('[data-testid="timeline-user"]')
+        .getByText("Keep this message visible.", { exact: true });
+      await transcript.waitFor();
+      await inboxWarming;
+      const reload = page.waitForRequest(
+        (request) => request.resourceType() === "document" && documents.length >= 1,
+        { timeout: 15_000 },
+      );
+      await page.getByRole("button", { name: "Open workspace", exact: true }).click();
+      await openDockTab(page, "Files");
+      // The usual recovery: one reload for this build, while the warm-up is
+      // still fetching.
+      await reload;
+      await page.waitForLoadState("load");
+      await transcript.waitFor();
+      expect(documents).toHaveLength(2);
+      expect(
+        await page.evaluate(() => sessionStorage.getItem("opengeni:vite-preload-recovery-build")),
+      ).not.toBeNull();
+    } catch (error) {
+      throw new Error(`panel-during-warmup: ${JSON.stringify({ documents })}`, { cause: error });
+    } finally {
+      releaseInbox();
+      await context.close();
+    }
+  }, 45_000);
+
+  test("stylesheets a warm-up missed are fetched again, without a reload", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    const documents: string[] = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "document") documents.push(request.url());
+    });
+    const stylesheetFetches: Record<string, number> = {};
+    // Every stylesheet of the Agents page fails once while it warms, as on a blip.
+    for (const file of agentsStylesheets) {
+      stylesheetFetches[file] = 0;
+      await page.route(`${baseUrl}/${file}`, async (route) => {
+        stylesheetFetches[file]! += 1;
+        if (stylesheetFetches[file] === 1) await route.fulfill({ status: 503, body: "" });
+        else await route.continue();
+      });
+    }
+    await installApi(page, baseUrl, {
+      mode: "variables",
+      answers: [],
+      stops: 0,
+      commandReads: 0,
+      fileReads: 0,
+    });
+    try {
+      await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      // All applied in the end, so the page draws styled on its first visit.
+      // (A failed stylesheet is an empty sheet, so look for its rules.)
+      await page.waitForFunction(
+        (files) =>
+          files.every((file) =>
+            Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).some(
+              (link) => link.href.endsWith(`/${file}`) && (link.sheet?.cssRules.length ?? 0) > 0,
+            ),
+          ),
+        agentsStylesheets,
+        { timeout: 20_000 },
+      );
+      expect(Object.values(stylesheetFetches)).toEqual(agentsStylesheets.map(() => 2));
+      expect(documents).toHaveLength(1);
+    } catch (error) {
+      throw new Error(`stylesheet-refetch: ${JSON.stringify({ stylesheetFetches, documents })}`, {
+        cause: error,
+      });
+    } finally {
+      await context.close();
+    }
+  }, 45_000);
+
+  test("a page opened while its warm-up's stylesheets are still loading waits for them", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    const documents: string[] = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "document") documents.push(request.url());
+    });
+    // The warm-up's requests hang, then fail once the page is opened. The
+    // next request works; any after it would fail again, so an idle retry
+    // left over from the warm-up must not replace the restored stylesheet.
+    const stylesheetFetches: Record<string, number> = {};
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held!: () => void;
+    const allHeld = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    for (const file of agentsStylesheets) {
+      stylesheetFetches[file] = 0;
+      await page.route(`${baseUrl}/${file}`, async (route) => {
+        stylesheetFetches[file]! += 1;
+        const count = stylesheetFetches[file]!;
+        if (count === 1) {
+          if (Object.values(stylesheetFetches).every((fetches) => fetches >= 1)) held();
+          await released;
+          await route.fulfill({ status: 503, body: "" });
+        } else if (count === 2) await route.continue();
+        else await route.fulfill({ status: 503, body: "" });
+      });
+    }
+    await installApi(page, baseUrl, {
+      mode: "variables",
+      answers: [],
+      stops: 0,
+      commandReads: 0,
+      fileReads: 0,
+    });
+    try {
+      await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      await allHeld;
+      // Note whether Agents' stylesheets were applied when its heading first drew.
+      await page.evaluate((files) => {
+        const state = window as unknown as { agentsDrewStyled?: boolean };
+        const check = () => {
+          const drawn = Array.from(document.querySelectorAll("h1")).some(
+            (heading) => heading.textContent?.trim() === "Agents",
+          );
+          if (!drawn) return void requestAnimationFrame(check);
+          state.agentsDrewStyled = files.every((file) =>
+            Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).some(
+              (link) => link.href.endsWith(`/${file}`) && (link.sheet?.cssRules.length ?? 0) > 0,
+            ),
+          );
+        };
+        requestAnimationFrame(check);
+      }, agentsStylesheets);
+      await page.evaluate((path) => {
+        window.history.pushState(null, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, `/workspaces/${workspaceId}/agents`);
+      await page.waitForTimeout(500);
+      release();
+      const styled = (files: string[]) =>
+        files.every((file) =>
+          Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).some(
+            (link) => link.href.endsWith(`/${file}`) && (link.sheet?.cssRules.length ?? 0) > 0,
+          ),
+        );
+      await page.waitForFunction(styled, agentsStylesheets, { timeout: 20_000 });
+      await page.waitForFunction(
+        () => (window as unknown as { agentsDrewStyled?: boolean }).agentsDrewStyled !== undefined,
+        undefined,
+        { timeout: 20_000 },
+      );
+      // It drew only once its stylesheets were back.
+      expect(
+        await page.evaluate(
+          () => (window as unknown as { agentsDrewStyled?: boolean }).agentsDrewStyled,
+        ),
+      ).toBe(true);
+      // Past the idle retries' deadline: still styled, nothing fetched again.
+      await page.waitForTimeout(4_000);
+      expect(await page.evaluate(styled, agentsStylesheets)).toBe(true);
+      expect(Object.values(stylesheetFetches)).toEqual(agentsStylesheets.map(() => 2));
+      expect(documents).toHaveLength(1);
+    } catch (error) {
+      throw new Error(
+        `stylesheets-while-warming: ${JSON.stringify({ stylesheetFetches, documents })}`,
+        {
+          cause: error,
+        },
+      );
+    } finally {
+      release();
+      await context.close();
+    }
+  }, 60_000);
+
+  test("another page opened while a warm-up's stylesheets stall opens after a moment", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    const documents: string[] = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "document") documents.push(request.url());
+    });
+    // Agents' warm-up requests never answer; Apps doesn't need them.
+    const stylesheetFetches: Record<string, number> = {};
+    let held!: () => void;
+    const allHeld = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    for (const file of agentsStylesheets) {
+      stylesheetFetches[file] = 0;
+      await page.route(`${baseUrl}/${file}`, async () => {
+        stylesheetFetches[file]! += 1;
+        if (Object.values(stylesheetFetches).every((fetches) => fetches >= 1)) held();
+        await new Promise(() => undefined);
+      });
+    }
+    await installApi(page, baseUrl, {
+      mode: "variables",
+      answers: [],
+      stops: 0,
+      commandReads: 0,
+      fileReads: 0,
+    });
+    try {
+      await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      await allHeld;
+      const started = Date.now();
+      await page.evaluate((path) => {
+        window.history.pushState(null, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, `/workspaces/${workspaceId}/apps`);
+      await page.getByRole("heading", { level: 1, name: "Apps" }).waitFor({ timeout: 10_000 });
+      expect(Date.now() - started).toBeLessThan(5_000);
+      // The stalled warm-up is waited on once: the next page opens at once.
+      const next = Date.now();
+      await page.evaluate((path) => {
+        window.history.pushState(null, "", path);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, `/workspaces/${workspaceId}/plugins`);
+      await page
+        .getByRole("heading", { level: 1, name: "Capabilities" })
+        .waitFor({ timeout: 10_000 });
+      expect(Date.now() - next).toBeLessThan(2_000);
+      expect(documents).toHaveLength(1);
+    } catch (error) {
+      throw new Error(`stalled-warmup: ${JSON.stringify({ stylesheetFetches, documents })}`, {
+        cause: error,
+      });
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+
+  for (const [opened, outage] of [
+    ["agents", "over"],
+    ["agents", "ongoing"],
+    // Warmed after Agents, it shares stylesheets Vite then never asks for again.
+    ["plugins", "over"],
+    // Never warmed, it shares them too: the navigation fetches them again.
+    ["settings", "over"],
+    // The connection stalls instead: the page still opens after a moment.
+    ["plugins", "stalled"],
+    // One stalls and the other keeps failing: the stalled one doesn't hide it.
+    ["plugins", "mixed"],
+    // One keeps failing while another comes back slowly: Settings waits for
+    // the slow one instead of drawing as soon as the other fails.
+    ["settings", "partial"],
+    // One fails late and the server never says whether it's gone: the
+    // navigation still waits only the one short deadline.
+    ["settings", "late-failure"],
+    // Gone from the server (an older build): a page that needs them, never
+    // warmed, takes the one recovery reload.
+    ["settings", "gone"],
+    // One is gone while the other stalls: the stalled one doesn't hide it.
+    ["settings", "gone-stalled"],
+    // Capabilities first, replaced at once by Settings: only Settings reloads.
+    ["settings", "gone-superseded"],
+  ] as const) {
+    test(`a page whose stylesheets stayed missing through warming, opened with the outage ${outage} (${opened})`, async () => {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 900 },
+        reducedMotion: "reduce",
+      });
+      const page = await context.newPage();
+      const documents: string[] = [];
+      page.on("request", (request) => {
+        if (request.resourceType() === "document") documents.push(request.url());
+      });
+      // A longer outage: the warm-up and all three idle tries fail. Then the
+      // connection is back, or not yet.
+      const failures = 4;
+      const stylesheetFetches: Record<string, number> = {};
+      // Superseded: the first navigation's probes are held until the second
+      // has started, then answered before the second's.
+      let probes = 0;
+      let firstProbesArrived!: () => void;
+      const firstProbes = new Promise<void>((resolve) => {
+        firstProbesArrived = resolve;
+      });
+      let releaseProbes!: () => void;
+      const probesReleased = new Promise<void>((resolve) => {
+        releaseProbes = resolve;
+      });
+      let exhausted!: () => void;
+      const retriesExhausted = new Promise<void>((resolve) => {
+        exhausted = resolve;
+      });
+      for (const file of agentsStylesheets) {
+        stylesheetFetches[file] = 0;
+        await page.route(`${baseUrl}/${file}`, async (route) => {
+          // Asking whether it's gone isn't a fetch of the stylesheet.
+          const gone = outage.startsWith("gone");
+          const stalls = outage === "gone-stalled" && file === agentsStylesheets[0];
+          if (route.request().method() === "HEAD") {
+            if (stalls || outage === "late-failure") return new Promise(() => undefined);
+            if (outage === "gone-superseded") {
+              probes += 1;
+              if (probes === agentsStylesheets.length) firstProbesArrived();
+              const second = probes > agentsStylesheets.length;
+              await probesReleased;
+              if (second) await new Promise((resolve) => setTimeout(resolve, 300));
+              // A probe the app gave up on can't be answered.
+              return route.fulfill({ status: 404, body: "" }).catch(() => undefined);
+            }
+            return route.fulfill({ status: gone ? 404 : 503, body: "" });
+          }
+          stylesheetFetches[file]! += 1;
+          if (Object.values(stylesheetFetches).every((count) => count >= failures)) exhausted();
+          if (stalls && stylesheetFetches[file]! > failures) await new Promise(() => undefined);
+          else if (stalls) await route.fulfill({ status: 503, body: "" });
+          else if (gone) await route.fulfill({ status: 404, body: "" });
+          else if (outage === "ongoing" || stylesheetFetches[file]! <= failures)
+            await route.fulfill({ status: 503, body: "" });
+          else if (outage === "stalled") await new Promise(() => undefined);
+          else if (outage === "late-failure") {
+            await new Promise((resolve) => setTimeout(resolve, 2_300));
+            await route.fulfill({ status: 503, body: "" }).catch(() => undefined);
+          } else if (outage === "partial") {
+            if (file !== sharedWithSettings[0]) await route.fulfill({ status: 503, body: "" });
+            else {
+              await new Promise((resolve) => setTimeout(resolve, 1_800));
+              await route.continue();
+            }
+          } else if (outage === "mixed") {
+            if (file === agentsStylesheets[0]) await new Promise(() => undefined);
+            else await route.fulfill({ status: 503, body: "" });
+          } else await route.continue();
+        });
+      }
+      await installApi(page, baseUrl, {
+        mode: "variables",
+        answers: [],
+        stops: 0,
+        commandReads: 0,
+        fileReads: 0,
+      });
+      try {
+        await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+        await page
+          .locator('[data-testid="timeline-user"]')
+          .getByText("Keep this message visible.", { exact: true })
+          .waitFor();
+        await retriesExhausted;
+        // Let the last idle try settle; nothing more is fetched while idle.
+        await page.waitForTimeout(500);
+        // (An app navigation meanwhile may already have fetched them once more.)
+        const before = Object.values(stylesheetFetches);
+        expect(before.every((count) => count === failures || count === failures + 1)).toBe(true);
+        // Opening the page fetches each at most once more.
+        const fetchedOnceMore = () =>
+          Object.values(stylesheetFetches).every(
+            (count, index) => count - before[index]! <= 1 && count >= failures + 1,
+          );
+        const reload = page.waitForRequest((request) => request.resourceType() === "document", {
+          timeout: 20_000,
+        });
+        // Open the page inside the app, as the person would.
+        const open = (path: string) =>
+          page.evaluate((target) => {
+            window.history.pushState(null, "", target);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          }, path);
+        if (outage === "partial") {
+          void reload.catch(() => undefined);
+          const slow = sharedWithSettings[0]!;
+          expect(agentsStylesheets.some((file) => file !== slow)).toBe(true);
+          // Note whether the slow one was applied when Settings first drew.
+          await page.evaluate((file) => {
+            const state = window as unknown as { settingsDrewStyled?: boolean };
+            const check = () => {
+              const drawn =
+                window.location.pathname.endsWith("/settings") &&
+                document.querySelector("[data-settings-rail]") !== null;
+              if (!drawn) return void requestAnimationFrame(check);
+              state.settingsDrewStyled = Array.from(
+                document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'),
+              ).some(
+                (link) => link.href.endsWith(`/${file}`) && (link.sheet?.cssRules.length ?? 0) > 0,
+              );
+            };
+            requestAnimationFrame(check);
+          }, slow);
+          await open(`/workspaces/${workspaceId}/${opened}`);
+          await page.waitForFunction(
+            () =>
+              (window as unknown as { settingsDrewStyled?: boolean }).settingsDrewStyled !==
+              undefined,
+            undefined,
+            { timeout: 20_000 },
+          );
+          expect(
+            await page.evaluate(
+              () => (window as unknown as { settingsDrewStyled?: boolean }).settingsDrewStyled,
+            ),
+          ).toBe(true);
+          // The other one is still failing, but it isn't gone: nothing reloads.
+          await page.waitForTimeout(1_000);
+          expect(documents).toHaveLength(1);
+          return;
+        }
+        if (outage === "late-failure") {
+          void reload.catch(() => undefined);
+          const started = Date.now();
+          await open(`/workspaces/${workspaceId}/${opened}`);
+          await page.locator("[data-settings-rail]").waitFor({ timeout: 10_000 });
+          // The 2.5 s deadline, not that plus another for the gone check.
+          expect(Date.now() - started).toBeLessThan(4_000);
+          await page.waitForTimeout(1_000);
+          expect(documents).toHaveLength(1);
+          return;
+        }
+        if (outage === "gone-superseded") {
+          await open(`/workspaces/${workspaceId}/plugins`);
+          await firstProbes;
+          await open(`/workspaces/${workspaceId}/${opened}`);
+          await page.waitForTimeout(200);
+          releaseProbes();
+        } else await open(`/workspaces/${workspaceId}/${opened}`);
+        if (outage === "ongoing" || outage.startsWith("gone")) {
+          // Still failing when opened: the usual single reload for this build.
+          const reloaded = page.waitForEvent("load");
+          await reload;
+          await reloaded;
+          expect(documents).toHaveLength(2);
+          expect(new URL(page.url()).pathname).toBe(`/workspaces/${workspaceId}/${opened}`);
+          expect(
+            await page.evaluate(() =>
+              sessionStorage.getItem("opengeni:vite-preload-recovery-build"),
+            ),
+          ).not.toBeNull();
+          return;
+        }
+        if (outage === "mixed") {
+          void reload.catch(() => undefined);
+          await page
+            .getByRole("heading", { level: 1, name: "Capabilities" })
+            .waitFor({ timeout: 15_000 });
+          expect(documents).toHaveLength(1);
+          // Back to the chat, which needs neither: the failing one is fetched
+          // again without waiting on the stalled one, and nothing reloads.
+          const failing = agentsStylesheets[1]!;
+          const fetchedBefore = stylesheetFetches[failing]!;
+          const started = Date.now();
+          await page.evaluate(() => window.history.back());
+          await page
+            .locator('[data-testid="timeline-user"]')
+            .getByText("Keep this message visible.", { exact: true })
+            .waitFor({ timeout: 10_000 });
+          expect(Date.now() - started).toBeLessThan(2_000);
+          expect(stylesheetFetches[failing]).toBeGreaterThan(fetchedBefore);
+          await page.waitForTimeout(1_000);
+          expect(documents).toHaveLength(1);
+          return;
+        }
+        void reload.catch(() => undefined);
+        if (outage === "stalled") {
+          await page
+            .getByRole("heading", { level: 1, name: "Capabilities" })
+            .waitFor({ timeout: 10_000 });
+          expect(fetchedOnceMore()).toBe(true);
+          // The stalled fetches aren't waited on again: going back is prompt.
+          const started = Date.now();
+          await page.evaluate(() => window.history.back());
+          await page
+            .locator('[data-testid="timeline-user"]')
+            .getByText("Keep this message visible.", { exact: true })
+            .waitFor({ timeout: 10_000 });
+          expect(Date.now() - started).toBeLessThan(2_000);
+          expect(documents).toHaveLength(1);
+          return;
+        }
+        const expected =
+          opened === "agents"
+            ? agentsStylesheets
+            : opened === "plugins"
+              ? sharedWithCapabilities
+              : sharedWithSettings;
+        await page.waitForFunction(
+          (files) =>
+            files.every((file) =>
+              Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).some(
+                (link) => link.href.endsWith(`/${file}`) && (link.sheet?.cssRules.length ?? 0) > 0,
+              ),
+            ),
+          expected,
+          { timeout: 20_000 },
+        );
+        // Every stylesheet still missing is fetched once more before the page draws.
+        expect(fetchedOnceMore()).toBe(true);
+        if (opened === "plugins")
+          await page.getByRole("heading", { level: 1 }).first().waitFor({ timeout: 20_000 });
+        expect(documents).toHaveLength(1);
+      } catch (error) {
+        throw new Error(
+          `stylesheets-on-open: ${JSON.stringify({ stylesheetFetches, documents, url: page.url() })}`,
+          { cause: error },
+        );
+      } finally {
+        await context.close();
+      }
+    }, 60_000);
+  }
+
   for (const width of [320, 1280]) {
     test(`workspace Files loads outside the eager graph without replacing chat at ${width}px`, async () => {
       const context = await browser.newContext({
@@ -173,6 +824,9 @@ describe("production session conditional loading", () => {
         await hideWorkspace(page);
         expect(await transcript.isVisible()).toBe(true);
         await page.getByRole("button", { name: "Open workspace", exact: true }).click();
+        // A phone's × closed Files with the panel, which comes back on its
+        // list; the loaded chunk opens again without another request.
+        if (width < 1024) await openDockTab(page, "Files");
         await files.getByText("Files unavailable", { exact: true }).waitFor();
         expect(requests).toBe(1);
         expect(await originalMessage!.evaluate((node) => node.isConnected)).toBe(true);
@@ -251,6 +905,15 @@ describe("production session conditional loading", () => {
         const context = await browser.newContext({
           viewport: { width, height: 900 },
           reducedMotion: "reduce",
+        });
+        // Once idle, the app fetches other pages' code ahead of a visit, and
+        // that can include these panels. Ask to save data, which turns that
+        // off, so this checks only what opening a chat loads.
+        await context.addInitScript(() => {
+          Object.defineProperty(navigator, "connection", {
+            configurable: true,
+            value: { saveData: true },
+          });
         });
         const page = await context.newPage();
         const errors: string[] = [];

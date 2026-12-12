@@ -1127,6 +1127,16 @@ export type SandboxWorkspaceProps = ClientOverride<ChatClient> & {
   /** With `tabVisibility="relevant"`: the person closed the last tab and the
    *  dock is back on its empty view. Hosts that remember the tab forget it. */
   onStripEmptied?: (() => void) | undefined;
+  /**
+   * One tool at a time: the empty panel lists the tools (with
+   * `toolShortcut`), an open tool shows only its name to switch, and closing
+   * it shows the list again. See `WorkspaceDockProps.launcher`.
+   */
+  launcher?: boolean | undefined;
+  /** With `launcher`, the shortcut shown beside a tool. */
+  toolShortcut?: ((toolId: string) => string | undefined) | undefined;
+  /** With `launcher`, open this tool; a new requestId repeats it. */
+  toolRequest?: { toolId: string; requestId: number } | null | undefined;
   /** Open a built-in or host-injected tab. A new requestId reopens the same tab.
    *  `expand: false` selects it without opening a closed dock. */
   openTabRequest?: { tab: string; requestId: number; expand?: boolean } | null | undefined;
@@ -1198,6 +1208,9 @@ export function SandboxWorkspace(props: SandboxWorkspaceProps): ReactNode {
     tabVisibility,
     onActiveTabChange,
     onStripEmptied,
+    launcher,
+    toolShortcut,
+    toolRequest,
     openTabRequest,
     initialFilePath,
     onFilePathChange,
@@ -1389,8 +1402,12 @@ export function SandboxWorkspace(props: SandboxWorkspaceProps): ReactNode {
     setStoredSelection({ sessionId, tab: defaultTab, picked: Boolean(initialTab) });
   }, [defaultTab, initialTab, selectedTab, sessionId]);
   const picked = storedSelection?.sessionId === sessionId && storedSelection.picked === true;
+  // The empty view (or the launcher's list of tools) shows no tab.
   const landingShown =
-    tabVisibility === "relevant" && !picked && tabs.length > 0 && tabs.every((tab) => tab.optional);
+    tabVisibility === "relevant" &&
+    !picked &&
+    tabs.length > 0 &&
+    (launcher === true || tabs.every((tab) => tab.optional));
   const shownNow = landingShown ? "" : (activeTab ?? null);
   useEffect(() => {
     if (shownNow === null) return;
@@ -1414,6 +1431,7 @@ export function SandboxWorkspace(props: SandboxWorkspaceProps): ReactNode {
       {...(activeTab !== undefined ? { activeTab } : {})}
       onActiveTabChange={selectTab}
       essentials={tabVisibility === "relevant"}
+      {...(launcher ? { launcher, toolShortcut, toolRequest } : {})}
       {...(tabVisibility === "relevant" ? { landing: !picked, onStripEmptied: backToLanding } : {})}
       {...(sessionId ? { tabScope: sessionId } : {})}
       // Browser and Desktop select independent workspace resources, potentially

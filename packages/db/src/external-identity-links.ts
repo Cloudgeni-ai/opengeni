@@ -10,7 +10,11 @@ import {
   type ExternalIdentity,
 } from "@opengeni/contracts/external-identities";
 import { rawRows, withAccountRls, setSubjectRlsContext, type Database } from "./database";
-import { lockExternalWorkspaceMembershipLifecycle } from "./external-identities";
+import {
+  lockExternalWorkspaceMembershipLifecycle,
+  lockExternalWorkspaceMembershipLifecycleInMode,
+  type MembershipFenceMode,
+} from "./external-identities";
 
 type LinkRow = {
   id: string;
@@ -314,7 +318,10 @@ export async function revokeExternalIdentityLink(
 }
 
 /** Live linked admission primitive. It retains membership/link locks when
- * called in an open transaction. Never uses old creator audit as authority. */
+ * called in an open transaction. Never uses old creator audit as authority.
+ * It only reads (the link row FOR SHARE and the live memberships), so a
+ * caller that never asks for the fence exclusively later in its transaction
+ * may hold it shared; the default stays exclusive. */
 export async function resolveExternalIdentityLink(
   db: Database,
   input: {
@@ -322,9 +329,14 @@ export async function resolveExternalIdentityLink(
     linkId: string;
     expectedRevision: number;
   },
+  options: { membershipFence?: MembershipFenceMode } = {},
 ): Promise<{ link: ExternalIdentityLink; personalWorkspaceId: string } | null> {
   return withAccountRls(db, input.identity.accountId, async (tx) => {
-    await lockExternalWorkspaceMembershipLifecycle(tx, input.identity.accountId);
+    await lockExternalWorkspaceMembershipLifecycleInMode(
+      tx,
+      input.identity.accountId,
+      options.membershipFence ?? "exclusive",
+    );
     const [row] = await rawRows<LinkRow>(
       tx,
       sql`select * from external_identity_links

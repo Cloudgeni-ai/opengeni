@@ -1075,6 +1075,12 @@ export interface Capabilities {
    * housekeeping pass.
    */
   opRelease: boolean;
+  /**
+   * The runner honors ExecRequest.github_gateway: for that one command it runs
+   * a private GitHub gateway proxy so gh acts as the person through Your
+   * GitHub. False (absent) runners ignore the field; callers SHOULD NOT send it.
+   */
+  githubGatewayProxy: boolean;
 }
 
 /** The three macOS Privacy & Security grants desktop capture and input need. */
@@ -1298,11 +1304,45 @@ export interface ExecRequest {
    * with ERROR_CODE_UNSUPPORTED.
    */
   runAs: string;
+  /**
+   * Run a GitHub gateway proxy private to this one command, so gh reaches
+   * GitHub only through the Opengeni personal gateway. Honored only where
+   * Capabilities.github_gateway_proxy is advertised; older runners ignore it.
+   */
+  githubGateway: GitHubGatewayProxy | undefined;
 }
 
 export interface ExecRequest_EnvEntry {
   key: string;
   value: string;
+}
+
+/**
+ * A per-command GitHub gateway proxy request. The command's pass travels in
+ * ExecRequest.env, under the variable named by pass_env; `pass` may carry the
+ * proxy's own pass.
+ */
+export interface GitHubGatewayProxy {
+  /**
+   * The https origin serving /v1/github/personal/gateway/{api,uploads}. Empty
+   * when unavailable_message is set.
+   */
+  origin: string;
+  /**
+   * The ExecRequest.env variable that holds the bearer pass. The runner keeps
+   * that variable in the child's environment (git uses it too).
+   */
+  passEnv: string;
+  /**
+   * When set, the person's GitHub identity is unavailable: gh's GitHub
+   * requests fail with this message instead of using the machine's own login.
+   */
+  unavailableMessage: string;
+  /**
+   * The pass the proxy uses and renews while the command runs. It is never
+   * put in the child's environment. Empty: the proxy uses pass_env's pass.
+   */
+  pass: string;
 }
 
 export interface ExecResponse {
@@ -3157,6 +3197,7 @@ function createBaseCapabilities(): Capabilities {
     transactionalFsWriteMachine: false,
     runAs: false,
     opRelease: false,
+    githubGatewayProxy: false,
   };
 }
 
@@ -3221,6 +3262,9 @@ export const Capabilities: MessageFns<Capabilities> = {
     }
     if (message.opRelease !== false) {
       writer.uint32(160).bool(message.opRelease);
+    }
+    if (message.githubGatewayProxy !== false) {
+      writer.uint32(168).bool(message.githubGatewayProxy);
     }
     return writer;
   },
@@ -3392,6 +3436,14 @@ export const Capabilities: MessageFns<Capabilities> = {
           message.opRelease = reader.bool();
           continue;
         }
+        case 21: {
+          if (tag !== 168) {
+            break;
+          }
+
+          message.githubGatewayProxy = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -3479,6 +3531,11 @@ export const Capabilities: MessageFns<Capabilities> = {
         : isSet(object.op_release)
         ? globalThis.Boolean(object.op_release)
         : false,
+      githubGatewayProxy: isSet(object.githubGatewayProxy)
+        ? globalThis.Boolean(object.githubGatewayProxy)
+        : isSet(object.github_gateway_proxy)
+        ? globalThis.Boolean(object.github_gateway_proxy)
+        : false,
     };
   },
 
@@ -3544,6 +3601,9 @@ export const Capabilities: MessageFns<Capabilities> = {
     if (message.opRelease !== false) {
       obj.opRelease = message.opRelease;
     }
+    if (message.githubGatewayProxy !== false) {
+      obj.githubGatewayProxy = message.githubGatewayProxy;
+    }
     return obj;
   },
 
@@ -3576,6 +3636,7 @@ export const Capabilities: MessageFns<Capabilities> = {
     message.transactionalFsWriteMachine = object.transactionalFsWriteMachine ?? false;
     message.runAs = object.runAs ?? false;
     message.opRelease = object.opRelease ?? false;
+    message.githubGatewayProxy = object.githubGatewayProxy ?? false;
     return message;
   },
 };
@@ -5392,7 +5453,16 @@ export const OperationResourcePolicy: MessageFns<OperationResourcePolicy> = {
 };
 
 function createBaseExecRequest(): ExecRequest {
-  return { command: [], shell: false, cwd: "", env: {}, stdin: new Uint8Array(0), timeoutMs: 0, runAs: "" };
+  return {
+    command: [],
+    shell: false,
+    cwd: "",
+    env: {},
+    stdin: new Uint8Array(0),
+    timeoutMs: 0,
+    runAs: "",
+    githubGateway: undefined,
+  };
 }
 
 export const ExecRequest: MessageFns<ExecRequest> = {
@@ -5417,6 +5487,9 @@ export const ExecRequest: MessageFns<ExecRequest> = {
     }
     if (message.runAs !== "") {
       writer.uint32(58).string(message.runAs);
+    }
+    if (message.githubGateway !== undefined) {
+      GitHubGatewayProxy.encode(message.githubGateway, writer.uint32(66).fork()).join();
     }
     return writer;
   },
@@ -5487,6 +5560,14 @@ export const ExecRequest: MessageFns<ExecRequest> = {
           message.runAs = reader.string();
           continue;
         }
+        case 8: {
+          if (tag !== 66) {
+            break;
+          }
+
+          message.githubGateway = GitHubGatewayProxy.decode(reader, reader.uint32());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -5521,6 +5602,11 @@ export const ExecRequest: MessageFns<ExecRequest> = {
         : isSet(object.run_as)
         ? globalThis.String(object.run_as)
         : "",
+      githubGateway: isSet(object.githubGateway)
+        ? GitHubGatewayProxy.fromJSON(object.githubGateway)
+        : isSet(object.github_gateway)
+        ? GitHubGatewayProxy.fromJSON(object.github_gateway)
+        : undefined,
     };
   },
 
@@ -5553,6 +5639,9 @@ export const ExecRequest: MessageFns<ExecRequest> = {
     if (message.runAs !== "") {
       obj.runAs = message.runAs;
     }
+    if (message.githubGateway !== undefined) {
+      obj.githubGateway = GitHubGatewayProxy.toJSON(message.githubGateway);
+    }
     return obj;
   },
 
@@ -5576,6 +5665,9 @@ export const ExecRequest: MessageFns<ExecRequest> = {
     message.stdin = object.stdin ?? new Uint8Array(0);
     message.timeoutMs = object.timeoutMs ?? 0;
     message.runAs = object.runAs ?? "";
+    message.githubGateway = (object.githubGateway !== undefined && object.githubGateway !== null)
+      ? GitHubGatewayProxy.fromPartial<DeepPartial<GitHubGatewayProxy>>(object.githubGateway)
+      : undefined;
     return message;
   },
 };
@@ -5652,6 +5744,122 @@ export const ExecRequest_EnvEntry: MessageFns<ExecRequest_EnvEntry> = {
     const message = createBaseExecRequest_EnvEntry();
     message.key = object.key ?? "";
     message.value = object.value ?? "";
+    return message;
+  },
+};
+
+function createBaseGitHubGatewayProxy(): GitHubGatewayProxy {
+  return { origin: "", passEnv: "", unavailableMessage: "", pass: "" };
+}
+
+export const GitHubGatewayProxy: MessageFns<GitHubGatewayProxy> = {
+  encode(message: GitHubGatewayProxy, writer: BinaryWriter = new BinaryWriter()): BinaryWriter {
+    if (message.origin !== "") {
+      writer.uint32(10).string(message.origin);
+    }
+    if (message.passEnv !== "") {
+      writer.uint32(18).string(message.passEnv);
+    }
+    if (message.unavailableMessage !== "") {
+      writer.uint32(26).string(message.unavailableMessage);
+    }
+    if (message.pass !== "") {
+      writer.uint32(34).string(message.pass);
+    }
+    return writer;
+  },
+
+  decode(input: BinaryReader | Uint8Array, length?: number): GitHubGatewayProxy {
+    const reader = input instanceof BinaryReader ? input : new BinaryReader(input);
+    const end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseGitHubGatewayProxy();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1: {
+          if (tag !== 10) {
+            break;
+          }
+
+          message.origin = reader.string();
+          continue;
+        }
+        case 2: {
+          if (tag !== 18) {
+            break;
+          }
+
+          message.passEnv = reader.string();
+          continue;
+        }
+        case 3: {
+          if (tag !== 26) {
+            break;
+          }
+
+          message.unavailableMessage = reader.string();
+          continue;
+        }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.pass = reader.string();
+          continue;
+        }
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skip(tag & 7);
+    }
+    return message;
+  },
+
+  fromJSON(object: any): GitHubGatewayProxy {
+    return {
+      origin: isSet(object.origin) ? globalThis.String(object.origin) : "",
+      passEnv: isSet(object.passEnv)
+        ? globalThis.String(object.passEnv)
+        : isSet(object.pass_env)
+        ? globalThis.String(object.pass_env)
+        : "",
+      unavailableMessage: isSet(object.unavailableMessage)
+        ? globalThis.String(object.unavailableMessage)
+        : isSet(object.unavailable_message)
+        ? globalThis.String(object.unavailable_message)
+        : "",
+      pass: isSet(object.pass) ? globalThis.String(object.pass) : "",
+    };
+  },
+
+  toJSON(message: GitHubGatewayProxy): unknown {
+    const obj: any = {};
+    if (message.origin !== "") {
+      obj.origin = message.origin;
+    }
+    if (message.passEnv !== "") {
+      obj.passEnv = message.passEnv;
+    }
+    if (message.unavailableMessage !== "") {
+      obj.unavailableMessage = message.unavailableMessage;
+    }
+    if (message.pass !== "") {
+      obj.pass = message.pass;
+    }
+    return obj;
+  },
+
+  create(base?: DeepPartial<GitHubGatewayProxy>): GitHubGatewayProxy {
+    return GitHubGatewayProxy.fromPartial<DeepPartial<GitHubGatewayProxy>>(base ?? ({} as any));
+  },
+  fromPartial(object: DeepPartial<GitHubGatewayProxy>): GitHubGatewayProxy {
+    const message = createBaseGitHubGatewayProxy();
+    message.origin = object.origin ?? "";
+    message.passEnv = object.passEnv ?? "";
+    message.unavailableMessage = object.unavailableMessage ?? "";
+    message.pass = object.pass ?? "";
     return message;
   },
 };

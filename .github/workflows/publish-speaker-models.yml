@@ -6,6 +6,8 @@ name: Publish speaker models artifact
 # manifest bytes are built by scripts/publish-speaker-models.ts, not by oras,
 # so the digest is reproducible and every caller publishes the same bytes.
 # Idempotent: when the digest is already in the registry nothing is uploaded.
+# Blocking: worker images no longer bake the models, so a release whose
+# control workers could not fetch them must not go out.
 on:
   workflow_call:
     inputs:
@@ -22,9 +24,6 @@ jobs:
     name: Publish pinned speaker models (OCI, by digest)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # Images still bake the models, so a failed publish must not fail the
-    # release yet. Make this blocking before images stop baking them.
-    continue-on-error: true
     permissions:
       contents: read
       packages: write # push the speaker models artifact to ghcr; this job only
@@ -140,6 +139,21 @@ jobs:
         shell: bash
         run: |
           # Package visibility is ghcr configuration, not something this job can set.
-          if ! bun scripts/publish-speaker-models.ts check-anonymous; then
-            echo "::warning::The speaker models artifact is not anonymously readable; make the ghcr package opengeni-speaker-models public."
-          fi
+          # A brief registry hiccup is retried; only a lasting failure fails the release.
+          for attempt in 1 2 3; do
+            if bun scripts/publish-speaker-models.ts check-anonymous; then exit 0; fi
+            [ "$attempt" = 3 ] || sleep "$((attempt * 10))"
+          done
+          echo "::error::The speaker models artifact is not anonymously readable; make the ghcr package opengeni-speaker-models public."
+          exit 1
+
+      # Once, when this run pushed the digest: every later run finds it published.
+      - name: Fetch every file without credentials, as a worker does
+        if: ${{ steps.existing.outputs.published != 'true' }}
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if bun scripts/publish-speaker-models.ts check-fetch; then exit 0; fi
+            [ "$attempt" = 3 ] || sleep "$((attempt * 10))"
+          done
+          exit 1

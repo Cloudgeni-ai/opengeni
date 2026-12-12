@@ -384,6 +384,8 @@ describe("organization Azure OpenAI provider routes", () => {
         label: null,
         listPricingModelId: input.price?.basis === "model" ? input.price.modelId : null,
         listPricing: input.price?.basis === "custom" ? input.price.pricing : null,
+        listPricingAzureDeployment:
+          input.price?.basis === "model" ? (input.price.azureDeployment ?? null) : null,
         version: input.expectedVersion + 1,
         retiredAt: null,
         createdAt: new Date("2026-10-17T00:00:00.000Z"),
@@ -437,6 +439,34 @@ describe("organization Azure OpenAI provider routes", () => {
       expect(response.status).toBe(200);
       expect(setPrice.mock.calls.at(-1)![1]).toMatchObject({ price: null });
       expect(await response.json()).toMatchObject({ listPrice: null, listPriceKnown: false });
+    });
+
+    test("a deployment keeps the deployment type that sets its rate", async () => {
+      const price = { basis: "model", modelId: "gpt-6-astra", azureDeployment: "data_zone_eu" };
+      const response = await setListPrice("azure_openai", price);
+      expect(response.status).toBe(200);
+      expect(setPrice.mock.calls.at(-1)![1]).toMatchObject({ price });
+      expect(await response.json()).toMatchObject({ listPrice: price, listPriceKnown: true });
+    });
+
+    test("a deployment type without a known Azure price is refused, never left unpriced", async () => {
+      const response = await setListPrice("azure_openai", {
+        basis: "model",
+        modelId: "gpt-6-astra",
+        azureDeployment: "regional",
+      });
+      expect(response.status).toBe(422);
+      expect(setPrice).not.toHaveBeenCalled();
+    });
+
+    test("only an Azure deployment has a deployment type", async () => {
+      const response = await setListPrice("openai", {
+        basis: "model",
+        modelId: "gpt-6-astra",
+        azureDeployment: "global",
+      });
+      expect(response.status).toBe(422);
+      expect(setPrice).not.toHaveBeenCalled();
     });
 
     test("providers that report their own cost have no price to set", async () => {

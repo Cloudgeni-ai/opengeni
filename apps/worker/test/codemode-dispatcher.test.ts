@@ -515,6 +515,69 @@ describe("CodemodeAttemptDispatcher", () => {
     }
   });
 
+  test("the stored output event shows the redacted copy; the program reads the real result", async () => {
+    if (!available) return;
+    const value = "fake-codemode-value-5d1e";
+    const { scope, environment } = await fixture(async () => `token ${value}`);
+    const operationId = crypto.randomUUID();
+    await submitCodemodeOperation(client.db, {
+      ...scope,
+      call: {
+        operationId,
+        catalogDigest: environment.catalog.digest,
+        identity: { serverId: "docs", toolName: "search" },
+        arguments: { query: "hello" },
+        caller: { kind: "codemode", subjectId: "sandbox:test" },
+      },
+    });
+    const bus = new MemoryEventBus();
+    const redacted: string[] = [];
+    const dispatcher = new CodemodeAttemptDispatcher(
+      client.db,
+      bus,
+      environment,
+      scope,
+      undefined,
+      undefined,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      false,
+      async (output, operation) => {
+        redacted.push(operation.identity.toolName);
+        return JSON.parse(
+          JSON.stringify(output).replaceAll(value, "[redacted secret: Fake/token]"),
+        ) as typeof output;
+      },
+    );
+    dispatcher.start();
+    try {
+      await bus.request(
+        codemodeDispatchSubject(scope.workspaceId, scope.attemptId),
+        encodeCodemodeDispatchRequest({
+          version: 1,
+          operationId,
+          catalogDigest: environment.catalog.digest,
+        }),
+        { timeoutMs: 1_000 },
+      );
+      expect(await waitForTerminal(scope, operationId)).toMatchObject({
+        state: "completed",
+        result: { content: [{ type: "text", text: `token ${value}` }] },
+      });
+      const toolEvents = await waitForToolEventCount(scope, 2);
+      expect(toolEvents[1]?.payload).toMatchObject({
+        id: operationId,
+        output: { content: [{ type: "text", text: "token [redacted secret: Fake/token]" }] },
+        origin: "codemode",
+      });
+      expect(redacted).toEqual(["search"]);
+    } finally {
+      await dispatcher.close();
+    }
+  });
+
   test("reuses the durable created event when an expired pre-execution claim is reclaimed", async () => {
     if (!available) return;
     let executions = 0;

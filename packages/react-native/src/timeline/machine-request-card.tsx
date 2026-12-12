@@ -300,12 +300,13 @@ export function NativeMachineRequestCard({
         </Pressable>
       ) : null}
       {!folded && others.length > 0 ? (
-        <View style={{ gap: 2 }}>
-          {others.map((machine) => (
+        <View>
+          {others.map((machine, index) => (
             <MachineRow
               key={machine.sandboxId}
               machine={machine}
               name={name(machine)}
+              divided={index > 0}
               busy={moving === machine.sandboxId}
               locked={moving !== null}
               onUse={() => void use(machine)}
@@ -401,12 +402,15 @@ function MachineConfirmation({ label, onChange }: { label: string; onChange: () 
 function MachineRow({
   machine,
   name,
+  divided,
   busy,
   locked,
   onUse,
 }: {
   machine: MachineView;
   name: string;
+  /** The same quiet hairline between rows, never above the first. */
+  divided: boolean;
   busy: boolean;
   locked: boolean;
   onUse: () => void;
@@ -422,9 +426,9 @@ function MachineRow({
         alignItems: "center",
         gap: 12,
         minHeight: 52,
-        borderTopWidth: 1,
+        borderTopWidth: divided ? 1 : 0,
         borderTopColor: c.border,
-        paddingTop: 8,
+        paddingVertical: 8,
       }}
     >
       <View

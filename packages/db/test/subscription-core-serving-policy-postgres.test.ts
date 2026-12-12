@@ -7,7 +7,6 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   getSessionTurn,
   requestSessionTurnRecovery,
@@ -15,6 +14,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { sessionHistoryItems } from "../src/schema";
 import {
@@ -94,7 +94,7 @@ async function fixture(
     }),
   );
   const turn = await withSessionRlsActorContext({ subjectId }, () =>
-    enqueueSessionTurn(client.db, {
+    enqueueSessionTurnForTest(client.db, {
       accountId,
       workspaceId,
       sessionId: session.id,

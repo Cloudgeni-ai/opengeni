@@ -5,8 +5,9 @@ import type { SandboxSetupOperationObservation } from "./sandbox/operation-purpo
 export const MCP_TOOL_CALL_OUTCOMES = [
   "success",
   "provider_declared_error",
-  // A first-party tool refused the caller's arguments before doing any work:
-  // the caller's mistake, not a tool or provider failure.
+  // The tool refused the call as designed and did nothing: the caller's
+  // arguments, or the current state, do not allow it. Not a tool or provider
+  // failure.
   "rejected",
   "auth_needed",
   "outcome_uncertain",
@@ -77,12 +78,18 @@ export function mcpServerOriginLabel(value: unknown): McpServerOrigin {
  * expired or revoked, account not usable for this turn), so the connect never
  * reached the server with a credential. The person already sees that the
  * account needs attention; operators should not read it as the server failing.
+ *
+ * `cancelled`: the owner of the setup (a turn's cancellation, or the caller's
+ * request) gave it up before the connect finished, so how the connect then
+ * ended says nothing about the server. A connect timeout is not a
+ * cancellation: it stays `failed`.
  */
 export const MCP_LIFECYCLE_OUTCOMES = [
   "completed",
   "failed",
   "refused_by_policy",
   "auth_needed",
+  "cancelled",
 ] as const;
 
 /**

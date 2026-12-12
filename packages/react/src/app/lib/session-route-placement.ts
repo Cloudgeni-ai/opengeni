@@ -20,12 +20,14 @@ function ignoreRoutedUpdate(): void {}
 
 /**
  * The app-wide session state the route writes to. A panel chat gets no-op
- * setters and its own event feed store.
+ * setters (or its host's own session setter, so a side pane can name its
+ * chat) and its own event feed store.
  */
 export function sessionRouteAppState<T extends AppStateTargets>(
   placement: SessionRoutePlacement,
   context: T,
   panelEventFeed: T["sessionEventFeedStore"],
+  panelSetSession?: T["setSession"] | undefined,
 ): {
   routed: boolean;
   setSession: T["setSession"];
@@ -42,7 +44,7 @@ export function sessionRouteAppState<T extends AppStateTargets>(
   }
   return {
     routed: false,
-    setSession: ignoreRoutedUpdate as T["setSession"],
+    setSession: panelSetSession ?? (ignoreRoutedUpdate as T["setSession"]),
     setConnectionState: ignoreRoutedUpdate as T["setConnectionState"],
     sessionEventFeedStore: panelEventFeed,
   };

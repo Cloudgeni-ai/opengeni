@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { billingClassForMissingSelection } from "../../../model-picker-model";
 import {
   showsSubscriptionAccountMenu,
   subscriptionAccountMenuContent,
@@ -468,6 +469,21 @@ describe("which subscription a chat offers accounts for", () => {
       }),
     ).toBe("xai");
     expect(subscriptionAccountProvider("gpt-5.6-sol", undefined)).toBeNull();
+  });
+
+  test("a subscription chat whose catalog row is missing still offers its accounts", () => {
+    // The header reads the rail from the model id when the row is missing
+    // (billingClassForMissingSelection); the account slot must agree.
+    for (const [id, provider] of [
+      ["codex/gpt-5.6-sol", "codex"],
+      ["claude/claude-opus-5-5", "claude"],
+      ["organization-claude-subscription/claude-opus-5-5", "claude"],
+      ["workspace-claude-subscription/claude-opus-5-5", "claude"],
+      ["supergrok/grok-4.6", "xai"],
+    ] as const) {
+      expect(billingClassForMissingSelection(id)).toEndWith("_subscription");
+      expect(subscriptionAccountProvider(id, undefined)).toBe(provider);
+    }
   });
 
   // The workspace catalog never projects `credentialSource`; these are the

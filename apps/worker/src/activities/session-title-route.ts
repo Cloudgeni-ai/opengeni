@@ -1,5 +1,5 @@
 import {
-  configuredModelPricingSchedules,
+  servedModelPricingSchedules,
   organizationCompatibleConnectionIdOf,
   type Settings,
   type ResolvedModelProvider,
@@ -316,7 +316,7 @@ export function assertSessionTitleRoute(
 }
 
 export function titlePricingJson(settings: Settings, modelId: string): string {
-  const pricing = configuredModelPricingSchedules(settings)[modelId];
+  const pricing = servedModelPricingSchedules(settings)[modelId];
   return JSON.stringify(pricing ? { [modelId]: pricing } : {});
 }
 

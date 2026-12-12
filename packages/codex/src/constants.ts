@@ -30,7 +30,10 @@ export const CODEX_MODEL_ID_PREFIX = "codex/";
 // so the picker can offer it without another Opengeni release.
 // GPT-6.2 Astra replaced GPT-6 Astra on 2026-11-17 (both GPT-6.2 slugs need
 // Codex client 0.166.0 or newer; CODEX_CLIENT_VERSION is above that).
+// GPT-6.3 Astra slug and 272K default: https://developers.openai.com/codex/models.
+// Account availability is still determined from the service's live list.
 export const CODEX_FALLBACK_MODEL_SLUGS = [
+  "gpt-6.3-astra",
   "gpt-6.2-astra",
   "gpt-6.2-sol",
   "gpt-6-sol",
@@ -58,8 +61,9 @@ export const CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT = Math.floor(
 // 2026-07-09: 0.142.4 filtered every GPT-5.6 slug out of GET /models, and on
 // 2026-11-10 the backend began refusing gpt-6.1-sol from 0.159.2. Keep this
 // pinned to the latest stable Codex release whose bundled catalog and transport
-// contract have been reviewed here.
-export const CODEX_CLIENT_VERSION = "0.167.1";
+// contract have been reviewed here. 0.177.1 (2026-12-11): GPT-6.3 Astra is
+// served only to client 0.177.0 or newer.
+export const CODEX_CLIENT_VERSION = "0.177.1";
 
 // Public Opengeni selector for native ChatGPT/Codex subscription WebRTC. This
 // remains stable for persisted sessions; the provider's remotely configured
@@ -90,9 +94,11 @@ export const CODEX_REFRESH_FALLBACK_MS = 8 * 24 * 60 * 60 * 1000; // 8 days when
 // blind request replay.
 export const CODEX_RESPONSE_HEADERS_TIMEOUT_MS = 4 * 60_000;
 export const CODEX_RESPONSE_STREAM_IDLE_TIMEOUT_MS = 5 * 60_000;
-// A WebSocket response that keeps sending only status events is wedged: the
-// socket's keepalive is protocol pings, and a model that reasons silently sends
-// no messages at all. In completed WebSocket requests (late October to late
+// A WebSocket response that keeps sending events without model output (status,
+// structural or unknown events) is wedged: the socket's keepalive is protocol
+// pings, and a model that reasons silently sends no messages at all. Model
+// output is a content delta, a finished output item or the end of the
+// response (see `isModelOutputStreamEventType`). In completed WebSocket requests (late October to late
 // November 2026, every model and reasoning effort, about 289,000 requests) the
 // longest gap between model-progress events was 380 seconds (about 6.3
 // minutes), so 10 minutes leaves headroom for legitimate reasoning and still

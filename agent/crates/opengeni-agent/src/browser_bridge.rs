@@ -94,6 +94,11 @@ pub enum BrowserBridgeError {
     /// The process has fenced new work for a verified self-update.
     #[error("attached browser work is draining for update")]
     Draining,
+    /// The app package the agent ships in keeps the browser from seeing or
+    /// starting it; the message names what the package must declare.
+    #[error("browser bridge registration: {0}")]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Package(String),
 }
 
 /// Chrome passes the calling extension's origin as argv[1]. Native Messaging
@@ -484,6 +489,10 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> &str {
 /// On Windows the browsers find the manifest through the per-user registry, so
 /// each manifest file is written under `%LOCALAPPDATA%` and the browser's
 /// `NativeMessagingHosts` key names it.
+///
+/// An agent shipped inside an app's MSIX package registers through the
+/// package's execution alias instead, or fails naming the declarations the
+/// package lacks (see [`crate::packaged_native_host`]).
 pub fn install_native_host_manifests(
     binary_path: &Path,
     home: &Path,
@@ -493,14 +502,54 @@ pub fn install_native_host_manifests(
     update_native_host_config(binary_path, home, config_dir)?;
     let hosts = native_hosts(extra_extension_ids, config_dir.is_none());
     #[cfg(windows)]
-    return install_registered_native_host(
-        binary_path,
-        &browser_data_home(home),
-        &hosts,
-        &CurrentUserRegistry,
-    );
+    {
+        let target = windows_host_target(binary_path, home)?;
+        install_registered_native_host(
+            &target.launch_path,
+            &target.manifest_directory,
+            &hosts,
+            &CurrentUserRegistry,
+        )
+    }
     #[cfg(not(windows))]
     install_native_host_manifests_in(binary_path, &browser_data_home(home), &hosts)
+}
+
+/// The program a Windows browser starts for this agent and where its manifest
+/// files go: the agent itself beside `%LOCALAPPDATA%\Opengeni`, or for an agent
+/// inside an app package, the package's execution alias.
+#[cfg(windows)]
+fn windows_host_target(
+    binary_path: &Path,
+    home: &Path,
+) -> Result<crate::packaged_native_host::PackagedHostTarget, BrowserBridgeError> {
+    use crate::packaged_native_host::{
+        packaged_host_target, PackagedHostProblem, PackagedHostTarget,
+    };
+    let Some(package_root) = opengeni_agent_windows_ffi::current_package_path() else {
+        return Ok(PackagedHostTarget {
+            launch_path: binary_path.to_path_buf(),
+            manifest_directory: browser_data_home(home),
+        });
+    };
+    let manifest = std::fs::read_to_string(package_root.join("AppxManifest.xml"))
+        .map_err(|error| PackagedHostProblem::ManifestUnreadable(error.to_string()))
+        .map_err(|problem| BrowserBridgeError::Package(problem.to_string()))?;
+    packaged_host_target(
+        &package_root,
+        &manifest,
+        binary_path,
+        &local_app_data(home),
+        home,
+    )
+    .map_err(|problem| BrowserBridgeError::Package(problem.to_string()))
+}
+
+#[cfg(windows)]
+fn local_app_data(home: &Path) -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| home.join("AppData").join("Local"), PathBuf::from)
 }
 
 /// The host only gets its executable identity and the extension origin, not the
@@ -647,11 +696,14 @@ pub fn remove_native_host_manifests_for(
     home: &Path,
 ) -> Result<Vec<PathBuf>, BrowserBridgeError> {
     #[cfg(windows)]
-    return remove_registered_native_host_for(
-        binary_path,
-        &browser_data_home(home),
-        &CurrentUserRegistry,
-    );
+    {
+        let target = windows_host_target(binary_path, home)?;
+        remove_registered_native_host_for(
+            &target.launch_path,
+            &target.manifest_directory,
+            &CurrentUserRegistry,
+        )
+    }
     #[cfg(not(windows))]
     remove_native_host_manifests_for_in(binary_path, &browser_data_home(home))
 }
@@ -850,9 +902,7 @@ fn browser_data_home(home: &Path) -> PathBuf {
 /// directory (`%LOCALAPPDATA%\Opengeni\bin`).
 #[cfg(windows)]
 fn browser_data_home(home: &Path) -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| home.join("AppData").join("Local"), PathBuf::from)
+    local_app_data(home)
         .join("Opengeni")
         .join("NativeMessagingHosts")
 }
@@ -2005,6 +2055,8 @@ fn bridge_wire_error(error: &BrowserBridgeError) -> BridgeWireError {
         BrowserBridgeError::Draining => ("update_draining", true),
         BrowserBridgeError::Protocol(_) | BrowserBridgeError::Authority(_) => ("protocol", false),
         BrowserBridgeError::Io(_) | BrowserBridgeError::Task(_) => ("bridge_failed", true),
+        // Only registration reports this; a package fix needs a new app release.
+        BrowserBridgeError::Package(_) => ("bridge_failed", false),
     };
     BridgeWireError {
         code: code.to_string(),
