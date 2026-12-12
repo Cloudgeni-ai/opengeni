@@ -2023,14 +2023,14 @@ GPT-6 Astra, Sol, and Luna (including their Codex subscription variants)
 advertise runnable **Fast** mode. Fast requests set the provider service tier,
 use a 2× billing multiplier, and fail the turn if the provider response omits
 or downgrades that tier; Opengeni never silently falls back to Standard. The
-GPT-6 family supports a 1.05M context window, but a built-in model whose price
-has a long-context tier (GPT-6.3 Astra, GPT-6.2 Astra and Sol, GPT-6 Astra, Sol
-and Luna) defaults to Codex's 272,000 / 258,400 / 244,800 raw / effective /
-auto-compact limits, so chats compact before a request crosses the 272K input
-boundary where the whole request is billed at the higher rates. A lower
-`OPENGENI_CONTEXT_WINDOW_TOKENS` is left as it is. To use the full window,
-declare the model through a registry provider with its own limits. A configured
-GPT-5.6 id still pins the same Codex catalog.
+public OpenAI API charges higher rates for the entire request above 272,000
+input tokens on GPT-6, GPT-6.2 and GPT-6.3 Astra. Those built-in direct Astra
+models default to the Codex budget: 272,000 raw, 258,400 effective input and
+automatic compaction at 244,800 tokens. Smaller operator windows and earlier
+compaction settings are respected. To use an extended window, declare the
+model through a registry provider with its own limits. This does not change
+Sol, Luna, Azure, custom endpoints or Codex subscriptions. A configured
+GPT-5.6 id still pins the Codex catalog.
 
 GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Astra and GPT-6.2 Sol also advertise
 **Ultrafast** (service tier `ultrafast`) where OpenAI serves it. Its billing

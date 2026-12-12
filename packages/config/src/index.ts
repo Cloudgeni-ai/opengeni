@@ -137,8 +137,6 @@ import {
 import type { CodeSearchDeploymentPolicy } from "@opengeni/contracts/code-search";
 import { CODEX_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import {
-  CODEX_AUTO_COMPACTION_PERCENT,
-  CODEX_EFFECTIVE_CONTEXT_WINDOW_PERCENT,
   CODEX_FALLBACK_MODEL_SLUGS,
   CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT,
   CODEX_MODEL_CONTEXT_WINDOW_TOKENS,
@@ -10712,56 +10710,46 @@ function isBuiltinGpt56ModelId(modelId: string): boolean {
   return (BUILTIN_GPT56_MODEL_IDS as readonly string[]).includes(modelId);
 }
 
-/** Direct OpenAI and Codex can have different request limits for the same model. */
+// Only these direct OpenAI Astra models have a reviewed 272K standard tier.
+// An operator's billing table is not a declaration of a model's input limits.
+function usesAstraContextCap(settings: Settings, modelId: string): boolean {
+  return (
+    (modelId === GPT63_ASTRA_SLUG ||
+      modelId === GPT63_ASTRA_PREDECESSOR ||
+      modelId === "gpt-6-astra") &&
+    isBuiltinDirectOpenAi(settings) &&
+    settings.contextWindowTokens > CODEX_MODEL_CONTEXT_WINDOW_TOKENS
+  );
+}
+
 function builtinContextLimitsForModel(
   settings: Settings,
   modelId: string,
-  pricing?: ModelPricingScheduleV1,
 ): Pick<
   ConfiguredModel,
   "contextWindowTokens" | "effectiveContextWindowTokens" | "autoCompactTokenLimit"
 > {
-  return belowLongContextPriceTier(builtinModelContextLimits(settings, modelId), pricing);
-}
-
-/**
- * Keep a built-in model's default window below its first long-context price
- * tier. OpenAI bills the whole request at the higher rates once input passes
- * 272K, so a 1.05M default meant every call of a long chat cost about 2×.
- * The capped window uses Codex's ratios (95% effective input, 90% automatic
- * compaction), so compaction and the hard input guard both stay below the
- * boundary. A lower operator window is left as it is.
- */
-function belowLongContextPriceTier(
-  limits: Pick<
-    ConfiguredModel,
-    "contextWindowTokens" | "effectiveContextWindowTokens" | "autoCompactTokenLimit"
-  >,
-  pricing: ModelPricingScheduleV1 | undefined,
-): Pick<
-  ConfiguredModel,
-  "contextWindowTokens" | "effectiveContextWindowTokens" | "autoCompactTokenLimit"
-> {
-  const firstTier = pricing?.inputTokenTiers?.[0];
-  const windowTokens = limits.contextWindowTokens;
-  if (!firstTier || windowTokens === undefined) return limits;
-  const boundaryTokens = firstTier.minimumInputTokens - 1;
-  if (windowTokens <= boundaryTokens) return limits;
-  const effectiveTokens = Math.floor(
-    (boundaryTokens * CODEX_EFFECTIVE_CONTEXT_WINDOW_PERCENT) / 100,
+  const limits = uncappedBuiltinContextLimits(settings, modelId);
+  if (!usesAstraContextCap(settings, modelId)) return limits;
+  const effectiveContextWindowTokens = Math.min(
+    limits.effectiveContextWindowTokens ?? contextInputBudgetTokens(settings),
+    CODEX_MODEL_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
   );
-  const autoCompactTokens = Math.floor((boundaryTokens * CODEX_AUTO_COMPACTION_PERCENT) / 100);
+  // Do not turn an exhausted operator budget into a positive input allowance.
+  if (effectiveContextWindowTokens === 0) return limits;
   return {
-    contextWindowTokens: boundaryTokens,
-    effectiveContextWindowTokens: Math.min(
-      limits.effectiveContextWindowTokens ?? Infinity,
-      effectiveTokens,
+    contextWindowTokens: CODEX_MODEL_CONTEXT_WINDOW_TOKENS,
+    effectiveContextWindowTokens,
+    autoCompactTokenLimit: Math.min(
+      effectiveContextWindowTokens,
+      CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT,
+      settings.contextAutoCompactThresholdTokens ??
+        Math.floor(CODEX_MODEL_CONTEXT_WINDOW_TOKENS * settings.contextCompactionThresholdRatio),
     ),
-    autoCompactTokenLimit: Math.min(limits.autoCompactTokenLimit ?? Infinity, autoCompactTokens),
   };
 }
 
-function builtinModelContextLimits(
+function uncappedBuiltinContextLimits(
   settings: Settings,
   modelId: string,
 ): Pick<
@@ -11720,47 +11708,26 @@ function preLosslessToolOutputDefinition(
   return { ...historical, definitionVersion: definitionVersionFor(historical, provider) };
 }
 
-/**
- * A built-in model accepted before its window was capped below the
- * long-context price tier, in that one pre-cap form. The accepted turn then
- * runs with the capped limits; only the context window, effective input and
- * automatic-compaction fields differ. Null when the cap did not change them.
- */
-function preLongContextTierCapModel(
+/** Only the exact pre-cap Astra digest can resume with the new limits. */
+function matchesUncappedAstraDefinition(
   settings: Settings,
   model: ConfiguredModel,
   provider: ResolvedModelProvider,
-): ConfiguredModel | null {
+  policy: TurnExecutionPolicyV1,
+): boolean {
   if (
     !provider.builtin ||
     provider.id !== builtinProviderId(settings) ||
-    model.id !== model.upstreamModelId
+    model.id !== model.upstreamModelId ||
+    !usesAstraContextCap(settings, model.id)
   ) {
-    return null;
+    return false;
   }
-  const historical = resolvedExecutionLimits(
-    settings,
-    builtinModelContextLimits(settings, model.id),
-  );
-  const current = model.executionLimits;
-  if (
-    historical.contextWindowTokens === current.contextWindowTokens &&
-    historical.effectiveContextWindowTokens === current.effectiveContextWindowTokens &&
-    historical.autoCompactTokenLimit === current.autoCompactTokenLimit
-  ) {
-    return null;
-  }
-  const { definitionVersion: _definitionVersion, ...modelWithoutVersion } = model;
-  const preCap = {
-    ...modelWithoutVersion,
-    executionLimits: {
-      ...current,
-      contextWindowTokens: historical.contextWindowTokens,
-      effectiveContextWindowTokens: historical.effectiveContextWindowTokens,
-      autoCompactTokenLimit: historical.autoCompactTokenLimit,
-    },
-  };
-  return { ...preCap, definitionVersion: definitionVersionFor(preCap, provider) };
+  const executionLimits = resolvedExecutionLimits(settings, {
+    ...uncappedBuiltinContextLimits(settings, model.id),
+    toolOutputTruncationTokens: model.executionLimits.toolOutputTruncationTokens ?? undefined,
+  });
+  return policy.definitionVersion === definitionVersionFor({ ...model, executionLimits }, provider);
 }
 
 /**
@@ -12530,7 +12497,7 @@ export function configuredModels(
         residency: builtinModelResidency(settings, id),
         capabilities,
         ...(pricingSchedules[id] === undefined ? {} : { pricing: pricingSchedules[id] }),
-        ...builtinContextLimitsForModel(settings, id, pricingSchedules[id]),
+        ...builtinContextLimitsForModel(settings, id),
         toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
         reasoningEffort: capabilities.reasoning.runnable,
         hostedWebSearch: capabilities.hostedTools.webSearch.runnable,
@@ -12995,18 +12962,16 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
   // output was enabled after acceptance is also checked in its one
   // pre-enablement form.
   const matchesDefinition = (model: ConfiguredModel) => {
-    const preCap = preLongContextTierCapModel(catalogSettings, model, resolved.provider);
-    return [model, ...(preCap ? [preCap] : [])].some((candidate) => {
-      if (acceptedDefinitionVersionMatches(candidate, resolved.provider, parsed)) return true;
-      const historical = structuredOutputPreEnablementModel(candidate, resolved.provider);
-      return (
-        historical !== null &&
-        acceptedDefinitionVersionMatches(historical, resolved.provider, parsed)
-      );
-    });
+    if (acceptedDefinitionVersionMatches(model, resolved.provider, parsed)) return true;
+    const historical = structuredOutputPreEnablementModel(model, resolved.provider);
+    return (
+      historical !== null && acceptedDefinitionVersionMatches(historical, resolved.provider, parsed)
+    );
   };
   const definitionVersionMatches =
-    matchesDefinition(resolved.model) || matchesBeforeOutputLimitRollout(matchesDefinition);
+    matchesDefinition(resolved.model) ||
+    matchesUncappedAstraDefinition(catalogSettings, resolved.model, resolved.provider, parsed) ||
+    matchesBeforeOutputLimitRollout(matchesDefinition);
   const identityMismatched =
     parsed.providerId !== resolved.provider.id ||
     parsed.upstreamModelId !== resolved.model.upstreamModelId ||
