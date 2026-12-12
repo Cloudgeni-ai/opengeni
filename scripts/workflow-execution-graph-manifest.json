@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "77cb04ea50149e0a202803f85a613196bced5fe1ce1e0c22898cea76a406c14c"
+      "sha256": "4c30e384651befd2591a6126016a4d0e503cd6cca09a8860d2efd9fb9a06567b"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -94,7 +94,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "47dd72048ff100afe1ec44158fe1766d6a2bf248d92e778caa623489b0035e9d"
+      "sha256": "aac953a872eca451e14a4df6b3140e27af12833beaea4263f288c924ce7e8bdf"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -251,7 +251,7 @@
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "cua-linux",
       "step": "Install desktop and native build dependencies",
-      "sha256": "722dff126e5b2546e8183fc78087791c1334aed807d48eabd8260b0177526ae0"
+      "sha256": "c872d8511a0ae585f33be85b1fc1e8fe47455b1fdf0563803c2d66aab49e56cc"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
@@ -305,7 +305,7 @@
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "install-smoke",
       "step": "Install minisign (Linux)",
-      "sha256": "06249eb65046ebd12421a24f0900809ca1ba2d6da36d4cadbed11423bd6b9bf0"
+      "sha256": "eda22b68acaf944f07298220712df2fe2b9de55a2831159007f127df09d56f40"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
