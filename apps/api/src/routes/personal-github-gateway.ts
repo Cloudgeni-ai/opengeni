@@ -19,8 +19,11 @@ import {
 import { getSessionGitHubGatewayState } from "@opengeni/db";
 import {
   openPersonalGitHubGitBrokerClaims,
+  PERSONAL_GITHUB_GIT_BROKER_TOKEN_TTL_SECONDS,
+  sealPersonalGitHubGitBrokerClaims,
   type PersonalGitHubGitBrokerClaims,
 } from "@opengeni/github";
+import { randomBytes } from "node:crypto";
 import type { Hono } from "hono";
 import {
   classifyGitHubGraphqlRequest,
@@ -88,6 +91,16 @@ export type PersonalGitHubGatewayServices = {
   resolveAuthority: (
     claims: PersonalGitHubGitBrokerClaims,
   ) => Promise<PersonalGitHubGatewayAuthority>;
+  /**
+   * A new pass for the same claims, lasting the full pass lifetime from now.
+   * Absent: passes are not renewed.
+   */
+  sealRenewedPass?: (claims: PersonalGitHubGitBrokerClaims) => {
+    pass: string;
+    expiresAt: string;
+    /** Seconds until `expiresAt`, so the proxy needs no clock parsing. */
+    expiresIn: number;
+  };
   /**
    * The `Authorization` header for one physical GitHub request, after the
    * authority (and `repositories` at `access`) was checked again.
@@ -166,6 +179,56 @@ export function registerPersonalGitHubGatewayRoutes(
       ),
     );
   }
+  // The gh proxy on a Connected Machine renews its pass here while a long
+  // command (`gh run watch`) runs.
+  app.post(`${PERSONAL_GITHUB_GATEWAY_PATH_PREFIX}pass`, (c) =>
+    handlePersonalGitHubGatewayPassRenewal(c.req.raw, services),
+  );
+}
+
+/**
+ * A fresh pass for the command's current one, for the gh proxy on a
+ * Connected Machine: the same turn, attempt, connection and repositories, from
+ * now for the usual pass lifetime. Only a pass that is still valid, for an
+ * attempt and connection that are still current, is renewed, so a pass never
+ * outlives the attempt it was minted for. The new pass stays in the proxy's
+ * memory; the command's environment keeps the one it started with.
+ */
+export async function handlePersonalGitHubGatewayPassRenewal(
+  request: Request,
+  services: Pick<PersonalGitHubGatewayServices, "openClaims" | "resolveAuthority" | "sealRenewedPass">,
+): Promise<Response> {
+  if (!services.sealRenewedPass) return gatewayError(404, "Not Found");
+  const token = gatewayBearer(request.headers.get("authorization"));
+  const claims = token ? services.openClaims(token) : null;
+  if (!claims) return gatewayError(401, "GitHub access for this command is unavailable.");
+  try {
+    await services.resolveAuthority(claims);
+  } catch (error) {
+    return authorityError(error);
+  }
+  const renewed = services.sealRenewedPass(claims);
+  return new Response(JSON.stringify(renewed), {
+    status: 200,
+    headers: {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+/** `claims` with a new nonce, issued now for the full pass lifetime. */
+export function renewedPassClaims(
+  claims: PersonalGitHubGitBrokerClaims,
+  nowSeconds = Math.floor(Date.now() / 1_000),
+): PersonalGitHubGitBrokerClaims {
+  return {
+    ...claims,
+    nonce: randomBytes(24).toString("base64url"),
+    issuedAt: nowSeconds,
+    expiresAt: nowSeconds + PERSONAL_GITHUB_GIT_BROKER_TOKEN_TTL_SECONDS,
+  };
 }
 
 /** Gateway routes stream their own bounded bodies. */
@@ -1256,6 +1319,18 @@ export function personalGitHubGatewayServices(deps: ApiRouteDeps): PersonalGitHu
   return {
     openClaims,
     resolveAuthority,
+    ...(secret && deps.settings.githubPersonalOauthEnabled
+      ? {
+          sealRenewedPass: (claims: PersonalGitHubGitBrokerClaims) => {
+            const renewed = renewedPassClaims(claims);
+            return {
+              pass: sealPersonalGitHubGitBrokerClaims(secret, renewed),
+              expiresAt: new Date(renewed.expiresAt * 1_000).toISOString(),
+              expiresIn: renewed.expiresAt - renewed.issuedAt,
+            };
+          },
+        }
+      : {}),
     authorizeProviderRequest: async (authority, destinationUrl, toolName, repositories, options) =>
       await authorizePersonalGitHubProviderRequest(deps, {
         claims: authority.claims,

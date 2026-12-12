@@ -1,12 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import type { PersonalGitHubGitBrokerClaims } from "@opengeni/github";
+import {
+  openPersonalGitHubGitBrokerClaims,
+  sealPersonalGitHubGitBrokerClaims,
+  type PersonalGitHubGitBrokerClaims,
+} from "@opengeni/github";
+import { Hono } from "hono";
 import {
   createdPullRequest,
   gatewayBearer,
   linkingCreatedPullRequest,
   gatewayRepositoryDecision,
+  handlePersonalGitHubGatewayPassRenewal,
   handlePersonalGitHubGatewayRequest,
   isPersonalGitHubGatewayRequest,
+  registerPersonalGitHubGatewayRoutes,
+  renewedPassClaims,
   type PersonalGitHubGatewayAuthority,
   type PersonalGitHubGatewayServices,
 } from "../src/routes/personal-github-gateway";
@@ -1095,5 +1103,126 @@ describe("force updates and deletions of refs", () => {
     );
     expect((await passed.text()).length).toBe(large.length);
     expect(linked).toHaveLength(1);
+  });
+});
+
+describe("personal GitHub gateway pass renewal", () => {
+  const fullClaims: PersonalGitHubGitBrokerClaims = {
+    version: 1,
+    accountId: "account-1",
+    workspaceId: "workspace-1",
+    sessionId: "session-1",
+    rootSessionId: "session-1",
+    turnId: "turn-1",
+    attemptId: "attempt-1",
+    executionGeneration: 1,
+    originWorkspaceId: "workspace-1",
+    connectionId: "connection-1",
+    connectionAuthorityGeneration: 1,
+    ownerSubjectId: "person",
+    credentialBindingId: "00000000-0000-4000-8000-000000000001",
+    selectionGeneration: 1,
+    nonce: "first",
+    issuedAt: 1_000,
+    expiresAt: 1_300,
+  };
+  const renew = (
+    authorization: string | null,
+    overrides: Partial<PersonalGitHubGatewayServices> = {},
+  ) => {
+    const renewedFor: PersonalGitHubGitBrokerClaims[] = [];
+    const services: Pick<
+      PersonalGitHubGatewayServices,
+      "openClaims" | "resolveAuthority" | "sealRenewedPass"
+    > = {
+      openClaims: (token) => (token === "session-pass" ? fullClaims : null),
+      resolveAuthority: async () => authority(),
+      sealRenewedPass: (claims) => {
+        renewedFor.push(claims);
+        return { pass: "renewed-pass", expiresAt: "2026-12-12T00:05:00.000Z", expiresIn: 300 };
+      },
+      ...overrides,
+    };
+    const response = handlePersonalGitHubGatewayPassRenewal(
+      new Request("https://opengeni.test/v1/github/personal/gateway/pass", {
+        method: "POST",
+        headers: authorization ? { authorization } : {},
+      }),
+      services,
+    );
+    return { response, renewedFor };
+  };
+
+  test("a current pass gets a new one for the same claims", async () => {
+    const { response, renewedFor } = renew("Bearer session-pass");
+    const answered = await response;
+    expect(answered.status).toBe(200);
+    expect(answered.headers.get("cache-control")).toBe("no-store");
+    expect(await answered.json()).toEqual({
+      pass: "renewed-pass",
+      expiresAt: "2026-12-12T00:05:00.000Z",
+      expiresIn: 300,
+    });
+    expect(renewedFor).toEqual([fullClaims]);
+  });
+
+  test("a missing, unreadable or no longer current pass is not renewed", async () => {
+    for (const authorization of [null, "Bearer other-pass"]) {
+      const { response, renewedFor } = renew(authorization);
+      expect((await response).status).toBe(401);
+      expect(renewedFor).toEqual([]);
+    }
+    const ended = renew("Bearer session-pass", {
+      resolveAuthority: async () => {
+        throw new Error("accepted Git broker attempt is no longer current");
+      },
+    });
+    expect((await ended.response).status).toBe(401);
+    expect(ended.renewedFor).toEqual([]);
+  });
+
+  test("without a sealer the route does not exist", async () => {
+    const { response } = renew("Bearer session-pass", { sealRenewedPass: undefined });
+    expect((await response).status).toBe(404);
+  });
+
+  test("a renewed pass keeps every claim but its nonce and lifetime", () => {
+    const renewed = renewedPassClaims(fullClaims, 5_000);
+    const { nonce, issuedAt, expiresAt, ...rest } = renewed;
+    const { nonce: _n, issuedAt: _i, expiresAt: _e, ...original } = fullClaims;
+    expect(rest).toEqual(original);
+    expect(nonce).not.toBe(fullClaims.nonce);
+    expect(nonce.length).toBeGreaterThanOrEqual(32);
+    expect(issuedAt).toBe(5_000);
+    expect(expiresAt).toBe(5_000 + 5 * 60);
+  });
+
+  test("the route is registered and served with a real sealed pass", async () => {
+    const secret = "integrations-state-secret-for-renewal-test-0123456789";
+    const now = Math.floor(Date.now() / 1_000);
+    const live = { ...fullClaims, issuedAt: now, expiresAt: now + 300 };
+    const app = new Hono();
+    registerPersonalGitHubGatewayRoutes(app, {} as never, {
+      openClaims: (token) => openPersonalGitHubGitBrokerClaims(secret, token),
+      resolveAuthority: async () => authority(),
+      sealRenewedPass: (claims) => {
+        const next = renewedPassClaims(claims);
+        return {
+          pass: sealPersonalGitHubGitBrokerClaims(secret, next),
+          expiresAt: new Date(next.expiresAt * 1_000).toISOString(),
+          expiresIn: next.expiresAt - next.issuedAt,
+        };
+      },
+    } as unknown as PersonalGitHubGatewayServices);
+    const answered = await app.request("/v1/github/personal/gateway/pass", {
+      method: "POST",
+      headers: { authorization: `Bearer ${sealPersonalGitHubGitBrokerClaims(secret, live)}` },
+    });
+    expect(answered.status).toBe(200);
+    const body = (await answered.json()) as { pass: string; expiresAt: string };
+    const opened = openPersonalGitHubGitBrokerClaims(secret, body.pass);
+    expect(opened?.attemptId).toBe("attempt-1");
+    expect(opened?.nonce).not.toBe("first");
+    expect(Date.parse(body.expiresAt)).toBe(opened!.expiresAt * 1_000);
   });
 });

@@ -2163,6 +2163,7 @@ name = "opengeni-agent-windows-ffi"
 version = "0.1.175"
 dependencies = [
  "thiserror 2.0.20",
+ "uds_windows",
  "windows-sys 0.61.2",
 ]
 

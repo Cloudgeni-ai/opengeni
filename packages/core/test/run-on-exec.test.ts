@@ -11,6 +11,7 @@ import {
 } from "@opengeni/runtime/sandbox";
 import {
   executeRunOnSelfhostedMachine,
+  GH_BLOCKED_ON_OLDER_CONNECTOR,
   type RunOnOp,
   type RunOnResult,
 } from "../src/sandbox/fleet";
@@ -397,7 +398,7 @@ describe("run_on Connected Machine exec receipts", () => {
     });
   });
 
-  test("the person's gh gateway request reaches only a runner that supports it", async () => {
+  test("the person's gh gateway request reaches only a runner that supports it, and gh is blocked on any other", async () => {
     const environment = {
       OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass",
       ...githubGatewayRequestEnvironment({
@@ -432,29 +433,50 @@ describe("run_on Connected Machine exec receipts", () => {
         { kind: "exec", cmd: "gh api user" },
       );
       expect(result.ok).toBe(true);
-      return runner.opRunner.starts[0]?.exec;
+      return { ...runner.opRunner.starts[0]?.exec, githubNote: result.githubNote };
     };
-
-    const supported = await execOn(true);
-    expect(supported?.env).toEqual({ OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass" });
-    expect(supported?.githubGateway).toEqual({
-      origin: "https://api.example.test",
-      passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
-      unavailableMessage: "",
-    });
-    const older = await execOn(false);
-    expect(older?.env).toEqual({ OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass" });
-    expect(older?.githubGateway).toBeUndefined();
-    // Resolved on a machine with the proxy, but an older runner took over
-    // before dispatch: gh fails instead of using the machine's login.
-    const replaced = await execOn(false, true);
-    expect(replaced?.githubGateway).toBeUndefined();
-    expect(replaced?.env).toEqual({
+    const blocked = {
       OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass",
       GH_CONFIG_DIR: "/nonexistent/opengeni-gh-unavailable",
       GH_TOKEN: "opengeni-gateway",
       GITHUB_TOKEN: "",
       GH_HOST: "",
+    };
+
+    const supported = await execOn(true);
+    expect(supported?.env).toEqual({ OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass" });
+    expect(supported.githubNote).toBeUndefined();
+    expect(supported?.githubGateway).toEqual({
+      origin: "https://api.example.test",
+      passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
+      unavailableMessage: "",
+    });
+    // An older connector: the command runs, but gh fails instead of using
+    // the machine's own login, and the result says why.
+    const older = await execOn(false);
+    expect(older?.githubGateway).toBeUndefined();
+    expect(older?.env).toEqual(blocked);
+    expect(older.githubNote).toBe(GH_BLOCKED_ON_OLDER_CONNECTOR);
+    // Resolved on a machine with the proxy, but an older runner took over
+    // before dispatch: the same.
+    const replaced = await execOn(false, true);
+    expect(replaced?.githubGateway).toBeUndefined();
+    expect(replaced?.env).toEqual(blocked);
+    expect(replaced.githubNote).toBe(GH_BLOCKED_ON_OLDER_CONNECTOR);
+  });
+
+  test("without Your GitHub, a command on an older connector keeps the machine's gh", async () => {
+    const runner = new InMemoryMachineRunner({ "gh api user": { durationMs: 1, exitCode: 0 } });
+    const result = await run(
+      runner,
+      { kind: "exec", cmd: "gh api user" },
+      {},
+      { OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass" },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.githubNote).toBeUndefined();
+    expect(runner.opRunner.starts[0]?.exec.env).toEqual({
+      OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass",
     });
   });
 
