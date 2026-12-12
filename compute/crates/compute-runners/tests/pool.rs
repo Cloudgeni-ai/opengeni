@@ -433,6 +433,40 @@ async fn pool_with_idle_runner(fake: &Fake) -> Pool {
     pool
 }
 
+/// A completion at handoff can be the last message for hours. Reconcile
+/// against the set before retrying a start for an assignment long gone.
+#[tokio::test]
+async fn no_replacement_for_a_finished_job_when_the_queue_falls_quiet() {
+    let fake = Fake::start().await;
+    let mut pool = pool(&fake, 0).await;
+    fake.world().create_failures = 1;
+    pool.handle(&message(
+        1,
+        &json!([{"messageType":"JobCompleted", "runnerName":"previous", "result":"succeeded"}]),
+        1,
+    ))
+    .await;
+    assert_eq!(fake.world().create_failures, 0);
+    fake.world().sets[0]["statistics"] = json!({"totalAssignedJobs":0});
+    pool.reconcile().await.unwrap();
+    assert!(fake.world().sandboxes.is_empty());
+    assert!(fake.world().runners.is_empty());
+}
+
+#[tokio::test]
+async fn missing_statistics_are_not_zero_and_only_settled_surplus_goes() {
+    let fake = Fake::start().await;
+    let mut pool = pool_with_idle_runner(&fake).await;
+    pool.handle(&message(1, &json!([]), 1)).await;
+    fake.world().sets[0]["statistics"] = json!({"totalIdleRunners":2});
+    pool.reconcile().await.unwrap();
+    assert_eq!(fake.world().sandboxes.len(), 2);
+    fake.world().sets[0]["statistics"] = json!({"totalAssignedJobs":0});
+    pool.reconcile().await.unwrap();
+    assert_eq!(fake.world().killed, ["sbx-idle"]);
+    assert_eq!(fake.world().sandboxes.len(), 1);
+}
+
 /// Runner starts fail for want of room; GitHub takes back the jobs it
 /// assigned, which no runner took in time, so they no longer count as
 /// assigned, though they stay queued until a runner registers. The idle
