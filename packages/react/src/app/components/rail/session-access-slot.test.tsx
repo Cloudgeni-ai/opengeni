@@ -83,8 +83,11 @@ test("says who can see the chat while its control loads, and keeps saying it aft
   } as unknown as Session;
   const { container, unmount } = await renderSlot(session);
   try {
-    // At once: the face, read-only, named even when only its icon shows.
-    expect(container.querySelector("[data-session-visibility]")?.textContent).toBe("Only me");
+    // At once: the face, read-only, a lock named Only me.
+    expect(
+      container.querySelector("[data-session-visibility]")?.getAttribute("data-session-visibility"),
+    ).toBe("private");
+    expect(container.querySelector("[data-session-visibility] svg.lucide-lock")).not.toBeNull();
     expect(container.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe(
       "Who can see it: Only me",
     );
@@ -95,7 +98,7 @@ test("says who can see the chat while its control loads, and keeps saying it aft
     });
     const face = container.querySelector("[data-session-visibility]");
     expect(face?.getAttribute("data-session-visibility")).toBe("private");
-    expect(face?.textContent).toBe("Only me");
+    expect(face?.querySelector("svg.lucide-lock")).not.toBeNull();
     expect(face?.closest('[role="img"]')?.getAttribute("aria-label")).toBe(
       "Who can see it: Only me",
     );
@@ -107,7 +110,7 @@ test("says who can see the chat while its control loads, and keeps saying it aft
 test("a Personal workspace chat without a tenancy record is still Only me; others say nothing", async () => {
   const personal = await renderSlot({ ...base, workspaceId: "personal-1" } as Session);
   try {
-    expect(personal.container.textContent).toBe("Only me");
+    expect(personal.container.querySelector('[aria-label^="Only me."]')).not.toBeNull();
     expect(personal.container.querySelector("svg.lucide-lock")).not.toBeNull();
   } finally {
     await personal.unmount();
@@ -115,6 +118,7 @@ test("a Personal workspace chat without a tenancy record is still Only me; other
   const team = await renderSlot(base);
   try {
     expect(team.container.textContent).toBe("");
+    expect(team.container.querySelector("svg")).toBeNull();
   } finally {
     await team.unmount();
   }

@@ -34,7 +34,7 @@
     },
     {
       "path": ".github/workflows/ci-browser-acceptance.yml",
-      "sha256": "ef79b0a4b1bdfeee69e6090e31ee6b337cc165e2e8f15d9dab04b98ccb192859"
+      "sha256": "456935898465ea4a1a98aad3929896a15a5b4dd36c392b6b914cc9944709adbd"
     },
     {
       "path": ".github/workflows/ci-e2e-shards.yml",
@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "aa27adcad37fd3c590cb0ad4a060e425918b2263a3d9870e36841107c3ed3486"
+      "sha256": "3572f6d3f4cf61ce59570de55e990ca62d38bf1cf27d927396aa517db3f048a4"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -94,7 +94,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "f8036c930f22e578c173208dea943c4b5d537fcc27e59ad88f05b6dfbab99016"
+      "sha256": "ecb92066e70b04337d5c9f6fed14de2d4fdbc0012d3a11a23eed4fbe44b0bbf8"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
