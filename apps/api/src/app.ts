@@ -557,6 +557,7 @@ import {
 } from "./routes/ai-processing-consent";
 import { registerAccountDeletionRoutes } from "./routes/account-deletion";
 import { registerAppearanceRoutes } from "./routes/appearance";
+import { registerModelPickerPreferencesRoutes } from "./routes/model-picker-preferences";
 import { registerConsoleSignInRoutes } from "./routes/console-sign-in";
 import { registerOfficeWorkbookRoutes } from "./routes/office-workbooks";
 import {
@@ -1539,6 +1540,7 @@ export function createAppComposition(
   registerNativeAppAuthRoutes(app, routeDeps);
   registerAiProcessingConsentRoutes(app, routeDeps);
   registerAppearanceRoutes(app, routeDeps);
+  registerModelPickerPreferencesRoutes(app, routeDeps);
   registerAccountDeletionRoutes(app, routeDeps);
   registerConsoleSignInRoutes(app, routeDeps);
   if (managedAuth) {

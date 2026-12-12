@@ -488,6 +488,41 @@ describe("organization model defaults", () => {
     expect((await getOrganizationModelDefaults(db, org.accountId)).sessionDefaults).toBeNull();
   });
 
+  test("newest model versions only: off until saved, kept by unrelated patches, never policy", async () => {
+    if (!client) return;
+    const db = client.db;
+    const org = await organization("org-defaults-newest-versions");
+    expect((await getOrganizationModelDefaults(db, org.accountId)).newestModelVersionsOnly).toBe(
+      false,
+    );
+    const saved = await updateOrganizationModelDefaults(db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      patch: { newestModelVersionsOnly: true },
+    });
+    expect(saved.newestModelVersionsOnly).toBe(true);
+    const policy = await getWorkspaceModelPolicy(db, org.workspaceId);
+    // An unrelated patch keeps the choice.
+    await updateOrganizationModelDefaults(db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      patch: { sessionDefaults: { model: "model-a", reasoningEffort: "low" } },
+    });
+    const kept = await getOrganizationModelDefaults(db, org.accountId);
+    expect(kept.newestModelVersionsOnly).toBe(true);
+    expect(kept.sessionDefaults).toEqual({ model: "model-a", reasoningEffort: "low" });
+    await updateOrganizationModelDefaults(db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      patch: { newestModelVersionsOnly: false },
+    });
+    const off = await getOrganizationModelDefaults(db, org.accountId);
+    expect(off.newestModelVersionsOnly).toBe(false);
+    expect(off.sessionDefaults).toEqual({ model: "model-a", reasoningEffort: "low" });
+    // Visibility only: model access is unchanged by it.
+    expect(await getWorkspaceModelPolicy(db, org.workspaceId)).toEqual(policy);
+  });
+
   test("clearing a workspace default removes it so the organization's applies", async () => {
     if (!client) return;
     const db = client.db;

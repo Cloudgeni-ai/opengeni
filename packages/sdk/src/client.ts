@@ -551,6 +551,8 @@ import type {
   SessionAdminAccess,
   GrantSessionAdminAccessRequest,
   WorkspaceModelCatalogResponse,
+  ModelPickerPreferences,
+  UpdateModelPickerPreferencesRequest,
   WorkspaceGatewayCustomModel,
   WorkspaceGatewayCustomModelsResponse,
   CreateWorkspaceGatewayCustomModelRequest,
@@ -1684,6 +1686,17 @@ export class OpenGeniClient {
 
   updateAppearance(request: UpdateAppearanceRequest): Promise<AppearanceResponse> {
     return this.requestJson("PUT", "/v1/me/appearance", request);
+  }
+
+  /**
+   * Saves the signed-in person's own model picker choice, the same in every
+   * organization; null follows their organization's default again. Workspace
+   * model catalogs report the result as `newestModelVersionsOnly`.
+   */
+  updateModelPickerPreferences(
+    request: UpdateModelPickerPreferencesRequest,
+  ): Promise<ModelPickerPreferences> {
+    return this.requestJson("PUT", "/v1/me/model-picker", request);
   }
 
   constructor(options: OpenGeniClientOptions) {

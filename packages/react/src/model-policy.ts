@@ -35,6 +35,13 @@ export type PickerModelRow<TCatalog extends ClientModel = WorkspaceModelCatalogM
   provider: string;
   providerLabel: string;
   catalog: TCatalog;
+  /**
+   * Set only while the person sees just the newest version of each model: the
+   * listed models that are newer versions of this one on the same route. The
+   * picker hides this row while one of them can be chosen, unless it is the
+   * current choice (`newestVersionRows`).
+   */
+  newerVersions?: readonly string[] | undefined;
 };
 
 export type LatencyModeId = "standard" | "priority" | "fast" | "ultrafast";
@@ -457,13 +464,19 @@ export function modelFundingHint(
 export function projectPickerRows(
   t: OpenGeniText,
   models: WorkspaceModelCatalogModel[],
-  options: { showPurchasePrompts?: boolean | undefined } = {},
+  options: {
+    showPurchasePrompts?: boolean | undefined;
+    /** The catalog's `newestModelVersionsOnly`: mark older versions for pickers to hide. */
+    newestModelVersionsOnly?: boolean | undefined;
+  } = {},
 ): PickerModelRow[] {
+  const newer = options.newestModelVersionsOnly ? newerVersionsById(models) : null;
   const rows = models
     .filter((catalog) => (catalog.credentialReadiness?.status ?? "ready") === "ready")
     .map((catalog) => {
       const billingClass = billingClassForModel(catalog);
       const selectable = catalog.availability?.selectable ?? true;
+      const newerVersions = newer?.get(catalog.id);
       return {
         id: catalog.id,
         label: modelDisplayName(catalog),
@@ -480,9 +493,44 @@ export function projectPickerRows(
         provider: catalog.provider,
         providerLabel: catalog.providerLabel,
         catalog,
+        ...(newerVersions ? { newerVersions } : {}),
       };
     });
   return withDistinctLabels(t, rows);
+}
+
+/** Each listed model's newer versions in the same list, from their `newerVersionOf`. */
+function newerVersionsById(models: readonly WorkspaceModelCatalogModel[]): Map<string, string[]> {
+  const newer = new Map<string, string[]>();
+  for (const model of models) {
+    for (const older of model.newerVersionOf ?? []) {
+      if (older === model.id) continue;
+      const list = newer.get(older);
+      if (list) list.push(model.id);
+      else newer.set(older, [model.id]);
+    }
+  }
+  return newer;
+}
+
+/**
+ * The rows a picker lists while the person sees only the newest version of
+ * each model: a row is left out when a newer version of it can be chosen
+ * right now (its row is selectable). The current choice always stays, and a
+ * model whose newer versions can't be chosen stays too. Presentation only:
+ * defaults, policy and what can run are unchanged.
+ */
+export function newestVersionRows<TCatalog extends ClientModel>(
+  rows: readonly PickerModelRow<TCatalog>[],
+  currentModelId: string | undefined,
+): PickerModelRow<TCatalog>[] {
+  if (!rows.some((row) => row.newerVersions?.length)) return [...rows];
+  const selectable = new Set(rows.filter((row) => row.selectable).map((row) => row.id));
+  return rows.filter(
+    (row) =>
+      row.id === currentModelId ||
+      !row.newerVersions?.some((id) => id !== row.id && selectable.has(id)),
+  );
 }
 
 /**

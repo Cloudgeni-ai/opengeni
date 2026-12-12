@@ -1263,6 +1263,8 @@ export type {
   SessionRealtimeState,
   WorkspaceModelCatalogModel,
   WorkspaceModelCatalogResponse,
+  ModelPickerPreferences,
+  UpdateModelPickerPreferencesRequest,
   OwnSubscriptionPlan,
   DefaultModelSelection,
   DefaultModelSelectionSource,
