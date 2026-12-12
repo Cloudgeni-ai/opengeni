@@ -348,6 +348,7 @@ const INTERACTION_OPERATION_REASONS = new Set([
   "frame_stale",
   "locator_not_found",
   "locator_ambiguous",
+  "locator_condition_unmet",
   "unsupported",
   "permission_denied",
   "machine_locked",
@@ -583,6 +584,11 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   // path or an identifier. Log only, never a metric label.
   ["rejectionTargetKey", /^tgt_[0-9a-f]{32}$/],
   ["rejectionWorkspaceKey", /^wsk_[0-9a-f]{32}$/],
+  // Failed interaction operations, including failed receipts over HTTP 200.
+  // The same lookup scheme as rejected requests; never metric dimensions.
+  ["interactionWorkspaceKey", /^wsk_[0-9a-f]{32}$/],
+  ["interactionTargetKey", /^tgt_[0-9a-f]{32}$/],
+  ["callerSessionKey", /^tgt_[0-9a-f]{32}$/],
   // Web error beacon: a route PATTERN of lowercase literal and `$param`
   // segments (never a concrete path or id) and the bundle revision token, in
   // the exact wire grammar the API route admits.
@@ -2216,6 +2222,9 @@ function projectPublicTelemetryAttributes(attributes: Attributes): Attributes {
       Object.entries(attributes).filter(([key, value]) => {
         if (value === undefined) return false;
         if (PUBLIC_TELEMETRY_ATTRIBUTE_KEYS.has(key)) return true;
+        if (key === "interactionReason") {
+          return typeof value === "string" && INTERACTION_OPERATION_REASONS.has(value);
+        }
         if (
           PUBLIC_RECORDING_NUMBER_FIELDS.has(key) ||
           PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS.has(key)

@@ -10,6 +10,11 @@ import {
 } from "@opengeni/contracts";
 import { createObservability } from "@opengeni/observability";
 import { BrowserControlRequestError } from "@opengeni/runtime/sandbox";
+import { Hono } from "hono";
+import {
+  rejectedTargetTelemetryKey,
+  rejectedWorkspaceTelemetryKey,
+} from "../src/http/rejection-telemetry";
 import {
   interactionFailureReasonFromError,
   observeBrowserActionResult,
@@ -31,6 +36,113 @@ const settings = {
 };
 
 describe("interaction metrics projection", () => {
+  test("a wait and a click have distinct reasons, one metric and one log attribution each, even on HTTP 200", async () => {
+    const observability = createObservability(settings, { component: "api" });
+    const route = "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/actions";
+    const target = "/v1/workspaces/workspace-a/browser-sessions/browser-a";
+    const app = new Hono();
+    const failures: unknown[] = [];
+    app.use("*", async (context, next) => {
+      await next();
+      failures.push(
+        observeInteractionRouteOutcome(observability, {
+          context,
+          method: "POST",
+          route,
+          status: context.res.status,
+          durationMs: 5,
+        }),
+      );
+    });
+    app.post(route, (context) => {
+      const scenario = context.req.query("scenario");
+      const locator = { kind: "ref", ref: "private-locator" } as const;
+      const click = scenario === "click";
+      observeBrowserActionResult(
+        observability,
+        performance.now(),
+        browserRequest(
+          click ? { type: "click", locator } : { type: "wait", condition: "visible", locator },
+        ),
+        actionReceipt(
+          "browser",
+          "failed",
+          click ? "locator_not_found" : "timeout",
+        ) as BrowserActionReceipt,
+        scenario === "unmet" ? "locator_condition_unmet" : null,
+        context,
+      );
+      return context.json({});
+    });
+    for (const scenario of ["unmet", "click", "driver"]) {
+      await app.request(`${target}/actions?scenario=${scenario}`, { method: "POST" });
+    }
+    const reasons = ["locator_condition_unmet", "locator_not_found", "timeout"];
+    expect(failures).toEqual(
+      reasons.map((interactionReason) => ({
+        op: "browser.act",
+        outcome: "failed",
+        interactionReason,
+        interactionWorkspaceKey: rejectedWorkspaceTelemetryKey("workspace-a"),
+        interactionTargetKey: rejectedTargetTelemetryKey(target),
+      })),
+    );
+    const series = (await observability.prometheusMetrics())
+      .split("\n")
+      .filter((line) => line.startsWith("opengeni_interaction_operations_total{"));
+    expect(series).toHaveLength(3);
+    for (const reason of reasons)
+      expect(
+        series.some((line) => line.includes(`reason="${reason}"`) && line.endsWith(" 1")),
+      ).toBe(true);
+    expect(series.join("\n")).not.toMatch(/private-locator|workspace-a|browser-a|wsk_|tgt_/);
+  });
+
+  test("a failed create names its allocated session, but a replay or success does not log a failure", async () => {
+    const observability = createObservability(settings, { component: "api" });
+    const route = "/v1/workspaces/:workspaceId/browser-sessions";
+    const path = "/v1/workspaces/workspace-a/browser-sessions";
+    const app = new Hono();
+    const failures: unknown[] = [];
+    app.post(route, (context) => {
+      const completed = context.req.query("type") === "success";
+      const response = {
+        operation: {
+          resourceKind: "browser_session",
+          resourceId: "browser-b",
+          kind: "create",
+          state: completed ? "completed" : "failed",
+          error: completed ? null : { code: "driver_failed" },
+          replayed: context.req.query("type") === "replay",
+        },
+      } as BrowserSessionMutationResponse;
+      observeLifecycleResult(observability, performance.now(), response, context);
+      failures.push(
+        observeInteractionRouteOutcome(observability, {
+          context,
+          method: "POST",
+          route,
+          status: 200,
+          durationMs: 5,
+        }),
+      );
+      return context.json({});
+    });
+    for (const type of ["failure", "replay", "success"])
+      await app.request(`${path}?type=${type}`, { method: "POST" });
+    expect(failures).toEqual([
+      {
+        op: "browser.create",
+        outcome: "failed",
+        interactionReason: "driver_failed",
+        interactionWorkspaceKey: rejectedWorkspaceTelemetryKey("workspace-a"),
+        interactionTargetKey: rejectedTargetTelemetryKey(`${path}/browser-b`),
+      },
+      undefined,
+      undefined,
+    ]);
+  });
+
   test("a refused create logs the controller's content-free driver cause", () => {
     const observed: string[] = [];
     const warn = console.warn;

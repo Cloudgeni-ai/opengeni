@@ -544,7 +544,7 @@ export function registerBrowserSessionRoutes(
         : null;
       if (prepared && isTerminalOperation(prepared.operation.state)) {
         const parsed = BrowserSessionMutationResponse.parse(prepared);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       }
 
@@ -826,7 +826,7 @@ export function registerBrowserSessionRoutes(
         response = await createOnPlacement();
       }
       const parsed = BrowserSessionMutationResponse.parse(withInitialView(response, launch.result));
-      observeLifecycleResult(deps.observability, startedAtMs, parsed);
+      observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
       reportInteractionRouteStages(context, deps.observability, stages);
       return context.json(
         parsed,
@@ -1947,7 +1947,14 @@ export function registerBrowserSessionRoutes(
       );
       // The operator-only failure reason is for metrics; callers never see it.
       const { failureReason, ...result } = controllerResult;
-      observeBrowserActionResult(deps.observability, startedAtMs, request, result, failureReason);
+      observeBrowserActionResult(
+        deps.observability,
+        startedAtMs,
+        request,
+        result,
+        failureReason,
+        context,
+      );
       reportInteractionRouteStages(context, deps.observability, stages);
       return context.json(result);
     },
@@ -2783,7 +2790,7 @@ export function registerBrowserSessionRoutes(
           request.operationId,
           { before, recoverController: true },
         );
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       } catch (error) {
         throw browserRouteError(error);
@@ -2828,7 +2835,7 @@ export function registerBrowserSessionRoutes(
           );
           if ("continued" in continued) {
             const parsed = BrowserSessionMutationResponse.parse(continued.continued);
-            observeLifecycleResult(deps.observability, startedAtMs, parsed);
+            observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
             return context.json(parsed, 200);
           }
           // Otherwise end an expired resume's retained controller generation,
@@ -2869,7 +2876,7 @@ export function registerBrowserSessionRoutes(
         });
         if (isTerminalOperation(prepared.operation.state)) {
           const parsed = BrowserSessionMutationResponse.parse(prepared);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
         // From here until controller dispatch, any failure (state restore,
@@ -3119,7 +3126,7 @@ export function registerBrowserSessionRoutes(
           response = await resumeOnPlacement();
         }
         const parsed = BrowserSessionMutationResponse.parse(response);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       } catch (error) {
         if (preparedForDispatch) {
@@ -3584,7 +3591,7 @@ export function registerBrowserSessionRoutes(
             await releaseBrowserPasskeys(interactionSecrets, browserSessionId);
           }
           const parsed = BrowserSessionMutationResponse.parse(prepared);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
         if (before.session.lifecycle !== "ending") {
@@ -3631,7 +3638,7 @@ export function registerBrowserSessionRoutes(
           ).catch(() => undefined);
           await releaseBrowserPasskeys(interactionSecrets, browserSessionId);
           const parsed = BrowserSessionMutationResponse.parse(completed);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
         const sourceSession = await requireSourceSession(deps, workspaceId, record.sourceSessionId);
@@ -3699,7 +3706,7 @@ export function registerBrowserSessionRoutes(
           },
         );
         const parsed = BrowserSessionMutationResponse.parse(response);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       } catch (error) {
         if (endPreparation) {
