@@ -190,6 +190,10 @@ opengeni_glab_host() {
   if [ -z "$kind" ]; then
     origin="$(git remote get-url origin 2>/dev/null)" || return 0
     location="$(opengeni_glab_location "$origin")"
+  elif [ -z "${location#* }" ]; then
+    # `--hostname H` names no repository: the origin's, when it is on H.
+    origin="$(opengeni_glab_location "$(git remote get-url origin 2>/dev/null)")"
+    [ -z "${location%% *}" ] || [ "${origin%% *}" != "${location%% *}" ] || location="$origin"
   fi
   host="${location%% *}"
   [ -n "$host" ] || return 0

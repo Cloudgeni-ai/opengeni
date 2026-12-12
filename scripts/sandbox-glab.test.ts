@@ -334,6 +334,13 @@ describe("docker/opengeni-glab", () => {
     expect(glab(elsewhere, dir, ["api", "--hostname", "gitlab.corp.test", "user"]).host).toBe(
       "unset",
     );
+    // A host named without a repository: the origin's, when it is on that host.
+    expect(glab(elsewhere, repo, ["api", "--hostname", "gitlab.corp.test", "user"]).host).toBe(
+      "https://gitlab.corp.test",
+    );
+    expect(glab(elsewhere, repo, ["api", "--hostname", "git.store.test", "user"]).host).toBe(
+      "unset",
+    );
   });
 
   test("names the host a command names, under the same check", () => {

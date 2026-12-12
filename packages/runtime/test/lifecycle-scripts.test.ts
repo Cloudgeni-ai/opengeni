@@ -1306,8 +1306,8 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       const foreign = repository("foreign", "https://evil.test/acme/app.git");
       const github = repository("github", "https://github.com/acme/app.git");
       const noOrigin = repository("no-origin", null);
-      const glab = (cwd: string, extra: Record<string, string> = {}) =>
-        execFileSync("glab", ["mr", "list"], {
+      const glab = (cwd: string, extra: Record<string, string> = {}, args = ["mr", "list"]) =>
+        execFileSync("glab", args, {
           cwd,
           env: {
             HOME: home,
@@ -1427,6 +1427,14 @@ describe("lifecycle scripts — real sh execution semantics", () => {
         "gitlab.corp.test",
       );
       expect(glab(bound, { OPENGENI_GIT_SESSION_DIR: chat("chat-a") })).toBe(corp);
+      expect(
+        glab(bound, { OPENGENI_GIT_SESSION_DIR: chat("chat-a") }, [
+          "api",
+          "--hostname",
+          "gitlab.corp.test",
+          "user",
+        ]),
+      ).toBe(corp);
       expect(glab(foreign, { OPENGENI_GIT_SESSION_DIR: chat("chat-a") })).toBe(unnamed);
     } finally {
       rmSync(root, { recursive: true, force: true });
