@@ -6347,18 +6347,7 @@ mod tests {
             return;
         };
         let port = it::free_local_port();
-        let trace_dir = tempfile::tempdir().expect("trace dir");
-        let trace = trace_dir.path().join("nats.log");
-        let _server = it::NatsServerGuard(
-            std::process::Command::new(&nats_bin)
-                .args(["-a", "127.0.0.1", "-p", &port.to_string(), "-DV", "-l"])
-                .arg(&trace)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("spawn traced nats-server"),
-        );
+        let _server = it::NatsServerGuard::spawn(&nats_bin, port);
         let url = format!("nats://127.0.0.1:{port}");
         let credentials = it::test_credentials(&url);
         let platform = Arc::new(NativePlatform::new());
@@ -6522,7 +6511,18 @@ mod tests {
             return;
         };
         let port = it::free_local_port();
-        let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+        let trace_dir = tempfile::tempdir().expect("trace dir");
+        let trace = trace_dir.path().join("nats.log");
+        let _server = it::NatsServerGuard(
+            std::process::Command::new(&nats_bin)
+                .args(["-a", "127.0.0.1", "-p", &port.to_string(), "-DV", "-l"])
+                .arg(&trace)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn traced nats-server"),
+        );
         let url = format!("nats://127.0.0.1:{port}");
 
         let definition = SupervisorLink::new(
