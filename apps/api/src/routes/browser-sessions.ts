@@ -225,6 +225,7 @@ import {
   type BrowserControlScreenshotOptions,
   type BrowserControlFrame,
   type PlacementBrowserStateCaptureReceipt,
+  type ControllerRequestTracker,
   type PlacementBrowserWorkingCopyAdoption,
   type PlacementBrowserWorkingCopyAuthority,
   type PlacementBrowserWorkingCopyInspection,
@@ -295,7 +296,12 @@ import {
   observeLifecycleControllerFailure,
   observeLifecycleResult,
 } from "../interaction-metrics";
-import { withChannelA, withChannelARead, type ChannelAOperation } from "../sandbox/channel-a";
+import {
+  directOperationDeadlineExtender,
+  withChannelA,
+  withChannelARead,
+  type ChannelAOperation,
+} from "../sandbox/channel-a";
 import {
   agentCallerSessionId,
   connectedInteractionRouteSession,
@@ -349,6 +355,12 @@ type BrowserPlacement = {
   /** Where an attached device's Chrome profile is stored: its machine's
    *  enrollment workspace, which can be another workspace. */
   attachedDeviceWorkspaceId?: string;
+  /** Keep the API-direct request that reached this placement alive for a
+   *  bounded step longer than its remaining time (a browser state transfer). */
+  extendDeadline?: (minimumRemainingMs: number) => void;
+  /** Run each controller request under the API-direct request that reached
+   *  this placement (`ChannelAHandle.trackControllerRequest`). */
+  trackControllerRequest?: ControllerRequestTracker;
 };
 
 /**
@@ -2995,6 +3007,7 @@ export function registerBrowserSessionRoutes(
                       adminToken,
                       nativeAuthority: nativeBrowserControllerAuthority(workspaceId, placement),
                       ...(origin ? { allowedOrigins: [origin] } : {}),
+                      ...placementClientOptions(placement),
                     }));
                     const linkedComputer = await ensureLinkedComputerController(
                       deps,
@@ -4262,6 +4275,8 @@ export function registerBrowserSessionRoutes(
               session: handle.homeSession,
               lease: handle.lease,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
 
@@ -4279,6 +4294,8 @@ export function registerBrowserSessionRoutes(
               session: handle.homeSession,
               lease: handle.lease,
               transport: externalBrowserTransport(deps, expectedPlacement),
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
 
@@ -4310,6 +4327,8 @@ export function registerBrowserSessionRoutes(
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
           if (resolved.sandboxId === null) {
@@ -4332,6 +4351,8 @@ export function registerBrowserSessionRoutes(
               session: handle.homeSession,
               lease: handle.lease,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
           if (resolved.kind === "selfhosted") {
@@ -4346,6 +4367,8 @@ export function registerBrowserSessionRoutes(
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
           throw new BrowserControlUnsupportedError(
@@ -4499,7 +4522,10 @@ export function registerBrowserSessionRoutes(
           ? cachedUrl
           : null,
       createCachedClient: (url) =>
-        new BrowserControlClient(controllerOnlySession(url), { adminToken }),
+        new BrowserControlClient(controllerOnlySession(url), {
+          adminToken,
+          ...placementClientOptions(placement),
+        }),
       prepareCachedClient: async (client) => {
         if (origin) await client.addAllowedOrigins([origin]);
       },
@@ -4519,6 +4545,7 @@ export function registerBrowserSessionRoutes(
           adminToken,
           nativeAuthority: nativeBrowserControllerAuthority(workspaceId, placement),
           ...(origin ? { allowedOrigins: [origin] } : {}),
+          ...placementClientOptions(placement),
         });
         return client;
       },
@@ -6260,8 +6287,25 @@ async function provisionController(
       adminToken,
       nativeAuthority: nativeBrowserControllerAuthority(record.session.workspaceId, placement),
       ...(origin ? { allowedOrigins: [origin] } : {}),
+      ...placementClientOptions(placement),
     })
   ).client;
+}
+
+/** Client options that bind controller requests to the API-direct request
+ *  that reached this placement: browser state transfers (which outlast the
+ *  client's default limit) keep it alive for their own, and every request is
+ *  refused once it stops and keeps its holder while in flight. */
+function placementClientOptions(placement: BrowserPlacement): {
+  beforeLongRequest?: (timeoutMs: number) => void;
+  trackRequest?: ControllerRequestTracker;
+} {
+  return {
+    ...(placement.extendDeadline
+      ? { beforeLongRequest: directOperationDeadlineExtender(placement.extendDeadline) }
+      : {}),
+    ...(placement.trackControllerRequest ? { trackRequest: placement.trackControllerRequest } : {}),
+  };
 }
 
 function connectController(
@@ -6279,6 +6323,7 @@ function connectController(
       placementInstanceId: placement.placementInstanceId,
     }),
     nativeAuthority: nativeBrowserControllerAuthority(record.session.workspaceId, placement),
+    ...placementClientOptions(placement),
   });
 }
 

@@ -1,6 +1,22 @@
 {
-  "updated_at": "2026-09-29",
+  "updated_at": "2026-12-11",
   "prices": [
+    {
+      "id": "gpt-6.3-astra",
+      "vendor": "openai",
+      "name": "GPT-6.3 Astra ≤272k",
+      "input": 8,
+      "output": 40,
+      "input_cached": 0.4
+    },
+    {
+      "id": "gpt-6.3-astra-272k",
+      "vendor": "openai",
+      "name": "GPT-6.3 Astra >272k",
+      "input": 16,
+      "output": 60,
+      "input_cached": 0.8
+    },
     {
       "id": "gpt-6.2-astra",
       "vendor": "openai",

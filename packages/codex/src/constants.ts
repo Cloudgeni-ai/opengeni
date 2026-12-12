@@ -30,7 +30,10 @@ export const CODEX_MODEL_ID_PREFIX = "codex/";
 // so the picker can offer it without another Opengeni release.
 // GPT-6.2 Astra replaced GPT-6 Astra on 2026-11-17 (both GPT-6.2 slugs need
 // Codex client 0.166.0 or newer; CODEX_CLIENT_VERSION is above that).
+// GPT-6.3 Astra slug and 272K default: https://developers.openai.com/codex/models.
+// Account availability is still determined from the service's live list.
 export const CODEX_FALLBACK_MODEL_SLUGS = [
+  "gpt-6.3-astra",
   "gpt-6.2-astra",
   "gpt-6.2-sol",
   "gpt-6-sol",

@@ -46792,7 +46792,8 @@
       "SessionAvatarTileTone": "type",
       "sessionSlackAgentInfo": "value",
       "SessionSlackAgentInfo": "type",
-      "useSessionAgentInfo": "value"
+      "useSessionAgentInfo": "value",
+      "useSessionAgentRead": "value"
     },
     "@opengeni/react/session-feedback-model": {
       "FeedbackClient": "type",

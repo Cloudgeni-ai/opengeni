@@ -4,6 +4,11 @@ import type { GitCredentialsRequest, ResourceRef } from "@opengeni/contracts";
 import { GITHUB_GATEWAY_REQUEST_ENV } from "@opengeni/runtime/sandbox";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  isPersonalGitHubGatewayProxyClaims,
+  openPersonalGitHubGitBrokerClaims,
+  sealPersonalGitHubGitBrokerClaims,
+} from "@opengeni/github";
+import {
   acceptedPersonalRepositoriesForAttempt,
   createPersonalGitExecEnvironment,
   personalGitExecEnvironmentForAttempt,
@@ -42,6 +47,28 @@ describe("the gh gateway request", () => {
     const environment = withPersonalGitHubGateway({ [PASS]: "secret-pass" }, ORIGIN, "unused");
     expect(request(environment)).toEqual({ origin: ORIGIN, passEnv: PASS });
     expect(environment[GITHUB_GATEWAY_REQUEST_ENV]).not.toContain("secret-pass");
+  });
+
+  test("the proxy's own pass, when one is made, travels in the request beside the command's", () => {
+    const seen: string[] = [];
+    const environment = withPersonalGitHubGateway(
+      { [PASS]: "secret-pass" },
+      ORIGIN,
+      "unused",
+      (pass) => {
+        seen.push(pass);
+        return "proxy-pass";
+      },
+    );
+    expect(seen).toEqual(["secret-pass"]);
+    expect(request(environment)).toEqual({
+      origin: ORIGIN,
+      passEnv: PASS,
+      proxyPass: "proxy-pass",
+    });
+    // None made: the proxy uses the command's pass.
+    const without = withPersonalGitHubGateway({ [PASS]: "p" }, ORIGIN, "unused", () => null);
+    expect(request(without)).toEqual({ origin: ORIGIN, passEnv: PASS });
   });
 
   test("without a pass or an origin gh fails with the message", () => {
@@ -240,6 +267,70 @@ describe("run_on's Your GitHub for one exact attempt", () => {
     expect(JSON.stringify(seen[0])).not.toContain("unaccepted");
     expect(environment?.[PASS]).toBe("pass-run-on");
     expect(request(environment ?? {})).toEqual({ origin: ORIGIN, passEnv: PASS });
+  });
+
+  test("run_on gives the gh proxy its own renewable pass for the command's", async () => {
+    turns.set(SESSION, acceptedTurn(["https://github.com/octocat/private"]));
+    resources.set(SESSION, [repository("https://github.com/octocat/private", BINDING)]);
+    const secret = "integrations-state-secret-for-proxy-pass-test-0123456789";
+    const now = Math.floor(Date.now() / 1_000);
+    const commandPass = sealPersonalGitHubGitBrokerClaims(secret, {
+      version: 1,
+      accountId: ACCOUNT,
+      workspaceId: WORKSPACE,
+      sessionId: SESSION,
+      rootSessionId: SESSION,
+      turnId: "turn-1",
+      attemptId: ATTEMPT,
+      executionGeneration: 1,
+      originWorkspaceId: WORKSPACE,
+      connectionId: "connection-1",
+      connectionAuthorityGeneration: 1,
+      ownerSubjectId: "person",
+      credentialBindingId: BINDING,
+      selectionGeneration: 1,
+      nonce: "command",
+      issuedAt: now,
+      expiresAt: now + 300,
+    });
+    const environment = await personalGitExecEnvironmentForAttempt({
+      db: {} as never,
+      settings: testSettings({
+        sandboxBackend: "selfhosted",
+        publicBaseUrl: ORIGIN,
+        webBaseUrl: "https://app.example.test",
+        githubPersonalOauthEnabled: true,
+        integrationsStateSecret: secret,
+      }),
+      accountId: ACCOUNT,
+      workspaceId: WORKSPACE,
+      sessionId: SESSION,
+      attemptId: ATTEMPT,
+      personalGitHubCredentials: async (gitRequest) => ({
+        token: commandPass,
+        expiresAt: new Date((now + 300) * 1_000).toISOString(),
+        workspaceId: gitRequest.workspaceId,
+        credentialBindingId: gitRequest.credentialBindingId,
+        provider: "github" as const,
+        providerHost: "github.com",
+        transport: {
+          kind: "http_broker" as const,
+          repositories: [{ repositoryUri: "https://github.com/octocat/private", brokerUri: ROUTE }],
+        },
+      }),
+    });
+    expect(environment?.[PASS]).toBe(commandPass);
+    const asked = request(environment ?? {}) as { proxyPass?: string };
+    expect(asked).toMatchObject({ origin: ORIGIN, passEnv: PASS });
+    // Not the command's pass, and only it is renewable.
+    expect(asked.proxyPass).toBeString();
+    expect(asked.proxyPass).not.toBe(commandPass);
+    const own = openPersonalGitHubGitBrokerClaims(secret, asked.proxyPass!);
+    expect(own?.attemptId).toBe(ATTEMPT);
+    expect(own?.expiresAt).toBe(now + 300);
+    expect(own && isPersonalGitHubGatewayProxyClaims(own)).toBe(true);
+    const command = openPersonalGitHubGitBrokerClaims(secret, commandPass);
+    expect(command && isPersonalGitHubGatewayProxyClaims(command)).toBe(false);
   });
 
   test("an accepted repository detached since fails with the reason, never as the machine", async () => {

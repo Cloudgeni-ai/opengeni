@@ -209,6 +209,8 @@ export const SANDBOX_LIFECYCLE_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_SANDBOX_VIEWER_HOLDER_TTL_MS",
   "OPENGENI_SANDBOX_INTERACTION_HOLDER_TTL_MS",
   "OPENGENI_SANDBOX_WARMING_TIMEOUT_MS",
+  "OPENGENI_SANDBOX_DIRECT_OPERATION_DEADLINE_MS",
+  "OPENGENI_SANDBOX_DIRECT_OPERATION_FAILURE_WINDOW_MS",
 ];
 
 /** Optional request-admission tuning for the API. The workspace control-prefix
@@ -3089,14 +3091,14 @@ function runtimeEnvValues(
     valueEnv("OPENGENI_OPENAI_PROVIDER", inferredOpenAiProvider(env)),
     valueEnv(
       "OPENGENI_OPENAI_MODEL",
-      env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6.2-astra",
+      env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? defaultAstraModel(env),
     ),
     valueEnv(
       "OPENGENI_OPENAI_ALLOWED_MODELS",
       env.OPENGENI_OPENAI_ALLOWED_MODELS ??
         env.OPENGENI_OPENAI_MODEL ??
         env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ??
-        "gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna",
+        defaultOpenAiAllowedModels(env),
     ),
     valueEnv("OPENGENI_OPENAI_REASONING_EFFORT", env.OPENGENI_OPENAI_REASONING_EFFORT ?? "low"),
     valueEnv(
@@ -3354,6 +3356,15 @@ function inferredOpenAiProvider(env: Record<string, string | undefined>): "opena
   return "openai";
 }
 
+function defaultAstraModel(env: Record<string, string | undefined>): string {
+  return inferredOpenAiProvider(env) === "azure" ? "gpt-6.2-astra" : "gpt-6.3-astra";
+}
+
+function defaultOpenAiAllowedModels(env: Record<string, string | undefined>): string {
+  const previous = "gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna";
+  return inferredOpenAiProvider(env) === "azure" ? previous : `gpt-6.3-astra,${previous}`;
+}
+
 function azureOpenAIApiVersionRequired(env: Record<string, string | undefined>): boolean {
   const baseUrl = env.OPENGENI_AZURE_OPENAI_BASE_URL?.replace(/\/+$/, "").toLowerCase();
   return !baseUrl || !baseUrl.endsWith("/openai/v1");
@@ -3527,12 +3538,12 @@ function addRuntimeConfigHelmValues(
     env.OPENGENI_SANDBOX_ARTIFACT_RUNTIME_ENABLED ?? "false";
   values["config.OPENGENI_OPENAI_PROVIDER"] = inferredOpenAiProvider(env);
   values["config.OPENGENI_OPENAI_MODEL"] =
-    env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? "gpt-6.2-astra";
+    env.OPENGENI_OPENAI_MODEL ?? env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ?? defaultAstraModel(env);
   values["config.OPENGENI_OPENAI_ALLOWED_MODELS"] =
     env.OPENGENI_OPENAI_ALLOWED_MODELS ??
     env.OPENGENI_OPENAI_MODEL ??
     env.OPENGENI_AZURE_OPENAI_DEPLOYMENT ??
-    "gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna";
+    defaultOpenAiAllowedModels(env);
   values["config.OPENGENI_OPENAI_REASONING_EFFORT"] = env.OPENGENI_OPENAI_REASONING_EFFORT ?? "low";
   values["config.OPENGENI_OPENAI_ALLOWED_REASONING_EFFORTS"] =
     env.OPENGENI_OPENAI_ALLOWED_REASONING_EFFORTS ?? "low,medium,high,xhigh,max";

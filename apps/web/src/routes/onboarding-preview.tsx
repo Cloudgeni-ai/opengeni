@@ -214,7 +214,7 @@ const previewMethods = {
       resources: [],
       tools: [],
       toolsProvided: false,
-      model: "gpt-6.2-astra",
+      model: "gpt-6.3-astra",
       reasoningEffort: "low",
       latencyMode: "standard",
       options: {},
@@ -352,7 +352,7 @@ function CreditBalancePreview() {
   const [latency, setLatency] = useState<LatencyMode>("standard");
   const rows = projectPickerRows(
     t,
-    ["gpt-6-luna", "gpt-6-sol", "gpt-6.2-sol", "gpt-6.2-astra"].map(
+    ["gpt-6-luna", "gpt-6-sol", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.2-astra"].map(
       (id): WorkspaceModelCatalogModel => ({
         id,
         label: id,

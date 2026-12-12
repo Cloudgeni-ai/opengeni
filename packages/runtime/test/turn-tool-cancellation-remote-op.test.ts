@@ -1209,3 +1209,73 @@ describe("a worker shutdown during a Connected Machine command's foreground wait
     expect(rig.adoptions).toEqual([]);
   });
 });
+
+describe("an abandoned direct request's Connected Machine command", () => {
+  test("is still cancelled on the machine, and quiescence ends without waiting for exit proof", async () => {
+    const rig = makeRig({
+      defaultScript: () => ({ frames: [], live: true, holdUntilCancel: true }),
+      sessionDeps: { execTimeoutMs: 0 },
+    });
+    const abandon = new AbortController();
+    const controller = createTurnToolCancellationController(undefined, {
+      abandonSignal: abandon.signal,
+    });
+    const invocation = sdkExec(controller, rig.session)
+      .invoke({} as never, JSON.stringify({ cmd: "long running command" }), {
+        toolCall: {
+          type: "function_call",
+          callId: "abandoned_direct",
+          name: "exec_command",
+          arguments: "{}",
+        },
+      })
+      .catch((error: unknown) => error);
+    await waitFor(() => rig.runner.starts.length === 1, "the command to start");
+    const abandoned = new Error("direct operation abandoned");
+    abandon.abort(abandoned);
+    await expect(controller.waitForQuiescence()).rejects.toBe(abandoned);
+    await waitFor(
+      () =>
+        rig.requests.some(
+          (request) =>
+            request.op?.$case === "opCancel" && request.op.opCancel.opId === "abandoned_direct:0",
+        ),
+      "OpCancel for the abandoned command",
+    );
+    await waitFor(
+      () => rig.runner.runs.get("abandoned_direct:0")?.exit.cancelled === true,
+      "the machine to stop the command",
+    );
+    await invocation;
+  });
+
+  test("a direct terminal exec sends its OpCancel as soon as the request is abandoned", async () => {
+    const rig = makeRig({
+      defaultScript: () => ({ frames: [], live: true, holdUntilCancel: true }),
+      sessionDeps: { execTimeoutMs: 0 },
+    });
+    const abandon = new AbortController();
+    const service = new SandboxChannelAService({
+      session: rig.session,
+      workspaceRoot: "/workspace",
+      abandonSignal: abandon.signal,
+    });
+    // The command's own timeout is far away; only the abandonment stops it.
+    const exec = service
+      .terminalExec({
+        command: "long running command",
+        cwd: "",
+        timeoutMs: 60_000,
+        emitStream: false,
+      })
+      .catch((error: unknown) => error);
+    await waitFor(() => rig.runner.starts.length === 1, "the command to start");
+    const abandoned = new Error("direct operation abandoned");
+    abandon.abort(abandoned);
+    await waitFor(
+      () => rig.requests.some((request) => request.op?.$case === "opCancel"),
+      "OpCancel for the abandoned command",
+    );
+    expect(await exec).toBe(abandoned);
+  });
+});

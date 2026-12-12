@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { rawRows, withAccountRls, type Database } from "./database";
+import { listOrganizationJoinActorCandidates } from "./organization-auto-join";
 import { listSelfOrganizationMemberships } from "./organization-membership-lifecycle";
 
 /**
@@ -317,27 +318,8 @@ export async function recordEntraSsoJoinActor(
     where account_id = ${accountId}::uuid`);
 }
 
-/**
- * Everyone in the organization's workspaces, workspace owners and admins
- * first, then longest-standing: where SSO looks for a current admin to add
- * people when none it recorded is one. The caller confirms each is an active
- * organization owner or admin and stops at the first.
- */
-export async function listEntraSsoJoinActorCandidates(
-  db: Database,
-  accountId: string,
-): Promise<string[]> {
-  const rows = await withAccountRls(db, accountId, (scoped) =>
-    rawRows<{ subject_id: string }>(
-      scoped,
-      sql`select subject_id from workspace_memberships
-          where account_id = ${accountId}::uuid and subject_id like 'user:%'
-          group by subject_id
-          order by bool_or(role in ('owner', 'admin')) desc, min(created_at), subject_id`,
-    ),
-  );
-  return rows.map((row) => row.subject_id);
-}
+/** @deprecated Use {@link listOrganizationJoinActorCandidates}. */
+export const listEntraSsoJoinActorCandidates = listOrganizationJoinActorCandidates;
 
 /** The SSO that covers an email address, if its organization turned SSO on. */
 export type EntraSsoPolicy = {

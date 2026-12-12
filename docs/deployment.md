@@ -6704,6 +6704,75 @@ webhook signatures or signed storage URLs. Review existing issued credentials
 separately when restricting an already-running deployment: removing an email does
 not revoke its previously issued API keys or cancel already accepted work.
 
+### One organization for everyone who signs in
+
+A self-hosted deployment for one company can put everyone who signs in into one
+organization instead of having each person create their own. Set
+`OPENGENI_DEFAULT_ORGANIZATION_ID` to that organization's id (create it first,
+by signing in and setting it up as its owner; the id is in the organization's
+settings and its URLs). It needs `OPENGENI_PRODUCT_ACCESS_MODE=managed` and has
+no plan requirement. Unset, sign-in and organization onboarding are unchanged.
+
+Every sign-in with a verified email by someone who isn't in the organization
+joins it as a member and skips organization onboarding:
+
+- A pending invitation to the organization wins, including one sent to the
+  email before the person had an account: they accept it with the role an admin
+  chose. A pending invitation as a member is accepted for them at sign-in.
+- Someone suspended or removed (or who left) is not added back, also not
+  through another account of the same mailbox while their account exists
+  (case and a `+tag` in the address are ignored, so `alice+1@` counts as
+  `alice@`). An admin can invite them again. Deleting an account erases its
+  email, so a person who deletes theirs is not recognised afterwards: to keep
+  someone out for good, remove them from your identity provider or the
+  domain's mailboxes, or use `OPENGENI_ALLOWED_USER_EMAILS`.
+- People already in the organization, and people who already set up their own
+  organization before the setting was turned on, keep their memberships; the
+  latter also join the default organization at their next sign-in.
+- The join is an invitation from an owner or admin of the organization,
+  accepted by the person, so it is in the organization's audit trail like any
+  invitation. The organization needs at least one active owner or admin.
+
+This adds everyone who can make an account with a verified email, by any sign-in
+method. A Google OAuth client of type Internal or a Microsoft tenant limits only
+that sign-in method: email and password sign-up stays open (unless
+`OPENGENI_MANAGED_AUTH_NEW_SIGNUPS_ENABLED=false`), and so may GitHub or passkey
+sign-up. So limit who joins with one of:
+
+- `OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS` (recommended), a
+  comma-separated list of email domains (`example.com,example.org`, exact
+  domains, not subdomains): only verified emails in those domains join, and
+  everyone else goes through ordinary organization onboarding.
+- [`OPENGENI_ALLOWED_USER_EMAILS` or
+  `OPENGENI_ALLOWED_USER_EMAIL_DOMAINS`](#restricting-native-human-accounts),
+  which limit who can sign in at all.
+
+The domain list is only as strong as email verification: keep
+`OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION` on. Passkey-only accounts
+have no email and never join. With neither list set and sign-ups open, the API
+logs a warning at startup.
+
+A malformed id or domain list fails startup. An organization that doesn't exist
+(or has no active owner or admin) logs a warning at startup, and
+`Could not add a person to the default organization` with a `reason`
+(`missing_organization`, `no_admin` or `command_failed`) at most once a minute
+per API replica while people sign in or open onboarding. It joins nobody and
+leaves sign-in working as if the setting were unset. Apply the same values to
+every API replica.
+[Entra SSO](entra-sso.md) joining is unchanged and uses the same join.
+
+Every managed account creation logs one info line, `Managed account created`,
+with `managedAuthUserId`, `placementOrganizationId` (the organization it landed
+in, or `none` while it goes through onboarding) and `placementVia`
+(`default_organization`, `invitation` or `onboarding`). Joining an organization
+afterwards logs `Managed account joined an organization` with `placementVia`
+`default_organization`, `invitation`, `entra_sso` (any Entra SSO sign-in that
+adds the person) or `self_created` (the person set up their own in
+onboarding). Lines carry ids only, never
+emails or names; the attributes appear with
+`OPENGENI_OBSERVABILITY_STRUCTURED_LOGS=true` (the Helm chart's default). The
+counter `opengeni_managed_account_placements_total{event,via}` counts the same.
+
 ### Individual Claude subscription account activation
 
 Migration 0598 is a maintenance cutover. Stop every old API, control worker and

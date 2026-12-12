@@ -80,13 +80,18 @@ export type PageGraph = Readonly<{
  * that decide when a paste may upload, the shared model picker and the
  * tap-to-reveal reply actions add about 15-16 KB raw (8 KB gzip, 1 file) on
  * main's 5.24 MB and 5.53 MB raw then.
+ * The two chat pages were measured again on 11 Dec 2026, when the chat header
+ * showed who can see a chat and its agent or model beside the title again
+ * (#8834): the visibility mark, the agent read and the composer's model mark
+ * add one small shared chunk and about 6 KB raw (2.2 KB gzip) on main's
+ * 5.29 MB and 5.58 MB raw then.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_256_939, gzip: 1_550_653, files: 151 },
+    measured: { raw: 5_296_168, gzip: 1_567_100, files: 155 },
   },
   {
     name: "new chat in a workspace",
@@ -95,7 +100,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_543_827, gzip: 1_645_337, files: 171 },
+    measured: { raw: 5_583_284, gzip: 1_660_746, files: 174 },
   },
   {
     name: "sign-in page",
