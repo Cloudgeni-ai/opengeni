@@ -23,7 +23,7 @@ jobs:
   browser-acceptance:
     name: Browser and visual acceptance (${{ matrix.lane }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 73
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -245,7 +245,10 @@ jobs:
         # browser cases. Runs on 17c5f19e and b8fd5140 passed all 29 cases but
         # hit the old 6m cap at 362s (337s tests, 25s setup/teardown). Allow
         # bounded suite headroom without changing individual test deadlines.
-        timeout-minutes: 8
+        # The suite now has 34 serial cases: run 48989450950 passed in ~454s,
+        # and run 48996117088 passed all 34 but crossed the old 8m cap by 0.3s
+        # (456s of tests plus setup). Keep the same bounded headroom.
+        timeout-minutes: 10
         env:
           # This browser gate must fail when its real PostgreSQL boundary is unavailable.
           OPENGENI_REQUIRE_REAL_DB: "1"

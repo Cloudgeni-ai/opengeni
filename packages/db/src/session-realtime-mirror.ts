@@ -199,37 +199,44 @@ export function renderRealtimeHumanInputContext(input: {
 export type RealtimeAgentCaller = {
   /** The name of the agent the chat runs, when it runs one. */
   agentName?: string | null | undefined;
-  /** The chat's title: the caller the person's phone showed. */
+  /** The chat's title can name the caller, a role, or just the task. */
   chatTitle?: string | null | undefined;
   /** Calling a teammate: the person the agent works for. */
   onBehalfOf?: string | null | undefined;
 };
 
-/**
- * The opening of a call the agent placed (call_user) and the person answered:
- * the voice side speaks first and says why it called.
- */
+// The opening is speakable: a voice can echo a closing tag verbatim. Quote
+// each value on one line without giving the opening a markup wrapper.
+function quoteCallDetail(value: string): string {
+  return JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
+}
+
+/** The answered call is a new request even when the session has earlier calls. */
 export function renderRealtimeAgentCallContext(input: {
   reason: string;
   caller?: RealtimeAgentCaller | undefined;
 }): string {
-  const fields: Array<[string, string | null | undefined]> = [
-    ["agent_name", input.caller?.agentName],
-    ["chat_title", input.caller?.chatTitle],
-    ["on_behalf_of", input.caller?.onBehalfOf],
-  ];
-  const caller = fields.flatMap(([tag, value]) => {
-    const text = value?.trim();
-    return text ? [`    <${tag}>${escapeXmlText(text)}</${tag}>`] : [];
-  });
-  return [
-    "<agent_call>",
-    "  <status>answered</status>",
-    ...(caller.length ? ["  <caller>", ...caller, "  </caller>"] : []),
-    `  <reason>${escapeXmlText(input.reason)}</reason>`,
-    "  <instruction>You called the person about this reason and they just answered. Speak first, right away: greet them briefly, say in one sentence why you called, then talk it through. If they already said hello, answer them that way instead. When you say who is calling, you are their agent: give the name in agent_name, or else say you are their agent from the chat in chat_title, or simply their agent; with on_behalf_of, you are that person's agent. Never introduce yourself by the name of a model, its maker or a product, such as ChatGPT. What they ask for goes to the agent in this chat as usual.</instruction>",
-    "</agent_call>",
-  ].join("\n");
+  const name = input.caller?.agentName?.trim();
+  const title = input.caller?.chatTitle?.trim();
+  const owner = input.caller?.onBehalfOf?.trim();
+  const lines: string[] = [];
+  if (name) lines.push(`Your name is ${quoteCallDetail(name)}.`);
+  if (owner) lines.push(`Say you are calling on behalf of ${quoteCallDetail(owner)}.`);
+  if (name || owner) {
+    if (title && title !== name) lines.push(`Background only: ${quoteCallDetail(title)}.`);
+  } else if (title) {
+    lines.push(
+      `Name or role: ${quoteCallDetail(title)}. If it's a task, say you're helping with it.`,
+    );
+  } else {
+    lines.push("Say you are their assistant.");
+  }
+  lines.push(
+    `Reason: ${quoteCallDetail(input.reason)}`,
+    "Use only this request for checks. Repeat any confirmation words exactly; ask them to compare and stop on mismatch. Never infer a check is absent or optional. If the purpose is unclear or facts conflict, ask the backend before requesting action.",
+    "They answered. Speak first. Introduce yourself once, not by chat, model, maker or product. Say what you need and why.",
+  );
+  return lines.join("\n");
 }
 
 export type RealtimeHumanInputRequestContext = {

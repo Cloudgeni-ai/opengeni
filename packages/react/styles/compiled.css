@@ -2572,6 +2572,9 @@
 :where(.og-root).min-w-6,:where(.og-root) .min-w-6 {
     min-width: calc(var(--spacing) * 6);
   }
+:where(.og-root).min-w-7,:where(.og-root) .min-w-7 {
+    min-width: calc(var(--spacing) * 7);
+  }
 :where(.og-root).min-w-8,:where(.og-root) .min-w-8 {
     min-width: calc(var(--spacing) * 8);
   }
@@ -11316,11 +11319,6 @@
       display: inline;
     }
   }
-:where(.og-root).\@max-\[44rem\]\/titlebar\:hidden,:where(.og-root) .\@max-\[44rem\]\/titlebar\:hidden {
-    @container titlebar (width < 44rem) {
-      display: none;
-    }
-  }
 :where(.og-root).\@max-\[34rem\]\/titlebar\:hidden,:where(.og-root) .\@max-\[34rem\]\/titlebar\:hidden {
     @container titlebar (width < 34rem) {
       display: none;
@@ -11975,6 +11973,11 @@
     @container computer-viewer (width >= 36rem) {
       border-left-style: var(--tw-border-style);
       border-left-width: 1px;
+    }
+  }
+:where(.og-root).\@min-\[40rem\]\/titlebar\:block,:where(.og-root) .\@min-\[40rem\]\/titlebar\:block {
+    @container titlebar (width >= 40rem) {
+      display: block;
     }
   }
 :where(.og-root).\@2xl\/history\:grid-cols-\[15rem_minmax\(0\,1fr\)\],:where(.og-root) .\@2xl\/history\:grid-cols-\[15rem_minmax\(0\,1fr\)\] {

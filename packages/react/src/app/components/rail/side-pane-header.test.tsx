@@ -89,7 +89,9 @@ test("the chat beside says who can see it between its title and …, and narrows
     const access = header.querySelector("[data-side-pane-access] [data-session-visibility]");
     const more = header.querySelector('[aria-label="More actions for the chat beside"]')!;
     expect(access?.getAttribute("data-session-visibility")).toBe("private");
-    expect(access?.textContent).toBe("Only me");
+    // Just the lock, as in the page's header; whatever holds it names it Only me.
+    expect(access?.querySelector("svg.lucide-lock")).not.toBeNull();
+    expect(access?.textContent).toBe("");
     expect(title.compareDocumentPosition(access!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(access!.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // Panes stay lean: no agent or model there.

@@ -733,17 +733,19 @@ describe("release image workflow contract", () => {
         readFile(resolve(root, path), "utf8"),
         readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8"),
       ]);
-      const stageStart = dockerfile.indexOf("AS browserd-source-build");
-      const stageEnd = dockerfile.indexOf("\nFROM ", stageStart);
+      const manifestStart = dockerfile.indexOf("AS workspace-manifests");
+      const stageStart = dockerfile.indexOf("\nFROM ", manifestStart);
+      const manifests = dockerfile.slice(manifestStart, stageStart);
+      const stageEnd = dockerfile.indexOf("\nFROM ", stageStart + 1);
       const stage = dockerfile.slice(stageStart, stageEnd);
       const frozenInstall = stage.indexOf("bun install --frozen-lockfile");
-      const patchCopy = stage.indexOf("COPY patches patches");
       const treeCopy = stage.indexOf("COPY . .");
 
-      expect(stageStart).toBeGreaterThan(-1);
+      expect(manifestStart).toBeGreaterThan(-1);
+      expect(manifests).toContain("COPY patches patches");
+      expect(manifests).not.toContain("COPY . .");
+      expect(stage).toStartWith("\nFROM workspace-manifests AS browserd-source-build\n");
       expect(frozenInstall).toBeGreaterThan(-1);
-      expect(patchCopy).toBeGreaterThan(-1);
-      expect(patchCopy).toBeLessThan(frozenInstall);
       expect(treeCopy).toBeGreaterThan(frozenInstall);
       const installRun = stage.lastIndexOf("\nRUN ", frozenInstall);
       expect(installRun).toBeGreaterThan(-1);
@@ -754,7 +756,7 @@ describe("release image workflow contract", () => {
           source.slice(0, end).matchAll(/^COPY (\S+\/package\.json) \S+\/package\.json$/gmu),
           (match) => match[1]!,
         ).sort();
-      const sandboxStaged = staged(stage, frozenInstall);
+      const sandboxStaged = staged(manifests, manifests.length);
       const workloadStaged = staged(
         workload,
         workload.indexOf("RUN bun install --frozen-lockfile"),

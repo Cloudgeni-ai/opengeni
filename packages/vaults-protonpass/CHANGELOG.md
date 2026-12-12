@@ -1,5 +1,16 @@
 # @opengeni/vaults-protonpass
 
+## 6.53.0
+
+### Patch Changes
+
+- Updated dependencies [202ba39]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/vaults@6.53.0
+
 ## 6.52.0
 
 ### Patch Changes
