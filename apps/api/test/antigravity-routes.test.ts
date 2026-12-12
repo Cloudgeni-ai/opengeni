@@ -255,6 +255,11 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
     ).toEndWith("antigravity=denied");
     signedIn = false;
     try {
+      expect((await request(`${root()}/accounts`)).status).toBe(401);
+      expect((await request(path, "POST", { scope: "user" })).status).toBe(401);
+      expect((await request(`${root()}/accounts/${crypto.randomUUID()}`, "DELETE")).status).toBe(
+        401,
+      );
       expect(
         (await request(`${callback}?state=${state}&code=fixture-code`)).headers.get("location"),
       ).toEndWith("antigravity=failed");
