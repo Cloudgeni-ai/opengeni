@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
 const scriptPath = new URL("./dev-stack.sh", import.meta.url);
-const sandboxDockerfilePath = new URL("../docker/sandbox.Dockerfile", import.meta.url);
 const envExamplePath = new URL("../.env.example", import.meta.url);
 const relaySupervisorPath = new URL("./run-development-relay.sh", import.meta.url);
 const sandboxImagePreparationPath = new URL(
@@ -359,14 +358,41 @@ describe("local artifact runtime stack contract", () => {
     expect(source).not.toContain("-t opengeni-sandbox:local .");
   });
 
-  test("installs the locked verifier closure before verifying a clean sandbox image", async () => {
-    const source = await Bun.file(sandboxDockerfilePath).text();
-    const install = source.indexOf("bun install --frozen-lockfile");
-    const verify = source.indexOf("bun scripts/verify-artifact-runtime-container-inputs.ts");
-    const prepare = source.indexOf("bun scripts/prepare-artifact-sandbox-runtime.ts");
-
-    expect(install).toBeGreaterThan(-1);
-    expect(verify).toBeGreaterThan(install);
-    expect(prepare).toBeGreaterThan(verify);
-  });
+  test.each(["sandbox", "desktop"])(
+    "%s installs for the target CPU on the build machine and verifies offline on the target",
+    async (image) => {
+      const source = await Bun.file(
+        new URL(`../docker/${image}.Dockerfile`, import.meta.url),
+      ).text();
+      const stages = source.split(/^FROM /mu);
+      const manifests = stages.find((stage) =>
+        stage.startsWith(
+          "--platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS workspace-manifests\n",
+        ),
+      );
+      expect(manifests).toContain("COPY package.json bun.lock tsconfig.base.json ./");
+      const deps = stages.find((stage) =>
+        stage.startsWith("workspace-manifests AS artifact-runtime-deps\n"),
+      );
+      expect(deps).toContain("ARG TARGETARCH");
+      expect(deps).toContain('case "$TARGETARCH" in');
+      expect(deps).toContain("amd64) node_arch=x64 ;;");
+      expect(deps).toContain("arm64) node_arch=arm64 ;;");
+      expect(deps).toContain("bun install --frozen-lockfile --production --ignore-scripts");
+      expect(deps).toContain('--os=linux --cpu="$node_arch" --filter @opengeni/artifact-tool');
+      expect(deps).not.toContain("COPY . .");
+      const builder = stages.find((stage) =>
+        stage.startsWith("oven/bun:${BUN_VERSION} AS artifact-runtime-builder\n"),
+      )!;
+      expect(builder).not.toContain("bun install");
+      const copy = builder.indexOf("COPY --from=artifact-runtime-deps /src/ ./");
+      const offline = builder.indexOf("RUN --network=none");
+      const verify = builder.indexOf("bun scripts/verify-artifact-runtime-container-inputs.ts");
+      const prepare = builder.indexOf("bun scripts/prepare-artifact-sandbox-runtime.ts");
+      expect(copy).toBeGreaterThan(-1);
+      expect(offline).toBeGreaterThan(copy);
+      expect(verify).toBeGreaterThan(offline);
+      expect(prepare).toBeGreaterThan(verify);
+    },
+  );
 });

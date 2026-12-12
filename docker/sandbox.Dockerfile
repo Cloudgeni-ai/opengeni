@@ -145,7 +145,7 @@ RUN --mount=type=cache,id=opengeni-sandbox-bun-anydoc,target=/root/.bun/install/
       "$runtime/anydoc-linux-${node_arch}-gnu"; \
     test "$(bun -e 'const value=await Bun.file("node_modules/@firecrawl/anydoc/package.json").json();process.stdout.write(value.version)')" = 0.1.8
 
-FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS browserd-source-build
+FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS workspace-manifests
 
 WORKDIR /src
 # Stage only the lock-resolving manifests first so the frozen install layer is
@@ -206,6 +206,8 @@ COPY packages/vaults-protonpass/package.json packages/vaults-protonpass/package.
 COPY packages/xai-subscription/package.json packages/xai-subscription/package.json
 COPY patches patches
 COPY packages/testing/src/acquisition-diagnostics.ts packages/testing/src/acquisition-diagnostics.ts
+
+FROM workspace-manifests AS browserd-source-build
 # The cache mount only holds Bun's download cache; the exact lock-resolved
 # node_modules tree still lands in the layer and is byte-identical without it.
 # Each stage owns its own cache id so concurrently building stages never share
@@ -336,6 +338,23 @@ RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
 # come from the main context at OPENGENI_ARTIFACT_RUNTIME_BUNDLE, as before.
 FROM scratch AS artifact-runtime-inputs
 
+# Resolve the renderer closure on the build machine, never under emulation.
+# The verifier in scripts/ also imports contracts directly, outside the filtered
+# workspace. Expose its normal root link without installing all root dev tools.
+FROM workspace-manifests AS artifact-runtime-deps
+ARG TARGETARCH
+RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},target=/root/.bun/install/cache,sharing=locked \
+    set -eux; \
+    case "$TARGETARCH" in \
+      amd64) node_arch=x64 ;; \
+      arm64) node_arch=arm64 ;; \
+      *) echo "unsupported artifact runtime OCI architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    bun packages/testing/src/acquisition-diagnostics.ts -- bun install --frozen-lockfile --production --ignore-scripts \
+      --os=linux --cpu="$node_arch" --filter @opengeni/artifact-tool; \
+    mkdir -p node_modules/@opengeni; \
+    ln -s ../../packages/contracts node_modules/@opengeni/contracts
+
 FROM oven/bun:${BUN_VERSION} AS artifact-runtime-builder
 COPY --from=bun-runtime /out/bun /usr/local/bin/bun
 
@@ -362,13 +381,14 @@ ENV OPENGENI_ARTIFACT_RASTER_FONT_FILES="[\"/usr/share/fonts/truetype/liberation
 ENV OPENGENI_ARTIFACT_RASTER_DEFAULT_FONT_FAMILY="Liberation Sans"
 
 WORKDIR /src
+COPY --from=artifact-runtime-deps /src/ ./
 COPY . .
 COPY --from=node-runtime /out/node /usr/local/bin/node
 COPY --from=artifact-runtime-inputs / /src/${OPENGENI_ARTIFACT_RUNTIME_BUNDLE}/
 # CI passes true for builds that downloaded the exact inputs, so missing inputs
 # fail the build there instead of producing an image without the runtime.
 ARG OPENGENI_REQUIRE_ARTIFACT_RUNTIME=false
-RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},target=/root/.bun/install/cache,sharing=locked \
+RUN --network=none \
     set -eux; \
     case "$TARGETARCH" in \
       amd64) expected_target=linux-x64-gnu ;; \
@@ -378,7 +398,6 @@ RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},ta
     && input="/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE/$TARGETARCH/installation.json" \
     && if [ -f "$input" ]; then \
       test "$(node --version)" = "v22.24.0"; \
-      bun packages/testing/src/acquisition-diagnostics.ts -- bun install --frozen-lockfile; \
       bun scripts/verify-artifact-runtime-container-inputs.ts \
         --root "/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE" \
         --source-sha "$OPENGENI_SOURCE_SHA" \
