@@ -42,6 +42,96 @@ describe("DNS-pinned outbound transport", () => {
     },
   );
 
+  test("a destination with DNS retry delays survives a failed or empty lookup", async () => {
+    for (const failure of [
+      () => {
+        throw Object.assign(new Error("resolver timeout"), { code: "EAI_AGAIN" });
+      },
+      () => {
+        throw Object.assign(new Error("record briefly missing"), { code: "ENOTFOUND" });
+      },
+      () => [] as DnsAddress[],
+    ]) {
+      let lookups = 0;
+      const destination = await resolvePinnedDestination(
+        "https://internal.example.test/",
+        production,
+        {
+          dnsRetryDelaysMs: [1, 1],
+          dnsLookup: async () => {
+            lookups += 1;
+            if (lookups === 1) return failure();
+            return [{ address: "1.1.1.1", family: 4 }];
+          },
+        },
+      );
+      expect(destination.addresses).toEqual([{ address: "1.1.1.1", family: 4 }]);
+      expect(lookups).toBe(2);
+    }
+  });
+
+  test("DNS retries are bounded, opt-in and never retry an invalid answer", async () => {
+    let lookups = 0;
+    const failing = async (): Promise<DnsAddress[]> => {
+      lookups += 1;
+      throw Object.assign(new Error("resolver timeout"), { code: "EAI_AGAIN" });
+    };
+    // A persistent failure still refuses with the same reason after the bound.
+    await expect(
+      resolvePinnedDestination("https://internal.example.test/", production, {
+        dnsRetryDelaysMs: [1, 1, 1],
+        dnsLookup: failing,
+      }),
+    ).rejects.toMatchObject({ reason: "dns_failed" });
+    expect(lookups).toBe(4);
+    lookups = 0;
+    await expect(
+      resolvePinnedDestination("https://internal.example.test/", production, {
+        dnsRetryDelaysMs: [1],
+        dnsLookup: async () => {
+          lookups += 1;
+          return [];
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "dns_empty" });
+    expect(lookups).toBe(2);
+    // Without retry delays a destination is looked up exactly once.
+    lookups = 0;
+    await expect(
+      resolvePinnedDestination("https://example.test/", production, { dnsLookup: failing }),
+    ).rejects.toMatchObject({ reason: "dns_failed" });
+    expect(lookups).toBe(1);
+    lookups = 0;
+    await expect(
+      resolvePinnedDestination("https://internal.example.test/", production, {
+        dnsRetryDelaysMs: [1, 1],
+        dnsLookup: async () => {
+          lookups += 1;
+          throw new DestinationPolicyError("invalid_dns_answer", "bad answer");
+        },
+      }),
+    ).rejects.toMatchObject({ reason: "invalid_dns_answer" });
+    expect(lookups).toBe(1);
+  });
+
+  test("an aborted request stops waiting for a DNS retry", async () => {
+    const controller = new AbortController();
+    const reason = new Error("request cancelled");
+    let lookups = 0;
+    const pending = resolvePinnedDestination("https://internal.example.test/", production, {
+      dnsRetryDelaysMs: [60_000],
+      signal: controller.signal,
+      dnsLookup: async () => {
+        lookups += 1;
+        throw Object.assign(new Error("resolver timeout"), { code: "EAI_AGAIN" });
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(lookups).toBe(1);
+  });
+
   test.each([
     ["IPv4 marked as IPv6", { address: "1.1.1.1", family: 6 }],
     ["IPv6 marked as IPv4", { address: "2606:4700:4700::1111", family: 4 }],

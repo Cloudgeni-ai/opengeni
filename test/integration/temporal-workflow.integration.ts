@@ -10,6 +10,8 @@ import {
   createTurnWorkerTuner,
 } from "../../apps/worker/src/concurrency";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
+import { preClaimAdmissionFailure } from "../../apps/worker/src/activities/agent-turn/errors";
+import { SessionEventPersistenceError } from "@opengeni/db";
 import {
   POST_CLAIM_DATABASE_RECOVERY_FAILURE_MESSAGE,
   POST_CLAIM_DATABASE_RECOVERY_FAILURE_TYPE,
@@ -668,6 +670,82 @@ describe("Temporal workflow integration", () => {
             0,
           );
         }
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
+  );
+
+  test(
+    "a claim refused while authenticating its connection (28P01) retries and answers the message",
+    async () => {
+      // Fault-injection finding 2: the turn activity's real pre-claim
+      // classification of a claim refused at login. Before the fix it was a
+      // durable explicit-recheck block, so the accepted message stayed
+      // unanswered until someone acted.
+      const taskQueue = `workflow-test-${crypto.randomUUID()}`;
+      const scope = workflowScope();
+      const attempts: string[] = [];
+      const dispositions: unknown[] = [];
+      let blocked = false;
+      let admission!: ReturnType<typeof createTurnAdmission>;
+      admission = createTurnAdmission([queuedTurn("event-1")], async (input) => {
+        attempts.push(input.attemptId);
+        if (attempts.length === 1) {
+          admission.recover();
+          throw preClaimAdmissionFailure(
+            new SessionEventPersistenceError(
+              {
+                code: "db_failure",
+                sqlState: "28P01",
+                stage: "session_attempts.claim",
+                eventTypes: ["session.turn.attempt_claimed"],
+                correlationId: "corr-claim-auth-rotation",
+                attempts: 1,
+                retryOutcome: "not_retryable",
+                database: {},
+              },
+              Object.assign(new Error("password authentication failed"), {
+                name: "PostgresError",
+                code: "28P01",
+              }),
+            ),
+          );
+        }
+        return { status: "idle" };
+      });
+      const worker = await testWorker(nativeConnection, taskQueue, {
+        ...admission.activities,
+        peekSessionWork: async () =>
+          blocked ? { kind: "admission-blocked" as const } : admission.activities.peekSessionWork(),
+        markSessionIdle: async () => undefined,
+        // Mirrors the real settlement: a blocked pre-claim failure parks the
+        // session behind an explicit recheck; a retryable one leaves the turn
+        // queued for the workflow's backoff.
+        failSessionAttempt: async (input: { preClaimFailure?: { disposition?: unknown } }) => {
+          dispositions.push(input.preClaimFailure?.disposition);
+          if (input.preClaimFailure?.disposition === "blocked") {
+            blocked = true;
+            return { action: "blocked" as const };
+          }
+          return { action: "unclaimed" as const };
+        },
+        settleSessionInterruptions: async () => ({ action: "continue" as const }),
+      });
+      const run = worker.run();
+      try {
+        const client = sessionClient(connection);
+        const handle = await client.workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId: `wf-${crypto.randomUUID()}`,
+          args: [{ ...scope, sessionId: crypto.randomUUID(), initialEventId: "event-1" }],
+        });
+        await handle.result();
+        expect(dispositions).toEqual(["retryable"]);
+        expect(attempts).toHaveLength(2);
+        expect(attempts[1]).not.toBe(attempts[0]);
       } finally {
         worker.shutdown();
         await run;
