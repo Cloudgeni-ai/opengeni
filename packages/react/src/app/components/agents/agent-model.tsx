@@ -114,6 +114,8 @@ export function AgentModel({
     <ModelPicker
       rows={catalog.rows}
       model={agent.model ?? defaultSelection?.model ?? ""}
+      // A choice saves at once, so the current model is the saved one.
+      keepVisible={[]}
       effort={effort}
       latencyMode="standard"
       allowLatencyMode={false}

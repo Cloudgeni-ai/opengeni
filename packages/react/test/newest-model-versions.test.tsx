@@ -299,6 +299,27 @@ describe("newest model versions only", () => {
     }
   });
 
+  test("an autosaving picker drops the replaced model once the newer one is saved", async () => {
+    type Props = { model: string; sessionKey: string; keepVisible?: readonly string[] };
+    const hook = await renderHook((props: Props) => useKeptPickerModels(props), {
+      model: "codex/gpt-6.1-sol",
+      sessionKey: "agent-1",
+      keepVisible: [],
+    } as Props);
+    try {
+      // Choosing the newer version saves it at once; reopening shows only it.
+      await hook.rerender({ model: "codex/gpt-6.2-sol", sessionKey: "agent-1", keepVisible: [] });
+      const rows = projectPickerRows(t, CATALOG, { newestModelVersionsOnly: true });
+      const ids = newestVersionRows(rows, "codex/gpt-6.2-sol", hook.result.current).map(
+        (row) => row.id,
+      );
+      expect(ids).toContain("codex/gpt-6.2-sol");
+      expect(ids).not.toContain("codex/gpt-6.1-sol");
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   test("a saved default that loads after the picker mounts stays listed after a draft change", async () => {
     const hook = await renderHook(
       (props: { model: string; loading: boolean }) =>

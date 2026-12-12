@@ -278,6 +278,7 @@ export function AgentEditor({
         <AgentModelField
           workspaceId={appWorkspaceId}
           model={config.model ?? null}
+          savedModel={base.config.model ?? null}
           effort={config.reasoningEffort ?? null}
           disabled={readOnly}
           onChange={(model, effort) =>
@@ -496,12 +497,15 @@ export function RunsOnField({
 function AgentModelField({
   workspaceId,
   model,
+  savedModel,
   effort,
   disabled,
   onChange,
 }: {
   workspaceId: string | null;
   model: string | null;
+  /** The saved choice, kept listed while the draft differs. */
+  savedModel: string | null;
   effort: ReasoningEffort | null;
   disabled: boolean;
   onChange: (model: string | null, effort: ReasoningEffort | null) => void;
@@ -517,6 +521,7 @@ function AgentModelField({
       <ModelPicker
         rows={catalog.rows}
         model={shown}
+        keepVisible={savedModel ? [savedModel] : []}
         effort={effort ?? catalog.defaultSelection?.reasoningEffort ?? "medium"}
         latencyMode="standard"
         allowLatencyMode={false}
