@@ -567,6 +567,18 @@ $plan$, 'opengeni_jobs', jobs_schema);
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', jobs_routine);
   END LOOP;
+  -- pg-boss's PL/pgSQL routines name its tables by schema but leave
+  -- functions and types to the caller's path: pin it, with pg_temp last, so
+  -- no caller's temporary objects are resolved in their place. Its SQL
+  -- routines keep no path so they can still be inlined.
+  FOR jobs_routine IN
+    SELECT p.oid::regprocedure FROM pg_catalog.pg_proc p
+    WHERE p.pronamespace = pg_catalog.to_regnamespace(jobs_schema)
+      AND p.prolang = (SELECT l.oid FROM pg_catalog.pg_language l WHERE l.lanname = 'plpgsql')
+  LOOP
+    EXECUTE pg_catalog.format(
+      'ALTER FUNCTION %s SET search_path TO pg_catalog, %s, pg_temp', jobs_routine, jobs_schema);
+  END LOOP;
   FOR application_role IN
     SELECT r.rolname
     FROM jsonb_array_elements_text(
