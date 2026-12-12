@@ -1384,8 +1384,11 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_settle(a uuid, w u
       @OWNER_CHECK@
       IF moved IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(moved) m WHERE m.recorded_at IS NOT NULL) THEN RETURN; END IF;
       -- Each moved key finds its own rows by the table's key (a lateral),
-      -- and they are updated by row: no plan joins the workspace's rows
-      -- against the moved keys, whatever the statistics.
+      -- and they are updated by row id alone (a TID scan, as the applies
+      -- delete emptied rows): no plan joins the workspace's rows against
+      -- the moved keys or reads them for the workspace's key, whatever the
+      -- statistics. The rows were found in this call, under the scope's
+      -- fold lock, so no other writer changes them in between.
       found:=ARRAY(SELECT x.ctid FROM(SELECT m.day,m.dim_id,m.provider,m.model,m.payer,m.scheduled_task_id,max(m.recorded_at) AS mx
           FROM unnest(moved) m WHERE m.recorded_at IS NOT NULL GROUP BY 1,2,3,4,5,6) m
         CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_day_rollups r
@@ -1393,7 +1396,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_settle(a uuid, w u
             AND r.model IS NOT DISTINCT FROM m.model AND r.payer=m.payer AND r.scheduled_task_id IS NOT DISTINCT FROM m.scheduled_task_id
             AND r.recorded_at>r.day AND r.recorded_at<=m.mx OFFSET 0) x);
       UPDATE opengeni_private.insights_usage_day_rollups r SET recorded_at=r.day
-      WHERE r.ctid=ANY(found) AND r.account_id=a AND r.workspace_id=w AND r.recorded_at>r.day;
+      WHERE r.ctid=ANY(found) AND r.recorded_at>r.day;
       IF NOT opengeni_insights_internal.insights_usage_day_levels(a,w) THEN RETURN; END IF;
       found:=ARRAY(SELECT x.ctid FROM(SELECT m.root_session_id,m.day,m.dim_id,m.provider,m.model,m.payer,m.scheduled_task_id,
             max(m.recorded_at) AS mx
@@ -1404,7 +1407,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_settle(a uuid, w u
             AND r.scheduled_task_id IS NOT DISTINCT FROM m.scheduled_task_id AND r.recorded_at>r.day AND r.recorded_at<=m.mx
           OFFSET 0) x);
       UPDATE opengeni_private.insights_usage_root_rollups r SET recorded_at=r.day
-      WHERE r.ctid=ANY(found) AND r.workspace_id=w AND r.account_id=a AND r.recorded_at>r.day;
+      WHERE r.ctid=ANY(found) AND r.recorded_at>r.day;
       axes:=ARRAY(SELECT ROW(a,w,x.axis,false,x.day,x.class_id,x.priced,x.payer,x.provider,x.model,x.value_id,x.value_text,
           max(x.recorded_at),@MZERO()@,0::bigint,0::bigint)::opengeni_private.insights_usage_axis_rollups
         FROM(SELECT @AXES(m)@ FROM unnest(moved) m JOIN opengeni_private.insights_usage_dims k ON k.id=m.dim_id
@@ -1417,7 +1420,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_settle(a uuid, w u
             AND r.model IS NOT DISTINCT FROM m.model AND r.value_id IS NOT DISTINCT FROM m.value_id
             AND r.value_text IS NOT DISTINCT FROM m.value_text AND r.recorded_at>r.start AND r.recorded_at<=m.recorded_at OFFSET 0) x);
       UPDATE opengeni_private.insights_usage_axis_rollups r SET recorded_at=r.start
-      WHERE r.ctid=ANY(found) AND r.workspace_id=w AND r.account_id=a AND NOT r.monthly AND r.recorded_at>r.start;
+      WHERE r.ctid=ANY(found) AND NOT r.monthly AND r.recorded_at>r.start;
       found:=ARRAY(SELECT x.ctid FROM(SELECT m.axis,@MONTH(m.start)@ AS start,m.class_id,m.priced,m.payer,m.provider,m.model,
             m.value_id,m.value_text,max(m.recorded_at) AS mx FROM unnest(axes) m GROUP BY 1,2,3,4,5,6,7,8,9) m
         CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_axis_rollups r
@@ -1431,7 +1434,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_settle(a uuid, w u
             AND d.start>=r.start AND d.start<@NEXTMONTH(r.start)@ AND d.priced=r.priced AND d.payer=r.payer
             AND d.provider IS NOT DISTINCT FROM r.provider AND d.model IS NOT DISTINCT FROM r.model
             AND d.value_id IS NOT DISTINCT FROM r.value_id AND d.value_text IS NOT DISTINCT FROM r.value_text)
-      WHERE r.ctid=ANY(found) AND r.workspace_id=w AND r.account_id=a AND r.monthly;
+      WHERE r.ctid=ANY(found) AND r.monthly;
     END
     $fn$;
 $create$::text);
