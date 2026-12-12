@@ -29,6 +29,7 @@ import {
 } from "@opengeni/react-native";
 import { sharedCallAdapter } from "@/call";
 import {
+  beginTap,
   noteRequestedLink,
   notificationAccount,
   readsLaunchTap,
@@ -793,6 +794,7 @@ export function NotificationRouting() {
         return;
       }
       // A newer tap replaces one still waiting for its account.
+      const isLatest = beginTap();
       pendingOpen = null;
       const subjectId = data.subjectId ?? null;
       const where = notificationAccount(subjectId, accounts, account?.id ?? null);
@@ -809,7 +811,7 @@ export function NotificationRouting() {
         const id = where.id;
         void chooseAccount(id).then(
           (outcome) => {
-            if (outcome === "signIn")
+            if (outcome === "signIn" && isLatest())
               router.push({ pathname: "/add-account", params: { account: id } });
           },
           () => {},

@@ -168,6 +168,18 @@ export function notificationAccount(
 
 let requested: Requested | null = null;
 
+let latestTap = 0;
+
+/**
+ * Mark a new notification tap. The returned check says whether it is still
+ * the latest one, so a slower older tap can't put its sign-in over a newer
+ * one's (kept at module level: the routing remounts on an account change).
+ */
+export function beginTap(): () => boolean {
+  const tap = ++latestTap;
+  return () => tap === latestTap;
+}
+
 /**
  * Whether the tap that launched the app can be read: once the saved accounts
  * have loaded, signed out too, so a signed-out launch still shows the sign-in

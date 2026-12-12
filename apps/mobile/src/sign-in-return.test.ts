@@ -6,6 +6,7 @@ import {
   REQUEST_WAITS_MS,
   SIGNED_IN_ROUTES,
   appPathOfLink,
+  beginTap,
   currentRequested,
   needsSignIn,
   noteRequestedLink,
@@ -225,6 +226,25 @@ test("a tap that switches to an account whose saved sign-in expired opens after 
   // A tap whose switch never landed is dropped once it is stale.
   expect(settleSwitchedTap("a", "c", "ready", 0, REQUEST_WAITS_MS + 1)).toBe("drop");
   expect(settleSwitchedTap("a", "a", "ready", 0, REQUEST_WAITS_MS + 1)).toBe("drop");
+});
+
+test("two taps for signed-out accounts: only the newer one shows its sign-in", async () => {
+  // Each tap reads its account's saved sign-in; B's read finishes before A's.
+  const reads = new Map<string, () => void>();
+  const shown: string[] = [];
+  const tap = (id: string) => {
+    const isLatest = beginTap();
+    return new Promise<void>((resolve) => reads.set(id, resolve)).then(() => {
+      if (isLatest()) shown.push(id);
+    });
+  };
+  const a = tap("a");
+  const b = tap("b");
+  reads.get("b")?.();
+  await b;
+  reads.get("a")?.();
+  await a;
+  expect(shown).toEqual(["b"]);
 });
 
 test("the newest noted link is the one opened; links that need no account are not noted", () => {
