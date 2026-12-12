@@ -6,6 +6,7 @@
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+. "$ROOT/agent/install/test/minisign-ed25519.sh"
 MINISIGN="$(command -v minisign)"
 OPENSSL="$(command -v openssl || true)"
 WORK="$(mktemp -d)"
@@ -26,13 +27,13 @@ ln -s "$(command -v uname)" "$WORK/tools/uname"
 if [ -n "$OPENSSL" ]; then ln -s "$OPENSSL" "$WORK/tools/openssl"; fi
 
 # Generate signed raw Ed and prehashed ED fixtures with upstream minisign.
-"$MINISIGN" -G -W -p "$WORK/key.pub" -s "$WORK/key.sec" >/dev/null 2>&1
+minisign_ed25519_keygen "$MINISIGN" "$WORK/key.pub" "$WORK/key.sec"
 PUB="$(sed -n '2p' "$WORK/key.pub")"
 printf 'signature portability fixture\n' > "$WORK/artifact"
 for algorithm in Ed ED; do
   if [ "$algorithm" = Ed ]; then legacy=-l; else legacy=; fi
   "$MINISIGN" -S -W $legacy -s "$WORK/key.sec" -m "$WORK/artifact" \
-    -x "$WORK/$algorithm.minisig" -t 'fixture artifact' >/dev/null 2>&1
+    -x "$WORK/$algorithm.minisig" -t 'fixture artifact' >/dev/null
 done
 cp "$WORK/artifact" "$WORK/tampered"
 printf 'tampered\n' >> "$WORK/tampered"

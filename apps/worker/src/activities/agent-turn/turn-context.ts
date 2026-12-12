@@ -37,7 +37,11 @@ import type {
   TurnOutcome,
   TurnRecoveryCause,
 } from "../../observability-metrics";
-import type { ResumedTurnSandbox, TurnSandboxLeaseHolderId } from "../../sandbox-resume";
+import type {
+  ResumedTurnSandbox,
+  TurnSandboxLeaseHolderId,
+  WarmWorkspaceSnapshotPromise,
+} from "../../sandbox-resume";
 import type { TurnBackgroundEventPublisher, TurnEventPublisher } from "./model-usage";
 import type { TurnSandboxProvisioner } from "./sandbox-provision";
 import { InitialModelWireDispatchClock } from "./model-wire-dispatch";
@@ -165,7 +169,7 @@ export type SandboxRuntimeState = {
   leaseHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
   rotationPreemptionInFlight: Promise<void> | null;
   deadlineRotationRequested: boolean;
-  snapshotInFlight: Promise<void> | null;
+  snapshotInFlight: WarmWorkspaceSnapshotPromise["settled"] | null;
   firstProviderRequestStarted: boolean;
   turnEndCaptureInProgress: boolean;
   // Backend label for canonical startup milestones. Null until the route

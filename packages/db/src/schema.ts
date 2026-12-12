@@ -11468,6 +11468,9 @@ export const sandboxLeases = pgTable(
     // constraint also requires the claimed generation to remain current, so an
     // unaware writer cannot advance generation through an active capture.
     archiveCaptureId: uuid("archive_capture_id"),
+    archiveTarReaderId: uuid("archive_tar_reader_id"),
+    archiveTarReaderEpoch: integer("archive_tar_reader_epoch"),
+    archiveTarReaderUntil: timestamp("archive_tar_reader_until", { withTimezone: true }),
     archiveCaptureOperationId: uuid("archive_capture_operation_id"),
     archiveCaptureProviderRequestId: uuid("archive_capture_provider_request_id"),
     // True only when the provider contract guarantees that reusing

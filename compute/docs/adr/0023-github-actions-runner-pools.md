@@ -40,7 +40,10 @@ delivery can be late or missed.
   neither handled nor deleted, and the next poll asks from the same place,
   so it is offered again; a session token that expired is refreshed once
   for the acquisition. After five failures in a row the session is given
-  up and opened again.
+  up and opened again. The last message can still count a job that has
+  finished. While the count is positive, reconciliation refreshes it from
+  the scale set itself before retrying starts or keeping surplus runners.
+  A missing count or failed read leaves the last known count in place.
 - **A job GitHub takes back still wants a runner.** When no runner takes
   a job assigned to the set in time (its start failed for want of room,
   say), GitHub takes the assignment back: the job is reported completed,
@@ -48,11 +51,13 @@ delivery can be late or missed.
   queued, but GitHub offers it again only once something changes, such
   as a runner registering; an idle runner that was there already changes
   nothing, and neither does a new session. So the pool owes each job
-  taken back a fresh runner, up to its maximum, on top of what it scales
-  to, and starts it as soon as there is room. Once GitHub offers the job
-  again it is assigned and scaled for as any, and the surplus idle runner
-  is removed. What is owed is held in memory only, so a restart in
-  between forgets it.
+  taken back a fresh start, up to its maximum. Every successful start
+  counts once, including one made for ordinary demand. A failed start is
+  still owed even if an earlier start filled the idle pool. These are
+  registrations to make, not extra idle runners to retain: settled surplus
+  runners still make way, subject to GitHub's busy check. Once GitHub
+  offers the job again it is assigned and scaled for as any. What is owed
+  is held in memory only, so a restart in between forgets it.
 - **A runner is a sandbox.** Each gets a just-in-time configuration from
   GitHub, then a sandbox from the pool's template with that configuration
   in its environment and its runner's name and id in its metadata, with

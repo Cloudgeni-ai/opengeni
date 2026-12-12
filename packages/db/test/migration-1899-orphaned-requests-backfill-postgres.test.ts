@@ -140,6 +140,9 @@ beforeAll(async () => {
   await owned.admin`alter table sessions add column if not exists sandbox_size text`;
   await owned.admin`alter table session_event_cursors add column if not exists scheduled_task_id text`;
   await owned.admin`alter table session_history_items add column if not exists tool_call_id text`;
+  // Today's advanceWorkspaceGeneration reads the physical reader ID when
+  // locking the lease. These pre-1899 requests have no archive in progress.
+  await owned.admin`alter table sandbox_leases add column if not exists archive_tar_reader_id uuid`;
   // Today's claim drops schedule fires from before the session-work cutover,
   // which 1961 records (keeping one that already exists); record it here so
   // the claim runs on the pre-1899 schema. No fixture has a schedule fire.

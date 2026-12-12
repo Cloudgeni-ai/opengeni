@@ -101,8 +101,8 @@ pub struct Pool {
     /// again only once something changes, such as a runner registering.
     /// An idle runner that was there already changes nothing. So each job
     /// taken back wants a runner started after it: owed, at most
-    /// [`Settings::max`], until a scale starts every runner it lacks; the
-    /// starts that fail stay owed. Once GitHub offers the jobs again they
+    /// [`Settings::max`]. Each successful start pays for one; this is a
+    /// count of starts, not runners to keep idle. Reoffered jobs
     /// are assigned, and scaled for as any. In memory only: a restart
     /// forgets it.
     owed: u32,
@@ -177,16 +177,21 @@ impl Pool {
         self.room.clone()
     }
 
-    /// Says what the pool holds, and returns how many runners it wants:
-    /// the jobs assigned, the fresh runners owed and the idle runners
-    /// asked for, within the places a builder leaves, and whether a
-    /// builder held one. The runners it lacks count as held from now on.
+    /// Returns how many runners to start up to, and whether a builder
+    /// holds a place. Each missing registration needs a new runner, even
+    /// if a previous batch already filled the normal idle pool. Starts for
+    /// ordinary demand also count. Reserve their places before starting.
     fn want(&self) -> (usize, bool) {
         let demand = self.assigned.saturating_add(self.owed);
-        let wanted = demand.saturating_add(self.settings.min_idle);
+        let fresh = self.runners.len().saturating_add(self.owed as usize);
         self.room.hold(self.runners.len(), demand, |places| {
-            usize::try_from(wanted.min(places)).unwrap_or(usize::MAX)
+            self.keep().max(fresh).min(places as usize)
         })
+    }
+
+    /// Recovery starts never increase the number of runners to retain.
+    fn keep(&self) -> usize {
+        self.assigned.saturating_add(self.settings.min_idle) as usize
     }
 
     /// Handles a message: jobs started and completed, then the scale.
@@ -240,17 +245,20 @@ impl Pool {
     pub async fn scale(&mut self) {
         let (target, building) = self.want();
         self.scaled_for_builder = building;
+        let mut keep = self.keep().min(target);
         let missing = target.saturating_sub(self.runners.len());
         if missing > 0 {
             let started = futures::future::join_all((0..missing).map(|_| self.start())).await;
-            let mut failed = 0;
             for result in started {
                 match result {
                     Ok((name, runner)) => {
                         self.runners.insert(name, runner);
+                        self.owed = self.owed.saturating_sub(1);
+                        // A just-started runner has not connected yet. Only
+                        // retire idle surplus that predated this scale.
+                        keep += 1;
                     }
                     Err(error) => {
-                        failed += 1;
                         tracing::warn!(
                             error = format!("{error:#}"),
                             "starting a runner failed; the next scale tries again"
@@ -258,7 +266,6 @@ impl Pool {
                     }
                 }
             }
-            self.owed = self.owed.min(failed);
         }
         let settled = now_s().saturating_sub(SETTLE.as_secs());
         let idle: Vec<(String, u64)> = self
@@ -268,7 +275,7 @@ impl Pool {
             .map(|(name, runner)| (name.clone(), runner.id))
             .collect();
         for (name, id) in idle {
-            if self.runners.len() <= target {
+            if self.runners.len() <= keep {
                 break;
             }
             match self.github.remove_runner(id).await {
@@ -417,6 +424,28 @@ impl Pool {
             if self.github.runner(&name).await?.is_none() {
                 tracing::info!(runner = %name, "GitHub no longer has a runner; its sandbox goes");
                 self.end(&name).await;
+            }
+        }
+        // The last message can outlive its assignments, especially when a
+        // new listener takes over. Don't keep retrying a stale count until
+        // another job arrives. Starts owed for unclaimed jobs are separate.
+        if self.assigned > 0 {
+            match self.github.assigned_jobs(self.set).await {
+                Ok(Some(assigned)) if assigned != self.assigned => {
+                    tracing::info!(
+                        previous = self.assigned,
+                        assigned,
+                        "refreshed the scale set's assignment count"
+                    );
+                    self.assigned = assigned;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "keeping the last assignment count"
+                    );
+                }
             }
         }
         self.scale().await;

@@ -6,7 +6,7 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "44f1f6bb637420a91eb2bdf2071c253c1b3299869d9e687c51f0410eea9b3624"
+      "sha256": "77cb04ea50149e0a202803f85a613196bced5fe1ce1e0c22898cea76a406c14c"
     },
     {
       "path": ".github/workflows/agent-release.yml",
@@ -94,7 +94,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "1419e08ee0fb3f3a8dfd8adebcb36db9afa22c03d51299a9548d77eb0bd02ff3"
+      "sha256": "47dd72048ff100afe1ec44158fe1766d6a2bf248d92e778caa623489b0035e9d"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -304,14 +304,20 @@
     {
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "install-smoke",
-      "step": "Install minisign (Unix)",
-      "sha256": "06b8e12438bced8581b36f9b5e368eae3f5b4f39e9ec44b968975da67c96b884"
+      "step": "Install minisign (Linux)",
+      "sha256": "06249eb65046ebd12421a24f0900809ca1ba2d6da36d4cadbed11423bd6b9bf0"
+    },
+    {
+      "workflow": ".github/workflows/agent-ci.yml",
+      "job": "install-smoke",
+      "step": "Install minisign (macOS)",
+      "sha256": "c73dde6f03550655f3845d55d7ea70bb4a75046c38a6aea2338a254e07f99987"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "install-smoke",
       "step": "Install minisign (Windows)",
-      "sha256": "c71c235421aa81e82593804ced090331f86e13adef10e754f314e07eb3ce8c96"
+      "sha256": "b3a58f6804dbf0ab844c18fe36bd39379cd15c4edaf3eae46834a5018717158b"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",

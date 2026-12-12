@@ -8,6 +8,14 @@ stream, and reads back every stored byte through version-pinned ranges before
 publishing a locator. Restoration validates the complete archive before changing
 the destination. This does not rely on conditional PUT support.
 
+For a full streamed Modal tar save, a matching tree fingerprint is a hint,
+not proof that the old object is usable. Hash the same tar records in the box
+(including metadata), then verify the scoped object's size and SHA-256 via
+version-pinned readback. On a match, advance `workspaceArchiveAt` under the
+normal publication checks without changing the immutable revision or either
+recovery slot. This is never a fresh object for candidate cleanup. On a miss,
+stream and store a fresh archive. Both paths check the tree again after reading.
+
 The canonical codec is `packages/runtime/src/sandbox/host-archive-spool.ts`;
 bounded object transport is `packages/storage/src/workspace-archive-spool.ts`.
 Warm capture, lease drain, worker cold restore, and API rematerialization share

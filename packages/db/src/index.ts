@@ -52654,6 +52654,7 @@ type LeaseRow = {
   archive_capture_remaining_ms?: number | string | null;
   archive_capture_published_at: Date | string | null;
   archive_capture_concurrent_capture_id?: string | null;
+  archive_tar_reader_id?: string | null;
   untracked_writer_since?: Date | string | null;
   drain_capture_failures?: number | string | null;
   drain_capture_failure_epoch?: number | string | null;
@@ -56478,6 +56479,20 @@ async function acquireLeaseOnce(
           `);
         }
 
+        // Only a named, read-only tar stream can surrender its publication
+        // claim to a real arrival. A zero-wait probe never changes ownership.
+        if (
+          row.archive_capture_id &&
+          (input.captureWaitMs ?? 0) > 0 &&
+          row.archive_tar_reader_id === row.archive_capture_id &&
+          (liveness === "warm" ||
+            (liveness === "draining" &&
+              hasRearmableWorkspace(row) &&
+              hasResumableLeaseInstance(row)))
+        ) {
+          const yielded = await yieldModalTarRead(tx, row.id, row.archive_capture_id);
+          if (yielded) Object.assign(row, yielded);
+        }
         // Provider-native capture may temporarily pause the box. Do not attach
         // another holder while that operation owns the exact lease: the caller
         // retries after the claim clears, before it can reach the provider.
@@ -65414,6 +65429,26 @@ export const COMMAND_CONTAINMENT_TURN_STARTING_UPDATE_KINDS = (() => {
   };
 })();
 
+function leaseCaptureState(resumeState: unknown) {
+  const outer: Record<string, unknown> =
+    resumeState && typeof resumeState === "object" ? (resumeState as Record<string, unknown>) : {};
+  const session =
+    outer.sessionState && typeof outer.sessionState === "object"
+      ? (outer.sessionState as Record<string, unknown>)
+      : outer;
+  const provider =
+    session.providerState && typeof session.providerState === "object"
+      ? (session.providerState as Record<string, unknown>)
+      : null;
+  return { provider, persistence: provider?.workspacePersistence ?? session.workspacePersistence };
+}
+
+/** Explicit opt-in on the persisted lease, never inferred from a missing mode.
+ * Mirrors the inventory's provider-state precedence. */
+export function leaseUsesModalTar(backend: string, resumeState: unknown): boolean {
+  return backend === "modal" && leaseCaptureState(resumeState).persistence === "tar";
+}
+
 /** Whether a lease's drain capture images the box at one instant: a Modal
  * native filesystem/directory snapshot of the paused box, or a Docker host
  * workspace read after the drain stopped the exact container (possible only
@@ -65424,22 +65459,12 @@ export const COMMAND_CONTAINMENT_TURN_STARTING_UPDATE_KINDS = (() => {
  * containment may treat the orphan as non-blocking only then; otherwise its
  * drain could never capture and the box would stay fenced until it died. */
 function leaseDrainCaptureIsPointInTime(backend: string, resumeState: unknown): boolean {
-  if ((backend !== "modal" && backend !== "docker") || !resumeState) return false;
-  if (typeof resumeState !== "object") return false;
-  const sessionState = (resumeState as { sessionState?: unknown }).sessionState;
-  const session =
-    sessionState && typeof sessionState === "object"
-      ? (sessionState as Record<string, unknown>)
-      : (resumeState as Record<string, unknown>);
-  const providerState =
-    session.providerState && typeof session.providerState === "object"
-      ? (session.providerState as Record<string, unknown>)
-      : null;
+  if (backend !== "modal" && backend !== "docker") return false;
+  const { provider, persistence } = leaseCaptureState(resumeState);
   if (backend === "docker") {
-    const receipt = providerState?.opengeniDockerWorkspaceOwnership;
+    const receipt = provider?.opengeniDockerWorkspaceOwnership;
     return Boolean(receipt && typeof receipt === "object" && !Array.isArray(receipt));
   }
-  const persistence = providerState?.workspacePersistence ?? session.workspacePersistence;
   return persistence === "snapshot_filesystem" || persistence === "snapshot_directory";
 }
 
@@ -68501,6 +68526,7 @@ async function advanceWorkspaceGenerationForAuthorityOnce(
   db: Database,
   authority: WorkspaceMutationAuthority,
   operationInput: string,
+  waiting: boolean,
 ): Promise<SandboxWorkspaceMutationAdmission> {
   const operation = normalizeWorkspaceMutationOperation(operationInput);
   return await withRlsContext(
@@ -68514,11 +68540,24 @@ async function advanceWorkspaceGenerationForAuthorityOnce(
         // state. A concurrent capture release between these READ COMMITTED
         // statements otherwise turns a recoverable capture wait into a false
         // lease_fenced error. Take this after the canonical actor/attempt prefix.
-        await tx.execute(sql`select id from sandbox_leases
+        const [capture] = await tx.execute<{
+          id: string;
+          archive_capture_id: string | null;
+          archive_tar_reader_id: string | null;
+        }>(sql`select id, archive_capture_id, archive_tar_reader_id from sandbox_leases
           where account_id = ${locked.accountId}
             and workspace_id = ${locked.workspaceId}
             and sandbox_group_id = ${locked.sandboxGroupId}
           for update`);
+        // A failed authority, epoch or holder check below rolls this back in
+        // the same transaction. Never classify a shell command as read-only.
+        if (
+          waiting &&
+          capture?.archive_capture_id &&
+          capture.archive_tar_reader_id === capture.archive_capture_id
+        ) {
+          await yieldModalTarRead(tx, capture.id, capture.archive_capture_id);
+        }
         const rows = await tx.execute<{
           id: string;
           lease_id: string;
@@ -68709,6 +68748,7 @@ async function advanceWorkspaceGenerationForAuthority(
           db,
           authority,
           operationInput,
+          captureWaitMs > 0,
         );
         captureWaitOutcome = "completed";
         return admission;
@@ -70775,7 +70815,7 @@ function concurrentCommandAdmission(
   )`;
 }
 
-/** True when this exact capture claim ran around active background commands
+/** True when this exact capture claim ran around commands or attached writers
  * (recorded at claim time, see `claimWorkspaceArchiveCapture`). Its snapshot is
  * a real recovery point but may predate their later writes: the warm
  * publication records it one generation behind the workspace, so later
@@ -70784,6 +70824,74 @@ function concurrentCommandAdmission(
 function captureRanAroundCommands(lease: SQL): SQL {
   return sql`(${lease}.archive_capture_id is not null
     and ${lease}.archive_capture_concurrent_capture_id is not distinct from ${lease}.archive_capture_id)`;
+}
+
+/** A live Modal stream is an independent reader, not a provider pause. Keep
+ * just one across workers, including after a holder displaces the proposed
+ * publication. This marker grants neither publication nor teardown. */
+const tarReaderActive = (lease: SQL) => sql`coalesce((
+  ${lease}.archive_tar_reader_epoch = ${lease}.lease_epoch and
+  ${lease}.archive_tar_reader_until > clock_timestamp()), false)`;
+
+export async function updateModalTarReader(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sandboxGroupId: string;
+    leaseId: string;
+    epoch: number;
+    captureId: string;
+    action: "start" | "renew" | "finish";
+  },
+): Promise<boolean> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (tx) => {
+      const finish = input.action === "finish";
+      const rows = await tx.execute<{ current_claim: boolean }>(sql`
+      update sandbox_leases as lease set
+        archive_tar_reader_id = ${finish ? null : input.captureId}::uuid,
+        archive_tar_reader_epoch = ${finish ? null : input.epoch}::integer,
+        archive_tar_reader_until = ${finish ? sql`null` : sql`clock_timestamp() + interval '60 seconds'`}
+      where lease.id = ${input.leaseId}::uuid and lease.workspace_id = ${input.workspaceId}
+        and lease.sandbox_group_id = ${input.sandboxGroupId}
+        and ${finish ? sql`lease.archive_tar_reader_epoch` : sql`lease.lease_epoch`} = ${input.epoch}
+        and ${
+          input.action === "start"
+            ? sql`
+          lease.backend = 'modal' and lease.archive_capture_id = ${input.captureId}::uuid
+          and lease.archive_capture_takeover_safe and not lease.archive_capture_provider_replay_safe
+          and lease.archive_capture_published_at is null and not ${tarReaderActive(sql`lease`)}`
+            : sql`lease.archive_tar_reader_id = ${input.captureId}::uuid
+                and (${finish} or ${tarReaderActive(sql`lease`)})`
+        }
+      returning archive_capture_id = ${input.captureId}::uuid as current_claim`);
+      return rows[0]?.current_claim === true;
+    },
+  );
+}
+
+/** Serialized against publication by the lease lock. A late callback cannot
+ * pass either the capture id or its provider lineage after this update. Keep
+ * the reader marker until physical settlement, independent of that fence. */
+async function yieldModalTarRead(tx: Database, id: string, captureId: string) {
+  const [row] = await tx.execute<LeaseRow>(sql`
+    update sandbox_leases set archive_capture_id = null, archive_capture_generation = null,
+      archive_capture_concurrent_capture_id = null, archive_capture_started_at = null,
+      archive_capture_deadline_at = null, rotation_requested_at = null, rotation_reason = null,
+      updated_at = now()
+    where id = ${id}::uuid and backend = 'modal' and archive_capture_id = ${captureId}::uuid
+      and archive_tar_reader_id = archive_capture_id and archive_tar_reader_epoch = lease_epoch
+      and archive_capture_takeover_safe and not archive_capture_provider_replay_safe
+      and archive_capture_published_at is null and group_end_requested_at is null
+      and unobservable_command_drain_ids is null and deadline_forced_admission_ids is null
+      and ((liveness = 'warm' and rotation_requested_at is null) or
+           (liveness = 'draining' and refcount = 0 and
+            (rotation_requested_at is null or rotation_reason = 'teardown_claim')))
+    returning *`);
+  return row;
 }
 
 /** Read the exact generation a verified capture must later fold. This is a
@@ -71204,6 +71312,9 @@ export async function claimWorkspaceArchiveCapture(
      * request. Tar-style captures read files one by one from a
      * running box and keep both as blockers. */
     pointInTimeCapture?: boolean;
+    /** The live Modal session uses tar. With a matching locked lease a warm
+     * recovery point may run around interactions only, never other writers. */
+    modalTarCapture?: boolean;
     /** Draining only: the caller deletes a compute sandbox whose group ended
      * without capturing it (`persistDrainSnapshot`'s `groupEndDiscard`). While
      * this lease's group end still stands and no real rotation claimed it,
@@ -71222,13 +71333,9 @@ export async function claimWorkspaceArchiveCapture(
      * no active retained process, are captured around exactly like the
      * mandatory pre-deadline save instead of pinning the box until then. */
     abandonedSetupCaptureAfterMs?: number;
-    /** Warm point-in-time checkpoint of a box no turn holds, kept warm by
-     * viewers, browser/computer interactions or active background commands
-     * (supervised or not) (e.g. while the session waits for one or for input). Requires
-     * `pointInTimeCapture` and no `warmAttempt`: with no turn attempt to fence,
-     * no other holder may be on the box, at least one of those must be (a box
-     * no holder keeps warm belongs to the idle drain), and every other open
-     * request still blocks. */
+    /** No turn holds this box. A native snapshot permits viewers, interactions
+     * and active commands. Modal tar permits only interactions. A box held by
+     * nobody belongs to the idle drain. */
     idleCheckpoint?: boolean;
   },
 ): Promise<ClaimWorkspaceArchiveCaptureResult> {
@@ -71267,9 +71374,9 @@ export async function claimWorkspaceArchiveCapture(
     idleCheckpoint &&
     (input.liveness !== "warm" ||
       input.warmAttempt !== undefined ||
-      input.pointInTimeCapture !== true)
+      (input.pointInTimeCapture !== true && input.modalTarCapture !== true))
   ) {
-    throw new Error("Idle workspace checkpoint must be a warm point-in-time capture");
+    throw new Error("Idle workspace checkpoint requires a supported warm capture");
   }
   if ((input.liveness === "warm") !== (input.warmAttempt !== undefined || idleCheckpoint)) {
     throw new Error("Warm workspace archive capture requires its exact turn attempt");
@@ -71352,9 +71459,14 @@ export async function claimWorkspaceArchiveCapture(
       }
 
       const rows = await scopedDb.execute<
-        LeaseRow & { reaper_hold_active: boolean; periodic_capture_throttled: boolean }
+        LeaseRow & {
+          reaper_hold_active: boolean;
+          periodic_capture_throttled: boolean;
+          tar_busy: boolean;
+        }
       >(sql`
         select lease.*,
+          ${tarReaderActive(sql`lease`)} as tar_busy,
           coalesce(lease.archive_capture_last_attempt_at > now() -
             (${input.minIntervalMs}::bigint * interval '1 millisecond'), false)
             as periodic_capture_throttled,
@@ -71406,6 +71518,17 @@ export async function claimWorkspaceArchiveCapture(
       // condition under which the snapshot may miss later writes.
       const aroundCommands =
         (input.warmAttempt !== undefined || idleCheckpoint) && input.pointInTimeCapture === true;
+      // A browser can keep the box warm for its entire lifetime. A verified
+      // tar read is a useful recovery point, not a paused image: leave every
+      // command, viewer and admission gate below intact, including orphans.
+      const aroundInteractionsOnly =
+        input.liveness === "warm" &&
+        !aroundCommands &&
+        input.modalTarCapture === true &&
+        leaseUsesModalTar(row.backend, row.resume_state);
+      if (idleCheckpoint && !aroundCommands && !aroundInteractionsOnly) {
+        return { status: "lease_fenced" as const };
+      }
       // A supervised command allows only a warm point-in-time capture that
       // runs around it on its own box: such a claim is always marked
       // concurrent below (the command is a concurrent process), publishes one
@@ -71425,7 +71548,13 @@ export async function claimWorkspaceArchiveCapture(
       if (!supervision?.safe) {
         return { status: "mutation_in_progress" as const, blocker: "supervised_command" as const };
       }
-      if (row.archive_capture_id !== null) {
+      // A revoked read has no publication rights. A mandatory rotation or
+      // group end need not wait for that obsolete transfer to settle.
+      const mandatory =
+        row.rotation_reason === "provider_deadline" ||
+        row.rotation_reason === "operator" ||
+        row.group_end_requested_at != null;
+      if (row.archive_capture_id !== null || (row.tar_busy && !mandatory)) {
         return { status: "capture_in_progress" as const };
       }
       if (input.minIntervalMs > 0 && row.periodic_capture_throttled) {
@@ -71441,9 +71570,11 @@ export async function claimWorkspaceArchiveCapture(
           ? await scopedDb.execute<{
               total: number;
               exact: number;
+              interactions: number;
             }>(sql`
             select
               count(*)::integer as total,
+              count(*) filter (where kind = 'interaction')::integer as interactions,
               count(*) filter (
                 where kind = 'turn'
                   and holder_id = ${input.warmAttempt?.holderId ?? null}
@@ -71459,8 +71590,9 @@ export async function claimWorkspaceArchiveCapture(
           : await scopedDb.execute<{
               total: number;
               exact: number;
+              interactions: number;
             }>(sql`
-            select count(*)::integer as total, 0::integer as exact
+            select count(*)::integer as total, 0::integer as exact, 0::integer as interactions
             from sandbox_lease_holders
             where lease_id = ${row.id}
               and not (kind = 'process' and exists (
@@ -71485,10 +71617,15 @@ export async function claimWorkspaceArchiveCapture(
       // leaves completes it. Waiting for them instead starved checkpoints for as
       // long as a tab stayed open or a command ran. See
       // `concurrentLeaseProcess` for the torn-file trade-off. An idle
-      // checkpoint has no owner holder of its own. Tar-style and drain captures
-      // keep requiring every holder gone.
+      // checkpoint has no owner holder of its own. Count actual interaction
+      // rows, not refcount: a stale counter is not an idle checkpoint owner.
+      const counts = holderCounts[0];
+      const interactions = aroundInteractionsOnly ? (counts?.interactions ?? 0) : 0;
       const expectedHolderCount = input.warmAttempt ? 1 : 0;
-      if ((holderCounts[0]?.total ?? 0) !== expectedHolderCount) {
+      if (
+        (counts?.total ?? 0) !== expectedHolderCount + interactions ||
+        (idleCheckpoint && aroundInteractionsOnly && interactions === 0)
+      ) {
         return { status: "holder_in_progress" as const };
       }
       const forcedAdmissionIds = row.deadline_forced_admission_ids ?? [];
@@ -71689,6 +71826,9 @@ export async function claimWorkspaceArchiveCapture(
       const claimed = await scopedDb.execute<LeaseRow>(sql`
         update sandbox_leases set
           archive_capture_id = ${input.captureId}::uuid,
+          archive_tar_reader_id = null,
+          archive_tar_reader_epoch = null,
+          archive_tar_reader_until = null,
           archive_capture_operation_id = ${operationId}::uuid,
           archive_capture_provider_request_id = ${providerRequestId}::uuid,
           archive_capture_provider_replay_safe = ${providerReplaySafe},
@@ -71701,7 +71841,7 @@ export async function claimWorkspaceArchiveCapture(
             (${input.captureTimeoutMs}::bigint * interval '1 millisecond'),
           archive_capture_published_at = null,
           archive_capture_concurrent_capture_id = ${
-            concurrentCommands?.present === true ? input.captureId : null
+            concurrentCommands?.present === true || interactions > 0 ? input.captureId : null
           }::uuid,
           updated_at = now()
         where id = ${row.id}
@@ -71802,6 +71942,7 @@ export async function releaseWorkspaceArchiveCapture(
             ${
               input.onlyExpiredWarmTakeover === true
                 ? sql`and liveness = 'warm'
+                  and not ${tarReaderActive(sql`sandbox_leases`)}
                   and archive_capture_deadline_at <= now()
                   and archive_capture_takeover_safe
                   and turn_holders = 0`
@@ -71946,6 +72087,7 @@ export async function replaceWorkspaceArchiveCaptureAfterProof(
           and lease.lease_epoch = ${input.expectedEpoch}
           and lease.instance_id = ${input.expectedInstanceId}
           and lease.archive_capture_id = ${input.priorCaptureId}::uuid
+          and not ${tarReaderActive(sql`lease`)}
           and ${noActiveSupervisedProcesses(sql`lease.id`)}
           and (
             lease.archive_capture_operation_id <> ${input.operationId}::uuid
@@ -72912,6 +73054,7 @@ export async function persistDrainSnapshot(
         workspaceArchive?: string;
         /** Exact descriptor is mandatory for every new publication. */
         workspaceArchiveMeta: SandboxArchiveRevision;
+        revalidatedAt?: string;
         /** Object-storage locator for tar bytes. When set, inline bytes are omitted. */
         workspaceArchiveRef?: WorkspaceArchiveObjectRef | null;
         /** Required for Modal-native descriptors; absent for actual tar archives. */
@@ -73168,6 +73311,7 @@ export async function persistDrainSnapshot(
           : {}),
         resumeState,
         livenessGuard: coldLatePublication ? "cold_late" : "draining",
+        ...(input.revalidatedAt ? { revalidatedAt: input.revalidatedAt } : {}),
         previousArchive: rotation.previousArchive,
         previousArchiveMeta: rotation.previousArchiveMeta,
         previousArchiveRef: rotation.previousArchiveRef,
@@ -73298,6 +73442,7 @@ async function foldWorkspaceArchiveOntoLease(
      *  land time — a late, older capture is superseded (persistWarmSnapshot's
      *  monotonic guard). Absent (drain) → now(). */
     archiveAtIso?: string;
+    revalidatedAt?: string;
   },
 ): Promise<boolean> {
   const currentLeaseEpoch =
@@ -73330,12 +73475,41 @@ async function foldWorkspaceArchiveOntoLease(
           and lease.archive_capture_generation = ${input.expectedWorkspaceGeneration}
         `;
   const archiveAtIso =
-    input.workspaceArchiveMeta?.capturedAt ?? input.archiveAtIso ?? new Date().toISOString();
+    input.revalidatedAt ??
+    input.workspaceArchiveMeta?.capturedAt ??
+    input.archiveAtIso ??
+    new Date().toISOString();
   const base = input.resumeState && typeof input.resumeState === "object" ? input.resumeState : {};
   const currentSession =
     base.sessionState && typeof base.sessionState === "object"
       ? (base.sessionState as Record<string, unknown>)
       : {};
+  if (input.revalidatedAt) {
+    // Reverification advances the recovery clock, not the immutable object
+    // identity. Keep both slots and the verified fallback exactly as found.
+    const ref = parseWorkspaceArchiveObjectRef(currentSession.workspaceArchiveRef);
+    if (
+      !ref ||
+      !isDeepStrictEqual(ref, input.workspaceArchiveRef) ||
+      input.workspaceArchiveMeta?.version !== 1 ||
+      !isDeepStrictEqual(
+        parseArchiveRevision(currentSession.workspaceArchiveMeta),
+        input.workspaceArchiveMeta,
+      ) ||
+      !Number.isFinite(Date.parse(input.revalidatedAt))
+    )
+      return false;
+    input = {
+      ...input,
+      previousArchive:
+        typeof currentSession.workspaceArchivePrev === "string"
+          ? currentSession.workspaceArchivePrev
+          : null,
+      previousArchiveMeta: parseArchiveRevision(currentSession.workspaceArchivePrevMeta),
+      previousArchiveRef: parseWorkspaceArchiveObjectRef(currentSession.workspaceArchivePrevRef),
+      previousCheckpointArtifactId: input.priorPreviousCheckpointArtifactId,
+    };
+  }
   const sessionState: Record<string, unknown> = {
     ...currentSession,
     workspaceArchiveAt: archiveAtIso,
@@ -73621,6 +73795,7 @@ export async function persistWarmSnapshot(
      *  and landed late must never overwrite a fresher turn-end snapshot or refresh
      *  the throttle clock). Defaults to Date.now() for legacy callers/tests. */
     capturedAtMs?: number;
+    revalidatedAt?: string;
   } & (
     | { sessionId: string; turnId: string; attemptId: string; idleCheckpoint?: never }
     | {
@@ -73893,6 +74068,7 @@ export async function persistWarmSnapshot(
         priorCurrentCheckpointArtifactId: guard[0]!.current_checkpoint_artifact_id,
         priorPreviousCheckpointArtifactId: guard[0]!.previous_checkpoint_artifact_id,
         archiveAtIso: workspaceArchiveMeta.capturedAt,
+        ...(input.revalidatedAt ? { revalidatedAt: input.revalidatedAt } : {}),
       });
       if (!folded) {
         return {

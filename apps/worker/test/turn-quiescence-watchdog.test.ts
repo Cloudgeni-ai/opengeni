@@ -15,6 +15,23 @@ describe("turn quiescence watchdog", () => {
     expect(terminated).toBe(true);
   });
 
+  test("progress never extends an expired archive reader", async () => {
+    let terminated = false;
+    armTurnQuiescenceWatchdog({
+      enabled: true,
+      timeoutMs: 5,
+      snapshotProgress: () => ({
+        startedAt: performance.now() - 3_600_000,
+        lastWriteAt: performance.now(),
+      }),
+      terminateWorker() {
+        terminated = true;
+      },
+    });
+    await Bun.sleep(20);
+    expect(terminated).toBe(true);
+  });
+
   test("disarms after the durable receipt is established", async () => {
     let terminated = false;
     const disarm = armTurnQuiescenceWatchdog({
