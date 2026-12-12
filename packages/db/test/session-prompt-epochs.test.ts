@@ -270,7 +270,8 @@ test("only a live attempt can adopt a legacy epoch's layout, and only an exact s
   const legacy = { modelKey: CLAUDE, instructions: "Shared original tail" };
   const fresh = { modelKey: CLAUDE, instructions: "Shared new tail", anthropicSystemSplit: 6 };
   const old = await f.epoch(first, legacy);
-  expect(old?.anthropicSystemSplit).toBeUndefined();
+  if (!old) throw new Error("The first attempt did not create a legacy epoch");
+  expect(old.anthropicSystemSplit).toBeUndefined();
   await f.settle(first);
   const second = await f.claim();
   expect(await f.epoch(first, fresh)).toEqual(old);
@@ -280,6 +281,7 @@ test("only a live attempt can adopt a legacy epoch's layout, and only an exact s
   expect((await f.read(CLAUDE))?.anthropicSystemSplit).toBe(6);
   expect((await f.compact(second)).applied).toBe(true);
   const earlier = await f.epoch(second, legacy);
+  if (!earlier) throw new Error("Compaction did not start a new legacy epoch");
   const changed = { ...fresh, instructions: "Edited new tail" };
   expect(await f.epoch(second, changed)).toEqual({ ...earlier, anthropicSystemSplit: 0 });
   expect((await f.epoch(second, fresh))?.anthropicSystemSplit).toBe(0);
