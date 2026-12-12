@@ -40,7 +40,10 @@ delivery can be late or missed.
   neither handled nor deleted, and the next poll asks from the same place,
   so it is offered again; a session token that expired is refreshed once
   for the acquisition. After five failures in a row the session is given
-  up and opened again.
+  up and opened again. The last message can still count a job that has
+  finished. While the count is positive, reconciliation refreshes it from
+  the scale set itself before retrying starts or keeping surplus runners.
+  A missing count or failed read leaves the last known count in place.
 - **A job GitHub takes back still wants a runner.** When no runner takes
   a job assigned to the set in time (its start failed for want of room,
   say), GitHub takes the assignment back: the job is reported completed,

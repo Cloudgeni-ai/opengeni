@@ -144,6 +144,7 @@ impl Fake {
                 "/svc/_apis/runtime/runnerscalesets",
                 get(sets).post(new_set),
             )
+            .route("/svc/_apis/runtime/runnerscalesets/{set}", get(scale_set))
             .route(
                 "/svc/_apis/runtime/runnerscalesets/{set}/generatejitconfig",
                 post(jit),
@@ -281,6 +282,13 @@ async fn sets(State(fake): State<Fake>, Query(query): Query<BTreeMap<String, Str
         .cloned()
         .collect::<Vec<_>>();
     axum::Json(listing(&found)).into_response()
+}
+
+async fn scale_set(State(fake): State<Fake>, Path(id): Path<u64>) -> Response {
+    match fake.world().sets.iter().find(|set| set["id"] == id) {
+        Some(set) => axum::Json(set.clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn new_set(State(fake): State<Fake>, axum::Json(mut set): axum::Json<Value>) -> Response {

@@ -426,6 +426,28 @@ impl Pool {
                 self.end(&name).await;
             }
         }
+        // The last message can outlive its assignments, especially when a
+        // new listener takes over. Don't keep retrying a stale count until
+        // another job arrives. Starts owed for unclaimed jobs are separate.
+        if self.assigned > 0 {
+            match self.github.assigned_jobs(self.set).await {
+                Ok(Some(assigned)) if assigned != self.assigned => {
+                    tracing::info!(
+                        previous = self.assigned,
+                        assigned,
+                        "refreshed the scale set's assignment count"
+                    );
+                    self.assigned = assigned;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "keeping the last assignment count"
+                    );
+                }
+            }
+        }
         self.scale().await;
         Ok(())
     }
