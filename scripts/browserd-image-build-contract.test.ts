@@ -8,9 +8,10 @@ const imagePaths = ["docker/sandbox.Dockerfile", "docker/desktop.Dockerfile"] as
 const startupScriptPath = "docker/desktop/opengeni-browserd-up.sh";
 
 function buildsBrowserControllerOnTargetPlatform(dockerfile: string): boolean {
-  const sourceStage = dockerfile.indexOf(
-    "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS browserd-source-build",
+  const manifests = dockerfile.indexOf(
+    "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS workspace-manifests",
   );
+  const sourceStage = dockerfile.indexOf("FROM workspace-manifests AS browserd-source-build");
   // Manifests are staged first so the frozen install layer survives source
   // edits; the full tree lands after it and before any source-dependent step.
   const install = dockerfile.indexOf("bun install --frozen-lockfile", sourceStage);
@@ -54,7 +55,8 @@ function buildsBrowserControllerOnTargetPlatform(dockerfile: string): boolean {
   );
 
   return (
-    sourceStage >= 0 &&
+    manifests >= 0 &&
+    sourceStage > manifests &&
     install > sourceStage &&
     sourceCopy > install &&
     codemode > sourceCopy &&
@@ -70,7 +72,7 @@ function buildsBrowserControllerOnTargetPlatform(dockerfile: string): boolean {
     compiledCheck > targetController &&
     compiledCheck < dockerfile.indexOf("COPY --from=computer-native-build", targetController) &&
     bunRuntime >= 0 &&
-    bunRuntime < sourceStage &&
+    bunRuntime < manifests &&
     targetBunCopy > nextStage &&
     !dockerfile.includes("--compile-executable-path") &&
     !dockerfile.includes("COPY --from=browserd-build /usr/local/bin/bun /usr/local/bin/bun")
