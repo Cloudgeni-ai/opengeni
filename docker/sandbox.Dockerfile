@@ -1,4 +1,5 @@
 ARG BUN_VERSION=1.4.5
+ARG NPM_VERSION=11.21.3
 FROM python:3.12-slim AS checkov-runtime
 
 ARG CHECKOV_VERSION=3.2.526
@@ -329,6 +330,17 @@ COPY --from=node-target /usr/local/bin/node /out/node
 RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
   bun /opt/opengeni-docker/distrust-embedded-roots.ts /opt/opengeni-docker/distrusted-roots.pem /out/node
 
+# npm is its own checksum-pinned registry release, not the one bundled with
+# the Node release, so its fixes do not wait for a Node release that bundles
+# them. It is plain JavaScript, so one tarball serves every architecture.
+FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS npm-runtime
+ARG NPM_VERSION
+ADD --checksum=sha256:ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514 https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz /tmp/npm.tgz
+RUN set -eux; \
+    mkdir -p /out/npm; \
+    tar -xzf /tmp/npm.tgz -C /out/npm --strip-components=1 --no-same-owner; \
+    test "$(bun -e 'console.log(require("/out/npm/package.json").version)')" = "${NPM_VERSION}"
+
 # CI passes the verified runtime inputs as this named build context
 # (--build-context artifact-runtime-inputs=<dir>), outside the main context,
 # so every `COPY . .` layer is the same with or without them and CI can build
@@ -521,17 +533,18 @@ RUN set -eux; \
 
 # ogtool requires a supported Node runtime. Ordinary typed Codemode programs
 # use the exact Bun binary from the already-pinned build image.
-# npm and npx come from the same pinned Node release as the binary; bunx is Bun
-# started under that name, as in the official Bun images.
+# npm and npx are npm's own pinned release (npm-runtime); bunx is Bun started
+# under that name, as in the official Bun images.
 COPY --from=node-runtime /out/node /usr/local/bin/node
-COPY --from=node-target /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+ARG NPM_VERSION
+COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
 COPY --from=bun-runtime /out/bun /usr/local/bin/bun
 RUN set -eux; \
     test "$(node --version)" = "v22.24.0"; \
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
     ln -s bun /usr/local/bin/bunx; \
-    npm --version; \
+    test "$(npm --version)" = "${NPM_VERSION}"; \
     npx --version; \
     test "$(bunx --version)" = "$(bun --version)"
 

@@ -173,8 +173,10 @@ test("the headless sandbox leaves out only never-loaded files and keeps software
   expect(sandbox).not.toContain("libgallium");
   expect(sandbox).toContain("find /opt/az -name 'libpython*.a' -delete;");
   const desktop = await read("docker/desktop.Dockerfile");
-  expect(desktop).toContain("path-exclude=/usr/include/node/*");
-  expect(desktop).toContain("rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers;");
+  // Node's C++ headers only build native addons; node-gyp downloads matching
+  // ones itself. The desktop copies the Node binary alone, as the sandbox does.
+  expect(desktop).not.toMatch(/COPY --from=node-target \/usr\/local\/include/u);
+  expect(desktop).toContain("COPY --from=node-runtime /out/node /usr/local/bin/node\nARG NPM_VERSION\n");
   expect(desktop).not.toContain("libVkLayer");
 });
 

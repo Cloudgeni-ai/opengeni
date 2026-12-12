@@ -17,6 +17,7 @@
 # blocks the builder forever otherwise.
 
 ARG BUN_VERSION=1.4.5
+ARG NPM_VERSION=11.21.3
 
 # Official release BOM is the headless opengeni-sandbox image. This desktop
 # box is a sibling: `.github/workflows/publish-desktop-image.yml` on main, and
@@ -301,6 +302,17 @@ COPY --from=node-target /usr/local/bin/node /out/node
 RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
   bun /opt/opengeni-docker/distrust-embedded-roots.ts /opt/opengeni-docker/distrusted-roots.pem /out/node
 
+# npm is its own checksum-pinned registry release, not the one bundled with
+# the Node release, so its fixes do not wait for a Node release that bundles
+# them. It is plain JavaScript, so one tarball serves every architecture.
+FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS npm-runtime
+ARG NPM_VERSION
+ADD --checksum=sha256:ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514 https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz /tmp/npm.tgz
+RUN set -eux; \
+    mkdir -p /out/npm; \
+    tar -xzf /tmp/npm.tgz -C /out/npm --strip-components=1 --no-same-owner; \
+    test "$(bun -e 'console.log(require("/out/npm/package.json").version)')" = "${NPM_VERSION}"
+
 # CI passes the verified runtime inputs as this named build context
 # (--build-context artifact-runtime-inputs=<dir>), outside the main context,
 # so every `COPY . .` layer is the same with or without them and CI can build
@@ -388,7 +400,6 @@ ARG OPENGENI_PYTHON_EXCLUDE_NEWER=2026-09-25T00:00:00Z
 ARG NOVNC_REF=v1.5.0
 ARG WEBSOCKIFY_REF=v0.12.0
 ARG TTYD_VERSION=1.7.7
-ARG NODE_MAJOR=20
 ARG TARGETARCH
 ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1
 ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
@@ -439,38 +450,6 @@ RUN set -eux; \
     uuidgen | grep -Eqx '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'; \
     pdftotext -v; \
     pdfinfo -v
-
-# Node.js LTS from NodeSource. Pin the 20.x LTS line instead of inheriting the
-# distribution's moving Node release, mirroring the gh keyring+repo layer.
-# Its C++ headers (49 MB) only build native addons, and this image has no C
-# compiler; node-gyp downloads matching headers itself when one is added.
-# dpkg leaves them out, and the exclude file is removed at the end of the step.
-# The npm bundled with Node 20 is no longer updated, so dpkg leaves it out too
-# and the npm of the pinned Node 22 release (node-target), which supports
-# Node 20, is copied in near the end of the image. That exclude is removed as
-# well: NodeSource's nodejs package deletes /usr/lib/node_modules/npm before
-# every install, so a later nodejs install in a box brings its own npm.
-RUN set -eux; \
-    export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
-    printf '%s\n' 'path-exclude=/usr/include/node/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
-    printf '%s\n' 'path-exclude=/usr/lib/node_modules/npm/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-npm; \
-    mkdir -p -m 755 /etc/apt/keyrings; \
-    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-        | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg; \
-    chmod go+r /etc/apt/keyrings/nodesource.gpg; \
-    echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" \
-        > /etc/apt/sources.list.d/nodesource.list; \
-    for attempt in 1 2 3; do \
-        rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
-        apt-get update && apt-get install -y --no-install-recommends nodejs && break; \
-        if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
-    done; \
-    rm -rf /var/lib/apt/lists/*; \
-    rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
-    rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-npm; \
-    test ! -e /usr/include/node/node.h; \
-    test ! -e /usr/lib/node_modules/npm/package.json; \
-    node --version
 
 # ---- Layer 2: DESKTOP STACK (X server + DE + pixel server + computer-use + record) ----
 # NO xfce4-goodies (pulls screensaver/power-manager/notifyd that fight a headless box);
@@ -768,12 +747,25 @@ RUN set -eux; \
 # Terraform, Checkov, GitHub CLI, and ttyd across source revisions.
 # The builder still pins every byte and runs real DOCX/XLSX/PPTX plus PNG/WebP
 # smoke probes before this copy, and the final image still doctors that runtime.
-# The desktop's Node 20 uses the npm of the pinned Node 22 release; it sits
-# here so a Node bump leaves the stable toolchain layers above cached.
-COPY --from=node-target /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm
+# Node and npm are the headless image's: the pinned Node 22 release without
+# its distrusted compiled-in roots, npm's pinned release, and that Node
+# release's corepack, which the desktop has always shipped. They sit here so a
+# Node bump leaves the stable toolchain layers above cached. Earlier desktop
+# images had Node in /usr/bin, so those paths still lead here.
+COPY --from=node-runtime /out/node /usr/local/bin/node
+ARG NPM_VERSION
+COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
+COPY --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack
 RUN set -eux; \
-    npm --version; \
-    npx --version
+    test "$(node --version)" = "v22.24.0"; \
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack; \
+    for tool in node npm npx corepack; do ln -s "/usr/local/bin/$tool" "/usr/bin/$tool"; done; \
+    test "$(npm --version)" = "${NPM_VERSION}"; \
+    test "$(npm prefix -g)" = /usr/local; \
+    npx --version; \
+    corepack --version
 COPY --from=artifact-runtime-builder /opt/opengeni/artifact-runtime /opt/opengeni/artifact-runtime
 RUN set -eux; \
     if [ -f /opt/opengeni/artifact-runtime/installation.json ]; then \
