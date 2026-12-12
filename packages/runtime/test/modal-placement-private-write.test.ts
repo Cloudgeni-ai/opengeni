@@ -24,7 +24,9 @@ const MARKER = "__OPENGENI_PLACEMENT_PRIVATE_WRITE_OK__";
  * internal command (cleanup) exits at once. */
 function nativeProcess(command: string[], staged: Map<string, string>) {
   const script = command.join(" ");
-  const transfer = script.match(/dd bs=1 count=(\d+) .*> '([^']+)'/u);
+  const transfer = script.match(
+    /dd bs=1 count=(\d+) [\s\S]*base64 "\$decode_flag" < '[^']+' > '([^']+)'/u,
+  );
   let received = "";
   let finish!: () => void;
   const done = new Promise<void>((resolve) => {

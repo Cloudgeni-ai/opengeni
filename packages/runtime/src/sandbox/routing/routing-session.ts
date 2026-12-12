@@ -102,6 +102,11 @@ import {
   type RemoteOperationObservation,
 } from "../op-correlation";
 import { withSandboxProviderOperation } from "../provider-operation-gate";
+import {
+  boundedStdinReadLimitSeconds,
+  boundedStdinReadToFile,
+  stdinStagingDirectory,
+} from "../bounded-stdin-read";
 import { isCallerPathRejection, isReadOnlyPathProbeMiss } from "../operation-purpose";
 import {
   clearSecretFilesCommand,
@@ -3989,11 +3994,13 @@ function execExitCode(raw: unknown): { exitCode: number | null; sessionId: numbe
 }
 
 /**
- * Stream one private file over a pipe: `head -c N` reads exactly the base64
- * payload from stdin, decodes it into a 0600 temp file and renames it into
+ * Stream one private file over a pipe: a bounded read takes exactly the base64
+ * payload from stdin, which is decoded into a 0600 temp file and renamed into
  * place. Success is the authenticated exit status alone, so this works on
  * providers that cannot prove complete output collection (local, docker).
- * The bytes never appear in argv or command text.
+ * The bytes never appear in argv or command text. If the payload never fully
+ * arrives (a failed or stopped `writeStdin`), the read ends at its limit and
+ * the command fails instead of waiting on stdin until the box stops.
  */
 async function streamSecretFile(
   session: RoutableBackendSession,
@@ -4002,6 +4009,18 @@ async function streamSecretFile(
   const payload = Buffer.from(file.content).toString("base64");
   const parent = file.path.slice(0, file.path.lastIndexOf("/")) || "/";
   const temporary = `${file.path}.partial-${crypto.randomUUID()}`;
+  // A fresh directory per transfer: staging never writes into or removes
+  // anything it did not create.
+  const staging = stdinStagingDirectory(file.path);
+  const read = boundedStdinReadToFile({
+    directory: staging,
+    length: payload.length,
+    readLimitSeconds: boundedStdinReadLimitSeconds({
+      callerWaitMs: SECRET_FILE_STDIN_WRITES * 1_000,
+      length: payload.length,
+    }),
+    failureExitCode: 73,
+  });
   const command = [
     "umask 077",
     `mkdir -p -- ${shellSingleQuote(parent)} || exit 70`,
@@ -4009,7 +4028,9 @@ async function streamSecretFile(
     "if printf '' | base64 -d >/dev/null 2>&1; then decode_flag=-d",
     "elif printf '' | base64 -D >/dev/null 2>&1; then decode_flag=-D",
     "else exit 69; fi",
-    `head -c ${payload.length} | base64 "$decode_flag" > ${shellSingleQuote(temporary)} || { rm -f -- ${shellSingleQuote(temporary)}; exit 71; }`,
+    read.script,
+    `base64 "$decode_flag" < ${shellSingleQuote(read.file)} > ${shellSingleQuote(temporary)} || { rm -f -- ${shellSingleQuote(temporary)}; rm -rf -- ${shellSingleQuote(staging)}; exit 71; }`,
+    `rm -rf -- ${shellSingleQuote(staging)}`,
     `chmod 0600 -- ${shellSingleQuote(temporary)} && mv -f -- ${shellSingleQuote(temporary)} ${shellSingleQuote(file.path)} || { rm -f -- ${shellSingleQuote(temporary)}; exit 72; }`,
   ].join("\n");
   const started = execExitCode(
@@ -4024,7 +4045,7 @@ async function streamSecretFile(
   let status = started.exitCode;
   if (status === null && started.sessionId !== null) {
     let chars = payload;
-    for (let attempt = 0; attempt < 120 && status === null; attempt += 1) {
+    for (let attempt = 0; attempt < SECRET_FILE_STDIN_WRITES && status === null; attempt += 1) {
       const step = execExitCode(
         await session.writeStdin!({
           sessionId: started.sessionId,
@@ -4040,6 +4061,10 @@ async function streamSecretFile(
   }
   if (status !== 0) throw new Error(`secret file transfer failed (exit ${status ?? "unknown"})`);
 }
+
+/** Stdin writes (each yielding up to one second) a secret-file transfer makes
+ * before it gives up waiting for the decoder's exit. */
+const SECRET_FILE_STDIN_WRITES = 120;
 
 async function deletePlacementPrivateOnBackend(
   session: RoutableBackendSession,
@@ -4062,6 +4087,10 @@ async function deletePlacementPrivateOnBackend(
   }
   throw new RoutingUnsupportedError("deletePlacementPrivate", backendKind);
 }
+
+/** How long the placement-private transfer's payload write may wait for the
+ * decoder; its bounded stdin read allows this plus a margin. */
+const PLACEMENT_PRIVATE_STDIN_WAIT_MS = 30_000;
 
 async function streamPlacementPrivateFile(
   session: RoutableBackendSession,
@@ -4097,13 +4126,29 @@ async function streamPlacementPrivateFile(
   }
 
   const payload = Buffer.from(bytes).toString("base64");
+  // A fresh directory per transfer: staging never writes into or removes
+  // anything it did not create (for example a neighbouring `<path>.b64`).
+  const staging = stdinStagingDirectory(input.path);
+  const read = boundedStdinReadToFile({
+    directory: staging,
+    length: payload.length,
+    readLimitSeconds: boundedStdinReadLimitSeconds({
+      callerWaitMs: PLACEMENT_PRIVATE_STDIN_WAIT_MS,
+      length: payload.length,
+    }),
+  });
   const command = [
     ...prelude,
     "if base64 --help 2>&1 | grep -q -- '--decode'; then decode_flag=--decode",
     "elif printf '' | base64 -d >/dev/null 2>&1; then decode_flag=-d",
     "elif printf '' | base64 -D >/dev/null 2>&1; then decode_flag=-D",
     "else exit 69; fi",
-    `dd bs=1 count=${payload.length} 2>/dev/null | base64 "$decode_flag" > ${shellSingleQuote(input.path)}`,
+    // Bounded: a payload that never fully arrives (a failed or stopped
+    // writeStdin) ends the command at the limit instead of leaving it
+    // waiting on stdin until the box stops.
+    read.script,
+    `base64 "$decode_flag" < ${shellSingleQuote(read.file)} > ${shellSingleQuote(input.path)}`,
+    `rm -rf -- ${shellSingleQuote(staging)}`,
     `chmod 0600 -- ${shellSingleQuote(input.path)}`,
     `printf %s ${shellSingleQuote(marker)}`,
   ].join("; ");
@@ -4131,7 +4176,7 @@ async function streamPlacementPrivateFile(
       const first = await session.writeStdin!({
         sessionId,
         chars: payload,
-        yieldTimeMs: 30_000,
+        yieldTimeMs: PLACEMENT_PRIVATE_STDIN_WAIT_MS,
         maxOutputTokens: 1_000,
       });
       return await observeSynchronousCommand(
