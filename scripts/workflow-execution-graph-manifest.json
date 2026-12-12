@@ -6,15 +6,15 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "34a0b40d34d40342d5ef97e478e15b0bc220d6a2776f8ea6f35df01b0fae793f"
+      "sha256": "aa1c199e94b24fb231251e142795c8608b77a748934cdef26258ccf30a0d563c"
     },
     {
       "path": ".github/workflows/agent-release.yml",
-      "sha256": "3cd67a1a863904380fa4a18b00d054815e8ac95ebf58315a710f4f30e38386ce"
+      "sha256": "e88c844eac1d645dbea47fbfc187057adaac784eec14c55d93e8ef65567c86fb"
     },
     {
       "path": ".github/workflows/agent-windows-arm64.yml",
-      "sha256": "85511804af1c38410b729719a30e455176551728a022999827d45ff0b3402c0f"
+      "sha256": "9cf56550fe86632a51aa2d1b5a73ee9802cc08bd277a85e0b0359b8d17d8ff79"
     },
     {
       "path": ".github/workflows/artifact-runtime.yml",
@@ -34,27 +34,27 @@
     },
     {
       "path": ".github/workflows/ci-browser-acceptance.yml",
-      "sha256": "dedd2f19ac8322730467edd868c427d5c447b29b8d0ca1070e6a7756deca880b"
+      "sha256": "456935898465ea4a1a98aad3929896a15a5b4dd36c392b6b914cc9944709adbd"
     },
     {
       "path": ".github/workflows/ci-e2e-shards.yml",
-      "sha256": "48aa3eb2babc719ad9723fb8d96c9beaeb54cb001681c2145f62eef8142fbfea"
+      "sha256": "5ad1818a166b0a547f695b12c1b7c3e9e41fb158e53550372ad53555eb491df2"
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "8286a2beb703fed7b36c331a1d8bb54b5dac6f85dc4b29651af4f56842d90450"
+      "sha256": "3572f6d3f4cf61ce59570de55e990ca62d38bf1cf27d927396aa517db3f048a4"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
-      "sha256": "79e62308e7addd3147835abe9a6c5c874ac7e6fe4dac5933c09e9ebbd94b35fa"
+      "sha256": "7cf343998d6f88e1aa97129adc54c7a16203aecc2a615a1a7c14dae948cc1268"
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "f22047244443d9d3685b0652b912cd26f7181d220e56b9e8123952a9e3ed0ddb"
+      "sha256": "d3a29ba592f94da3b7f2ae1bc3003d2177a5daba7244f3fa7e428d57ea9cff99"
     },
     {
       "path": ".github/workflows/compute-release.yml",
-      "sha256": "327be8b115bf15a8928526ca044ed9a60b51806568741e6c4ba1344a426650cd"
+      "sha256": "b103537b899f7ad71406acd9aec66bd92bb5f82af67872b9e3752a3373cd7463"
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
@@ -66,7 +66,7 @@
     },
     {
       "path": ".github/workflows/local-startup.yml",
-      "sha256": "6116a294acb71bdffef3a3c60beebe300f7bce526f2f5f5512673b57e456cdf2"
+      "sha256": "1c8f519eb50c28383ea7c441995e956f44b51b04648676b81dc3fa8c558b81a7"
     },
     {
       "path": ".github/workflows/main-approval-superseded.yml",
@@ -94,7 +94,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "b62ba31ef7e5e6a2e3b12ed3bcc9637c6c6b1e2b15ba5af554b0c303d5f85ccb"
+      "sha256": "ecb92066e70b04337d5c9f6fed14de2d4fdbc0012d3a11a23eed4fbe44b0bbf8"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -204,11 +204,11 @@
   "actions": [
     {
       "path": ".github/actions/docker-build-retry/action.yml",
-      "sha256": "e64d9b8e71e655f301023088ab1d46329c894f476ba9ce8cf8274f963e539fe9"
+      "sha256": "02305616a377277af507215b08212bbfdeba9a454887fd585d084067a51601bc"
     },
     {
       "path": ".github/actions/playwright-browsers/action.yml",
-      "sha256": "c0b2c176f2afc8fa1848903c735c504937d3f432bd3b6da6099b45cf0c7be33a"
+      "sha256": "d62e0daff3104b2e98508bf43079cd36400c5390b3fb933b16748d8f8ba4e042"
     },
     {
       "path": ".github/actions/public-oci-login/action.yml",
@@ -220,7 +220,7 @@
     },
     {
       "path": ".github/actions/test-tools/action.yml",
-      "sha256": "a730ac2be22fbf0075ed1e2f8827bff9f6889cb91360a0a92f36c4768fd2e17b"
+      "sha256": "f2efbe1d8b86efaebb994107acdb49e659b5641cb0bed261d73217250ece2e3c"
     }
   ],
   "generatedLocalTargets": [
@@ -269,7 +269,7 @@
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "cua-macos",
       "step": "Check what the CUA worker build left",
-      "sha256": "8a3006816bba1bfa4930d9efaea89e0fdd12113b437bd91ba6935b3bdf18a410"
+      "sha256": "57cdbc69c87ab2e7666186599e692ab196250f480b18a6182019832f25d88e97"
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
