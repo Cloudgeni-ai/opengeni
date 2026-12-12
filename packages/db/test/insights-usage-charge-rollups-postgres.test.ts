@@ -60,7 +60,7 @@ beforeAll(async () => {
   );
   if (!acquired) throw new Error("PostgreSQL restricted-runtime fixture unavailable");
   shared = acquired;
-  // Every workspace here keeps the levels above its day rollups (1997), as
+  // Every workspace here keeps the levels above its day rollups (1998), as
   // a large one does; one test sets a production-like threshold on its own
   // connection.
   const [database] = await shared.admin<{ name: string }[]>`select current_database() as name`;
@@ -227,7 +227,7 @@ async function forgetChargeRollups(accountId: string) {
 }
 
 /**
- * The rows by which the levels above one workspace's day rollups (1997)
+ * The rows by which the levels above one workspace's day rollups (1998)
  * differ from its chats' folded amounts under each chat's recorded root
  * and set, after a full fold: the root rollups hold exactly the large
  * trees' (every root with at least 64 recorded chats is one, and a tree
@@ -334,7 +334,7 @@ async function levelDifference(accountId: string, workspaceId: string) {
 }
 
 /**
- * Empties one account's day rollups and the levels above them (1997); its
+ * Empties one account's day rollups and the levels above them (1998); its
  * large trees are built again at the next fold or backfill step.
  */
 async function forgetDayRollups(accountId: string) {
@@ -1518,7 +1518,7 @@ test("Spend's day rollups hold one row per day and kind of chat, whatever the nu
       (select count(*)::int from opengeni_private.insights_usage_dims
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as kinds`;
   // The sets: no chat (absent), the chats' own, and its visibility class
-  // (1997), which leaves out the owners of shared chats.
+  // (1998), which leaves out the owners of shared chats.
   expect(stored).toEqual({ days: 1, chats: 120, kinds: 3 });
   const usage = (await withSessionRlsActorContext({ subjectId }, () =>
     readInsightsUsage(client.db, {
@@ -1746,7 +1746,7 @@ test("a scope whose fold is blocked backs off and the other scopes still fold", 
 }, 300_000);
 
 // Grouping and filtering by root chat read the root ranks and root rollups
-// (1997), not one row per chat: changing their sums changes the read.
+// (1998), not one row per chat: changing their sums changes the read.
 test("Spend reads root chat groups from the root ranks and filters from the large trees' root rollups", async () => {
   const grant = await workspace();
   const { accountId, workspaceId, subjectId } = grant;
@@ -2477,7 +2477,7 @@ test("a root's tree moves per attribute set in one bounded fold and reads exactl
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 
-/** A scope's day level state (1997): readiness, levels and their rows. */
+/** A scope's day level state (1998): readiness, levels and their rows. */
 async function levelState(accountId: string, workspaceId: string) {
   const [row] = await shared.admin<
     {
@@ -2508,7 +2508,7 @@ async function levelState(accountId: string, workspaceId: string) {
 }
 
 /**
- * How Spend's current reader takes a workspace's day buckets (1997): 0 per
+ * How Spend's current reader takes a workspace's day buckets (1998): 0 per
  * chat, 1 from the day rollups, 2 from the levels.
  */
 async function dayReader(accountId: string, workspaceId: string): Promise<number> {
@@ -2522,7 +2522,7 @@ async function dayReader(accountId: string, workspaceId: string): Promise<number
 
 // Most workspaces are small: their day rollups read in well under a second,
 // and the levels above them would cost more than their ledger. So a small
-// workspace keeps none (1997): Spend reads its day rollups as 1977 does,
+// workspace keeps none (1998): Spend reads its day rollups as 1977 does,
 // and by root chat per chat, exactly. One that grows large gets the levels
 // at its next fold that adds calls and stays ready: while its levels alone
 // are backfilled it reads its day rollups (and by root chat per chat), not
@@ -2668,8 +2668,8 @@ test("a small workspace keeps no levels and reads exactly; once large it gets th
   }
 }, 600_000);
 
-// 1997 empties the day rollups and every scope is backfilled again. A
-// previous release's fold that was already running when 1997 committed
+// 1998 empties the day rollups and every scope is backfilled again. A
+// previous release's fold that was already running when 1998 committed
 // carries on with 1977's bodies, which write the day rollups alone. The
 // backfill compares each level with its own rows, so the levels still end
 // exact.
@@ -2686,7 +2686,7 @@ test("a backfill makes whole the levels a previous release's fold did not write"
   }
   await maintain();
   await expectRollupsExact(accountId, [workspaceId]);
-  // As 1997 leaves a scope: not ready, backfilled again from the start.
+  // As 1998 leaves a scope: not ready, backfilled again from the start.
   await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
     set ready = false, backfilled_from = null
     where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
@@ -3030,7 +3030,7 @@ test("a level threshold that is not a whole number falls back to the default", a
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 
-// Right after 1997 empties the chat sets, every scope backfills into tables
+// Right after 1998 empties the chat sets, every scope backfills into tables
 // whose statistics predate its rows, so the planner may take the chat sets'
 // root or workspace index for a lookup by chat. A backfill step looks its
 // chats' sets up in one statement, so what it reads of the chat sets grows
@@ -3052,7 +3052,7 @@ test("a backfill step reads the chat sets once whatever their statistics", async
   const fillers = 20_000;
   await shared.admin.unsafe(`alter table ${table} set (autovacuum_enabled = false)`);
   try {
-    // As 1997 leaves a scope, with statistics taken before its chat sets.
+    // As 1998 leaves a scope, with statistics taken before its chat sets.
     await forgetDayRollups(accountId);
     await shared.admin`delete from opengeni_private.insights_usage_chat_dims
       where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
