@@ -351,21 +351,37 @@ jobs:
       - name: Build the agent binary
         run: cargo build --release -p opengeni-agent
 
-      - name: Install minisign (Unix)
-        if: runner.os != 'Windows'
+      - name: Install minisign (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
+      - name: Install minisign (macOS)
+        if: runner.os == 'macOS'
         shell: bash
+        # Homebrew's minisign came with the runner image (0.12 on older macos-26
+        # images, 2.0.0 from 20261207), so the tool under test changed from run
+        # to run. Pin the upstream release by SHA-256; this archive also verifies
+        # against the minisign author's release key.
         run: |
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            brew install minisign
-          else
-            sudo apt-get update && sudo apt-get install -y minisign
-          fi
+          set -euo pipefail
+          ver=2.0.1
+          sha=ee31659a00637be255009ebfe056a3cd99d7fce08bc4e48dfdabf7e89c95aea6
+          zip="$RUNNER_TEMP/minisign-$ver-macos.zip"
+          dest="$RUNNER_TEMP/minisign-$ver"
+          curl -fsSL --retry 5 --retry-all-errors -o "$zip" \
+            "https://github.com/jedisct1/minisign/releases/download/$ver/minisign-$ver-macos.zip"
+          echo "$sha  $zip" | shasum -a 256 -c -
+          mkdir -p "$dest"
+          unzip -q -o "$zip" minisign -d "$dest"
+          chmod 0755 "$dest/minisign"
+          echo "$dest" >> "$GITHUB_PATH"
+          "$dest/minisign" -v
 
       - name: Install minisign (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         # choco's minisign is 0.8, which predates the `-W` (no-password keygen) flag
-        # the smoke script uses. Download a current release (matches brew/apt on Unix).
+        # the smoke script uses. Download a pinned upstream release, like macOS.
         run: |
           $ver = "0.12"
           $url = "https://github.com/jedisct1/minisign/releases/download/$ver/minisign-$ver-win64.zip"
