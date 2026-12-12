@@ -54,8 +54,12 @@ struct RenewTimes {
     /// The first renewal, after the command starts.
     first: Duration,
     /// The shortest wait between renewals, and the wait after one that
-    /// failed for a passing reason (the gateway was unreachable or busy).
+    /// failed or was refused (the gateway was unreachable, busy or briefly
+    /// unable to check the pass).
     min: Duration,
+    /// The longest the pass a command starts with lasts: a refused renewal
+    /// is tried again until then.
+    lifetime: Duration,
 }
 
 impl RenewTimes {
@@ -63,6 +67,7 @@ impl RenewTimes {
     const DEFAULT: Self = Self {
         first: Duration::from_secs(60),
         min: Duration::from_secs(15),
+        lifetime: Duration::from_secs(300),
     };
 }
 
@@ -201,15 +206,50 @@ struct ProxyState {
 /// The proxy's open connections, so teardown can end the ones still in use.
 #[derive(Default)]
 struct Connections {
-    open: Mutex<HashMap<u64, UnixStream>>,
+    open: Mutex<HashMap<u64, Connection>>,
     next: AtomicU64,
+}
+
+/// One of `gh`'s connections, shared by its reader, its writer and the list
+/// teardown uses. The socket is never duplicated: on Windows a duplicate can
+/// be inheritable, so a process another command starts could keep it.
+#[derive(Clone)]
+struct Connection(Arc<UnixStream>);
+
+impl Connection {
+    fn new(stream: UnixStream) -> Self {
+        Self(Arc::new(stream))
+    }
+}
+
+impl std::ops::Deref for Connection {
+    type Target = UnixStream;
+
+    fn deref(&self) -> &UnixStream {
+        &self.0
+    }
+}
+
+impl Read for Connection {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buffer)
+    }
+}
+
+impl Write for Connection {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
 }
 
 impl Connections {
     /// Registers a connection; `None` (and the connection shut) once the proxy
     /// has stopped.
-    fn track(&self, stream: &UnixStream, stop: &AtomicBool) -> Option<u64> {
-        let clone = duplicate(stream).ok()?;
+    fn track(&self, stream: &Connection, stop: &AtomicBool) -> Option<u64> {
         let mut open = self
             .open
             .lock()
@@ -217,11 +257,11 @@ impl Connections {
         // Teardown sets `stop` before it takes the lock, so a connection
         // registered after it drained the map sees the flag here.
         if stop.load(Ordering::SeqCst) {
-            let _ = clone.shutdown(std::net::Shutdown::Both);
+            let _ = stream.shutdown(std::net::Shutdown::Both);
             return None;
         }
         let id = self.next.fetch_add(1, Ordering::SeqCst);
-        open.insert(id, clone);
+        open.insert(id, stream.clone());
         Some(id)
     }
 
@@ -463,9 +503,10 @@ pub(crate) fn prepare(
         },
         Err(error) => {
             tracing::warn!(%error, "the GitHub gateway proxy is not used; gh fails for this command");
-            // A configuration directory that does not exist and only the
-            // placeholder token: gh fails rather than using the machine's own
-            // login.
+            // A configuration directory that does not exist and the
+            // placeholder in `GH_TOKEN`, which gh (since 1.3) prefers to
+            // `GITHUB_TOKEN`: gh fails rather than using the machine's own
+            // login. `GITHUB_TOKEN` stays for the command's other programs.
             let missing = std::env::temp_dir().join(format!("ogh-unavailable-{}", short_id()));
             GatewayEnvironment {
                 set: [
@@ -475,7 +516,7 @@ pub(crate) fn prepare(
                 .into_iter()
                 .chain(quiet)
                 .collect(),
-                remove: vec!["GH_HOST", "GITHUB_TOKEN"],
+                remove: vec!["GH_HOST"],
                 guard: None,
             }
         }
@@ -1169,12 +1210,17 @@ enum Renewal {
     /// The gateway could not be reached or was busy: try again soon.
     Retry,
     /// The gateway refused (the pass expired, the chat turn ended, Your
-    /// GitHub was disconnected) or doesn't renew passes (an older Opengeni):
-    /// the command keeps its pass until that expires.
+    /// GitHub was disconnected, or it couldn't check the pass just then):
+    /// tried again while the current pass lasts.
     Refused,
+    /// The gateway doesn't renew passes (an older Opengeni) or gave an answer
+    /// this proxy doesn't understand: the command keeps its pass until that
+    /// expires.
+    Gone,
 }
 
-/// Renews the command's pass until the command ends or the gateway refuses.
+/// Renews the command's pass until the command ends, the gateway doesn't
+/// renew passes, or the current pass expired with every renewal refused.
 async fn keep_pass_current(
     state: Arc<ProxyState>,
     base: String,
@@ -1183,13 +1229,19 @@ async fn keep_pass_current(
 ) {
     let mut stopped = state.stopped.clone();
     let renewals = async {
+        // The pass in use lasts until at most this.
+        let mut expires = tokio::time::Instant::now() + renew.lifetime;
         let mut wait = renew.first;
         loop {
             tokio::time::sleep(wait).await;
             wait = match renew_pass(&state, &base, &pass).await {
-                Renewal::Renewed(lasts) => lasts.saturating_sub(RENEW_LEAD).max(renew.min),
+                Renewal::Renewed(lasts) => {
+                    expires = tokio::time::Instant::now() + lasts;
+                    lasts.saturating_sub(RENEW_LEAD).max(renew.min)
+                }
                 Renewal::Retry => renew.min,
-                Renewal::Refused => return,
+                Renewal::Refused if tokio::time::Instant::now() + renew.min < expires => renew.min,
+                Renewal::Refused | Renewal::Gone => return,
             };
         }
     };
@@ -1237,6 +1289,9 @@ async fn renew_pass(state: &ProxyState, base: &str, pass: &Mutex<String>) -> Ren
     let Ok(Some((status, body))) = tokio::time::timeout(RENEW_TIMEOUT, request).await else {
         return Renewal::Retry;
     };
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Renewal::Gone;
+    }
     if status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Renewal::Refused;
     }
@@ -1251,7 +1306,7 @@ async fn renew_pass(state: &ProxyState, base: &str, pass: &Mutex<String>) -> Ren
             Renewal::Renewed(Duration::from_secs(renewed.expires_in))
         }
         // Not an answer this proxy understands: keep the pass it has.
-        _ => Renewal::Refused,
+        _ => Renewal::Gone,
     }
 }
 
@@ -1310,18 +1365,6 @@ fn bind_listener(path: &Path) -> io::Result<UnixListener> {
     #[cfg(windows)]
     {
         opengeni_agent_windows_ffi::private_socket::bind_unix_listener(path)
-    }
-}
-
-/// Another handle to one of `gh`'s connections, never inherited either.
-fn duplicate(stream: &UnixStream) -> io::Result<UnixStream> {
-    #[cfg(unix)]
-    {
-        stream.try_clone()
-    }
-    #[cfg(windows)]
-    {
-        opengeni_agent_windows_ffi::private_socket::duplicate_unix_stream(stream)
     }
 }
 
@@ -1479,6 +1522,7 @@ fn read_head(reader: &mut impl BufRead) -> io::Result<Option<RequestHead>> {
 /// Serves one request per connection: every response says `connection:
 /// close`, so `gh` opens a new connection for its next request.
 fn serve(stream: UnixStream, state: &ProxyState) -> io::Result<()> {
+    let stream = Connection::new(stream);
     let Some(id) = state.connections.track(&stream, &state.stop) else {
         return Ok(());
     };
@@ -1487,12 +1531,12 @@ fn serve(stream: UnixStream, state: &ProxyState) -> io::Result<()> {
     result
 }
 
-fn serve_request(stream: UnixStream, state: &ProxyState) -> io::Result<()> {
+fn serve_request(stream: Connection, state: &ProxyState) -> io::Result<()> {
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
-    let mut writer = duplicate(&stream)?;
+    let mut writer = stream.clone();
     let mut reader = BufReader::new(stream);
-    // Every answer ends with an explicit close: on Windows, dropping a
-    // socket that has duplicates does not always end the connection.
+    // Every answer ends with an explicit close: the body reader can still
+    // hold the connection after the answer is sent.
     let result = match read_head(&mut reader) {
         Ok(Some(head)) => forward(head, reader, &mut writer, state),
         Ok(None) => Ok(()),
@@ -1569,8 +1613,8 @@ fn is_dropped(name: &str) -> bool {
 #[allow(clippy::needless_pass_by_value)] // the request body reader moves into the upstream body
 fn forward(
     head: RequestHead,
-    reader: BufReader<UnixStream>,
-    writer: &mut UnixStream,
+    reader: BufReader<Connection>,
+    writer: &mut Connection,
     state: &ProxyState,
 ) -> io::Result<()> {
     if !head.target.starts_with('/') {
@@ -1766,7 +1810,7 @@ impl http_body::Body for RequestBody {
 /// A gateway 401: when it is the gateway's refusal of the pass, tells gh to
 /// run the command again; otherwise passes the answer on as it came.
 fn answer_unauthorized(
-    writer: &mut UnixStream,
+    writer: &mut Connection,
     mut response: reqwest::Response,
     state: &ProxyState,
 ) -> io::Result<()> {
@@ -1855,7 +1899,7 @@ fn upstream_headers(
 /// connection end early (as it does for a sized body) and reports an error
 /// instead of keeping a truncated body.
 fn write_response(
-    writer: &mut UnixStream,
+    writer: &mut Connection,
     mut response: reqwest::Response,
     head_request: bool,
     state: &ProxyState,
@@ -2176,11 +2220,13 @@ mod tests {
     const RENEW_LATER: RenewTimes = RenewTimes {
         first: Duration::from_secs(3600),
         min: Duration::from_secs(3600),
+        lifetime: Duration::from_secs(3600),
     };
-    /// Renewals every so often.
+    /// Renewals every so often, of a pass that starts out lasting a second.
     const RENEW_SOON: RenewTimes = RenewTimes {
         first: Duration::from_millis(150),
         min: Duration::from_millis(150),
+        lifetime: Duration::from_millis(1000),
     };
 
     fn started(upstream: Upstream) -> GitHubGatewayGuard {
@@ -2228,6 +2274,7 @@ mod tests {
     /// `pass-2` and so on, with passes lasting `expires_in` seconds; and
     /// answers anything else with [`OK_RESPONSE`].
     fn renewing_gateway(expires_in: u64) -> (String, mpsc::Receiver<Seen>) {
+        let renewing = renewing_answer(expires_in);
         upstream_answering(move |seen| {
             if !seen
                 .request_line()
@@ -2235,6 +2282,14 @@ mod tests {
             {
                 return OK_RESPONSE.to_vec();
             }
+            renewing(seen)
+        })
+    }
+
+    /// The fake gateway's answer to a renewal: `pass-N` becomes `pass-N+1`,
+    /// lasting `expires_in` seconds; any other pass is refused.
+    fn renewing_answer(expires_in: u64) -> impl Fn(&Seen) -> Vec<u8> + Send + Sync + 'static {
+        move |seen| {
             let current = seen.header("authorization").unwrap_or_default();
             let Some(number) = current
                 .strip_prefix("Bearer pass-")
@@ -2251,7 +2306,7 @@ mod tests {
                 body.len()
             )
             .into_bytes()
-        })
+        }
     }
 
     /// The next upstream request that isn't a renewal.
@@ -2326,20 +2381,23 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_renewal_stops_renewing_and_keeps_the_pass() {
+    fn a_refused_renewal_is_retried_until_the_pass_expires_and_the_pass_kept() {
         // The fake refuses a pass it can't number, as the gateway refuses an
-        // expired pass or one whose chat turn ended; an older Opengeni
-        // without the route answers 404 the same way.
+        // expired pass or one whose chat turn ended.
         let (address, seen) = renewing_gateway(1);
         let guard = started_renewing(proxy_gateway(&address, "pass-0", "pass-x"));
-        let request = seen
-            .recv_timeout(Duration::from_secs(10))
-            .expect("a renewal");
-        assert_eq!(
-            request.header("authorization").as_deref(),
-            Some("Bearer pass-x")
-        );
-        std::thread::sleep(RENEW_SOON.min * 4);
+        let mut refused = 0;
+        while let Ok(request) = seen.recv_timeout(RENEW_SOON.min * 4) {
+            assert_eq!(
+                request.header("authorization").as_deref(),
+                Some("Bearer pass-x")
+            );
+            refused += 1;
+        }
+        // Tried again while the pass could still be current, then never.
+        assert!(refused >= 2, "{refused} renewals");
+        assert!(refused <= 6, "{refused} renewals");
+        std::thread::sleep(RENEW_SOON.min * 2);
         assert!(seen.try_recv().is_err(), "renewed again after a refusal");
         send(
             &guard,
@@ -2348,6 +2406,72 @@ mod tests {
         assert_eq!(
             next_gh_request(&seen).header("authorization").as_deref(),
             Some("Bearer pass-x")
+        );
+    }
+
+    /// A gateway that answers the first renewals with `statuses`, then
+    /// renews `pass-0` to `pass-1` and so on (passes lasting a second).
+    fn gateway_failing_first(statuses: &'static [u16]) -> (String, mpsc::Receiver<Seen>) {
+        let renewals = AtomicUsize::new(0);
+        let renewing = renewing_answer(1);
+        upstream_answering(move |seen| {
+            if !seen.request_line().contains(RENEWAL_ROUTE) {
+                return OK_RESPONSE.to_vec();
+            }
+            match statuses.get(renewals.fetch_add(1, Ordering::SeqCst)) {
+                Some(status) => {
+                    format!("HTTP/1.1 {status} Nope\r\ncontent-length: 2\r\n\r\n{{}}").into_bytes()
+                }
+                None => renewing(seen),
+            }
+        })
+    }
+
+    #[test]
+    fn a_renewal_that_fails_for_a_while_is_retried_until_it_succeeds() {
+        // A gateway error, a busy gateway and a refusal while it couldn't
+        // check the pass don't end renewal: the next one succeeds.
+        for statuses in [&[503u16, 502][..], &[429], &[401, 403]] {
+            let (address, seen) = gateway_failing_first(statuses);
+            let guard = started_renewing(proxy_gateway(&address, "command-pass", "pass-0"));
+            let mut renewals = Vec::new();
+            while renewals.len() < statuses.len() + 2 {
+                let request = seen
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("a renewal");
+                renewals.push(request.header("authorization").expect("bearer"));
+            }
+            // The failed ones offered the same pass; then it was renewed.
+            let failed = vec!["Bearer pass-0".to_string(); statuses.len() + 1];
+            assert_eq!(renewals[..=statuses.len()], failed[..], "{statuses:?}");
+            assert_eq!(
+                renewals[statuses.len() + 1],
+                "Bearer pass-1",
+                "{statuses:?}"
+            );
+            drop(guard);
+        }
+    }
+
+    #[test]
+    fn a_gateway_without_renewal_is_asked_once() {
+        // An older Opengeni has no renewal route: the proxy keeps the pass
+        // it has and never asks again.
+        let (address, seen) = gateway_failing_first(&[404]);
+        let guard = started_renewing(proxy_gateway(&address, "command-pass", "pass-0"));
+        let request = seen
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a renewal");
+        assert!(request.request_line().contains(RENEWAL_ROUTE));
+        std::thread::sleep(RENEW_SOON.min * 4);
+        assert!(seen.try_recv().is_err(), "asked again after a 404");
+        send(
+            &guard,
+            b"GET /user HTTP/1.1\r\nHost: api.github.com\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(
+            next_gh_request(&seen).header("authorization").as_deref(),
+            Some("Bearer pass-0")
         );
     }
 
@@ -2635,8 +2759,9 @@ mod tests {
         }
         drop(guard);
 
-        // The listener, the connections it accepts and their duplicates are
-        // never inherited by a process another command starts.
+        // The listener and the connections it accepts are never inherited by
+        // a process another command starts (connections are shared, never
+        // duplicated).
         let dir = tempfile::tempdir().expect("dir");
         let path = dir.path().join(SOCKET_NAME);
         let listener = bind_listener(&path).expect("listener");
@@ -2644,8 +2769,9 @@ mod tests {
         let _client = UnixStream::connect(&path).expect("connect");
         let (accepted, _) = listener.accept().expect("accept");
         assert!(!socket_is_inheritable(&accepted).expect("accepted flags"));
-        let copy = duplicate(&accepted).expect("duplicate");
-        assert!(!socket_is_inheritable(&copy).expect("duplicate flags"));
+        let connection = Connection::new(accepted);
+        let writer = connection.clone();
+        assert!(!socket_is_inheritable(&*writer).expect("connection flags"));
     }
 
     #[test]
@@ -2825,7 +2951,8 @@ mod tests {
             let token = set(&gateway, "GH_TOKEN").expect("token");
             assert!(token.to_string_lossy().starts_with("opengeni-gateway-"));
             assert!(!Path::new(&set(&gateway, "GH_CONFIG_DIR").expect("dir")).exists());
-            assert!(gateway.remove.contains(&"GITHUB_TOKEN"));
+            // gh prefers the placeholder; other programs keep GITHUB_TOKEN.
+            assert_eq!(gateway.remove, ["GH_HOST"]);
         }
 
         let current = fake_gh("gh version 2.40.1 (2023-12-13)");
@@ -3456,5 +3583,36 @@ mod tests {
             std::fs::read_to_string(guard.directory().join("config.yml")).expect("config"),
             config
         );
+    }
+
+    /// When the proxy isn't used, the real `gh` sends only the placeholder,
+    /// though the command's other programs keep its `GITHUB_TOKEN`.
+    #[cfg(unix)]
+    #[test]
+    fn the_real_gh_prefers_the_fail_closed_placeholder_to_the_command_s_github_token() {
+        let Some(gh) = real_gh() else {
+            eprintln!("gh is not installed; skipped");
+            return;
+        };
+        let old = fake_gh("gh version 1.11.0 (2021-05-01)");
+        let env = HashMap::from([
+            ("PASS".to_string(), "secret".to_string()),
+            ("PATH".to_string(), old.path().display().to_string()),
+            ("GITHUB_TOKEN".to_string(), "machine-token".to_string()),
+        ]);
+        let gateway = prepare(&gateway_request(), &env, None, Path::new("/"));
+        assert!(gateway.guard.is_none());
+        let mut command = std::process::Command::new(&gh);
+        command
+            .args(["auth", "token"])
+            .env_clear()
+            .env("GITHUB_TOKEN", "machine-token");
+        for (name, value) in &gateway.set {
+            command.env(name, value);
+        }
+        let output = command.output().expect("run gh");
+        let token = String::from_utf8_lossy(&output.stdout);
+        assert!(token.trim().starts_with("opengeni-gateway-"), "{token}");
+        assert!(!token.contains("machine-token"));
     }
 }

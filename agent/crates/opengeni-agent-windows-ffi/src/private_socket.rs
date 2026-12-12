@@ -5,16 +5,18 @@
 //! so a process another command starts in between (Rust starts every child
 //! with handle inheritance on) could keep a copy of the proxy's socket. These
 //! sockets are created non-inheritable instead. Sockets the listener accepts
-//! take that from it, as Rust's own `TcpListener` relies on.
+//! take that from it, as Rust's own `TcpListener` relies on. They are never
+//! duplicated: a duplicate made through `WSADuplicateSocketW` can be
+//! inheritable.
 
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;
-use std::os::windows::io::{AsRawSocket, AsSocket as _, FromRawSocket as _, IntoRawSocket as _};
+use std::os::windows::io::{AsRawSocket, FromRawSocket as _};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
-use uds_windows::{UnixListener, UnixStream};
+use uds_windows::UnixListener;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetHandleInformation, LocalFree, HANDLE, HANDLE_FLAG_INHERIT,
 };
@@ -75,7 +77,7 @@ pub fn bind_unix_listener(path: &Path) -> io::Result<UnixListener> {
         ));
     }
     for (to, from) in address.sun_path.iter_mut().zip(bytes) {
-        *to = i8::from_ne_bytes([*from]);
+        *to = std::ffi::c_char::from_ne_bytes([*from]);
     }
     let length = i32::try_from(std::mem::offset_of!(SOCKADDR_UN, sun_path) + bytes.len() + 1)
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -107,17 +109,6 @@ pub fn bind_unix_listener(path: &Path) -> io::Result<UnixListener> {
     }
     // SAFETY: the listener takes sole ownership of the socket.
     Ok(unsafe { UnixListener::from_raw_socket(socket as _) })
-}
-
-/// Another handle to `stream`, never inheritable.
-///
-/// # Errors
-/// The socket could not be duplicated.
-pub fn duplicate_unix_stream(stream: &UnixStream) -> io::Result<UnixStream> {
-    // Rust duplicates a socket with `WSA_FLAG_NO_HANDLE_INHERIT`.
-    let owned = stream.as_socket().try_clone_to_owned()?;
-    // SAFETY: the stream takes sole ownership of the new socket.
-    Ok(unsafe { UnixStream::from_raw_socket(owned.into_raw_socket()) })
 }
 
 /// Whether a socket handle would be inherited by a process started with

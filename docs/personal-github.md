@@ -722,7 +722,8 @@ agent:
   directory is owned by the agent's account with a protected access list
   that grants only that account (nothing inherited from the temporary
   directory), and the socket and its connections are created
-  non-inheritable, so a process another command starts never holds a copy.
+  non-inheritable and never duplicated (a duplicate can be inheritable), so
+  a process another command starts never holds a copy.
   The agent advertises the capability only where a
   Unix socket binds (Windows 10 1803 and later, macOS, Linux); `gh`'s
   `http_unix_socket` works on all three;
@@ -790,13 +791,17 @@ repository detached, no public origin), the proxy answers every GitHub
 request with the same reason and link as Git. A chat with repositories from
 more than one Your GitHub account can't pick one for `gh`, so `gh` fails with
 that reason; if the proxy cannot start, `gh` gets a configuration directory
-that does not exist and a placeholder token, and fails. So does `gh` in a
+that does not exist and a placeholder `GH_TOKEN`, and fails. So does `gh` in a
 chat whose machine's agent was replaced, during the session, by one without
 the capability: the workspace layout already says `gh` acts as the person
 there. And so does `gh` in a `run_on` command carrying the person's
 identity to a machine whose agent lacks the capability: nothing told the
 agent `gh` uses that machine's login, so the command runs with `gh` blocked
-and its result's `githubNote` says to update the machine's connector.
+(`GH_TOKEN` and `GH_CONFIG_DIR` replaced) and its result's `githubNote` says
+so and to update the machine's connector. Each of these fail-closed
+environments keeps the command's `GITHUB_TOKEN` for its other programs: `gh`
+prefers `GH_TOKEN` (since 1.3, from 2020), so only a `gh` older than that
+could still use it.
 
 The proxy has its own pass: the same claims and five-minute lifetime as the
 command's Git pass, sent to the agent beside the command
@@ -809,9 +814,13 @@ gateway renews only a proxy's pass, never a command's (which a process in the
 command could copy, so that one still expires after five minutes), and only
 while it is valid, for an attempt and Your GitHub connection that are still
 current, with the same claims and a new nonce. The renewed pass stays in the
-proxy's memory. Renewal therefore ends with the chat turn that started the
-command: a later request is refused, and `gh` gets a message to run the `gh`
-command again. Other refusals reach `gh` unchanged. Without a pass of its own
+proxy's memory. A refused renewal (the gateway couldn't check the pass just
+then, or the person must reconnect) is tried again every 15 seconds while
+the current pass lasts; an unreachable or busy gateway is retried the same
+way; a gateway without the route (404) is not asked again. Renewal therefore
+ends with the chat turn that started the command: a later request is
+refused, and `gh` gets a message to run the `gh` command again. Other
+refusals reach `gh` unchanged. Without a pass of its own
 (an older Opengeni server), the proxy uses the command's pass, which lasts its
 five minutes, as before.
 

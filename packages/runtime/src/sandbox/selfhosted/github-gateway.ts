@@ -32,12 +32,13 @@ const FALLBACK_UNAVAILABLE_MESSAGE =
  * For a session that told the agent gh acts as the person, when the runner
  * that takes the command no longer offers the proxy (an older agent replaced
  * it): gh finds no configuration and only a token GitHub refuses, so it fails
- * instead of using the machine's own login.
+ * instead of using the machine's own login. `GH_TOKEN` takes precedence over
+ * `GITHUB_TOKEN` in gh (since 1.3), so the command's other programs keep
+ * their `GITHUB_TOKEN`.
  */
 export const GH_WITHOUT_PROXY_ENVIRONMENT: Readonly<Record<string, string>> = {
   GH_CONFIG_DIR: "/nonexistent/opengeni-gh-unavailable",
   GH_TOKEN: "opengeni-gateway",
-  GITHUB_TOKEN: "",
   GH_HOST: "",
 };
 

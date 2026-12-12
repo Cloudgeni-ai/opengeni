@@ -1118,7 +1118,7 @@ export type RunOnResult = {
 
 /** Why gh failed in a `run_on` command with Your GitHub on an older connector. */
 export const GH_BLOCKED_ON_OLDER_CONNECTOR =
-  "gh is blocked in this command (GH_TOKEN and GITHUB_TOKEN are replaced): this machine's Opengeni connector is too old for gh to act as the person through Your GitHub. Update the connector there to use gh.";
+  "gh is blocked in this command (GH_TOKEN and GH_CONFIG_DIR are replaced): this machine's Opengeni connector is too old for gh to act as the person through Your GitHub. Update the connector there to use gh.";
 
 export type RunOnSelfhostedMachine = {
   /** Session-owned commands may yield into the existing durable ledger.

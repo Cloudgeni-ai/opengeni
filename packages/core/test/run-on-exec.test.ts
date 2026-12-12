@@ -439,7 +439,6 @@ describe("run_on Connected Machine exec receipts", () => {
       OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass",
       GH_CONFIG_DIR: "/nonexistent/opengeni-gh-unavailable",
       GH_TOKEN: "opengeni-gateway",
-      GITHUB_TOKEN: "",
       GH_HOST: "",
     };
 
