@@ -3954,8 +3954,8 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     await page.goto(webBaseUrl);
     const workspaceId = await workspaceFromPage(page, null);
     const agent = await page.evaluate(
-      async ({ api, ws }) => {
-        const response = await fetch(`${api}/v1/workspaces/${ws}/agents`, {
+      async ({ apiUrl, ws }) => {
+        const response = await fetch(`${apiUrl}/v1/workspaces/${ws}/agents`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ name: "Release manager" }),
@@ -3963,14 +3963,14 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         if (!response.ok) throw new Error(`agent create failed: ${response.status}`);
         return (await response.json()) as { id?: string; agent?: { id: string } };
       },
-      { api: apiBaseUrl, ws: workspaceId },
+      { apiUrl: apiBaseUrl, ws: workspaceId },
     );
     const target = await createSessionThroughApi(
       page,
       apiBaseUrl,
       workspaceId,
       `Subscription agent chat ${"long title ".repeat(8)}`.slice(0, 120),
-      { agentId: agent.id ?? agent.agent!.id } as never,
+      { agentId: agent.id ?? agent.agent!.id },
     );
     // The harness catalog lists no subscription models: move the chat to a
     // ChatGPT subscription model in place.
@@ -3996,9 +3996,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
         await expectTouchTarget(control as ReturnType<Page["getByRole"]>);
         const own = await control.evaluate((element) => {
-          const box = element.getBoundingClientRect();
-          const y = box.top + box.height / 2;
-          return [box.left + 2, box.left + box.width / 2, box.right - 2].every((x) => {
+          const rect = element.getBoundingClientRect();
+          const y = rect.top + rect.height / 2;
+          return [rect.left + 2, rect.left + rect.width / 2, rect.right - 2].every((x) => {
             const hit = document.elementFromPoint(x, y);
             return hit !== null && element.contains(hit);
           });
@@ -4692,6 +4692,7 @@ async function createSessionThroughApi(
   initialMessage: string,
   options: {
     channelId?: string;
+    agentId?: string;
     goal?: {
       text: string;
       successCriteria?: string;
