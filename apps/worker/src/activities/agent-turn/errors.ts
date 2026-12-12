@@ -21,6 +21,7 @@ import { heldSessionUsageReceiptsForTurn } from "./session-usage-custody";
 import {
   ActiveSessionHistoryLimitExceededError,
   ApprovalRunStateLimitExceededError,
+  DATABASE_AUTHENTICATION_FAILURE_SQLSTATE,
   nestedPostgresSqlState,
   databaseFailureCode,
   isRetryablePersistenceSqlState,
@@ -1066,8 +1067,10 @@ function retryableDatabaseFailureCode(
       return false;
     };
     // Inspect ALL trusted DB evidence before returning a permit. A permanent,
-    // auth or uncertain SQLSTATE vetoes every sibling regardless of traversal
-    // order; a deeper transport/reset cannot override it either.
+    // authorization (28000, 42501) or uncertain SQLSTATE vetoes every sibling
+    // regardless of traversal order; a deeper transport/reset cannot override
+    // it either. A login refused with 28P01 is a connection outage instead
+    // (isConnectionAuthenticationSqlState).
     for (const node of graph.keys()) {
       const record = node as Record<string, unknown>;
       if (node instanceof DrizzleQueryError || node instanceof DatabaseTransactionError) {
@@ -1139,15 +1142,34 @@ function isRunningTurnDatabaseTransportFailure(record: Record<string, unknown>):
 function isRunningTurnDatabaseConnectionSqlState(sqlState: string | null): boolean {
   return (
     sqlState !== null &&
-    (/^08[0-9A-Z]{3}$/.test(sqlState) || ["53300", "57P01", "57P02", "57P03"].includes(sqlState))
+    (/^08[0-9A-Z]{3}$/.test(sqlState) ||
+      ["53300", "57P01", "57P02", "57P03"].includes(sqlState) ||
+      isConnectionAuthenticationSqlState(sqlState))
   );
 }
 
 function isDatabaseConnectionSqlState(sqlState: string | null): boolean {
   return (
     sqlState !== null &&
-    (sqlState.startsWith("08") || ["53300", "57P01", "57P02", "57P03"].includes(sqlState))
+    (sqlState.startsWith("08") ||
+      ["53300", "57P01", "57P02", "57P03"].includes(sqlState) ||
+      isConnectionAuthenticationSqlState(sqlState))
   );
+}
+
+/**
+ * 28P01 (invalid_password) is a connection-establishment outage, not a
+ * rejection of the work: PostgreSQL raises it only while authenticating a NEW
+ * connection, before any statement ran on it, so nothing the failed operation
+ * asked for was applied. It happens while an app-role password rotates (the
+ * pool already tried every candidate it had), and clears once the new
+ * password reaches the worker, so the attempt retries with backoff instead of
+ * parking accepted work behind an explicit recheck or failing the turn.
+ * 28000 (invalid_authorization_specification: unknown role, no pg_hba entry)
+ * stays a rejection: it is configuration, not a transient state.
+ */
+function isConnectionAuthenticationSqlState(sqlState: string | null): boolean {
+  return sqlState === DATABASE_AUTHENTICATION_FAILURE_SQLSTATE;
 }
 
 function retryablePersistenceFailureCode(
@@ -1157,6 +1179,7 @@ function retryablePersistenceFailureCode(
     !(
       sqlState === null ||
       sqlState.startsWith("08") ||
+      isConnectionAuthenticationSqlState(sqlState) ||
       isRetryablePersistenceSqlState(sqlState) ||
       sqlState.startsWith("53") ||
       sqlState === "55P03" ||
