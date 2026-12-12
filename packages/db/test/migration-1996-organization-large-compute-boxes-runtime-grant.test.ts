@@ -5,7 +5,7 @@ import { migrate } from "../src/migrate";
 
 const signature = "opengeni_private.organization_large_compute_boxes_v1(uuid, uuid)";
 
-test("1994 grants the organization-wide large box count to every configured role without PUBLIC", async () => {
+test("1996 grants the organization-wide large box count to every configured role without PUBLIC", async () => {
   const owned = await acquireOwnerMigratedTestDatabase("organization-large-boxes-grant");
   if (!owned) {
     if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("PostgreSQL is required");
@@ -23,7 +23,7 @@ test("1994 grants the organization-wide large box count to every configured role
     }
     const source = await Bun.file(
       new URL(
-        "../drizzle/1994_organization_large_compute_boxes_runtime_grant.sql",
+        "../drizzle/1996_organization_large_compute_boxes_runtime_grant.sql",
         import.meta.url,
       ),
     ).text();
