@@ -7,6 +7,7 @@
 
 import type {
   RecordingAlignedWords,
+  RecordingAudioFile,
   RecordingDiarizer,
   RecordingDiarizerResult,
   RecordingDiarizerRun,
@@ -238,7 +239,7 @@ async function withAudioFile<T>(
  */
 async function runSpeakers(
   config: RecordingSpeakersConfig,
-  audio: RecordingTranscriptionAudio,
+  audio: RecordingTranscriptionAudio | RecordingAudioFile,
   args: string[],
   signal: AbortSignal | undefined,
   files: ReadonlyArray<{ flag: string; name: string; contents: string | Uint8Array }> = [],
@@ -254,9 +255,15 @@ async function runSpeakers(
     }
     const outputPath = output ? join(directory, output.name) : null;
     if (output && outputPath) args = [...args, `--${output.flag}`, outputPath];
-    // A file, not a pipe: MP4 audio keeps its index at the end.
-    const input = join(directory, `audio.${audio.fileName.split(".").pop() || "bin"}`);
-    await writeFile(input, audio.bytes);
+    // A file, not a pipe: MP4 audio keeps its index at the end. Audio
+    // already in a file is decoded from there.
+    let input: string;
+    if ("path" in audio) {
+      input = audio.path;
+    } else {
+      input = join(directory, `audio.${audio.fileName.split(".").pop() || "bin"}`);
+      await writeFile(input, audio.bytes);
+    }
     const decoder = Bun.spawn(decoderCommand(config, input), {
       stdin: "ignore",
       stdout: "pipe",

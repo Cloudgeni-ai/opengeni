@@ -25,6 +25,7 @@ import {
   type RecordingDiarizerRun,
   type RecordingDiarizer,
   type RecordingAlignedWords,
+  type RecordingAudioFile,
   type RecordingTranscribedWord,
   type RecordingTranscriptionAudio,
   type RecordingTranscriptionCredentials,
@@ -113,6 +114,7 @@ import {
   withRecordingTiming,
 } from "@opengeni/observability";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import {
   measureRecordingStage,
   RecordingUsage,
@@ -124,13 +126,18 @@ import {
   ARCHIVAL_AUDIO_FORMAT,
   detectRecordingSound,
   prepareRecordingTrackAudio,
+  prepareRecordingTrackAudioFile,
   preparedAudioFormat,
+  recordingAudioBytes,
   recordingAudioContainer,
+  recordingAudioDirectory,
   RecordingAudioError,
+  recordingAudioSha256,
   RECORDING_PIECE_BYTES_PER_SECOND,
   renderRecordingAudioPiece,
   SPEECH_PCM_FORMAT,
   transcodeRecordingAudio,
+  transcodeRecordingAudioFile,
   type RecordingPieceFormat,
 } from "./recording-audio";
 import { mapConcurrently } from "./concurrently";
@@ -469,7 +476,8 @@ export function recordingPieceRequestKey(input: {
 export async function transcribeTrack(input: {
   provider: RecordingTranscriptionProvider;
   spec: RecordingTranscriptionModelSpec;
-  audio: RecordingTranscriptionAudio & { extension: string };
+  /** The track, as a file for a long one: only its pieces are read into memory. */
+  audio: (RecordingTranscriptionAudio | RecordingAudioFile) & { extension: string };
   durationMilliseconds: number;
   ffmpegPath: string;
   credentials: RecordingTranscriptionCredentials | null;
@@ -532,9 +540,7 @@ export async function transcribeTrack(input: {
       words: [],
     };
   }
-  const audioSha256 = input.pieces
-    ? createHash("sha256").update(input.audio.bytes).digest("hex")
-    : "";
+  const audioSha256 = input.pieces ? await recordingAudioSha256(input.audio) : "";
   // Pieces are heard a few at once: a long meeting's pieces one after another
   // took as long as all their requests together.
   const parts = await mapConcurrently(pieces, MEETING_PIECE_CONCURRENCY, async (piece, index) => {
@@ -562,7 +568,11 @@ export async function transcribeTrack(input: {
     }
     const audio =
       whole && !format
-        ? input.audio
+        ? {
+            bytes: await recordingAudioBytes(input.audio),
+            mimeType: input.audio.mimeType,
+            fileName: input.audio.fileName,
+          }
         : await measureRecordingStage("convert", () =>
             renderRecordingAudioPiece({
               audio: input.audio,
@@ -1105,6 +1115,11 @@ export function createRecordingActivities(
      * its kept file once written; the attempt ends after them.
      */
     const keeping: Array<Promise<{ trackNumber: number; objectKey: string } | null>> = [];
+    /**
+     * The meeting tracks' speech PCM, in files rather than memory: an hour
+     * is 115 MB a track, and the worker reads only the pieces it sends.
+     */
+    const trackAudioFiles = recordingAudioDirectory();
     let finished: RecordingTranscriptOutcome | null = null;
     let retryCode = "unknown";
     // Set once the transcript is being charged and saved. From then on the
@@ -1172,6 +1187,7 @@ export function createRecordingActivities(
     } finally {
       clearTimeout(budgetTimer);
       clearInterval(leaseTimer);
+      await trackAudioFiles.remove();
       const timingOutcome =
         finished?.outcome === "skipped" ? "cancelled" : (finished?.outcome ?? "retry");
       endProcessing(timingOutcome);
@@ -1228,7 +1244,8 @@ export function createRecordingActivities(
     }
 
     /**
-     * A meeting track as speech PCM: from its uploaded pieces while they
+     * A meeting track as speech PCM, in a file of `trackAudioFiles` that
+     * stays until the attempt ends: from its uploaded pieces while they
      * exist, starting its kept copy from the same downloaded pieces beside
      * the transcript, otherwise from its kept audio. The pieces stay until
      * this attempt's transcript is settled, so a retry decodes exactly the
@@ -1238,20 +1255,25 @@ export function createRecordingActivities(
       keep: Omit<Parameters<typeof preparedTrackAudio>[0], "signal" | "chunkBytes" | "keepChunks">,
       signal: AbortSignal,
     ): Promise<{
-      bytes: Uint8Array;
+      path: string;
       mimeType: string;
       extension: string;
       durationMilliseconds: number;
     }> {
+      const path = join(
+        await trackAudioFiles.path(),
+        `track-${keep.trackNumber}.${SPEECH_PCM_FORMAT.extension}`,
+      );
       const decoded = async (bytes: Uint8Array, extension: string) => {
-        const pcm = await transcodeRecordingAudio({
+        const pcm = await transcodeRecordingAudioFile({
           audio: { bytes, extension },
           format: SPEECH_PCM_FORMAT,
           ffmpegPath: settings.voiceInputFfmpegPath,
+          path,
           signal,
         });
         return {
-          bytes: pcm.bytes,
+          path: pcm.path,
           mimeType: pcm.mimeType,
           extension: pcm.extension,
           durationMilliseconds: pcm.durationMilliseconds ?? keep.knownDurationMilliseconds,
@@ -1271,13 +1293,14 @@ export function createRecordingActivities(
       // A re-run, or a track kept compact already: only its kept audio is left.
       if (existing?.chunkObjectsDeleted) return await fromKept();
       const chunkBytes = new Map<number, Uint8Array>();
-      let pcm: Awaited<ReturnType<typeof prepareRecordingTrackAudio>>;
+      let pcm: Awaited<ReturnType<typeof prepareRecordingTrackAudioFile>>;
       try {
-        pcm = await prepareRecordingTrackAudio({
+        pcm = await prepareRecordingTrackAudioFile({
           chunks: keep.chunks,
           mimeType: keep.mimeType,
           format: SPEECH_PCM_FORMAT,
           ffmpegPath: settings.voiceInputFfmpegPath,
+          path,
           signal,
           onProgress: () => heartbeat({ phase: "preparing", trackNumber: keep.trackNumber }),
           readChunk: (chunk) => readTrackChunk(keep.objectStorage, chunk, chunkBytes),
@@ -1313,7 +1336,7 @@ export function createRecordingActivities(
         ),
       );
       return {
-        bytes: pcm.bytes,
+        path: pcm.path,
         mimeType: pcm.mimeType,
         extension: pcm.extension,
         durationMilliseconds: pcm.durationMilliseconds,
@@ -1470,7 +1493,8 @@ export function createRecordingActivities(
           track: (typeof job.recording.tracks)[number];
           offsetMilliseconds: number;
           audio: {
-            bytes: Uint8Array;
+            /** The speech PCM's file; see `speechTrackAudio`. */
+            path: string;
             mimeType: string;
             extension: string;
             durationMilliseconds: number;
@@ -1527,7 +1551,7 @@ export function createRecordingActivities(
               ourDiarizer !== null &&
               (requested.diarizer === "ours" || !capabilities.diarization || recognizeVoices);
             const trackAudio = {
-              bytes: audio.bytes,
+              path: audio.path,
               mimeType: audio.mimeType,
               fileName: `track-${plan.trackNumber}.${audio.extension}`,
             };
@@ -2532,6 +2556,8 @@ export function createRecordingActivities(
     const stopped = cancellation();
     const signal = stopped ? AbortSignal.any([stopped, ended.signal]) : ended.signal;
     const { tracks, startedAt } = recording;
+    // Each track's audio so far is decoded to a file, not into memory.
+    const scanAudioFiles = recordingAudioDirectory();
     const scanTracks = async (): Promise<{ again: boolean }> => {
       let lastArrival = 0;
       for (const track of tracks) {
@@ -2566,13 +2592,17 @@ export function createRecordingActivities(
         if (!speakerScanDue({ audioMilliseconds, scannedMilliseconds })) continue;
         const started = performance.now();
         heartbeat({ phase: "scanning", trackNumber: track.trackNumber });
-        const audio = await prepareRecordingTrackAudio({
+        const audio = await prepareRecordingTrackAudioFile({
           chunks: contiguous,
           mimeType: track.mimeType,
           // Decoded only: re-encoding an hour of audio for each scan took most
           // of a minute, and the speaker models hear 16 kHz PCM anyway.
           format: SPEECH_PCM_FORMAT,
           ffmpegPath: settings.voiceInputFfmpegPath,
+          path: join(
+            await scanAudioFiles.path(),
+            `track-${track.trackNumber}.${SPEECH_PCM_FORMAT.extension}`,
+          ),
           signal,
           onProgress: () => heartbeat({ phase: "scanning", trackNumber: track.trackNumber }),
           readChunk: async (chunk) =>
@@ -2582,7 +2612,7 @@ export function createRecordingActivities(
         let run: RecordingDiarizerRun | null = null;
         const scan = await diarizer.scan(
           {
-            bytes: audio.bytes,
+            path: audio.path,
             mimeType: audio.mimeType,
             fileName: `track-${track.trackNumber}.${audio.extension}`,
           },
@@ -2635,6 +2665,7 @@ export function createRecordingActivities(
       throw error;
     } finally {
       clearInterval(watch);
+      await scanAudioFiles.remove();
     }
   }
 

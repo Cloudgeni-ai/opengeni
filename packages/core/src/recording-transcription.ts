@@ -47,6 +47,16 @@ export type RecordingTranscriptionAudio = {
 };
 
 /**
+ * Audio in a file the caller keeps until the call returns, for a long
+ * meeting track that should never sit in memory whole.
+ */
+export type RecordingAudioFile = {
+  path: string;
+  mimeType: string;
+  fileName: string;
+};
+
+/**
  * Who a call is for. Providers that sign in as the workspace (a connected
  * subscription) use it to find that sign-in; the request id is for logs.
  */
@@ -278,7 +288,7 @@ export type RecordingDiarizerRun = {
 export type RecordingDiarizer = {
   id: string;
   diarize(
-    audio: RecordingTranscriptionAudio,
+    audio: RecordingTranscriptionAudio | RecordingAudioFile,
     options: {
       maxSpeakers?: number | undefined;
       /** Exactly this many speakers, when known. */
@@ -298,7 +308,7 @@ export type RecordingDiarizer = {
    * scan and the final `diarize` then only go through what is new.
    */
   scan?(
-    audio: RecordingTranscriptionAudio,
+    audio: RecordingTranscriptionAudio | RecordingAudioFile,
     options: {
       cache?: Uint8Array | null | undefined;
       durationMilliseconds?: number | undefined;

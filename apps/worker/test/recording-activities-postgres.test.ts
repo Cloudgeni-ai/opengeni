@@ -44,7 +44,10 @@ import {
 } from "@opengeni/core/transcription-service";
 import { InferenceRegionRestrictedError } from "@opengeni/runtime/model-call";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { sql } from "drizzle-orm";
+import { pcmWavLayout } from "../src/activities/dictation-pieces";
 import {
   createRecordingActivities,
   recordingPieceRequestKey,
@@ -1168,11 +1171,16 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       return bytes;
     };
     const scans: Array<{ fileName: string; cache: Uint8Array | null }> = [];
+    const scanFiles: Array<{ path: string; wav: boolean }> = [];
     const caches: Array<Uint8Array | null> = [];
     const ours: RecordingDiarizer = {
       id: "test",
       scan: async (audio, options) => {
         scans.push({ fileName: audio.fileName, cache: options.cache ?? null });
+        if ("path" in audio) {
+          const header = new Uint8Array(await readFile(audio.path)).subarray(0, 4_096);
+          scanFiles.push({ path: audio.path, wav: pcmWavLayout(header)?.sampleRate === 16_000 });
+        }
         return scanReaching(64_000);
       },
       diarize: async (_audio, options) => {
@@ -1208,6 +1216,10 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
 
     expect(await run.scanRecordingSpeakers(work)).toEqual({ again: true });
     expect(scans).toEqual([{ fileName: "track-0.wav", cache: null }]);
+    // The scan hears the track from a file of speech PCM, removed after it.
+    expect(scanFiles).toHaveLength(1);
+    expect(scanFiles[0]!.wav).toBe(true);
+    expect(existsSync(scanFiles[0]!.path)).toBe(false);
     expect(speakerScanMilliseconds(storage.objects.get(scanKey)!.bytes)).toBe(64_000);
     // Nothing new since: no scan.
     expect(await run.scanRecordingSpeakers(work)).toEqual({ again: true });
@@ -1384,10 +1396,16 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
           : [word("Hi", 900, "speaker_0"), word("Yes", 1_300, "speaker_0")],
     }));
     const diarized: string[] = [];
+    /** The track files our diarizer was given, and whether each held speech PCM then. */
+    const files: Array<{ path: string; wav: boolean }> = [];
     const ours: RecordingDiarizer = {
       id: "test",
       diarize: async (audio) => {
         diarized.push(audio.fileName);
+        if ("path" in audio) {
+          const header = new Uint8Array(await readFile(audio.path)).subarray(0, 4_096);
+          files.push({ path: audio.path, wav: pcmWavLayout(header)?.sampleRate === 16_000 });
+        }
         return {
           turns: [
             { startMilliseconds: 800, endMilliseconds: 1_200, speaker: "S0" },
@@ -1431,6 +1449,11 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       await activities(storage, provider, "key", ours).activities.transcribeRecordingVersion(first),
     ).toEqual({ outcome: "complete" });
     expect(diarized.sort()).toEqual(["track-0.wav", "track-1.wav"]);
+    // Each track is handed over as a file of speech PCM, never held in memory,
+    // and the files are gone once the attempt ends.
+    expect(files).toHaveLength(2);
+    expect(files.every((file) => file.wav)).toBe(true);
+    expect(files.some((file) => existsSync(file.path))).toBe(false);
     const mine = await page(first.versionId);
     expect(mine.version.diarization).toBe("ours");
     expect(mine.segments.map((segment) => [segment.speakerLabel, segment.text])).toEqual([
