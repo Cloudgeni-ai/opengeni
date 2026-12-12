@@ -45,6 +45,12 @@ const AUDIT_MODELS: Array<{
   longMinimumInputTokens?: number;
 }> = [
   {
+    productId: "gpt-6.3-astra",
+    shortId: "gpt-6.3-astra",
+    longId: "gpt-6.3-astra-272k",
+    longMinimumInputTokens: 272_001,
+  },
+  {
     productId: "gpt-6.2-astra",
     shortId: "gpt-6.2-astra",
     longId: "gpt-6.2-astra-272k",

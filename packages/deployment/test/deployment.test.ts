@@ -46,6 +46,27 @@ const maintenanceImageDigests = {
 };
 
 describe("deployment contract", () => {
+  test("renders the new public OpenAI default while preserving Azure deployment names", () => {
+    const contract = contractForProfile("azure-existing-services", "managed-saas-staging");
+    const defaults = generateRuntimeArtifacts(contract, {}, {});
+    const allowed = "gpt-6.3-astra,gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna";
+    expect(defaults.runtimeEnv).toContain("OPENGENI_OPENAI_MODEL=gpt-6.3-astra");
+    expect(defaults.runtimeEnv).toContain(`OPENGENI_OPENAI_ALLOWED_MODELS=${allowed}`);
+    expect(defaults.helmValuesYaml).toContain('OPENGENI_OPENAI_MODEL: "gpt-6.3-astra"');
+    expect(defaults.helmValuesYaml).toContain(`OPENGENI_OPENAI_ALLOWED_MODELS: "${allowed}"`);
+
+    const azure = generateRuntimeArtifacts(
+      contract,
+      {},
+      {
+        OPENGENI_OPENAI_PROVIDER: "azure",
+        OPENGENI_AZURE_OPENAI_DEPLOYMENT: "existing-astra-deployment",
+      },
+    );
+    expect(azure.runtimeEnv).toContain("OPENGENI_OPENAI_MODEL=existing-astra-deployment");
+    expect(azure.helmValuesYaml).toContain('OPENGENI_OPENAI_MODEL: "existing-astra-deployment"');
+  });
+
   test("signup verification survives managed runtime rendering without exposing its secret in Helm values", () => {
     const contract = contractForProfile("azure-existing-services", "managed-saas-staging");
     const keys = [

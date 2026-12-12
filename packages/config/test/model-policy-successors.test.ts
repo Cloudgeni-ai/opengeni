@@ -83,6 +83,23 @@ const codexModel = (slug: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("policyPredecessorIdsForModel", () => {
+  test("declares GPT-6.3 Astra as a successor only within each built-in route", () => {
+    const settings = getSettings({ OPENGENI_ENV: "test" });
+    expect(policyPredecessorIdsForModel(settings, "gpt-6.3-astra")).toEqual(["gpt-6.2-astra"]);
+    expect(policyPredecessorIdsForModel(settings, "codex/gpt-6.3-astra")).toEqual([
+      "codex/gpt-6.2-astra",
+    ]);
+    expect(policyPredecessorIdsForModel(settings, "gpt-6.2-astra")).toEqual([]);
+    const customRoute = { ...settings, openaiBaseUrl: "https://example.com/v1" };
+    expect(policyPredecessorIdsForModel(customRoute, "gpt-6.3-astra")).toEqual([]);
+    const exactCodex = applyModelCatalogDocument(settings, {
+      schemaVersion: 1,
+      builtInModels: ["gpt-6-sol"],
+      codexModels: [codexModel("gpt-6.3-astra"), codexModel("gpt-6.2-astra")],
+    });
+    expect(policyPredecessorIdsForModel(exactCodex, "codex/gpt-6.3-astra")).toEqual([]);
+  });
+
   test("a catalog without declarations has no predecessors, so policies stay exact", () => {
     const settings = registrySettings([
       { id: "azure-eu/gpt-6.1-sol", upstreamModelId: "gpt-6.1-sol" },

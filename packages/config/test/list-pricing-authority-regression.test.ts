@@ -18,7 +18,7 @@ import {
 const BASE_DEBIT_TABLE_SHA256 = "5761bd31ef1dfcd918d1b750904342619a454895c1ee63d2d8f60c64c4a87c7a";
 // Billed models added to the debit table after that base. Every other entry,
 // GPT-6 Astra's included, must stay byte-identical.
-const ADDED_DEBIT_MODELS = new Set(["gpt-6.2-astra", "gpt-6.2-sol"]);
+const ADDED_DEBIT_MODELS = new Set(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"]);
 const BASE_BARE_SOL_DEFINITION =
   "sha256:d58cb44d22f04624f6e68c1432a55ae3715168254c33bc2d89a46320b1dd8b0c";
 const base = getSettings({ OPENGENI_ENV: "test" });

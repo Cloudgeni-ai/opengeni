@@ -17,6 +17,7 @@ const base = getSettings({ OPENGENI_ENV: "test", OPENGENI_CODEX_SUBSCRIPTION_ENA
 const legacyCapabilities: ModelCapabilitiesV1 = {
   ...configuredModels(base)[0]!.capabilities,
   inputModalities: ["text" as const],
+  structuredOutput: { upstream: "unknown", runnable: false },
   latencyModes: [{ id: "standard" as const, upstream: "unknown" as const, runnable: true }],
 };
 
@@ -184,12 +185,13 @@ describe("Ultrafast", () => {
   }
 
   test("models OpenAI does not serve at the tier never offer it", () => {
-    const settings = codexDocument("gpt-6-luna");
-    const luna = configuredModels(settings).find((model) => model.id === "codex/gpt-6-luna")!;
-    expect(luna.capabilities.latencyModes.map((mode) => mode.id)).toEqual(["standard", "fast"]);
-    expect(() => policy(settings, "codex/gpt-6-luna", "ultrafast")).toThrow(
-      UnsupportedLatencyModeError,
-    );
+    for (const slug of ["gpt-6-luna", "gpt-6.3-astra"]) {
+      const id = `codex/${slug}`;
+      const settings = codexDocument(slug);
+      const model = configuredModels(settings).find((candidate) => candidate.id === id)!;
+      expect(model.capabilities.latencyModes.map((mode) => mode.id)).toEqual(["standard", "fast"]);
+      expect(() => policy(settings, id, "ultrafast")).toThrow(UnsupportedLatencyModeError);
+    }
   });
 
   test("an explicit catalog restriction is preserved", () => {
