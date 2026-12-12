@@ -236,7 +236,14 @@ metadata service), on every managed-sandbox turn in the workspace:
   removed. The secret-free wrapper sits beside it, or under
   `$HOME/.opengeni/run-credential-bin/` on a box that mounts `/tmp` noexec. A
   command that sets its own `AZURE_CONFIG_DIR`, or a person's own `az login`
-  as another identity or `az logout`, keeps its own sign-in. Implementation:
+  as another identity or `az logout`, keeps its own sign-in. A box whose
+  image has no Azure CLI (the desktop image) gets it on the first `az`
+  command: the wrapper installs a pinned `azure-cli` from PyPI with the box's
+  `uv` (or `pip`) into `/var/cache/opengeni/azure-cli` (or a private
+  directory under `/var/tmp` for a non-root user), outside the workspace,
+  once per box, and puts it last on `PATH` so the box's CLI wrapper still
+  runs first. The install gives up after 180 seconds with the reason on
+  stderr, and a failure is retried after a minute. Implementation:
   `packages/runtime/src/sandbox/azure-cli-sign-in.ts`.
 - **GCP**: `GOOGLE_APPLICATION_CREDENTIALS` and
   `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` name a workload identity federation
