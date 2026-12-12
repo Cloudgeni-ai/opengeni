@@ -277,6 +277,27 @@ blocked by I/O flushes when it settles; fast reads keep the normal cadence.
 More than 512 dirty IDs becomes the existing
 content-free reconcile-all hint; reconnect generations still discard stale reads.
 
+Session-list hints stay out of the writers' transactions (migration 2007). A
+transaction that calls `pg_notify` takes a database-wide lock at commit and
+holds it until its commit record is flushed, so notifying in every list write
+made all such commits in the cluster run one at a time: the first limit on
+turns per second for both orchestrators. While a listener drains (an
+unexpired row in `session_list_hint_pumps`), `notify_session_list_change()`
+queues the hint in the unlogged `session_list_hint_outbox` instead. Every
+API process's listener drains it about once a second
+(`SESSION_LIST_HINT_PUMP_INTERVAL_MS`) in one autocommit statement that
+renews its registration (10 s) and sends each distinct queued hint, unchanged,
+on `opengeni_session_lists`, so every listener, including older binaries',
+gets the same payloads one commit later; streams still batch them every 15
+seconds. Without a live pump (older binaries only, no listener, every API
+process gone) the trigger notifies in the transaction as before, and the
+first such write sends whatever an expired pump left queued; a crash or
+failover that empties the unlogged tables also reconnects every listener,
+which reconciles every list. Draft, app-badge and inbox hints still notify in
+their own transactions. On PostgreSQL 17, 32 writers committing list-visible
+writes went from 658-789 to 1,803-1,843 commits a second (2,152-2,172 for
+unlisted writes; `scripts/operator/bench-session-list-hints.ts`).
+
 SSE replays/backfills Postgres and subscribes to fanout. Reads byte-bound prefixes
 before transfer; oversized events travel intact/alone. Short pages never prove
 EOF. NATS restarts affect delivery/reachability, never history/queued obligations.

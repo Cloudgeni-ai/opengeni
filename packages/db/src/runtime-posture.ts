@@ -2638,6 +2638,8 @@ export const FORCE_RLS_TABLES = [
   "session_goals",
   "session_history_items",
   "session_human_input_requests",
+  "session_list_hint_outbox",
+  "session_list_hint_pumps",
   "session_list_snapshots",
   "session_mcp_servers",
   "session_message_search_texts",
@@ -3108,6 +3110,9 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_goals",
   "session_history_items",
   "session_human_input_requests",
+  // 2007: session-list hints queued while an API process drains them, and the draining processes.
+  "session_list_hint_outbox",
+  "session_list_hint_pumps",
   "session_list_snapshots",
   "session_mcp_servers",
   "session_pending_tool_calls",
