@@ -6513,7 +6513,7 @@ mod tests {
         let port = it::free_local_port();
         let trace_dir = tempfile::tempdir().expect("trace dir");
         let trace = trace_dir.path().join("nats.log");
-        let _server = it::NatsServerGuard(
+        let mut server = it::NatsServerGuard(
             std::process::Command::new(&nats_bin)
                 .args(["-a", "127.0.0.1", "-p", &port.to_string(), "-DV", "-l"])
                 .arg(&trace)
@@ -6523,6 +6523,7 @@ mod tests {
                 .spawn()
                 .expect("spawn traced nats-server"),
         );
+        diag(&format!("test: own server on port {port}, pid {}", server.0.id()));
         let url = format!("nats://127.0.0.1:{port}");
 
         let definition = SupervisorLink::new(
@@ -6558,7 +6559,10 @@ mod tests {
         );
 
         // Clean shutdown during the active connection.
-        diag("test: requesting shutdown");
+        diag(&format!(
+            "test: heartbeat seen; own server status {:?}; requesting shutdown",
+            server.0.try_wait()
+        ));
         shutdown.request();
 
         let seen = it::wait_for_event(&mut events, Duration::from_secs(5), |e| {
@@ -6574,8 +6578,16 @@ mod tests {
         })
         .await;
         if !seen {
+            diag(&format!(
+                "test: no going-offline; own server status {:?}",
+                server.0.try_wait()
+            ));
             let log = std::fs::read_to_string(&trace).unwrap_or_default();
             let lines: Vec<&str> = log.lines().collect();
+            eprintln!("=== nats-server trace (first 30 of {} lines)", lines.len());
+            for line in lines.iter().take(30) {
+                eprintln!("{line}");
+            }
             eprintln!("=== nats-server trace (last 80 of {} lines)", lines.len());
             for line in &lines[lines.len().saturating_sub(80)..] {
                 eprintln!("{line}");
@@ -9109,11 +9121,26 @@ mod tests {
 
         /// A free localhost TCP port (bind `:0`, read it back).
         pub fn free_local_port() -> u16 {
-            std::net::TcpListener::bind("127.0.0.1:0")
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
                 .expect("bind ephemeral port")
                 .local_addr()
                 .expect("local addr")
-                .port()
+                .port();
+            if let Some(path) = std::env::var_os("OPENGENI_DIAG_PORTS") {
+                use std::io::Write as _;
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
+                    let _ = writeln!(
+                        file,
+                        "{port} {}",
+                        std::thread::current().name().unwrap_or("?")
+                    );
+                }
+            }
+            port
         }
 
         /// A listener that passes the connections it is allowed through to a

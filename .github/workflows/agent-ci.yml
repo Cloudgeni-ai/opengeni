@@ -33,23 +33,26 @@ jobs:
       - uses: ./.github/actions/setup-agent-test-nats
       - name: Build the test binary
         run: cargo test -p opengeni-agent --bin opengeni-agent --all-features --no-run
-      - name: The test alone, 150 times
+      - name: The test alone once, output shown (proves it runs, not skips)
+        run: |
+          cargo test -p opengeni-agent --bin opengeni-agent --all-features supervisor::tests::clean_shutdown_publishes_going_offline_during_active_connection -- --exact --nocapture 2>&1 | { grep -E 'SKIP|\[diag|test result|running' || true; }
+      - name: The whole agent test binary, as main runs it, 45 times
         run: |
           fails=0
-          for i in $(seq 1 150); do
-            if ! cargo test -q -p opengeni-agent --bin opengeni-agent --all-features supervisor::tests::clean_shutdown_publishes_going_offline_during_active_connection -- --exact --nocapture > out.txt 2>&1; then
-              fails=$((fails+1)); echo "=== FAIL alone $i"; grep -v '^\s*$' out.txt | tail -150
-            elif [ "$i" -le 3 ]; then
-              echo "=== PASS alone $i"; grep -E '\[diag' out.txt
+          for i in $(seq 1 45); do
+            pf="$PWD/ports-$i.txt"
+            touch "$pf"
+            export OPENGENI_DIAG_PORTS="$(cygpath -m "$pf")"
+            if ! cargo test -p opengeni-agent --bin opengeni-agent --all-features > out.txt 2>&1; then
+              fails=$((fails+1)); echo "=== FAIL whole $i"
+              grep -E '^test .*FAILED|panicked|\[diag|nats-server trace|^\[[0-9]|ERR|reset|forcibly|closed|address|bind|Listening|Client connection|test result' out.txt | tail -250
             fi
-          done
-          echo "alone: $fails of 150 failed"
-      - name: The test inside the whole supervisor module, 25 times
-        run: |
-          fails=0
-          for i in $(seq 1 25); do
-            if ! cargo test -q -p opengeni-agent --bin opengeni-agent --all-features supervisor::tests > out.txt 2>&1; then
-              fails=$((fails+1)); echo "=== FAIL module $i"; grep -E 'FAILED|panicked|\[diag|^\[[0-9]|nats-server trace|<<-|->>|ERR|reset|forcibly|closed' out.txt | tail -200
+            echo "skips in $i: $(grep -c 'SKIP clean_shutdown' out.txt || true)"
+            dups=$(cut -d' ' -f1 "$pf" | sort | uniq -d)
+            if [ -n "$dups" ]; then
+              echo "=== duplicate free_local_port ports in $i: $dups"
+              for p in $dups; do grep "^$p " "$pf"; done
             fi
+            echo "ports handed out in $i: $(wc -l < "$pf")"
           done
-          echo "module: $fails of 25 failed"
+          echo "whole binary: $fails of 45 failed"
