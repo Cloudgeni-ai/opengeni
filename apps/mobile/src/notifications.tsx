@@ -728,6 +728,11 @@ const handledResponses = new Set<string>();
 let launchResponseHandled = false;
 /** A tapped notification waiting for its account to finish switching in. */
 let pendingOpen: { accountId: string; data: PushData; at: number } | null = null;
+/**
+ * Taps that arrived before the saved accounts loaded, routed once they have
+ * (kept here: the routing remounts whenever the account changes).
+ */
+let heldResponses: Notifications.NotificationResponse[] = [];
 
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
@@ -860,10 +865,9 @@ export function NotificationRouting() {
   }, [status]);
   // A tap that arrives before the saved accounts load waits for them, so it
   // is routed to the account it names rather than against an empty list.
-  const heldRef = useRef<Notifications.NotificationResponse[]>([]);
   const respond = useCallback((response: Notifications.NotificationResponse) => {
     if (!readsLaunchTap(statusRef.current)) {
-      heldRef.current.push(response);
+      heldResponses.push(response);
       return;
     }
     const id = response.notification.request.identifier;
@@ -899,9 +903,9 @@ export function NotificationRouting() {
   }, [respond]);
 
   useEffect(() => {
-    if (!readsLaunchTap(status) || heldRef.current.length === 0) return;
-    const held = heldRef.current;
-    heldRef.current = [];
+    if (!readsLaunchTap(status) || heldResponses.length === 0) return;
+    const held = heldResponses;
+    heldResponses = [];
     for (const response of held) respond(response);
   }, [respond, status]);
 
