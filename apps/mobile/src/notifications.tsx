@@ -854,7 +854,16 @@ export function NotificationRouting() {
   clientRef.current = client;
   const subjectRef = useRef(account?.subjectId ?? null);
   subjectRef.current = account?.subjectId ?? null;
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  // A tap that arrives before the saved accounts load waits for them, so it
+  // is routed to the account it names rather than against an empty list.
+  const heldRef = useRef<Notifications.NotificationResponse[]>([]);
   const respond = useCallback((response: Notifications.NotificationResponse) => {
+    if (!readsLaunchTap(statusRef.current)) {
+      heldRef.current.push(response);
+      return;
+    }
     const id = response.notification.request.identifier;
     const action = response.actionIdentifier;
     const key = notificationTapKey({ identifier: id, date: response.notification.date, action });
@@ -886,6 +895,13 @@ export function NotificationRouting() {
     const subscription = Notifications.addNotificationResponseReceivedListener(respond);
     return () => subscription.remove();
   }, [respond]);
+
+  useEffect(() => {
+    if (!readsLaunchTap(status) || heldRef.current.length === 0) return;
+    const held = heldRef.current;
+    heldRef.current = [];
+    for (const response of held) respond(response);
+  }, [respond, status]);
 
   useEffect(() => {
     if (launchResponseHandled || !readsLaunchTap(status)) return;
