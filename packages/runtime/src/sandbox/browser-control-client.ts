@@ -119,6 +119,7 @@ import {
   type EnsureBrowserControlServerResult,
 } from "./browser-control-server";
 import { parseExecResponseBanner } from "./exec-banner";
+import { boundedStdinReadToFile } from "./bounded-stdin-read";
 import { controllerStreamRequest, parseControllerStreamResponse } from "./browser-control-stream";
 import type { BrowserControlHttpCall, BrowserControlHttpOutcome } from "./browser-control-http";
 import {
@@ -4271,15 +4272,11 @@ export function privateFileDecoderCommand(input: {
     "elif printf '' | base64 -D >/dev/null 2>&1; then decode_flag=-D;",
     "else exit 69; fi;",
     `encoded=${shellQuote(`${input.path}.b64`)};`,
-    // An explicit redirect keeps stdin for the background reader, which a
-    // non-interactive shell would otherwise point at /dev/null.
-    "exec 3<&0;",
-    `dd bs=1 count=${positiveSafeInteger(input.encodedLength, "encoded length")} 2>/dev/null <&3 >"$encoded" & reader=$!;`,
-    "exec 3<&-;",
-    `( waited=0; while kill -0 "$reader" 2>/dev/null; do`,
-    `if [ "$waited" -ge ${positiveSafeInteger(input.readLimitSeconds, "read limit")} ]; then kill "$reader" 2>/dev/null; exit 0; fi;`,
-    "sleep 1; waited=$((waited + 1)); done ) </dev/null >/dev/null 2>&1 &",
-    `if ! wait "$reader"; then rm -f -- "$encoded"; exit 70; fi;`,
+    `${boundedStdinReadToFile({
+      path: `${input.path}.b64`,
+      length: positiveSafeInteger(input.encodedLength, "encoded length"),
+      readLimitSeconds: positiveSafeInteger(input.readLimitSeconds, "read limit"),
+    })};`,
     `base64 "$decode_flag" < "$encoded" > ${target};`,
     `rm -f -- "$encoded";`,
     `chmod 0600 -- ${target};`,

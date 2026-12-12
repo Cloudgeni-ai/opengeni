@@ -23,7 +23,9 @@ const CONFINED = "__OPENGENI_FS_CONFINED_OK__";
  * the placement-private stdin transfer, or its cleanup. */
 function nativeProcess(command: string[], staged: Map<string, string>) {
   const script = command.join(" ");
-  const transfer = script.match(/dd bs=1 count=(\d+) .*> '([^']+)'/u);
+  const transfer = script.match(
+    /dd bs=1 count=(\d+) [\s\S]*base64 "\$decode_flag" < '[^']+' > '([^']+)'/u,
+  );
   const output = script.includes(CONFINED)
     ? CONFINED
     : (script.match(/__OPENGENI_WORKSPACE_INSPECT_[0-9a-f]+_ABSENT__/u)?.[0] ?? "");

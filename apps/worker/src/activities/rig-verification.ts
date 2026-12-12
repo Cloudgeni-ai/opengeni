@@ -540,7 +540,13 @@ export async function runWithOwnedRigVerificationSandbox<T>(
   const sandboxGroupId = dependencies.randomUUID();
   const fallbackController = new AbortController();
   const signal = input.lifecycle?.signal ?? fallbackController.signal;
-  const commandController = dependencies.createCancellationController(signal);
+  // Fired only when cleanup stops waiting for command quiescence: from then on
+  // the controller's drain stops retrying instead of calling the provider
+  // forever for a box this activity is about to terminate.
+  const commandAbandonment = new AbortController();
+  const commandController = dependencies.createCancellationController(signal, {
+    abandonSignal: commandAbandonment.signal,
+  });
   const commandRunner = commandController.runSandboxCommand.bind(commandController);
   let cleanupTarget: EstablishedSandboxSession | null = null;
   let acquired = false;
@@ -817,6 +823,12 @@ export async function runWithOwnedRigVerificationSandbox<T>(
     void quiescence.catch(() => undefined);
     const quiescenceResult = await settleWithin(quiescence, cleanupWaitMs(input.lifecycle));
     if (quiescenceResult.status === "timed_out") {
+      // Terminating the throwaway box below is the final process fence. Stop
+      // the drain first so it does not keep retrying against that box with
+      // no owner left to wait for it.
+      commandAbandonment.abort(
+        new Error("rig verification stopped waiting for command quiescence"),
+      );
       warnCleanupTimeout("command_quiescence", cleanupTarget?.instanceId ?? null);
     }
 
