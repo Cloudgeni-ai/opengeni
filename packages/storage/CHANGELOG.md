@@ -1,5 +1,19 @@
 # @opengeni/storage
 
+## 6.53.0
+
+### Patch Changes
+
+- Updated dependencies [202ba39]
+- Updated dependencies [ebd90b4]
+- Updated dependencies [e046b81]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/config@6.53.0
+  - @opengeni/network@6.53.0
+
 ## 6.52.0
 
 ### Patch Changes
