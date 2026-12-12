@@ -7670,7 +7670,7 @@ export async function recordModelCallFact(
     /**
      * What the worker observed about the call's prompt cache. When present
      * (even null), the write classifies a warm-cache miss against the previous
-     * call of the same model in the session. Omitted by repair paths.
+     * call with positive input for the same model in the session. Omitted by repair paths.
      */
     promptCache?: PromptCacheObservation | null;
     /**
@@ -7866,9 +7866,10 @@ export async function recordModelCallFact(
 
 /**
  * The call's prompt-cache observation plus its warm-miss classification
- * against the previous call of the same model in the same session, with the
- * session's first call of that model as the baseline for the prefix it shares
- * with other requests.
+ * against the previous measured prompt of the same model in the same session.
+ * An interrupted call can record zero or unknown input. Keep its observation,
+ * but use only positive input counts for both the predecessor and the first
+ * prompt's shared-prefix baseline. A cache read count is not required.
  */
 async function promptCacheDiagnosticsForCall(
   scopedDb: Database,
@@ -7893,6 +7894,7 @@ async function promptCacheDiagnosticsForCall(
         where first_call.workspace_id = ${input.workspaceId}
           and first_call.session_id = ${input.sessionId}
           and first_call.model = ${input.model}
+          and first_call.input_tokens > 0
           and first_call.occurred_at < ${input.current.occurredAt.toISOString()}::timestamptz
           and first_call.source_key <> ${input.current.sourceKey}
         order by first_call.occurred_at asc
@@ -7905,6 +7907,7 @@ async function promptCacheDiagnosticsForCall(
         eq(schema.modelCallFacts.workspaceId, input.workspaceId),
         eq(schema.modelCallFacts.sessionId, input.sessionId),
         eq(schema.modelCallFacts.model, input.model),
+        gt(schema.modelCallFacts.inputTokens, 0),
         lt(schema.modelCallFacts.occurredAt, input.current.occurredAt),
         ne(schema.modelCallFacts.sourceKey, input.current.sourceKey),
       ),
