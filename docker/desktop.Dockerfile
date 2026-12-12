@@ -392,7 +392,7 @@ RUN --network=none \
 FROM debian:13-slim
 
 ARG TERRAFORM_VERSION=1.17.3
-ARG GLAB_VERSION=1.125.0
+ARG GLAB_VERSION=1.138.0
 ARG CHECKOV_VERSION=3.2.526
 # The checkov venv's own pip comes from ensurepip; bring it to the same release
 # as the agent toolchain's pip (OPENGENI_PYTHON_PACKAGES).
@@ -755,8 +755,8 @@ RUN set -eux; \
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) glab_arch="amd64"; expected="c7325f14e408be26fcc1ba5f7a7f71f02c1a20aa3ac6018a57fb04901ea5549a" ;; \
-      arm64|aarch64) glab_arch="arm64"; expected="1b0ed76664cff16a3d183413931f75601d3054869c24dee6d528f930fec8c9b3" ;; \
+      amd64) glab_arch="amd64"; expected="e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971" ;; \
+      arm64|aarch64) glab_arch="arm64"; expected="568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     archive="/tmp/glab_${GLAB_VERSION}_linux_${glab_arch}.tar.gz"; \
@@ -765,9 +765,9 @@ RUN set -eux; \
       -o "$archive"; \
     echo "$expected  $archive" | sha256sum -c -; \
     tar -xzf "$archive" -C /tmp bin/glab; \
-    install -m 0755 /tmp/bin/glab /usr/local/bin/glab; \
+    install -D -m 0755 /tmp/bin/glab /usr/local/libexec/opengeni/glab; \
     rm -rf "$archive" /tmp/bin; \
-    glab --version
+    /usr/local/libexec/opengeni/glab --version
 
 # ---- Layer 6b: ttyd static binary (REAL PTY-over-websocket; Channel-B terminal) ----
 # Pinned static build from the upstream release. The PTY
@@ -811,6 +811,7 @@ COPY docker/desktop/opengeni-browserd-down.sh  /usr/local/bin/opengeni-browserd-
 COPY docker/desktop/opengeni-record.sh        /usr/local/bin/opengeni-record
 COPY docker/opengeni-git-askpass              /usr/local/bin/opengeni-git-askpass
 COPY --chmod=0755 docker/opengeni-docker      /usr/local/bin/docker
+COPY --chmod=0755 docker/opengeni-glab        /usr/local/bin/glab
 COPY packages/ogtool/package.json             /opt/opengeni/ogtool/package.json
 COPY --from=browserd-build /src/packages/ogtool/dist/bin/ogtool.cjs /opt/opengeni/ogtool/bin/ogtool.cjs
 COPY --from=browserd-build /out/opengeni-browserd /usr/local/bin/opengeni-browserd
@@ -871,6 +872,9 @@ RUN set -eux; \
     printf '#!/bin/sh\nexec /usr/local/bin/docker compose "$@"\n' >/usr/local/bin/docker-compose; \
     chmod 0755 /usr/local/bin/docker-compose; \
     test "$(command -v docker-compose)" = /usr/local/bin/docker-compose; \
+    sh -n /usr/local/bin/glab; \
+    test "$(command -v glab)" = /usr/local/bin/glab; \
+    glab --version | grep -q "^glab ${GLAB_VERSION} "; \
     sha256sum -c /usr/local/share/opengeni/browserd-SHA256SUMS; \
     bash -n /usr/local/bin/opengeni-record
 
