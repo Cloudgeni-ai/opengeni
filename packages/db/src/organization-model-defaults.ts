@@ -19,7 +19,13 @@ type Row = typeof schema.organizationModelDefaults.$inferSelect;
 /** Lenient read: a malformed or newer field resets only itself, never the row. */
 function mapRow(row: Row | undefined): OrganizationModelDefaults {
   // The switch is reported even before the first save, so the first list can turn it on.
-  if (!row) return { ...EMPTY_ORGANIZATION_MODEL_DEFAULTS, includeNewerModels: false };
+  if (!row) {
+    return {
+      ...EMPTY_ORGANIZATION_MODEL_DEFAULTS,
+      includeNewerModels: false,
+      newestModelVersionsOnly: false,
+    };
+  }
   const sessionDefaults = WorkspaceSessionDefaults.safeParse(row.sessionDefaults);
   const thresholds: Record<string, number> = {};
   const stored = row.modelCompactionThresholds;
@@ -51,6 +57,7 @@ function mapRow(row: Row | undefined): OrganizationModelDefaults {
       typeof row.realtimeDefaultModel === "string" && row.realtimeDefaultModel.length > 0
         ? row.realtimeDefaultModel
         : null,
+    newestModelVersionsOnly: row.newestModelVersionsOnly === true,
     updatedAt: row.updatedAt.toISOString(),
   };
 }
@@ -131,6 +138,8 @@ export type OrganizationModelDefaultsPatch = {
   realtimeVoice?: unknown;
   /** Undefined keeps it; null makes the voice model automatic again. */
   realtimeDefaultModel?: unknown;
+  /** Undefined keeps it: whether pickers show only the newest version of each model. */
+  newestModelVersionsOnly?: boolean | undefined;
 };
 
 /**
@@ -209,6 +218,8 @@ export async function updateOrganizationModelDefaults(
         realtimeVoice,
         realtimeDefaultModel:
           realtimeDefaultModel === undefined ? current.realtimeDefaultModel : realtimeDefaultModel,
+        // Undefined leaves the column as stored.
+        newestModelVersionsOnly: input.patch.newestModelVersionsOnly,
         updatedBySubjectId: input.actorSubjectId,
         updatedAt: new Date(),
       })

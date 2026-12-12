@@ -5282,6 +5282,9 @@ export const organizationModelDefaults = pgTable("organization_model_defaults", 
   realtimeVoice: jsonb("realtime_voice").$type<Record<string, unknown>>().notNull().default({}),
   // Realtime voice model new voice conversations start with (0903); null is automatic.
   realtimeDefaultModel: text("realtime_default_model"),
+  // 1998: model pickers show only the newest version of each model for people
+  // without their own choice. Null reads as off. Visibility only.
+  newestModelVersionsOnly: boolean("newest_model_versions_only"),
   updatedBySubjectId: text("updated_by_subject_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

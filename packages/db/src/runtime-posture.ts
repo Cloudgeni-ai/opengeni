@@ -2794,6 +2794,7 @@ export const FORCE_RLS_TABLES = [
   "turn_timing_profiles",
   "usage_events",
   "user_appearance_preferences",
+  "user_model_picker_preferences",
   "vault_field_versions",
   "vault_item_fields",
   "vault_item_name_aliases",
@@ -3472,6 +3473,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "slack_user_link_access_requests",
   // 1722: a person's own appearance settings, upserted, never deleted by the runtime.
   "user_appearance_preferences",
+  // 1998: a person's own model picker choice, upserted, never deleted by the runtime.
+  "user_model_picker_preferences",
   "workspace_interaction_revisions",
 ] as const;
 

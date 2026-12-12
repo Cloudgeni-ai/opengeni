@@ -53,6 +53,7 @@ import {
   useModelAccessPolicy,
 } from "@/components/model-access-policy";
 import { DefaultSessionModelPreferenceRow } from "@/components/default-session-model";
+import { OrganizationNewestModelVersionsRow } from "./organization-newest-model-versions-row";
 import { compactionSummary } from "@/components/models/model-compaction-page";
 import {
   OrganizationAccountRulesSection,
@@ -1033,6 +1034,7 @@ function OrganizationDefaultsSection({
             organizationDefaults={defaults}
           />
           <AllowedModelsRow state={policy} onEdit={onEditAllowed} />
+          <OrganizationNewestModelVersionsRow defaults={defaults} />
           <SettingNavRow
             label="Context & compaction"
             description="When to summarize long conversations, by model."

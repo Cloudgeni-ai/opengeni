@@ -733,6 +733,7 @@ export {
   payerSummaryForModel,
   modelUsesCredits,
   projectClientModelRows,
+  newestVersionRows,
   projectPickerRows,
   runnableLatencyModesForModel,
   sortPickerRows,

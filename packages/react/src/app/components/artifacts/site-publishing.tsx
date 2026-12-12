@@ -645,6 +645,7 @@ function SitePublishForm({
                 <SiteAgentModelField
                   workspaceId={workspaceId}
                   model={draft.agentModel}
+                  savedModel={saved?.agent.model ?? null}
                   allowed={saved?.effectiveLimits.agentModels ?? null}
                   onChange={(agentModel) => update({ agentModel })}
                 />
@@ -872,11 +873,14 @@ function PublicationStatus({
 function SiteAgentModelField({
   workspaceId,
   model,
+  savedModel,
   allowed,
   onChange,
 }: {
   workspaceId: string;
   model: string | null;
+  /** The published choice, kept listed while the draft differs. */
+  savedModel: string | null;
   allowed: string[] | null;
   onChange: (model: string | null) => void;
 }) {
@@ -893,6 +897,7 @@ function SiteAgentModelField({
       <ModelPicker
         rows={rows}
         model={shown}
+        keepVisible={savedModel ? [savedModel] : []}
         effort={catalog.defaultSelection?.reasoningEffort ?? "medium"}
         latencyMode="standard"
         allowLatencyMode={false}
