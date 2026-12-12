@@ -39,7 +39,7 @@ late writes rejected by fencing, 754 timer turns, 17615 model calls (7 by a
 zombie), 959 jobs accepted and 868 dispatched. Settled 106 s after the
 faults stopped; no stuck work. Violations: 49 `once_due_before_saved`, 11
 `wait_timeout_after_failed_wait` (finding 3), 1 `completed_without_reply`
-(finding 5), and 20 API crashes (bug 3).
+(finding 5), and 20 API crashes (defect 3).
 
 Seed 8203 faults: kill 127, pause 110, LISTEN reset 83, NOTIFY drop 62,
 latency 76, partition 81, connection reset 38, outage 10, cutover flip 47,
@@ -56,7 +56,7 @@ runAt before, or within 0.26 s after, the create returned 201), 2
 positive, fixed in `8292c63492`: the scheduled turn waited 4.5 minutes in
 its session's queue and the workload then cancelled the session), 2
 `completed_without_reply` (finding 5); 142 known
-`rerun_after_committed_reply`; 7 API crashes (bug 3; this head predates the
+`rerun_after_committed_reply`; 7 API crashes (defect 3; this head predates the
 fix).
 
 Seed 8301 faults: kill 55, pause 48, LISTEN reset 21, NOTIFY drop 24,
@@ -68,7 +68,7 @@ completed and 93 cancelled; 9799 attempts, 548 turns retried, 953 late
 writes rejected, 426 timer turns, 9569 model calls (3 by a zombie), 483
 jobs accepted and 443 dispatched. Settled 74 s after the faults stopped.
 All four invariants held, the stuck-work checker ran in 181 of 181 minutes
-and repaired nothing, and no process exited unexpectedly (bug 3 fixed).
+and repaired nothing, and no process exited unexpectedly (defect 3 fixed).
 Known findings: 63 `rerun_after_committed_reply`, 18
 `once_due_before_saved` (every one with its runAt before, or within 0.46 s
 after, the API answered the create).
@@ -131,12 +131,12 @@ faults, then settle and the final checks).
 | Seed | Head | Flags | Result |
 | --- | --- | --- | --- |
 | 200 | 17d7fec | | PASS |
-| 104 | 17d7fec | | found bug 2 |
+| 104 | 17d7fec | | found defect 2 |
 | 105 | 17d7fec | `--cutover` | PASS |
 | 401 | 24e6813 | `--moves` | PASS, 185 messages |
 | 402 | 24e6813 | `--moves --cutover` | PASS, 268 messages |
 | 403 | 24e6813 | `--moves --cutover`, round trips | PASS, 306 messages, stuck-work checker seen 12/12 minutes |
-| 501 | 81bbc2b | `--duration 10m --faults pg_outage` | FAIL before the fix of bug 3: 9 API crashes, 2 turns failed `worker_death_redispatch_exhausted` |
+| 501 | 81bbc2b | `--duration 10m --faults pg_outage` | FAIL before the fix of defect 3: 9 API crashes, 2 turns failed `worker_death_redispatch_exhausted` |
 | 501 | 81bbc2b + fix | same | PASS: 31 outages, 0 crashes, 44 messages |
 | 601 | 4afdcca | | 149 messages, 152 turns; 2 known reruns; 1 `job_never_ran` that is `once_due_before_saved` (its schedule was registered 30.5 s after its runAt; the classifier then looked only at the task row and was fixed in `8d95cc8a9c`) |
 | 502 | 4afdcca | `--duration 10m --faults pg_outage,pg_reset,pg_partition` | PASS: 23 partitions, 13 resets, 4 outages, 139 messages, 0 crashes |
