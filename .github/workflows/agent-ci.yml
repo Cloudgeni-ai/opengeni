@@ -1,42 +1,10 @@
 name: Agent CI
 
-# Cross-platform Rust agent checks run after pushes to main and production.
-# PR CI calls it (`pr: true`) for a PR that changes the push paths below:
-# fmt + clippy, Rust 1.82 compatibility, and test + build on Linux and
-# Windows, so agent changes can't land red.
+# DIAGNOSTIC ONLY (validate branch, never merged): loops the Windows
+# clean-shutdown GoingOffline test with timestamps and a traced nats-server.
 
 on:
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      ref:
-        description: Exact commit to check out.
-        type: string
-        required: true
-      pr:
-        description: Run only the PR subset (fmt + clippy, Rust 1.82, Linux and Windows test + build).
-        type: boolean
-        default: false
-  push:
-    branches:
-      - main
-      - production
-    paths:
-      - "agent/**"
-      - ".github/workflows/agent-ci.yml"
-      - ".github/actions/setup-agent-test-nats/**"
-      - "packages/browserd/src/cua/**"
-      - "packages/browserd/scripts/stage-cua-runtime.ts"
-      - "packages/browserd/scripts/build-cua-worker.ts"
-      - "packages/browserd/test/cua-runtime-packaging.e2e.test.ts"
-      - "packages/browserd/test/cua-native-asset-thinning.test.ts"
-      - "packages/browserd/test/cua-linux*.e2e.test.ts"
-      - "packages/browserd/test/cua-windows.e2e.test.ts"
-      - "packages/browserd/test/fixtures/cua/**"
-      - "packages/browserd/src/sqlite-file.ts"
-      - "packages/browserd/test/sqlite-file.test.ts"
-      - "packages/contracts/src/cua-desktop-tools*"
-      - "packages/browserd/package.json"
 
 concurrency:
   group: agent-ci-${{ github.ref }}
@@ -48,387 +16,40 @@ permissions:
 defaults:
   run:
     working-directory: agent
+    shell: bash
 
 jobs:
-  cua-linux:
-    name: Linux CUA (${{ matrix.runner }})
-    if: ${{ !inputs.pr && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    defaults:
-      run:
-        working-directory: .
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      - name: Install desktop and native build dependencies
-        run: |
-          # Only the Ubuntu archive is needed. A third-party source on the
-          # runner image (packages.microsoft.com answering 403) fails the
-          # refresh while the Ubuntu lists still update; a package that is
-          # really missing still fails the install below.
-          sudo apt-get update || true
-          sudo apt-get install -y --no-install-recommends \
-            xvfb xauth dbus-x11 at-spi2-core xfwm4 xterm x11vnc python3-gi gir1.2-gtk-3.0 gir1.2-gtk-4.0 \
-            clang pkg-config libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev libei-dev \
-            libwayland-dev libxkbcommon-dev libx11-dev libxi-dev libxtst-dev libxext-dev \
-            libxdo-dev libssl-dev
-          bun install --frozen-lockfile
-      - name: Stage the native Linux worker and transport
-        run: bun packages/browserd/scripts/stage-cua-runtime.ts
-      - name: Verify isolated desktops and compiled packaging
-        env:
-          OPENGENI_CUA_E2E: "1"
-          OPENGENI_CUA_PACKAGING_E2E: "1"
-        run: |
-          bun test --timeout 120000 packages/browserd/test/cua-linux*.e2e.test.ts
-          bun test --timeout 120000 packages/browserd/test/cua-runtime-packaging.e2e.test.ts
-
-  cua-windows:
-    name: Windows CUA
-    if: ${{ !inputs.pr && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
-    # Hosted Windows runners have an unlocked interactive desktop, which CUA
-    # requires; Session 0 services are refused.
+  diag:
+    name: Windows GoingOffline diagnostic
     runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: .
-        shell: bash
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      - name: Install
-        run: bun install --frozen-lockfile
-      - name: Open controller databases at long Windows paths
-        # Hosted runners enable long Win32 paths; ordinary Windows installs
-        # do not, so the test runs with the ordinary setting.
-        shell: pwsh
-        run: |
-          $key = "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem"
-          $previous = (Get-ItemProperty -Path $key -Name LongPathsEnabled).LongPathsEnabled
-          Set-ItemProperty -Path $key -Name LongPathsEnabled -Value 0
-          try {
-            bun test packages/browserd/test/sqlite-file.test.ts
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Set-ItemProperty -Path $key -Name LongPathsEnabled -Value $previous
-          }
-      - name: Stage the source-pinned Windows worker and transport
-        run: bun packages/browserd/scripts/stage-cua-runtime.ts x64
-      - name: Verify the source worker keeps the admitted Windows catalog unchanged
-        run: |
-          bun packages/browserd/scripts/generate-cua-desktop-tools.ts
-          git diff --exit-code -- packages/contracts/src/cua-desktop-tools.windows.gen.json
-      - name: Drive a real window and verify compiled packaging
-        env:
-          OPENGENI_CUA_E2E: "1"
-          OPENGENI_CUA_PACKAGING_E2E: "1"
-        run: |
-          bun test --timeout 120000 packages/browserd/test/cua-runtime-packaging.e2e.test.ts
-          bun test --timeout 120000 packages/browserd/test/cua-windows.e2e.test.ts
-
-  native-command-supervisor:
-    # Skip the main -> production promotion PR: its head already ran as a main push.
-    if: ${{ !inputs.pr && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
-    name: Linux native command supervisor
-    runs-on: ubuntu-24.04
-    timeout-minutes: 6
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Compile and exercise native protocol and failure cases
-        timeout-minutes: 5
-        run: make -C native/command-supervisor test CFLAGS='-O2 -g'
-
-  # The workspace publishes Rust 1.82 as its minimum. Resolve from the committed
-  # lock and compile every target/feature on that exact toolchain so a transitive
-  # edition/MSRV bump cannot hide behind the stable-toolchain matrix.
-  msrv:
-    # Skip the main -> production promotion PR: its head already ran as a main push.
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
-    name: Rust 1.82 compatibility
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      RUSTUP_TOOLCHAIN: 1.82.0
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-
-      - name: Install Rust 1.82
-        uses: dtolnay/rust-toolchain@40a9285135951116a4a08e10a723a42b12d721d3 # 1.82.0
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: agent
-
-      - name: Compile the locked workspace
-        run: cargo check --locked --workspace --all-targets --all-features
-
-  # fmt + clippy run once on ubuntu (they are platform-independent); -D warnings
-  # makes every lint a hard failure, as required for idiomatic Rust.
-  lint:
-    # Skip the main -> production promotion PR: its head already ran as a main push.
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
-    name: fmt + clippy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-
-      - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: agent
-
-      - name: cargo fmt --check
-        run: cargo fmt --all --check
-
-      - name: cargo clippy -D warnings
-        run: cargo clippy --all-targets --all-features -- -D warnings
-
-  # test + build across the OS matrix. macos-26 (Apple Silicon) + windows-latest
-  # each prove the platform compiles AND its unit tests pass — the cross-platform
-  # guarantee for the per-OS code (platform/service/update) that cannot run on the
-  # Linux dev box. This matches the documented proof set above. (The deprecated
-  # Intel macos-13 image is intentionally omitted: it is not in the Team-plan
-  # hosted-runner set, never schedules, and macOS is covered by macos-26 here +
-  # the macos-26 install-smoke leg below.)
-  test:
-    # Skip the main -> production promotion PR: its head already ran as a main push.
-    if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
-    name: test + build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    # Allow a cold build of both macOS CUA architectures, workspace tests, and
-    # release binaries while keeping a finite bound on wedged native processes.
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        # A PR (`pr: true`) skips macOS; main and production run all three.
-        os: ${{ fromJSON(inputs.pr && '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04","macos-26","windows-latest"]') }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-
-      - name: Install Bun for the macOS desktop adapter and the Linux NATS install
-        if: runner.os != 'Windows'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-
-      - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: agent
-
-      # The agent's wire tests run against a real nats-server. They skip where
-      # none is installed, so the Linux leg installs the repository-pinned,
-      # checksum-verified server and makes a missing one a failure.
-      - name: Install the pinned nats-server for the agent's wire tests
-        if: runner.os == 'Linux'
-        working-directory: .
+          save-if: false
+      - uses: ./.github/actions/setup-agent-test-nats
+      - name: Build the test binary
+        run: cargo test -p opengeni-agent --bin opengeni-agent --all-features --no-run
+      - name: The test alone, 150 times
         run: |
-          set -euo pipefail
-          bin="$(bun scripts/install-development-tools.ts --install --tools=nats --json | jq -r .binDirectory)"
-          test -x "$bin/nats-server"
-          echo "$bin" >> "$GITHUB_PATH"
-
-      - name: Verify both macOS CUA packages and the isolated compiled loader
-        if: runner.os == 'macOS'
-        working-directory: .
-        env:
-          OPENGENI_CUA_PACKAGING_E2E: "1"
-        run: |
-          bun install --frozen-lockfile --os=darwin --cpu='*'
-          rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          bun packages/browserd/scripts/stage-cua-runtime.ts x64
-          bun packages/browserd/scripts/stage-cua-runtime.ts arm64
-          bun test --timeout 120000 packages/browserd/test/cua-native-asset-thinning.test.ts packages/browserd/test/cua-runtime-packaging.e2e.test.ts
-
-      - name: Install the native transport test broker
-        uses: ./.github/actions/setup-agent-test-nats
-
-      # The /dev/null regression test hides /dev in a private mount namespace,
-      # which Ubuntu's AppArmor denies to unprivileged users by default.
-      - name: Allow unprivileged user namespaces for the agent's namespace tests
-        if: runner.os == 'Linux'
-        run: |
-          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-
-      - name: cargo test --workspace
-        env:
-          OPENGENI_AGENT_REQUIRE_NATS: ${{ runner.os == 'Linux' && '1' || '' }}
-          OPENGENI_AGENT_REQUIRE_MOUNT_NAMESPACE: ${{ runner.os == 'Linux' && '1' || '' }}
-        run: cargo test --workspace --all-features
-
-      - name: Verify publication receipts, websocket dialing and platform roots across reconnects
-        run: cargo test --manifest-path vendor/async-nats/Cargo.toml --locked --lib --no-default-features --features ring,websockets -- flush_custody connector::tests platform_certs_tests
-
-      - name: Prove embedded helper selection with synthetic payloads
-        if: runner.os == 'Linux'
-        env:
-          OPENGENI_RUNTIME_BUILD_ID: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          runtime_fixture="$(mktemp -d)"
-          trap 'rm -rf "$runtime_fixture"' EXIT
-          printf '%s\n' 'synthetic browserd bytes' > "$runtime_fixture/browserd"
-          printf '%s\n' 'synthetic computer helper bytes' > "$runtime_fixture/computer-native"
-          chmod 0600 "$runtime_fixture/browserd" "$runtime_fixture/computer-native"
-          export OPENGENI_EMBEDDED_BROWSERD="$runtime_fixture/browserd"
-          export OPENGENI_EMBEDDED_COMPUTER_NATIVE="$runtime_fixture/computer-native"
-          for proof in \
-            browser_sidecar::tests::complete_embedded_bundle_ignores_stale_adjacent_helpers_and_refuses_changed_materialization \
-            browser_sidecar::tests::an_embedded_runtime_is_written_out_for_the_first_controller_not_at_start \
-            browser_sidecar::tests::a_changed_embedded_helper_answers_as_an_agent_without_browser_control \
-            embedded_runtime::tests::materializes_the_exact_complete_runtime_idempotently \
-            embedded_runtime::tests::build_digests_name_and_check_the_embedded_bytes \
-            embedded_runtime::tests::prunes_earlier_generations_before_this_one_is_written \
-            browser_sidecar::tests::ready_document_requires_the_exact_runtime_identity \
-            browser_sidecar::tests::incompatible_ready_document_names_every_mismatched_field \
-            shell_tools::tests::embedded_tools_materialize_and_run; do
-            cargo test --locked -p opengeni-agent "$proof" -- --exact | tee "$runtime_fixture/proof.log"
-            grep -Fq 'test result: ok. 1 passed; 0 failed;' "$runtime_fixture/proof.log"
+          fails=0
+          for i in $(seq 1 150); do
+            if ! cargo test -q -p opengeni-agent --bin opengeni-agent --all-features supervisor::tests::clean_shutdown_publishes_going_offline_during_active_connection -- --exact --nocapture > out.txt 2>&1; then
+              fails=$((fails+1)); echo "=== FAIL alone $i"; grep -v '^\s*$' out.txt | tail -150
+            elif [ "$i" -le 3 ]; then
+              echo "=== PASS alone $i"; grep -E '\[diag' out.txt
+            fi
           done
-
-      - name: cargo build --release --workspace
-        run: cargo build --release --workspace
-
-  # install-smoke proves the install scripts PARSE + VERIFY + INSTALL on every OS,
-  # in CI (non-interactive) mode against a locally-built + minisign-signed mock
-  # release — so the curl|sh / irm|iex contract is exercised per PR on all three OSes.
-  # It needs no network release and no production key: it generates
-  # a throwaway minisign key, signs the freshly-built binary, and runs the REAL
-  # script with OPENGENI_INSTALL_BASE_URL pointed at the mock dir.
-  install-smoke:
-    # Skip the main -> production promotion PR: its head already ran as a main push.
-    if: ${{ !inputs.pr && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
-    name: install-smoke (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-26, windows-latest]
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: agent
-
-      - name: Build the agent binary
-        run: cargo build --release -p opengeni-agent
-
-      - name: Install minisign (Linux)
-        if: runner.os == 'Linux'
-        # A failed third-party source must not stop the refresh (see the
-        # desktop dependencies step); a missing package still fails install.
+          echo "alone: $fails of 150 failed"
+      - name: The test inside the whole supervisor module, 25 times
         run: |
-          sudo apt-get update || true
-          sudo apt-get install -y minisign
-
-      - name: Install minisign (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        # Homebrew's minisign came with the runner image (0.12 on older macos-26
-        # images, 2.0.0 from 20261207), so the tool under test changed from run
-        # to run. Pin the upstream release by SHA-256; this archive also verifies
-        # against the minisign author's release key.
-        run: |
-          set -euo pipefail
-          ver=2.0.1
-          sha=ee31659a00637be255009ebfe056a3cd99d7fce08bc4e48dfdabf7e89c95aea6
-          zip="$RUNNER_TEMP/minisign-$ver-macos.zip"
-          dest="$RUNNER_TEMP/minisign-$ver"
-          curl -fsSL --retry 5 --retry-all-errors -o "$zip" \
-            "https://github.com/jedisct1/minisign/releases/download/$ver/minisign-$ver-macos.zip"
-          echo "$sha  $zip" | shasum -a 256 -c -
-          mkdir -p "$dest"
-          unzip -q -o "$zip" minisign -d "$dest"
-          chmod 0755 "$dest/minisign"
-          echo "$dest" >> "$GITHUB_PATH"
-          "$dest/minisign" -v
-
-      - name: Install minisign (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        # choco's minisign is 0.8, which predates the `-W` (no-password keygen) flag
-        # the smoke script uses. Download the upstream release pinned by SHA-256,
-        # like macOS; this archive also verifies against the author's release key.
-        run: |
-          $ver = "0.12"
-          $sha = "37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479"
-          $url = "https://github.com/jedisct1/minisign/releases/download/$ver/minisign-$ver-win64.zip"
-          $zip = Join-Path $env:RUNNER_TEMP "minisign.zip"
-          $dest = Join-Path $env:RUNNER_TEMP "minisign"
-          Invoke-WebRequest -Uri $url -OutFile $zip
-          $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
-          if ($actual -ne $sha) { throw "minisign-$ver-win64.zip SHA-256 is $actual, expected $sha" }
-          Expand-Archive -Path $zip -DestinationPath $dest -Force
-          # The win64 zip ships per-arch subdirs (x86_64/, aarch64/); pick the
-          # x86_64 binary for the (x86_64) GitHub Windows runner.
-          $exe = Get-ChildItem -Path $dest -Recurse -Filter minisign.exe
-          $pick = ($exe | Where-Object { $_.FullName -match 'x86_64|amd64' } | Select-Object -First 1)
-          if (-not $pick) { $pick = $exe | Select-Object -First 1 }
-          $bin = $pick.DirectoryName
-          if (-not $bin) { throw "minisign.exe not found in $dest" }
-          Add-Content -Path $env:GITHUB_PATH -Value $bin
-          & (Join-Path $bin "minisign.exe") -v
-
-      - name: Smoke the install script (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        working-directory: agent
-        run: |
-          sh install/test/signature-portability.sh
-          bash install/test/ci-install-smoke.sh
-
-      - name: Simulate the macOS app-bundle assembly (mocked codesign/security)
-        if: runner.os != 'Windows'
-        shell: bash
-        working-directory: agent
-        # Runs on Linux + macOS runners alike: sources install.sh as a library and
-        # drives the darwin bundle-signing/atomic-swap helpers with mocked tools.
-        run: sh install/test/macos-bundle-sim.sh
-
-      - name: Smoke the install script (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: agent
-        run: pwsh -File install/test/ci-install-smoke.ps1
+          fails=0
+          for i in $(seq 1 25); do
+            if ! cargo test -q -p opengeni-agent --bin opengeni-agent --all-features supervisor::tests > out.txt 2>&1; then
+              fails=$((fails+1)); echo "=== FAIL module $i"; grep -E 'FAILED|panicked|\[diag|^\[[0-9]|nats-server trace|<<-|->>|ERR|reset|forcibly|closed' out.txt | tail -200
+            fi
+          done
+          echo "module: $fails of 25 failed"

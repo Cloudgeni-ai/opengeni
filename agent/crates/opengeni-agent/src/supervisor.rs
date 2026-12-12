@@ -36,6 +36,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+fn diag(message: &str) {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() % 1_000_000);
+    eprintln!("[diag {ms:06}] {message}");
+}
+
 use futures::stream::FuturesUnordered;
 use futures::StreamExt as _;
 use opengeni_agent_engine::admission::JobClass;
@@ -825,6 +832,7 @@ struct NatsConnectionOwner(async_nats::Client);
 
 impl Drop for NatsConnectionOwner {
     fn drop(&mut self) {
+        diag("owner drop: aborting connection task");
         self.0.close();
     }
 }
@@ -1889,9 +1897,11 @@ impl<P: Platform + 'static> Supervisor<P> {
         // Retire the old bulk publisher BEFORE waiting on the pumps' detach
         // receipts. A dead or blocked socket must not keep a full frame lane
         // alive and delay readiness of the replacement pair.
+        diag(&format!("generation ended: {}", outcome.reason()));
         *link.bulk_tx.write().expect("bulk lock") = None;
         publisher.abort();
         drop(bulk_owner);
+        diag("bulk owner dropped");
         if !matches!(&outcome, ConnectionOutcome::CleanShutdown) {
             client.close();
         }
@@ -1900,11 +1910,14 @@ impl<P: Platform + 'static> Supervisor<P> {
                 warn!(%error, "bulk publisher task failed during generation teardown");
             }
         }
+        diag("publisher joined");
         self.engine.detach_scope(&link.connection_id).await;
+        diag("scope detached");
         self.engine.clear_link_max_payload(&link.connection_id);
         if matches!(&outcome, ConnectionOutcome::CleanShutdown) {
             self.announce_going_offline(link, &client).await;
         }
+        diag("serve_one_connection returning");
         outcome
     }
 
@@ -3454,8 +3467,10 @@ impl<P: Platform + 'static> Supervisor<P> {
         {
             warn!(error = %e, "failed to publish going-offline");
         }
+        diag(&format!("going-offline queued, state {}", client.connection_state()));
         // Best-effort flush so the offline signal is on the wire before we drop.
-        let _ = client.flush().await;
+        let flushed = client.flush().await;
+        diag(&format!("going-offline flushed: {flushed:?}"));
         info!("announced going-offline; closing cleanly");
     }
 }
@@ -6332,7 +6347,18 @@ mod tests {
             return;
         };
         let port = it::free_local_port();
-        let _server = it::NatsServerGuard::spawn(&nats_bin, port);
+        let trace_dir = tempfile::tempdir().expect("trace dir");
+        let trace = trace_dir.path().join("nats.log");
+        let _server = it::NatsServerGuard(
+            std::process::Command::new(&nats_bin)
+                .args(["-a", "127.0.0.1", "-p", &port.to_string(), "-DV", "-l"])
+                .arg(&trace)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn traced nats-server"),
+        );
         let url = format!("nats://127.0.0.1:{port}");
         let credentials = it::test_credentials(&url);
         let platform = Arc::new(NativePlatform::new());
@@ -6532,14 +6558,31 @@ mod tests {
         );
 
         // Clean shutdown during the active connection.
+        diag("test: requesting shutdown");
         shutdown.request();
 
+        let seen = it::wait_for_event(&mut events, Duration::from_secs(5), |e| {
+            diag(&format!(
+                "test: event {:?}",
+                e.event.as_ref().map(|event| match event {
+                    Event::Heartbeat(_) => "heartbeat",
+                    Event::GoingOffline(_) => "going-offline",
+                    _ => "other",
+                })
+            ));
+            matches!(e.event, Some(Event::GoingOffline(_)))
+        })
+        .await;
+        if !seen {
+            let log = std::fs::read_to_string(&trace).unwrap_or_default();
+            let lines: Vec<&str> = log.lines().collect();
+            eprintln!("=== nats-server trace (last 80 of {} lines)", lines.len());
+            for line in &lines[lines.len().saturating_sub(80)..] {
+                eprintln!("{line}");
+            }
+        }
         assert!(
-            it::wait_for_event(&mut events, Duration::from_secs(5), |e| matches!(
-                e.event,
-                Some(Event::GoingOffline(_))
-            ))
-            .await,
+            seen,
             "a clean shutdown during an active connection must publish GoingOffline"
         );
 
@@ -9166,7 +9209,7 @@ mod tests {
         }
 
         /// A no-auth `nats-server` child, killed on drop.
-        pub struct NatsServerGuard(Child);
+        pub struct NatsServerGuard(pub Child);
 
         impl NatsServerGuard {
             pub fn spawn_authenticated(bin: &Path, port: u16, monitor_port: u16) -> Self {
