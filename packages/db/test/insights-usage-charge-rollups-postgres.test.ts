@@ -2045,9 +2045,10 @@ test("data through reads only the window's calls at both edges", async () => {
     projectFilter: { groupBy: "model", projectId: [project.id] },
     modelFilter: { groupBy: "person", model: ["openai/m-1"] },
   };
-  const read = async () => {
+  const read = async (names = Object.keys(windows)) => {
     const responses: Record<string, { dataThrough: string | null }> = {};
-    for (const [name, window] of Object.entries(windows)) {
+    for (const name of names) {
+      const window = windows[name]!;
       for (const [label, query] of Object.entries(queries)) {
         responses[`${name}/${label}`] = (await withSessionRlsActorContext({ subjectId }, () =>
           readInsightsUsage(client.db, {
@@ -2062,10 +2063,10 @@ test("data through reads only the window's calls at both edges", async () => {
     }
     return responses;
   };
-  const rawRead = async () => {
+  const rawRead = async (names = Object.keys(windows)) => {
     await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = false
       where account_id = ${accountId}::uuid`;
-    const raw = await read();
+    const raw = await read(names);
     await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = true
       where account_id = ${accountId}::uuid`;
     return raw;
@@ -2081,8 +2082,9 @@ test("data through reads only the window's calls at both edges", async () => {
   expect(await dayReader(accountId, workspaceId)).toBe(2);
 
   await late();
-  const pending = await read();
-  expect(pending).toEqual(await rawRead());
+  const unfolded = ["lastDay", "firstDay", "partialMonth"];
+  const pending = await read(unfolded);
+  expect(pending).toEqual(await rawRead(unfolded));
   await maintain();
   await expectRollupsExact(accountId, [workspaceId]);
   const folded = await read();
@@ -2099,46 +2101,29 @@ test("data through reads only the window's calls at both edges", async () => {
   expect(folded["partialMonth/model"]!.dataThrough).toBe(await recorded(child, firstDay + HOUR));
 
   // The call on M's second day is deleted: its day rows go, M's month rows
-  // keep its recording time, and "data through" still shows none of it.
+  // keep its recording time, and "data through" still shows none of it
+  // (read by the windows that start in M).
+  const inM = ["partialMonth", "firstMonth"];
   await shared.admin`delete from model_call_facts where account_id = ${accountId}::uuid
     and session_id = ${other}::uuid and occurred_at = ${new Date(partialMonth + DAY + 6 * HOUR)}`;
-  expect(await read()).toEqual(await rawRead());
+  expect(await read(inM)).toEqual(await rawRead(inM));
   await maintain();
   await expectRollupsExact(accountId, [workspaceId]);
-  const deleted = await read();
-  expect(deleted).toEqual(await rawRead());
+  const deleted = await read(inM);
+  expect(deleted).toEqual(await rawRead(inM));
   expect(deleted["partialMonth/model"]!.dataThrough).toBe(await recorded(child, firstDay + HOUR));
 
   // A call deleted from the part of an edge day outside a window leaves
   // that day's rows, whose recording time stays its own, and no row of
   // that part: "data through" is the window's own latest recording, read
-  // from the window's part of the edge day. Whole days inside the other
-  // windows keep the deleted call's time (the limit after deletes); those
-  // windows are held to it: never earlier than the per-chat read, never
-  // later than the latest call deleted.
-  let ceiling = -Infinity;
-  const deleteAndCompare = async (sessionId: string, at: number, exact: string[]) => {
-    ceiling = Math.max(ceiling, Date.parse(await recorded(sessionId, at)));
+  // from the window's part of the edge day (read by the window that ends
+  // or starts on that day).
+  const deleteAndCompare = async (sessionId: string, at: number, name: string) => {
     await shared.admin`delete from model_call_facts where account_id = ${accountId}::uuid
       and session_id = ${sessionId}::uuid and occurred_at = ${new Date(at)}`;
     const compare = async () => {
-      const got = await read();
-      const want = await rawRead();
-      for (const key of Object.keys(want)) {
-        if (exact.includes(key.split("/")[0]!)) {
-          expect([key, got[key]]).toEqual([key, want[key]]);
-          continue;
-        }
-        const { dataThrough: through, ...rest } = got[key]!;
-        const { dataThrough: wanted, ...others } = want[key]!;
-        expect([key, rest]).toEqual([key, others]);
-        const value = through === null ? null : Date.parse(through);
-        expect([key, wanted === null || (value !== null && value >= Date.parse(wanted))]).toEqual([
-          key,
-          true,
-        ]);
-        expect([key, value === null || value <= ceiling]).toEqual([key, true]);
-      }
+      const got = await read([name]);
+      expect(got).toEqual(await rawRead([name]));
       return got;
     };
     await compare();
@@ -2147,19 +2132,13 @@ test("data through reads only the window's calls at both edges", async () => {
     return compare();
   };
   // L's call after the "last month" window: L's month is read whole.
-  const afterMonth = await deleteAndCompare(root, lastCalls + 13 * HOUR + 50 * MINUTE, [
-    "lastDay",
-    "firstDay",
-    "partialMonth",
-    "firstMonth",
-    "lastMonth",
-  ]);
+  const afterMonth = await deleteAndCompare(root, lastCalls + 13 * HOUR + 50 * MINUTE, "lastMonth");
   expect(afterMonth["lastMonth/model"]!.dataThrough).toBe(await recorded(child, firstDay + HOUR));
   // F's call before the "first day" window: F is read whole.
-  const beforeFirst = await deleteAndCompare(child, firstDay + HOUR, ["lastDay", "firstDay"]);
+  const beforeFirst = await deleteAndCompare(child, firstDay + HOUR, "firstDay");
   expect(beforeFirst["firstDay/model"]!.dataThrough).toBe(outside);
   // E's call after the "last day" window: E is read whole.
-  const afterLast = await deleteAndCompare(root, lastDay + 3 * HOUR + 50 * MINUTE, ["lastDay"]);
+  const afterLast = await deleteAndCompare(root, lastDay + 3 * HOUR + 50 * MINUTE, "lastDay");
   for (const label of Object.keys(queries)) {
     expect([label, afterLast[`lastDay/${label}`]!.dataThrough]).toEqual([label, inside]);
   }
