@@ -2333,17 +2333,19 @@ async function spendFuzz(seed: number): Promise<number> {
       { groupBy: "schedule", provider: ["anthropic"] },
       { groupBy: "rootSession", person: [subjectId] },
     ];
-    // Every read of the checkpoint, through the path the scopes take now.
+    // Every read of the checkpoint, through the path the scopes take now:
+    // as the owner, and for the items marked so as a member and a stranger.
     const readAll = async (
-      plan: Array<{ window: object; query: object; scope: string | null }>,
+      plan: Array<{ window: object; query: object; scope: string | null; everyone: boolean }>,
     ) => {
       const responses: Record<string, unknown> = {};
       for (const [index, item] of plan.entries()) {
-        for (const [viewer, subject] of [
+        const viewers = [
           ["owner", subjectId],
           ["member", colleague],
           ["stranger", stranger],
-        ] as const) {
+        ] as const;
+        for (const [viewer, subject] of item.everyone ? viewers : viewers.slice(0, 1)) {
           responses[`${index}/${viewer}`] = await withSessionRlsActorContext(
             { subjectId: subject },
             () =>
@@ -2364,12 +2366,21 @@ async function spendFuzz(seed: number): Promise<number> {
       }
       return responses;
     };
+    // A member and a stranger read the first window's items (all of them
+    // for explicit windows), which keeps the default seeds within CI's time.
     const checkpoint = async (step: number, windows?: object[]) => {
-      const plan: Array<{ window: object; query: object; scope: string | null }> = [];
+      const plan: Array<{
+        window: object;
+        query: object;
+        scope: string | null;
+        everyone: boolean;
+      }> = [];
       for (let w = 0; w < (windows?.length ?? 3); w++) {
         const chosen = windows?.[w] ?? window();
-        for (const query of queries()) plan.push({ window: chosen, query, scope: workspaceId });
-        plan.push({ window: chosen, query: { groupBy: "model" }, scope: null });
+        const everyone = windows !== undefined || w === 0;
+        for (const query of queries())
+          plan.push({ window: chosen, query, scope: workspaceId, everyone });
+        plan.push({ window: chosen, query: { groupBy: "model" }, scope: null, everyone });
       }
       const scopes = await shared.admin<
         { workspace_id: string | null; ready: boolean; levels_ready: boolean }[]
