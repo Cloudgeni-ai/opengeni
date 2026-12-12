@@ -395,7 +395,7 @@ export function registerComputerSessionRoutes(
         : null;
       if (prepared && isTerminalOperation(prepared.operation.state)) {
         const parsed = ComputerSessionMutationResponse.parse(prepared);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       }
 
@@ -559,7 +559,7 @@ export function registerComputerSessionRoutes(
         },
       );
       const parsed = ComputerSessionMutationResponse.parse(response);
-      observeLifecycleResult(deps.observability, startedAtMs, parsed);
+      observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
       return context.json(
         parsed,
         parsed.operation.state === "completed" && !parsed.operation.replayed ? 201 : 200,
@@ -857,7 +857,7 @@ export function registerComputerSessionRoutes(
             },
           ),
       );
-      observeComputerActionResult(deps.observability, startedAtMs, request, result);
+      observeComputerActionResult(deps.observability, startedAtMs, request, result, context);
       return context.json(result);
     },
   );
@@ -1219,7 +1219,7 @@ export function registerComputerSessionRoutes(
             ).catch(() => undefined);
           }
           const parsed = ComputerSessionMutationResponse.parse(prepared);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
 
@@ -1260,7 +1260,7 @@ export function registerComputerSessionRoutes(
             record.session.placement,
           ).catch(() => undefined);
           const parsed = ComputerSessionMutationResponse.parse(completed);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
 
@@ -1331,7 +1331,7 @@ export function registerComputerSessionRoutes(
           },
         );
         const parsed = ComputerSessionMutationResponse.parse(response);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       } catch (error) {
         throw computerRouteError(error);

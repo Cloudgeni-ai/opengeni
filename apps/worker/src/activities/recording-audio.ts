@@ -1,4 +1,5 @@
-import { mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FileSink } from "bun";
@@ -7,7 +8,13 @@ import {
   recordingAudioContainer,
   type RecordingAudioContainer,
 } from "@opengeni/contracts";
-import { pcmWavPiece, readPcmWav } from "./dictation-pieces";
+import {
+  PCM_WAV_HEADER_BYTES,
+  pcmWavLayout,
+  pcmWavPiece,
+  readPcmWav,
+  writePcmWavHeader,
+} from "./dictation-pieces";
 import { recordingPriorityPrefix } from "./recording-priority";
 import { readTail, stoppedBySignal, trackRecordingProcesses } from "./recording-usage";
 import { measureRecordingTiming } from "@opengeni/observability";
@@ -666,6 +673,77 @@ export type PreparedRecordingAudio = {
   offsetMilliseconds: number;
 };
 
+/** A prepared track written to a file the caller owns, never read into memory. */
+export type PreparedRecordingAudioFile = Omit<PreparedRecordingAudio, "bytes"> & {
+  path: string;
+  byteLength: number;
+};
+
+/**
+ * Audio for one ffmpeg step: in memory, or in a file the caller keeps until
+ * the step returns. A long meeting track is passed as a file, so its decoded
+ * audio (115 MB an hour as speech PCM) never sits in the worker's memory.
+ */
+export type RecordingAudioInput =
+  | { bytes: Uint8Array; extension: string }
+  | { path: string; extension: string };
+
+/** The audio's file: its own, or `directory/source.<ext>` written from its bytes. */
+async function audioSourcePath(audio: RecordingAudioInput, directory: string): Promise<string> {
+  if ("path" in audio) return audio.path;
+  const source = join(directory, `source.${audio.extension}`);
+  const handle = await open(source, "wx", 0o600);
+  try {
+    await handle.write(audio.bytes);
+  } finally {
+    await handle.close();
+  }
+  return source;
+}
+
+/** The audio's bytes, read from its file when it has one. */
+export async function recordingAudioBytes(audio: RecordingAudioInput): Promise<Uint8Array> {
+  return "path" in audio ? await readFile(audio.path) : audio.bytes;
+}
+
+/** The SHA-256 of the audio, streamed from its file when it has one. */
+export async function recordingAudioSha256(audio: RecordingAudioInput): Promise<string> {
+  const hash = createHash("sha256");
+  if ("path" in audio) {
+    for await (const piece of Bun.file(audio.path).stream()) hash.update(piece);
+  } else {
+    hash.update(audio.bytes);
+  }
+  return hash.digest("hex");
+}
+
+/**
+ * A directory for one job's decoded audio, made on first use. `remove`
+ * deletes it with everything in it; the job calls it once it is done, and
+ * work still going after that (an attempt that ran out of time) gets no
+ * new directory to leave behind.
+ */
+export function recordingAudioDirectory(tempRoot?: string): {
+  path: () => Promise<string>;
+  remove: () => Promise<void>;
+} {
+  let made: Promise<string> | null = null;
+  let removed = false;
+  return {
+    path: () => {
+      if (removed) {
+        return Promise.reject(new Error("The recording's audio directory was already removed"));
+      }
+      return (made ??= mkdtemp(join(tempRoot ?? tmpdir(), "opengeni-recording-audio-")));
+    },
+    remove: async () => {
+      removed = true;
+      const directory = await made?.catch(() => null);
+      if (directory) await rm(directory, { recursive: true, force: true });
+    },
+  };
+}
+
 /** How many chunk downloads run ahead of the one being written. */
 export const CHUNK_READ_CONCURRENCY = 16;
 
@@ -713,6 +791,39 @@ export async function prepareRecordingTrackAudio(input: {
   signal?: AbortSignal | undefined;
   onProgress?: (() => void) | undefined;
 }): Promise<PreparedRecordingAudio> {
+  const directory = await mkdtemp(join(input.tempRoot ?? tmpdir(), "opengeni-recording-out-"));
+  try {
+    const {
+      path,
+      byteLength: _byteLength,
+      ...prepared
+    } = await prepareRecordingTrackAudioFile({
+      ...input,
+      path: join(directory, "prepared"),
+    });
+    return { ...prepared, bytes: new Uint8Array(await readFile(path)) };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+/**
+ * `prepareRecordingTrackAudio`, written to `path` (which the caller owns)
+ * instead of read into memory.
+ */
+export async function prepareRecordingTrackAudioFile(input: {
+  chunks: readonly RecordingAudioChunk[];
+  mimeType: string;
+  readChunk: (chunk: RecordingAudioChunk) => Promise<Uint8Array | null>;
+  ffmpegPath: string;
+  /** The file to write; defaults to the source's own codec (`preparedAudioFormat`). */
+  format?: PreparedAudioFormat | undefined;
+  /** Where to write it. */
+  path: string;
+  tempRoot?: string | undefined;
+  signal?: AbortSignal | undefined;
+  onProgress?: (() => void) | undefined;
+}): Promise<PreparedRecordingAudioFile> {
   const container = recordingAudioContainer(input.mimeType);
   if (!container) {
     throw new RecordingAudioError(`Unsupported audio type ${input.mimeType}`, "invalid_audio");
@@ -870,8 +981,15 @@ export async function prepareRecordingTrackAudio(input: {
         declaredMilliseconds: Math.round(declared),
       });
     }
+    // Moved out before the directory goes; a file in the same temporary
+    // root, so this is a rename, not a copy.
+    await rename(output, input.path).catch(async (error: unknown) => {
+      if ((error as { code?: string }).code !== "EXDEV") throw error;
+      await Bun.write(input.path, Bun.file(output));
+    });
     return {
-      bytes: new Uint8Array(await readFile(output)),
+      path: input.path,
+      byteLength: size,
       mimeType: format.mimeType,
       extension: format.extension,
       durationMilliseconds:
@@ -894,7 +1012,7 @@ export type RecordingPieceFormat = "flac" | "wav" | "webm" | "mp4";
  * on the timeline, with its holes filled.
  */
 export async function transcodeRecordingAudio(input: {
-  audio: { bytes: Uint8Array; extension: string };
+  audio: RecordingAudioInput;
   format: PreparedAudioFormat;
   ffmpegPath: string;
   tempRoot?: string | undefined;
@@ -905,18 +1023,42 @@ export async function transcodeRecordingAudio(input: {
   extension: string;
   durationMilliseconds: number | null;
 }> {
+  const directory = await mkdtemp(join(input.tempRoot ?? tmpdir(), "opengeni-recording-out-"));
+  try {
+    const { path, ...transcoded } = await transcodeRecordingAudioFile({
+      ...input,
+      path: join(directory, `transcoded.${input.format.extension}`),
+    });
+    return { ...transcoded, bytes: new Uint8Array(await readFile(path)) };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+/**
+ * `transcodeRecordingAudio`, written to `path` (which the caller owns)
+ * instead of read into memory.
+ */
+export async function transcodeRecordingAudioFile(input: {
+  audio: RecordingAudioInput;
+  format: PreparedAudioFormat;
+  ffmpegPath: string;
+  /** Where to write it. */
+  path: string;
+  tempRoot?: string | undefined;
+  signal?: AbortSignal | undefined;
+}): Promise<{
+  path: string;
+  mimeType: string;
+  extension: string;
+  durationMilliseconds: number | null;
+}> {
   const directory = await mkdtemp(
     join(input.tempRoot ?? tmpdir(), "opengeni-recording-transcode-"),
   );
   try {
-    const source = join(directory, `source.${input.audio.extension}`);
-    const output = join(directory, `transcoded.${input.format.extension}`);
-    const handle = await open(source, "wx", 0o600);
-    try {
-      await handle.write(input.audio.bytes);
-    } finally {
-      await handle.close();
-    }
+    const source = await audioSourcePath(input.audio, directory);
+    const output = input.path;
     const { stderr } = await runFfmpeg(
       input.ffmpegPath,
       [
@@ -944,12 +1086,11 @@ export async function transcodeRecordingAudio(input: {
       ],
       input.signal,
     );
-    const bytes = new Uint8Array(await readFile(output));
-    if (bytes.byteLength === 0) {
+    if ((await stat(output)).size === 0) {
       throw new RecordingAudioError("The transcoded audio is empty", "invalid_audio");
     }
     return {
-      bytes,
+      path: output,
       mimeType: input.format.mimeType,
       extension: input.format.extension,
       durationMilliseconds: ffmpegReportedMilliseconds(stderr),
@@ -1099,7 +1240,7 @@ export function soundBetweenSilences(
  * would read as sound at the start.
  */
 export async function detectRecordingSound(input: {
-  audio: { bytes: Uint8Array; extension: string };
+  audio: RecordingAudioInput;
   durationMilliseconds: number;
   ffmpegPath: string;
   tempRoot?: string | undefined;
@@ -1116,13 +1257,7 @@ export async function detectRecordingSound(input: {
   const reportSeconds = Math.min(minQuietSeconds, RECORDING_PAUSE_MIN_MILLISECONDS / 1_000);
   const directory = await mkdtemp(join(input.tempRoot ?? tmpdir(), "opengeni-recording-sound-"));
   try {
-    const source = join(directory, `source.${input.audio.extension}`);
-    const handle = await open(source, "wx", 0o600);
-    try {
-      await handle.write(input.audio.bytes);
-    } finally {
-      await handle.close();
-    }
+    const source = await audioSourcePath(input.audio, directory);
     const { stderr } = await runFfmpeg(
       input.ffmpegPath,
       [
@@ -1166,7 +1301,7 @@ export async function detectRecordingSound(input: {
  * format, for a model that can't take the track whole or as it is.
  */
 export async function renderRecordingAudioPiece(input: {
-  audio: { bytes: Uint8Array; extension: string };
+  audio: RecordingAudioInput;
   startMilliseconds: number;
   endMilliseconds: number;
   /** The whole track: no cut, only the conversion. */
@@ -1178,10 +1313,11 @@ export async function renderRecordingAudioPiece(input: {
 }): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
   const output = PIECE_OUTPUT[input.format];
   // A piece of speech PCM is cut from its samples: no decode, and the whole
-  // track is never written out again for each of its pieces.
-  const pcm = input.audio.extension === "wav" ? readPcmWav(input.audio.bytes) : null;
+  // track is never written out again for each of its pieces. From a file,
+  // only the piece's own samples are read.
+  const pcm = input.audio.extension === "wav" ? await pcmWavSamples(input.audio) : null;
   if (pcm && pcm.sampleRate === 16_000) {
-    const samples = pcm.data.byteLength / 2;
+    const samples = pcm.samples;
     const startSample = input.whole
       ? 0
       : Math.min(samples, Math.max(0, Math.round((input.startMilliseconds * 16_000) / 1_000)));
@@ -1194,7 +1330,7 @@ export async function renderRecordingAudioPiece(input: {
     if (endSample <= startSample) {
       throw new RecordingAudioError("The audio piece is empty", "invalid_audio");
     }
-    const piece = pcmWavPiece(pcm, startSample, endSample);
+    const piece = await pcm.wav(startSample, endSample);
     if (input.format === "wav") {
       return { bytes: piece, mimeType: output.mimeType, extension: output.extension };
     }
@@ -1207,20 +1343,75 @@ export async function renderRecordingAudioPiece(input: {
   return await convertRecordingAudioPiece(input);
 }
 
+/**
+ * A 16-bit mono WAV's sample count and a maker of a WAV file of a range of
+ * its samples; null when the audio is anything else. A file's header and
+ * the asked range are all that is read of it, straight into the new file.
+ */
+async function pcmWavSamples(audio: RecordingAudioInput): Promise<{
+  sampleRate: number;
+  samples: number;
+  wav: (start: number, end: number) => Promise<Uint8Array>;
+} | null> {
+  if (!("path" in audio)) {
+    const wav = readPcmWav(audio.bytes);
+    if (!wav) return null;
+    return {
+      sampleRate: wav.sampleRate,
+      samples: wav.data.byteLength / 2,
+      wav: async (start, end) => pcmWavPiece(wav, start, end),
+    };
+  }
+  const handle = await open(audio.path, "r");
+  try {
+    const { size } = await handle.stat();
+    const header = new Uint8Array(Math.min(size, 65_536));
+    await handle.read(header, 0, header.byteLength, 0);
+    const layout = pcmWavLayout(header);
+    if (!layout) return null;
+    const end = Math.min(size, layout.dataOffset + (layout.dataBytes ?? size));
+    const length = Math.max(0, end - layout.dataOffset);
+    return {
+      sampleRate: layout.sampleRate,
+      samples: Math.floor(length / 2),
+      wav: async (start, stop) => {
+        // The samples are read into place behind the header.
+        const piece = new Uint8Array(PCM_WAV_HEADER_BYTES + (stop - start) * 2);
+        const data = piece.subarray(PCM_WAV_HEADER_BYTES);
+        const reader = await open(audio.path, "r");
+        let filled = 0;
+        try {
+          while (filled < data.byteLength) {
+            const { bytesRead } = await reader.read(
+              data,
+              filled,
+              data.byteLength - filled,
+              layout.dataOffset + start * 2 + filled,
+            );
+            if (bytesRead === 0) break;
+            filled += bytesRead;
+          }
+        } finally {
+          await reader.close();
+        }
+        filled -= filled % 2;
+        writePcmWavHeader(piece, layout.sampleRate, filled);
+        return piece.subarray(0, PCM_WAV_HEADER_BYTES + filled);
+      },
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
 async function convertRecordingAudioPiece(
   input: Parameters<typeof renderRecordingAudioPiece>[0],
 ): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
   const output = PIECE_OUTPUT[input.format];
   const directory = await mkdtemp(join(input.tempRoot ?? tmpdir(), "opengeni-recording-piece-"));
   try {
-    const source = join(directory, `source.${input.audio.extension}`);
+    const source = await audioSourcePath(input.audio, directory);
     const target = join(directory, `piece.${output.extension}`);
-    const handle = await open(source, "wx", 0o600);
-    try {
-      await handle.write(input.audio.bytes);
-    } finally {
-      await handle.close();
-    }
     // Seeking on the input jumps to the piece through the file's index;
     // seeking on the output decoded everything before it, so a long track's
     // later pieces each took as long as the track up to them.

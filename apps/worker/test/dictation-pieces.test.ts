@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   dictationPiecePlan,
+  pcmWavLayout,
   pcmWavPiece,
   planDictationPieces,
   readPcmWav,
@@ -52,6 +53,22 @@ describe("dictation pieces", () => {
     expect(wav?.sampleRate).toBe(RATE);
     expect(wav?.data.byteLength).toBe(2 * RATE * 2);
     expect(readPcmWav(new Uint8Array([1, 2, 3]))).toBeNull();
+  });
+
+  test("finds a WAV's samples from its header alone, also when a stream left the size unset", () => {
+    const bytes = speech(2, []);
+    // Only the start of the file is needed.
+    expect(pcmWavLayout(bytes.subarray(0, 64))).toEqual({
+      sampleRate: RATE,
+      dataOffset: 44,
+      dataBytes: 2 * RATE * 2,
+    });
+    const streamed = bytes.slice();
+    new DataView(streamed.buffer).setUint32(40, 0xffffffff, true);
+    expect(pcmWavLayout(streamed.subarray(0, 64))?.dataBytes).toBeNull();
+    // Unset, the samples run to the end of the file.
+    expect(readPcmWav(streamed)?.data.byteLength).toBe(2 * RATE * 2);
+    expect(pcmWavLayout(new Uint8Array(8))).toBeNull();
   });
 
   test("a dictation up to two minutes is one piece, never cut", () => {

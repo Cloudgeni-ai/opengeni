@@ -11972,7 +11972,17 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       } satisfies BrowserActionNoteValue);
       return;
     }
-    throw new InteractionDefiniteDriverError("timeout", "browser wait condition timed out", true);
+    const failure = new InteractionDefiniteDriverError(
+      "timeout",
+      "browser wait condition timed out",
+      true,
+    );
+    // The browser answered the final probe, but the requested state never
+    // arrived. A timeout thrown by the probe itself must still page.
+    if (action.locator && (action.condition === "visible" || action.condition === "hidden")) {
+      failure.failureReason = "locator_condition_unmet";
+    }
+    throw failure;
   }
 
   private async waitForDocumentReady(state: TargetState, timeoutMs: number): Promise<void> {
