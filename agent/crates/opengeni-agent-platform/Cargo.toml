@@ -46,6 +46,8 @@ reqwest = { workspace = true }
 bytes = { workspace = true }
 http-body = "1"
 httparse = "1.10"
+# The gateway's answer when the proxy renews a command's pass.
+serde_json = { workspace = true }
 
 # Linux X11 desktop: capture (GetImage) + computer-use input (XTEST) + geometry
 # (RANDR), all via the SAFE pure-Rust x11rb binding so unsafe_code stays forbidden.

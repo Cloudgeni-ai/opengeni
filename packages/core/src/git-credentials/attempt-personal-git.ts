@@ -18,7 +18,10 @@ import {
   personalGitHubSetupUrl,
   personalRepositoryUrisForMachine,
 } from "./connected-machine-personal-git";
-import { buildPersonalGitHubGitCredentials } from "./personal-github-git-credentials";
+import {
+  buildPersonalGitHubGitCredentials,
+  personalGitHubGatewayProxyPass,
+} from "./personal-github-git-credentials";
 import {
   gitCredentialAuthorityForTurn,
   mintPersonalGitHubRunGitCredentials,
@@ -147,6 +150,7 @@ export async function personalGitExecEnvironmentForAttempt(
     brokerOrigin,
     setupUrl: personalGitHubSetupUrl(input.settings, input.workspaceId),
     githubGateway: true,
+    gatewayProxyPass: personalGitHubGatewayProxyPass(input.settings),
     ...(input.onError ? { onError: input.onError } : {}),
   });
   return await provider();

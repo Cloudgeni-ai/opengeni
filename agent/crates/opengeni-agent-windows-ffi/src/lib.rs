@@ -40,6 +40,12 @@ mod process_job;
 #[cfg(windows)]
 pub use process_job::ProcessJob;
 
+/// Non-inheritable AF_UNIX sockets and owner-only directories, for the
+/// GitHub gateway proxy.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod private_socket;
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod registry;

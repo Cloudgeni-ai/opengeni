@@ -380,6 +380,11 @@ export interface SelfhostedSessionDeps {
   /** Exact live daemon capability; absent means `github_gateway` is never sent
    * and the command's gh uses the machine's own login, as before. */
   githubGatewayProxySupported?: boolean;
+  /** gh must act as the person whenever a command carries their Your GitHub,
+   * whatever the runner offers (a one-off `run_on`, where nothing told the
+   * agent gh uses the machine's login there): a runner without the proxy gets
+   * gh blocked instead. */
+  githubGatewayRequired?: boolean;
   /** Authorization/session workspace. */
   workspaceId: string;
   /** Physical control-plane workspace. Defaults to workspaceId for legacy and
@@ -532,6 +537,9 @@ export interface SelfhostedExecResult {
   backgroundOpId?: string;
   /** Native cleanup evidence; never injected into structured stdout/stderr. */
   backgroundChildrenStopped?: boolean;
+  /** gh was blocked for this command: it carried the person's Your GitHub,
+   *  but the runner has no gh proxy to act as them. */
+  ghWithoutProxy?: boolean;
 }
 
 /** The user a request-reply op asks to act as ("" when none). */
@@ -729,6 +737,7 @@ export class SelfhostedSession {
   private readonly runAsSupported: boolean;
   /** The runner advertised the per-command GitHub gateway proxy when this session was built. */
   readonly githubGatewayProxySupported: boolean;
+  private readonly githubGatewayRequired: boolean;
   private readonly defaultOpStream: SelfhostedOpStreamDeps | undefined;
   private readonly connectionInstanceId: string;
   private readonly resolveOperationAdmission:
@@ -808,6 +817,7 @@ export class SelfhostedSession {
     this.browserControlHttpSupported = deps.browserControlHttpSupported === true;
     this.runAsSupported = deps.runAsSupported === true;
     this.githubGatewayProxySupported = deps.githubGatewayProxySupported === true;
+    this.githubGatewayRequired = deps.githubGatewayRequired === true;
     this.defaultOpStream = deps.opStream;
     this.connectionInstanceId = deps.connectionInstanceId;
     this.resolveOperationAdmission = deps.resolveOperationAdmission;
@@ -1387,6 +1397,7 @@ export class SelfhostedSession {
     // earlier attempt keeps its own destination; nothing is rebound.
     for (let readmissions = 0; ; readmissions += 1) {
       let executionTimeoutMs = 0;
+      let ghWithoutProxy = false;
       try {
         // Stopped before this (re-)admission: never started.
         if (stopped.aborted) throw commandCancelledBeforeStart();
@@ -1439,11 +1450,11 @@ export class SelfhostedSession {
         // The person's gh proxy request rides the transient environment; it is
         // always taken out, and sent only to a runner that advertises it.
         const gateway = takeGitHubGatewayRequest(transientEnv);
-        // This session told the agent gh acts as the person; a runner that
-        // took over without the proxy must not let gh use the machine's login.
-        const ghWithoutProxy =
+        // This session told the agent gh acts as the person (or requires it);
+        // a runner without the proxy must not let gh use the machine's login.
+        ghWithoutProxy =
           gateway.proxy !== undefined &&
-          this.githubGatewayProxySupported &&
+          (this.githubGatewayProxySupported || this.githubGatewayRequired) &&
           !admission.githubGatewayProxySupported;
         execReq = {
           // An explicit shell is encoded as direct argv so every agent version honors
@@ -1489,7 +1500,7 @@ export class SelfhostedSession {
         throw neverSentBeforeDispatch(error);
       }
       try {
-        return await this.execViaOpStream(
+        const result = await this.execViaOpStream(
           opStreamClient,
           admission,
           execReq,
@@ -1503,6 +1514,7 @@ export class SelfhostedSession {
           args.cmd,
           opId,
         );
+        return ghWithoutProxy ? { ...result, ghWithoutProxy: true } : result;
       } catch (error) {
         if (error instanceof OpStreamUnavailableError) {
           throw execRequiresOpStream(error);

@@ -382,6 +382,13 @@ export type PersonalGitExecEnvironmentDeps = {
    * only to an agent that supports it.
    */
   githubGateway?: boolean;
+  /**
+   * The gh proxy's own pass for a command pass (see
+   * sealPersonalGitHubGatewayProxyPass), sent with the gh request, never in
+   * the command's environment; only it is renewed while a command runs.
+   * Absent or null: the proxy uses the command's pass, which isn't renewed.
+   */
+  gatewayProxyPass?: (pass: string) => string | null;
   now?: () => number;
   timeoutMs?: number;
 };
@@ -480,7 +487,12 @@ export function createPersonalGitExecEnvironment(
           ? Math.min(...expiries) - PASS_MIN_REMAINING_MS
           : Number.POSITIVE_INFINITY;
       const served = deps.githubGateway
-        ? withPersonalGitHubGateway(environment, deps.brokerOrigin, authorityChanged)
+        ? withPersonalGitHubGateway(
+            environment,
+            deps.brokerOrigin,
+            authorityChanged,
+            deps.gatewayProxyPass,
+          )
         : environment;
       cached = { environment: served, freshUntil, usableUntil };
       return served;
@@ -537,21 +549,24 @@ function hasPass(environment: Readonly<Record<string, string>>): boolean {
 
 /**
  * `environment` plus the gh gateway request for it: the gateway with the one
- * pass it carries, else gh fails with `unavailableMessage` (or, with more than
- * one pass, because it can't pick an account).
+ * pass it carries (and the proxy's own pass from `proxyPass`, when it makes
+ * one), else gh fails with `unavailableMessage` (or, with more than one pass,
+ * because it can't pick an account).
  */
 export function withPersonalGitHubGateway(
   environment: Readonly<Record<string, string>>,
   brokerOrigin: string | null,
   unavailableMessage: string,
+  proxyPass?: (pass: string) => string | null,
 ): Readonly<Record<string, string>> {
   const passes = Object.keys(environment).filter((name) =>
     name.startsWith(PERSONAL_GIT_PASS_ENV_PREFIX),
   );
   const [passEnv] = passes;
+  const ownPass = passEnv && proxyPass ? proxyPass(environment[passEnv]!) : null;
   const request =
     passes.length === 1 && passEnv && brokerOrigin
-      ? { origin: brokerOrigin, passEnv }
+      ? { origin: brokerOrigin, passEnv, ...(ownPass ? { proxyPass: ownPass } : {}) }
       : { unavailableMessage: passes.length > 1 ? MULTIPLE_PASSES_MESSAGE : unavailableMessage };
   return { ...environment, ...githubGatewayRequestEnvironment(request) };
 }

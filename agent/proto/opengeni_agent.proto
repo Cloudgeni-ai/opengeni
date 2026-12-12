@@ -471,8 +471,9 @@ message ExecRequest {
   GitHubGatewayProxy github_gateway = 8;
 }
 
-// A per-command GitHub gateway proxy request. It carries no secret: the pass
-// travels only in ExecRequest.env, under the variable named by pass_env.
+// A per-command GitHub gateway proxy request. The command's pass travels in
+// ExecRequest.env, under the variable named by pass_env; `pass` may carry the
+// proxy's own pass.
 message GitHubGatewayProxy {
   // The https origin serving /v1/github/personal/gateway/{api,uploads}. Empty
   // when unavailable_message is set.
@@ -483,6 +484,9 @@ message GitHubGatewayProxy {
   // When set, the person's GitHub identity is unavailable: gh's GitHub
   // requests fail with this message instead of using the machine's own login.
   string unavailable_message = 3;
+  // The pass the proxy uses and renews while the command runs. It is never
+  // put in the child's environment. Empty: the proxy uses pass_env's pass.
+  string pass = 4;
 }
 
 message ExecResponse {
