@@ -254,6 +254,20 @@ cloud renews on its own schedule. Disabling or deleting an identity stops new
 tokens at the next renewal; tokens already exchanged stay valid until they
 expire (at most an hour).
 
+A background command (`exec_command` with `background: true`) that is still
+running when its turn ends keeps the Azure and GCP identity files. At turn end
+the worker leaves only those files on the box (new commands get no
+credentials) and starts a renewal on the control worker's
+`-background-credentials-v1` queue
+(`apps/worker/src/workflows/background-command-credentials.ts`). It checks at
+least every two minutes whether a background command of the chat still runs on
+that exact box, renews the files with the chat's identities when due, and
+removes them once none runs or the identity is disabled or deleted. It never
+starts or replaces a box, writes nothing while the box is being captured or
+rotated, and stops when the chat moves to another box or a later turn writes
+its own credentials. AWS keys are not renewed after the turn: a background
+process keeps the keys it started with until they expire.
+
 ### AWS
 
 1. Add an IAM OIDC identity provider: provider URL = the issuer, audience

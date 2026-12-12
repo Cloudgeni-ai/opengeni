@@ -1,0 +1,47 @@
+/**
+ * Run credentials for a session's background commands after their turn (see
+ * docs/credentials.md, "Cloud identities"). A new workflow and activity type
+ * gets its own queue, so workers built before it never receive its work.
+ */
+const QUEUE_SUFFIX = "-background-credentials-v1";
+
+export function backgroundCommandCredentialsTaskQueue(base: string): string {
+  return base.endsWith(QUEUE_SUFFIX) ? base : `${base}${QUEUE_SUFFIX}`;
+}
+
+/** One renewal per attempt: a later attempt's handoff is its own workflow. */
+export function backgroundCommandCredentialsWorkflowId(
+  sessionId: string,
+  attemptId: string,
+): string {
+  return `background-command-credentials:${sessionId}:${attemptId}`;
+}
+
+/** The exact attempt generation and box whose background commands keep credentials. */
+export type BackgroundCommandCredentialsTarget = {
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  turnId: string;
+  attemptId: string;
+  executionGeneration: number;
+  sandboxGroupId: string;
+  leaseEpoch: number;
+  providerInstanceId: string;
+  providerBackend: string;
+};
+
+/** Durable renewal state. Never holds credential material. */
+export type BackgroundCommandCredentialsState = {
+  target: BackgroundCommandCredentialsTarget;
+  /** ISO time the identities are renewed next. */
+  renewAt: string;
+  /** ISO time the files on the box stop being usable, if they hold any. */
+  usableUntil: string | null;
+  /** The clouds whose files are on the box. */
+  clouds: Array<"azure" | "gcp">;
+};
+
+export type BackgroundCommandCredentialsStep =
+  | { action: "continue"; state: BackgroundCommandCredentialsState; sleepMs: number }
+  | { action: "stop"; reason: string };

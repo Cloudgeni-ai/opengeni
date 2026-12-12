@@ -501,7 +501,7 @@ async function runCredentialCommand(
   session: RunCredentialCommandSession,
   cmd: string,
   commandRunner?: RunCredentialCommandRunner,
-): Promise<void> {
+): Promise<string> {
   const marked = `set +x\nset -eu\n${cmd}\nprintf '\\n${COMMAND_OK_MARKER}\\n'`;
   const args: ExecCommandArgs = {
     cmd: `set +x\nenv -u BASH_ENV bash --noprofile --norc -c ${shellQuote(marked)}`,
@@ -526,6 +526,7 @@ async function runCredentialCommand(
       disk ? { cause: new Error(disk[0]) } : undefined,
     );
   }
+  return output;
 }
 
 /** Run ordered steps in as few commands as the bound allows. Every step keeps
@@ -534,15 +535,16 @@ async function runCredentialSteps(
   session: RunCredentialCommandSession,
   steps: readonly string[],
   commandRunner?: RunCredentialCommandRunner,
-): Promise<void> {
+): Promise<string> {
   let batch: string[] = [];
   let batchBytes = 0;
+  let output = "";
   const flush = async () => {
     if (batch.length === 0) return;
     const cmd = batch.map((step) => `(\n${step}\n)`).join("\n");
     batch = [];
     batchBytes = 0;
-    await runCredentialCommand(session, cmd, commandRunner);
+    output = await runCredentialCommand(session, cmd, commandRunner);
   };
   for (const step of steps) {
     const stepBytes = byteLength(step) + 5;
@@ -551,6 +553,8 @@ async function runCredentialSteps(
     batchBytes += stepBytes;
   }
   await flush();
+  // The output of the last command, which holds the generation's final step.
+  return output;
 }
 
 function credentialFileWriteSteps(
@@ -623,15 +627,78 @@ export async function materializeRunCredentials(
   options: MaterializeRunCredentialsOptions,
 ): Promise<void> {
   await withSandboxOperationPurpose("run_credentials", () =>
-    materializeRunCredentialsUnscoped(session, material, options),
+    materializeRunCredentialsUnscoped(session, material, options, false),
   );
+}
+
+const SUPERSEDED_MARKER = "__OPENGENI_RUN_CREDENTIAL_SUPERSEDED__";
+
+/**
+ * After its turn, an attempt keeps serving renewable files (`live/files`) to
+ * the session's background commands that are still running. Only renewable
+ * files are kept: the material is narrowed with
+ * {@link renewableRunCredentialMaterial}. The generation is written only while
+ * `live` still names one of this attempt's generations, checked under the
+ * pointer lock, so a successor attempt's generation always wins
+ * (`superseded`). `current` is never written and is removed when it names this
+ * attempt, so new commands never start with these credentials. Every other
+ * generation of this attempt is pruned; {@link clearRunCredentialsForAttempt}
+ * withdraws the rest.
+ */
+export async function materializeBackgroundRunCredentials(
+  session: RunCredentialCommandSession,
+  material: NormalizedRunCredentialMaterial,
+  options: Pick<
+    MaterializeRunCredentialsOptions,
+    "sessionId" | "attemptId" | "executionGeneration" | "commandRunner"
+  >,
+): Promise<"written" | "superseded"> {
+  return await withSandboxOperationPurpose("run_credentials", () =>
+    materializeRunCredentialsUnscoped(session, material, options, true),
+  );
+}
+
+/**
+ * The part of a generation that background commands can keep using after
+ * their turn: renewable files (read through `live/files`) and the file
+ * variables naming them. Environment values are captured when a process
+ * starts, so they are left out. Null when nothing renewable remains.
+ */
+export function renewableRunCredentialMaterial(
+  material: NormalizedRunCredentialMaterial | null,
+): NormalizedRunCredentialMaterial | null {
+  const files = material?.files.filter((file) => file.renewable === true) ?? [];
+  if (!material || files.length === 0) return null;
+  const paths = new Set(files.map((file) => file.path));
+  return {
+    environment: {},
+    files,
+    fileEnvironment: Object.fromEntries(
+      Object.entries(material.fileEnvironment).filter(([, path]) => paths.has(path)),
+    ),
+    expiresAt: material.expiresAt,
+    authNeeded: [],
+  };
 }
 
 async function materializeRunCredentialsUnscoped(
   session: RunCredentialCommandSession,
   material: NormalizedRunCredentialMaterial,
   options: MaterializeRunCredentialsOptions,
-): Promise<void> {
+  background: true,
+): Promise<"written" | "superseded">;
+async function materializeRunCredentialsUnscoped(
+  session: RunCredentialCommandSession,
+  material: NormalizedRunCredentialMaterial,
+  options: MaterializeRunCredentialsOptions,
+  background: false,
+): Promise<void>;
+async function materializeRunCredentialsUnscoped(
+  session: RunCredentialCommandSession,
+  material: NormalizedRunCredentialMaterial,
+  options: MaterializeRunCredentialsOptions,
+  background: boolean,
+): Promise<"written" | "superseded" | void> {
   const root = runCredentialRoot(options.sessionId);
   const attemptId = assertPathIdentity(options.attemptId, "attemptId");
   if (!Number.isSafeInteger(options.executionGeneration) || options.executionGeneration < 0) {
@@ -706,7 +773,8 @@ async function materializeRunCredentialsUnscoped(
     ),
     `chmod -- 0600 ${shellQuote(`${stage}/env`)}`,
   );
-  if (azureCliSignIn) {
+  // The turn installed the wrapper; a background generation only keeps it.
+  if (azureCliSignIn && !background) {
     const wrapperName = `.az-${nonce}`;
     steps.push(
       `mkdir -p -- ${shellQuote(commandDirectory)}\nchmod -- 0700 ${shellQuote(commandDirectory)}`,
@@ -748,6 +816,46 @@ async function materializeRunCredentialsUnscoped(
     );
   }
 
+  // The Azure CLI's sign-in holds the identity's tokens: it goes when the
+  // credentials no longer carry that identity or replace every earlier one.
+  const azureCliCleanup =
+    !azureCliSignIn || options.prunePreviousGenerations === true
+      ? [
+          `rm -rf -- ${shellQuote(azureCliConfigDirectory(root))}${azureCliSignIn ? "" : ` ${shellQuote(commandDirectory)} ${homeCommandDirectory}`}`,
+        ]
+      : [];
+  if (background) {
+    steps.push(
+      [
+        `_opengeni_credential_root=${shellQuote(root)}`,
+        `_opengeni_credential_version_name=${shellQuote(versionName)}`,
+        `_opengeni_credential_prefix=${shellQuote(prefix)}`,
+        ...pointerLockAcquireCommands(root),
+        'live=$(readlink -- "$_opengeni_credential_root/live" 2>/dev/null || :)',
+        'case "$live" in "versions/$_opengeni_credential_prefix"*) owned=1 ;; *) owned= ;; esac',
+        'if [ -z "$owned" ]; then',
+        // Another attempt's generation (or none) is live: it wins.
+        '  rm -rf -- "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name"',
+        `  printf '\n%s\n' ${SUPERSEDED_MARKER}`,
+        "else",
+        '  mv -- "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name" "$_opengeni_credential_root/versions/$_opengeni_credential_version_name"',
+        '  rm -f -- "$_opengeni_credential_root/.live-next"',
+        '  ln -s -- "versions/$_opengeni_credential_version_name" "$_opengeni_credential_root/.live-next"',
+        '  mv -fT -- "$_opengeni_credential_root/.live-next" "$_opengeni_credential_root/live" 2>/dev/null || { rm -f -- "$_opengeni_credential_root/live"; mv -f -- "$_opengeni_credential_root/.live-next" "$_opengeni_credential_root/live"; }',
+        '  current=$(cat -- "$_opengeni_credential_root/current" 2>/dev/null || :)',
+        '  case "$current" in "$_opengeni_credential_prefix"*) rm -f -- "$_opengeni_credential_root/current" ;; esac',
+        '  for candidate in "$_opengeni_credential_root/versions/$_opengeni_credential_prefix"* "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_prefix"*; do',
+        '    [ -e "$candidate" ] || continue',
+        '    [ "${candidate##*/}" = "$_opengeni_credential_version_name" ] || rm -rf -- "$candidate"',
+        "  done",
+        ...azureCliCleanup.map((line) => `  ${line}`),
+        "fi",
+        ...pointerLockReleaseCommands(),
+      ].join("\n"),
+    );
+    const output = await runCredentialSteps(session, steps, options.commandRunner);
+    return output.includes(SUPERSEDED_MARKER) ? "superseded" : "written";
+  }
   steps.push(
     [
       // Bind validated identifiers once rather than repeatedly expanding long
@@ -781,13 +889,7 @@ async function materializeRunCredentialsUnscoped(
                 "done",
               ]
             : []),
-      // The Azure CLI's sign-in holds the identity's tokens: it goes when the
-      // credentials no longer carry that identity or replace every earlier one.
-      ...(!azureCliSignIn || options.prunePreviousGenerations === true
-        ? [
-            `rm -rf -- ${shellQuote(azureCliConfigDirectory(root))}${azureCliSignIn ? "" : ` ${shellQuote(commandDirectory)} ${homeCommandDirectory}`}`,
-          ]
-        : []),
+      ...azureCliCleanup,
       ...pointerLockReleaseCommands(),
     ].join("\n"),
   );
@@ -844,7 +946,9 @@ export async function clearRunCredentialsForAttempt(
       `    case "$current" in ${shellQuote(prefix)}*) rm -f -- ${shellQuote(`${root}/current`)}; rm -rf -- ${shellQuote(azureCliConfigDirectory(root))} ;; esac`,
       "  fi",
       `  live=$(readlink -- ${shellQuote(`${root}/live`)} 2>/dev/null || :)`,
-      `  case "$live" in ${shellQuote(`versions/${prefix}`)}*) rm -f -- ${shellQuote(`${root}/live`)} ;; esac`,
+      // A background generation (see materializeBackgroundRunCredentials) is
+      // named only by `live`; its Azure CLI sign-in goes with it too.
+      `  case "$live" in ${shellQuote(`versions/${prefix}`)}*) rm -f -- ${shellQuote(`${root}/live`)}; rm -rf -- ${shellQuote(azureCliConfigDirectory(root))} ;; esac`,
       `  if [ -d ${shellQuote(`${root}/versions`)} ]; then`,
       `    find ${shellQuote(`${root}/versions`)} -mindepth 1 -maxdepth 1 -name ${shellQuote(`${prefix}*`)} -exec rm -rf -- {} +`,
       `    find ${shellQuote(`${root}/versions`)} -mindepth 1 -maxdepth 1 -name ${shellQuote(`.stage-${prefix}*`)} -exec rm -rf -- {} +`,

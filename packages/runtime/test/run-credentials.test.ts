@@ -7,8 +7,10 @@ import {
   RunCredentialValidationError,
   clearRunCredentials,
   clearRunCredentialsForAttempt,
+  materializeBackgroundRunCredentials,
   materializeRunCredentials,
   normalizeRunCredentialsResolution,
+  renewableRunCredentialMaterial,
   runCredentialRoot,
   withRunCredentialsSession,
 } from "../src/sandbox";
@@ -900,6 +902,196 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       }
     },
   );
+
+  test("a background command keeps reading renewed identity files after its turn, until they are withdrawn", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const scratch = `/tmp/opengeni-background-credentials-${sessionId}`;
+    const generation = (token: string) =>
+      normalizeRunCredentialsResolution(
+        resolution({
+          environment: { AZURE_CLIENT_ID: "client-a", PROVIDER_TOKEN: `provider-${token}` },
+          files: [
+            { path: "azure/federated-token.jwt", content: token, mode: "0400", renewable: true },
+            { path: "kubernetes/config", content: "cluster: first\n", mode: "0400" },
+          ],
+          fileEnvironment: {
+            AZURE_FEDERATED_TOKEN_FILE: "azure/federated-token.jwt",
+            KUBECONFIG: "kubernetes/config",
+          },
+        }),
+        expected,
+      );
+    const options = { sessionId, attemptId, executionGeneration: 1 };
+    await materializeRunCredentials(session as never, generation("turn-token"), {
+      ...options,
+      pruneOtherAttempts: true,
+    });
+    const wrapped = withRunCredentialsSession(session, sessionId);
+    // A command the turn left running in the background: it reads the token
+    // file its environment names, as a cloud SDK does on every refresh.
+    const started = await wrapped.exec({
+      cmd: [
+        `mkdir -p ${scratch}`,
+        `setsid sh -c 'while :; do cat "$AZURE_FEDERATED_TOKEN_FILE" > ${scratch}/seen.next 2>/dev/null || printf missing > ${scratch}/seen.next; mv -f ${scratch}/seen.next ${scratch}/seen; sleep 0.1; done' >/dev/null 2>&1 < /dev/null &`,
+        `echo $! > ${scratch}/pid`,
+      ].join("\n"),
+    });
+    expect(started.exitCode ?? 0).toBe(0);
+    const seen = async (want: string) => {
+      const deadline = Date.now() + 10_000;
+      let last = "";
+      while (Date.now() < deadline) {
+        last = (await session.exec({ cmd: `cat ${scratch}/seen 2>/dev/null || :` })).stdout;
+        if (last === want) return last;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return last;
+    };
+    try {
+      expect(await seen("turn-token")).toBe("turn-token");
+
+      // The turn ends: only the renewable identity files stay, for the
+      // background command; new commands start without credentials.
+      const narrowed = renewableRunCredentialMaterial(generation("handoff-token"));
+      expect(narrowed).toMatchObject({
+        environment: {},
+        fileEnvironment: { AZURE_FEDERATED_TOKEN_FILE: "azure/federated-token.jwt" },
+        authNeeded: [],
+      });
+      expect(narrowed!.files.map((file) => file.path)).toEqual(["azure/federated-token.jwt"]);
+      expect(await materializeBackgroundRunCredentials(session as never, narrowed!, options)).toBe(
+        "written",
+      );
+      expect(await seen("handoff-token")).toBe("handoff-token");
+      const fresh = await wrapped.exec({
+        cmd: `printf '%s|%s' "\${PROVIDER_TOKEN-unset}" "\${AZURE_FEDERATED_TOKEN_FILE-unset}"`,
+      });
+      expect(fresh.stdout).toBe("unset|unset");
+      const layout = await session.exec({
+        cmd: `test -e ${root}/current; echo $?; find ${root}/versions -mindepth 1 -maxdepth 1 | wc -l; find ${root}/live/files -type f | sort`,
+      });
+      expect(layout.stdout.trim().split("\n")).toEqual([
+        "1",
+        "1",
+        `${root}/live/files/azure/federated-token.jwt`,
+      ]);
+
+      // Renewal after the turn.
+      expect(
+        await materializeBackgroundRunCredentials(
+          session as never,
+          renewableRunCredentialMaterial(generation("renewed-token"))!,
+          options,
+        ),
+      ).toBe("written");
+      expect(await seen("renewed-token")).toBe("renewed-token");
+
+      // Withdrawal once no background command needs it.
+      await clearRunCredentialsForAttempt(session as never, options);
+      expect(await seen("missing")).toBe("missing");
+      const cleared = await session.exec({
+        cmd: `test -e ${root}/live; echo $?; find ${root}/versions -mindepth 1 -maxdepth 1 | wc -l`,
+      });
+      expect(cleared.stdout.trim().split("\n")).toEqual(["1", "0"]);
+      // Nothing to renew any more: a later renewal never brings it back.
+      expect(
+        await materializeBackgroundRunCredentials(
+          session as never,
+          renewableRunCredentialMaterial(generation("late-token"))!,
+          options,
+        ),
+      ).toBe("superseded");
+      expect(await seen("missing")).toBe("missing");
+    } finally {
+      await session.exec({ cmd: `kill $(cat ${scratch}/pid) 2>/dev/null; rm -rf ${scratch}` });
+      await clearRunCredentials(session as never, sessionId);
+    }
+  });
+
+  test("a successor attempt's generation always wins over a background renewal", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const first = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    const successor = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 2 };
+    const generation = (token: string) =>
+      normalizeRunCredentialsResolution(
+        resolution({
+          environment: { TOKEN: token },
+          files: [{ path: "gcp/subject-token.jwt", content: token, mode: "0400", renewable: true }],
+          fileEnvironment: { GOOGLE_TOKEN_FILE: "gcp/subject-token.jwt" },
+        }),
+        expected,
+      );
+    const readLive = async () =>
+      (await session.exec({ cmd: `cat ${root}/live/files/gcp/subject-token.jwt` })).stdout;
+    await materializeRunCredentials(session as never, generation("first-turn"), first);
+    expect(
+      await materializeBackgroundRunCredentials(
+        session as never,
+        renewableRunCredentialMaterial(generation("first-background"))!,
+        first,
+      ),
+    ).toBe("written");
+    expect(await readLive()).toBe("first-background");
+
+    // The next turn provisions its own generation.
+    await materializeRunCredentials(session as never, generation("successor-turn"), {
+      ...successor,
+      pruneOtherAttempts: true,
+    });
+    expect(
+      await materializeBackgroundRunCredentials(
+        session as never,
+        renewableRunCredentialMaterial(generation("stale-background"))!,
+        first,
+      ),
+    ).toBe("superseded");
+    expect(await readLive()).toBe("successor-turn");
+    const wrapped = withRunCredentialsSession(session, sessionId);
+    expect((await wrapped.exec({ cmd: `printf '%s' "$TOKEN"` })).stdout).toBe("successor-turn");
+    // The superseded write left no staging folder or generation behind.
+    const versions = await session.exec({
+      cmd: `ls -A ${root}/versions | grep -c ${first.attemptId} || :`,
+    });
+    expect(versions.stdout.trim()).toBe("0");
+    // The first attempt's withdrawal leaves the successor alone.
+    await clearRunCredentialsForAttempt(session as never, first);
+    expect(await readLive()).toBe("successor-turn");
+    expect((await wrapped.exec({ cmd: `printf '%s' "$TOKEN"` })).stdout).toBe("successor-turn");
+    await clearRunCredentials(session as never, sessionId);
+  });
+
+  test("a background generation keeps the Azure CLI signed in and its withdrawal signs it out", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const { fakeDirectory, azure } = await installFakeAz(session, sessionId);
+    const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    await materializeRunCredentials(session as never, azure("token-one"), options);
+    await session.exec({
+      cmd: `mkdir -p ${root}/azure-cli/profiles && touch ${root}/azure-cli/signed-in`,
+    });
+    expect(
+      await materializeBackgroundRunCredentials(
+        session as never,
+        renewableRunCredentialMaterial(azure("token-two"))!,
+        options,
+      ),
+    ).toBe("written");
+    const kept = await session.exec({
+      cmd: `test -e ${root}/azure-cli/signed-in; echo $?; test -x ${root}/bin/az; echo $?`,
+    });
+    expect(kept.stdout.trim().split("\n")).toEqual(["0", "0"]);
+    await clearRunCredentialsForAttempt(session as never, options);
+    const removed = await session.exec({ cmd: `test -e ${root}/azure-cli; echo $?` });
+    expect(removed.stdout.trim()).toBe("1");
+    await clearRunCredentials(session as never, sessionId);
+    await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
+  });
 
   test("material without an Azure federated token leaves az and PATH alone", async () => {
     const session = await makeBox();
