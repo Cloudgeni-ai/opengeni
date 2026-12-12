@@ -21,7 +21,12 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-/** A pool whose pings stay unanswered until the test answers them, in send order. */
+/**
+ * A pool whose pings stay unanswered until the test answers them, in send
+ * order. Like the driver, it hands a ping to a connection a microtask after
+ * the ping is sent: an idle connection when one exists, otherwise a new one.
+ * The connection counts as in use until the ping is answered, then as idle.
+ */
 function gatedPool(stats: { idle: number; active: number }) {
   const pings: ReturnType<typeof deferred>[] = [];
   return {
@@ -32,10 +37,24 @@ function gatedPool(stats: { idle: number; active: number }) {
       ping: () => {
         const ping = deferred();
         pings.push(ping);
+        void Promise.resolve().then(() => {
+          if (stats.idle > 0) stats.idle -= 1;
+          stats.active += 1;
+          const answered = () => {
+            stats.active -= 1;
+            stats.idle += 1;
+          };
+          ping.promise.then(answered, answered);
+        });
         return ping.promise;
       },
     },
   };
+}
+
+/** Past the point where the pool's counts show every ping sent so far. */
+function counted(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 /** Whether `promise` has resolved once pending microtasks ran. */
@@ -145,22 +164,99 @@ test("a second prewarm while the first is still opening connections sends nothin
   const prewarm = createConnectionPrewarmer(gated.pool, 32, 60_000);
   const first = prewarm(6);
   // The pool's counts have not moved yet: a second caller in the same tick
-  // would otherwise open the same four connections again.
+  // would otherwise open the same four connections again. One asking for
+  // fewer shares the batch too.
   const second = prewarm(6);
+  const fewer = prewarm(4);
   expect(gated.pings).toHaveLength(6);
+  expect(await resolved(second)).toBe(false);
+  expect(await resolved(fewer)).toBe(false);
+  // The counts show the batch now. A caller arriving while the idle
+  // connections are still being pinged waits for them and sends nothing.
+  await counted();
+  const duringIdlePings = prewarm(6);
+  expect(gated.pings).toHaveLength(6);
+  expect(await resolved(duringIdlePings)).toBe(false);
   gated.pings[0]!.resolve();
   gated.pings[1]!.resolve();
   expect(await resolved(first)).toBe(true);
   expect(await resolved(second)).toBe(true);
+  expect(await resolved(fewer)).toBe(true);
+  expect(await resolved(duringIdlePings)).toBe(true);
   // Still opening: a later caller neither waits nor pings.
   expect(await resolved(prewarm(6))).toBe(true);
   expect(gated.pings).toHaveLength(6);
   // Once every ping answered, the next shortfall is prewarmed again.
   for (const ping of gated.pings) ping.resolve();
-  for (let i = 0; i < 10; i++) await Promise.resolve();
+  await counted();
+  expect(gated.stats).toEqual({ idle: 6, active: 0 });
   gated.stats.idle = 4;
   void prewarm(6);
   expect(gated.pings).toHaveLength(6 + 4 + 2);
+  for (const ping of gated.pings) ping.resolve();
+});
+
+test("a larger prewarm arriving while a smaller one is being sent opens the difference", async () => {
+  // A compact create asks for 7 and, before the pool's counts show its pings,
+  // a full create asks for 12. The full one must not settle for 7.
+  const gated = gatedPool({ idle: 2, active: 0 });
+  const prewarm = createConnectionPrewarmer(gated.pool, 32, 60_000);
+  const compact = prewarm(7);
+  const full = prewarm(12);
+  // Only the compact batch so far: 2 on idle connections, 5 opening.
+  expect(gated.pings).toHaveLength(7);
+  await counted();
+  await counted();
+  // The five more open on top of the seven, and nothing is opened twice.
+  expect(gated.pings).toHaveLength(12);
+  expect(gated.stats).toEqual({ idle: 0, active: 12 });
+  // Both callers wait for the two idle connections, not for any open.
+  expect(await resolved(compact)).toBe(false);
+  expect(await resolved(full)).toBe(false);
+  gated.pings[0]!.resolve();
+  gated.pings[1]!.resolve();
+  expect(await resolved(compact)).toBe(true);
+  expect(await resolved(full)).toBe(true);
+  // Two larger callers in the same gap do not each open the difference.
+  expect(gated.pings).toHaveLength(12);
+  for (const ping of gated.pings) ping.resolve();
+});
+
+test("two larger prewarms in one gap open the difference once", async () => {
+  const gated = gatedPool({ idle: 0, active: 3 });
+  const prewarm = createConnectionPrewarmer(gated.pool, 32, 60_000);
+  void prewarm(7);
+  const first = prewarm(12);
+  const second = prewarm(12);
+  const between = prewarm(9);
+  expect(gated.pings).toHaveLength(4);
+  await counted();
+  await counted();
+  await counted();
+  expect(gated.pings).toHaveLength(9);
+  expect(gated.stats).toEqual({ idle: 0, active: 12 });
+  for (const waited of [first, second, between]) expect(await resolved(waited)).toBe(true);
+  for (const ping of gated.pings) ping.resolve();
+});
+
+test("a larger prewarm after the smaller one's connections are opening tops it up", async () => {
+  const gated = gatedPool({ idle: 2, active: 0 });
+  const prewarm = createConnectionPrewarmer(gated.pool, 32, 60_000);
+  void prewarm(7);
+  await counted();
+  gated.pings[0]!.resolve();
+  gated.pings[1]!.resolve();
+  await counted();
+  // Two idle again, five still opening: five more are missing for 12, and the
+  // two idle connections are pinged so those five open new ones.
+  expect(gated.stats).toEqual({ idle: 2, active: 5 });
+  const full = prewarm(12);
+  expect(gated.pings).toHaveLength(7 + 2 + 5);
+  expect(await resolved(full)).toBe(false);
+  gated.pings[7]!.resolve();
+  gated.pings[8]!.resolve();
+  expect(await resolved(full)).toBe(true);
+  expect(gated.stats).toEqual({ idle: 2, active: 10 });
   for (const ping of gated.pings) ping.resolve();
 });
 

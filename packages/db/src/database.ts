@@ -475,16 +475,27 @@ const prewarmSettled: Promise<void> = Promise.resolve();
  * `connections`, nor past `max`. Connections opened here idle out like any
  * other. Ping failures are ignored and this never rejects: a prewarm is a
  * hint, and the caller's own queries report any real database failure.
+ *
+ * Callers overlap. The pool's counts show a batch of pings only once the
+ * driver has handed them to connections, a few microtasks after they are
+ * sent. Until then a second caller asking for the same or fewer connections
+ * shares the batch, and one asking for more waits for the counts and then
+ * opens only the difference, so a small prewarm never stands in for a larger
+ * one. Either way a caller waits for idle connections another caller's pings
+ * are holding.
  */
 export function createConnectionPrewarmer(
   pool: PrewarmablePool,
   max: number,
   idleWaitMs: number = PREWARM_IDLE_PING_WAIT_MS,
 ): (connections: number) => Promise<void> {
-  // The wait of a prewarm whose pings have not all answered. Pings are handed
-  // to connections a microtask after they are sent, so a second call in that
-  // gap would read the same counts and open the same connections again.
-  let pending: Promise<void> | null = null;
+  // The batch whose pings the pool's counts do not show yet, and the size it
+  // brings the pool to. Reading the counts in this gap would plan the same
+  // connections a second time.
+  let unseen: { target: number; counted: Promise<void> } | null = null;
+  // Resolves when every idle connection a batch pinged has answered or the
+  // bound has passed; null when no ping is holding an idle connection.
+  let idleBusy: Promise<void> | null = null;
   const ping = async (): Promise<void> => {
     try {
       await pool.ping();
@@ -492,34 +503,53 @@ export function createConnectionPrewarmer(
       // A hint only: see above.
     }
   };
-  return (connections) => {
-    if (pending) return pending;
+  const prewarm = (connections: number): Promise<void> => {
+    const target = Math.min(Math.floor(connections), max);
+    if (unseen) {
+      if (!(target > unseen.target)) return idleBusy ?? prewarmSettled;
+      return unseen.counted.then(() => prewarm(connections));
+    }
     let stats: { idle: number; active: number };
     try {
       stats = pool.poolStats();
     } catch {
       return prewarmSettled;
     }
-    const missing = Math.min(Math.floor(connections), max) - stats.idle - stats.active;
-    if (!(missing > 0)) return prewarmSettled;
+    const missing = target - stats.idle - stats.active;
+    if (!(missing > 0)) return idleBusy ?? prewarmSettled;
     const pings = Array.from({ length: stats.idle + missing }, ping);
     const onIdleConnections = pings.slice(0, stats.idle);
-    const waited =
+    const earlier = idleBusy;
+    const waited: Promise<void> =
       onIdleConnections.length === 0
-        ? prewarmSettled
+        ? (earlier ?? prewarmSettled)
         : new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, idleWaitMs);
-            void Promise.all(onIdleConnections).then(() => {
+            void Promise.all([earlier, ...onIdleConnections]).then(() => {
               clearTimeout(timer);
               resolve();
             });
           });
-    pending = waited;
-    void Promise.all(pings).then(() => {
-      if (pending === waited) pending = null;
-    });
+    if (onIdleConnections.length > 0) {
+      idleBusy = waited;
+      void waited.then(() => {
+        if (idleBusy === waited) idleBusy = null;
+      });
+    }
+    const batch = {
+      target,
+      // A macrotask later every ping of this batch has reached a connection.
+      counted: new Promise<void>((resolve) => {
+        setImmediate(() => {
+          if (unseen === batch) unseen = null;
+          resolve();
+        });
+      }),
+    };
+    unseen = batch;
     return waited;
   };
+  return prewarm;
 }
 
 /**
