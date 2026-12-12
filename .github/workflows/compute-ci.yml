@@ -195,8 +195,10 @@ jobs:
       - name: a host reset during its startup install comes back whole (host-startup.sh and install.sh)
         run: deploy/terraform/gcp-compute/test-host-startup
       - name: the state volume (a host keeps a file system it finds, on loop devices)
+        # A failed third-party apt source (packages.microsoft.com answering
+        # 403) must not stop the refresh; a missing package still fails.
         run: |
-          command -v mkfs.xfs >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq xfsprogs; }
+          command -v mkfs.xfs >/dev/null || { sudo apt-get update -qq || true; sudo apt-get install -y -qq xfsprogs; }
           sudo compute/deploy/host/test-state-volume
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
       - name: Terraform (GCP host fleet)

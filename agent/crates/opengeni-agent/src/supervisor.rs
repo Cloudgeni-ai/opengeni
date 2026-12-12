@@ -5352,9 +5352,9 @@ mod tests {
         let mut inbound = first_generation.subscribe("progress.in").await.unwrap();
         let mut replies = observer.subscribe("progress.out").await.unwrap();
         let mut events = observer.subscribe(link.events_subject()).await.unwrap();
-        observer.flush().await.unwrap();
-        // The request below comes from another connection: make sure the
-        // server already routes `progress.in` to this one.
+        // Replies, events and the request below each come from another
+        // connection: make sure the server already routes every subject.
+        it::subscriptions_applied(&observer).await;
         it::subscriptions_applied(&first_generation).await;
         *link.control.write().unwrap() = Some(first_generation.clone());
 
@@ -7006,7 +7006,7 @@ mod tests {
             .subscribe(link.hello_subject())
             .await
             .expect("subscribe hello");
-        host.flush().await.expect("flush");
+        it::subscriptions_applied(&host).await;
         let asked = Instant::now();
         reconnect.request();
         let _ = it::next_hello(&mut hellos).await;
@@ -7065,7 +7065,7 @@ mod tests {
             .subscribe(link.events_subject())
             .await
             .expect("subscribe events");
-        host.flush().await.expect("flush");
+        it::subscriptions_applied(&host).await;
 
         let supervisor = Supervisor::new_links(&[definition], "test-0.0.0");
         let shutdown = supervisor.shutdown_handle();
@@ -7176,7 +7176,7 @@ mod tests {
             .subscribe(link.hello_subject())
             .await
             .expect("subscribe hello");
-        host.flush().await.expect("flush");
+        it::subscriptions_applied(&host).await;
 
         let supervisor = Supervisor::new_links(&[definition], "test-0.0.0");
         let shutdown = supervisor.shutdown_handle();
@@ -7524,7 +7524,7 @@ mod tests {
             .subscribe(link.op_subject("renewal-inflight"))
             .await
             .unwrap();
-        client.flush().await.unwrap();
+        it::subscriptions_applied(&client).await;
         let supervisor = Supervisor::new_links(std::slice::from_ref(&definition), "test");
         let shutdown = supervisor.shutdown_handle();
         let (updates, rx) = tokio::sync::watch::channel(vec![definition.clone()]);

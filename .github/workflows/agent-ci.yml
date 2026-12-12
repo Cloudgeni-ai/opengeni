@@ -175,6 +175,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: agent
+          cache-on-failure: true
 
       - name: Compile the locked workspace
         run: cargo check --locked --workspace --all-targets --all-features
@@ -202,12 +203,83 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: agent
+          cache-on-failure: true
 
       - name: cargo fmt --check
         run: cargo fmt --all --check
 
       - name: cargo clippy -D warnings
         run: cargo clippy --all-targets --all-features -- -D warnings
+
+  # Both macOS CUA packages build the pinned CUA worker from source, once per
+  # architecture. That build has its own job so it runs beside the agent's
+  # tests and release build instead of sharing one time bound with them.
+  cua-macos:
+    name: macOS CUA packaging (macos-26)
+    if: ${{ !inputs.pr && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
+    runs-on: macos-26
+    # A cold build of both architectures takes 24 to 29 minutes.
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install the Rust toolchain
+        id: rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+
+      # The worker source is pinned, so its build is reused until the pin, the
+      # build script or the compiler changes. build-cua-worker.ts still checks
+      # a restored checkout is the unmodified pinned revision.
+      - name: Restore the pinned CUA worker build
+        id: cua-build
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/browserd/dist/cua-source
+          key: cua-worker-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('packages/browserd/scripts/build-cua-worker.ts') }}
+
+      - name: Verify both macOS CUA packages and the isolated compiled loader
+        env:
+          OPENGENI_CUA_PACKAGING_E2E: "1"
+        run: |
+          bun install --frozen-lockfile --os=darwin --cpu='*'
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          bun packages/browserd/scripts/stage-cua-runtime.ts x64
+          bun packages/browserd/scripts/stage-cua-runtime.ts arm64
+          bun test --timeout 120000 packages/browserd/test/cua-native-asset-thinning.test.ts packages/browserd/test/cua-runtime-packaging.e2e.test.ts
+
+      # Saved even when the job fails or is cancelled, a time-out included, so
+      # the next run resumes the build. Only a complete pinned checkout is
+      # saved: build-cua-worker.ts refuses any other source.
+      - name: Check the CUA worker checkout is complete
+        id: cua-source
+        if: ${{ always() && steps.cua-build.outputs.cache-hit != 'true' }}
+        run: |
+          revision="$(sed -n 's/^export const cuaSourceRevision = "\([0-9a-f]*\)";$/\1/p' packages/browserd/scripts/build-cua-worker.ts)"
+          source="packages/browserd/dist/cua-source/$revision"
+          if [ -n "$revision" ] && [ -f "$source/.git/HEAD" ] &&
+            [ "$(git -C "$source" rev-parse HEAD)" = "$revision" ] &&
+            [ -z "$(git -C "$source" status --porcelain --untracked-files=no)" ]; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No complete CUA worker checkout to keep."
+          fi
+
+      - name: Save the pinned CUA worker build
+        if: ${{ always() && steps.cua-source.outputs.complete == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/browserd/dist/cua-source
+          key: ${{ steps.cua-build.outputs.cache-primary-key }}
 
   # test + build across the OS matrix. macos-26 (Apple Silicon) + windows-latest
   # each prove the platform compiles AND its unit tests pass — the cross-platform
@@ -221,8 +293,8 @@ jobs:
     if: ${{ !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
     name: test + build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Allow a cold build of both macOS CUA architectures, workspace tests, and
-    # release binaries while keeping a finite bound on wedged native processes.
+    # Allow a cold build of the workspace tests and release binaries while
+    # keeping a finite bound on wedged native processes.
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -244,10 +316,13 @@ jobs:
       - name: Install the Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
 
+      # Kept even when a step fails or the job times out, so the next run
+      # doesn't start cold again.
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: agent
+          cache-on-failure: true
 
       # The agent's wire tests run against a real nats-server. They skip where
       # none is installed, so the Linux leg installs the repository-pinned,
@@ -260,18 +335,6 @@ jobs:
           bin="$(bun scripts/install-development-tools.ts --install --tools=nats --json | jq -r .binDirectory)"
           test -x "$bin/nats-server"
           echo "$bin" >> "$GITHUB_PATH"
-
-      - name: Verify both macOS CUA packages and the isolated compiled loader
-        if: runner.os == 'macOS'
-        working-directory: .
-        env:
-          OPENGENI_CUA_PACKAGING_E2E: "1"
-        run: |
-          bun install --frozen-lockfile --os=darwin --cpu='*'
-          rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          bun packages/browserd/scripts/stage-cua-runtime.ts x64
-          bun packages/browserd/scripts/stage-cua-runtime.ts arm64
-          bun test --timeout 120000 packages/browserd/test/cua-native-asset-thinning.test.ts packages/browserd/test/cua-runtime-packaging.e2e.test.ts
 
       - name: Install the native transport test broker
         uses: ./.github/actions/setup-agent-test-nats
@@ -351,6 +414,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: agent
+          cache-on-failure: true
 
       - name: Build the agent binary
         run: cargo build --release -p opengeni-agent

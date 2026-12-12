@@ -6,11 +6,11 @@
   "workflows": [
     {
       "path": ".github/workflows/agent-ci.yml",
-      "sha256": "4c30e384651befd2591a6126016a4d0e503cd6cca09a8860d2efd9fb9a06567b"
+      "sha256": "7691fc89483cdd500090c0536d99f001d711d628e414f36654f384d78163bb4e"
     },
     {
       "path": ".github/workflows/agent-release.yml",
-      "sha256": "507d3feb7c696841bcfd3515b94e23aa0ca186296bb933992032143e786d1510"
+      "sha256": "e88c844eac1d645dbea47fbfc187057adaac784eec14c55d93e8ef65567c86fb"
     },
     {
       "path": ".github/workflows/agent-windows-arm64.yml",
@@ -50,7 +50,7 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "adfd3dd621e8d24eb3f979816702e2d03a85b62e5cf631ef1b451efb9ffba3a0"
+      "sha256": "d3a29ba592f94da3b7f2ae1bc3003d2177a5daba7244f3fa7e428d57ea9cff99"
     },
     {
       "path": ".github/workflows/compute-release.yml",
@@ -58,7 +58,7 @@
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
-      "sha256": "7fdd105cee72a76e1da71f58817264e108fb7d3e7badecccbe02a587b9469dad"
+      "sha256": "7f78b37b230ba50befd1df092486c972aa0a71cf35d743bffd6f5e2f918845e2"
     },
     {
       "path": ".github/workflows/desktop-e2e.yml",
@@ -94,7 +94,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "aac953a872eca451e14a4df6b3140e27af12833beaea4263f288c924ce7e8bdf"
+      "sha256": "c4393f60ce4a049f7c8735d94a0f61f2386b49e5f9ad08bb8e2a3323a3ac8b22"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -267,6 +267,18 @@
     },
     {
       "workflow": ".github/workflows/agent-ci.yml",
+      "job": "cua-macos",
+      "step": "Check the CUA worker checkout is complete",
+      "sha256": "a512f4a04d239069c7f7f3eb67795b1436b6f0fff3fa962cdb4595440230018e"
+    },
+    {
+      "workflow": ".github/workflows/agent-ci.yml",
+      "job": "cua-macos",
+      "step": "Verify both macOS CUA packages and the isolated compiled loader",
+      "sha256": "ce0ceec112a613f37719fececd112c9d8ccfa7c99c0ba7fc370e75614a89cb79"
+    },
+    {
+      "workflow": ".github/workflows/agent-ci.yml",
       "job": "cua-windows",
       "step": "Drive a real window and verify compiled packaging",
       "sha256": "da0606def0420ddb624802d7ae8a7a0db1b11e74dfcb3f7732a589b7a0b574ca"
@@ -388,12 +400,6 @@
     {
       "workflow": ".github/workflows/agent-ci.yml",
       "job": "test",
-      "step": "Verify both macOS CUA packages and the isolated compiled loader",
-      "sha256": "7bdd7ebfc3b5f3a2ed740496b556952a85c5bcc14b63aee54535980063e618a3"
-    },
-    {
-      "workflow": ".github/workflows/agent-ci.yml",
-      "job": "test",
       "step": "Verify publication receipts, websocket dialing and platform roots across reconnects",
       "sha256": "c8fe3aab234f6ba2f14d13759574da16ffb5f3ad32d6e13227934419c53c3654"
     },
@@ -413,7 +419,7 @@
       "workflow": ".github/workflows/agent-release.yml",
       "job": "build",
       "step": "Build interaction helpers (Linux glibc)",
-      "sha256": "6bb244b0b2cb2d791b5f75a1a25f752f875d7cbfc8a5cd7faea807dcf5148d95"
+      "sha256": "5782c690d7aaf39dc68b18451a85c1dcdedba670e7446bd88c899cbc40b21c53"
     },
     {
       "workflow": ".github/workflows/agent-release.yml",
@@ -1265,7 +1271,7 @@
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "deploy",
       "step": "the state volume (a host keeps a file system it finds, on loop devices)",
-      "sha256": "663bd53603dfb2e7ea207289762bfb914637b829e1708531baf0051f84b37ed8"
+      "sha256": "a4cab07674811713404dde4a1a409bebdd9b9314ee8025a27659c440f7beb88f"
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",
@@ -1445,7 +1451,7 @@
       "workflow": ".github/workflows/desktop-app-release.yml",
       "job": "linux",
       "step": "Packaging tools",
-      "sha256": "bc3068dff6b5a4ac2d75ae79ae528684cca4d749dc5bf5f920f250c8a6a4f00a"
+      "sha256": "7a31746e738e96ae7bd0402828eb0fe18850c9d461b10338902ca21b2fb446a2"
     },
     {
       "workflow": ".github/workflows/desktop-app-release.yml",
