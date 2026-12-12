@@ -54,6 +54,7 @@ const SEEDED = [
   "file_uploads",
   "session_attempt_tool_catalogs",
   "session_attempt_model_context_snapshots",
+  "workspace_content_blobs",
   "video_generation_operations",
   "session_title_operations",
   "retained_screenshot_artifacts",
@@ -76,6 +77,9 @@ beforeAll(async () => {
   for (const { table, name } of checks) {
     await shared.admin.unsafe(`alter table ${table} drop constraint "${name}"`);
   }
+  // Granted to the runtime by a later release (DEFERRED_RUNTIME_PRIVATE_ROUTINES).
+  await shared.admin.unsafe(`grant execute on function
+    opengeni_private.workspace_content_garbage_candidates_v1(integer) to opengeni_app`);
 }, 300_000);
 
 afterAll(async () => {
@@ -479,6 +483,8 @@ async function tenant(name: string) {
       attempt_id: t.compactedAttempt,
       content_refs: { v: 1 },
     });
+    // A value the workspace's sessions share, for the workspace collector.
+    await seed(tx, "workspace_content_blobs", { ...scope, digest: hex(64), value: { v: 1 } });
 
     // A video generation and a chat title due for reconciliation.
     await seed(tx, "video_generation_operations", {
@@ -675,6 +681,12 @@ function calls({ a, b }: { a: Tenant; b: Tenant }): Call[] {
         from opengeni_private.credit_balance_by_account()
         where account_id in (${ids([a.accountId, b.accountId])}) order by 1`,
     },
+    {
+      routine: "workspace_content_garbage_candidates_v1",
+      sql: `select workspace_id::text
+        from opengeni_private.workspace_content_garbage_candidates_v1(1000)
+        where ${workspaces} order by 1`,
+    },
   ];
 }
 
@@ -790,6 +802,9 @@ test("every fixed routine finds the same rows under either owner posture", async
       account_id,
       balance_micros: "1000000",
     })),
+    "22 workspace_content_garbage_candidates_v1": sorted([a.workspaceId, b.workspaceId]).map(
+      (workspace_id) => ({ workspace_id }),
+    ),
   });
   // Both tenants' first turns are still queued.
   expect((rows["18 count_queued_turns"]![0] as { count: number }).count).toBeGreaterThanOrEqual(2);

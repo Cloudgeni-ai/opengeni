@@ -13,6 +13,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Context } from "@temporalio/activity";
 import {
+  acquireLease,
+  replaceWorkspaceArchiveCaptureAfterProof,
+  updateModalTarReader,
   createDb,
   persistDrainSnapshot,
   readLease,
@@ -186,6 +189,190 @@ async function slowSnapshot(deadlineMs: number): Promise<Uint8Array> {
 }
 
 describe("drain snapshot provider timeout", () => {
+  for (const outcome of ["rearmed", "replaced", "published", "rotation"] as const)
+    test(`other workers respect a streaming drain through late settlement: ${outcome}`, async () => {
+      if (!available) return;
+      const epoch = 7;
+      const instanceId = `sb-stream-${crypto.randomUUID()}`;
+      const ids = await drainingModalLease(epoch, instanceId);
+      const scope = {
+        accountId: ids.accountId,
+        workspaceId: ids.workspaceId,
+        sandboxGroupId: ids.groupId,
+      };
+      const admin = shared!.admin;
+      await admin`update sandbox_leases set resume_state=jsonb_set(resume_state,'{sessionState,providerState,workspacePersistence}','"tar"'::jsonb) where sandbox_group_id=${ids.groupId}`;
+      const provider = modalLikeClient(slowSnapshot);
+      const resume = provider.client.resume;
+      const started = Promise.withResolvers<void>();
+      const unblock = Promise.withResolvers<void>();
+      let uploads = 0;
+      let stored = Buffer.alloc(0);
+      const storage = {
+        backend: "s3-compatible",
+        async putObjectStream(input: { chunks: AsyncIterable<Uint8Array> }) {
+          uploads++;
+          const parts: Uint8Array[] = [];
+          for await (const chunk of input.chunks) parts.push(Buffer.from(chunk));
+          stored = Buffer.concat(parts);
+        },
+        async headObject() {
+          return { ContentLength: stored.length, VersionToken: "v1" };
+        },
+        async getObjectRange(input: { start: number; endInclusive: number }) {
+          return {
+            bytes: stored.subarray(input.start, input.endInclusive + 1),
+            versionToken: "v1",
+          };
+        },
+      };
+      const stream = async (state: { sandboxId?: unknown }) => {
+        const session = await resume(state);
+        return {
+          ...session,
+          state: { ...session.state, workspacePersistence: "tar" },
+          hydrateWorkspaceTarStream: async () => {},
+          async persistWorkspaceTarStream(sink: (chunk: Uint8Array) => Promise<void>) {
+            started.resolve();
+            await unblock.promise;
+            await sink(new Uint8Array(1024));
+          },
+        };
+      };
+      const { drainSandboxLease } = createSandboxLeaseActivities(
+        async () => ({ ...(await services()()), objectStorage: storage as never }),
+        {
+          createClientForBackend: (() => ({
+            ...provider.client,
+            resume: stream,
+            resumeExact: stream,
+          })) as never,
+          probeDrainableProvider: async () => "ready",
+        },
+      );
+      const input = drainInput(ids, epoch, instanceId);
+      try {
+        if (outcome === "rotation")
+          await admin`update sandbox_leases set rotation_reason='provider_deadline',rotation_requested_at=now() where sandbox_group_id=${ids.groupId}`;
+        await expect(drainSandboxLease(input)).rejects.toMatchObject({
+          name: "SandboxProviderCaptureTimeoutError",
+        });
+        await Promise.race([
+          started.promise,
+          sleep(1000).then(() => {
+            throw new Error("no streaming capture started");
+          }),
+        ]);
+        const lease = await readLease(db, ids.workspaceId, ids.groupId);
+        const captureId = lease!.archiveCapture!.id;
+        const replace = () =>
+          replaceWorkspaceArchiveCaptureAfterProof(db, {
+            ...scope,
+            expectedEpoch: epoch,
+            expectedInstanceId: instanceId,
+            priorCaptureId: captureId,
+            captureId: crypto.randomUUID(),
+            operationId: input.operationId,
+            attempt: 2,
+            captureTimeoutMs: 60000,
+          });
+        expect(await replace()).toBeNull();
+        currentAttempt = 2;
+        await expect(drainSandboxLease(input)).rejects.toThrow(/changed during takeover/);
+        expect((await readLease(db, ids.workspaceId, ids.groupId))!.archiveCapture?.id).toBe(
+          captureId,
+        );
+        const incoming = {
+          ...scope,
+          kind: "viewer" as const,
+          holderId: `viewer-${crypto.randomUUID()}`,
+          backend: "modal" as const,
+          leaseTtlMs: 90000,
+          computePolicy: "unbounded_test_fixture" as const,
+        };
+        expect((await acquireLease(db, incoming)).role).toBe("fenced");
+        if (outcome === "replaced") {
+          await admin`update sandbox_leases set archive_tar_reader_until=now()-interval '1 minute' where id=${lease!.id}`;
+          expect(
+            await updateModalTarReader(db, {
+              ...scope,
+              leaseId: lease!.id,
+              epoch,
+              captureId,
+              action: "renew",
+            }),
+          ).toBe(false);
+          const next = await replace();
+          expect(next).not.toBeNull();
+          expect(
+            await updateModalTarReader(db, {
+              ...scope,
+              leaseId: lease!.id,
+              epoch,
+              captureId: next!.id,
+              action: "start",
+            }),
+          ).toBe(true);
+          expect(
+            await updateModalTarReader(db, {
+              ...scope,
+              leaseId: lease!.id,
+              epoch,
+              captureId,
+              action: "finish",
+            }),
+          ).toBe(false);
+        } else if (outcome === "rearmed") {
+          expect((await acquireLease(db, { ...incoming, captureWaitMs: 500 })).role).toBe(
+            "rearmed",
+          );
+        } else if (outcome === "rotation") {
+          const cancelled = new AbortController();
+          cancelled.abort(new Error("stop waiting on rotation"));
+          await expect(
+            acquireLease(db, { ...incoming, captureWaitMs: 40, waitSignal: cancelled.signal }),
+          ).rejects.toThrow();
+          expect((await readLease(db, ids.workspaceId, ids.groupId))!.archiveCapture?.id).toBe(
+            captureId,
+          );
+        }
+      } finally {
+        unblock.resolve();
+      }
+      for (let n = 0; n < 200; n++) {
+        const [row] =
+          await admin`select archive_tar_reader_id,archive_capture_published_at from sandbox_leases where sandbox_group_id=${ids.groupId}`;
+        if (
+          outcome === "replaced" ? row!.archive_capture_published_at : !row!.archive_tar_reader_id
+        )
+          break;
+        await sleep(10);
+      }
+      const [settled] =
+        await admin`select archive_tar_reader_id,archive_capture_id,archive_capture_published_at from sandbox_leases where sandbox_group_id=${ids.groupId}`;
+      expect(provider.deletes).toBe(0);
+      if (outcome !== "replaced") expect(settled!.archive_tar_reader_id).toBeNull();
+      if (outcome === "rearmed") {
+        expect(uploads).toBe(0);
+        expect(await readLease(db, ids.workspaceId, ids.groupId)).toMatchObject({
+          liveness: "warm",
+          archiveCapture: null,
+        });
+      } else {
+        expect(uploads).toBe(1);
+        expect(settled!.archive_capture_published_at).not.toBeNull();
+        if (outcome === "replaced")
+          expect(settled!.archive_tar_reader_id).toBe(settled!.archive_capture_id);
+        currentAttempt = 3;
+        expect(await drainSandboxLease(input)).toEqual({ status: "terminated" });
+        expect(uploads).toBe(1);
+        expect(await readLease(db, ids.workspaceId, ids.groupId)).toMatchObject({
+          liveness: "cold",
+          recovery: { archive: { status: "available" } },
+        });
+      }
+    }, 60_000);
+
   test("a snapshot slower than the drain wait still finishes, publishes and drains the box", async () => {
     if (!available) return;
     const epoch = 3;

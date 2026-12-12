@@ -8,6 +8,7 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { AppearanceSection } from "./appearance-section";
 import { INBOX_SETTINGS_ANCHOR, InboxSettingsSections } from "./inbox-settings-sections";
+import { NewestModelVersionsRow } from "./newest-model-versions-row";
 import {
   PrivateChatLearningSection,
   useLearningDefaults,
@@ -49,6 +50,8 @@ export function PreferencesPage({ workspaceId }: { workspaceId: string }) {
               />
             }
           />
+          {/* The person's own choice is saved to their account. */}
+          {context.authSession ? <NewestModelVersionsRow workspaceId={workspaceId} /> : null}
           <SettingNavRow
             label="Sidebar"
             description="Which links the sidebar shows, and in what order."

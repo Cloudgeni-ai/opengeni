@@ -42,7 +42,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
   && /out/compute-control --help >/dev/null && /out/compute-control sweep --help >/dev/null \
   && /out/compute-runners serve --help >/dev/null
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /out/compute-control /out/compute-runners /usr/local/bin/
 USER nonroot:nonroot
 # 8080: the API (Opengeni's backend, and E2B clients behind a proxy);

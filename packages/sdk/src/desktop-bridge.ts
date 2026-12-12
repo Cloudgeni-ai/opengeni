@@ -106,7 +106,10 @@ export interface DesktopMeetingDetectionStatus {
  * app just started, stop recording (the call ended, or Stop Recording in the
  * menu), or open the meeting this page records (its live transcript). `app` is
  * the call app's name ("Zoom", "Google Chrome"); `title` suggests a name for
- * the meeting. From a reminder before a calendar meeting (Join and start
+ * the meeting. `callApp` is the call app's name too, but only for a call app
+ * and not a browser, which can join any service: a calendar event whose link
+ * joins another service never names the meeting (absent from apps built
+ * before it). From a reminder before a calendar meeting (Join and start
  * recording), `calendarEvent` is that event, which names the meeting; with
  * `replace`, a meeting being recorded stops and is kept, and the new one
  * starts. `open` reaches only a page that described its recording with
@@ -117,6 +120,7 @@ export type DesktopMeetingRequest =
       kind: "record";
       app: string;
       title: string;
+      callApp?: string;
       calendarEvent?: { provider: "google" | "microsoft"; id: string };
       replace?: boolean;
     }

@@ -373,7 +373,7 @@ describe("Bun canary publication boundary", () => {
         access: "public",
         provenance: true,
         retry: { retries: 0 },
-        timeout: 30_000,
+        timeout: 90_000,
         signal: expect.any(AbortSignal),
       });
       return {

@@ -1,8 +1,120 @@
 import { describe, expect, test } from "bun:test";
 
-import { availableSessionStorage, installVitePreloadRecovery } from "./vite-preload-recovery";
+import { holdDuringPageWarmup, warmAppPages } from "@opengeni/react/app/lib/warm-pages";
+import {
+  availableSessionStorage,
+  installVitePreloadRecovery,
+  installWarmupPreloadErrorFilter,
+} from "./vite-preload-recovery";
+
+// Mirrors Vite's production `__vitePreload` helper: a failed import dispatches
+// a cancelable `vite:preloadError` carrying the error, then rethrows it unless
+// a listener cancelled the event.
+function vitePreload(target: EventTarget, baseModule: () => Promise<unknown>): Promise<unknown> {
+  return baseModule().catch((error: unknown) => {
+    const event = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
+      payload: error,
+    });
+    target.dispatchEvent(event);
+    if (!event.defaultPrevented) throw error;
+  });
+}
+
+function recoveringTarget() {
+  const target = new EventTarget();
+  const counts = { reports: 0, reloads: 0 };
+  installWarmupPreloadErrorFilter({ target, hold: holdDuringPageWarmup });
+  target.addEventListener("vite:preloadError", () => {
+    counts.reports += 1;
+  });
+  installVitePreloadRecovery({
+    target,
+    storage: memoryStorage(),
+    buildId: "https://example.test/assets/app-old.js",
+    reload: () => {
+      counts.reloads += 1;
+    },
+  });
+  return { target, counts };
+}
+
+/** Warm `load` once, as the app does when idle, and report when it settles. */
+function warmOnce(load: () => Promise<unknown>): Promise<void> {
+  return new Promise((settled) => {
+    let idleMoments = 0;
+    warmAppPages([{ load, page: {} }], {
+      desktop: false,
+      saveData: false,
+      whenIdle: (task) => {
+        idleMoments += 1;
+        if (idleMoments === 1) setTimeout(task, 0);
+        else settled();
+      },
+    });
+  });
+}
+
+const macrotask = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("Vite preload recovery", () => {
+  test("a failed idle page warm-up neither reports, reloads nor spends the reload", async () => {
+    const { target, counts } = recoveringTarget();
+    await warmOnce(() =>
+      vitePreload(target, () => Promise.reject(new TypeError("Failed to fetch inbox.js"))),
+    );
+    await macrotask();
+    expect(counts).toEqual({ reports: 0, reloads: 0 });
+  });
+
+  test("a panel the person opens that fails during a warm-up still recovers", async () => {
+    const { target, counts } = recoveringTarget();
+    let finishWarmup!: () => void;
+    const warmed = warmOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishWarmup = resolve;
+        }),
+    );
+    await macrotask();
+    const panel = vitePreload(target, () =>
+      Promise.reject(new TypeError("Failed to fetch files.js")),
+    );
+    await expect(panel).rejects.toThrow("files.js");
+    await macrotask();
+    // Reported and reloaded right away, without waiting for the warm-up.
+    expect(counts).toEqual({ reports: 1, reloads: 1 });
+    finishWarmup();
+    await warmed;
+  });
+
+  test("a failed load with no warm-up running recovers as before", async () => {
+    const { target, counts } = recoveringTarget();
+    const page = vitePreload(target, () => Promise.reject(new TypeError("Failed to fetch x.js")));
+    // Cancelled, so the import settles without throwing while the page reloads.
+    expect(await page).toBeUndefined();
+    expect(counts).toEqual({ reports: 1, reloads: 1 });
+  });
+
+  test("opening the page that is warming still recovers when both imports get one error", async () => {
+    const { target, counts } = recoveringTarget();
+    // The Inbox module throws while it loads: both imports get the same error.
+    const shared = new TypeError("Inbox failed while loading");
+    let failBoth!: () => void;
+    const loading = new Promise<void>((resolve) => {
+      failBoth = resolve;
+    });
+    const importInbox = () => loading.then(() => Promise.reject(shared));
+    const warmed = warmOnce(() => vitePreload(target, importInbox));
+    await macrotask();
+    const visit = vitePreload(target, importInbox);
+    failBoth();
+    await expect(visit).rejects.toBe(shared);
+    await warmed;
+    await macrotask();
+    // The warm-up claims only its own failure; the visit's goes on.
+    expect(counts).toEqual({ reports: 1, reloads: 1 });
+  });
+
   test("reports unavailable storage when the sessionStorage getter throws", () => {
     const owner = {
       get sessionStorage(): Storage {

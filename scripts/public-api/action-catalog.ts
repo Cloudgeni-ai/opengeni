@@ -79,6 +79,10 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     pattern: /^\/v1\/me\/appearance$/,
     reason: "the person's own look, changed in their signed-in settings",
   },
+  {
+    pattern: /^\/v1\/me\/model-picker$/,
+    reason: "the person's own model picker choice, changed in their signed-in settings",
+  },
   { pattern: /^\/v1\/identity(\/|$)/, reason: "sign-in methods and account recovery" },
   {
     pattern: /^\/v1\/organizations\/:organizationId\/identity\/(jwks\.json|\.well-known\/)/,

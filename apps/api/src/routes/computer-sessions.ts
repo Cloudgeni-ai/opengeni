@@ -109,6 +109,7 @@ import {
   renewSandboxProviderExpiration,
   type BrowserControlPlacementSession,
   type ComputerControlFrame,
+  type ControllerRequestTracker,
   type ExpectedComputerFrameEvidence,
 } from "@opengeni/runtime/sandbox";
 import type { Context, Hono } from "hono";
@@ -193,7 +194,19 @@ type ComputerPlacement = {
   /** Where an attached device's Chrome profile is stored: its machine's
    *  enrollment workspace, which can be another workspace. */
   attachedDeviceWorkspaceId?: string;
+  /** Run each controller request under the API-direct request that reached
+   *  this placement (`ChannelAHandle.trackControllerRequest`). */
+  trackControllerRequest?: ControllerRequestTracker;
 };
+
+/** Bind controller requests to the API-direct request that reached this
+ *  placement: refused once it stops, and its holder stays while one is in
+ *  flight. */
+function controllerRequestTracking(placement: ComputerPlacement): {
+  trackRequest?: ControllerRequestTracker;
+} {
+  return placement.trackControllerRequest ? { trackRequest: placement.trackControllerRequest } : {};
+}
 
 type ActiveComputerControllerCallback<T> = (input: {
   client: BrowserControlClient;
@@ -382,7 +395,7 @@ export function registerComputerSessionRoutes(
         : null;
       if (prepared && isTerminalOperation(prepared.operation.state)) {
         const parsed = ComputerSessionMutationResponse.parse(prepared);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       }
 
@@ -546,7 +559,7 @@ export function registerComputerSessionRoutes(
         },
       );
       const parsed = ComputerSessionMutationResponse.parse(response);
-      observeLifecycleResult(deps.observability, startedAtMs, parsed);
+      observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
       return context.json(
         parsed,
         parsed.operation.state === "completed" && !parsed.operation.replayed ? 201 : 200,
@@ -844,7 +857,7 @@ export function registerComputerSessionRoutes(
             },
           ),
       );
-      observeComputerActionResult(deps.observability, startedAtMs, request, result);
+      observeComputerActionResult(deps.observability, startedAtMs, request, result, context);
       return context.json(result);
     },
   );
@@ -1206,7 +1219,7 @@ export function registerComputerSessionRoutes(
             ).catch(() => undefined);
           }
           const parsed = ComputerSessionMutationResponse.parse(prepared);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
 
@@ -1247,7 +1260,7 @@ export function registerComputerSessionRoutes(
             record.session.placement,
           ).catch(() => undefined);
           const parsed = ComputerSessionMutationResponse.parse(completed);
-          observeLifecycleResult(deps.observability, startedAtMs, parsed);
+          observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
           return context.json(parsed, 200);
         }
 
@@ -1318,7 +1331,7 @@ export function registerComputerSessionRoutes(
           },
         );
         const parsed = ComputerSessionMutationResponse.parse(response);
-        observeLifecycleResult(deps.observability, startedAtMs, parsed);
+        observeLifecycleResult(deps.observability, startedAtMs, parsed, context);
         return context.json(parsed, 200);
       } catch (error) {
         throw computerRouteError(error);
@@ -1490,6 +1503,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId: handle.lease.instanceId,
               session: handle.homeSession,
               lease: handle.lease,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
 
@@ -1553,6 +1567,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId,
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
+              trackControllerRequest: handle.trackControllerRequest,
               screenControlAllowed,
             });
           }
@@ -1574,6 +1589,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId: handle.lease.instanceId,
               session: handle.homeSession,
               lease: handle.lease,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
           if (resolved.kind === "selfhosted") {
@@ -1585,6 +1601,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId: resolved.providerInstanceId ?? resolved.sandboxId,
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
+              trackControllerRequest: handle.trackControllerRequest,
               screenControlAllowed,
             });
           }
@@ -1713,7 +1730,10 @@ export function registerComputerSessionRoutes(
           ? cachedUrl
           : null,
       createCachedClient: (url) =>
-        new BrowserControlClient(controllerOnlySession(url), { adminToken }),
+        new BrowserControlClient(controllerOnlySession(url), {
+          adminToken,
+          ...controllerRequestTracking(placement),
+        }),
       prepareCachedClient: async (client) => {
         if (origin) await client.addAllowedOrigins([origin]);
       },
@@ -1733,6 +1753,7 @@ export function registerComputerSessionRoutes(
           adminToken,
           nativeAuthority: nativeControllerAuthority(workspaceId, placement),
           ...(origin ? { allowedOrigins: [origin] } : {}),
+          ...controllerRequestTracking(placement),
         });
         return client;
       },
@@ -2068,6 +2089,7 @@ export function registerComputerSessionRoutes(
         adminToken,
         nativeAuthority: nativeControllerAuthority(record.session.workspaceId, placement),
         ...(origin ? { allowedOrigins: [origin] } : {}),
+        ...controllerRequestTracking(placement),
       })
     ).client;
   }
@@ -2086,6 +2108,7 @@ export function registerComputerSessionRoutes(
         placementInstanceId: placement.placementInstanceId,
       }),
       nativeAuthority: nativeControllerAuthority(record.session.workspaceId, placement),
+      ...controllerRequestTracking(placement),
     });
   }
 

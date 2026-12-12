@@ -16,7 +16,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import garageProvenance from "./install-development-tools.garage-provenance.json";
-import { errorMessage } from "@opengeni/contracts/values";
+
+// `bun run dev` and `dev:tools` load this before `bun install`, so it may use
+// only built-ins and relative imports (scripts/check-development-bootstrap.ts).
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 export type Target = { os: "linux" | "darwin"; arch: "amd64" | "arm64"; wsl2: boolean };
 export type ToolName = "nats" | "temporal" | "garage";

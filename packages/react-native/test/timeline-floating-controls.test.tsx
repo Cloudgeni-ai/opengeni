@@ -167,6 +167,7 @@ mock.module("react-native", () => ({
   AccessibilityInfo: {
     isReduceMotionEnabled: async () => false,
     isReduceTransparencyEnabled: async () => false,
+    isScreenReaderEnabled: async () => false,
     addEventListener: () => ({ remove: () => {} }),
   },
   Keyboard: {

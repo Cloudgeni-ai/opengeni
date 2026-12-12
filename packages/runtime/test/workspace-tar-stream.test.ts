@@ -624,10 +624,12 @@ describe("Modal workspace tar streams", () => {
       await symlink("/tmp/pulse-gone", join(source, ".config/pulse/abc-runtime"));
       await writeFile(join(target, "stale.txt"), "removed by the restore\n");
 
-      const spool = await captureWorkspaceTarStreamToSpool(
-        modalLikeSession(source, { ephemeral: ["tmp"] }),
-      );
+      const stream = modalLikeSession(source, { ephemeral: ["tmp"] });
+      const spool = await captureWorkspaceTarStreamToSpool(stream);
       try {
+        expect(await stream.workspaceTarDigest!()).toBe(spool.sha256);
+        await writeFile(join(source, "src/index.ts"), "export const answer = 43;\n");
+        expect(await stream.workspaceTarDigest!()).not.toBe(spool.sha256);
         const calls: string[][] = [];
         await hydrateWorkspaceTarStreamFromSpool(
           modalLikeSession(target, { calls }),

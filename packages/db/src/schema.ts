@@ -5282,6 +5282,9 @@ export const organizationModelDefaults = pgTable("organization_model_defaults", 
   realtimeVoice: jsonb("realtime_voice").$type<Record<string, unknown>>().notNull().default({}),
   // Realtime voice model new voice conversations start with (0903); null is automatic.
   realtimeDefaultModel: text("realtime_default_model"),
+  // 1998: model pickers show only the newest version of each model for people
+  // without their own choice. Null reads as off. Visibility only.
+  newestModelVersionsOnly: boolean("newest_model_versions_only"),
   updatedBySubjectId: text("updated_by_subject_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -9249,7 +9252,11 @@ export const sessionAttemptModelContextSnapshots = pgTable(
   }),
 );
 
-/** Session-owned content-addressed JSON values (see `session-content-blobs.ts`). */
+/**
+ * Session-owned content-addressed JSON values (see `session-content-blobs.ts`).
+ * A NULL value is a reference: `workspaceContentBlobs` holds the value under
+ * the same workspace and digest.
+ */
 export const sessionContentBlobs = pgTable(
   "session_content_blobs",
   {
@@ -9257,7 +9264,7 @@ export const sessionContentBlobs = pgTable(
     workspaceId: uuid("workspace_id").notNull(),
     sessionId: uuid("session_id").notNull(),
     digest: text("digest").notNull(),
-    value: jsonb("value").$type<unknown>().notNull(),
+    value: jsonb("value").$type<unknown>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
@@ -9276,8 +9283,38 @@ export const sessionContentBlobs = pgTable(
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
     session: index("session_content_blobs_session_idx").on(table.sessionId),
+    sharedRef: index("session_content_blobs_shared_ref_idx")
+      .on(table.workspaceId, table.digest)
+      .where(sql`${table.value} is null`),
     digestValid: check(
       "session_content_blobs_digest_check",
+      sql`${table.digest} ~ '^[0-9a-f]{64}$'`,
+    ),
+  }),
+);
+
+/** Content values a workspace's sessions share (migration 1991). */
+export const workspaceContentBlobs = pgTable(
+  "workspace_content_blobs",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    digest: text("digest").notNull(),
+    value: jsonb("value").$type<unknown>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "workspace_content_blobs_pkey",
+      columns: [table.workspaceId, table.digest],
+    }),
+    workspaceAccount: foreignKey({
+      name: "workspace_content_blobs_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    digestValid: check(
+      "workspace_content_blobs_digest_check",
       sql`${table.digest} ~ '^[0-9a-f]{64}$'`,
     ),
   }),
@@ -11434,6 +11471,9 @@ export const sandboxLeases = pgTable(
     // constraint also requires the claimed generation to remain current, so an
     // unaware writer cannot advance generation through an active capture.
     archiveCaptureId: uuid("archive_capture_id"),
+    archiveTarReaderId: uuid("archive_tar_reader_id"),
+    archiveTarReaderEpoch: integer("archive_tar_reader_epoch"),
+    archiveTarReaderUntil: timestamp("archive_tar_reader_until", { withTimezone: true }),
     archiveCaptureOperationId: uuid("archive_capture_operation_id"),
     archiveCaptureProviderRequestId: uuid("archive_capture_provider_request_id"),
     // True only when the provider contract guarantees that reusing

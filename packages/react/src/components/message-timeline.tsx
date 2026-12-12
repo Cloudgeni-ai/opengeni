@@ -32,6 +32,7 @@ import {
 } from "./timeline-search";
 import { GenieLoadingOptionsContext, type GenieLoadingOptions } from "../timeline/genie-loading";
 import { useTimelinePauses } from "../timeline/use-timeline-pauses";
+import { latestReplyId } from "../app/lib/latest-reply";
 import { ChildSessionLink } from "./child-session-link";
 import { useStartupDetails } from "../timeline/startup-preference";
 import { compactionPresentation } from "../timeline/compaction-copy";
@@ -539,6 +540,8 @@ const LIVE_NOTE_RESERVE_MS = 700;
 const LiveNoteFoldContext = createContext<((workId: string, open: boolean) => void) | null>(null);
 /** False when the host hides agent signals: turn rows then show only their status. */
 const AgentSignalsContext = createContext(true);
+/** The newest agent reply keeps its actions shown on touch; older ones fold them. */
+const LatestAgentMessageContext = createContext<string | null>(null);
 /** Turns whose steps are not all loaded, for `TurnSummaryContext.unloadedSteps`. */
 const UnloadedStepTurnsContext = createContext<ReadonlySet<string>>(new Set());
 const STATUS_ONLY_FACETS = { replace: [] } as const satisfies TurnSummaryFacetConfiguration;
@@ -791,6 +794,7 @@ export function MessageTimeline({
       (item) => item.kind !== "auth-needed" || shouldRenderAuthNeeded(item),
     );
   }, [items, events, shouldRenderAuthNeeded, agentSignals, showPurchasePrompts, t]);
+  const latestAgentMessageId = useMemo(() => latestReplyId(resolvedItems), [resolvedItems]);
   const searchItem = searchTarget
     ? resolvedItems.find((item) => isTimelineSearchTarget(item, searchTarget))
     : undefined;
@@ -3304,11 +3308,13 @@ export function MessageTimeline({
         >
           <ProviderLogoProvider value={resolveProviderLogo}>
             <AgentSignalsContext.Provider value={agentSignals}>
-              <UnloadedStepTurnsContext.Provider value={unloadedStepTurns}>
-                <TimelineSkillTitlesProvider value={skillTitles}>
-                  {timeline}
-                </TimelineSkillTitlesProvider>
-              </UnloadedStepTurnsContext.Provider>
+              <LatestAgentMessageContext.Provider value={latestAgentMessageId}>
+                <UnloadedStepTurnsContext.Provider value={unloadedStepTurns}>
+                  <TimelineSkillTitlesProvider value={skillTitles}>
+                    {timeline}
+                  </TimelineSkillTitlesProvider>
+                </UnloadedStepTurnsContext.Provider>
+              </LatestAgentMessageContext.Provider>
             </AgentSignalsContext.Provider>
           </ProviderLogoProvider>
         </AgentIdentityProvider>
@@ -4797,6 +4803,7 @@ function UserMessageRow({
           }
           label={t("messageTimeline.copyMessage")}
           className="w-fit max-w-full min-w-0"
+          touchActions="tap"
           trailing={
             <>
               {renderMessageActions ? (
@@ -4978,6 +4985,7 @@ function HumanInputConversationRow({ item }: { item: HumanInputItem }) {
           copyText={copyText}
           label={t("messageTimeline.copyAnswer")}
           className="w-fit max-w-[90%] min-w-0 sm:max-w-[82%]"
+          touchActions="tap"
           trailing={<MessageFooterTime occurredAt={item.occurredAt} />}
         >
           <div className={MESSAGE_BUBBLE_CLASS}>
@@ -5149,6 +5157,7 @@ function AgentMessageRow({
 }) {
   const t = useOpenGeniText();
   const enter = useEntranceAnimation();
+  const isLatestReply = useContext(LatestAgentMessageContext) === item.id;
   // No streaming caret: it fought the trailing block layout (inline ↔ block)
   // and snapped on exit. Live text carries the stream via tip ink.
   const body = renderMessageText ? (
@@ -5165,6 +5174,7 @@ function AgentMessageRow({
       copyText={item.text}
       label={t("messageTimeline.copyMessage")}
       align="start"
+      touchActions={isLatestReply ? "always" : "tap"}
       className={cn(enter && "animate-og-enter", "min-w-0 text-og-md leading-7 text-og-fg")}
       trailing={
         item.streaming ? null : (

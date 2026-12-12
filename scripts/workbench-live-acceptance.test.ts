@@ -18,7 +18,6 @@ import {
   assertDedicatedCanaryEmail,
   assertAcceptancePrincipalScopes,
   assertChangedFileLabelsContainRepositoryRoots,
-  assertChangesDefaultVisible,
   assertRepositoryChangesVisible,
   captureApiRegionalProbeEnvironment,
   classifyControlCommandMarkerEvent,
@@ -39,6 +38,8 @@ import {
   LIVE_STOPPING_SURFACES,
   liveStoppingStateLocator,
   maskKnownPublicEvidenceValues,
+  openChanges,
+  openPanelTool,
   openWorkspaceIfCollapsed,
   parseCookieHeader,
   parseLiveAcceptanceArgs,
@@ -402,28 +403,114 @@ describe("workbench live acceptance preflight", () => {
     ]);
   });
 
-  test("observes the Changes default before requiring its layout to be visible", async () => {
+  /** A session panel: its tool list, the open tool and its menu, or a tab strip. */
+  function fakePanel(panel: {
+    listed?: string[];
+    current?: string;
+    menu?: string[];
+    tabs?: string[];
+  }) {
     const calls: string[] = [];
-    const page = {
-      getByRole(_role: string, options: { selected?: boolean }) {
-        return {
-          waitFor: async () => calls.push(options.selected ? "selected-changes.wait" : "tab.wait"),
-        };
+    type FakeLocator = {
+      visible: () => boolean;
+      or(other: FakeLocator): FakeLocator;
+      first(): FakeLocator;
+      isVisible(): Promise<boolean>;
+      waitFor(options: { state?: string; timeout?: number }): Promise<void>;
+      click(): Promise<void>;
+      getAttribute(name: string): Promise<string | null>;
+    };
+    const locator = (name: string, visible: () => boolean): FakeLocator => ({
+      visible,
+      or: (other) => locator(`${name}|or`, () => visible() || other.visible()),
+      first() {
+        return this;
       },
+      isVisible: async () => visible(),
+      waitFor: async (options) => {
+        calls.push(`${name}.wait:${options.timeout}`);
+        if (!visible()) throw new Error(`${name} is not visible`);
+      },
+      click: async () => {
+        calls.push(`${name}.click`);
+      },
+      getAttribute: async (attribute) => {
+        expect(attribute).toBe("data-dock-tool-current");
+        return panel.current ?? null;
+      },
+    });
+    const page = {
       locator(selector: string) {
-        expect(selector).toBe("[data-workbench-changes-layout]");
-        return {
-          waitFor: async (options: { state?: string; timeout?: number }) => {
-            expect(options).toEqual({ state: "visible", timeout: 20_000 });
-            calls.push("layout.wait");
-          },
-        };
+        const listed = /^\[data-dock-launcher\] \[data-dock-landing-tab="([a-z]+)"\]$/.exec(
+          selector,
+        );
+        if (listed) return locator(`list:${listed[1]}`, () => !!panel.listed?.includes(listed[1]!));
+        if (selector === "[data-dock-tool-current]") {
+          return locator("current", () => panel.current !== undefined);
+        }
+        const item = /^\[data-dock-menu-tab="([a-z]+)"\]$/.exec(selector);
+        if (item) return locator(`menu:${item[1]}`, () => !!panel.menu?.includes(item[1]!));
+        if (selector === "[data-workbench-changes-layout]") return locator("layout", () => true);
+        throw new Error(`unexpected selector ${selector}`);
+      },
+      getByRole(role: string, options: { name: string | RegExp; exact?: boolean }) {
+        expect(role).toBe("tab");
+        const matches = (tab: string) =>
+          typeof options.name === "string" ? tab === options.name : options.name.test(tab);
+        return locator(`tab:${String(options.name)}`, () => !!panel.tabs?.some(matches));
       },
     } as never;
+    return { page, calls };
+  }
 
-    await assertChangesDefaultVisible(page);
+  test("opens Changes from the empty panel's tool list, then waits for its layout", async () => {
+    const { page, calls } = fakePanel({ listed: ["changes", "files", "terminal"] });
 
-    expect(calls).toEqual(["tab.wait", "selected-changes.wait", "layout.wait"]);
+    await openChanges(page);
+
+    expect(calls).toEqual([
+      "list:changes|or|or.wait:20000",
+      "list:changes.click",
+      "layout.wait:20000",
+    ]);
+  });
+
+  test("switches the open tool through its name's menu, and leaves the right one open", async () => {
+    const switching = fakePanel({ current: "changes", menu: ["changes", "files", "terminal"] });
+    await openPanelTool(switching.page, "files", "Files");
+    expect(switching.calls).toEqual([
+      "list:files|or|or.wait:20000",
+      "current.click",
+      "menu:files.wait:10000",
+      "menu:files.click",
+    ]);
+
+    const open = fakePanel({ current: "files", menu: ["changes", "files"] });
+    await openPanelTool(open.page, "files", "Files");
+    expect(open.calls).toEqual(["list:files|or|or.wait:20000"]);
+  });
+
+  test("names a tool the panel doesn't have", async () => {
+    const { page } = fakePanel({ current: "terminal", menu: ["changes", "files", "terminal"] });
+
+    await expect(openPanelTool(page, "desktop", "Desktop")).rejects.toThrow(
+      "the session panel has no Desktop tool",
+    );
+  });
+
+  test("uses a panel's tab strip where it has one, matching Changes with its count", async () => {
+    const { page, calls } = fakePanel({ tabs: ["Changes 2", "Files"] });
+
+    await openChanges(page);
+    await openPanelTool(page, "files", "Files");
+
+    expect(calls).toEqual([
+      "list:changes|or|or.wait:20000",
+      "tab:/Changes/.click",
+      "layout.wait:20000",
+      "list:files|or|or.wait:20000",
+      "tab:Files.click",
+    ]);
   });
 
   test("keeps an expanded file-tree directory open when selecting another file", async () => {

@@ -45,11 +45,14 @@ export type MeetingRecorder = UseRecorderResult;
  * a title the app guessed (the call app's name), which a calendar event or
  * the conversation replaces. `calendarEvent` is the owner's calendar event
  * the meeting is of, such as one joined from a reminder; it names the meeting.
+ * `callApp` is the app the call is in (not a browser), so a calendar event
+ * whose link joins another service never names it.
  */
 export type MeetingStartRequest = {
   title: string;
   titleSource?: "person" | "app";
   calendarEvent?: { provider: "google" | "microsoft"; id: string };
+  callApp?: string;
 };
 
 export type MeetingRecorderStore = {
@@ -300,6 +303,9 @@ function useDesktopMeetingRequests(
           title: request.title,
           titleSource: "app",
           ...(request.calendarEvent ? { calendarEvent: request.calendarEvent } : {}),
+          ...(typeof request.callApp === "string" && request.callApp.trim()
+            ? { callApp: request.callApp.trim().slice(0, 100) }
+            : {}),
         };
         // Already recording shows that recording rather than start a second
         // one, unless the person chose to switch to recording the next meeting:

@@ -2796,16 +2796,18 @@ export type InteractionDestinationFailureReason =
  * Operator-only classification of why an interaction failed or ended with an
  * unknown outcome, for metrics and logs. A controller sends it beside, never
  * inside, the interaction error, so callers and models are shown the same
- * error with or without it. It is either a destination-side reason, or the
- * specific error code behind a generic `outcome_unknown` (an action that
+ * error with or without it. This can identify an unmet visibility condition,
+ * a destination-side reason, or the specific error behind `outcome_unknown` (an action that
  * failed with `timeout` after it had already sent input, say).
  */
 export type InteractionFailureReason =
   | InteractionError["code"]
+  | "locator_condition_unmet"
   | InteractionDestinationFailureReason;
 
 const INTERACTION_FAILURE_REASONS: ReadonlySet<string> = new Set<string>([
   ...InteractionError.shape.code.options,
+  "locator_condition_unmet",
   ...INTERACTION_DESTINATION_FAILURE_REASONS,
 ]);
 

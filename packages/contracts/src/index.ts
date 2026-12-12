@@ -3506,6 +3506,12 @@ export const OrganizationModelDefaults = /* @__PURE__ */ defineSchema(() =>
      * leaves it automatic.
      */
     realtimeDefaultModel: z.string().min(1).max(128).nullable(),
+    /**
+     * True: model pickers show only the newest version of each model for
+     * people who haven't chosen for themselves. Visibility only. Omitted by
+     * older servers, which read as false.
+     */
+    newestModelVersionsOnly: primitives.optionalBoolean,
     updatedAt: primitives.nullableString,
   }),
 );
@@ -3528,7 +3534,7 @@ export const EMPTY_ORGANIZATION_MODEL_DEFAULTS: OrganizationModelDefaults = Obje
  * an omitted `includeNewerModels` keeps the saved choice),
  * compaction and voice settings merge by exact model id (null resets just
  * that model), and `realtimeDefaultModel: null` makes the voice model
- * automatic again.
+ * automatic again. `newestModelVersionsOnly` sets the pickers' default.
  */
 export const UpdateOrganizationModelDefaultsRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -3545,6 +3551,7 @@ export const UpdateOrganizationModelDefaultsRequest = /* @__PURE__ */ defineSche
       modelCompactionThresholds: WorkspaceModelCompactionThresholdsPatch.optional(),
       realtimeVoice: WorkspaceRealtimeVoicePatch.optional(),
       realtimeDefaultModel: SessionRealtimeModel.nullable().optional(),
+      newestModelVersionsOnly: z.boolean().optional(),
     })
     .strict(),
 );
@@ -6159,6 +6166,7 @@ export type ListSlackUserLinkAccessRequestsResponse = z.infer<
 export * from "./organization-usage";
 export * from "./usage-allowances";
 export * from "./session-usage-limits";
+export * from "./request-limits";
 
 export const UsageEventType = /* @__PURE__ */ defineSchema(() =>
   z.enum([
@@ -25379,9 +25387,34 @@ export const WorkspaceModelCatalogResponse =
        * it waits for that plan. Omitted when they can run or no plan is sold.
        */
       ownSubscriptionPlan: OwnSubscriptionPlanV1.optional(),
+      /**
+       * Whether model pickers show only the newest version of each model for
+       * the caller: their own choice, else their organization's default.
+       * Pickers then leave out a model while a newer version of it
+       * (`newerVersionOf`) can be chosen, keeping the current choice.
+       * Visibility only. Omitted by older servers, which read as false.
+       */
+      newestModelVersionsOnly: primitives.optionalBoolean,
     }),
   );
 export type WorkspaceModelCatalogResponse = z.infer<typeof WorkspaceModelCatalogResponse>;
+
+/**
+ * The signed-in person's own model picker choice, the same in every
+ * organization: `newestModelVersionsOnly` true or false, or null to follow
+ * their organization's default.
+ */
+export const ModelPickerPreferences = /* @__PURE__ */ defineModelContractSchema(() =>
+  z.object({ newestModelVersionsOnly: z.boolean().nullable() }),
+);
+export type ModelPickerPreferences = z.infer<typeof ModelPickerPreferences>;
+
+export const UpdateModelPickerPreferencesRequest = /* @__PURE__ */ defineModelContractSchema(() =>
+  z.object({ newestModelVersionsOnly: z.boolean().nullable() }).strict(),
+);
+export type UpdateModelPickerPreferencesRequest = z.infer<
+  typeof UpdateModelPickerPreferencesRequest
+>;
 
 /**
  * Exact public HTTP protocol revision spoken by this release train.

@@ -63,6 +63,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Keyboard,
   Linking,
@@ -114,6 +115,7 @@ import {
 } from "./turn";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
+import { latestReplyId } from "@opengeni/react/app/lib/latest-reply";
 import { resolveAgentSignals, type AgentSignals } from "@opengeni/react/session-agents-model";
 import { TurnStepsLoader } from "./turn-steps";
 import { useNativeTimelineMessages } from "./messages";
@@ -350,6 +352,17 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   );
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(items), [items]);
   const skillTitles = useMemo(() => knownSkillTitles(items), [items]);
+  const screenReader = useScreenReaderEnabled();
+  // The latest reply keeps its actions row (copy, feedback, time) once it has
+  // finished; every other message shows it when tapped, so the reading column
+  // stays quiet. The web timeline does the same on touch screens.
+  // A reply still streaming draws no row yet, so the last finished one keeps it.
+  const latestReply = useMemo(
+    () =>
+      latestReplyId(items.filter((item) => item.kind !== "agent-message" || !item.streaming)) ??
+      undefined,
+    [items],
+  );
   const unloadedStepTurns = useMemo(() => timelineTurnsWithUnloadedSteps(items), [items]);
   const sources = useMemo(() => annotationSources(items), [items]);
   useNativeTextAnnotation(sources, props.onAnnotate);
@@ -912,6 +925,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     onCopy: props.onCopy,
     reportLiveFold,
     onRevealAnnotation: revealSource,
+    latestReplyId: latestReply,
+    screenReader,
   };
   return (
     <AnnotationSourcesContext.Provider value={annotationSourcesValue}>
@@ -1219,6 +1234,10 @@ type GroupContext = {
   /** A live work row reports its open state, so its progress notes above fold. */
   reportLiveFold?: ((workId: string, open: boolean) => void) | undefined;
   onRevealAnnotation?: AnnotationReveal | undefined;
+  /** The reply whose actions row always shows; other messages reveal theirs on tap. */
+  latestReplyId?: string | undefined;
+  /** With VoiceOver or TalkBack on, every actions row shows and taps don't toggle. */
+  screenReader?: boolean | undefined;
 };
 
 /** A wait's one quiet secondary line under its work row. */
@@ -1854,6 +1873,10 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
   const sourceKey = item.annotationSource?.eventId;
   // A send with only attachments carries a stand-in for the agent; show none.
   const text = displayedUserMessageText(t, item);
+  // Copy and time appear on a tap; a failed send always says so below.
+  const [revealed, setRevealed] = useState(false);
+  // Only attachments: there is no body to tap, so the row stays.
+  const shown = revealed || context.screenReader === true || (!text && annotations.length === 0);
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ alignItems: "flex-end" }}>
       <View style={{ maxWidth: "85%", alignItems: "flex-end", gap: 6 }}>
@@ -1861,7 +1884,10 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
           ? context.renderUserAttachments?.(item)
           : null}
         {text || annotations.length > 0 ? (
-          <View
+          <Pressable
+            {...messageTapProps(
+              context.screenReader ? undefined : () => setRevealed((open) => !open),
+            )}
             style={{
               backgroundColor: theme.colors["surface-2"],
               borderWidth: 1,
@@ -1911,10 +1937,11 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
             {item.presentation ? (
               <UserMessageVoiceContext context={item.presentation.context} />
             ) : null}
-          </View>
+          </Pressable>
         ) : null}
         {/* Until a message is sent, why it isn't takes the time row's place
-            (no copy button or time yet); once sent, the time row returns. */}
+            (no copy button or time yet); once sent, the time row returns,
+            on touch screens once the message is tapped. */}
         {failed ? (
           <View
             testID="message-delivery-failed"
@@ -2021,7 +2048,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
               />
             ) : null}
           </View>
-        ) : (
+        ) : shown ? (
           <MessageFooter
             text={text}
             occurredAt={item.occurredAt}
@@ -2029,10 +2056,41 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
             actions={context.renderMessageActions?.(item)}
             onCopy={context.onCopy}
           />
-        )}
+        ) : null}
       </View>
     </Animated.View>
   );
+}
+
+/** True while VoiceOver or TalkBack is on. */
+function useScreenReaderEnabled(): boolean {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    let live = true;
+    // Optional: some hosts' and tests' stand-ins for AccessibilityInfo lack it.
+    void AccessibilityInfo.isScreenReaderEnabled?.()?.then((value) => {
+      if (live) setEnabled(value);
+    });
+    const subscription = AccessibilityInfo.addEventListener("screenReaderChanged", setEnabled);
+    return () => {
+      live = false;
+      subscription.remove();
+    };
+  }, []);
+  return enabled;
+}
+
+/**
+ * A message body that shows its actions row on a tap. It is not one
+ * accessibility element, so a screen reader still reaches the links and
+ * buttons inside it, and a long press (selecting text) doesn't toggle the row.
+ */
+function messageTapProps(onTap: (() => void) | undefined) {
+  return {
+    accessible: false,
+    onPress: onTap,
+    onLongPress: onTap ? () => {} : undefined,
+  } as const;
 }
 
 /** A failed or waiting send's Edit, Retry or Remove, as on web: underlined words. */
@@ -2068,30 +2126,39 @@ function FailedSendAction({
 
 function AgentMessageRow({ item, context }: { item: AgentMessageItem; context: GroupContext }) {
   const theme = useNativeTimelineTheme();
+  const latest = item.id === context.latestReplyId;
+  const [revealed, setRevealed] = useState(false);
+  const shown = latest || revealed || context.screenReader === true;
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ minWidth: 0 }}>
-      <AnnotationSourceView
-        sourceKey={item.annotationSource?.eventId}
-        style={{ marginHorizontal: -8, paddingHorizontal: 8 }}
-      >
-        {context.renderMarkdown ? (
-          context.renderMarkdown(item.text, { tone: "body", streaming: item.streaming })
-        ) : (
-          <Text
-            selectable
-            {...PROSE_LINE_BREAK}
-            style={{
-              ...fontStyle(theme),
-              fontSize: theme.size.md,
-              lineHeight: 28,
-              color: theme.colors.fg,
-            }}
-          >
-            {item.text}
-          </Text>
+      <Pressable
+        {...messageTapProps(
+          latest || context.screenReader ? undefined : () => setRevealed((open) => !open),
         )}
-      </AnnotationSourceView>
-      {item.streaming ? null : (
+      >
+        <AnnotationSourceView
+          sourceKey={item.annotationSource?.eventId}
+          style={{ marginHorizontal: -8, paddingHorizontal: 8 }}
+        >
+          {context.renderMarkdown ? (
+            context.renderMarkdown(item.text, { tone: "body", streaming: item.streaming })
+          ) : (
+            <Text
+              selectable
+              {...PROSE_LINE_BREAK}
+              style={{
+                ...fontStyle(theme),
+                fontSize: theme.size.md,
+                lineHeight: 28,
+                color: theme.colors.fg,
+              }}
+            >
+              {item.text}
+            </Text>
+          )}
+        </AnnotationSourceView>
+      </Pressable>
+      {item.streaming || !shown ? null : (
         <MessageFooter
           text={item.text}
           occurredAt={item.occurredAt}

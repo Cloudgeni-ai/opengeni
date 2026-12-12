@@ -200,8 +200,8 @@ jobs:
     name: Confirm canary.N registry receipts
     needs: publish
     runs-on: ubuntu-24.04
-    # One 30-minute visibility window plus setup; re-run this job to wait longer.
-    timeout-minutes: 40
+    # One 90-minute visibility window plus setup; re-run this job to wait longer.
+    timeout-minutes: 100
     permissions:
       contents: read
     steps:

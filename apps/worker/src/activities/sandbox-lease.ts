@@ -50,6 +50,7 @@ import {
   listColdSandboxesOfArchivedChats,
   computeSandboxOfEnrollment,
   leaseMayHaveUntrackedWriters,
+  leaseUsesModalTar,
   releaseWorkspaceArchiveCapture,
   revokeSandboxEnrollment,
   listStaleComputeSandboxEnrollments,
@@ -303,6 +304,7 @@ import {
 import type { ObjectStorage } from "@opengeni/storage";
 import {
   persistWorkspaceArchiveCandidate,
+  startModalTarReader,
   putVersion1TarArchiveOrInline,
 } from "../sandbox-archive-storage";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -419,6 +421,7 @@ export type TerminateBoxFn = (
   beforeProviderStop?: () => Promise<void>,
   beforeWorkspaceCapture?: () => Promise<{ archivePublished: boolean }>,
   drainFallback?: SandboxDrainCaptureFallback | null,
+  beginTarRead?: (session: unknown) => ReturnType<typeof startModalTarReader>,
 ) => Promise<boolean | ProviderTerminationOutcome>;
 
 export type SweepModalOrphansFn = (
@@ -629,7 +632,7 @@ export async function awaitProviderCaptureWithLatePublication<T>(input: {
   observeLatePublicationFailure: (error: unknown) => void;
   /** Called once the detached late path has fully settled (after publication
    * or failure handling), never on the in-budget path. */
-  onLateSettled?: () => void;
+  onLateSettled?: () => void | Promise<void>;
 }): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const timeoutError = input.timeoutError;
@@ -647,9 +650,9 @@ export async function awaitProviderCaptureWithLatePublication<T>(input: {
     // durable archive publication: never provider teardown or a cold commit from
     // an activity Temporal has already rejected. A replaced claim fences this
     // callback; Modal candidates then flow to artifact-ledger GC.
-    const settled = () => {
+    const settled = async () => {
       try {
-        input.onLateSettled?.();
+        await input.onLateSettled?.();
       } catch {
         // Settlement bookkeeping cannot surface as an unhandled rejection.
       }
@@ -1003,6 +1006,7 @@ export function createSandboxLeaseActivities(
       beforeProviderStop,
       beforeWorkspaceCapture,
       drainFallback,
+      beginTarRead,
     ) =>
       await terminateProviderBox(
         settings,
@@ -1020,6 +1024,7 @@ export function createSandboxLeaseActivities(
         beforeProviderStop,
         beforeWorkspaceCapture,
         drainFallback,
+        beginTarRead,
       ));
   const sweepModalOrphans: SweepModalOrphansFn =
     options.sweepModalOrphans ?? sweepModalOrphansForConfiguredBackend;
@@ -1169,10 +1174,9 @@ export function createSandboxLeaseActivities(
   }
 
   /** Checkpoint one warm box between turns. Reuses the turn's warm checkpoint
-   * path with an idle owner: the exact capture claim requires that only
-   * viewers, interactions and active background commands hold the
-   * box and that no other request is open, then the native Modal snapshot runs
-   * around them and is published one generation behind the workspace. */
+   * path with an idle owner. The claim checks the remaining holders under
+   * lock: only interactions for tar, also viewers and active commands for
+   * native Modal snapshots. Publish one generation behind the workspace. */
   async function checkpointIdleSandboxLease(
     input: SandboxIdleCheckpointActivityInput,
   ): Promise<SandboxIdleCheckpointActivityResult> {
@@ -1221,7 +1225,10 @@ export function createSandboxLeaseActivities(
         expectedInstanceId: target.instanceId,
       });
       if (!stamped) return skipped("lease_fenced");
-      if (!providerWorkspaceCaptureIsPointInTime(lease.backend, lease.resumeState)) {
+      if (
+        !providerWorkspaceCaptureIsPointInTime(lease.backend, lease.resumeState) &&
+        !leaseUsesModalTar(lease.backend, lease.resumeState)
+      ) {
         return skipped("capture_policy");
       }
       if (lease.archiveComplete && !leaseMayHaveUntrackedWriters(lease)) return skipped("clean");
@@ -5523,6 +5530,7 @@ async function terminateDrainableBox(
       if (!archiveMetadata) {
         throw new Error("Sandbox snapshot publication requires a verified archive descriptor");
       }
+      const revalidated = typeof archiveBase64 === "object" ? archiveBase64.revalidated : undefined;
       const published = await putVersion1TarArchiveOrInline({
         backend: lease.backend,
         objectStorage,
@@ -5541,11 +5549,14 @@ async function terminateDrainableBox(
       });
       result = await persistWorkspaceArchiveCandidate({
         objectStorage,
-        ...(published.workspaceArchiveRef ? { ref: published.workspaceArchiveRef } : {}),
+        ...(published.workspaceArchiveRef && !revalidated
+          ? { ref: published.workspaceArchiveRef }
+          : {}),
         persist: () =>
           persistDrainSnapshot(db, {
             ...baseInput,
             workspaceArchiveMeta: archiveMetadata,
+            ...(revalidated ? { revalidatedAt: revalidated.at } : {}),
             ...published,
             ...(checkpointArtifactId ? { checkpointArtifactId } : {}),
           }),
@@ -5681,6 +5692,18 @@ async function terminateDrainableBox(
             }
           : undefined,
         drainFallback,
+        captureClaim && leaseUsesModalTar(backend, lease.resumeState)
+          ? (session) =>
+              startModalTarReader(
+                db,
+                accountId,
+                row.workspaceId,
+                lease,
+                captureClaim!.id,
+                session,
+                objectStorage,
+              )
+          : undefined,
       );
   const terminated = typeof termination === "boolean" ? termination : termination.terminated;
   if (!terminated) {
@@ -6052,6 +6075,7 @@ export async function terminateProviderBox(
   beforeProviderStop?: () => Promise<void>,
   beforeWorkspaceCapture?: () => Promise<{ archivePublished: boolean }>,
   drainFallback?: SandboxDrainCaptureFallback | null,
+  beginTarRead?: (session: unknown) => ReturnType<typeof startModalTarReader>,
 ): Promise<ProviderTerminationOutcome> {
   const durableBackendId = (lease.resumeBackendId ?? lease.backend) as string;
   const backend = sandboxBackendForSdkBackendId(durableBackendId) ?? durableBackendId;
@@ -6320,7 +6344,8 @@ export async function terminateProviderBox(
       : null;
   // Physical capture bookkeeping for this worker: released once the capture
   // and its spool are settled, or by the late path that inherits them.
-  let releaseSettlingCapture: (error?: unknown) => void = () => undefined;
+  let releaseSettlingCapture: (error?: unknown) => Promise<void> = async () => {};
+  let reader: Awaited<ReturnType<typeof startModalTarReader>> = null;
   // Workspace size at snapshot time, for metrics only.
   const recordCapturedSize = (
     descriptor: Parameters<typeof workspaceSizeFromArchiveDescriptor>[0],
@@ -6489,7 +6514,16 @@ export async function terminateProviderBox(
   }
   try {
     if (captureDisposition === "capture_required" && session?.persistWorkspace) {
-      releaseSettlingCapture = trackSettlingDrainCapture(lease);
+      // A reduced save changes the session's exclusion list and may abandon
+      // on failure. Keep its original exclusive claim and provider gate.
+      reader = omitPaths ? null : ((await beginTarRead?.(session)) ?? null);
+      // The durable reader already covers this process. Tracking it twice
+      // would also hold back a mandatory rotation after a user re-armed it.
+      if (reader) releaseSettlingCapture = reader.finish;
+      else {
+        const releaseLocal = trackSettlingDrainCapture(lease);
+        releaseSettlingCapture = async (error) => releaseLocal(error);
+      }
       // The budget bounds only this attempt's wait, never the capture: a slow
       // but finite capture keeps reading and publishes late, and the retry
       // that finds it still settling here defers instead of starting another.
@@ -6506,6 +6540,7 @@ export async function terminateProviderBox(
         {
           requestId: providerCaptureRequestId ?? randomUUID(),
           strategy: liveCapturePolicy.strategy,
+          ...(reader ? { modalTarReader: reader.options } : {}),
           providerTimeoutMs: effectiveSandboxDrainProviderSnapshotTimeoutMs(
             settings,
             settings.sandboxSnapshotTimeoutMs,
@@ -6526,6 +6561,7 @@ export async function terminateProviderBox(
         ),
         publishLate: async (archive) => {
           try {
+            if (reader && !(await reader.mayPublishDrain(providerCaptureRequestId))) return;
             const result = await persistArchive(
               archive.kind === "host_spool" ? archive : archive.base64,
               archive.descriptor,
@@ -6578,8 +6614,8 @@ export async function terminateProviderBox(
           // A snapshot slower than the wait is the case the size matters for.
           observeFailedCaptureSize();
         },
-        onLateSettled: () => {
-          releaseSettlingCapture(lateFailure);
+        onLateSettled: async () => {
+          await releaseSettlingCapture(lateFailure);
           markLateSettled();
         },
       });
@@ -6588,7 +6624,7 @@ export async function terminateProviderBox(
   } catch (error) {
     // Every rejection except the caller's own timeout means the capture has
     // settled; a timed-out capture is released by its late path instead.
-    if (!(error instanceof SandboxProviderCaptureTimeoutError)) releaseSettlingCapture(error);
+    if (!(error instanceof SandboxProviderCaptureTimeoutError)) await releaseSettlingCapture(error);
     else lateSettlementPending = true;
     if (isProviderSandboxNotFoundError(client.backendId, error)) {
       observability.info("sandbox reaper: box gone during workspace capture", {
@@ -6659,6 +6695,8 @@ export async function terminateProviderBox(
   } else if (verifiedArchive) {
     let wrote: boolean;
     try {
+      if (reader && !(await reader.mayPublishDrain(providerCaptureRequestId)))
+        return { terminated: false, providerMissingBeforeCapture: false };
       ({ wrote } = await persistArchive(
         verifiedArchive.kind === "host_spool" ? verifiedArchive : verifiedArchive.base64,
         verifiedArchive.descriptor,
@@ -6678,7 +6716,7 @@ export async function terminateProviderBox(
       try {
         await disposeWorkspaceArchive(verifiedArchive);
       } finally {
-        releaseSettlingCapture();
+        await releaseSettlingCapture();
       }
     }
     if (!wrote) {

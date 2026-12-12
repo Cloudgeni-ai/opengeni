@@ -742,6 +742,50 @@ test("a network_idle wait on a loaded page whose network stays busy completes an
   }
 });
 
+for (const condition of ["visible", "hidden"] as const) {
+  test(`an unmet ${condition} wait keeps its public timeout but names the locator condition to operators`, async () => {
+    const fixture = navigationFixture();
+    try {
+      await fixture.driver.start();
+      const locator = condition === "visible" ? { ...grantAccess, name: "Missing" } : grantAccess;
+      const receipt = await fixture.controller.run(
+        await fixture.command({ type: "wait", condition, locator, timeoutMs: 100 }),
+      );
+      expect(receipt.state).toBe("failed");
+      expect(receipt.error).toMatchObject({
+        code: "timeout",
+        message: "browser wait condition timed out",
+        retryable: true,
+      });
+      expect(receipt.error).not.toHaveProperty("failureReason");
+      expect(receipt).toHaveProperty("failureReason", "locator_condition_unmet");
+    } finally {
+      await fixture.driver.close();
+    }
+  });
+}
+
+test("an unmet locator wait after input preserves the uncertain batch outcome", async () => {
+  const fixture = navigationFixture();
+  try {
+    await fixture.driver.start();
+    const receipt = await fixture.controller.run(
+      await fixture.command({
+        type: "batch",
+        actions: [
+          { type: "hover", locator: grantAccess },
+          { type: "wait", condition: "hidden", locator: grantAccess, timeoutMs: 100 },
+        ],
+      }),
+    );
+    expect(receipt.state).toBe("outcome_unknown");
+    expect(receipt.error?.code).toBe("outcome_unknown");
+    expect(receipt).toHaveProperty("failureReason", "locator_condition_unmet");
+  } finally {
+    await fixture.driver.close();
+  }
+});
+
 test("a network_idle wait on a page that never loaded still fails", async () => {
   const fixture = navigationFixture();
   try {
@@ -754,6 +798,7 @@ test("a network_idle wait on a page that never loaded still fails", async () => 
     expect(receipt.state).toBe("failed");
     expect(receipt.error?.code).toBe("timeout");
     expect(receipt.error?.message).toBe("browser wait condition timed out");
+    expect(receipt).not.toHaveProperty("failureReason");
     expect(receipt.notes).toBeUndefined();
   } finally {
     await fixture.driver.close();

@@ -5317,7 +5317,23 @@ export type WorkspaceModelCatalogResponse = {
    * older servers.
    */
   ownSubscriptionPlan?: OwnSubscriptionPlan | undefined;
+  /**
+   * Whether model pickers show only the newest version of each model for the
+   * caller: their own choice, else their organization's default. Absent from
+   * older servers; treat as false.
+   */
+  newestModelVersionsOnly?: boolean | undefined;
 };
+
+/**
+ * The signed-in person's own model picker choice: true or false, or null to
+ * follow their organization's default.
+ */
+export type ModelPickerPreferences = {
+  newestModelVersionsOnly: boolean | null;
+};
+
+export type UpdateModelPickerPreferencesRequest = ModelPickerPreferences;
 
 export type WorkspaceGatewayCustomModel = {
   id: string;
@@ -5762,6 +5778,12 @@ export type OrganizationModelDefaults = {
    * their own choice, until the person picks one; null leaves it automatic.
    */
   realtimeDefaultModel: string | null;
+  /**
+   * Whether model pickers show only the newest version of each model for
+   * people who haven't chosen for themselves. Absent from older servers;
+   * treat as false.
+   */
+  newestModelVersionsOnly?: boolean | undefined;
   updatedAt: string | null;
 };
 
@@ -5784,6 +5806,8 @@ export type UpdateOrganizationModelDefaultsRequest = {
   modelCompactionThresholds?: Record<string, number | null> | undefined;
   realtimeVoice?: Record<string, RealtimeVoiceSettings | null> | undefined;
   realtimeDefaultModel?: SessionRealtimeModel | null | undefined;
+  /** The pickers' default for people who haven't chosen for themselves. */
+  newestModelVersionsOnly?: boolean | undefined;
 };
 
 /** A model-account setting an organization sets, and may lock for every workspace. */

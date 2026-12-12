@@ -1,5 +1,56 @@
 # @opengeni/runtime
 
+## 6.53.0
+
+### Minor Changes
+
+- f8d9edf: gh on a Connected Machine keeps acting as the person for as long as a command runs, such as `gh run watch`. The machine's gh proxy gets its own pass, sent beside the command and never put in its environment, and renews it at the new `POST /v1/github/personal/gateway/pass` route while the command runs. The gateway renews only such a proxy pass, never a command's own pass, and only while it is valid for an attempt and connection that are still current, so renewal ends with the chat turn that started the command. A refused renewal is retried while the current pass lasts, so one failed check doesn't end it. Renewed passes stay in the proxy's memory.
+
+  A `run_on` command carrying the person's Your GitHub to a machine whose connector has no gh proxy now runs with gh blocked (`GH_TOKEN` and `GH_CONFIG_DIR` replaced; `GITHUB_TOKEN` is kept for other programs, since gh prefers `GH_TOKEN`), instead of letting gh use the machine's own login, and its result's `githubNote` says so and to update the connector. Commands without Your GitHub are unchanged.
+
+  The gh version check no longer fails a command closed when gh runs and fails (a broken version manager shim, a `gh.ps1` the execution policy refuses): such a gh can't use the command's login, so the proxy starts and the command keeps its tokens. A gh that can't be started still fails closed, and the fail-closed environment no longer removes the command's `GITHUB_TOKEN` (the placeholder `GH_TOKEN` takes precedence in gh). On Windows, the proxy's directory gets an owner-only access list and its sockets are created non-inheritable and never duplicated.
+
+  - `@opengeni/runtime`: Connected Machine sessions take `githubGatewayRequired`, and exec results report `ghWithoutProxy`.
+  - `@opengeni/core`: `RunOnResult.githubNote`, `GH_BLOCKED_ON_OLDER_CONNECTOR` and `personalGitHubGatewayProxyPass`.
+  - `@opengeni/agent-proto`: `GitHubGatewayProxy.pass`, the proxy's own pass.
+  - `@opengeni/github`: `PERSONAL_GITHUB_GATEWAY_PROXY_NONCE_PREFIX`, `isPersonalGitHubGatewayProxyClaims`, `personalGitHubGatewayProxyClaims` and `sealPersonalGitHubGatewayProxyPass`.
+
+### Patch Changes
+
+- 202ba39: Calmer chats on phones and pages that open at once. On touch screens only the latest reply shows its copy, feedback and time row; tapping another message shows its row and tapping again hides it (web and the iOS app; with VoiceOver on, every row shows). Pages people move between load ahead of time in every browser, not only the desktop app, and a chat you have seen draws at once while it refreshes. A paste over 20 lines or 2,000 characters becomes a "Pasted text · N lines" attachment once who can see the chat is known (a new conversation from `useNewConversation` keeps it as text); tapping it puts the text back in the box to edit, and a paste whose upload fails goes back into the box on its own. Every model reads pasted text in full in the message, as long as it fits comfortably in what the model can take; a longer one stays a file the agent reads, and a briefly unreadable file retries the turn. The standalone composer's model picker (`Composer.ModelPicker`, and `ChatComposer`'s `models` prop) is now the same picker as the app's composer, in its model-only form; the select-style `ModelPicker` stays exported. On a phone's screen keyboard, Return adds a new line and the send button sends; Enter still sends with a hardware keyboard, including a tablet's keyboard case. `@opengeni/contracts` now exports `API_MAX_REQUEST_BODY_BYTES`, the API's request body ceiling. `useFileAttachments` gains `pastedTextFile`, which turns a paste attachment back into its text; `pasteAsFile`, which a host sets to `true` once it knows who will see the chat so the composer makes long pastes attachments (a host that passes `useFileAttachments` straight to the composer keeps long pastes as text); a `draftKey` option that keeps a paste still uploading when its chat closes and brings it back when that chat opens again; and a `pasteUploadsReady` option that holds such a paste's upload until who can see the chat is confirmed (or, when that can't be confirmed, puts its text back in the box). `useChannels` gains `listed`, true once its own read of the project list has succeeded, and a `freshRead` option that reads the list anew on mount instead of reusing a read that finished moments ago.
+- ebd90b4: A Files, Git, Terminal, Browser or Computer request made straight to a sandbox now always ends. It stops at a hard limit of 30 minutes from when it starts its sandbox work (`OPENGENI_SANDBOX_DIRECT_OPERATION_DEADLINE_MS`); file transfers and browser state transfers extend that limit to their own. Its routed sandbox calls also stop it once at least 10 consecutive ones have failed over at least 2 minutes (`OPENGENI_SANDBOX_DIRECT_OPERATION_FAILURE_WINDOW_MS`); each retry after a failure waits longer, up to 5 seconds. Browser and Computer controller requests are bounded by the limit only, and are refused once the request stops, including their controller starts and retries. A stopped request answers 503 `upstream_unavailable` with `details.code` `sandbox_direct_operation_abandoned`: a read is marked retryable, and a request that may have acted is marked `outcomeUnknown` and not retryable. It then gives up its hold on the sandbox so the background reconciler can settle anything it left running, waiting first for any sandbox call, write or sandbox start still in flight; a stopped request never starts its sandbox afterwards. Each stop is counted in `opengeni_sandbox_direct_operation_abandoned_total` and logged. Before, a terminal command whose sandbox process could no longer be read retried cleanup indefinitely and kept its sandbox held. `@opengeni/runtime` exports `DirectSandboxOperationBudget`, `SandboxDirectOperationAbandonedError` and `ControllerRequestTracker`; `RoutingSandboxSession` accepts optional `admitProviderCall` and `trackWorkspaceMutation`, `SandboxChannelAService` optional `abandonSignal` and `extendDeadline`, and `BrowserControlClient` and `provisionBrowserControlClient` optional `beforeLongRequest` and `trackRequest`.
+- 247c09e: An MCP connect that ends after its turn was cancelled is now recorded as `cancelled` in `opengeni_mcp_lifecycle_operations_total` and logged at info level, instead of as a `failed` connect with `mcp_connect_failed` and `mcp_transport_failed` warnings, so a person stopping their own turn no longer fires the strict-connect failure alert. Timeouts and transport errors before any cancellation are still `failed`.
+- a261f01: A private file streamed into a sandbox over stdin (secret files, the secret leak ledger, placement-private writes and the browser controller's private files) can no longer leave a process in the sandbox waiting for its input. Before, if the provider's stdin write failed or the writer stopped, the decoder waited on stdin until the sandbox stopped. Now its read ends at a limit (the caller's own wait plus 60 seconds, plus one second per 64 KiB). The command then fails, and its partial files are removed. A payload that arrives short now also fails, instead of being decoded truncated. Sandbox environment verification also stops retrying command cleanup once it stops waiting for it, before it terminates the verification sandbox. Before, that cleanup kept calling the provider for the already-terminated sandbox.
+- 6385d9e: Warm Modal sandboxes using tar can checkpoint while a browser or computer session stays attached, including between turns. The checkpoint is a recovery point, never a complete final save. A download can still be partial. Commands, viewers and direct writes continue to block tar capture, and the final save still requires an exclusive claim.
+
+  Workers share one live tar transfer. Ordinary unpublished reads yield to new work, and unchanged archives are verified again rather than uploaded twice. Large transfers still writing bytes no longer trigger worker shutdown just because five minutes elapsed.
+
+- 79767a9: `protobufjs` is now 7.6.6, which fixes two decoder vulnerabilities (GHSA-85hq-9rm8-3w8q, GHSA-vr58-973w-rrxh). The Modal command router's Start encoding keeps its identity `protobufjs@7.6.5` and its encoder fingerprint: 7.6.6 encodes the same bytes.
+- Updated dependencies [202ba39]
+- Updated dependencies [5c73aa3]
+- Updated dependencies [ebd90b4]
+- Updated dependencies [f8d9edf]
+- Updated dependencies [e046b81]
+- Updated dependencies [a1bc39f]
+- Updated dependencies [2b9baf6]
+- Updated dependencies [41e3736]
+- Updated dependencies [48de3a3]
+  - @opengeni/contracts@6.53.0
+  - @opengeni/codex@6.53.0
+  - @opengeni/config@6.53.0
+  - @opengeni/observability@6.53.0
+  - @opengeni/agent-proto@6.53.0
+  - @opengeni/sdk@6.53.0
+  - @opengeni/capabilities@6.53.0
+  - @opengeni/codemode@6.53.0
+  - @opengeni/decisions@6.53.0
+  - @opengeni/interaction@6.53.0
+  - @opengeni/tool-gateway@6.53.0
+  - @opengeni/vaults@6.53.0
+  - @opengeni/jev@6.53.0
+  - @opengeni/network@6.53.0
+  - @opengeni/xai-subscription@6.53.0
+
 ## 6.52.0
 
 ### Patch Changes

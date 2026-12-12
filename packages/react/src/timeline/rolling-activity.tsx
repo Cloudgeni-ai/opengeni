@@ -41,7 +41,7 @@ export function RollingActivity({
         kind={item.kind === "tool-call" ? genericToolIconKind(item.name) : "wrench"}
         className="size-3.5"
       />
-      <span>
+      <span className="og-rolling-text">
         {item.kind === "tool-call"
           ? toolDisplayName(t, item.name, item.display, toolStepPhase(item.status))
           : t("timeline.rollingActivity.working")}

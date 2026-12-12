@@ -53,6 +53,7 @@ import {
   useModelAccessPolicy,
 } from "@/components/model-access-policy";
 import { DefaultSessionModelPreferenceRow } from "@/components/default-session-model";
+import { OrganizationNewestModelVersionsRow } from "./organization-newest-model-versions-row";
 import { compactionSummary } from "@/components/models/model-compaction-page";
 import {
   OrganizationAccountRulesSection,
@@ -193,7 +194,7 @@ export interface WorkspaceModelsSnapshot {
   claudeShared: ClaudeSubscriptionAccount[];
   keysOwn: WorkspaceGatewayId[];
   keysShared: { id: GatewayId; models: number }[];
-  /** "GPT-6.2 Astra · Codex", or null when it can't be read. */
+  /** "GPT-6.3 Astra · Codex", or null when it can't be read. */
   defaultModel: string | null;
   /** "All models", "3 models", or null when it can't be read. */
   allowed: string | null;
@@ -1033,6 +1034,7 @@ function OrganizationDefaultsSection({
             organizationDefaults={defaults}
           />
           <AllowedModelsRow state={policy} onEdit={onEditAllowed} />
+          <OrganizationNewestModelVersionsRow defaults={defaults} />
           <SettingNavRow
             label="Context & compaction"
             description="When to summarize long conversations, by model."
@@ -1310,7 +1312,7 @@ function WorkspaceRow({
 }
 
 /**
- * "Default: GPT-6.2 Astra · Codex", "3 models allowed", what it changed in its
+ * "Default: GPT-6.3 Astra · Codex", "3 models allowed", what it changed in its
  * subscription rules ("Spread Claude work: Off"), or "Uses the defaults".
  */
 function workspaceDifferences(snapshot: WorkspaceModelsSnapshot) {

@@ -50,17 +50,14 @@ function fixture() {
 
 test("late identified response AND console must precede gate clear", async () => {
   const f = fixture();
-  const first = f.request(),
-    second = f.request();
-  f.finish(first);
-  f.console();
+  const read = f.request();
   let cleared = false;
   const barrier = f.observer.wait(500).then(() => {
     cleared = true;
   });
   await Bun.sleep(20);
   expect(cleared).toBe(false);
-  f.finish(second);
+  f.finish(read);
   await Bun.sleep(20);
   expect(cleared).toBe(false);
   f.console();
@@ -74,7 +71,6 @@ test("extra reload request fails before or during wait", async () => {
   for (const during of [false, true]) {
     const f = fixture();
     f.request();
-    f.request();
     if (!during) f.request();
     const barrier = f.observer.wait(500);
     if (during) f.request();
@@ -86,18 +82,13 @@ test("extra reload request fails before or during wait", async () => {
 test("unrelated pending traffic is not drained, but missing reload identities fail", async () => {
   const f = fixture();
   f.request({ url: () => "http://localhost/unrelated-still-pending" });
-  for (let i = 0; i < 2; i++) {
-    f.finish(f.request());
-    f.console();
-  }
+  f.finish(f.request());
+  f.console();
   await f.observer.wait(20);
   f.observer.dispose();
-  for (const count of [0, 1]) {
-    const missing = fixture();
-    for (let i = 0; i < count; i++) missing.request();
-    await expect(missing.observer.wait()).rejects.toThrow("identity/count");
-    missing.observer.dispose();
-  }
+  const missing = fixture();
+  await expect(missing.observer.wait()).rejects.toThrow("identity/count");
+  missing.observer.dispose();
 });
 
 test("unknown URL origin, query, actor, method or frame cannot borrow allowance", async () => {
@@ -110,7 +101,6 @@ test("unknown URL origin, query, actor, method or frame cannot borrow allowance"
     { frame: () => ({}) },
   ]) {
     const f = fixture();
-    f.request();
     f.request(override);
     await expect(f.observer.wait()).rejects.toThrow("identity/count");
     f.observer.dispose();
@@ -118,13 +108,11 @@ test("unknown URL origin, query, actor, method or frame cannot borrow allowance"
 });
 
 test("timeout fails for a pending response or missing console", async () => {
-  for (const finishSecond of [false, true]) {
+  for (const finish of [false, true]) {
     const f = fixture();
-    const first = f.request(),
-      second = f.request();
-    f.finish(first);
-    f.console();
-    if (finishSecond) f.finish(second);
+    const read = f.request();
+    if (finish) f.finish(read);
+    else f.console();
     await expect(f.observer.wait(20)).rejects.toThrow("timeout");
     f.observer.dispose();
   }
@@ -133,16 +121,13 @@ test("timeout fails for a pending response or missing console", async () => {
 test("excess console, wrong status, failed terminal, unmatched response and phase fail closed", async () => {
   for (const mode of ["console", "status", "failed", "unmatched", "phase"]) {
     const f = fixture();
-    const first = f.request(),
-      second = f.request();
-    f.finish(first);
-    f.console();
-    f.finish(second);
+    const first = f.request();
+    if (mode === "status") f.finish(first, 500);
+    else if (mode === "failed") f.page.emit("requestfailed", first);
+    else if (mode === "unmatched") f.finish({ ...first });
+    else f.finish(first);
     f.console();
     if (mode === "console") f.console();
-    if (mode === "status") f.finish(first, 500);
-    if (mode === "failed") f.page.emit("requestfailed", first);
-    if (mode === "unmatched") f.finish({ ...first });
     if (mode === "phase") f.changePhase();
     await expect(f.observer.wait()).rejects.toThrow();
     f.observer.dispose();
@@ -151,17 +136,13 @@ test("excess console, wrong status, failed terminal, unmatched response and phas
 
 test("missing-dispatch diagnostics retain the exact failing count without granting an allowance", async () => {
   const f = fixture();
-  f.finish(f.request());
-  f.console();
   await expect(f.observer.wait()).rejects.toThrow("missing dispatches at seal");
-  await expect(f.observer.wait()).rejects.toThrow('"requests":1');
+  await expect(f.observer.wait()).rejects.toThrow('"requests":0');
   f.observer.dispose();
 });
 
 test("late dispatch is observed diagnostically but never repairs the sealed failure", async () => {
   const f = fixture();
-  f.finish(f.request());
-  f.console();
   const waiting = f.observer.wait();
   f.finish(f.request());
   f.console();

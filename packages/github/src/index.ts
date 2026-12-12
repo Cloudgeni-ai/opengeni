@@ -176,6 +176,40 @@ export function openPersonalGitHubGitBrokerClaims(
   }
 }
 
+/**
+ * The nonce prefix of a pass only a Connected Machine's gh proxy holds: it is
+ * sent to the machine's agent beside the command, never in a command's
+ * environment. Only such a pass is renewed, so a pass copied from a command's
+ * environment still expires within minutes.
+ */
+export const PERSONAL_GITHUB_GATEWAY_PROXY_NONCE_PREFIX = "ghproxy.";
+
+/** Whether `claims` are a gh proxy pass's (see the prefix above). */
+export function isPersonalGitHubGatewayProxyClaims(claims: PersonalGitHubGitBrokerClaims): boolean {
+  return claims.nonce.startsWith(PERSONAL_GITHUB_GATEWAY_PROXY_NONCE_PREFIX);
+}
+
+/** `claims` with a new gh proxy nonce; the other claims are unchanged. */
+export function personalGitHubGatewayProxyClaims(
+  claims: PersonalGitHubGitBrokerClaims,
+): PersonalGitHubGitBrokerClaims {
+  return {
+    ...claims,
+    nonce: `${PERSONAL_GITHUB_GATEWAY_PROXY_NONCE_PREFIX}${randomBytes(24).toString("base64url")}`,
+  };
+}
+
+/**
+ * A gh proxy pass for the same claims and lifetime as the command pass
+ * `pass`, or null when `pass` can't be opened.
+ */
+export function sealPersonalGitHubGatewayProxyPass(secret: string, pass: string): string | null {
+  const claims = openPersonalGitHubGitBrokerClaims(secret, pass);
+  return claims
+    ? sealPersonalGitHubGitBrokerClaims(secret, personalGitHubGatewayProxyClaims(claims))
+    : null;
+}
+
 function personalGitHubGitBrokerKey(secret: string): Buffer {
   const normalized = secret.trim();
   if (!normalized) throw new Error("personal GitHub Git broker signing secret is unavailable");

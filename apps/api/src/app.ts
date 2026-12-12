@@ -133,6 +133,7 @@ import {
   type ErrorCode,
   type FirstPartyMcpToolName,
   type Session,
+  API_MAX_REQUEST_BODY_BYTES,
 } from "@opengeni/contracts";
 import {
   createDocumentServices,
@@ -556,6 +557,7 @@ import {
 } from "./routes/ai-processing-consent";
 import { registerAccountDeletionRoutes } from "./routes/account-deletion";
 import { registerAppearanceRoutes } from "./routes/appearance";
+import { registerModelPickerPreferencesRoutes } from "./routes/model-picker-preferences";
 import { registerConsoleSignInRoutes } from "./routes/console-sign-in";
 import { registerOfficeWorkbookRoutes } from "./routes/office-workbooks";
 import {
@@ -600,7 +602,7 @@ export { workflowIdForSession } from "@opengeni/core";
 import { nangoBackendsFor, nangoReplacedSocialProviders } from "@opengeni/core";
 export { replaySessionEvents, sseSessionStream, sseWorkspaceControlStream } from "./http/sse";
 
-export const API_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
+export { API_MAX_REQUEST_BODY_BYTES };
 const managedAuthReaperDatabases = new WeakSet<object>();
 const MANAGED_AUTH_REAPER_INTERVAL_MS = 60_000;
 
@@ -1286,7 +1288,8 @@ export function createAppComposition(
                   },
                 )
               : null;
-          observeInteractionRouteOutcome(observability, {
+          const interactionFailure = observeInteractionRouteOutcome(observability, {
+            context: c,
             method: c.req.method,
             route,
             status,
@@ -1319,6 +1322,7 @@ export function createAppComposition(
             spanId: span.spanId,
             correlationId,
             ...(sdkVersion ? { sdkVersion } : {}),
+            ...interactionFailure,
             ...(rejection ? rejectionLogAttributes(rejection) : {}),
             ...(rejection ? rejectedTargetLogAttributes(url.pathname) : {}),
             ...(rejection
@@ -1330,6 +1334,7 @@ export function createAppComposition(
             ...(await delegatedRequestLogAttributes(
               c.req.raw.headers,
               resolveFirstPartyDelegationVerificationSecrets(deps.settings),
+              { interactionFailed: !!interactionFailure },
             )),
           });
         } catch (error) {
@@ -1343,7 +1348,8 @@ export function createAppComposition(
             durationSeconds,
           });
           const rejection = httpRejectionFactsFromError(error, errorCode, status);
-          observeInteractionRouteOutcome(observability, {
+          const interactionFailure = observeInteractionRouteOutcome(observability, {
+            context: c,
             method: c.req.method,
             route,
             status,
@@ -1366,6 +1372,25 @@ export function createAppComposition(
             error,
           });
           logHttpFailure(c, status, errorCode, error);
+          // An exception escaping onError has no HTTP completion line.
+          if (interactionFailure) {
+            try {
+              observability.info("Interaction request failed", {
+                method: c.req.method,
+                route,
+                status,
+                correlationId,
+                ...interactionFailure,
+                ...(await delegatedRequestLogAttributes(
+                  c.req.raw.headers,
+                  resolveFirstPartyDelegationVerificationSecrets(deps.settings),
+                  { interactionFailed: true },
+                )),
+              });
+            } catch {
+              // Preserve the original failure.
+            }
+          }
           throw error;
         }
       }),
@@ -1515,6 +1540,7 @@ export function createAppComposition(
   registerNativeAppAuthRoutes(app, routeDeps);
   registerAiProcessingConsentRoutes(app, routeDeps);
   registerAppearanceRoutes(app, routeDeps);
+  registerModelPickerPreferencesRoutes(app, routeDeps);
   registerAccountDeletionRoutes(app, routeDeps);
   registerConsoleSignInRoutes(app, routeDeps);
   if (managedAuth) {

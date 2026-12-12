@@ -86,7 +86,9 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * the control worker's content-free count of automations by trigger kind
  * and status (1746), and one keyset page of an organization's shared
  * workspaces (1917), and the control worker's fold and backfill of Spend's
- * charge rollups, which returns a count (1972).
+ * charge rollups, which returns a count (1972), and the session storage
+ * pass's inventory of workspaces holding shared content and its collector of
+ * shared values no session names any more (1991).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -144,6 +146,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "organization_large_compute_boxes_v1(uuid, uuid)",
+  "workspace_content_garbage_candidates_v1(integer)",
+  "collect_workspace_content_garbage_v1(uuid, integer)",
 ] as const;
 
 /**
@@ -207,8 +211,11 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * the charge queues only grow, no scope becomes ready and Spend reads the
  * debits as before. Since 1977 the same routine also folds the day rollups,
  * so their two queues (call deltas and chat attribute changes) grow too.
- * 1982 withholds the organization-wide large compute box count; until it is
- * granted, large-size admission counts workspace by workspace.
+ * 1982 withheld the organization-wide large compute box count and 1996
+ * granted it.
+ * 1991 withholds the workspace content collector and its inventory; until
+ * they are granted, the session storage pass collects no shared values (this
+ * release writes none).
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -224,7 +231,8 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
-  "organization_large_compute_boxes_v1(uuid, uuid)",
+  "workspace_content_garbage_candidates_v1(integer)",
+  "collect_workspace_content_garbage_v1(uuid, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -349,6 +357,16 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "session_attempt_tool_catalogs",
     "session_content_blobs",
     "opengeni_private.session_content_collections",
+  ],
+  "workspace_content_garbage_candidates_v1(integer)": [
+    "workspaces",
+    "workspace_content_blobs",
+    "opengeni_private.workspace_content_collections",
+  ],
+  "collect_workspace_content_garbage_v1(uuid, integer)": [
+    "workspace_content_blobs",
+    "session_content_blobs",
+    "opengeni_private.workspace_content_collections",
   ],
   "cold_sandboxes_of_archived_chats_v1(integer, uuid, uuid, integer)": [
     "sandbox_leases",
@@ -2776,6 +2794,7 @@ export const FORCE_RLS_TABLES = [
   "turn_timing_profiles",
   "usage_events",
   "user_appearance_preferences",
+  "user_model_picker_preferences",
   "vault_field_versions",
   "vault_item_fields",
   "vault_item_name_aliases",
@@ -2798,6 +2817,8 @@ export const FORCE_RLS_TABLES = [
   // 1936_workspace_cloud_identities: a workspace's Azure and GCP identities.
   "workspace_cloud_identities",
   "workspace_codex_subscription_preferences",
+  // 1991_workspace_content_blobs: content values a workspace's sessions share.
+  "workspace_content_blobs",
   "workspace_control_events",
   "workspace_credential_providers",
   // 1908_workspace_deletion_cleanup_outbox: a deleted workspace's objects outside Postgres, awaiting removal.
@@ -3389,6 +3410,9 @@ export const RUNTIME_READ_INSERT_TABLES = [
   "workspace_activity_events",
   "workspace_artifact_events",
   "workspace_artifact_versions",
+  // 1991_workspace_content_blobs: content-addressed values are added, never
+  // changed; the workspace content collector deletes unreferenced ones.
+  "workspace_content_blobs",
   "workspace_instruction_policy_activation_events",
   "workspace_instruction_policy_onboarding_proposals",
   "workspace_instruction_policy_revisions",
@@ -3449,6 +3473,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "slack_user_link_access_requests",
   // 1722: a person's own appearance settings, upserted, never deleted by the runtime.
   "user_appearance_preferences",
+  // 1998: a person's own model picker choice, upserted, never deleted by the runtime.
+  "user_model_picker_preferences",
   "workspace_interaction_revisions",
 ] as const;
 

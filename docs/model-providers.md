@@ -114,18 +114,19 @@ Opengeni does not scrape `GET /models`. Membership is the reviewed catalog
 ### Built-in OpenAI or Azure — always Responses
 
 Exactly one built-in provider. `OPENGENI_OPENAI_PROVIDER` is `openai` (default)
-or `azure`. In code mode its catalog is `OPENGENI_OPENAI_MODEL` (default
-`gpt-6.2-astra`) and `OPENGENI_OPENAI_ALLOWED_MODELS` (default
-`gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna`). A custom base URL still speaks
-Responses; it does not become Chat Completions.
+or `azure`. In code mode on the public OpenAI API, `OPENGENI_OPENAI_MODEL`
+defaults to `gpt-6.3-astra` and `OPENGENI_OPENAI_ALLOWED_MODELS` defaults to
+`gpt-6.3-astra,gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna`. The runtime
+does not add GPT-6.3 Astra by default to Azure or custom base URLs. A custom
+base URL still speaks Responses; it does not become Chat Completions.
 
 |            | OpenAI                                                                                        | Azure                                                                                                                |
 | ---------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | Credential | `OPENGENI_OPENAI_API_KEY` (`OPENAI_API_KEY`)                                                  | API key, static AD token, or deployment identity (below)                                                  |
 | URL        | optional `OPENGENI_OPENAI_BASE_URL` (`OPENAI_BASE_URL`); unset is `https://api.openai.com/v1` | `OPENGENI_AZURE_OPENAI_BASE_URL` (`…/openai/v1`), or `OPENGENI_AZURE_OPENAI_ENDPOINT` + `DEPLOYMENT` + `API_VERSION` |
 
-Hosted GPT image generation is attached only for built-in GPT-5.6 ids on
-`https://api.openai.com/v1`. Built-in Responses knobs:
+Hosted GPT image generation is attached only for reviewed built-in models on
+`https://api.openai.com/v1`, including GPT-6.3 Astra. Built-in Responses knobs:
 `OPENGENI_OPENAI_RESPONSES_TRANSPORT` (`http` default, or `websocket`),
 `OPENGENI_OPENAI_PROVIDER_ITEM_IDS`, `OPENGENI_OPENAI_REASONING_ENCRYPTED_CONTENT`,
 `OPENGENI_WEB_SEARCH_ENABLED`.
@@ -1052,8 +1053,8 @@ Choose an active deployment default before retiring its old entry.
 ```json
 {
   "schemaVersion": 1,
-  "defaultModel": "gpt-6.2-astra",
-  "builtInModels": ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"],
+  "defaultModel": "gpt-6.3-astra",
+  "builtInModels": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"],
   "registryProviders": [],
   "gatewayModels": [],
   "openrouterModels": [],
@@ -1850,7 +1851,7 @@ the same membership, connection-readiness, workspace-policy, and provider-health
 decision as the human picker. Its result is one text string in catalog order:
 
 ```text
-Current: gpt-6.2-astra
+Current: gpt-6.3-astra
 - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free | Nemotron 3 Ultra | free | Good for bounded tool-driven work.
 - gpt-6-sol | GPT-6 Sol | credits
 ```
@@ -2033,6 +2034,19 @@ offered by the built-in provider only on the direct OpenAI API
 (`api.openai.com`, never Azure OpenAI or another base URL), and on Codex
 subscription models only when a connected account's live model list advertises
 the tier for that model.
+
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+supports Fast but not Ultrafast. On the public API it has a 1,050,000-token
+context window, up to 922,000 input and 128,000 output tokens. Opengeni offers
+fixed reasoning (`low`, `medium`, `high`, `xhigh`, `max`), text and image input,
+and text output. Persistent mode and native audio/video input are not wired.
+The [Codex catalog](https://developers.openai.com/codex/models) uses the same
+upstream slug with a 272,000-token default context window. Opengeni keeps that
+default for the subscription fallback; a connected account must actually offer
+the model. Both built-in routes declare 6.3 Astra as a successor to 6.2 Astra
+for policies that opt in to newer models; an exact saved choice is unchanged.
+Database-managed Codex catalogs still declare their own models and `supersedes`
+edges.
 
 Upstream documentation alone never makes a capability runnable. For example,
 provider support for X search or Responses WebSocket remains `runnable: false`
@@ -2893,6 +2907,11 @@ cache write / $40 output, Sol the same as GPT-6.1 Sol, both with the exclusive
 272K whole-request boundary (2x input and cache, 1.5x output). They replace
 GPT-6 Astra as defaults and Codex models; GPT-6 Astra keeps its built-in rate so
 deployments, Azure deployments and recorded usage that name it stay priced.
+GPT-6.3 Astra was reviewed on 2026-12-11. Its Standard short-context and
+long-context rates match GPT-6.2 Astra, including 30-minute cache writes. Fast
+is 2× Standard on either side of the 272,000-input-token boundary. No Azure SKU
+price has been verified for GPT-6.3 Astra; the public API rates are not used as
+an Azure estimate.
 The reviewed native Claude models have no
 long-context premium. Claude 1-hour native cache writes use 2x base input,
 rather than the normal 5-minute 1.25x rate. The curated OpenRouter free variant

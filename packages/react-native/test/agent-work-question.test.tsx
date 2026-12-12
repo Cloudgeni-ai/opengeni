@@ -44,6 +44,7 @@ let promptLayout: ((event: Layout) => void) | undefined;
 const scrollOffsets: number[] = [];
 /** The system text size a test reads with. */
 let fontScale = 1;
+let screenReaderOn = false;
 
 function host(tag: string) {
   return function Host(props: {
@@ -91,6 +92,8 @@ mock.module("react-native", () => {
   function Pressable(props: {
     children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
     onPress?: () => void;
+    onLongPress?: () => void;
+    accessible?: boolean;
     disabled?: boolean;
     accessibilityLabel?: string;
     accessibilityRole?: string;
@@ -102,6 +105,9 @@ mock.module("react-native", () => {
         type: "button",
         disabled: props.disabled,
         onClick: () => props.onPress?.(),
+        // A long press: React Native presses on release unless onLongPress is set.
+        onContextMenu: () => (props.onLongPress ? props.onLongPress() : props.onPress?.()),
+        "data-accessible": props.accessible === false ? "false" : undefined,
         "aria-label": props.accessibilityLabel,
         "data-role": props.accessibilityRole,
         "data-checked": props.accessibilityState?.checked ? "true" : undefined,
@@ -170,6 +176,7 @@ mock.module("react-native", () => {
     Share: { share: async () => ({}) },
     AccessibilityInfo: {
       isReduceMotionEnabled: async () => false,
+      isScreenReaderEnabled: async () => screenReaderOn,
       addEventListener: () => ({ remove: () => {} }),
     },
     useWindowDimensions: () => ({ width: 390, height: 844, fontScale }),
@@ -1030,14 +1037,153 @@ test("a message sent with only attachments shows them, not the stand-in text", a
     event("user.message", { text: "(see attached context)" }, null),
   ];
   const view = await renderComponent(
-    <MessageTimeline events={events} renderUserAttachments={() => <p>attachment</p>} />,
+    <MessageTimeline
+      events={events}
+      renderUserAttachments={() => <p>attachment</p>}
+      renderMessageActions={() => <p>actions</p>}
+    />,
   );
   try {
     const text = view.container.textContent ?? "";
     expect(text).toContain("attachment");
     // The message without attachments keeps its words.
     expect(text.split("(see attached context)").length - 1).toBe(1);
+    // With no body to tap, the attachments-only message keeps its row.
+    expect(text.split("actions").length - 1).toBe(1);
   } finally {
+    await view.unmount();
+  }
+});
+
+test("on a phone only the latest reply shows copy and time; a tap shows another's, a second tap hides it", async () => {
+  sequence = 0;
+  const exchange = (turn: string, question: string, answer: string) => [
+    event("user.message", { text: question }, null),
+    event("turn.started", {}, turn),
+    event("agent.message.completed", { text: answer, messageId: `${turn}-answer` }, turn),
+    event("turn.completed", { output: answer }, turn),
+  ];
+  const events = [
+    ...exchange("turn-1", "First question", "First answer"),
+    ...exchange("turn-2", "Second question", "Latest answer"),
+  ];
+  const view = await renderComponent(<MessageTimeline events={events} onCopy={() => {}} />);
+  try {
+    await flush(20);
+    const copies = () => view.container.querySelectorAll('[aria-label="Copy message"]').length;
+    // The latest reply's row only.
+    expect(copies()).toBe(1);
+    const tapTarget = (text: string) =>
+      [...view.container.querySelectorAll("button")].find((button) => button.textContent === text)!;
+    // The latest reply's row stays put.
+    await act(async () => tapTarget("Latest answer").click());
+    expect(copies()).toBe(1);
+    // A message body is not one accessibility element, so links inside stay reachable.
+    expect(tapTarget("First answer").getAttribute("data-accessible")).toBe("false");
+    // Selecting text (a long press) doesn't toggle the row.
+    await act(async () => {
+      tapTarget("First answer").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    });
+    expect(copies()).toBe(1);
+    await act(async () => tapTarget("First answer").click());
+    expect(copies()).toBe(2);
+    await act(async () => tapTarget("First question").click());
+    expect(copies()).toBe(3);
+    await act(async () => tapTarget("First answer").click());
+    await act(async () => tapTarget("First question").click());
+    expect(copies()).toBe(1);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("on a phone a progress note mid-turn doesn't take the latest reply's copy and time", async () => {
+  sequence = 0;
+  const events = [
+    event("user.message", { text: "First question" }, null),
+    event("turn.started", {}, "turn-1"),
+    event(
+      "agent.message.completed",
+      { text: "Earlier answer", messageId: "turn-1-answer" },
+      "turn-1",
+    ),
+    event("turn.completed", { output: "Earlier answer" }, "turn-1"),
+    event("user.message", { text: "Next question" }, null),
+    event("turn.started", {}, "turn-2"),
+    event(
+      "agent.message.completed",
+      { text: "Checking the logs", messageId: "turn-2-note", phase: "commentary" },
+      "turn-2",
+    ),
+  ];
+  const view = await renderComponent(<MessageTimeline events={events} onCopy={() => {}} />);
+  try {
+    await flush(20);
+    const rows = [...view.container.querySelectorAll('[aria-label="Copy message"]')];
+    // The earlier answer keeps its row while the turn's notes come in.
+    expect(rows).toHaveLength(1);
+    const answer = [...view.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Earlier answer",
+    )!;
+    expect(answer.parentElement?.parentElement?.contains(rows[0]!) ?? false).toBe(true);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("on a phone the last reply keeps copy and time while the next one streams", async () => {
+  sequence = 0;
+  const events = [
+    event("user.message", { text: "First question" }, null),
+    event("turn.started", {}, "turn-1"),
+    event(
+      "agent.message.completed",
+      { text: "Earlier answer", messageId: "turn-1-answer" },
+      "turn-1",
+    ),
+    event("turn.completed", { output: "Earlier answer" }, "turn-1"),
+    event("user.message", { text: "Next question" }, null),
+    event("turn.started", {}, "turn-2"),
+    event(
+      "agent.message.delta",
+      { text: "Here is the start", messageId: "turn-2-answer", phase: "final_answer" },
+      "turn-2",
+    ),
+  ];
+  const view = await renderComponent(<MessageTimeline events={events} onCopy={() => {}} />);
+  try {
+    await flush(20);
+    // The streaming reply draws no row yet; the finished one keeps its row.
+    expect(view.container.querySelectorAll('[aria-label="Copy message"]')).toHaveLength(1);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("with VoiceOver on every message shows copy and time, and taps don't hide them", async () => {
+  sequence = 0;
+  screenReaderOn = true;
+  const exchange = (turn: string, question: string, answer: string) => [
+    event("user.message", { text: question }, null),
+    event("turn.started", {}, turn),
+    event("agent.message.completed", { text: answer, messageId: `${turn}-answer` }, turn),
+    event("turn.completed", { output: answer }, turn),
+  ];
+  const events = [
+    ...exchange("turn-1", "First question", "First answer"),
+    ...exchange("turn-2", "Second question", "Latest answer"),
+  ];
+  const view = await renderComponent(<MessageTimeline events={events} onCopy={() => {}} />);
+  try {
+    await flush(20);
+    const copies = () => view.container.querySelectorAll('[aria-label="Copy message"]').length;
+    expect(copies()).toBe(4);
+    const tapTarget = (text: string) =>
+      [...view.container.querySelectorAll("button")].find((button) => button.textContent === text)!;
+    await act(async () => tapTarget("First answer").click());
+    expect(copies()).toBe(4);
+  } finally {
+    screenReaderOn = false;
     await view.unmount();
   }
 });

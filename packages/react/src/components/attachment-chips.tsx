@@ -2,6 +2,7 @@ import type { FileAsset } from "@opengeni/sdk";
 import {
   AppWindowIcon,
   FileIcon,
+  FileTextIcon,
   ImageIcon,
   LoaderCircleIcon,
   RotateCwIcon,
@@ -90,6 +91,7 @@ export function AttachmentChips({
   disabled = false,
   onRemove,
   onRetry,
+  editPastedText,
   onRetainPreview = noRetainedPreview,
   onLoadPreview,
   openFile,
@@ -102,6 +104,8 @@ export function AttachmentChips({
   /** Without it the chips are read-only. */
   onRemove?: ((id: string) => void) | undefined;
   onRetry?: ((id: string) => void) | undefined;
+  /** Puts a pasted-text chip back in the message as text, when its text is still at hand. */
+  editPastedText?: ((id: string) => (() => void) | undefined) | undefined;
   onRetainPreview?: UseFileAttachmentsResult["retainPreview"] | undefined;
   onLoadPreview: UseFileAttachmentsResult["loadPreview"];
   /** How a read-only chip that is not a previewable image opens; nothing leaves it inert. */
@@ -234,6 +238,8 @@ export function AttachmentChips({
       {attachments.map((attachment) => {
         const failed = attachment.status === "failed";
         const secureContextRequired = attachment.errorCode === "secure_context_required";
+        // A failure with a code is one Retry can't fix.
+        const retryable = failed && attachment.errorCode === undefined;
         const previewFailed = previewErrorId === attachment.id;
         const previewLoading = previewLoadingId === attachment.id;
         const local = localPreview(attachment);
@@ -272,10 +278,16 @@ export function AttachmentChips({
                   ? t("composer.appShotSummary", { app: appShot.app })
                   : unavailable
                     ? t("composerMessages.unavailable")
-                    : messages.formatBytes(attachment.sizeBytes);
+                    : attachment.pastedText
+                      ? t("composer.pastedTextLines", { count: attachment.pastedText.lines })
+                      : messages.formatBytes(attachment.sizeBytes);
         // An app-shot reads as the window it shows: its title first, then the
         // app, with a wider thumbnail so the window is recognizable.
-        const displayName = appShot ? appShot.title.trim() || appShot.app : attachment.name;
+        const displayName = appShot
+          ? appShot.title.trim() || appShot.app
+          : attachment.pastedText
+            ? t("composer.pastedText")
+            : attachment.name;
         // A plain file reads on one line (thumbnail, name, size) so it costs the
         // conversation as little height as possible; states that need words
         // (failures, app-shots) keep their two-line layout.
@@ -373,10 +385,12 @@ export function AttachmentChips({
             <LoaderCircleIcon className="size-4 shrink-0 animate-og-spin text-og-fg-muted" />
           ) : attachment.contentType.startsWith("image/") ? (
             <ImageIcon className="size-4 shrink-0 text-og-fg-muted" />
+          ) : attachment.pastedText ? (
+            <FileTextIcon className="size-4 shrink-0 text-og-fg-muted" />
           ) : (
             <FileIcon className="size-4 shrink-0 text-og-fg-muted" />
           );
-        const content = (
+        const body = (
           <>
             {leading}
             {compact ? (
@@ -434,10 +448,31 @@ export function AttachmentChips({
                 )}
               </span>
             )}
+          </>
+        );
+        const editPasted =
+          !readOnly && attachment.pastedText ? editPastedText?.(attachment.id) : undefined;
+        const content = (
+          <>
+            {editPasted ? (
+              <ComposerTip tip={t("composer.editPastedText")}>
+                <button
+                  type="button"
+                  onClick={editPasted}
+                  disabled={disabled}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-og-xs text-left outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent disabled:cursor-not-allowed"
+                  aria-label={`${t("composer.editPastedText")}: ${displayName}`}
+                >
+                  {body}
+                </button>
+              </ComposerTip>
+            ) : (
+              body
+            )}
             {attachment.status === "uploading" ? (
               <LoaderCircleIcon className="size-3.5 shrink-0 animate-og-spin" />
             ) : null}
-            {failed && !secureContextRequired && onRetry ? (
+            {retryable && onRetry ? (
               <ComposerTip tip={messages.retryUpload}>
                 <button
                   type="button"

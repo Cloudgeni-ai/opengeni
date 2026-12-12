@@ -92,6 +92,7 @@ type Desktop = {
           | {
               kind: "record";
               title?: string;
+              callApp?: string;
               calendarEvent?: { provider: "google" | "microsoft"; id: string };
               replace?: boolean;
             }
@@ -431,8 +432,15 @@ describe("A recording and the person who made it", () => {
       await act(async () => desktop.listener!({ kind: "record", title: "Call" }));
       expect(view.takePendingStart()).toBe(false);
       await act(async () => setStates.get("workspace-a")!("stopped"));
-      await act(async () => desktop.listener!({ kind: "record", title: "Call" }));
-      expect(view.takePendingStart()).toBe(true);
+      // The call's app goes with it, so another service's meeting never names it.
+      await act(async () =>
+        desktop.listener!({ kind: "record", title: "Slack huddle", callApp: "Slack" }),
+      );
+      expect(view.takePendingRequest()).toEqual({
+        title: "Slack huddle",
+        titleSource: "app",
+        callApp: "Slack",
+      });
       expect(view.meetingsOpened).toEqual(["workspace-a", "workspace-a"]);
     } finally {
       await view.unmount();

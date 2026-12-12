@@ -129,6 +129,11 @@ import {
 } from "../../session-status-model";
 import { useSessionSecrets } from "../../hooks/use-vaults";
 import { useQueuedPromptRecall } from "../../hooks/use-queued-prompt-recall";
+import {
+  pasteUploadsGate,
+  sessionUploadScopeCurrent,
+  usePasteChips,
+} from "../../hooks/use-file-attachments";
 import type { WorkspaceTab } from "../../components/workspace-dock";
 import { initialWorkspaceTab, WORKBENCH_TAB_CHANGES } from "../../components/sandbox-workspace";
 import {
@@ -230,7 +235,7 @@ import {
 import { LoadingPanel, ProblemPanel } from "../components/common";
 import { useHostMessageContext, useReportSessionState } from "../lib/app-host";
 import { useSessionUiFeature } from "../lib/session-ui-features";
-import { useSessionOpening } from "../lib/session-opening";
+import { sessionViewReady, useSessionOpening } from "../lib/session-opening";
 import { creationHandoffReconciled, useCreationHandoffSeed } from "../lib/session-creation-handoff";
 import { keepSessionOpenReads } from "../lib/session-open-prefetch";
 import { activeTurnAfterEvents } from "../lib/session-active-turn";
@@ -262,6 +267,7 @@ import {
   useAppContext,
   type AppContextValue,
   type SessionCreationHandoff,
+  type SessionEventFeedStore,
 } from "../app-context";
 import {
   latestSequenceAfter,
@@ -553,6 +559,7 @@ export function SessionRoute({
   onNewSession,
   onRealtimeAutostartConsumed,
   onSessionChange,
+  eventFeed,
 }: {
   workspaceId: string;
   sessionId: string;
@@ -585,6 +592,11 @@ export function SessionRoute({
    * it (the page's chat state otherwise), so a side pane can name its chat.
    */
   onSessionChange?: AppContextValue["setSession"] | undefined;
+  /**
+   * With `placement="panel"`: where this chat's events go (its own store
+   * otherwise), so a side pane's header can follow them too.
+   */
+  eventFeed?: SessionEventFeedStore | undefined;
 }) {
   const uiEvents = useUiEventTarget("document");
   const showPurchasePrompts = useShowPurchasePrompts();
@@ -666,6 +678,7 @@ export function SessionRoute({
     session: fetchedSession,
     error: loadError,
     readRevision: sessionReadRevision,
+    ownReadRevision: sessionOwnReadRevision,
     readGeneration: sessionReadGeneration,
     refresh: refreshSession,
   } = useSession(sessionId, {
@@ -833,7 +846,13 @@ export function SessionRoute({
   );
   const { opened, hasObservedHistory } = useSessionOpening(
     `${workspaceId}:${sessionId}`,
-    Boolean(session && (initialHistoryReady || pendingCreationHandoff)),
+    sessionViewReady({
+      hasSession: Boolean(session),
+      initialHistoryReady,
+      pendingCreationHandoff: Boolean(pendingCreationHandoff),
+      initialLoading,
+      eventCount: events.length,
+    }),
     events.length > 0,
   );
   const timeline = useMemo(() => {
@@ -903,7 +922,8 @@ export function SessionRoute({
   // A chat in a panel beside another view (the Site view) isn't the page's
   // open chat: the header, the sidebar's projections and the command menu
   // keep following the page, so it keeps its state to itself.
-  const [panelEventFeed] = useState(createSessionEventFeedStore);
+  const [ownPanelEventFeed] = useState(createSessionEventFeedStore);
+  const panelEventFeed = eventFeed ?? ownPanelEventFeed;
   const { client, captureWorkspaceInvocation, ownsWorkspaceInvocation } = context;
   const {
     setSession: setContextSession,
@@ -1816,6 +1836,13 @@ export function SessionRoute({
       searchTarget={searchTarget}
       onJumpToSequence={jumpToSequence}
       initialLoading={initialLoading}
+      historyReady={dockHistoryReady}
+      pasteScopeCurrent={sessionUploadScopeCurrent(
+        sessionId,
+        { session: fetchedSession, ownReadRevision: sessionOwnReadRevision },
+        events,
+      )}
+      pasteScopeReadFailed={Boolean(loadError)}
       historyReloadFailed={hasObservedHistory && events.length === 0 && !!streamError}
       launch={launch}
       realtimeAutostartModel={realtimeAutostartModel}
@@ -2712,6 +2739,19 @@ function SessionChatPane(props: {
   searchTarget: SessionSearchRoute;
   onJumpToSequence: (sequence: number, options?: { signal?: AbortSignal }) => Promise<boolean>;
   initialLoading: boolean;
+  /**
+   * This visit's history read has settled. A chat seen before draws its kept
+   * copy first (`initialLoading` is already false then), so a check against
+   * the loaded window waits for this.
+   */
+  historyReady: boolean;
+  /**
+   * Who can see the chat comes from this visit's own read and hasn't changed
+   * since, so a long paste may upload as a file; until then it stays text.
+   */
+  pasteScopeCurrent: boolean;
+  /** Reading the chat on this visit failed, so who can see it isn't confirmed. */
+  pasteScopeReadFailed: boolean;
   historyReloadFailed: boolean;
   launch?: ComposerLaunchSearch | undefined;
   realtimeAutostartModel?: SessionRealtimeModel | undefined;
@@ -2835,15 +2875,21 @@ function SessionChatPane(props: {
   // the loaded tail, load the window around it; the timeline then lands on it.
   const momentSequence = props.searchTarget.find ? undefined : props.searchTarget.at;
   const loadedMoment = useRef<number | null>(null);
-  const { onJumpToSequence, initialLoading: historyLoading } = props;
+  const { onJumpToSequence, initialLoading: historyLoading, historyReady } = props;
   const firstLoadedSequence = props.events[0]?.sequence;
   useEffect(() => {
-    if (!momentSequence || historyLoading || loadedMoment.current === momentSequence) return;
+    if (
+      !momentSequence ||
+      historyLoading ||
+      !historyReady ||
+      loadedMoment.current === momentSequence
+    )
+      return;
     loadedMoment.current = momentSequence;
     if (firstLoadedSequence !== undefined && firstLoadedSequence > momentSequence) {
       void onJumpToSequence(momentSequence);
     }
-  }, [momentSequence, historyLoading, firstLoadedSequence, onJumpToSequence]);
+  }, [momentSequence, historyLoading, historyReady, firstLoadedSequence, onJumpToSequence]);
   const [findOpen, setFindOpen] = useState(!!props.searchTarget.find);
   const [findMounted, setFindMounted] = useState(!!props.searchTarget.find);
   const [findFocusRevision, setFindFocusRevision] = useState(0);
@@ -3185,7 +3231,14 @@ function SessionChatPane(props: {
   );
   // Workspace-scoped: the provider (mounted on the workspace route) supplies
   // the workspaceId, so the hook needs no positional argument.
-  const attachments = useFileAttachments({ scope: uploadScopeForSession(props.session) });
+  const attachments = useFileAttachments({
+    scope: uploadScopeForSession(props.session),
+    // A paste still uploading when the person opens another chat comes back here.
+    draftKey: props.session.id,
+    // It uploads again only once this visit has confirmed who can see the chat.
+    pasteUploadsReady: pasteUploadsGate(props.pasteScopeCurrent, props.pasteScopeReadFailed),
+  });
+  const composerAttachments = usePasteChips(attachments, props.pasteScopeCurrent);
   const repositories = useFollowUpRepositories(props.session, props.onConnectGitHubApp);
   const firstPartyToolOptions = firstPartySessionToolOptionsFor(
     clientFirstPartyMcpToolPolicy(context.clientConfig).allowed,
@@ -5396,7 +5449,7 @@ function SessionChatPane(props: {
                 workspaceId={props.session.workspaceId}
                 usageRefreshKey={props.session.status}
                 composer={composerDelivery}
-                attachments={attachments}
+                attachments={composerAttachments}
                 effectiveControl={composer.effectiveControl}
                 queuedAheadCount={props.queue.queue.length}
                 queuedRecall={queuedRecall}
@@ -5640,6 +5693,7 @@ function SessionChatPane(props: {
                         }}
                         rows={modelCatalog.rows}
                         model={model}
+                        keepVisible={[props.session.model]}
                         effort={reasoningEffort}
                         latencyMode={latencyMode}
                         disabled={modelPickerDisabled}

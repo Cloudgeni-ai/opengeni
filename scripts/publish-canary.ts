@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import libnpmpublish from "libnpmpublish";
 import { admitCanarySource, canaryGit, verifyCanaryController } from "./canary-source-admission";
 import { signCanarySource, type SuppliedCanaryProvenance } from "./canary-source-provenance";
+import { isNpmDefinitiveRefusalText, isNpmVersionConflictText } from "./npm-publish-outcome";
 
 import {
   boundedCanaryBody,
@@ -139,12 +140,24 @@ type RegistryPackage = {
 type RegistryRequest = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 const registry = "https://registry.npmjs.org";
 // npm acknowledges a publication with 202 Accepted and processes it afterwards.
-// The version stays unreadable until processing finishes: usually 3-10 minutes,
-// sometimes much longer for the largest archives. Confirmation is a separate,
-// re-runnable job, so this window only decides when one confirmation attempt
-// stops waiting; re-running it resumes against the same published versions.
-export const CANARY_VISIBILITY_TIMEOUT_MS = 30 * 60_000;
+// The version stays unreadable until processing finishes: usually 5-25 minutes,
+// once 55 minutes (12 Dec 2026). Confirmation is a separate, re-runnable job, so
+// this window only decides when one confirmation attempt stops waiting;
+// re-running it resumes against the same published versions.
+export const CANARY_VISIBILITY_TIMEOUT_MS = 90 * 60_000;
 const CANARY_RECEIPT_REQUEST_TIMEOUT_MS = 10_000;
+/** One npm write request; acknowledged writes have taken longer than 30s. */
+const CANARY_WRITE_REQUEST_TIMEOUT_MS = 90_000;
+/** The first write plus bounded resends of the identical frozen archive. */
+export const CANARY_WRITE_ATTEMPTS = 4;
+const CANARY_WRITE_RETRY_DELAYS_MS = [5_000, 15_000, 45_000] as const;
+/**
+ * A resend starts only if its wait, registry reread and whole write fit inside
+ * this window from the start of the write phase. The publish job allows 30
+ * minutes; setup and packing take about 4 and keeping receipts about 1, so the
+ * remaining first writes still finish inside the job.
+ */
+export const CANARY_WRITE_RESEND_WINDOW_MS = 15 * 60_000;
 // npm tags a brand-new package `latest: 0.0.0-stage` while its first version
 // waits in the staged-publishing queue for a maintainer's 2FA approval.
 const NPM_STAGED_PLACEHOLDER_VERSION = "0.0.0-stage";
@@ -158,6 +171,15 @@ export class CanaryRegistryUnavailable extends Error {}
 
 /** npm accepted every write, but some versions were not readable within one confirmation window. */
 export class CanaryVisibilityPending extends Error {}
+
+/** The publisher's own deadline for one write passed; npm may still accept it. */
+export class CanaryWriteDeadlineExceeded extends Error {}
+
+/**
+ * npm answered the write without error, but the answer did not confirm its
+ * provenance. npm may hold this write, so it is never resent.
+ */
+export class CanaryWriteNotConfirmed extends Error {}
 
 // `canary` always names the newest published main source. A publication for an
 // older main commit (a staging deploy of an earlier source, a re-run attempt or
@@ -459,7 +481,11 @@ export async function publishCanaryArtifact(
   const deadline = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
       controller.abort();
-      reject(new Error("Canary library publication deadline exceeded; outcome unknown"));
+      reject(
+        new CanaryWriteDeadlineExceeded(
+          "Canary library publication deadline exceeded; outcome unknown",
+        ),
+      );
     }, timeoutMs);
   });
   let response: Awaited<ReturnType<typeof publish>>;
@@ -473,7 +499,7 @@ export async function publishCanaryArtifact(
         provenance: !supplied,
         ...(supplied ? { provenanceFile: supplied.file } : {}),
         retry: { retries: 0 },
-        timeout: Math.min(30_000, timeoutMs),
+        timeout: Math.min(CANARY_WRITE_REQUEST_TIMEOUT_MS, timeoutMs),
         signal: controller.signal,
       }),
       deadline,
@@ -490,7 +516,9 @@ export async function publishCanaryArtifact(
       supplied?.transparencyLogUrl ?? response.transparencyLogUrl ?? "",
     )
   ) {
-    throw new Error(`Canary provenance publication was not confirmed for ${manifest.name}`);
+    throw new CanaryWriteNotConfirmed(
+      `Canary provenance publication was not confirmed for ${manifest.name}`,
+    );
   }
   return {
     status: response.status,
@@ -580,33 +608,179 @@ export function freezeCanaryCohort(
   return Object.freeze(frozen);
 }
 
+const CANARY_WRITE_ERROR_CODES: readonly string[] = [
+  "E400",
+  "E401",
+  "E402",
+  "E403",
+  "E404",
+  "E408",
+  "E409",
+  "E413",
+  "E422",
+  "E429",
+  "E500",
+  "E502",
+  "E503",
+  "E504",
+  "ENEEDAUTH",
+  "EOTP",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+  "EUSAGE",
+  "FETCH_ERROR",
+  "FETCH_ABORTED",
+  "TLOG_CREATE_ENTRY_ERROR",
+  "CA_CREATE_SIGNING_CERTIFICATE_ERROR",
+];
+/** minipass-fetch `FetchError.type` values; `request-timeout` is npm's own write timeout. */
+const CANARY_FETCH_ERROR_TYPES: readonly string[] = [
+  "request-timeout",
+  "body-timeout",
+  "system",
+  "aborted",
+  "invalid-json",
+  "max-size",
+  "max-redirect",
+  "no-redirect",
+  "invalid-redirect",
+];
+const CANARY_WRITE_ERROR_NAMES: readonly string[] = [
+  "FetchError",
+  "AbortError",
+  "HttpErrorGeneral",
+  "HttpErrorAuthOTP",
+  "HttpErrorAuthIPAddress",
+  "HttpErrorAuthUnknown",
+  "TypeError",
+];
+
+export type CanaryWriteDiagnostic = {
+  category: string;
+  code?: string;
+  type?: string;
+  name?: string;
+};
+
 /** Diagnostic only: never converts an unknown write into proof of no write. */
-export function canaryWriteFailureDiagnostic(error: unknown): { category: string; code?: string } {
+export function canaryWriteFailureDiagnostic(error: unknown): CanaryWriteDiagnostic {
   if (error instanceof Error && /^root was signed by \d+\/\d+ keys$/.test(error.message)) {
     return { category: "tuf_root_signature_verification_failed" };
   }
-  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-  if (
-    typeof code === "string" &&
-    [
-      "E400",
-      "E401",
-      "E403",
-      "E404",
-      "E409",
-      "E429",
-      "E500",
-      "E503",
-      "ECONNRESET",
-      "ETIMEDOUT",
-      "ENOTFOUND",
-      "EAI_AGAIN",
-    ].includes(code)
-  ) {
-    return { category: "registry_or_transport_error", code };
+  if (error instanceof CanaryWriteDeadlineExceeded) {
+    return { category: "publisher_deadline_exceeded" };
   }
-  return { category: "publication_or_acknowledgement_failed" };
+  if (error instanceof CanaryWriteNotConfirmed) {
+    return { category: "response_without_confirmed_provenance" };
+  }
+  const field = (key: string, allowed: readonly string[]) => {
+    const value = error && typeof error === "object" && key in error ? (error as never)[key] : "";
+    return typeof value === "string" && allowed.includes(value) ? value : undefined;
+  };
+  const name = field("name", CANARY_WRITE_ERROR_NAMES);
+  const code = field("code", CANARY_WRITE_ERROR_CODES);
+  const type = field("type", CANARY_FETCH_ERROR_TYPES);
+  return {
+    category: code ? "registry_or_transport_error" : "publication_or_acknowledgement_failed",
+    ...(code ? { code } : {}),
+    ...(type ? { type } : {}),
+    ...(name ? { name } : {}),
+  };
 }
+
+function describeCanaryWriteDiagnostic(diagnostic: CanaryWriteDiagnostic): string {
+  return [diagnostic.category, diagnostic.code, diagnostic.type, diagnostic.name]
+    .filter(Boolean)
+    .join("/");
+}
+
+/**
+ * What a failed canary write allows. `conflict`: npm says it already holds
+ * this exact version. `refused`: the write certainly did not happen and a
+ * resend cannot change that (credentials, rights, invalid local input, a
+ * failed trust-root check). `unconfirmed`: npm answered without error but
+ * provenance was not confirmed, so npm may hold the write and it is never
+ * resent. `uncertain`: npm may or may not have the write. The raw error is
+ * only matched here; it is never recorded or printed.
+ */
+export function classifyCanaryWriteFailure(
+  error: unknown,
+): "conflict" | "refused" | "unconfirmed" | "uncertain" {
+  if (error instanceof CanaryWriteNotConfirmed) return "unconfirmed";
+  const code =
+    error && typeof error === "object" && "code" in error && typeof error.code === "string"
+      ? error.code
+      : "";
+  if (isNpmVersionConflictText(`${code}\n${error instanceof Error ? error.message : ""}`)) {
+    return "conflict";
+  }
+  if (
+    canaryWriteFailureDiagnostic(error).category === "tuf_root_signature_verification_failed" ||
+    isNpmDefinitiveRefusalText(code) ||
+    ["EUSAGE", "EPRIVATE", "EUNSCOPED", "EBADSEMVER", "EPACKAGEEXTENSIONS", "EAUTHIP"].includes(
+      code,
+    )
+  ) {
+    return "refused";
+  }
+  return "uncertain";
+}
+
+/**
+ * Whether npm serves this run's exact canary version: `absent`, `identical`
+ * (same archive integrity), or `unreadable` for a timed-out or unavailable
+ * read. A different archive or a moved stable tag throws.
+ */
+async function servedCanaryCopy(
+  pkg: FrozenCanaryArtifact,
+  read: typeof readRegistryPackage,
+  custody: CanaryCustody,
+): Promise<"absent" | "identical" | "unreadable"> {
+  let current: RegistryPackage;
+  try {
+    current = await read(pkg.name, fetch, registry, {
+      revalidate: true,
+      receiptVersion: pkg.version,
+      signal: AbortSignal.timeout(CANARY_RECEIPT_REQUEST_TIMEOUT_MS),
+      custody,
+    });
+  } catch (error) {
+    if (
+      error instanceof CanaryRegistryUnavailable ||
+      canaryErrorCategory(error) === "request_timeout"
+    ) {
+      return "unreadable";
+    }
+    throw error;
+  }
+  // npm points `latest` of a package's first publication at that version, or
+  // at its staged placeholder; nothing else may have moved it.
+  const latest = current["dist-tags"].latest;
+  const firstPublication =
+    pkg.previousLatest === undefined &&
+    (latest === pkg.version || latest === NPM_STAGED_PLACEHOLDER_VERSION);
+  if (latest !== pkg.previousLatest && !firstPublication) {
+    throw new Error(`Stable tag changed during canary publication for ${pkg.name}`);
+  }
+  if (!Object.hasOwn(current.versions, pkg.version)) return "absent";
+  const integrity = current.versions[pkg.version]?.dist?.integrity;
+  if (integrity !== pkg.integrity) {
+    throw new Error(`Canary archive integrity differs for ${pkg.name}`);
+  }
+  return "identical";
+}
+
+export type CanaryWriteRetryOptions = {
+  sleep?: (milliseconds: number) => Promise<unknown>;
+  /** Monotonic clock for the resend window; defaults to `performance.now`. */
+  now?: () => number;
+  /** One line per uncertain write attempt; defaults to stdout. */
+  log?: (line: string) => void;
+};
 
 export async function publishPreparedCanaries(
   packages: readonly FrozenCanaryArtifact[],
@@ -617,7 +791,12 @@ export async function publishPreparedCanaries(
   timeoutMs = 120_000,
   provenance?: (pkg: FrozenCanaryArtifact) => Promise<SuppliedCanaryProvenance>,
   distTag: CanaryDistTag = "canary",
+  retry: CanaryWriteRetryOptions = {},
 ): Promise<void> {
+  const wait = retry.sleep ?? sleep;
+  const now = retry.now ?? (() => performance.now());
+  const log = retry.log ?? ((line: string) => process.stdout.write(`${line}\n`));
+  const resendUntil = now() + CANARY_WRITE_RESEND_WINDOW_MS;
   for (const pkg of packages) {
     if (
       pkg.packed.length !== pkg.archiveBytes ||
@@ -658,42 +837,193 @@ export async function publishPreparedCanaries(
         meaning: "SIGNED_INPUT_NOT_REGISTRY_WRITE_ACCEPTANCE",
       });
     const intent = custody.record("WRITE_INTENT", { ...binding, distTag });
+    await writeCanary(pkg, binding, intent, {
+      custody,
+      token,
+      read,
+      publish,
+      timeoutMs,
+      supplied,
+      distTag,
+      wait,
+      now,
+      log,
+      resendUntil,
+    });
+  }
+  custody.record("WRITE_PHASE_COMPLETE", { packageCount: packages.length });
+}
+
+/**
+ * Writes one frozen canary archive. The version is unique to this workflow
+ * attempt and the archive bytes are frozen, so resending them is idempotent:
+ * npm either accepts the write or answers that it already holds the version.
+ * Before each resend the registry is read: an identical served copy counts as
+ * the write, a different archive or moved stable tag fails. When a resend
+ * meets npm's version conflict and npm does not serve the version yet, the
+ * write counts as held by npm; the confirm job still requires every version
+ * to be served with this archive's integrity, canary tag and provenance. A
+ * conflict on the first write always fails closed, even when npm serves an
+ * identical copy: nothing of this run can have reached npm before it.
+ */
+async function writeCanary(
+  pkg: FrozenCanaryArtifact,
+  binding: Record<string, unknown>,
+  intent: unknown,
+  context: {
+    custody: CanaryCustody;
+    token: string;
+    read: typeof readRegistryPackage;
+    publish: typeof libnpmpublish.publish;
+    timeoutMs: number;
+    supplied: SuppliedCanaryProvenance | undefined;
+    distTag: CanaryDistTag;
+    wait: (milliseconds: number) => Promise<unknown>;
+    now: () => number;
+    log: (line: string) => void;
+    resendUntil: number;
+  },
+): Promise<void> {
+  const { custody } = context;
+  let writes = 0;
+  const unknown = (reason: string) =>
+    new Error(
+      `Canary write outcome is unknown for ${pkg.name} after ${writes} ` +
+        `write${writes === 1 ? "" : "s"}; ${reason}`,
+    );
+  const present = (attempt: number, evidence: string) => {
     try {
-      const acknowledgement = await publishCanaryArtifact(
-        pkg.manifest,
-        pkg.packed,
-        token,
-        publish,
-        registry,
-        timeoutMs,
-        supplied,
-        distTag,
-      );
-      custody.record("WRITE_ACKNOWLEDGED", {
+      custody.record("WRITE_PRESENT", {
         ...binding,
         intent,
-        ...acknowledgement,
-        meaning: "POSITIVE_LIBRARY_HTTP_RESPONSE_NOT_SIGNED_BYTE_ACCEPTANCE",
+        attempt,
+        evidence,
+        meaning: "NPM_HOLDS_THIS_RUN_VERSION_CONFIRM_JOB_VERIFIES_BYTES",
       });
+    } catch {
+      throw unknown("its receipt could not be recorded");
+    }
+  };
+  // A resend after `attempt` runs only if its wait, reread and write fit the window.
+  const canResend = (attempt: number) =>
+    attempt < CANARY_WRITE_ATTEMPTS &&
+    context.now() +
+      CANARY_WRITE_RETRY_DELAYS_MS[attempt - 1]! +
+      CANARY_RECEIPT_REQUEST_TIMEOUT_MS +
+      context.timeoutMs <=
+      context.resendUntil;
+  for (let attempt = 1; ; attempt++) {
+    if (attempt > 1) {
+      await context.wait(CANARY_WRITE_RETRY_DELAYS_MS[attempt - 2]!);
+      const served = await servedCanaryCopy(pkg, context.read, custody);
+      if (served === "identical") {
+        present(attempt, "registry_serves_identical_archive");
+        return;
+      }
+      if (served === "unreadable") {
+        if (!canResend(attempt)) throw unknown("npm stayed unreadable");
+        context.log(
+          `${pkg.name}@${pkg.version} npm unreadable before resend ${attempt}; ` +
+            `rereading in ${CANARY_WRITE_RETRY_DELAYS_MS[attempt - 1]! / 1000}s`,
+        );
+        continue;
+      }
+      custody.record("WRITE_RETRY", { ...binding, intent, attempt });
+    }
+    let acknowledgement: Awaited<ReturnType<typeof publishCanaryArtifact>>;
+    writes++;
+    try {
+      acknowledgement = await publishCanaryArtifact(
+        pkg.manifest,
+        pkg.packed,
+        context.token,
+        context.publish,
+        registry,
+        context.timeoutMs,
+        context.supplied,
+        context.distTag,
+      );
     } catch (error) {
+      const failure = classifyCanaryWriteFailure(error);
+      const again = failure === "uncertain" && canResend(attempt);
+      const diagnostic = canaryWriteFailureDiagnostic(error);
       // The original intent is already durable; storage failure cannot establish no write.
       try {
         custody.record("WRITE_UNKNOWN", {
           ...binding,
           intent,
+          attempt,
+          noReplay: !again,
+          diagnostic,
+        });
+      } catch {
+        // Retain INTENT without a trusted acknowledgement; never continue or infer idle.
+        // eslint-disable-next-line preserve-caught-error
+        throw unknown("its receipt could not be recorded");
+      }
+      // Only allowlisted fields are printed; the raw error never is.
+      context.log(
+        `${pkg.name}@${pkg.version} write attempt ${attempt}/${CANARY_WRITE_ATTEMPTS} ` +
+          `${failure} (${describeCanaryWriteDiagnostic(diagnostic)})` +
+          (again
+            ? `; rereading npm and resending in ${CANARY_WRITE_RETRY_DELAYS_MS[attempt - 1]! / 1000}s`
+            : "; not resent"),
+      );
+      if (failure === "conflict") {
+        // Only this workflow attempt writes this version. Before its first
+        // write nothing of this run can be on npm, so a first-write conflict
+        // fails closed even when npm serves an identical copy.
+        if (attempt === 1) {
+          throw unknown("npm reports the version exists before this run wrote it");
+        }
+        // On a resend, a conflict means an earlier attempt of this write reached npm.
+        const served = await servedCanaryCopy(pkg, context.read, custody);
+        if (served === "identical") {
+          present(attempt, "registry_serves_identical_archive");
+          return;
+        }
+        present(attempt, "npm_reports_version_held_not_yet_served");
+        return;
+      }
+      // Raw provider errors may include credential-bearing request details;
+      // retain only the allowlisted diagnostic above, never the original cause.
+      if (!again) {
+        throw unknown(
+          failure === "refused"
+            ? "npm or the publisher refused it"
+            : failure === "unconfirmed"
+              ? "npm answered without confirmed provenance, so it is not resent"
+              : attempt >= CANARY_WRITE_ATTEMPTS
+                ? "no attempts remain"
+                : "no time remains in the publish job for a resend",
+        );
+      }
+      continue;
+    }
+    try {
+      custody.record("WRITE_ACKNOWLEDGED", {
+        ...binding,
+        intent,
+        ...(attempt > 1 ? { attempt } : {}),
+        ...acknowledgement,
+        meaning: "POSITIVE_LIBRARY_HTTP_RESPONSE_NOT_SIGNED_BYTE_ACCEPTANCE",
+      });
+    } catch {
+      try {
+        custody.record("WRITE_UNKNOWN", {
+          ...binding,
+          intent,
+          attempt,
           noReplay: true,
-          diagnostic: canaryWriteFailureDiagnostic(error),
+          diagnostic: { category: "acknowledgement_receipt_failed" },
         });
       } catch {
         // Retain INTENT without a trusted acknowledgement; never continue or infer idle.
       }
-      // Raw provider errors may include credential-bearing request details;
-      // retain only the allowlisted diagnostic above, never the original cause.
-      // eslint-disable-next-line preserve-caught-error
-      throw new Error(`Canary write outcome is unknown for ${pkg.name}; no retry was attempted`);
+      throw unknown("its acknowledgement could not be recorded");
     }
+    return;
   }
-  custody.record("WRITE_PHASE_COMPLETE", { packageCount: packages.length });
 }
 
 const CANARY_VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)-canary\.(0|[1-9]\d*)$/;
