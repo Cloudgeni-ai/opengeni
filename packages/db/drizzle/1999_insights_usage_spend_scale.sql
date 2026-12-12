@@ -81,9 +81,10 @@
 -- lowered. A move leaves it on the rows its amounts leave (as 1977 and a
 -- delete do) and adds it to the rows they reach, so after a move or a
 -- delete it can be later than the per-chat read's, never later than the
--- latest call recorded in the window. A fold gives no recording time to
--- the deltas of chats whose move is still queued: their move adds it under
--- the chats' current sets.
+-- latest call recorded in the window. A fold and a backfill give every
+-- call's recording time to its chat's recorded set, a chat whose move is
+-- still queued included (as 1977 does), so a move undone before it runs
+-- loses no time.
 --
 -- Every day, hour and month boundary is a UTC one whatever the session's
 -- TimeZone: a calendar interval added to a timestamptz counts in that
@@ -363,6 +364,7 @@ BEGIN
   tpl := tpl || jsonb_build_object(
     'DAY', $sql$(date_trunc('day',$P AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')$sql$,
     'HOUR', $sql$(date_trunc('hour',$P AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')$sql$,
+    'HOURUP', $sql$(CASE WHEN $P=@HOUR($P)@ THEN $P ELSE @HOUR($P)@+interval '1 hour' END)$sql$,
     'MONTH', $sql$(date_trunc('month',$P AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')$sql$,
     -- The next UTC month start after a UTC month start. Calendar intervals
     -- added to a timestamptz count in the session's TimeZone, so days are
@@ -600,10 +602,30 @@ BEGIN
                 AND r.start<g.t OFFSET 0) r
             JOIN cls k ON k.id=r.class_id WHERE k.kind='item'
             UNION ALL SELECT e.recorded_at FROM ex e WHERE e.kind='item') x)$sql$,
+    -- The latest recording time of the visible items in the window's parts
+    -- of the edge days read whole, among the chats whose latest time there
+    -- is at least $P (all when null): their whole hours from the hourly
+    -- rollups (which hold every call, folded or not, and are recomputed
+    -- from the calls when one is deleted), the rest from the calls. Those
+    -- chats are classified by their attributes as the per-chat read does,
+    -- in one lookup.
+    'THRUIN', $sql$(WITH s AS MATERIALIZED(
+            SELECT x.session_id,max(x.recorded_at) AS at FROM(
+              SELECT r.session_id,r.recorded_at FROM opengeni_private.insights_usage_hourly_rollups r
+              WHERE r.account_id=a AND r.workspace_id=w AND(first_day<in_lo AND r.hour>=@HOURUP(lo)@ AND r.hour<in_lo
+                OR in_hi<last_day AND r.hour>=in_hi AND r.hour<@HOUR(hi)@)
+              UNION ALL SELECT x.session_id,x.recorded_at
+              FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,lo,@HOURUP(lo)@) x WHERE first_day<in_lo
+              UNION ALL SELECT x.session_id,x.recorded_at
+              FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,greatest(@HOUR(hi)@,in_hi),hi) x
+              WHERE in_hi<last_day) x
+            GROUP BY x.session_id HAVING $P IS NULL OR max(x.recorded_at)>=$P)
+          SELECT max(s.at) FROM s JOIN(SELECT t.*,@SEEN(t)@ FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,
+              ARRAY(SELECT s.session_id FROM s WHERE s.session_id IS NOT NULL)) t) t ON t.session_id=s.session_id
+          WHERE @KIND(t)@='item')$sql$,
     -- The same from the window's rows alone: the month rows of its whole
     -- months, the day rows of its other whole days, the extra rows of
-    -- those days, and the window's part of an edge day read whole (from
-    -- the hourly rollups and the calls, as an edge).
+    -- those days, and the window's parts of the edge days read whole.
     'THRUEXACT', $sql$(SELECT max(x.recorded_at) FROM(
             SELECT r.recorded_at FROM opengeni_private.insights_usage_axis_rollups r JOIN cls k ON k.id=r.class_id
             WHERE r.account_id=a AND r.workspace_id=w AND r.axis=1 AND r.monthly AND r.start>=in_mlo AND r.start<in_mhi
@@ -615,17 +637,21 @@ BEGIN
             JOIN cls k ON k.id=r.class_id WHERE k.kind='item'
             UNION ALL SELECT e.recorded_at FROM ex e WHERE e.kind='item' AND NOT(e.day>=first_day AND e.day<in_lo)
               AND NOT(e.day>=in_hi AND e.day<last_day)
-            UNION ALL SELECT e.recorded_at FROM(SELECT x.*,@SEEN(x)@ FROM opengeni_insights_internal.insights_usage_day_extra(
-                a,w,lo,in_lo,in_lo,in_lo) x WHERE first_day<in_lo) e WHERE @KINDROW(e)@='item'
-            UNION ALL SELECT e.recorded_at FROM(SELECT x.*,@SEEN(x)@ FROM opengeni_insights_internal.insights_usage_day_extra(
-                a,w,in_hi,hi,in_hi,in_hi) x WHERE in_hi<last_day) e WHERE @KINDROW(e)@='item') x)$sql$,
+            UNION ALL SELECT @THRUIN(NULL)@) x)$sql$,
     -- The window's latest recording time ($P: a row of top and cut). The
-    -- top of rows that may hold parts outside the window is the window's
-    -- when those parts' own latest time (cut) is lower: it then comes from
-    -- inside. Otherwise (rarely: a part outside holds the latest
-    -- recording) it is read from the window's rows, a subquery evaluated
-    -- only then.
-    'THRU', $sql$thru AS(SELECT CASE WHEN o.cut IS NULL OR o.cut<o.top THEN o.top ELSE @THRUEXACT()@ END AS recorded_at
+    -- top of the rows read is never earlier than the window's. With no
+    -- edge day read whole it is the window's when the rows subtracted
+    -- (cut) hold an earlier time (a month row takes its remaining days'
+    -- latest time when a day row goes). An edge day read whole can keep
+    -- the recording time of a call deleted from its part outside the
+    -- window, which then holds no row to cut with; the window's parts of
+    -- those days (THRUIN) are then the window's time when they reach the
+    -- top (a window ending now, usually). Only otherwise is it read from
+    -- the window's rows (THRUEXACT). Each subquery is evaluated only when
+    -- the one before does not decide.
+    'THRU', $sql$thru AS(SELECT CASE WHEN first_day=in_lo AND last_day=in_hi AND(o.cut IS NULL OR o.cut<o.top) THEN o.top
+            ELSE(SELECT CASE WHEN i.at>=o.top THEN i.at ELSE @THRUEXACT()@ END FROM(SELECT @THRUIN(o.top)@ AS at OFFSET 0) i) END
+            AS recorded_at
           FROM $P o)$sql$);
 
   -- Whether a workspace's day scope keeps the levels above its day rollups.
@@ -1161,9 +1187,9 @@ $create$::text);
   -- Folds at most max_rows queued call deltas of one workspace into every
   -- level under each chat's recorded root and set (summed per chat and day
   -- first, so each chat is looked up once). The rows are deleted and read in
-  -- one statement. A chat whose move (or its recorded root's) is still
-  -- queued adds no recording time: its recorded set may no longer be how a
-  -- viewer sees it, and its move adds the time under its current one. A
+  -- one statement. Every chat adds its calls' recording time, one whose
+  -- move (or its recorded root's) is still queued included: never lowered,
+  -- the time stays put when the move is undone before it runs. A
   -- ready scope without the levels that has grown large enough gets them
   -- (it stays ready, and its levels alone are backfilled). Then builds the
   -- root rollups of trees marked large. Returns the rows folded.
@@ -1173,7 +1199,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_calls_f
     SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
     AS $fn$
-    DECLARE bound bigint;n integer;taken opengeni_private.insights_usage_call_deltas[];absent bigint;stale uuid[];
+    DECLARE bound bigint;n integer;taken opengeni_private.insights_usage_call_deltas[];absent bigint;
       t bigint;seen bigint;
     BEGIN
       @OWNER_CHECK@
@@ -1191,19 +1217,13 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_calls_f
       SELECT count(*),coalesce(array_agg(d),'{}') INTO n,taken FROM done d;
       PERFORM opengeni_insights_internal.insights_usage_chat_dims_ensure(a,w,ARRAY(SELECT t.session_id FROM unnest(taken) t));
       absent:=opengeni_insights_internal.insights_usage_absent_dim(a,w);
-      stale:=ARRAY(SELECT DISTINCT x.session_id FROM opengeni_private.insights_usage_attr_changes x
-        WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0)
-          AND(x.account_id,x.workspace_id,x.id)<=(a,w,@MAXID@));
       PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,ARRAY(
         SELECT ROW(a,w,c.root_session_id,t.day,coalesce(c.dim_id,absent),t.provider,t.model,t.payer,t.scheduled_task_id,
-          CASE WHEN q.session_id IS NULL AND r.session_id IS NULL THEN t.recorded_at END,@MCOLS(t)@,0::bigint,0::bigint)
-          ::opengeni_private.insights_usage_root_rollups
+          t.recorded_at,@MCOLS(t)@,0::bigint,0::bigint)::opengeni_private.insights_usage_root_rollups
         FROM(SELECT t.session_id,@DAY(t.hour)@ AS day,t.provider,t.model,t.payer,t.scheduled_task_id,max(t.recorded_at) AS recorded_at,
             @MSUMAS(t)@ FROM unnest(taken) t GROUP BY t.session_id,2,t.provider,t.model,t.payer,t.scheduled_task_id) t
         LEFT JOIN opengeni_insights_internal.insights_usage_chat_sets_of(a,w,ARRAY(
-          SELECT DISTINCT t.session_id FROM unnest(taken) t WHERE t.session_id IS NOT NULL)) c ON c.session_id=t.session_id
-        LEFT JOIN(SELECT DISTINCT u.id AS session_id FROM unnest(stale) u(id)) q ON q.session_id=t.session_id
-        LEFT JOIN(SELECT DISTINCT u.id AS session_id FROM unnest(stale) u(id)) r ON r.session_id=c.root_session_id));
+          SELECT DISTINCT t.session_id FROM unnest(taken) t WHERE t.session_id IS NOT NULL)) c ON c.session_id=t.session_id));
       -- A ready scope without the levels: the calls added since its last
       -- count bound its new hourly rows, so it counts them again only once
       -- that bound could reach the threshold.
@@ -1389,16 +1409,10 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
             chats AS MATERIALIZED(
               SELECT s.session_id,c.root_session_id,c.dim_id FROM(SELECT DISTINCT s.session_id FROM src s) s
               LEFT JOIN opengeni_insights_internal.insights_usage_chat_sets_of(a,w,ARRAY(
-                SELECT DISTINCT s.session_id FROM src s WHERE s.session_id IS NOT NULL)) c ON c.session_id=s.session_id),
-            stale AS MATERIALIZED(
-              SELECT DISTINCT x.session_id FROM opengeni_private.insights_usage_attr_changes x
-              WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0)
-                AND(x.account_id,x.workspace_id,x.id)<=(a,w,@MAXID@))
+                SELECT DISTINCT s.session_id FROM src s WHERE s.session_id IS NOT NULL)) c ON c.session_id=s.session_id)
           SELECT ROW(a,w,c.root_session_id,s.day,coalesce(c.dim_id,absent),s.provider,s.model,s.payer,s.scheduled_task_id,
-              CASE WHEN q.session_id IS NULL AND r.session_id IS NULL THEN s.recorded_at END,@MCOLS(s)@,s.charged_micros,s.debits)
-              ::opengeni_private.insights_usage_root_rollups
-          FROM src s JOIN chats c ON coalesce(c.session_id,@NIL@)=coalesce(s.session_id,@NIL@)
-          LEFT JOIN stale q ON q.session_id=s.session_id LEFT JOIN stale r ON r.session_id=c.root_session_id);
+              s.recorded_at,@MCOLS(s)@,s.charged_micros,s.debits)::opengeni_private.insights_usage_root_rollups
+          FROM src s JOIN chats c ON coalesce(c.session_id,@NIL@)=coalesce(s.session_id,@NIL@));
         IF lv THEN
           PERFORM opengeni_insights_internal.insights_usage_classify(a,w,ARRAY(SELECT DISTINCT t.dim_id FROM unnest(target) t));
         END IF;
@@ -1948,8 +1962,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
       IF last_day<=first_day THEN first_day:=hi;last_day:=hi; END IF;
       -- The window's own whole days and whole months, before the shortcuts
       -- below read an edge day whole: "data through" reads only these and
-      -- the window's parts of the edge days when the rows read whole might
-      -- hold a later recording outside the window (THRU).
+      -- the window's parts of the edge days when an edge day is read whole
+      -- or the rows read whole might hold a later recording outside the
+      -- window (THRU).
       in_lo:=first_day;in_hi:=last_day;
       in_mlo:=@MONTH(in_lo)@;
       IF in_mlo<in_lo THEN in_mlo:=@NEXTMONTH(in_mlo)@; END IF;

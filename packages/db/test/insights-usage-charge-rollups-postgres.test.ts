@@ -1969,10 +1969,13 @@ test("data through reads only the window's calls at both edges", async () => {
   // E: the last day of the "last day" window, which ends at 03:30 with
   // nothing after 04:00 that day. F: the first day of the "first day"
   // window, which starts at 03:00. M: the partial first month of the
-  // "partial month" window, which starts on its third day at 12:00.
+  // "partial month" window, which starts on its third day at 12:00. L: the
+  // last day with calls, in the month before this one; the "last month"
+  // window ends on it at 13:30, so its month is read whole.
   const lastDay = monthStart(1) + 9 * DAY;
   const firstDay = monthStart(2) + 18 * DAY;
   const partialMonth = monthStart(3);
+  const lastCalls = monthStart(1) + 24 * DAY;
   const end = monthStart(1) + 20 * DAY + 12 * HOUR;
   const spend = async (sessionId: string, at: number, n: number) => {
     const made = await call(grant, {
@@ -2000,13 +2003,16 @@ test("data through reads only the window's calls at both edges", async () => {
   const gone = { provider: "openai", model: "m-gone", billing: "external" as const };
   await call(grant, { sessionId: other, at: new Date(partialMonth + 5 * DAY + 2 * HOUR), ...gone });
   await spend(root, lastDay + 3 * HOUR + 10 * MINUTE, 1);
+  await spend(root, lastCalls + 13 * HOUR + 10 * MINUTE, 1);
   // Recorded last, outside the windows, in this order: E at 03:50 (after
-  // the "last day" window), F at 01:00 (before the "first day" window) and
-  // M's second day (before the "partial month" window).
+  // the "last day" window), F at 01:00 (before the "first day" window),
+  // M's second day at 06:00 (before the "partial month" and "first month"
+  // windows) and L at 13:50 (after the "last month" window).
   const late = async () => {
     await spend(root, lastDay + 3 * HOUR + 50 * MINUTE, 1);
     await spend(child, firstDay + HOUR, 1);
     await call(grant, { sessionId: other, at: new Date(partialMonth + DAY + 6 * HOUR), ...gone });
+    await spend(root, lastCalls + 13 * HOUR + 50 * MINUTE, 1);
   };
   const iso = (at: number) => new Date(at).toISOString();
   const windows: Record<string, Record<string, string>> = {
@@ -2017,6 +2023,14 @@ test("data through reads only the window's calls at both edges", async () => {
     },
     firstDay: { range: "custom", from: iso(firstDay + 3 * HOUR), to: iso(end) },
     partialMonth: { range: "custom", from: iso(partialMonth + 2 * DAY + 12 * HOUR), to: iso(end) },
+    // M is read whole less its first day, and so is M's second day less
+    // its part before 07:00.
+    firstMonth: { range: "custom", from: iso(partialMonth + DAY + 7 * HOUR), to: iso(end) },
+    lastMonth: {
+      range: "custom",
+      from: iso(partialMonth + 2 * DAY + 12 * HOUR),
+      to: iso(lastCalls + 13.5 * HOUR),
+    },
   };
   const queries: Record<string, Record<string, unknown>> = {
     model: { groupBy: "model" },
@@ -2094,6 +2108,61 @@ test("data through reads only the window's calls at both edges", async () => {
   const deleted = await read();
   expect(deleted).toEqual(await rawRead());
   expect(deleted["partialMonth/model"]!.dataThrough).toBe(await recorded(child, firstDay + HOUR));
+
+  // A call deleted from the part of an edge day outside a window leaves
+  // that day's rows, whose recording time stays its own, and no row of
+  // that part: "data through" is the window's own latest recording, read
+  // from the window's part of the edge day. Whole days inside the other
+  // windows keep the deleted call's time (the limit after deletes); those
+  // windows are held to it: never earlier than the per-chat read, never
+  // later than the latest call deleted.
+  let ceiling = -Infinity;
+  const deleteAndCompare = async (sessionId: string, at: number, exact: string[]) => {
+    ceiling = Math.max(ceiling, Date.parse(await recorded(sessionId, at)));
+    await shared.admin`delete from model_call_facts where account_id = ${accountId}::uuid
+      and session_id = ${sessionId}::uuid and occurred_at = ${new Date(at)}`;
+    const compare = async () => {
+      const got = await read();
+      const want = await rawRead();
+      for (const key of Object.keys(want)) {
+        if (exact.includes(key.split("/")[0]!)) {
+          expect([key, got[key]]).toEqual([key, want[key]]);
+          continue;
+        }
+        const { dataThrough: through, ...rest } = got[key]!;
+        const { dataThrough: wanted, ...others } = want[key]!;
+        expect([key, rest]).toEqual([key, others]);
+        const value = through === null ? null : Date.parse(through);
+        expect([key, wanted === null || (value !== null && value >= Date.parse(wanted))]).toEqual([
+          key,
+          true,
+        ]);
+        expect([key, value === null || value <= ceiling]).toEqual([key, true]);
+      }
+      return got;
+    };
+    await compare();
+    await maintain();
+    await expectRollupsExact(accountId, [workspaceId]);
+    return compare();
+  };
+  // L's call after the "last month" window: L's month is read whole.
+  const afterMonth = await deleteAndCompare(root, lastCalls + 13 * HOUR + 50 * MINUTE, [
+    "lastDay",
+    "firstDay",
+    "partialMonth",
+    "firstMonth",
+    "lastMonth",
+  ]);
+  expect(afterMonth["lastMonth/model"]!.dataThrough).toBe(await recorded(child, firstDay + HOUR));
+  // F's call before the "first day" window: F is read whole.
+  const beforeFirst = await deleteAndCompare(child, firstDay + HOUR, ["lastDay", "firstDay"]);
+  expect(beforeFirst["firstDay/model"]!.dataThrough).toBe(outside);
+  // E's call after the "last day" window: E is read whole.
+  const afterLast = await deleteAndCompare(root, lastDay + 3 * HOUR + 50 * MINUTE, ["lastDay"]);
+  for (const label of Object.keys(queries)) {
+    expect([label, afterLast[`lastDay/${label}`]!.dataThrough]).toEqual([label, inside]);
+  }
 }, 600_000);
 
 // Seeded random changes: calls recorded (late too), deleted and moved
@@ -2195,16 +2264,30 @@ async function spendFuzz(seed: number): Promise<number> {
   const shapes: Array<{ sessionId: string; at: number; provider: string; model: string }> = [];
   // Every call recorded: when it happened and when it was recorded.
   const ever: Array<{ at: number; recorded: number }> = [];
-  const record = async (count: number) => {
+  // Instants between two calls of one chat, day, provider and model whose
+  // call outside the edge (recorded last) was deleted once folded: windows
+  // end (side end) or start there.
+  const edges: Array<{ at: number; side: "end" | "start" }> = [];
+  type Given = {
+    sessionId: string;
+    at: Date;
+    provider: string;
+    model: string;
+    scheduleId: string | null;
+  };
+  const record = async (count: number, given?: Given) => {
     for (let i = 0; i < count; i++) {
-      let sessionId = pick(chats);
-      let at = new Date(instant());
+      let sessionId = given?.sessionId ?? pick(chats);
+      let at = given?.at ?? new Date(instant());
       let provider = rand(4) === 0 ? "anthropic" : "openai";
       let model = `m-${rand(3)}`;
       // A third of the calls join an earlier call's day, provider and
       // model (in its chat or another), so rows hold several calls and a
       // call that leaves one can leave others behind.
-      if (shapes.length > 0 && rand(3) === 0) {
+      if (given !== undefined) {
+        provider = given.provider;
+        model = given.model;
+      } else if (shapes.length > 0 && rand(3) === 0) {
         const near = pick(shapes);
         if (chats.includes(near.sessionId) && rand(2) === 0) sessionId = near.sessionId;
         const day = Math.floor(near.at / DAY) * DAY;
@@ -2218,8 +2301,8 @@ async function spendFuzz(seed: number): Promise<number> {
         at,
         provider,
         model,
-        billing: rand(6) === 0 ? "external" : "opengeni_credits",
-        scheduleId: rand(4) === 0 ? pick(tasks) : null,
+        billing: given !== undefined || rand(6) !== 0 ? "opengeni_credits" : "external",
+        scheduleId: given !== undefined ? given.scheduleId : rand(4) === 0 ? pick(tasks) : null,
       });
       made.push(one.id);
       const [stamp] = await shared.admin<{ at: Date }[]>`
@@ -2229,6 +2312,64 @@ async function spendFuzz(seed: number): Promise<number> {
         await debit(grant, { of: one, at, micros: 10 + rand(1_000), sessionId });
       }
     }
+  };
+  // A chat made private, or shared again.
+  const flip = async (target: string) => {
+    const [row] = await shared.admin<{ visibility: string; epoch: number }[]>`
+      select visibility, authority_epoch as epoch from sessions where id = ${target}::uuid`;
+    await transitionSessionVisibility(client.db, {
+      workspaceId,
+      sessionId: target,
+      actorSubjectId: subjectId,
+      targetVisibility: row!.visibility === "user_private" ? "workspace_shared" : "user_private",
+      expectedAuthorityEpoch: row!.epoch,
+      operationKey: `fuzz-visibility-${crypto.randomUUID()}`,
+    });
+  };
+  // With the queues empty: another root's visibility changes, then the
+  // target's; a call of the target is recorded and folded with one queue
+  // row a fold (the other root's change moves, the target's waits); the
+  // target's change is undone before its move runs.
+  const undo = async (target: string, ahead: string, at: number) => {
+    for (let calls = 0; (await maintainOnce(5_000, fold)) > 0; calls++) {
+      if (calls > 10_000) throw new Error("charge rollup maintenance did not finish");
+    }
+    await flip(ahead);
+    await flip(target);
+    await record(1, {
+      sessionId: target,
+      at: new Date(at),
+      provider: "openai",
+      model: `m-${rand(3)}`,
+      scheduleId: null,
+    });
+    await maintainOnce(1, fold);
+    await flip(target);
+  };
+  // Two calls of one chat, day, provider and model; the one past the edge
+  // (after it for a window's end, before it for a window's start, in the
+  // morning so the edge day is read whole) is recorded last, folded and
+  // deleted.
+  const edgePair = async (side: "end" | "start", sessionId: string, day: number) => {
+    const hour = side === "end" ? rand(23) : rand(11);
+    const inside = Math.min(day + hour * HOUR + (30 + rand(20)) * MINUTE, now.getTime() - 2 * HOUR);
+    const gap = (10 + rand(20)) * MINUTE;
+    const past = side === "end" ? inside + gap : inside - gap;
+    const shape = {
+      sessionId,
+      provider: rand(4) === 0 ? "anthropic" : "openai",
+      model: `m-${rand(3)}`,
+      scheduleId: rand(4) === 0 ? pick(tasks) : null,
+    };
+    await record(1, { ...shape, at: new Date(inside) });
+    await record(1, { ...shape, at: new Date(past) });
+    const doomed = made.at(-1)!;
+    for (let calls = 0; (await maintainOnce(5_000, fold)) > 0; calls++) {
+      if (calls > 10_000) throw new Error("charge rollup maintenance did not finish");
+    }
+    await shared.admin`delete from model_call_facts where id = ${doomed}::uuid`;
+    edges.push({ at: (inside + past) / 2, side });
+    return (inside + past) / 2;
   };
   const live = async () =>
     (
@@ -2302,6 +2443,17 @@ async function spendFuzz(seed: number): Promise<number> {
         from = monthStart(from) + rand(4) * DAY + rand(24) * HOUR;
         to = monthStart(to) + (25 + rand(5)) * DAY + rand(24) * HOUR;
       }
+      // A window ending or starting between a pair's calls.
+      if (kind === 3 && edges.length > 0) {
+        const edge = pick(edges);
+        if (edge.side === "end") {
+          to = edge.at;
+          from = to - (1 + rand(200)) * DAY - rand(24) * HOUR;
+        } else {
+          from = edge.at;
+          to = from + (1 + rand(200)) * DAY + rand(24) * HOUR;
+        }
+      }
       if (to > now.getTime()) to = now.getTime();
       if (from >= to) from = to - DAY - rand(24) * HOUR;
       from = Math.max(from, origin);
@@ -2367,8 +2519,9 @@ async function spendFuzz(seed: number): Promise<number> {
       return responses;
     };
     // A member and a stranger read the first window's items (all of them
-    // for explicit windows), which keeps the default seeds within CI's time.
-    const checkpoint = async (step: number, windows?: object[]) => {
+    // for explicit windows unless everyone is false), which keeps the
+    // default seeds within CI's time.
+    const checkpoint = async (step: number, windows?: object[], everyone = true) => {
       const plan: Array<{
         window: object;
         query: object;
@@ -2377,10 +2530,10 @@ async function spendFuzz(seed: number): Promise<number> {
       }> = [];
       for (let w = 0; w < (windows?.length ?? 3); w++) {
         const chosen = windows?.[w] ?? window();
-        const everyone = windows !== undefined || w === 0;
+        const all = windows !== undefined ? everyone : w === 0;
         for (const query of queries())
-          plan.push({ window: chosen, query, scope: workspaceId, everyone });
-        plan.push({ window: chosen, query: { groupBy: "model" }, scope: null, everyone });
+          plan.push({ window: chosen, query, scope: workspaceId, everyone: all });
+        plan.push({ window: chosen, query: { groupBy: "model" }, scope: null, everyone: all });
       }
       const scopes = await shared.admin<
         { workspace_id: string | null; ready: boolean; levels_ready: boolean }[]
@@ -2443,9 +2596,15 @@ async function spendFuzz(seed: number): Promise<number> {
       // Deleting, moving or rescheduling a call, deleting a chat, hiding or
       // showing one, and changing a root's project or agent take calls out
       // of rows that keep their recording time.
-      if (op >= 35 && op < 75) lowered = true;
-      if (op < 35) {
+      if (op >= 31 && op < 75) lowered = true;
+      if (op < 31) {
         await record(1 + rand(4));
+      } else if (op < 35) {
+        await edgePair(
+          rand(2) === 0 ? "end" : "start",
+          pick(chats),
+          Math.floor(instant() / DAY) * DAY,
+        );
       } else if (op < 43) {
         const ids = await live();
         if (ids.length > 0) {
@@ -2475,22 +2634,22 @@ async function spendFuzz(seed: number): Promise<number> {
           await shared.admin`delete from sessions where id = ${doomed}::uuid`;
           chats.splice(chats.indexOf(doomed), 1);
         }
-      } else if (op < 62) {
+      } else if (op < 60) {
         // A root chat becomes private, or shared again.
         const shown = roots.filter((id) => id !== large);
         const aimed = (await aim())?.root;
-        const target = aimed !== undefined && shown.includes(aimed) ? aimed : pick(shown);
-        const [row] = await shared.admin<{ visibility: string; epoch: number }[]>`
-          select visibility, authority_epoch as epoch from sessions where id = ${target}::uuid`;
-        await transitionSessionVisibility(client.db, {
-          workspaceId,
-          sessionId: target,
-          actorSubjectId: subjectId,
-          targetVisibility:
-            row!.visibility === "user_private" ? "workspace_shared" : "user_private",
-          expectedAuthorityEpoch: row!.epoch,
-          operationKey: `fuzz-visibility-${crypto.randomUUID()}`,
-        });
+        await flip(aimed !== undefined && shown.includes(aimed) ? aimed : pick(shown));
+      } else if (op < 64) {
+        // A root chat made private (or shared) and back before its move
+        // runs, behind another root's change, with a call of it recorded
+        // and folded meanwhile.
+        const shown = roots.filter((id) => id !== large);
+        const target = pick(shown);
+        await undo(
+          target,
+          pick(roots.filter((id) => id !== target)),
+          Math.floor(instant() / MINUTE) * MINUTE,
+        );
       } else if (op < 70) {
         const aimed = (await aim())?.root;
         await shared.admin`update sessions set channel_id = ${pick([...projects, null])}::uuid
@@ -2549,8 +2708,38 @@ async function spendFuzz(seed: number): Promise<number> {
       to: new Date(now.getTime()).toISOString(),
     };
     await checkpoint(steps + 1, [{ range: "30d" }, probeWindow]);
+    // Two pairs on recent days, the later pair's call past its edge the
+    // latest recording: the owner reads windows ending at that edge, and
+    // starting at the other pair's.
+    const startEdge = await edgePair(
+      "start",
+      twins[0]!,
+      Math.floor((now.getTime() - 4 * DAY) / DAY) * DAY,
+    );
+    const endEdge = await edgePair(
+      "end",
+      twins[0]!,
+      Math.floor((now.getTime() - 3 * DAY) / DAY) * DAY,
+    );
     await foldAll();
-    await checkpoint(steps + 2);
+    const custom = (from: number, to: number) => ({
+      range: "custom" as const,
+      from: new Date(from).toISOString(),
+      to: new Date(to).toISOString(),
+    });
+    await checkpoint(
+      steps + 2,
+      [custom(endEdge - 20 * DAY, endEdge), custom(startEdge, endEdge)],
+      false,
+    );
+    // The first twin made private and shared again before its move runs,
+    // behind the second twin's change, with a call of it recorded last and
+    // folded meanwhile.
+    await undo(twins[0]!, twins[1]!, Math.floor((now.getTime() - 5 * DAY) / MINUTE) * MINUTE);
+    await foldAll();
+    await checkpoint(steps + 3, [{ range: "30d" }], false);
+    await foldAll();
+    await checkpoint(steps + 4);
   } finally {
     if (zone !== "UTC") {
       await shared.admin.unsafe(
@@ -3489,6 +3678,43 @@ test("data through stays between the per-chat read and the latest call once a ch
   expect(tree.raw).toBe(await recorded(shown));
   expect(tree.rolled).toBeGreaterThanOrEqual(tree.raw);
   expect(tree.rolled).toBeLessThanOrEqual(await recorded(children[0]!));
+  await expectRollupsExact(accountId, [workspaceId]);
+
+  // A chat made private, a call recorded and folded while its move is
+  // queued (behind another chat's), then shared again before the move
+  // runs: the move finds nothing to move, and the call's recording time
+  // was given at the fold, so "data through" is that call's. Withheld at
+  // the fold for the move to add, it was lost and "data through" stayed
+  // earlier than the per-chat read.
+  const undone = await chat(grant);
+  const early = await call(grant, { sessionId: undone, at });
+  await debit(grant, { of: early, at, micros: 10, sessionId: undone });
+  await maintain();
+  const ahead = await chat(grant);
+  const visibility = async (
+    sessionId: string,
+    target: "user_private" | "workspace_shared",
+    epoch: number,
+  ) =>
+    transitionSessionVisibility(client.db, {
+      workspaceId,
+      sessionId,
+      actorSubjectId: grant.subjectId,
+      targetVisibility: target,
+      expectedAuthorityEpoch: epoch,
+      operationKey: `charge-rollups-${target}-${sessionId}-${epoch}`,
+    });
+  await visibility(ahead, "user_private", 1);
+  await visibility(undone, "user_private", 1);
+  const meanwhile = await call(grant, { sessionId: undone, at: new Date(at.getTime() + 2 * HOUR) });
+  await debit(grant, { of: meanwhile, at: meanwhile.at, micros: 10, sessionId: undone });
+  await maintainOnce(1);
+  expect(await queued(accountId)).toBeGreaterThan(0);
+  await visibility(undone, "workspace_shared", 2);
+  await maintain();
+  const undoneRead = await through();
+  expect(undoneRead.raw).toBe(await recorded(undone));
+  expect(undoneRead.rolled).toBe(undoneRead.raw);
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 
