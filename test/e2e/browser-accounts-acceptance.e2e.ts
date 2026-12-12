@@ -1,5 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test as bunTest } from "bun:test";
-import { quarantineTest } from "@opengeni/testing/quarantine";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import AxeBuilder from "@axe-core/playwright";
 import type { SessionWorkflowClient } from "@opengeni/core";
@@ -72,9 +71,6 @@ import {
 import { exactLogoutAllSessionListSearch } from "./logout-all-session-list-search";
 
 // Signup first asks how to use Opengeni; these flows take the cloud path.
-// Tests listed in packages/testing/quarantine.json still run but do not fail the lane.
-const test = quarantineTest(bunTest, import.meta.path);
-
 const USE_CASE_HEADING = "How will you use Opengeni?";
 // The model-access step leads with credits the organization already holds, or
 // the included default model when the deployment provides one, otherwise it
@@ -5730,6 +5726,14 @@ describe("provider-neutral browser account acceptance", () => {
       expect(secondTab.url()).not.toContain(alpha.workspaceId);
 
       setBrowserPhase(pageProblems, "cross-slot-deep-link");
+      // Engineering onboarding lands on Get started. The draft visibility
+      // race below needs the new-chat page mounted across the account switch.
+      await waitForFiniteReadQuiescence(pageProblems);
+      await page.goto(`${publicOrigin}/workspaces/${beta.workspaceId}/sessions`, {
+        waitUntil: "domcontentloaded",
+      });
+      await accountMenuTrigger(page, beta.displayName).waitFor();
+      await waitForFiniteReadQuiescence(pageProblems);
       const draftRequestStart = draftRequests.length;
       const targetDraftPath = `/v1/workspaces/${alpha.workspaceId}/new-session-draft`;
       const targetDraftRequests = () =>
@@ -5805,9 +5809,8 @@ describe("provider-neutral browser account acceptance", () => {
           `[cross-slot-deep-link] Failed to load resource: the server responded with a status of 404 (Not Found) @ /v1/workspaces/${alpha.workspaceId}/sessions/${beta.sessionId}`,
           `[cross-slot-deep-link] Failed to load resource: the server responded with a status of 404 (Not Found) @ /v1/workspaces/${beta.workspaceId}/sessions/${beta.sessionId}/stream-capabilities`,
           `[cross-slot-deep-link] Failed to load resource: the server responded with a status of 503 (Service Unavailable) @ /v1/workspaces/${beta.workspaceId}/editable-artifacts`,
-          // As on the full-document slot-revocation transition below, development
-          // StrictMode can mount these bounded reads twice. Only these exact
-          // post-selection fail-closed endpoints get the second receipt budget.
+          // Only these exact post-selection fail-closed endpoints get a
+          // second receipt budget during the account transition.
           `[cross-slot-deep-link] Failed to load resource: the server responded with a status of 404 (Not Found) @ /v1/workspaces/${beta.workspaceId}/sessions/${beta.sessionId}/stream-capabilities`,
           `[cross-slot-deep-link] Failed to load resource: the server responded with a status of 503 (Service Unavailable) @ /v1/workspaces/${beta.workspaceId}/editable-artifacts`,
           `[cross-slot-deep-link] Failed to load resource: the server responded with a status of 403 (Forbidden) @ /v1/workspaces/${beta.workspaceId}/sessions/${beta.sessionId}/attention`,
@@ -5851,7 +5854,6 @@ describe("provider-neutral browser account acceptance", () => {
         async () => {
           await reloadCapabilityObserver?.wait();
           return [
-            `[slot-revocation-reauthentication] Failed to load resource: the server responded with a status of 404 (Not Found) @ /v1/workspaces/${beta.workspaceId}/sessions/${beta.sessionId}/stream-capabilities`,
             `[slot-revocation-reauthentication] Failed to load resource: the server responded with a status of 404 (Not Found) @ /v1/workspaces/${beta.workspaceId}/sessions/${beta.sessionId}/stream-capabilities`,
             `[slot-revocation-reauthentication] Failed to load resource: the server responded with a status of 503 (Service Unavailable) @ /v1/workspaces/${beta.workspaceId}/editable-artifacts`,
             `[slot-revocation-reauthentication] Failed to load resource: the server responded with a status of 503 (Service Unavailable) @ /v1/workspaces/${beta.workspaceId}/editable-artifacts`,

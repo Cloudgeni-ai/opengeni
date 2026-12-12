@@ -154,6 +154,26 @@ describe("useSharedQuery — default scope (no host opt-in)", () => {
     await again.unmount();
   });
 
+  test("tearing down stale readers together never starts a read for the outgoing account", async () => {
+    const scope = {};
+    const { state, load } = counter(() => "balance");
+    function Reader() {
+      useSharedQuery(scope, ["billing"], load, { staleTimeMs: 0 });
+      return null;
+    }
+    const tree = await renderTree(
+      <>
+        <Reader />
+        <Reader />
+      </>,
+    );
+    await flush();
+    expect(state.reads).toBe(1);
+    await tree.unmount();
+    await flush();
+    expect(state.reads).toBe(1);
+  });
+
   test("a read in flight at the last unmount is discarded", async () => {
     const scope = {};
     const gate = deferred<string>();
