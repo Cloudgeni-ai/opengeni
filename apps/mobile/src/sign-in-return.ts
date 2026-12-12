@@ -167,6 +167,23 @@ export function notificationAccount(
 }
 
 let requested: Requested | null = null;
+
+/**
+ * A tapped notification waiting for its account to switch in: it opens once
+ * the server accepts that account's sign-in. If the saved one had expired the
+ * account turns signed out, and the tap is handed to the sign-in replay so it
+ * opens after signing back in.
+ */
+export function settleSwitchedTap(
+  targetAccountId: string,
+  activeId: string | null,
+  status: AccountStatus,
+  accessChecked: boolean,
+): "wait" | "open" | "signIn" {
+  if (activeId !== targetAccountId) return "wait";
+  if (status === "signedOut") return "signIn";
+  return status === "ready" && accessChecked ? "open" : "wait";
+}
 const listeners = new Set<() => void>();
 
 /**

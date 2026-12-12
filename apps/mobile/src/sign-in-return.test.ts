@@ -13,6 +13,7 @@ import {
   reopensAfterSignIn,
   settleNotedRequest,
   settleRequested,
+  settleSwitchedTap,
   settlingStatus,
 } from "./sign-in-return";
 
@@ -195,6 +196,21 @@ test("a link that waited too long for a sign-in is dropped", () => {
     requested: null,
     open: null,
   });
+});
+
+test("a tap that switches to an account whose saved sign-in expired opens after signing back in", () => {
+  // B in use; the tap for A switches to it.
+  expect(settleSwitchedTap("a", "b", "ready", true)).toBe("wait");
+  // A is in, but the server hasn't accepted its saved sign-in yet.
+  expect(settleSwitchedTap("a", "a", "loading", false)).toBe("wait");
+  expect(settleSwitchedTap("a", "a", "ready", false)).toBe("wait");
+  // The check answers 401: A is signed out, so the tap waits for A's sign-in.
+  expect(settleSwitchedTap("a", "a", "signedOut", false)).toBe("signIn");
+  const forA = { path: "/session/s1", turnedAway: true, subjectId: "sa", at: 0 };
+  expect(settleRequested(forA, settlingStatus("ready", false), A, 1).open).toBeNull();
+  expect(settleRequested(forA, settlingStatus("ready", true), A, 2).open).toBe("/session/s1");
+  // A's saved sign-in is accepted: it opens right away.
+  expect(settleSwitchedTap("a", "a", "ready", true)).toBe("open");
 });
 
 test("the newest noted link is the one opened; links that need no account are not noted", () => {

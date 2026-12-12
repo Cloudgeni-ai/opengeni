@@ -28,7 +28,7 @@ import {
   type FullScreenRings,
 } from "@opengeni/react-native";
 import { sharedCallAdapter } from "@/call";
-import { noteRequestedLink, notificationAccount } from "@/sign-in-return";
+import { noteRequestedLink, notificationAccount, settleSwitchedTap } from "@/sign-in-return";
 import {
   apnsEnvironment,
   pushRegistrationIsStale,
@@ -755,8 +755,16 @@ Notifications.setNotificationHandler({
  * device's token for the active account when notifications are on.
  */
 export function NotificationRouting() {
-  const { accounts, account, status, switchAccount, chooseAccount, setWorkspaceId, client } =
-    useAccount();
+  const {
+    accounts,
+    account,
+    status,
+    accessChecked,
+    switchAccount,
+    chooseAccount,
+    setWorkspaceId,
+    client,
+  } = useAccount();
   const pathname = usePathname();
   const openSessionId = pathname.startsWith("/session/")
     ? pathname.slice("/session/".length)
@@ -812,15 +820,23 @@ export function NotificationRouting() {
     [account, accounts, chooseAccount, setWorkspaceId, switchAccount],
   );
 
-  // After an account switch for a tapped notification, finish opening it.
+  // After an account switch for a tapped notification, finish opening it once
+  // that account's sign-in is accepted; one that had expired opens after
+  // signing back in.
   useEffect(() => {
     const target = pendingOpen;
-    if (!target || status !== "ready" || account?.id !== target.accountId) return;
+    if (!target) return;
+    const next = settleSwitchedTap(target.accountId, account?.id ?? null, status, accessChecked);
+    if (next === "wait") return;
     pendingOpen = null;
     const data = target.data;
+    if (next === "signIn") {
+      noteRequestedLink(sessionPath(data), { subjectId: data.subjectId ?? null, turnedAway: true });
+      return;
+    }
     if (data.workspaceId) setWorkspaceId(data.workspaceId);
     router.push(sessionPath(data));
-  }, [account?.id, setWorkspaceId, status]);
+  }, [account?.id, accessChecked, setWorkspaceId, status]);
 
   // Each tapped notification opens once (a new subscription can replay the
   // last response), reading the latest account state through a ref.
