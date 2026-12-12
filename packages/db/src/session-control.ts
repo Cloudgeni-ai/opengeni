@@ -2668,18 +2668,30 @@ async function advanceWorkspaceRevision(
   }
 }
 
+// Retained goals and pending updates can outlive execution. Apply the wake
+// outbox's read-only boundary after tree traversal, both for repair and write.
+function writableContinuableSessionsSql(input: {
+  workspaceId: string;
+  rootSessionId: string | null;
+}): SQL {
+  return sql`
+    select candidate.*
+    from opengeni_private.list_continuable_sessions(
+      ${input.workspaceId}::uuid,
+      ${input.rootSessionId}::uuid
+    ) candidate
+    join ${schema.sessions} session
+      on session.workspace_id = candidate.workspace_id and session.id = candidate.session_id
+    where session.content_archive_state is null and session.imported_archive_import_id is null
+  `;
+}
+
 async function registerContinuableWakes(
   db: Database,
   input: { workspaceId: string; rootSessionId: string | null; reason: string },
 ): Promise<number> {
   const rows = await db.execute<{ wakeCount: number | string }>(sql`
-    with eligible as (
-      select *
-      from opengeni_private.list_continuable_sessions(
-        ${input.workspaceId}::uuid,
-        ${input.rootSessionId}::uuid
-      )
-    ), upserted as (
+    with eligible as (${writableContinuableSessionsSql(input)}), upserted as (
       insert into ${schema.sessionWorkflowWakeOutbox} (
         session_id, account_id, workspace_id, temporal_workflow_id, reason
       )
@@ -3200,10 +3212,7 @@ async function continuableWakeRepairNeeded(
   const rows = await db.execute<{ needed: boolean }>(sql`
     select exists (
       select 1
-      from opengeni_private.list_continuable_sessions(
-        ${input.workspaceId}::uuid,
-        ${input.rootSessionId}::uuid
-      ) eligible
+      from (${writableContinuableSessionsSql(input)}) eligible
       left join ${schema.sessionWorkflowWakeOutbox} wake
         on wake.workspace_id = eligible.workspace_id
        and wake.session_id = eligible.session_id
