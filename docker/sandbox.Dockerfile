@@ -688,8 +688,9 @@ RUN set -eux; \
 # uv verifies TLS against the system's CA store (system-certs) instead of the
 # roots built into the uv binary; that store no longer has the distrusted
 # emSign ECC Root CA - G3.
-# With nothing pinned, uv uses the image's own python3; the build checks that.
-# uv 0.13 changed only which Python it downloads when it needs one.
+# With nothing pinned, uv 0.13 still uses the image's own python3 (the build
+# checks that, and that no UV_PYTHON overrides it); only the Python it
+# downloads when it needs one changed.
 # The office smoke writes and reads back a real DOCX, XLSX, PPTX and PDF, so an
 # image that cannot make the files agents are asked for never ships.
 RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-export-smoke.py \
@@ -714,6 +715,7 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     rm -rf "$archive" "/tmp/${uv_dir}"; \
     test "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}"; \
     test "$(uv cache dir)" = /var/cache/uv; \
+    test -z "${UV_PYTHON:-}"; \
     test "$(uv python find)" -ef "$(command -v python3)"; \
     uv pip install --system --no-cache --compile-bytecode --only-binary :all: \
       --exclude-newer "${OPENGENI_PYTHON_EXCLUDE_NEWER}" \

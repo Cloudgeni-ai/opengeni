@@ -188,12 +188,23 @@ describe("sandbox Python toolchain", () => {
     // uv 0.13 downloads Python 3.15 instead of 3.14 when it has to download
     // one. With nothing pinned it must still pick the image's python3 (3.12
     // headless, 3.13 desktop) and never download, so agents see no change.
-    const block = toolchainBlock((await readDockerfiles()).desktop);
+    const { sandbox, desktop } = await readDockerfiles();
+    const block = toolchainBlock(desktop);
+    expect(block).toContain('test -z "${UV_PYTHON:-}";');
     expect(block).toContain('test "$(uv python find)" -ef "$(command -v python3)";');
     expect(block.indexOf('test "$(uv python find)"')).toBeLessThan(
       block.indexOf("uv pip install --system"),
     );
-    expect(block).not.toMatch(/UV_PYTHON=|\.python-version/u);
+    expect(block).not.toMatch(/\.python-version/u);
+    // `uv python find` ignores UV_PYTHON but `uv venv` and `uv run` honour it,
+    // so no stage of either image may set it.
+    for (const dockerfile of [sandbox, desktop]) {
+      const instructions = dockerfile
+        .split("\n")
+        .filter((line) => !line.trimStart().startsWith("#"))
+        .join("\n");
+      expect(instructions).not.toMatch(/\bUV_PYTHON\b(?!:-)/u);
+    }
   });
 
   test("stays in the source-invariant toolchain ahead of the exact artifact runtime", async () => {
