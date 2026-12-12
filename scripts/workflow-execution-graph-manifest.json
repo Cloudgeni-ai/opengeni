@@ -114,7 +114,7 @@
     },
     {
       "path": ".github/workflows/publish-canary.yml",
-      "sha256": "7505dff2cdaaeaeffc030219c2d5b1478519aed8cb88bdb1cafe338a963282a1"
+      "sha256": "868f93b23f5c21f9dfacac1bf5cd7cd67c9edfe72ddf41b2286b2a748e6ca18f"
     },
     {
       "path": ".github/workflows/publish-cli.yml",

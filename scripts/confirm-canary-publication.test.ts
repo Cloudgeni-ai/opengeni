@@ -121,7 +121,7 @@ describe("publish and confirmation jobs", () => {
     expect(JSON.stringify(confirm)).not.toContain("secrets.");
     const wait = confirm.steps.find((step) => step.run?.includes("confirm-canary-publication.ts"));
     expect(wait?.env?.CANARY_COHORT).toBe("${{ needs.publish.outputs.cohort }}");
-    expect(confirm["timeout-minutes"]).toBe(40);
+    expect(confirm["timeout-minutes"]).toBe(100);
   });
 
   test("Site pins come only from a successful confirmation; receipts are per attempt", () => {
