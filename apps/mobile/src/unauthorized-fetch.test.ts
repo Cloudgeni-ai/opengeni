@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   RECHECK_EVERY_MS,
   accountFetch,
-  afterFailedCheck,
+  accountChecks,
   listenForUnauthorized,
   noteUnauthorized,
   unauthorizedRechecks,
@@ -102,22 +102,53 @@ test("an account check answered 401 after the throttle starts no new check", asy
   stop();
 });
 
-test("a check answered 401 after a newer check began still signs out its token's account", () => {
-  const failed = (
-    unauthorized: boolean,
-    latest: boolean,
-    tokenInUse = true,
-    newerCheckPassed = false,
-  ) => afterFailedCheck({ unauthorized, latest, tokenInUse, newerCheckPassed });
-  // Re-checks every 10 s on a slow network: each one supersedes the last
-  // before it answers, so the superseded one's 401 has to count.
-  expect(failed(true, false)).toBe("signOut");
-  expect(failed(true, true)).toBe("signOut");
-  // Signed in again (a new token) or switched away since: nothing to do.
-  expect(failed(true, false, false)).toBe("ignore");
-  // A check of the same token begun later already passed: that one decides.
-  expect(failed(true, false, true, true)).toBe("ignore");
-  // Other failures are retried by the latest check alone.
-  expect(failed(false, true)).toBe("retry");
-  expect(failed(false, false)).toBe("ignore");
+const refused = { unauthorized: true, tokenInUse: true };
+
+test("only the latest check applies; other failures are retried by it alone", () => {
+  const checks = accountChecks(() => 0);
+  const older = checks.begin("t");
+  const newer = checks.begin("t");
+  expect(checks.passed(older)).toBe(false);
+  expect(checks.failed(older, { unauthorized: false, tokenInUse: true })).toBe("ignore");
+  expect(checks.failed(newer, { unauthorized: false, tokenInUse: true })).toBe("retry");
+  expect(checks.passed(checks.begin("t"))).toBe(true);
+});
+
+test("a check refused after newer checks began still signs out, on a slow network", () => {
+  const checks = accountChecks(() => 0);
+  const older = checks.begin("t");
+  checks.begin("t");
+  expect(checks.failed(older, refused)).toBe("signOut");
+});
+
+test("a refused check ends the checks still waiting, so none undoes the sign-out", () => {
+  const checks = accountChecks(() => 0);
+  const older = checks.begin("t");
+  // A newer check, its access answered but still waiting for the rest.
+  const newer = checks.begin("t");
+  expect(checks.failed(older, refused)).toBe("signOut");
+  expect(checks.passed(newer)).toBe(false);
+  expect(checks.isLatest(newer)).toBe(false);
+});
+
+test("a refusal doesn't overrule a newer check of the same token that passed", () => {
+  const checks = accountChecks(() => 0);
+  const first = checks.begin("t");
+  const second = checks.begin("t");
+  checks.begin("t");
+  // The second passes while the third still waits: it isn't the latest, yet it counts.
+  expect(checks.passed(second)).toBe(false);
+  expect(checks.failed(first, refused)).toBe("ignore");
+  // A pass for another token doesn't count.
+  const other = accountChecks(() => 0);
+  const old = other.begin("t");
+  other.passed(other.begin("u"));
+  expect(other.failed(old, refused)).toBe("signOut");
+});
+
+test("a refusal of a token no longer in use changes nothing", () => {
+  const checks = accountChecks(() => 0);
+  const check = checks.begin("t");
+  expect(checks.failed(check, { unauthorized: true, tokenInUse: false })).toBe("ignore");
+  expect(checks.isLatest(check)).toBe(true);
 });

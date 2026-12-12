@@ -48,7 +48,7 @@ import {
 import { planAccountPick, wayBackWhenLeaving } from "@/account-switching";
 import {
   accountFetch,
-  afterFailedCheck,
+  accountChecks,
   listenForUnauthorized,
   unauthorizedRechecks,
 } from "@/unauthorized-fetch";
@@ -340,9 +340,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<Error | null>(null);
   const retries = useRef(0);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Refreshes overlap (foreground, pull to refresh, opening the switcher); only
-  // the latest one may apply, so a slow older answer never brings back a stale list.
-  const reloadGeneration = useRef(0);
+  // Refreshes overlap (foreground, pull to refresh, opening the switcher, a
+  // re-check after a 401); see accountChecks for which one decides what.
+  const [checks] = useState(accountChecks);
   // The token in use, as of the last commit: a check's late 401 signs its
   // account out only while the token it checked is still this one.
   const tokenInUse = useRef<{ accountId: string | null; token: string | null }>({
@@ -352,31 +352,22 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     tokenInUse.current = { accountId, token: activeToken };
   }, [accountId, activeToken]);
-  // The last check the server accepted: a slower, older check's 401 for the
-  // same token doesn't overrule it.
-  const lastPassed = useRef<{ token: string; at: number } | null>(null);
   const models = useMemo(() => config?.models ?? [], [config]);
 
   const reload = useCallback(async () => {
     if (!accountId || !activeToken) return;
-    const generation = ++reloadGeneration.current;
-    const startedAt = Date.now();
+    const check = checks.begin(activeToken);
     try {
       const [nextContext, next, nextConfig] = await Promise.all([
         checkClient.getAccessContext(),
         checkClient.listWorkspaces(),
         checkClient.getClientConfig().catch(() => null),
       ]);
-      // A passed check counts whichever reload is the latest.
-      const passed = lastPassed.current;
-      if (!passed || passed.token !== activeToken || passed.at < startedAt) {
-        lastPassed.current = { token: activeToken, at: startedAt };
-      }
-      if (generation !== reloadGeneration.current) return;
+      if (!checks.passed(check)) return;
       setAccessContext(nextContext);
       setWorkspaces(next);
       if (nextConfig) setConfig(nextConfig);
-      setChecked({ token: activeToken, at: startedAt });
+      setChecked({ token: activeToken, at: check.at });
       setError(null);
       const current = snapshotRef.current?.accounts.find((each) => each.id === accountId);
       const kept = next.find((workspace) => workspace.id === current?.workspaceId);
@@ -392,13 +383,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }
       retries.current = 0;
     } catch (caught) {
-      const next = afterFailedCheck({
+      const next = checks.failed(check, {
         unauthorized: unauthorized(caught),
-        latest: generation === reloadGeneration.current,
         tokenInUse:
           tokenInUse.current.accountId === accountId && tokenInUse.current.token === activeToken,
-        newerCheckPassed:
-          lastPassed.current?.token === activeToken && lastPassed.current.at > startedAt,
       });
       if (next === "signOut") {
         updateAccount(accountId, { signedOut: true });
@@ -410,10 +398,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         if (retryTimer.current) clearTimeout(retryTimer.current);
         retryTimer.current = setTimeout(() => void reloadRef.current(), delay);
       }
-      if (generation !== reloadGeneration.current) return;
+      if (next !== "signOut" && !checks.isLatest(check)) return;
       setError(caught instanceof Error ? caught : new Error(String(caught)));
     }
-  }, [accountId, activeToken, checkClient, updateAccount]);
+  }, [accountId, activeToken, checkClient, checks, updateAccount]);
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
 
