@@ -3154,9 +3154,10 @@ contract's non-workspace modules, Codemode/code-search directives) and a
 workspace/session tail; the prefix gets its own breakpoint so a cold session
 reuses it, and the tools breakpoint yields when all five would apply. The
 workspace environment, sandbox environment and attachment modules then render
-after the other contract modules for every provider. Instruction composition
-records the prefix content-addressed (`packages/runtime/src/system-prompt-cache-prefix.ts`);
-the split never changes the instruction text.
+after the other contract modules for every provider. Each agent supplies its
+own shared prefix (`packages/runtime/src/system-prompt-cache-prefix.ts`). Its
+[prompt epoch](prompt-epochs.md) records the split or the choice of one block;
+neither changes the instruction text.
 Signed thinking is never marked; canonical history is unchanged. One TTL applies
 to every marker: mixed TTLs and `scope: global` are not implemented. This is not
 a guarantee of a hit: prefix changes, expiration and minimum cache sizes still apply.
