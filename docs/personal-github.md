@@ -816,8 +816,9 @@ while it is valid, for an attempt and Your GitHub connection that are still
 current, with the same claims and a new nonce. The renewed pass stays in the
 proxy's memory. A refused renewal (the gateway couldn't check the pass just
 then, or the person must reconnect) is tried again every 15 seconds while
-the current pass lasts; an unreachable or busy gateway is retried the same
-way; a gateway without the route (404) is not asked again. Renewal therefore
+the current pass lasts, as is a 404 from a server without the route (during
+a rolling deploy only some servers have it); an unreachable or busy gateway
+is retried the same way. Renewal therefore
 ends with the chat turn that started the command: a later request is
 refused, and `gh` gets a message to run the `gh` command again. Other
 refusals reach `gh` unchanged. Without a pass of its own

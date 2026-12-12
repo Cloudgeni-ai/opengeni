@@ -1210,17 +1210,18 @@ enum Renewal {
     /// The gateway could not be reached or was busy: try again soon.
     Retry,
     /// The gateway refused (the pass expired, the chat turn ended, Your
-    /// GitHub was disconnected, or it couldn't check the pass just then):
-    /// tried again while the current pass lasts.
+    /// GitHub was disconnected, it couldn't check the pass just then, or it
+    /// is an older Opengeni without renewal, which a rolling deploy can
+    /// mix with newer ones): tried again while the current pass lasts.
     Refused,
-    /// The gateway doesn't renew passes (an older Opengeni) or gave an answer
-    /// this proxy doesn't understand: the command keeps its pass until that
-    /// expires.
+    /// An answer this proxy doesn't understand: the command keeps its pass
+    /// until that expires.
     Gone,
 }
 
-/// Renews the command's pass until the command ends, the gateway doesn't
-/// renew passes, or the current pass expired with every renewal refused.
+/// Renews the command's pass until the command ends, the gateway gives an
+/// answer the proxy doesn't understand, or the current pass expired with
+/// every renewal refused.
 async fn keep_pass_current(
     state: Arc<ProxyState>,
     base: String,
@@ -1289,9 +1290,6 @@ async fn renew_pass(state: &ProxyState, base: &str, pass: &Mutex<String>) -> Ren
     let Ok(Some((status, body))) = tokio::time::timeout(RENEW_TIMEOUT, request).await else {
         return Renewal::Retry;
     };
-    if status == reqwest::StatusCode::NOT_FOUND {
-        return Renewal::Gone;
-    }
     if status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Renewal::Refused;
     }
@@ -2429,9 +2427,10 @@ mod tests {
 
     #[test]
     fn a_renewal_that_fails_for_a_while_is_retried_until_it_succeeds() {
-        // A gateway error, a busy gateway and a refusal while it couldn't
-        // check the pass don't end renewal: the next one succeeds.
-        for statuses in [&[503u16, 502][..], &[429], &[401, 403]] {
+        // A gateway error, a busy gateway, a refusal while it couldn't check
+        // the pass and an older server during a rolling deploy (404) don't
+        // end renewal: the next one succeeds.
+        for statuses in [&[503u16, 502][..], &[429], &[401, 403], &[404]] {
             let (address, seen) = gateway_failing_first(statuses);
             let guard = started_renewing(proxy_gateway(&address, "command-pass", "pass-0"));
             let mut renewals = Vec::new();
@@ -2454,17 +2453,23 @@ mod tests {
     }
 
     #[test]
-    fn a_gateway_without_renewal_is_asked_once() {
-        // An older Opengeni has no renewal route: the proxy keeps the pass
-        // it has and never asks again.
-        let (address, seen) = gateway_failing_first(&[404]);
+    fn a_gateway_without_renewal_is_asked_only_while_the_pass_lasts() {
+        // An older Opengeni has no renewal route (404). During a rolling
+        // deploy only some servers have it, so a 404 is tried again like any
+        // refusal, while the pass lasts; then the proxy keeps the pass it has.
+        let (address, seen) = gateway_failing_first(&[404; 64]);
         let guard = started_renewing(proxy_gateway(&address, "command-pass", "pass-0"));
-        let request = seen
-            .recv_timeout(Duration::from_secs(10))
-            .expect("a renewal");
-        assert!(request.request_line().contains(RENEWAL_ROUTE));
-        std::thread::sleep(RENEW_SOON.min * 4);
-        assert!(seen.try_recv().is_err(), "asked again after a 404");
+        let mut asked = 0;
+        while let Ok(request) = seen.recv_timeout(RENEW_SOON.min * 4) {
+            assert!(request.request_line().contains(RENEWAL_ROUTE));
+            asked += 1;
+        }
+        assert!((2..=6).contains(&asked), "{asked} renewals");
+        std::thread::sleep(RENEW_SOON.min * 2);
+        assert!(
+            seen.try_recv().is_err(),
+            "asked again after the pass expired"
+        );
         send(
             &guard,
             b"GET /user HTTP/1.1\r\nHost: api.github.com\r\nConnection: close\r\n\r\n",
