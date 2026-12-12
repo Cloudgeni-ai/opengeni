@@ -3602,10 +3602,15 @@ mod tests {
         ]);
         let gateway = prepare(&gateway_request(), &env, None, Path::new("/"));
         assert!(gateway.guard.is_none());
+        let state = tempfile::tempdir().expect("gh state");
         let mut command = std::process::Command::new(&gh);
         command
             .args(["auth", "token"])
             .env_clear()
+            .env("HOME", state.path())
+            .env("XDG_STATE_HOME", state.path())
+            .env("XDG_DATA_HOME", state.path())
+            .env("XDG_CACHE_HOME", state.path())
             .env("GITHUB_TOKEN", "machine-token");
         for (name, value) in &gateway.set {
             command.env(name, value);
