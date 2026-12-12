@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
+import {
+  TurnOperationCancelledError,
+  waitForTurnOperation,
+} from "../src/activities/agent-turn/sandbox-provision";
+
 // Execute the production declarations with held I/O, not a second concurrency
 // implementation. The placement check pins the authority and history boundaries.
 const source = readFileSync(
@@ -98,6 +103,9 @@ const earlyReaders = [
   "resolveInitiatingHuman",
 ];
 const readers = [...metadataReaders, ...earlyReaders];
+// The initiating human is awaited under the turn's cancellation wait instead,
+// so the join, which cannot be cancelled, does not wait for it.
+const joinedReaders = readers.filter((name) => name !== "resolveInitiatingHuman");
 const everyBranch: StageOptions = {
   skills: "read",
   video: true,
@@ -185,13 +193,14 @@ for (const failed of metadataReaders.keys()) {
     reads[failed]!.reject(failure);
     await flush();
     expect(settled).toBe(false);
-    // Each of the other scopes holds the failure back until it settles.
+    // Each of the other joined scopes holds the failure back until it settles.
     for (const [i, read] of reads.entries()) {
-      if (i === failed) continue;
+      if (i === failed || !joinedReaders.includes(readers[i]!)) continue;
       expect(settled).toBe(false);
       read.resolve(null);
       await flush();
     }
+    // The initiating human read is still held: the join does not wait for it.
     expect(await observed).toBe(failure);
   });
 }
@@ -228,6 +237,36 @@ for (const failed of earlyReaders.keys()) {
     }
   });
 }
+
+test("a held initiating-human read holds neither the join nor Stop", async () => {
+  const reads = readers.map(deferred);
+  const running = stage(
+    Object.fromEntries(readers.map((name, i) => [name, () => reads[i]!.promise])),
+    everyBranch,
+  );
+  for (const [i, read] of reads.entries()) {
+    if (joinedReaders.includes(readers[i]!)) read.resolve(i);
+  }
+  // The stage finishes, so the tools phase receipt that follows is not held.
+  const result = await running;
+  expect(result.metadata).toEqual([0, 1, 2]);
+  // The read is consumed only here, as before, where Stop can end the wait.
+  const stop = new AbortController();
+  let ended = false;
+  const waited = waitForTurnOperation(result.initiatingHumanRead, stop.signal, undefined).catch(
+    (error: unknown) => {
+      ended = true;
+      return error;
+    },
+  );
+  await flush();
+  expect(ended).toBe(false);
+  stop.abort(new Error("stopped"));
+  expect(await waited).toBeInstanceOf(TurnOperationCancelledError);
+  // The read answering after the stop changes nothing.
+  reads[readers.indexOf("resolveInitiatingHuman")]!.resolve("late");
+  await flush();
+});
 
 test("a metadata failure wins over a failed early read", async () => {
   const failures = readers.map((name) => new Error(name));
@@ -354,6 +393,9 @@ test("each early read is made once and joined where it was read before", () => {
   );
   expect(toolsPhase).toBeLessThan(humanJoin);
   expect(humanJoin).toBeLessThan(at("runtime.prepareTools("));
+  // It is not part of the metadata join, which cannot be cancelled.
+  const join = source.slice(at("await Promise.allSettled([", start), end);
+  expect(join.slice(0, join.indexOf("]);"))).not.toContain("initiatingHumanRead");
 });
 
 test("linked authority precedes metadata; catalog history and live video checks stay ordered", () => {

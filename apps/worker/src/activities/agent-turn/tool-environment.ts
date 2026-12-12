@@ -804,7 +804,8 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   // (attribution only) read nothing the steps between here and their use
   // write, so they start with the metadata instead of each waiting for the
   // step before it. Each is used, and its failure raised, where it was read
-  // before: an earlier step's failure still wins.
+  // before: an earlier step's failure still wins. The first two join the
+  // metadata; the initiating human does not, see below.
   const canUseAgentsRead =
     session.agentId ||
     session.rootSessionId !== session.id ||
@@ -827,6 +828,11 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     turn.initiatingHumanSubjectId ?? null,
     turn.id,
   );
+  // Kept out of the join below: the join cannot be cancelled, and this read is
+  // awaited under the turn's cancellation wait, so a slow one must not hold
+  // Stop or the tools phase receipt. Its failure is raised at that await;
+  // observing it here only keeps one that arrives first from being unhandled.
+  void initiatingHumanRead.catch(() => undefined);
   const [workspaceResult, skillConfigurationResult, sharedSkillsResult] = await Promise.allSettled([
     scheduledTurnMcpServerIds(turn) === null
       ? requireWorkspace(db, input.workspaceId)
@@ -847,7 +853,6 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         ),
     canUseAgentsRead,
     toolRouterHistoryRead,
-    initiatingHumanRead,
   ]);
   if (workspaceResult.status === "rejected") throw workspaceResult.reason;
   if (skillConfigurationResult.status === "rejected") throw skillConfigurationResult.reason;
