@@ -21,7 +21,7 @@ import {
 } from "../../../components/session-status";
 import { sessionDisplayStatus, type SessionDisplayStatus } from "../../../session-status-model";
 import { ModelMark } from "../../../components/model-mark";
-import { modelDisplayName, type ModelDisplayInput } from "@opengeni/sdk/model-display";
+import { modelDisplayName } from "@opengeni/sdk/model-display";
 import type { SessionEventsConnectionState } from "../../../hooks/use-session-events";
 import type { ChatSession as SessionSummary } from "@opengeni/sdk";
 import { SiteOriginLink, SiteOriginMenuItem } from "../session/site-origin-link";
@@ -61,18 +61,8 @@ import {
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 
-import {
-  BillingClassMark,
-  openGeniGroupPresentation,
-  type BillingClass,
-} from "../billing-class-mark";
-import { ModelPolicyMark } from "../../../components/model-policy-picker";
-import { billingClassForMissingSelection } from "../../../model-picker-model";
-import {
-  TITLE_ITEM_CLASS,
-  TITLE_ITEM_INTERACTIVE_CLASS,
-  TITLE_ITEM_LABEL_CLASS,
-} from "../session/private-session-indicator";
+import { BillingClassMark, type BillingClass } from "../billing-class-mark";
+import { TITLE_ITEM_CLASS, TITLE_ITEM_LABEL_CLASS } from "../session/private-session-indicator";
 import { ConnectionPill } from "../common";
 import {
   GrantSessionAdminAccessDialog,
@@ -107,7 +97,6 @@ import {
   DropdownMenuTrigger,
 } from "../../../ui/dropdown-menu";
 import { useActionShortcut } from "../../lib/actions/actions-provider";
-import { useComposerModelPicker } from "../../lib/actions/composer-model-picker";
 import { MenuControlRow } from "./menu-control-row";
 import { useChatOperations } from "../../lib/actions/chat-operations";
 import { RENAME_CURRENT_CHAT_EVENT } from "../../lib/actions/events";
@@ -150,10 +139,11 @@ const SUBSCRIPTION_RAILS: ReadonlySet<BillingClass> = new Set([
 
 /**
  * The calm workbench header (`workbench` feature): the title with who can see
- * the chat and what runs it beside it, then Share, the panel and "…". The
- * header says nothing about the chat's state: the sidebar, the conversation
- * and the composer already do. Find keeps its key and sits in "…"; the
- * machine is under the composer's + > Runs on and in the panel's Details.
+ * the chat (an icon) and its agent beside it; on the right, a subscription
+ * chat's account and model, then Share, the panel and "…". The header says
+ * nothing about the chat's state: the sidebar, the conversation and the
+ * composer already do. Find keeps its key and sits in "…"; the machine is
+ * under the composer's + > Runs on and in the panel's Details.
  */
 export const CALM_HEADER_MENU_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
   "machine",
@@ -162,10 +152,10 @@ export const CALM_HEADER_MENU_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
 ]);
 
 /**
- * What stays in the calm header's row at every width: the small quiet items
- * beside the title, who can see the chat (Only me / Workspace) and what runs
- * it (its agent, or its model when it has none), and the panel button. The
- * title truncates first; they never move into "…", which holds actions only.
+ * What stays in the calm header's row at every width: who can see the chat
+ * (a lock or people) and its agent beside the title, a subscription chat's
+ * account control, and the panel button. The title truncates first; they
+ * never move into "…", which holds actions only.
  */
 export const CALM_HEADER_PINNED_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
   "panel",
@@ -205,7 +195,6 @@ export function SessionHeader({
   billingClass,
   modelLabel,
   modelLogoUrl,
-  modelCatalog,
   policyLoading,
 }: {
   session: Session;
@@ -277,11 +266,6 @@ export function SessionHeader({
   modelLabel?: string | undefined;
   modelLogoUrl?: string | undefined;
   /**
-   * The model's catalog row (label, upstream, logo), so the calm header's
-   * model mark is the composer picker's, aliased deployments included.
-   */
-  modelCatalog?: ModelDisplayInput | undefined;
-  /**
    * True while last-started policy and/or model catalog are still resolving.
    * Avoids flashing session defaults (wrong provider) before admitted truth.
    */
@@ -320,9 +304,6 @@ export function SessionHeader({
   const modelId = lastStartedModel?.trim() || session.model;
   const resolvedBilling: BillingClass =
     billingClass ?? (isCodexProductModel(modelId) ? "codex_subscription" : "opengeni_credits");
-  // The rail the composer's picker assumes for a model it has no row for, so
-  // the calm header's mark matches it even then.
-  const markBilling: BillingClass = billingClass ?? billingClassForMissingSelection(modelId);
   const resolvedModel = modelLabel?.trim() || modelDisplayName(modelId);
   const displayEffort: IntelligenceEffort = lastStartedReasoningEffort ?? session.reasoningEffort;
   const displayLatency: LatencyMode = lastStartedLatencyMode ?? session.latencyMode;
@@ -431,8 +412,6 @@ export function SessionHeader({
       ? CALM_HEADER_MENU_PARTS.has(part) ||
         (!CALM_HEADER_PINNED_PARTS.has(part) && overflow.collapsed.has(part))
       : overflow.collapsed.has(part);
-  // The composer's model picker, which the calm header's model chip opens.
-  const chooseModel = useComposerModelPicker(uiEvents);
   const part = overflow.partRef;
   // "Rename" from the ⌘K menu or the desktop menu bar edits this title.
   const startRenaming = rename.startEditing;
@@ -587,24 +566,6 @@ export function SessionHeader({
               <span className={TITLE_ITEM_LABEL_CLASS}>Agent unavailable</span>
             </span>
           ) : null}
-          {calm && !agentRef ? (
-            <span className="flex min-w-0 shrink-[0.01] items-center">
-              <SessionModelChip
-                loading={Boolean(policyLoading)}
-                mark={
-                  // The composer picker's own mark for this model, so both say it alike.
-                  <ModelPolicyMark
-                    billingClass={markBilling}
-                    presentation={openGeniGroupPresentation[markBilling]}
-                    model={modelCatalog ?? { id: modelId, logoUrl: modelLogoUrl }}
-                    className="size-3.5 shrink-0"
-                  />
-                }
-                bits={policyBits}
-                onChoose={chooseModel}
-              />
-            </span>
-          ) : null}
           {onOpenAutomations && !inMenu("automations") ? (
             // The first to give way: its words shorten to its icon before
             // anything moves into the menu. The weight is high enough that
@@ -630,11 +591,19 @@ export function SessionHeader({
       </div>
       <div ref={overflow.clusterRef} className="flex shrink-0 items-center gap-0.5 lg:gap-2">
         {/* Provider + model · effort · speed stay one cluster on the action side.
-            The calm header names them beside the title instead. */}
-        {calm || inMenu("model") ? null : (
+            The calm header shows it only for a subscription chat, at every
+            width (just the account control on a phone): its account control
+            opens what is left on each subscription account. A chat on
+            Opengeni credits or a key shows nothing here; the composer names
+            its model. */}
+        {(calm && !isSubscriptionRail) || inMenu("model") ? null : (
           <div
             ref={part("model")}
-            className="hidden max-w-[18rem] items-center gap-1.5 overflow-hidden text-2xs leading-4 text-fg-muted lg:flex xl:max-w-[22rem]"
+            data-session-header-account={calm ? "" : undefined}
+            className={cn(
+              "max-w-[18rem] items-center gap-1.5 text-2xs leading-4 text-fg-muted xl:max-w-[22rem]",
+              calm ? "flex min-w-0" : "hidden overflow-hidden lg:flex",
+            )}
           >
             {policyLoading ? (
               <span
@@ -643,12 +612,17 @@ export function SessionHeader({
                 aria-label="Loading model"
               >
                 <Skeleton className="h-6 w-11 shrink-0 rounded-full" />
-                <Skeleton className="h-3 w-36" />
+                <Skeleton className={cn("h-3 w-36", calm && "hidden lg:block")} />
               </span>
             ) : (
-              <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-medium text-fg-muted">
+              <span
+                className={cn(
+                  "inline-flex min-w-0 items-center gap-1.5 font-medium text-fg-muted",
+                  !calm && "truncate",
+                )}
+              >
                 {providerControl}
-                <span className="min-w-0 truncate font-normal">
+                <span className={cn("min-w-0 truncate font-normal", calm && "hidden lg:block")}>
                   {policyBits.map((bit, index) => (
                     <span key={bit}>
                       {index > 0 ? " · " : null}
@@ -948,17 +922,6 @@ export function SessionHeader({
                 Open in app
               </DropdownMenuItem>
             ) : null}
-            {calm && isSubscriptionRail && accountSlot && !policyLoading ? (
-              // The calm header names the agent or model beside the title;
-              // choosing the subscription account it runs on is here.
-              <MenuControlRow
-                data-session-menu-account=""
-                className="justify-between text-fg-muted"
-              >
-                Account
-                {accountSlot}
-              </MenuControlRow>
-            ) : null}
             {sandboxSlot && !calm ? (
               <div
                 className={cn(
@@ -1082,75 +1045,6 @@ export function SessionHeader({
         ) : null}
       </div>
     </header>
-  );
-}
-
-/**
- * What runs a chat with no agent, beside its title: the mark the composer's
- * picker shows for the model and the model and effort it last started with,
- * quiet like who can see it. It opens the composer's model picker, which
- * chooses the model for the next message. Phones and narrow title bars keep
- * just the mark; a middling one drops the effort first.
- */
-function SessionModelChip({
-  loading,
-  mark,
-  bits,
-  onChoose,
-}: {
-  loading: boolean;
-  mark: ReactNode;
-  bits: readonly string[];
-  onChoose: (() => void) | null;
-}) {
-  if (loading) {
-    return (
-      <span role="status" className={TITLE_ITEM_CLASS} aria-busy="true" aria-label="Loading model">
-        <Skeleton className="size-3.5 shrink-0 rounded-full" />
-        <Skeleton className={cn(TITLE_ITEM_LABEL_CLASS, "h-3 w-20")} />
-      </span>
-    );
-  }
-  const [name, ...rest] = bits;
-  const content = (
-    <>
-      {mark}
-      <span className={cn(TITLE_ITEM_LABEL_CLASS, "max-w-64")}>
-        {name}
-        {rest.length > 0 ? (
-          <span className="@max-[44rem]/titlebar:hidden">
-            {rest.map((bit) => ` · ${bit}`).join("")}
-          </span>
-        ) : null}
-      </span>
-    </>
-  );
-  const label = bits.join(", ");
-  if (!onChoose) {
-    return (
-      <span
-        data-session-header-model=""
-        role="img"
-        aria-label={`Model: ${label}`}
-        title={bits.join(" · ")}
-        className={cn(TITLE_ITEM_CLASS, "shrink")}
-      >
-        {content}
-      </span>
-    );
-  }
-  return (
-    <button
-      type="button"
-      data-session-header-model=""
-      data-session-choose-model=""
-      aria-label={`Model: ${label}. Choose model`}
-      title={bits.join(" · ")}
-      onClick={onChoose}
-      className={cn(TITLE_ITEM_CLASS, TITLE_ITEM_INTERACTIVE_CLASS, "shrink text-left")}
-    >
-      {content}
-    </button>
   );
 }
 

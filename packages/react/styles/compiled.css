@@ -11166,6 +11166,11 @@
       --og-component-line-height: var(--og-line-height-composer-wide);
     }
   }
+:where(.og-root).lg\:block,:where(.og-root) .lg\:block {
+    @media (width >= 64rem) {
+      display: block;
+    }
+  }
 :where(.og-root).lg\:flex,:where(.og-root) .lg\:flex {
     @media (width >= 64rem) {
       display: flex;
@@ -11314,11 +11319,6 @@
 :where(.og-root).\@max-\[479px\]\/list\:inline,:where(.og-root) .\@max-\[479px\]\/list\:inline {
     @container list (width < 479px) {
       display: inline;
-    }
-  }
-:where(.og-root).\@max-\[44rem\]\/titlebar\:hidden,:where(.og-root) .\@max-\[44rem\]\/titlebar\:hidden {
-    @container titlebar (width < 44rem) {
-      display: none;
     }
   }
 :where(.og-root).\@max-\[34rem\]\/titlebar\:hidden,:where(.og-root) .\@max-\[34rem\]\/titlebar\:hidden {

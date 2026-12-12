@@ -86,6 +86,8 @@ async function renderHeader(options?: {
   calm?: boolean;
   accessSlot?: ReactNode;
   sandboxSlot?: ReactNode;
+  accountSlot?: ReactNode;
+  billingClass?: "claude_subscription";
 }) {
   const container = document.createElement("div");
   document.body.append(container);
@@ -106,6 +108,8 @@ async function renderHeader(options?: {
           onPin={async () => null}
           accessSlot={options?.accessSlot}
           sandboxSlot={options?.sandboxSlot}
+          accountSlot={options?.accountSlot}
+          billingClass={options?.billingClass}
         />
       </SessionUiFeaturesProvider>
     </AppContext.Provider>
@@ -214,9 +218,12 @@ test("the calm header's Share is a panel of link actions; who can see it sits be
   }
 });
 
-test("the calm header's … holds actions only: no model, machine or access rows", async () => {
+test("the calm header's … holds actions only: no model, account, machine or access rows", async () => {
   const { container, unmount } = await renderHeader({
     calm: true,
+    // A subscription chat: its account control is at the top right, not in "…".
+    billingClass: "claude_subscription",
+    accountSlot: <button type="button" data-testid="account-control" />,
     accessSlot: (
       <button type="button" data-testid="session-access-control">
         Only me
@@ -238,6 +245,11 @@ test("the calm header's … holds actions only: no model, machine or access rows
     // The model, who can see it and the machine are information, not actions.
     expect(menu!.querySelector("[data-session-header-model]")).toBeNull();
     expect(menu!.querySelector("[data-session-menu-access]")).toBeNull();
+    expect(menu!.querySelector("[data-session-menu-account]")).toBeNull();
+    expect(menu!.querySelector("[data-testid='account-control']")).toBeNull();
+    expect(
+      container.querySelector("[data-session-header-account] [data-testid='account-control']"),
+    ).not.toBeNull();
     expect(menu!.querySelector("[data-testid='session-access-control']")).toBeNull();
     expect(menu!.querySelector("[data-testid='session-machine']")).toBeNull();
     expect(menu!.textContent).not.toContain("High");

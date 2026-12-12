@@ -21,9 +21,10 @@ export function sessionVisibilityLabel(visibility: SessionVisibility): string {
 }
 
 /**
- * The quiet items beside a chat's title (who can see it, its agent or model)
- * share one look: an icon and a few muted words, no fill, 24px tall and at
- * least 44px each way to touch. Phones and narrow title bars keep just the icon.
+ * The quiet items beside a chat's title (who can see it, its agent) share one
+ * look: an icon and, for the agent, a few muted words, no fill, 24px tall and
+ * at least 44px each way to touch. Phones and narrow title bars keep just the
+ * icon.
  */
 export const TITLE_ITEM_CLASS =
   "relative inline-flex h-6 min-w-0 shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-xs whitespace-nowrap text-fg-muted transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-w-11 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:inset-x-0";
@@ -34,11 +35,11 @@ export const TITLE_ITEM_LABEL_CLASS =
   "hidden min-w-0 truncate sm:block @max-[34rem]/titlebar:hidden!";
 
 /**
- * Who can see the chat, as a small quiet item beside its title: a lock and
- * "Only me", or people and "Workspace". Phones and narrow title bars (a pane
- * beside another, a small window) show just the icon, still 44px tall to
- * touch. The same face everywhere: the header, a pane's header and the
- * read-only mark while the access control loads.
+ * Who can see the chat, as a small quiet icon beside its title: a lock for
+ * Only me, people for Workspace, at every width and 44px to touch. Whatever
+ * holds it names it ("Only me" / "Workspace") for its tooltip and for
+ * assistive technology. The same face everywhere: the header, a pane's header
+ * and the read-only mark while the access control loads.
  */
 export function SessionVisibilityFace({
   visibility,
@@ -51,7 +52,7 @@ export function SessionVisibilityFace({
   busy?: boolean | undefined;
   /** It opens the access menu: it answers the pointer. */
   interactive?: boolean | undefined;
-  /** A mark after the label, such as a failed change. */
+  /** A mark after the icon, such as a failed change. */
   alert?: ReactNode;
 }) {
   const onlyMe = visibility === "private";
@@ -70,9 +71,6 @@ export function SessionVisibilityFace({
       ) : (
         <UsersIcon className="size-3.5 shrink-0" aria-hidden />
       )}
-      <span className={TITLE_ITEM_LABEL_CLASS}>
-        {busy ? "Updating" : sessionVisibilityLabel(visibility)}
-      </span>
       {alert}
     </span>
   );
@@ -80,13 +78,14 @@ export function SessionVisibilityFace({
 
 /**
  * Who can see the chat, read-only (while the access control loads, or where
- * it can't act): named for assistive technology even when only its icon shows.
+ * it can't act): its icon, named for its tooltip and for assistive technology.
  */
 export function SessionVisibilityMark({ visibility }: { visibility: SessionVisibility }) {
   return (
     <span
       role="img"
       aria-label={`Who can see it: ${sessionVisibilityLabel(visibility)}`}
+      title={sessionVisibilityLabel(visibility)}
       className="inline-flex shrink-0"
     >
       <SessionVisibilityFace visibility={visibility} />
@@ -110,7 +109,7 @@ export function PrivateSessionIndicator() {
           </span>
         </TooltipTrigger>
         <TooltipContent side="bottom" className="max-w-64">
-          {PRIVATE_SESSION_EXPLANATION}
+          Only me. {PRIVATE_SESSION_EXPLANATION}
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
