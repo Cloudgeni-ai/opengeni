@@ -3,6 +3,14 @@
 -- This is discovery only. The capture claim checks the live and stored mode,
 -- all holders and the admission ledger under the lease lock.
 SET LOCAL lock_timeout = '5s';
+-- Separate the physical read from permission to publish. An arrival can
+-- revoke the latter while the original worker is still reading. Old workers
+-- have no marker and their exclusive claims must never yield.
+ALTER TABLE sandbox_leases
+  ADD COLUMN IF NOT EXISTS archive_tar_reader_id uuid,
+  ADD COLUMN IF NOT EXISTS archive_tar_reader_epoch integer,
+  ADD COLUMN IF NOT EXISTS archive_tar_reader_until timestamptz;
+
 DO $idle_modal_tar_interactions$
 BEGIN
   EXECUTE pg_catalog.replace($definition$
@@ -29,6 +37,8 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_idle_checkpoint_candidates(p_li
       AND lease.instance_id IS NOT NULL AND lease.turn_holders = 0 AND lease.refcount > 0
       AND lease.unobservable_command_drain_ids IS NULL
       AND lease.rotation_requested_at IS NULL
+      AND NOT coalesce(lease.archive_tar_reader_epoch = lease.lease_epoch
+        AND lease.archive_tar_reader_until > now(), false)
       AND (lease.reaper_hold_until IS NULL OR lease.reaper_hold_until <= now())
       AND (lease.archive_generation IS NULL OR lease.archive_generation < lease.workspace_generation
         OR lease.untracked_writer_since IS NOT NULL OR EXISTS (

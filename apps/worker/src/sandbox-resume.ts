@@ -115,6 +115,7 @@ export { safeSnapshotError } from "./sandbox-snapshot-diagnostics";
 import { parseWorkspaceArchiveObjectRef } from "@opengeni/contracts";
 import {
   persistWorkspaceArchiveCandidate,
+  startModalTarReader,
   putVersion1TarArchiveOrInline,
 } from "./sandbox-archive-storage";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -1104,20 +1105,35 @@ async function persistWarmWorkspaceSnapshot(
       let archive: VerifiedWorkspaceArchivePayload | undefined;
       let candidate: { id: string } | null = null;
       let publicationAttempted = false;
+      let reader: Awaited<ReturnType<typeof startModalTarReader>> = null;
       try {
+        if (modalTarCapture && !force && captureLiveness === "warm") {
+          reader = await startModalTarReader(
+            db,
+            ids.accountId,
+            ids.workspaceId,
+            claimed.lease,
+            captureId,
+            session,
+            services.objectStorage,
+          );
+        }
         archive = await captureWorkspaceArchiveForStorage(
           session,
           capturedAtMs,
           {
             requestId: claimed.claim.providerRequestId,
             strategy: capturePolicy.strategy,
+            ...(reader ? { modalTarReader: reader.options } : {}),
             signal: captureAbort.signal,
           },
           Boolean(services.objectStorage),
         );
         clearTimeout(captureAbortTimer);
+        if (reader && !(await reader.current())) return false;
         candidate = await registerCandidate(archive);
         const archiveDescriptor = archive.descriptor;
+        const revalidated = archive.kind === "host_spool" ? archive.revalidated : undefined;
         const published = await putVersion1TarArchiveOrInline({
           backend: lease.backend,
           objectStorage: services.objectStorage,
@@ -1130,7 +1146,9 @@ async function persistWarmWorkspaceSnapshot(
         publicationAttempted = true;
         const { wrote } = await persistWorkspaceArchiveCandidate({
           ...(services.objectStorage ? { objectStorage: services.objectStorage } : {}),
-          ...(published.workspaceArchiveRef ? { ref: published.workspaceArchiveRef } : {}),
+          ...(published.workspaceArchiveRef && !revalidated
+            ? { ref: published.workspaceArchiveRef }
+            : {}),
           persist: () =>
             persistWarmSnapshot(db, {
               accountId: ids.accountId,
@@ -1148,6 +1166,7 @@ async function persistWarmWorkspaceSnapshot(
               expectedWorkspaceGeneration: claimed.claim.workspaceGeneration,
               captureId,
               workspaceArchiveMeta: archiveDescriptor,
+              ...(revalidated ? { revalidatedAt: revalidated.at } : {}),
               ...published,
               checkpointArtifactId: candidate?.id ?? null,
               minIntervalMs: force ? 0 : intervalMs,
@@ -1168,6 +1187,7 @@ async function persistWarmWorkspaceSnapshot(
         await disposeWorkspaceArchive(archive).catch(() => {
           console.warn("workspace archive spool cleanup failed");
         });
+        await reader?.finish();
         await releaseWorkspaceArchiveCapture(db, {
           accountId: ids.accountId,
           workspaceId: ids.workspaceId,

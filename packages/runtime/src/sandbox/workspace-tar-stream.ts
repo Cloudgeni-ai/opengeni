@@ -32,6 +32,8 @@ export type WorkspaceTarStreamSession = {
    * session's own tar persistence, awaiting `sink` for every chunk.
    */
   persistWorkspaceTarStream: (sink: (chunk: Uint8Array) => Promise<void>) => Promise<void>;
+  /** Digest the exact tar, including metadata the normalized tree omits. */
+  workspaceTarDigest?: () => Promise<string | null>;
 };
 
 export function workspaceTarStreamSession(session: unknown): WorkspaceTarStreamSession | null {

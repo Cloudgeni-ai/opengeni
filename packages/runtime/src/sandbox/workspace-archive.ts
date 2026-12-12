@@ -13,7 +13,10 @@ import {
   type WorkspaceArchiveDescriptor,
   type WorkspaceTreeFingerprint,
 } from "@opengeni/contracts";
-import { withSandboxProviderCapture } from "./provider-operation-gate";
+import {
+  withSandboxProviderCapture,
+  withSandboxProviderOperation,
+} from "./provider-operation-gate";
 import {
   escapeWorkspaceGlobPattern,
   workspaceTarExcludeArgs,
@@ -72,6 +75,18 @@ export async function captureWorkspaceArchiveForStorage(
   const root = hostBackedWorkspaceRoot(target);
   const stream = objectStorageAvailable && !root ? workspaceTarStreamSession(session) : null;
   if (stream) {
+    // Read-only streaming tar never pauses or replaces the box. Its worker
+    // registered a revocable publication claim before entering here. A real
+    // arrival can now invalidate it; don't still block that caller locally.
+    if (
+      options.modalTarReader &&
+      target.state?.workspacePersistence === "tar" &&
+      !options.omitPaths?.length
+    ) {
+      return await withSandboxProviderOperation(session, async () =>
+        captureStreamedOrVerifiedWorkspaceArchive(session, stream, capturedAtMs, options),
+      );
+    }
     return await withSandboxProviderCapture(
       session,
       async () =>
@@ -330,6 +345,10 @@ type SdkLocalArchiveFile = { path: string; content: Uint8Array };
  */
 export type WorkspaceArchiveCaptureOptions = {
   requestId: string;
+  modalTarReader?: {
+    previous?: TarWorkspaceArchiveDescriptor;
+    reopen: () => Promise<VerifiedHostWorkspaceArchive | null>;
+  };
   strategy?: "configured" | "portable_tar";
   /**
    * Hard provider-side timeout for this capture, where the provider has one
@@ -1605,7 +1624,19 @@ async function captureStreamedOrVerifiedWorkspaceArchive(
   }
   await target.assertWorkspaceCaptureAuthority?.();
   const before = await fingerprintSandboxWorkspace(target);
-  const spool = await captureWorkspaceTarStreamToSpool(stream);
+  const reader = options?.modalTarReader;
+  let reused: VerifiedHostWorkspaceArchive | null = null;
+  if (
+    reader?.previous &&
+    stream.workspaceTarDigest &&
+    fingerprintsEqual(before, reader.previous.workspace) &&
+    (await stream.workspaceTarDigest().catch(() => null)) === reader.previous.archiveSha256
+  ) {
+    // Even after a byte-for-byte source match, check the stored bytes. A
+    // missing or corrupt object needs a new upload with a fresh key.
+    reused = await reader.reopen();
+  }
+  const spool = reused?.spool ?? (await captureWorkspaceTarStreamToSpool(stream));
   try {
     if (spool.byteSize === 0) {
       throw new WorkspaceArchiveIntegrityError(
@@ -1622,6 +1653,7 @@ async function captureStreamedOrVerifiedWorkspaceArchive(
         { retryable: true },
       );
     }
+    if (reused) return reused;
     return {
       kind: "host_spool",
       spool,

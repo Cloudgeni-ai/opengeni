@@ -5206,6 +5206,20 @@ The ordinary fingerprint checks reject detected changes during the read, but
 a stable partial download can still be saved. This is a recovery point only:
 publish one generation behind, keep the untracked writer stamp and retry at
 the normal interval. Never use this exception to drain or terminate a box.
+
+Object-backed Modal tar streams register a physical reader on the exact lease
+epoch, separately from the claim that authorizes publication. The worker renews
+it every 15 seconds through upload and publication. A timed-out wait is not a
+dead reader: another worker must not start a duplicate transfer. If the worker
+dies, the marker expires after 60 seconds without renewal and the existing
+takeover checks apply. Renewals stop at the hard capture bound.
+
+A request willing to wait can instead revoke an ordinary, unpublished read
+under the admission lock. This also lets a resumable idle drain re-arm. The
+old reader may finish, but cannot publish over that work or stop the box.
+Probes, native snapshots, reduced saves, scheduled rotations, group teardown
+and already published drains keep their existing fences.
+
 Every other holder (direct request, sibling turn, any other process), every
 in-flight request (including a command's own stdin write) still blocks. A
 supervised command allows only this warm concurrent capture: migration 0685
