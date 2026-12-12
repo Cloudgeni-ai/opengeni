@@ -200,17 +200,26 @@ test("a link that waited too long for a sign-in is dropped", () => {
 
 test("a tap that switches to an account whose saved sign-in expired opens after signing back in", () => {
   // B in use; the tap for A switches to it.
-  expect(settleSwitchedTap("a", "b", "ready", true)).toBe("wait");
-  // A is in, but the server hasn't accepted its saved sign-in yet.
-  expect(settleSwitchedTap("a", "a", "loading", false)).toBe("wait");
-  expect(settleSwitchedTap("a", "a", "ready", false)).toBe("wait");
-  // The check answers 401: A is signed out, so the tap waits for A's sign-in.
-  expect(settleSwitchedTap("a", "a", "signedOut", false)).toBe("signIn");
-  const forA = { path: "/session/s1", turnedAway: true, subjectId: "sa", at: 0 };
-  expect(settleRequested(forA, settlingStatus("ready", false), A, 1).open).toBeNull();
-  expect(settleRequested(forA, settlingStatus("ready", true), A, 2).open).toBe("/session/s1");
-  // A's saved sign-in is accepted: it opens right away.
-  expect(settleSwitchedTap("a", "a", "ready", true)).toBe("open");
+  expect(settleSwitchedTap("a", "b", "ready", 0, 1)).toBe("wait");
+  expect(settleSwitchedTap("a", "a", "loading", 0, 1)).toBe("wait");
+  // A is in: the chat opens at once (even offline), noted for A.
+  expect(settleSwitchedTap("a", "a", "ready", 0, 1)).toBe("open");
+  const noted = { path: "/session/s1", turnedAway: false, subjectId: "sa", at: 1 };
+  // A's saved sign-in turns out expired: its check answers 401, A is signed out.
+  let step = settleRequested(noted, settlingStatus("ready", false), A, 2);
+  expect(step.requested).toBe(noted);
+  step = settleRequested(step.requested, "signedOut", A, 3);
+  expect(step.requested?.turnedAway).toBe(true);
+  // Signing back into A opens the chat; nothing opens before that check passes.
+  expect(settleRequested(step.requested, settlingStatus("ready", false), A, 4).open).toBeNull();
+  expect(settleRequested(step.requested, settlingStatus("ready", true), A, 5).open).toBe(
+    "/session/s1",
+  );
+  // A switch that lands signed out waits for A's sign-in.
+  expect(settleSwitchedTap("a", "a", "signedOut", 0, 1)).toBe("signIn");
+  // A tap whose switch never landed is dropped once it is stale.
+  expect(settleSwitchedTap("a", "c", "ready", 0, REQUEST_WAITS_MS + 1)).toBe("drop");
+  expect(settleSwitchedTap("a", "a", "ready", 0, REQUEST_WAITS_MS + 1)).toBe("drop");
 });
 
 test("the newest noted link is the one opened; links that need no account are not noted", () => {

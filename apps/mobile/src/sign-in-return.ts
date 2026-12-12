@@ -169,20 +169,23 @@ export function notificationAccount(
 let requested: Requested | null = null;
 
 /**
- * A tapped notification waiting for its account to switch in: it opens once
- * the server accepts that account's sign-in. If the saved one had expired the
- * account turns signed out, and the tap is handed to the sign-in replay so it
- * opens after signing back in.
+ * A tapped notification waiting for its account to switch in. It opens once
+ * that account is in, as a tap for the account in use does (noted, so a saved
+ * sign-in that turns out expired opens it again after signing back in). One
+ * that lands signed out waits for its sign-in; one that waited too long is
+ * dropped.
  */
 export function settleSwitchedTap(
   targetAccountId: string,
   activeId: string | null,
   status: AccountStatus,
-  accessChecked: boolean,
-): "wait" | "open" | "signIn" {
+  at: number,
+  now: number,
+): "wait" | "open" | "signIn" | "drop" {
+  if (now - at > REQUEST_WAITS_MS) return "drop";
   if (activeId !== targetAccountId) return "wait";
   if (status === "signedOut") return "signIn";
-  return status === "ready" && accessChecked ? "open" : "wait";
+  return status === "ready" ? "open" : "wait";
 }
 const listeners = new Set<() => void>();
 

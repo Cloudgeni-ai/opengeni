@@ -722,7 +722,7 @@ export function pushPresentation(
 const handledResponses = new Set<string>();
 let launchResponseHandled = false;
 /** A tapped notification waiting for its account to finish switching in. */
-let pendingOpen: { accountId: string; data: PushData } | null = null;
+let pendingOpen: { accountId: string; data: PushData; at: number } | null = null;
 
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
@@ -755,16 +755,8 @@ Notifications.setNotificationHandler({
  * device's token for the active account when notifications are on.
  */
 export function NotificationRouting() {
-  const {
-    accounts,
-    account,
-    status,
-    accessChecked,
-    switchAccount,
-    chooseAccount,
-    setWorkspaceId,
-    client,
-  } = useAccount();
+  const { accounts, account, status, switchAccount, chooseAccount, setWorkspaceId, client } =
+    useAccount();
   const pathname = usePathname();
   const openSessionId = pathname.startsWith("/session/")
     ? pathname.slice("/session/".length)
@@ -790,10 +782,12 @@ export function NotificationRouting() {
         if (data.url && /^https:\/\//iu.test(data.url)) void Linking.openURL(data.url);
         return;
       }
+      // A newer tap replaces one still waiting for its account.
+      pendingOpen = null;
       const subjectId = data.subjectId ?? null;
       const where = notificationAccount(subjectId, accounts, account?.id ?? null);
       if (where.kind === "switch") {
-        pendingOpen = { accountId: where.id, data };
+        pendingOpen = { accountId: where.id, data, at: Date.now() };
         switchAccount(where.id);
         return;
       }
@@ -820,23 +814,32 @@ export function NotificationRouting() {
     [account, accounts, chooseAccount, setWorkspaceId, switchAccount],
   );
 
-  // After an account switch for a tapped notification, finish opening it once
-  // that account's sign-in is accepted; one that had expired opens after
-  // signing back in.
+  // After an account switch for a tapped notification, finish opening it.
+  // Noted, so a saved sign-in that turns out expired opens it after signing
+  // back in.
   useEffect(() => {
     const target = pendingOpen;
     if (!target) return;
-    const next = settleSwitchedTap(target.accountId, account?.id ?? null, status, accessChecked);
+    const next = settleSwitchedTap(
+      target.accountId,
+      account?.id ?? null,
+      status,
+      target.at,
+      Date.now(),
+    );
     if (next === "wait") return;
     pendingOpen = null;
+    if (next === "drop") return;
     const data = target.data;
+    const subjectId = data.subjectId ?? null;
     if (next === "signIn") {
-      noteRequestedLink(sessionPath(data), { subjectId: data.subjectId ?? null, turnedAway: true });
+      noteRequestedLink(sessionPath(data), { subjectId, turnedAway: true });
       return;
     }
+    noteRequestedLink(sessionPath(data), { subjectId });
     if (data.workspaceId) setWorkspaceId(data.workspaceId);
     router.push(sessionPath(data));
-  }, [account?.id, accessChecked, setWorkspaceId, status]);
+  }, [account?.id, setWorkspaceId, status]);
 
   // Each tapped notification opens once (a new subscription can replay the
   // last response), reading the latest account state through a ref.
