@@ -41,6 +41,7 @@ import {
   applyCapabilityEnablement,
   createCatalogItem,
   discoverMcpRegistryCapabilities,
+  ScheduledTaskSyncError,
   settingsWithCodexAppsMcpServer,
   settingsWithMcpCapabilityServers,
   validateMcpCapabilityConnection,
@@ -1175,6 +1176,64 @@ describe("API helpers", () => {
       },
     });
     expect(JSON.stringify(body)).not.toContain("PRIVATE-UPSTREAM");
+  });
+
+  test("a scheduled task whose schedule was not registered answers a clear error saying whether it was saved", async () => {
+    const app = createApp({
+      settings: testSettings(),
+      db: {} as never,
+      bus: {} as never,
+      workflowClient: {} as never,
+      managedAuth: null,
+    });
+    const cause = new Error("PRIVATE-TEMPORAL namespace schedule limit");
+    const failures = {
+      refused: new ScheduledTaskSyncError(cause, true, "scheduler_refused"),
+      unavailable: new ScheduledTaskSyncError(cause, true, "scheduler_unavailable"),
+      rejected: new ScheduledTaskSyncError(cause, true, "scheduler_error"),
+      unsettled: new ScheduledTaskSyncError(cause, false, "scheduler_error"),
+    };
+    for (const [name, failure] of Object.entries(failures))
+      app.post(`/v1/test/schedule-${name}`, () => {
+        throw failure;
+      });
+    const answer = async (name: string) => {
+      const response = await app.request(`http://localhost/v1/test/schedule-${name}`, {
+        method: "POST",
+      });
+      const body = (await response.json()) as { error: Record<string, unknown> };
+      expect(JSON.stringify(body)).not.toContain("PRIVATE-TEMPORAL");
+      return { status: response.status, ...body.error };
+    };
+
+    // A limit refusal: nothing saved, retry later.
+    expect(await answer("refused")).toMatchObject({
+      status: 503,
+      code: "upstream_unavailable",
+      message:
+        "The scheduler can't take this schedule right now, so the change was not saved. Try again later.",
+      retryable: true,
+      details: { code: "scheduled_task_scheduler_refused" },
+    });
+    expect(await answer("unavailable")).toMatchObject({
+      status: 503,
+      code: "upstream_unavailable",
+      details: { code: "scheduled_task_scheduler_unavailable" },
+    });
+    // Any other scheduler error keeps its 500, now saying the change was not saved.
+    expect(await answer("rejected")).toMatchObject({
+      status: 500,
+      code: "internal_error",
+      message: "The schedule could not be registered, so the change was not saved.",
+      details: { code: "scheduled_task_scheduler_error" },
+    });
+    // Not undone: the outcome is unknown and the caller checks before retrying.
+    expect(await answer("unsettled")).toMatchObject({
+      status: 500,
+      outcomeUnknown: true,
+      message:
+        "The schedule could not be registered, and the change may still be saved. Check the scheduled task before retrying.",
+    });
   });
 
   test("suppresses unhandled internal error messages and bounds invalid correlation ids", async () => {

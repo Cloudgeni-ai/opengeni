@@ -368,6 +368,13 @@ tasks across tenants without a SECURITY DEFINER routine.
 - **Sync** (API). Same shape and advisory lock as the Temporal synchronizer:
   process what is due under the old schedule, then apply the update, as a
   Temporal Schedule update does. Deleting a task removes its rows.
+  A new task's registration commits with the task row (the schedule
+  outbox), so a create that stops before its sync still gets its row from
+  the lifecycle pump; the sweep alone would not find a task with neither a
+  row nor a Temporal Schedule. A pending handover or an unreachable Temporal
+  keeps the saved write for reconciliation; Temporal's `RESOURCE_EXHAUSTED`
+  undoes it and fails the request
+  ([scheduled-task-access.md](scheduled-task-access.md)).
 - **Handover.** The API moves each task between a Temporal Schedule and its
   row, from its sync and from a 30 s sweep, every step its own transaction
   under the task's schedule writer lock, recorded in the row and safe to

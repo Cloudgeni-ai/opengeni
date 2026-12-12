@@ -224,6 +224,7 @@ import {
   missingPermissionHttpError,
   sessionMissingHttpError,
   scheduledTaskTargetAccessHttpError,
+  scheduledTaskSyncHttpError,
   sessionUsageLimitHttpError,
   workspaceControlBusyHttpError,
 } from "./http/api-error";
@@ -3266,6 +3267,7 @@ export function createAppComposition(
             workspaceControlBusyHttpError(rawError) ??
             regionRestrictedHttpError(rawError) ??
             scheduledTaskTargetAccessHttpError(rawError) ??
+            scheduledTaskSyncHttpError(rawError) ??
             agentConfigHttpError(rawError) ??
             modelUnavailableHttpError(rawError) ??
             modelPolicyRefusedHttpError(rawError) ??

@@ -45,7 +45,7 @@ import type { OrchestratorJobs } from "@opengeni/orchestrator/jobs";
 import type { ScheduleClient } from "@temporalio/client";
 import type { ScheduledTaskSynchronizer } from "@opengeni/orchestrator/schedules";
 import { scheduledTaskRemovalOf } from "../temporal-schedule-cleanup";
-import { isTemporalUnavailableError } from "../temporal-schedule-sync";
+import { temporalScheduleWriteFailure } from "../temporal-schedule-sync";
 import { createApiNonSessionWorkflowStarts, type ApiWorkflowStarter } from "./workflow-starts";
 
 /**
@@ -574,6 +574,21 @@ function workspaceRoutedStarter(
   };
 }
 
+/**
+ * How a failed orchestrated schedule write reaches the scheduled-task
+ * lifecycle: a pending handover or an unreachable Temporal keeps the saved
+ * write and reconciles it; a Temporal limit refusal undoes it and tells the
+ * caller; anything else is reported as it is.
+ */
+export function orchestratedScheduleWriteFailure(
+  error: unknown,
+  handoverPending: abstract new (...args: never[]) => Error,
+): unknown {
+  return error instanceof handoverPending
+    ? new ScheduledTaskScheduleUnavailableError(error)
+    : temporalScheduleWriteFailure(error);
+}
+
 /** The orchestrated schedule synchronizer and the handover sweep, loaded only with the Postgres engine. */
 async function openOrchestratedSchedules(input: {
   engines: OrchestratorEngines;
@@ -597,10 +612,7 @@ async function openOrchestratedSchedules(input: {
     primaryFor: input.routing.primaryFor,
     ...(input.logger ? { logger: input.logger } : {}),
     schedulerError: (error) =>
-      error instanceof schedules.ScheduledTaskHandoverPendingError ||
-      isTemporalUnavailableError(error)
-        ? new ScheduledTaskScheduleUnavailableError(error)
-        : error,
+      orchestratedScheduleWriteFailure(error, schedules.ScheduledTaskHandoverPendingError),
   });
   const sweep =
     input.sweepIntervalMs === 0
