@@ -68,6 +68,12 @@ export type ModelPolicyPickerProps = {
   /** Catalog-backed rows with availability and billing-class truth. */
   rows?: PickerModelRow[] | undefined;
   model: string;
+  /**
+   * Models the list keeps beside `model` while it shows only the newest
+   * versions: the saved value when `model` is an unsaved draft. The value the
+   * picker started with (per `sessionKey`) is always kept too.
+   */
+  keepVisible?: readonly string[] | undefined;
   effort: ReasoningEffort;
   latencyMode: LatencyMode;
   disabled?: boolean | undefined;
@@ -398,6 +404,24 @@ export function useModelPolicyPickerState(props: ModelPolicyPickerProps) {
   return { open, setOpen, rows: effectiveRows(t, props) };
 }
 
+/**
+ * @internal The models a newest-only list keeps beside the current choice:
+ * `keepVisible`, and the value the picker started with (per `sessionKey`), so
+ * a choice the person moves away from before saving stays in the list.
+ */
+export function useKeptPickerModels(
+  props: Pick<ModelPolicyPickerProps, "model" | "keepVisible" | "sessionKey">,
+): readonly string[] {
+  const [startedWith, setStartedWith] = useState({ key: props.sessionKey, model: props.model });
+  if (startedWith.key !== props.sessionKey) {
+    setStartedWith({ key: props.sessionKey, model: props.model });
+  }
+  return useMemo(
+    () => [...(props.keepVisible ?? []), startedWith.model],
+    [props.keepVisible, startedWith.model],
+  );
+}
+
 export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
   const t = useOpenGeniText();
   const contentId = useId();
@@ -409,6 +433,7 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
   );
   const { open, setOpen, rows } = useModelPolicyPickerState(props);
   const selected = findPickerRow(rows, props.model);
+  const keepVisible = useKeptPickerModels(props);
   const needsModel =
     !rows.some((row) => row.selectable) && (rows.length > 0 || Boolean(props.connectModelsHref));
   const inheriting = props.inheritOption?.selected === true;
@@ -478,6 +503,7 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
           <Suspense fallback={null}>
             <LazyModelPolicyPickerMenu
               {...props}
+              keepVisible={keepVisible}
               anchor={trigger.currentRef}
               contentId={contentId}
               portalStyle={portalStyle}
@@ -582,6 +608,7 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
         <Suspense fallback={null}>
           <LazyModelPolicyPickerMenu
             {...props}
+            keepVisible={keepVisible}
             anchor={trigger.currentRef}
             contentId={contentId}
             portalStyle={portalStyle}

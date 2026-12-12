@@ -41,7 +41,7 @@ export function NewestModelVersionsRow({ workspaceId }: { workspaceId: string })
         <Switch
           aria-label={NEWEST_MODEL_VERSIONS_LABEL}
           checked={checked}
-          disabled={saving !== null || catalog.loading}
+          disabled={saving !== null || catalog.loading || catalog.error !== null}
           onCheckedChange={(next) => void change(next)}
         />
       }

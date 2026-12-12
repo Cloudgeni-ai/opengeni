@@ -109,6 +109,11 @@ export type ModelPickerInput<TIcon = unknown> = {
   rows?: PickerModelRow[] | undefined;
   hasImageAttachments?: boolean | undefined;
   model: string;
+  /**
+   * Models the list keeps beside `model` while it shows only the newest
+   * versions: the saved value when `model` is an unsaved draft.
+   */
+  keepVisible?: readonly string[] | undefined;
   effort: ReasoningEffort;
   latencyMode: LatencyMode;
   codexOnly?: boolean | undefined;
@@ -281,7 +286,7 @@ export function modelPickerMenuView<TIcon>(
   const selected = findPickerRow(rows, props.model);
   // Older versions a newer selectable version replaces stay out of the list
   // (only rows marked for it), never the current choice.
-  const listed = newestVersionRows(rows, props.model);
+  const listed = newestVersionRows(rows, props.model, props.keepVisible);
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const filtered = listed.filter((row) => {
     const description = groupPresentationFor(props, row.billingClass)?.description;

@@ -516,19 +516,22 @@ function newerVersionsById(models: readonly WorkspaceModelCatalogModel[]): Map<s
 /**
  * The rows a picker lists while the person sees only the newest version of
  * each model: a row is left out when a newer version of it can be chosen
- * right now (its row is selectable). The current choice always stays, and a
+ * right now (its row is selectable). The current choice and `keep` (such as
+ * the saved value while the choice is an unsaved draft) always stay, and a
  * model whose newer versions can't be chosen stays too. Presentation only:
  * defaults, policy and what can run are unchanged.
  */
 export function newestVersionRows<TCatalog extends ClientModel>(
   rows: readonly PickerModelRow<TCatalog>[],
   currentModelId: string | undefined,
+  keep: readonly string[] = [],
 ): PickerModelRow<TCatalog>[] {
   if (!rows.some((row) => row.newerVersions?.length)) return [...rows];
   const selectable = new Set(rows.filter((row) => row.selectable).map((row) => row.id));
   return rows.filter(
     (row) =>
       row.id === currentModelId ||
+      keep.includes(row.id) ||
       !row.newerVersions?.some((id) => id !== row.id && selectable.has(id)),
   );
 }

@@ -21,7 +21,11 @@ mock.module("@opengeni/react/app/app-context", () => ({
   useAppContext: () => ({ client }),
 }));
 mock.module("@opengeni/react/app/lib/use-workspace-model-catalog", () => ({
-  useWorkspaceModelCatalog: () => ({ newestModelVersionsOnly: effective, loading: false }),
+  useWorkspaceModelCatalog: () => ({
+    newestModelVersionsOnly: effective,
+    loading: false,
+    error: null,
+  }),
 }));
 mock.module("@opengeni/react/app/lib/shared-query", () => ({
   invalidateSharedQueries: async (_client: unknown, keys: string[]) => {
