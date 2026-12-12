@@ -9062,13 +9062,27 @@ mod tests {
             None
         }
 
-        /// A free localhost TCP port (bind `:0`, read it back).
+        /// A free localhost TCP port (bind `:0`, read it back), never one
+        /// this test process was already given. The port is released before
+        /// its test binds it, and the kernel picks `:0` ports at random, so
+        /// two tests running in parallel could otherwise get the same port:
+        /// the second `nats-server` cannot bind it and exits silently, and
+        /// that test's clients reach the other test's server, which goes
+        /// away when that test ends.
         pub fn free_local_port() -> u16 {
-            std::net::TcpListener::bind("127.0.0.1:0")
-                .expect("bind ephemeral port")
-                .local_addr()
-                .expect("local addr")
-                .port()
+            static GIVEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+            let mut given = GIVEN.lock().expect("given ports");
+            loop {
+                let port = std::net::TcpListener::bind("127.0.0.1:0")
+                    .expect("bind ephemeral port")
+                    .local_addr()
+                    .expect("local addr")
+                    .port();
+                if !given.contains(&port) {
+                    given.push(port);
+                    return port;
+                }
+            }
         }
 
         /// A listener that passes the connections it is allowed through to a

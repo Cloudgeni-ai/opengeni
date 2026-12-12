@@ -10,8 +10,12 @@ import { readWindowsSeat } from "./cua/windows-seat";
 import { UnsettledCleanupError } from "./cleanup-error";
 import type { LinuxDesktopSessionFinder } from "./linux-desktop-session";
 import { HELPER_LEASE_TTL_MS, holdProcessLease, startProcessGuard } from "./process-lease";
+import { waitForX11Compositor } from "./x11-compositor";
 
 const START_TIMEOUT_MS = 10_000;
+/** xfwm4 probes the (software) GL renderer before it claims compositing: a
+ * few hundred ms on an idle host, several seconds on a busy small one. */
+const COMPOSITOR_START_TIMEOUT_MS = 30_000;
 const STOP_TIMEOUT_MS = 3_000;
 const MAX_START_LINE_BYTES = 4_096;
 const processStartupErrors = new WeakMap<ChildProcess, Error>();
@@ -226,6 +230,27 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
         // manager/client race can steal focus after the linked browser opens,
         // making an acknowledged native keyboard action hit the wrong window.
         await assertStillRunning(windowManager, "virtual window manager");
+        if (this.compositing) {
+          // Its compositor comes up later than the manager itself. A seat
+          // handed out before then maps its windows and starts CUA's overlay
+          // uncomposited, so wait until the compositor owns the display.
+          const composited = await waitForX11Compositor(
+            displayNumber,
+            COMPOSITOR_START_TIMEOUT_MS,
+            () => {
+              const startupError = processStartupErrors.get(windowManager);
+              if (startupError) throw startupError;
+              if (windowManager.exitCode !== null || windowManager.signalCode !== null) {
+                throw new Error("virtual window manager exited during startup");
+              }
+            },
+          );
+          if (!composited) {
+            console.error(
+              `virtual display ${displayId} has no compositing manager; its windows are captured uncomposited`,
+            );
+          }
+        }
       }
 
       // A freshly-created isolated seat must be visibly and immediately useful.
