@@ -214,15 +214,7 @@ export async function handlePersonalGitHubGatewayPassRenewal(
   } catch (error) {
     return authorityError(error);
   }
-  const renewed = services.sealRenewedPass(claims);
-  return new Response(JSON.stringify(renewed), {
-    status: 200,
-    headers: {
-      "cache-control": "no-store",
-      "content-type": "application/json; charset=utf-8",
-      "x-content-type-options": "nosniff",
-    },
-  });
+  return gatewayJson(200, services.sealRenewedPass(claims));
 }
 
 /** `claims` with a new gh proxy nonce, issued now for the full pass lifetime. */
@@ -247,18 +239,20 @@ function gatewayError(
   message: string,
   extra: Record<string, string> = {},
 ): Response {
-  return new Response(
-    JSON.stringify({ message, documentation_url: "https://docs.github.com/rest" }),
-    {
-      status,
-      headers: {
-        "cache-control": "no-store",
-        "content-type": "application/json; charset=utf-8",
-        "x-content-type-options": "nosniff",
-        ...extra,
-      },
+  return gatewayJson(status, { message, documentation_url: "https://docs.github.com/rest" }, extra);
+}
+
+/** A JSON answer the gateway builds itself, never cached or sniffed. */
+function gatewayJson(status: number, body: unknown, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "cache-control": "no-store",
+      "content-type": "application/json; charset=utf-8",
+      "x-content-type-options": "nosniff",
+      ...extra,
     },
-  );
+  });
 }
 
 class GatewayRepositoryDeniedError extends BrokerForbiddenError {}
