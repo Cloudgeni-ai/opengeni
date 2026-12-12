@@ -5353,7 +5353,9 @@ mod tests {
         let mut replies = observer.subscribe("progress.out").await.unwrap();
         let mut events = observer.subscribe(link.events_subject()).await.unwrap();
         observer.flush().await.unwrap();
-        first_generation.flush().await.unwrap();
+        // The request below comes from another connection: make sure the
+        // server already routes `progress.in` to this one.
+        it::subscriptions_applied(&first_generation).await;
         *link.control.write().unwrap() = Some(first_generation.clone());
 
         // Routed work keeps the update waiting for idle.
@@ -9062,27 +9064,13 @@ mod tests {
             None
         }
 
-        /// A free localhost TCP port (bind `:0`, read it back), never one
-        /// this test process was already given. The port is released before
-        /// its test binds it, and the kernel picks `:0` ports at random, so
-        /// two tests running in parallel could otherwise get the same port:
-        /// the second `nats-server` cannot bind it and exits silently, and
-        /// that test's clients reach the other test's server, which goes
-        /// away when that test ends.
+        /// A free localhost TCP port (bind `:0`, read it back).
         pub fn free_local_port() -> u16 {
-            static GIVEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-            let mut given = GIVEN.lock().expect("given ports");
-            loop {
-                let port = std::net::TcpListener::bind("127.0.0.1:0")
-                    .expect("bind ephemeral port")
-                    .local_addr()
-                    .expect("local addr")
-                    .port();
-                if !given.contains(&port) {
-                    given.push(port);
-                    return port;
-                }
-            }
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .expect("bind ephemeral port")
+                .local_addr()
+                .expect("local addr")
+                .port()
         }
 
         /// A listener that passes the connections it is allowed through to a
@@ -9237,6 +9225,28 @@ mod tests {
                     Err(e) => panic!("could not connect to test nats-server: {e}"),
                 }
             }
+        }
+
+        /// Returns once the server applies every subscription `client` made
+        /// before this call. `flush` only writes them to the socket, and the
+        /// server reads each connection on its own, so a message another
+        /// connection publishes right after `flush` can be routed first and
+        /// dropped. The server handles one connection's operations in order:
+        /// the echo of a message `client` sends itself comes after them.
+        pub async fn subscriptions_applied(client: &async_nats::Client) {
+            let subject = client.new_inbox();
+            let mut echo = client
+                .subscribe(subject.clone())
+                .await
+                .expect("echo subscription");
+            client
+                .publish(subject, "".into())
+                .await
+                .expect("echo publish");
+            tokio::time::timeout(Duration::from_secs(5), echo.next())
+                .await
+                .expect("server echo in time")
+                .expect("echo subscription open");
         }
 
         /// The next `Hello` on a hello subject, within ten seconds.
