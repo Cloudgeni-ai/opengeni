@@ -11,6 +11,7 @@ export * from "./account-denial";
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
 import { insertSessionTurn, SessionTurnAuthorityCopyError } from "./session-turn-creation";
+import { withoutRepeatedTurnFinalAnswersTx } from "./session-turn-final-answer";
 import {
   recoverProviderClockAfterDependencyWait,
   PROVIDER_RECOVERY_SUSPENDED_AT,
@@ -96984,13 +96985,20 @@ export async function applySessionTurnSettlement(
         failedPayload !== undefined
           ? turnFailureRecoveryHint(failedPayload, { sessionFailed })
           : null;
+      // A settlement that repeats the answer the stream already completed (or a
+      // retried settlement after a lost commit acknowledgement) writes it once.
+      const answeredInputEvents = await withoutRepeatedTurnFinalAnswersTx(
+        tx,
+        { workspaceId, sessionId: input.sessionId, turnId: input.turnId },
+        inputEvents,
+      );
       const stampedInputEvents = recoveryHint
-        ? inputEvents.map((event) =>
+        ? answeredInputEvents.map((event) =>
             event.type === "turn.failed" && event.payload && typeof event.payload === "object"
               ? { ...event, payload: { ...(event.payload as object), recoveryHint } }
               : event,
           )
-        : inputEvents;
+        : answeredInputEvents;
       // A failure pause applies only while the goal still points at this turn
       // as its latest continuation. Resuming, setting the goal again or
       // clearing it mid-turn resets that pointer, so a stale failure never
@@ -104655,6 +104663,28 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                   canonicalStartupMilestones: [],
                 };
               }
+              // A turn's answer is written once: a write retried after its
+              // commit acknowledgement was lost (a database restart) or a
+              // recovered attempt's repeat of the committed answer is dropped
+              // here, under the session lock every timeline append takes.
+              const appendInputs = fence.allowed
+                ? await withoutRepeatedTurnFinalAnswersTx(
+                    tx as unknown as Database,
+                    { workspaceId, sessionId, turnId },
+                    inputs,
+                  )
+                : inputs;
+              if (appendInputs.length === 0) {
+                if (mutate && typeof mutate !== "function") {
+                  await mutate.project?.(tx, fence, []);
+                }
+                return {
+                  events: [],
+                  accepted: true,
+                  mutationApplied: true,
+                  canonicalStartupMilestones: [],
+                };
+              }
               let sequence = session.lastSequence;
               const now = new Date();
               const usageSourceKey = (input: AppendEventInput): string | null => {
@@ -104670,7 +104700,9 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
               };
               const incomingUsageKeys = [
                 ...new Set(
-                  inputs.map(usageSourceKey).filter((value): value is string => value !== null),
+                  appendInputs
+                    .map(usageSourceKey)
+                    .filter((value): value is string => value !== null),
                 ),
               ];
               const existingUsageRows = await runSessionEventAppendPhase(
@@ -104708,7 +104740,7 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                   canonicalUsageIds.set(value, row.id);
                 }
               }
-              const values = inputs.map((input) => {
+              const values = appendInputs.map((input) => {
                 const id = timeOrderedUuid();
                 if (!fence.allowed) {
                   return {
@@ -107171,6 +107203,7 @@ export * from "./feedback";
 export * from "./console";
 export * from "./console-roles";
 export * from "./session-final-reply";
+export * from "./session-turn-final-answer";
 export * from "./knowledge-entries";
 
 export * from "./knowledge-indexing";

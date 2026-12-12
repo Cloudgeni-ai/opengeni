@@ -111,12 +111,11 @@ and the session's turns, attempts, events, orchestrator row and dispatches.
 
 Known behaviours are reported under `knownFindings` without failing the run
 (`--strict` fails on them). See `RESULTS.md` for each.
+A message answered twice is always a violation: `rerun_after_committed_reply`
+when a recovered attempt ran the model again after the turn's reply was
+committed (the recovered attempt settles the turn with the committed answer
+instead), `reply_committed_twice` otherwise.
 
-- `rerun_after_committed_reply`: a turn whose attempt committed its reply
-  and was then interrupted before the turn settled (a pause, a lost lease,
-  a worker death) is run again by its next attempt, so the model runs twice
-  and the session shows two replies. Fencing holds (each reply belongs to
-  the attempt that was current when it was written).
 - `wait_timeout_after_failed_wait`: a turn's `wait_for_input` call armed
   the session's wait, but the model saw the call fail (an interrupted
   attempt's "side-effect outcome is unknown", or a failed write whose

@@ -5148,6 +5148,26 @@ settling activity completed last is the reply; an activity that resumed the
 turn after an approval, a human-input answer or a recovery and completed none
 reads the turn's newest current durable `agent.message.completed` instead.
 
+A turn answers once, however its attempts end. An attempt commits its answer
+(the assistant message in conversation history and the shown
+`agent.message.completed`) before it settles the turn, so a Pause, a lost
+lease, a worker death or a database restart in between leaves a recovering
+turn that has already answered. Its next attempt checks this at claim
+(`readCommittedTurnFinalAnswer`): when the turn's newest history item is a
+non-empty assistant message and the same text is the turn's newest current
+message, the attempt settles the turn `completed` with that text as `output`
+and does not call the model. A turn whose answer did not commit, whose
+conversation went on after it (a tool call, a steer), a compaction turn and an
+approval or human-input resume run as before. Every final-answer write is also
+deduplicated under the session lock that timeline appends take
+(`withoutRepeatedTurnFinalAnswersTx`, in turn-attempt appends and settlement):
+an `agent.message.completed` that is not commentary and repeats the text of the
+turn's newest current message, itself a final answer with no `user.message`
+after it, is dropped, so a write retried after its commit acknowledgement was
+lost or a settlement copy of a streamed answer is not shown twice. A worker
+without this check behaves as before, so old and new workers can run side by
+side.
+
 `wait_for_input` also takes an optional `reply` argument: the agent's complete
 message for the person, exactly as written. Text a model writes just before a
 tool call is not always delivered verbatim (Claude Opus 5.5 and Sonnet 5.5

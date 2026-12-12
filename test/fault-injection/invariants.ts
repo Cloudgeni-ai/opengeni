@@ -286,12 +286,14 @@ export class InvariantChecker {
   }
 
   /**
-   * Two committed replies for one message. A reply committed by an attempt
-   * that was then interrupted before the turn settled (pause, lease loss,
-   * worker death), followed by a newer attempt's reply, is a turn that re-ran
-   * from its committed history: fencing held (each reply belongs to the
-   * attempt that was current when it was written), but the model ran twice.
-   * That is reported as a known finding; anything else is a violation.
+   * Two committed replies for one message, a violation. A reply committed by
+   * an attempt that was then interrupted before the turn settled (pause,
+   * lease loss, worker death), followed by a newer attempt's reply, is a turn
+   * that re-ran from its committed history (`rerun_after_committed_reply`):
+   * fencing held, but the recovered attempt asked the model again instead of
+   * settling the turn with the committed answer
+   * (apps/worker/src/activities/agent-turn/claim.ts). Anything else is
+   * `reply_committed_twice`.
    */
   private async reportDoubleReply(
     key: string,
@@ -363,7 +365,6 @@ export class InvariantChecker {
       from,
       to,
       evidence: { replies: ordered, attempts: attemptsByTurn.get(replyTurnId) ?? [], reasons },
-      ...(rerun ? { known: "turn re-run after its reply was committed" } : {}),
     });
   }
 

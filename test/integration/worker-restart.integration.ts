@@ -491,6 +491,154 @@ describe("worker restart resilience", () => {
     }
   }, 180_000);
 
+  test("database loss after the reply was committed settles the recovered turn without answering again", async () => {
+    const grant = await testGrant();
+    const taskQueue = `committed-reply-${crypto.randomUUID()}`;
+    const model = new ScriptedModel([
+      { id: "committed-reply", outputText: "first answer", chunks: ["first ", "answer"] },
+      // Only a recovered attempt that runs the model again reaches this step.
+      { id: "repeated-reply", outputText: "second answer", chunks: ["second ", "answer"] },
+    ]);
+    const settings = testSettings({
+      databaseUrl: services.databaseUrl,
+      natsUrl: services.natsUrl,
+      temporalHost: services.temporalHost,
+      temporalTaskQueue: taskQueue,
+    });
+    const signaler = await testWorkflowSignaler(settings, dbClient);
+    const activities = createActivityTestHarness({
+      settings,
+      db: dbClient.db,
+      bus,
+      runtime: createProductionAgentRuntime({ model }),
+      wakeSessionWorkflow: signaler.wakeSessionWorkflow,
+      signalSessionAttemptQuiesced: signaler.signalSessionAttemptQuiesced,
+      inspectSessionAttemptActivity: signaler.inspectSessionAttemptActivity,
+    });
+    const session = await createSession(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      initialMessage: "answer exactly once",
+      resources: [],
+      tools: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const accepted = await submitTestHumanPrompt(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      subjectId: grant.subjectId,
+      text: "answer exactly once",
+      resources: [],
+      tools: [],
+      delivery: "send",
+      reasoningEffortFallback: settings.openaiReasoningEffort,
+    });
+    const admin = postgres(services.databaseUrl, { max: 1 });
+    const lockKey = Math.floor(Math.random() * 0x3fffffff);
+    const functionName = `test_reply_loss_${lockKey}`;
+    const triggerName = `test_reply_loss_${lockKey}`;
+    let worker: Awaited<ReturnType<typeof restartTestWorker>> | undefined;
+    let run: Promise<void> | undefined;
+    try {
+      // The reply is committed with its response; the settlement that would
+      // complete the turn then loses its database backend (a restart or a
+      // failover), so the attempt ends before the turn settles.
+      await admin.unsafe(`CREATE FUNCTION ${functionName}() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.session_id = '${session.id}'::uuid AND NEW.type = 'turn.completed' THEN
+          PERFORM pg_advisory_xact_lock(6790, ${lockKey});
+          PERFORM pg_sleep(30);
+        END IF; RETURN NEW; END $$;
+        CREATE TRIGGER ${triggerName} BEFORE INSERT ON session_events
+        FOR EACH ROW EXECUTE FUNCTION ${functionName}();`);
+      worker = await restartTestWorker(nativeConnection, taskQueue, activities);
+      run = worker.run();
+      const handle = await sessionClient(connection, dbClient).workflow.start("sessionWorkflow", {
+        taskQueue,
+        workflowId: `session-${session.id}`,
+        args: [
+          { accountId: grant.accountId, workspaceId: grant.workspaceId, sessionId: session.id },
+        ],
+      });
+      let pid: number | undefined;
+      await waitFor(
+        async () => {
+          const [owner] = await admin`
+          select activity.pid from pg_locks lock join pg_stat_activity activity on activity.pid = lock.pid
+          where lock.locktype = 'advisory' and lock.classid = 6790 and lock.objid = ${lockKey}
+            and lock.granted and activity.datname = current_database() and activity.wait_event = 'PgSleep'
+        `;
+          pid = owner?.pid;
+          return pid !== undefined;
+        },
+        { timeoutMs: 15_000, intervalMs: 10 },
+      );
+      expect(model.calls).toBe(1);
+      const committed = await listSessionEvents(dbClient.db, grant.workspaceId, session.id, 0, 500);
+      expect(
+        committed.filter(
+          (event) =>
+            event.type === "agent.message.completed" &&
+            (event.payload as { text?: unknown }).text === "first answer",
+        ),
+      ).toHaveLength(1);
+      expect((await admin`select pg_terminate_backend(${pid!}) as terminated`)[0]?.terminated).toBe(
+        true,
+      );
+      await admin.unsafe(
+        `DROP TRIGGER ${triggerName} ON session_events; DROP FUNCTION ${functionName}();`,
+      );
+      await handle.result();
+      await waitFor(
+        async () => {
+          await activities.dispatchSessionWorkflowWakes();
+          const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+          return turns[0]?.status === "completed" || turns[0]?.status === "failed";
+        },
+        { timeoutMs: 30_000, intervalMs: 50 },
+      );
+      const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({
+        id: accepted.turn.id,
+        status: "completed",
+        executionGeneration: 2,
+      });
+      const events = await listSessionEvents(dbClient.db, grant.workspaceId, session.id, 0, 500);
+      expect(events.filter((event) => event.type === "turn.recovery.requested")).toHaveLength(1);
+      // The recovered attempt finds the committed answer and settles the turn
+      // with it: the model is not asked again and the person sees one reply.
+      expect(model.calls).toBe(1);
+      const replies = events.filter(
+        (event) =>
+          event.type === "agent.message.completed" &&
+          (event.turnAssociation ?? "current") === "current" &&
+          !event.duplicateOfEventId,
+      );
+      expect(replies.map((event) => (event.payload as { text?: unknown }).text)).toEqual([
+        "first answer",
+      ]);
+      const completed = events.filter((event) => event.type === "turn.completed");
+      expect(completed).toHaveLength(1);
+      expect(completed[0]?.payload).toMatchObject({ output: "first answer" });
+      expect(latestStatus(events)).toBe("idle");
+      expect((await getSession(dbClient.db, grant.workspaceId, session.id))?.status).toBe("idle");
+    } finally {
+      await admin.unsafe(
+        `DROP TRIGGER IF EXISTS ${triggerName} ON session_events; DROP FUNCTION IF EXISTS ${functionName}();`,
+      );
+      worker?.shutdown();
+      await run;
+      await admin.end({ timeout: 1 });
+      await signaler.close();
+    }
+  }, 180_000);
+
   test("a draining worker completes a streamed turn naturally beyond the old five-second grace", async () => {
     const grant = await testGrant();
     const taskQueue = `natural-drain-${crypto.randomUUID()}`;
