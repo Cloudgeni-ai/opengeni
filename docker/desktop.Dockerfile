@@ -400,6 +400,7 @@ ARG OPENGENI_PYTHON_EXCLUDE_NEWER=2026-09-25T00:00:00Z
 ARG NOVNC_REF=v1.5.0
 ARG WEBSOCKIFY_REF=v0.12.0
 ARG TTYD_VERSION=1.7.7
+ARG NODE_MAJOR=20
 ARG TARGETARCH
 ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1
 ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
@@ -450,6 +451,38 @@ RUN set -eux; \
     uuidgen | grep -Eqx '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'; \
     pdftotext -v; \
     pdfinfo -v
+
+# Node.js LTS from NodeSource. Pin the 20.x LTS line instead of inheriting the
+# distribution's moving Node release, mirroring the gh keyring+repo layer.
+# Its C++ headers (49 MB) only build native addons, and this image has no C
+# compiler; node-gyp downloads matching headers itself when one is added.
+# dpkg leaves them out, and the exclude file is removed at the end of the step.
+# The npm bundled with Node 20 is no longer updated, so dpkg leaves it out too
+# and npm's own pinned release (npm-runtime), which supports Node 20, is
+# copied in near the end of the image. That exclude is removed as well:
+# NodeSource's nodejs package deletes /usr/lib/node_modules/npm before every
+# install, so a later nodejs install in a box brings its own npm.
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
+    printf '%s\n' 'path-exclude=/usr/include/node/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
+    printf '%s\n' 'path-exclude=/usr/lib/node_modules/npm/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-npm; \
+    mkdir -p -m 755 /etc/apt/keyrings; \
+    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+        | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg; \
+    chmod go+r /etc/apt/keyrings/nodesource.gpg; \
+    echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" \
+        > /etc/apt/sources.list.d/nodesource.list; \
+    for attempt in 1 2 3; do \
+        rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
+        apt-get update && apt-get install -y --no-install-recommends nodejs && break; \
+        if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
+    done; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
+    rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-npm; \
+    test ! -e /usr/include/node/node.h; \
+    test ! -e /usr/lib/node_modules/npm/package.json; \
+    node --version
 
 # ---- Layer 2: DESKTOP STACK (X server + DE + pixel server + computer-use + record) ----
 # NO xfce4-goodies (pulls screensaver/power-manager/notifyd that fight a headless box);
@@ -628,8 +661,8 @@ RUN set -eux; \
 # to on CPython), which bundles its own libpq, so Postgres access never depends
 # on the distro libpq that postgresql-client pulls in.
 # uv verifies TLS against the system's CA store (system-certs) instead of the
-# roots built into the uv binary, so it trusts exactly what the image trusts
-# (the system store no longer has the distrusted emSign ECC Root CA - G3).
+# roots built into the uv binary; that store no longer has the distrusted
+# emSign ECC Root CA - G3.
 # With nothing pinned, uv uses the image's own python3; the build checks that.
 # uv 0.13 changed only which Python it downloads when it needs one.
 # The office smoke writes and reads back a real DOCX, XLSX, PPTX and PDF, so an
@@ -747,25 +780,13 @@ RUN set -eux; \
 # Terraform, Checkov, GitHub CLI, and ttyd across source revisions.
 # The builder still pins every byte and runs real DOCX/XLSX/PPTX plus PNG/WebP
 # smoke probes before this copy, and the final image still doctors that runtime.
-# Node and npm are the headless image's: the pinned Node 22 release without
-# its distrusted compiled-in roots, npm's pinned release, and that Node
-# release's corepack, which the desktop has always shipped. They sit here so a
-# Node bump leaves the stable toolchain layers above cached. Earlier desktop
-# images had Node in /usr/bin, so those paths still lead here.
-COPY --from=node-runtime /out/node /usr/local/bin/node
+# The desktop's Node 20 uses npm's pinned release; it sits here so a Node or
+# npm bump leaves the stable toolchain layers above cached.
 ARG NPM_VERSION
-COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
-COPY --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack
+COPY --from=npm-runtime /out/npm /usr/lib/node_modules/npm
 RUN set -eux; \
-    test "$(node --version)" = "v22.24.0"; \
-    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
-    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
-    ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack; \
-    for tool in node npm npx corepack; do ln -s "/usr/local/bin/$tool" "/usr/bin/$tool"; done; \
     test "$(npm --version)" = "${NPM_VERSION}"; \
-    test "$(npm prefix -g)" = /usr/local; \
-    npx --version; \
-    corepack --version
+    npx --version
 COPY --from=artifact-runtime-builder /opt/opengeni/artifact-runtime /opt/opengeni/artifact-runtime
 RUN set -eux; \
     if [ -f /opt/opengeni/artifact-runtime/installation.json ]; then \
