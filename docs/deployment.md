@@ -4622,6 +4622,31 @@ Agents SDK still does not expose `write_stdin` because OpenSandbox command TTY
 is unsupported; Opengeni's internal finalizer can still poll and Ctrl-C an
 exact retained provider command. `runAs` remains unavailable.
 
+Secret references and credential profiles work on OpenSandbox
+([secrets](secrets.md#where-references-resolve)). A referenced value reaches
+the box as a private file uploaded through the lifecycle service, on the same
+path as commands and their output. That path has two hops, and both are plain
+HTTP in the stock stack: worker to lifecycle service, and (with the default
+server proxy) lifecycle service to the sandbox Pod's execd port.
+
+- A TLS endpoint in front of the lifecycle service, with an `https` base URL,
+  encrypts only the first hop. Secret values still cross the Pod network in
+  clear text on the second.
+- To encrypt both hops, run the sandbox namespace and the lifecycle service in
+  a service mesh with mutual TLS.
+- Whether or not you encrypt, restrict who can reach execd: allow ingress to
+  the sandbox Pods' execd port only from the `opensandbox-server` Pods, and
+  deny traffic between sandbox Pods. A NetworkPolicy limits access but does
+  not encrypt. The stock stack's policies cover NATS and Temporal only, and
+  Opengeni sets no execd access token, so without such a rule a command in
+  one sandbox may be able to reach another sandbox's execd by Pod IP.
+- Vault delivery relies on that ingress rule, or an execd access token, being
+  in place: do not use vault secrets with OpenSandbox on a cluster that
+  has neither.
+
+This applies equally to the API key and command output the path already
+carries.
+
 Prepare/render the pinned upstream chart without cluster mutation. Helm 3
 accepts `--post-renderer <script>`. Helm 4 treats that flag as a plugin name,
 so pipe the template through the script:

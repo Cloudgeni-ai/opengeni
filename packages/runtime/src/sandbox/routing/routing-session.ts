@@ -157,6 +157,10 @@ export interface RoutableBackendSession extends ProviderCommandSession {
   writeFile?(args: unknown): Promise<unknown>;
   writePlacementPrivate?(args: unknown): Promise<unknown>;
   deletePlacementPrivate?(path: string, runAs?: string): Promise<void>;
+  /** Backend-native secret file write (0600 in a 0700 directory) for a
+   * backend that cannot stream bytes over stdin (OpenSandbox). The bytes must
+   * not pass through command text, arguments or environment. */
+  writeSecretFile?(file: { path: string; content: Uint8Array }): Promise<void>;
   /** Backend-native secret-file cleanup (connected machines); else `rm -rf`. */
   clearSecretFilesForAttempt?(scope?: string): Promise<void>;
   createEditor?(runAs?: string): unknown;
@@ -3734,15 +3738,20 @@ async function writePlacementPrivateOnBackend(
 }
 
 /**
- * Write one secret file (0600 under a 0700 directory). Uses the backend's
- * private-file write, else streams the bytes over stdin; never argv, command
- * text, or the workspace `writeFile` path (which providers may record).
+ * Write one secret file (0600 under a 0700 directory). Uses the backend's own
+ * secret-file or private-file write, else streams the bytes over stdin; never
+ * argv, command text, or the workspace `writeFile` path (which providers may
+ * record).
  */
 async function writeSecretFileOnBackend(
   session: RoutableBackendSession,
   file: { path: string; content: Uint8Array },
   backendKind: string,
 ): Promise<void> {
+  if (session.writeSecretFile) {
+    await session.writeSecretFile(file);
+    return;
+  }
   const input = { path: file.path, content: file.content, createParents: true };
   if (session.writePlacementPrivate) {
     await session.writePlacementPrivate(input);

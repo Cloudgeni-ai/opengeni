@@ -225,8 +225,47 @@ implementation: `packages/contracts/src/secret-references.ts`,
 
 Exec caps: 256 KiB of env per command and 100 KiB per value. Larger or binary
 values return `too_large` or `binary_value` with a `secretfile` hint.
-OpenSandbox has no file writer, so commands with references fail there with an
-unsupported-routing error.
+
+**OpenSandbox.** OpenSandbox commands take no input, so the env file and
+`secretfile` files cannot be streamed to the box as on Docker, local and Modal.
+Opengeni uploads them through the provider's file API instead
+(`writeSecretFile` in
+`packages/runtime/src/sandbox/providers/opensandbox-adapter.ts`), and the rest
+is the same: the env file is sourced and deleted by the same command, and
+`secretfile` files are removed at attempt end.
+
+- The value is only in the body of that upload. It is never in a command, its
+  arguments or the environment sent with it (the provider logs command text),
+  and never in a URL.
+- The directory is made 0700 before any byte is sent, and the file is 0600,
+  written under a temporary name and renamed into place. It is outside
+  `/workspace`, so workspace archives never hold it.
+- The provider follows symbolic links in every directory of a path and has
+  no way to refuse them, so code in the box could point the private
+  directory into `/workspace`. Before any byte is sent, every directory from
+  `/tmp` down must be a directory by the provider's own `lstat`, or the write
+  fails. After the rename the same is checked again with the file, and a file
+  that a link took elsewhere in the meantime is removed and the write fails.
+  Code that swaps a link in and out between those checks could land the file
+  elsewhere, but that code can already read the delivered file and copy it
+  anywhere.
+- A `secretfile` that already holds the same value is left in place, so
+  commands that run at the same time never find it missing. A changed value
+  (a rotated secret, a new one-time code) replaces it.
+- One file is at most 16 MiB.
+- The upload uses the same connection as OpenSandbox commands and their
+  output. The stock Kubernetes stack serves both hops (worker to lifecycle
+  service, lifecycle service to the sandbox Pod) as plain HTTP inside the
+  cluster. A TLS front end on the lifecycle service covers only the first hop;
+  a service mesh with mutual TLS covers both. Also restrict ingress to the
+  sandbox Pods' execd port to the lifecycle service
+  ([deployment](deployment.md)): delivery relies on that rule, or an execd
+  access token, to keep one sandbox from reaching another's execd.
+- OpenSandbox has no `write_stdin` for agents, so references in typed input do
+  not apply there.
+- OpenSandbox's own agent in the box writes every command's output to files
+  under `/tmp` there. Delivery prints nothing, but a command that prints a
+  value leaves it in those files as well as in the chat.
 
 Hand-off tools exist because an agent once wrote an unescaped reference into
 `session_create` (26 October 2026): the tool received the value and stored it
@@ -411,8 +450,8 @@ profile through the attempt's `SecretResolver`, so the vault policy, "Ask me
 each time" approvals and the audit trail apply exactly as for a written
 reference. Values ride the same in-memory carry as references
 (`packages/runtime/src/sandbox/secret-delivery.ts`): Connected Machines receive
-them in `ExecRequest.env`, and managed sandboxes export them from the 0600 env
-file that is sourced and deleted in the same command. They exist only in the
+them in `ExecRequest.env`, and managed sandboxes (OpenSandbox included) export
+them from the 0600 env file that is sourced and deleted in the same command. They exist only in the
 command's process environment, never in the command text, stored tool
 arguments, git config or files left on the machine. A command that prints one
 (`env`, `printenv`, `gh auth status -t`) shows the value in its output like
@@ -437,8 +476,8 @@ every command. A password manager that does not answer within about 15 seconds
 skips its entries the same way; that lookup is not cancelled, so it can
 still use an "Allow once" approval and be recorded in the audit trail even
 though the command ran without the value. A managed sandbox that cannot receive the env
-file (for example an OpenSandbox backend, which has no private file writes)
-runs the command without the profile and says so once. An agent with secrets
+file (the write to the box failed) runs the command without the profile and
+says so once. An agent with secrets
 turned off runs without the profile and without a note. An entry waiting for
 the person's approval is asked for once per attempt; approving it with "Allow once" covers one command, so use a
 longer approval for an item every command needs. Notes never show values.
