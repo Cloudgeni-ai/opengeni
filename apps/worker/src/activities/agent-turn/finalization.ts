@@ -40,6 +40,7 @@ import { createTurnCredentialLeases } from "./credential-leases";
 import { coreCodexModelCallCompletedAt, finalizeCoreCodexUsage } from "./codex-core-settlement";
 import { finalizeCoreSubscriptionTurn } from "./subscription-core-settlement";
 import { XAI_CORE_REFUSAL } from "./xai-core";
+import { ANTIGRAVITY_CORE_REFUSAL } from "./antigravity-core";
 import { wakeSubscriptionCoreCodexWaitersAndDeliver } from "../subscription-core-codex-waits";
 import { finalizeCoreClaudeTurn } from "./claude-core";
 import { drainPhysicalSandboxResumes } from "./sandbox-provision";
@@ -500,25 +501,28 @@ async function finalizeTurnAttemptSteps(
       );
       leases.codex.held = false;
     }
-    // A core-placed SuperGrok turn moves its binding's cache clock after a
-    // completed model call, then releases its core lease (SuperGrok has no
-    // legacy lease after its cutover).
-    if (providerTurn.xaiSubscriptionCore && leases.xai.held && attempt.turnId) {
+    // A completed conversation call advances the binding's cache clock before
+    // release. Neither of these providers has usage-header writes to join.
+    for (const [core, lease, binding] of [
+      [providerTurn.xaiSubscriptionCore, leases.xai, XAI_CORE_REFUSAL],
+      [providerTurn.antigravitySubscriptionCore, leases.antigravity, ANTIGRAVITY_CORE_REFUSAL],
+    ] as const) {
+      if (!core || !lease.held || !attempt.turnId) continue;
       await waitForTurnFinalizerStep(
         finalizeCoreSubscriptionTurn({
           db,
-          provider: XAI_CORE_REFUSAL.provider,
-          core: providerTurn.xaiSubscriptionCore,
-          lease: leases.xai,
+          provider: binding.provider,
+          core,
+          lease,
         }).catch(() => undefined),
         finalizerSignal,
       );
-      leases.xai.stopHeartbeat();
+      lease.stopHeartbeat();
       await waitForTurnFinalizerStep(
-        leases.xai.releaseCurrent().catch(() => false),
+        lease.releaseCurrent().catch(() => false),
         finalizerSignal,
       );
-      leases.xai.held = false;
+      lease.held = false;
     }
     // The same for a Claude turn (always core-placed: the legacy Claude
     // runtime, its usage receipts and its lease release are deleted).

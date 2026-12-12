@@ -295,15 +295,15 @@ const REFUSAL_COPY = (name: string): Record<SubscriptionCoreAccountRefusal, stri
 export function subscriptionCoreAccountRefusedFailure(
   refusal: SubscriptionCoreAccountRefusal,
   displayName: string = DEFAULT_DISPLAY_NAME,
+  recoveryHint: "automatic" | "user" = "automatic",
 ): SubscriptionCoreCodexTurnError {
   return new SubscriptionCoreCodexTurnError(
     {
       error: REFUSAL_COPY(displayName)[refusal],
       code: "subscription_account_refused",
       retryable: false,
-      // The refusal is recorded against the leased account; the next
-      // placement can serve the turn on another one.
-      recoveryHint: "automatic",
+      // Automatic only when another placement can serve this turn.
+      recoveryHint,
       refusal,
     },
     displayName,

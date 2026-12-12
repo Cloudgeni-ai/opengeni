@@ -193,6 +193,7 @@ export async function assertModelConnectionAllowsTurn(
     model.startsWith("workspace-claude-subscription/") ||
     model.startsWith("organization-claude-subscription/") ||
     model.startsWith("codex/") ||
+    model.startsWith("antigravity/") ||
     model.startsWith("supergrok/")
   ) {
     // Subscription requests require the exact core placement and lease;

@@ -2963,6 +2963,50 @@ turn's account: Codex subscription turns title with `codex/gpt-6-luna`, and
 Claude subscription turns with Claude Haiku 5.5. Endpoint parameters, billing
 and subscription admission are in [`chat-completions.md`](chat-completions.md).
 
+## Google Antigravity subscription (experimental, disabled by default)
+
+This is a personal subscription, not Vertex AI, AI Studio, a CLI login import,
+or a hosted agent. The host must have its **own Google OAuth web application
+authorized for the subscription endpoints**. A consumer subscription, a
+successful Antigravity CLI turn or a working Google sign-in alone does not
+establish that authorization. The protocol tests use local fixtures, not a
+Google production grant. Do not enable the adapter without that grant.
+
+On a managed deployment, set the same configuration for the API and worker:
+
+- `OPENGENI_ANTIGRAVITY_SUBSCRIPTION_ENABLED=true` (absent or false by default).
+- `OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_ID` and `OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_SECRET`
+  for the authorized web application. Keep the secret in the server secret store.
+- `OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI` must be the public API origin plus
+  `/v1/antigravity/connect/callback`. Register that exact HTTPS GET callback
+  with Google. Only local/test loopback may use HTTP.
+- `OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS`: comma-separated approved Gemini
+  slugs without the `antigravity/` prefix. Review the deployment context
+  budget for those models: discovery does not establish a token window.
+- Configure the normal managed authentication, shared state-signing and
+  environment encryption keys. Apply the subscription migrations before
+  enabling any connections.
+
+From Models, the signed-in account owner starts browser OAuth (authorization
+code with S256 PKCE) and returns to the same signed-in account. The adapter
+requests `openid`, `email` and Google Cloud's `cloud-platform` scope. It checks
+the verified identity, assigned project and available models. It does not
+enroll a new project. Only allowed, discovered models are selectable. Reconnect
+to refresh the model list. Never share a personal connection with other users.
+
+The `antigravity/<slug>` route uses the normal subscription custody and
+account-choice machinery. The agent keeps its existing Chat Completions
+history; the adapter projects Gemini contents, client functions, inline
+images and signed calls into the Code Assist request envelope. Opengeni
+executes the tools. Earlier history is not rewritten. The provider is global,
+so this route is not eligible for EU-only inference. No hosted search, credit
+opt-in, separate API key or alternate model is added by the transport.
+
+The transport can refresh and resend once on an HTTP 401. A 403, 429, dropped
+connection or partial response does not trigger a blind SDK retry. Keep the
+flag off to disable new use; disabling the flag does not delete stored grants.
+Disconnect in Models before disabling if the stored connection should be removed.
+
 ## Evidence-bounded Grok 4.5 support
 
 Grok 4.5 is supported only as an explicitly configured deployment through

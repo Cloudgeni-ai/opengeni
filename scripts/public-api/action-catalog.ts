@@ -148,6 +148,11 @@ export const ACTION_CATALOG_BROWSER_ONLY: ReadonlyArray<{
   agentAlternative?: string;
 }> = [
   {
+    pattern: /^\w+ \/v1\/workspaces\/:workspaceId\/antigravity\//,
+    reason:
+      "managing a personal Google Antigravity connection requires the account owner's signed-in browser",
+  },
+  {
     pattern:
       /^(PUT|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/bot$|^POST \/v1\/workspaces\/:workspaceId\/integrations\/teams\/(bot|link)\/microsoft-sign-in$|^(POST|DELETE) \/v1\/workspaces\/:workspaceId\/integrations\/teams\/link$/,
     reason:
@@ -634,6 +639,7 @@ export function registeredApiRoutes(): RegisteredRoute[] {
       integrationsEnabled: true,
       codexSubscriptionEnabled: true,
       supergrokSubscriptionEnabled: true,
+      antigravitySubscriptionEnabled: true,
       claudeSubscriptionEnabled: true,
       sandboxSelfhostedEnabled: true,
       sandboxDesktopEnabled: true,

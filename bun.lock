@@ -243,6 +243,7 @@
         "@keeper-security/secrets-manager-core": "17.6.0",
         "@llamaindex/liteparse": "2.14.2",
         "@opengeni/agent-proto": "workspace:*",
+        "@opengeni/antigravity-subscription": "workspace:*",
         "@opengeni/capabilities": "workspace:*",
         "@opengeni/codemode": "workspace:*",
         "@opengeni/codex": "workspace:*",
@@ -387,6 +388,17 @@
         "typescript": "7.0.2",
       },
     },
+    "packages/antigravity-subscription": {
+      "name": "@opengeni/antigravity-subscription",
+      "version": "6.53.0",
+      "dependencies": {
+        "eventsource-parser": "^3.1.1",
+      },
+      "devDependencies": {
+        "tsup": "^8.5.0",
+        "typescript": "7.0.2",
+      },
+    },
     "packages/artifact-kernel-wasm-document": {
       "name": "@opengeni/artifact-kernel-wasm-document",
       "version": "6.44.0",
@@ -498,6 +510,7 @@
       "name": "@opengeni/config",
       "version": "6.44.0",
       "dependencies": {
+        "@opengeni/antigravity-subscription": "workspace:*",
         "@opengeni/codex": "workspace:*",
         "@opengeni/contracts": "workspace:*",
         "@opengeni/xai-subscription": "workspace:*",
@@ -901,6 +914,7 @@
         "@openai/agents-core": "0.14.3",
         "@openai/agents-extensions": "0.14.3",
         "@opengeni/agent-proto": "workspace:*",
+        "@opengeni/antigravity-subscription": "workspace:*",
         "@opengeni/capabilities": "workspace:*",
         "@opengeni/codemode": "workspace:*",
         "@opengeni/codex": "workspace:*",
@@ -1970,6 +1984,8 @@
     "@opengeni/agent-host": ["@opengeni/agent-host@workspace:packages/agent-host"],
 
     "@opengeni/agent-proto": ["@opengeni/agent-proto@workspace:packages/agent-proto"],
+
+    "@opengeni/antigravity-subscription": ["@opengeni/antigravity-subscription@workspace:packages/antigravity-subscription"],
 
     "@opengeni/api-router": ["@opengeni/api-router@workspace:apps/api"],
 

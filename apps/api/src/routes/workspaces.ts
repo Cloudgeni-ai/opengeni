@@ -185,6 +185,7 @@ import {
   resolveWorkspaceCatalogSettings,
   creditsDefaultSessionModel,
   loadCoreRoutedXaiCatalogReadiness,
+  loadAntigravityModelIds,
   loadWorkspaceClaudeSubscriptionReadiness,
   loadCoreRoutedClaudeCatalogReadiness,
   withCoreRoutedXaiRestriction,
@@ -890,6 +891,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       policy,
       codexCatalog,
       xaiCatalog,
+      antigravityModelIds,
       claudePool,
       workspaceConnections,
       workspaceCustomModels,
@@ -928,6 +930,11 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         core,
         active: core?.ready ?? false,
       })),
+      loadAntigravityModelIds(deps.db, deps.settings, {
+        accountId: grant.accountId,
+        workspaceId,
+        subjectId: grant.subjectId,
+      }),
       // The route read above decides for both Claude readers (read once).
       claudeCore.then(
         async (core) =>
@@ -1001,6 +1008,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       observations: codexCatalog.observations,
       codexSubscriptionActive: codexCatalog.active,
       xaiSubscriptionActive,
+      antigravityModelIds,
       workspaceGatewayConnectionActive: workspaceConnectionActive("vercel_gateway"),
       workspaceGatewayCustomModels: workspaceCustomModels.vercel_gateway,
       workspaceOpenRouterConnectionActive: workspaceConnectionActive("openrouter"),

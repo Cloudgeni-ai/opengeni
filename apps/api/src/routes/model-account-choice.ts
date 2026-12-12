@@ -10,6 +10,8 @@ import {
   chooseSubscriptionCoreSessionAccount,
   deliverSubscriptionCoreProviderWakes,
   readSubscriptionCoreSessionAccountChoice,
+  subscriptionCoreProvider,
+  subscriptionCoreProviderIds,
   readSubscriptionPersonPreferences,
   writeSubscriptionPersonPreferences,
 } from "@opengeni/db";
@@ -66,6 +68,10 @@ async function requireOrganizationPerson(
  */
 export function registerModelAccountChoiceRoutes(app: Hono, deps: ApiRouteDeps): void {
   const sessionPath = "/v1/workspaces/:workspaceId/sessions/:sessionId/model-account";
+  const enabledProviders = () =>
+    subscriptionCoreProviderIds()
+      .filter((id) => id !== "antigravity" || deps.settings.antigravitySubscriptionEnabled)
+      .map(subscriptionCoreProvider);
 
   app.get(sessionPath, async (c) => {
     c.header("cache-control", "private, no-store");
@@ -73,12 +79,16 @@ export function registerModelAccountChoiceRoutes(app: Hono, deps: ApiRouteDeps):
     const sessionId = parseId(c.req.param("sessionId"), "session");
     await requireAccessGrant(c, deps, workspaceId, "sessions:read");
     const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
-    const choice = await readSubscriptionCoreSessionAccountChoice(deps.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      sessionId,
-      subjectId: grant.subjectId,
-    });
+    const choice = await readSubscriptionCoreSessionAccountChoice(
+      deps.db,
+      {
+        accountId: grant.accountId,
+        workspaceId,
+        sessionId,
+        subjectId: grant.subjectId,
+      },
+      enabledProviders(),
+    );
     if (!choice) throw new HTTPException(404, { message: "session not found" });
     return c.json(
       SessionModelAccountChoiceResponse.parse({
@@ -101,14 +111,18 @@ export function registerModelAccountChoiceRoutes(app: Hono, deps: ApiRouteDeps):
         message: "connectionId must be an account id or null, with an optional provider",
       });
     }
-    const result = await chooseSubscriptionCoreSessionAccount(deps.db, {
-      accountId: grant.accountId,
-      workspaceId,
-      sessionId,
-      connectionId: parsed.data.connectionId,
-      provider: parsed.data.provider ?? null,
-      subjectId: grant.subjectId,
-    });
+    const result = await chooseSubscriptionCoreSessionAccount(
+      deps.db,
+      {
+        accountId: grant.accountId,
+        workspaceId,
+        sessionId,
+        connectionId: parsed.data.connectionId,
+        provider: parsed.data.provider ?? null,
+        subjectId: grant.subjectId,
+      },
+      enabledProviders(),
+    );
     switch (result.outcome) {
       case "not_found":
         throw new HTTPException(404, { message: "session or account not found" });

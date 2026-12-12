@@ -249,6 +249,10 @@ describe("the configured key as an account administrator", () => {
       const connected = await asAccountAdministrator([stamp], () =>
         connect(org, org.keySubjectId, null, label, providerId),
       );
+      if (provider.adapter.personalOnly) {
+        expect(connected).toEqual({ kind: "refused", reason: "forbidden" });
+        continue;
+      }
       if (connected.kind !== "connected") throw new Error(`${providerId}: ${connected.kind}`);
       expect(connected.isNew).toBe(true);
 

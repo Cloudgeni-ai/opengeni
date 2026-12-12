@@ -55,6 +55,11 @@ export const SupergrokConnectStartRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type SupergrokConnectStartRequest = z.infer<typeof SupergrokConnectStartRequest>;
 
+export const AntigravityConnectStartRequest = /* @__PURE__ */ defineSchema(() =>
+  z.object({ scope: z.literal("user"), accountId: primitives.uuid.optional() }).strict(),
+);
+export type AntigravityConnectStartRequest = z.infer<typeof AntigravityConnectStartRequest>;
+
 /**
  * A started device sign-in (Codex or SuperGrok): the person enters userCode at
  * verificationUri (or opens verificationUriComplete), then the caller polls

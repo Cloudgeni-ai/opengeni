@@ -355,6 +355,7 @@ export async function readSubscriptionCoreSessionAccountChoice(
         typeof payload === "object" && payload !== null && !Array.isArray(payload)
           ? (payload as Record<string, unknown>)
           : null;
+      const enabled = new Set(providers.map((binding) => binding.adapter.provider));
       const serving = selected
         ? SessionModelAccountServing.safeParse({
             ...selected,
@@ -368,21 +369,23 @@ export async function readSubscriptionCoreSessionAccountChoice(
               : null,
           })
         : null;
-      const bindings = stored.map(
-        (binding): SubscriptionCoreSessionChoiceBinding => ({
-          provider: binding.provider,
-          connectionId: connections.some(
-            (connection) =>
-              connection.provider === binding.provider &&
-              connection.connectionId === binding.connection_id,
-          )
-            ? binding.connection_id
-            : null,
-          choice: binding.choice === "explicit" ? "explicit" : "automatic",
-        }),
-      );
+      const bindings = stored
+        .filter((row) => enabled.has(row.provider))
+        .map(
+          (binding): SubscriptionCoreSessionChoiceBinding => ({
+            provider: binding.provider,
+            connectionId: connections.some(
+              (connection) =>
+                connection.provider === binding.provider &&
+                connection.connectionId === binding.connection_id,
+            )
+              ? binding.connection_id
+              : null,
+            choice: binding.choice === "explicit" ? "explicit" : "automatic",
+          }),
+        );
       return {
-        serving: serving?.success ? serving.data : null,
+        serving: serving?.success && enabled.has(serving.data.provider) ? serving.data : null,
         binding: bindings.length === 1 ? bindings[0]! : null,
         bindings,
         connections,
@@ -659,6 +662,9 @@ async function chooseOnce(
       // A return to automatic changes only explicit rows: the named
       // provider's, or without one every provider's (the whole session).
       const resetProvider = target === null ? (input.provider ?? null) : null;
+      const enabled = providers.map((binding) => binding.adapter.provider);
+      if (!enabled.length || (resetProvider !== null && !enabled.includes(resetProvider)))
+        return none("not_found");
       let touched: string[] = [];
       let written = false;
       let bindingChanged = true;
@@ -678,6 +684,10 @@ async function chooseOnce(
             from subscription_session_bindings
             where workspace_id = ${input.workspaceId}::uuid
               and session_id = ${input.sessionId}::uuid
+              and provider in (${sql.join(
+                enabled.map((id) => sql`${id}`),
+                sql`, `,
+              )})
               and ${
                 target !== null
                   ? sql`provider = ${target.provider}`

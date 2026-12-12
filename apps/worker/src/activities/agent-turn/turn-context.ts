@@ -127,6 +127,7 @@ export type AttemptIdentityState = {
 export type BillingState = {
   isCodexTurn: boolean;
   isXaiTurn: boolean;
+  isAntigravityTurn: boolean;
   isClaudeTurn: boolean;
   isExternallyBilledTurn: boolean;
   chargesOpenGeniCredits: boolean;
@@ -261,14 +262,12 @@ export type SubscriptionCoreTurn = {
   placedRefreshGeneration: number;
   /**
    * Refresh generation of the credential the latest request carried, when
-   * the provider's resolver reports it (SuperGrok and Claude; Codex keeps its
-   * own field).
+   * the provider's resolver reports it (Codex keeps its own field).
    */
   credentialVersion?: number;
   personal: boolean;
   /**
-   * The accepted product model id, for a provider whose refusals cool one
-   * model of the connection (Claude's per-model rate limits).
+   * Accepted product model for per-model entitlement or refusal checks.
    */
   productModelId?: string;
   requests?: import("./subscription-core-requests").CoreSubscriptionRequests;
@@ -325,6 +324,7 @@ export type ProviderTurnState = {
    * connection id.
    */
   xaiSubscriptionCore: SubscriptionCoreTurn | null;
+  antigravitySubscriptionCore: SubscriptionCoreTurn | null;
   // The session's Codex credential BEFORE this turn resolved its own — captured
   // before recordSessionActiveCodexCredential overwrites the durable pointer, so
   // a per-call usage log can report whether the serving account CHANGED since the
@@ -377,6 +377,7 @@ export function createTurnContext(input: {
     billingState: {
       isCodexTurn: false,
       isXaiTurn: false,
+      isAntigravityTurn: false,
       isClaudeTurn: false,
       isExternallyBilledTurn: false,
       chargesOpenGeniCredits: true,
@@ -464,6 +465,7 @@ export function createTurnContext(input: {
       effectiveXaiCredentialId: null,
       xaiRequestContext: null,
       xaiSubscriptionCore: null,
+      antigravitySubscriptionCore: null,
       priorSessionCodexCredentialId: null,
       latestCodexUsage: null,
       lastCodexRequestOpaqueArtifacts: [],
@@ -478,6 +480,7 @@ export function subscriptionCoreTurnOf(
   return (
     providerTurn.codexSubscriptionCore ??
     providerTurn.xaiSubscriptionCore ??
+    providerTurn.antigravitySubscriptionCore ??
     providerTurn.claudeSubscriptionCore ??
     null
   );
@@ -488,4 +491,4 @@ export type SubscriptionCorePlacedFields = Pick<
   ProviderTurnState,
   "codexSubscriptionCore" | "xaiSubscriptionCore"
 > &
-  Partial<Pick<ProviderTurnState, "claudeSubscriptionCore">>;
+  Partial<Pick<ProviderTurnState, "claudeSubscriptionCore" | "antigravitySubscriptionCore">>;

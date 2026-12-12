@@ -1,0 +1,365 @@
+import { createHash } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { testSettings } from "@opengeni/testing/settings";
+import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { createDb, ensureManagedAccessForUser, type AntigravityFetch } from "@opengeni/db";
+import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-human-identities";
+import {
+  checkLimit,
+  coreRoutedSubscriptionFunding,
+  loadAntigravityModelIds,
+  resolveWorkspaceModelSelection,
+} from "@opengeni/core";
+import { projectWorkspaceModelCatalog } from "../src/model-catalog";
+import { createApp } from "../src/app";
+import { Hono } from "hono";
+import { registerAntigravityRoutes } from "../src/routes/antigravity";
+
+setDefaultTimeout(180_000);
+const realDb = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
+const origin = "https://app.example.test";
+const callback = "/v1/antigravity/connect/callback";
+const model = "antigravity/gemini-3-pro";
+const settings = testSettings({
+  productAccessMode: "managed",
+  publicBaseUrl: origin,
+  sandboxBackend: "none",
+  betterAuthSecret: "antigravity-route-secret-at-least-32-bytes",
+  environmentsEncryptionKey: Buffer.alloc(32, 55).toString("base64"),
+  antigravitySubscriptionEnabled: true,
+  antigravitySubscriptionModels: ["gemini-3-pro", "gemini-3-flash"],
+  antigravityOAuthClientId: "operator-web-client",
+  antigravityOAuthClientSecret: "operator-secret",
+  antigravityOAuthRedirectUri: origin + callback,
+});
+let shared: SharedTestDatabase | null = null;
+let client: ReturnType<typeof createDb> | null = null;
+let accountId = "";
+let workspaceId = "";
+let sharedWorkspaceId = "";
+const userId = `antigravity-${crypto.randomUUID()}`;
+const email = `${userId}@example.test`;
+const sessionId = crypto.randomUUID();
+const subjectId = `user:${userId}`;
+let signedIn = true;
+let googleSubject = "google-user-id";
+let exchanges = 0;
+let challenge = "";
+
+const send: AntigravityFetch = async (url, init) => {
+  expect(init.redirect).toBe("error");
+  if (url === "https://oauth2.googleapis.com/token") {
+    exchanges++;
+    const body = init.body as URLSearchParams;
+    expect(Object.fromEntries(body)).toMatchObject({
+      grant_type: "authorization_code",
+      code: "fixture-code",
+      client_id: "operator-web-client",
+      client_secret: "operator-secret",
+      redirect_uri: origin + callback,
+    });
+    challenge = createHash("sha256").update(body.get("code_verifier")!).digest("base64url");
+    return Response.json({
+      access_token: `fixture-access-${exchanges}`,
+      refresh_token: "fixture-refresh",
+      expires_in: 3600,
+    });
+  }
+  expect(new Headers(init.headers).get("authorization")).toBe(`Bearer fixture-access-${exchanges}`);
+  if (url === "https://openidconnect.googleapis.com/v1/userinfo")
+    return Response.json({ sub: googleSubject, email: "owner@example.test", email_verified: true });
+  if (url === "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist") {
+    expect(JSON.parse(String(init.body))).toEqual({ metadata: {} });
+    return Response.json({
+      cloudaicompanionProject: "verified-project",
+      currentTier: { id: "standard" },
+    });
+  }
+  if (url === "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels") {
+    expect(JSON.parse(String(init.body))).toEqual({ project: "verified-project" });
+    return Response.json({
+      models: {
+        "gemini-3-pro": {},
+        "gemini-3-flash": { requiresCredits: true },
+        "gemini-other": {},
+      },
+    });
+  }
+  throw new Error("Unexpected Google call");
+};
+
+function routes(enabled = true) {
+  const deps = {
+    bus: new MemoryEventBus(),
+    workflowClient: {},
+    objectStorage: null,
+    documentIndexer: { indexDocument: async () => undefined },
+    getDocumentServices: () => ({}),
+    db: client?.db,
+    settings: { ...settings, antigravitySubscriptionEnabled: enabled },
+    githubStateSecret: "fixture-state-secret",
+    antigravityFetch: send,
+    managedAuth: {
+      api: {
+        getSession: async () => ({
+          headers: new Headers(),
+          response: signedIn
+            ? {
+                session: { id: sessionId, userId, expiresAt: new Date(Date.now() + 3_600_000) },
+                user: { id: userId, email, name: "Owner" },
+              }
+            : null,
+        }),
+      },
+    },
+  } as never;
+  // The off-path contract also runs without PostgreSQL. All other cases use
+  // the full app, including the real session middleware and error handler.
+  const app = client ? createApp(deps) : new Hono();
+  if (!client) registerAntigravityRoutes(app, deps);
+  return async (path: string, method = "GET", body?: unknown, source = origin) =>
+    await app.request(origin + path, {
+      method,
+      headers: {
+        cookie: "better-auth.session_token=owner",
+        origin: source,
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+}
+const root = (id = workspaceId) => `/v1/workspaces/${id}/antigravity`;
+async function start(id = workspaceId, reconnectId?: string) {
+  const result = await routes()(`${root(id)}/connect/start`, "POST", {
+    scope: "user",
+    accountId: reconnectId,
+  });
+  const text = await result.text();
+  expect({ status: result.status, error: result.ok ? null : text }).toEqual({
+    status: 200,
+    error: null,
+  });
+  expect(text).not.toMatch(
+    /operator-secret|fixture-access|fixture-refresh|code_verifier|verified-project/u,
+  );
+  const url = new URL(JSON.parse(text).authorizationUrl);
+  expect(url.origin).toBe("https://accounts.google.com");
+  expect(Object.fromEntries(url.searchParams)).toMatchObject({
+    response_type: "code",
+    client_id: "operator-web-client",
+    redirect_uri: origin + callback,
+    code_challenge_method: "S256",
+    access_type: "offline",
+  });
+  return {
+    state: url.searchParams.get("state")!,
+    challenge: url.searchParams.get("code_challenge")!,
+  };
+}
+
+test("only an enabled, verified product enters the client model catalog", () => {
+  const catalog = (enabled: boolean, antigravityModelIds: string[]) =>
+    projectWorkspaceModelCatalog(
+      resolveWorkspaceModelSelection({
+        settings: { ...settings, antigravitySubscriptionEnabled: enabled },
+        policy: null,
+        codexSubscriptionActive: false,
+        antigravityModelIds,
+      }),
+    ).models.filter((entry) => entry.id.startsWith("antigravity/"));
+  expect(catalog(false, [model])).toEqual([]);
+  expect(catalog(true, [])).toEqual([]);
+  expect(catalog(true, [model, "antigravity/gemini-unauthorized"])).toMatchObject([
+    {
+      id: model,
+      source: "antigravity",
+      provider: "antigravity-subscription",
+      credentialReadiness: { status: "ready" },
+      policyAllowed: true,
+    },
+  ]);
+});
+
+test("disabled start, reconnect, callback, list and removal fail before auth, discovery or persistence", async () => {
+  const request = routes(false);
+  const path = root(crypto.randomUUID());
+  expect((await request(path + "/connect/start", "POST", { scope: "user" })).status).toBe(404);
+  expect(
+    (
+      await request(path + "/connect/start", "POST", {
+        scope: "user",
+        accountId: crypto.randomUUID(),
+      })
+    ).status,
+  ).toBe(404);
+  expect((await request(callback + "?code=fixture-code")).status).toBe(404);
+  expect((await request(path + "/accounts")).status).toBe(404);
+  expect((await request(path + "/accounts/invalid", "DELETE")).status).toBe(404);
+  expect(exchanges).toBe(0);
+});
+
+describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL role", () => {
+  beforeAll(async () => {
+    shared = await acquireSharedTestDatabase("api-antigravity-routes");
+    if (!shared) throw new Error("PostgreSQL required");
+    client = createDb(shared.appUrl);
+    await shared.admin`insert into auth_users (id,name,email,email_verified) values (${userId},'Owner',${email},true)`;
+    await shared.admin`insert into auth_identities (id,user_id,provider_id,account_id) values (${crypto.randomUUID()},${userId},'credential',${userId})`;
+    const identity = await synchronizeCanonicalHumanLoginBindings(client.db, userId);
+    await shared.admin`insert into auth_sessions (id,user_id,token,expires_at,identity_id,identity_revision,auth_revision)
+      values (${sessionId}, ${userId}, ${crypto.randomUUID()}, now()+interval '1 hour', ${identity.identityId},
+        ${identity.identityRevision},${identity.authRevision})`;
+    accountId = (await ensureManagedAccessForUser(client.db, { userId, email, name: "Owner" }))
+      .defaultAccountId!;
+    const [personal] = await shared.admin<
+      { id: string }[]
+    >`select personal_workspace_id::text as id from organization_memberships
+      where account_id=${accountId}::uuid and subject_id=${subjectId}`;
+    workspaceId = personal!.id;
+    const [other] = await shared.admin<
+      { id: string }[]
+    >`insert into workspaces (account_id,name) values (${accountId}::uuid,'Shared') returning id::text as id`;
+    sharedWorkspaceId = other!.id;
+    await shared.admin`insert into workspace_memberships (account_id,workspace_id,subject_id,role,permissions)
+      values (${accountId}::uuid,${sharedWorkspaceId}::uuid,${subjectId},'member','["workspace:read","connections:write"]'::jsonb)`;
+    await shared.admin`insert into workspace_inference_controls (account_id,workspace_id) values (${accountId}::uuid,${sharedWorkspaceId}::uuid) on conflict do nothing`;
+  }, 180_000);
+  afterAll(async () => {
+    await client?.close();
+    await shared?.release();
+  }, 60_000);
+
+  test("browser, origin, personal scope and signed state are mandatory before any exchange", async () => {
+    const request = routes();
+    const path = root() + "/connect/start";
+    expect((await request(path, "POST", { scope: "workspace" })).status).toBe(400);
+    expect((await request(path, "POST", { scope: "user", project: "untrusted" })).status).toBe(400);
+    expect(
+      (await request(path, "POST", { scope: "user" }, "https://untrusted.example")).status,
+    ).toBe(403);
+    expect(
+      (await request(path, "POST", { scope: "user", accountId: crypto.randomUUID() })).status,
+    ).toBe(404);
+    const { state } = await start();
+    expect((await request(`${callback}?state=${state}x&code=fixture-code`)).status).toBe(400);
+    expect(
+      (await request(`${callback}?state=${state}&error=access_denied`)).headers.get("location"),
+    ).toEndWith("antigravity=denied");
+    signedIn = false;
+    try {
+      expect(
+        (await request(`${callback}?state=${state}&code=fixture-code`)).headers.get("location"),
+      ).toEndWith("antigravity=failed");
+    } finally {
+      signedIn = true;
+    }
+    expect(exchanges).toBe(0);
+  });
+
+  test("only the owner gets the verified models; reconnect is fenced and disconnect removes admission", async () => {
+    const request = routes();
+    const context = { accountId, workspaceId, subjectId };
+    const clientConfig = async (enabled = true) => {
+      const response = await routes(enabled)(`/v1/config/client?workspaceId=${workspaceId}`);
+      expect(response.status).toBe(200);
+      const raw = await response.text();
+      expect(raw).not.toMatch(/operator-secret|verified-project|fixture-access|fixture-refresh/u);
+      const config = JSON.parse(raw);
+      return {
+        flag: config.antigravitySubscriptionEnabled,
+        models: config.models
+          .filter((entry: { id: string }) => entry.id.startsWith("antigravity/"))
+          .map((entry: { id: string }) => entry.id),
+      };
+    };
+    expect(await clientConfig()).toEqual({ flag: true, models: [] });
+    const ids = (workspace = workspaceId, user = subjectId) =>
+      loadAntigravityModelIds(client!.db, settings, {
+        ...context,
+        workspaceId: workspace,
+        subjectId: user,
+      });
+    const funded = (selected: string, user: string | null = subjectId) =>
+      coreRoutedSubscriptionFunding(client!.db, settings, {
+        ...context,
+        subjectId: user,
+        model: selected,
+      });
+    expect(await ids()).toEqual([]);
+    expect(await funded(model)).toBe(false);
+    expect(
+      await checkLimit(
+        { db: client!.db, settings },
+        {
+          accountId,
+          workspaceId,
+          initiatingHumanSubjectId: subjectId,
+          model,
+          action: "agent_run:create",
+          quantity: 1,
+        },
+      ),
+    ).toMatchObject({ allowed: false, code: "subscription_unavailable" });
+    const finish = async (state: string) => {
+      const result = await request(`${callback}?state=${state}&code=fixture-code`);
+      expect(result.status).toBe(303);
+      return result.headers.get("location");
+    };
+    const auth = await start(sharedWorkspaceId);
+    expect(await finish(auth.state)).toBe(
+      `${origin}/workspaces/${sharedWorkspaceId}/organization?section=models&workspace=${sharedWorkspaceId}&antigravity=connected`,
+    );
+    expect(challenge).toBe(auth.challenge);
+    const listing = await request(root() + "/accounts");
+    const body = await listing.text();
+    expect(body).not.toMatch(/verified-project|fixture-access|fixture-refresh|operator-secret/u);
+    const { accounts, activeAccountId } = JSON.parse(body);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({
+      id: activeAccountId,
+      scope: "user",
+      email: "owner@example.test",
+      plan: "standard",
+      status: "active",
+      active: true,
+    });
+    const [stored] = await shared!
+      .admin`select provider_state, ownership, extra_credits_enabled from subscription_connections where id=${activeAccountId}::uuid`;
+    expect(stored).toMatchObject({
+      ownership: "personal",
+      extra_credits_enabled: false,
+      provider_state: { modelIds: [model] },
+    });
+    expect(JSON.stringify(stored)).not.toMatch(
+      /verified-project|fixture-access|fixture-refresh|operator-secret/u,
+    );
+    expect(await ids()).toEqual([model]);
+    expect(await clientConfig()).toEqual({ flag: true, models: [model] });
+    expect(await clientConfig(false)).toEqual({ flag: undefined, models: [] });
+    expect(await ids(sharedWorkspaceId)).toEqual([model]);
+    expect(await ids(workspaceId, "user:someone-else")).toEqual([]);
+    expect(await funded(model)).toBe(true);
+    expect(await funded("antigravity/gemini-3-flash")).toBe(false);
+    expect(await funded(model, null)).toBe(false);
+    expect(await funded(model, "user:someone-else")).toBe(false);
+    const listed = await request(`/v1/workspaces/${workspaceId}/own-resources`);
+    expect(listed.status).toBe(200);
+    expect(await listed.text()).toContain(activeAccountId);
+    const disabled = await routes(false)(`/v1/workspaces/${workspaceId}/own-resources`);
+    expect(disabled.status).toBe(200);
+    expect(await disabled.text()).not.toContain(activeAccountId);
+    const stale = await start(workspaceId, activeAccountId);
+    googleSubject = "another-user";
+    expect(await finish(stale.state)).toEndWith("antigravity=failed");
+    googleSubject = "google-user-id";
+    const reconnect = await start(workspaceId, activeAccountId);
+    expect(await finish(reconnect.state)).toEndWith("antigravity=connected");
+    expect(await finish(stale.state)).toEndWith("antigravity=failed");
+    expect((await (await request(root() + "/accounts")).json()).accounts).toHaveLength(1);
+    expect((await request(`${root()}/accounts/${activeAccountId}`, "DELETE")).status).toBe(200);
+    expect(await ids()).toEqual([]);
+    expect(await funded(model)).toBe(false);
+  });
+});

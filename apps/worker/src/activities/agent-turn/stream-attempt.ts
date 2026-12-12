@@ -187,7 +187,10 @@ import {
   type ResponseItemBundle,
 } from "./model-call-admission";
 import { isCoreSourceLifecycleError } from "./subscription-core-capacity";
-import { revalidatePlacedSubscriptionCore } from "./subscription-core-placed";
+import {
+  placedSubscriptionCore,
+  revalidatePlacedSubscriptionCore,
+} from "./subscription-core-placed";
 
 import {
   assertWorkspaceHumanInputAllowed,
@@ -1609,6 +1612,7 @@ export async function runTurnStreamAttempt(
     if (leases.xai.lost) {
       throw new Error("xAI credential lease expired before the model run");
     }
+    if (billingState.isAntigravityTurn) leases.antigravity.assertUsable();
     try {
       eventing.stream = await withProviderRequestContext(runStreamOnce);
       const stream = eventing.stream;
@@ -3371,7 +3375,7 @@ export async function runTurnStreamAttempt(
     ) {
       beginIndependentTitleAdmission = () =>
         (async () => {
-          const subscription = subscriptionCoreTurnOf(providerTurn);
+          const subscription = placedSubscriptionCore(providerTurn);
           await admitIndependentSessionTitle({
             db,
             settings: runSettings,
@@ -3387,14 +3391,8 @@ export async function runTurnStreamAttempt(
             policy: turnExecutionPolicy,
             prompt: sessionTitlePrompt,
             titleInstructions: sessionTitleInstructions,
-            subscriptionConnectionId: subscription?.connectionId ?? null,
-            subscriptionProvider: providerTurn.codexSubscriptionCore
-              ? "codex"
-              : providerTurn.xaiSubscriptionCore
-                ? "xai"
-                : providerTurn.claudeSubscriptionCore
-                  ? "claude"
-                  : null,
+            subscriptionConnectionId: subscription?.core.connectionId ?? null,
+            subscriptionProvider: subscription?.provider.id ?? null,
             expectedTitle: deps.sessionTitleExpectedCurrent ?? { title: null, source: null },
             creditPolicyRevision: titleCreditPolicyRevision,
             externallyBilled: billingState.isExternallyBilledTurn,

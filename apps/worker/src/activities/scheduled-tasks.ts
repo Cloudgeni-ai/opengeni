@@ -1532,6 +1532,13 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             "the organization is denied after a review",
           );
         }
+        if (admissionDenial === "subscription_unavailable") {
+          return await refuseAdmission(
+            "scheduled_model_unavailable",
+            false,
+            "The selected subscription model is unavailable to this person.",
+          );
+        }
         if (admissionDenial === "subscription_api_unavailable") {
           return await refuseAdmission(
             "scheduled_model_unavailable",

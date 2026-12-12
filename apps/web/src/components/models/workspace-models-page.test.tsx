@@ -117,6 +117,15 @@ let accounts: CodexAccountsResponse = {
 };
 
 const client = {
+  listAntigravityAccounts: mock(
+    async (_workspaceId: string): Promise<unknown> => ({ accounts: [] }),
+  ),
+  antigravityConnectStart: mock(async (_workspaceId: string, _accountId?: string) => ({
+    authorizationUrl: "#google-consent",
+  })),
+  disconnectAntigravityAccount: mock(async (_workspaceId: string, _accountId: string) => ({
+    ok: true,
+  })),
   listCodexAccounts: mock(async (_workspaceId: string) => accounts),
   codexOverview: mock(async (_workspaceId: string, _options?: { source?: "stored" | "live" }) =>
     overviewFor("acct-1", 75),
@@ -335,6 +344,7 @@ const context: {
     billingMode: "disabled" | "stripe";
     models: unknown[];
     claudeSubscriptionEnabled?: boolean;
+    antigravitySubscriptionEnabled?: boolean;
     claudeCodeApiKeyEnabled?: boolean;
   };
   accessContext: { accountGrants: { accountId: string; permissions: string[] }[] } | null;
@@ -754,6 +764,144 @@ function rowsNamed(container: HTMLElement, name: string): HTMLElement[] {
     row.textContent?.includes(name),
   );
 }
+
+describe("Personal Google Antigravity", () => {
+  const person = {
+    mode: "managed",
+    subjectId: "user:member",
+    accountGrants: [],
+    workspaceGrants: [
+      {
+        workspaceId: "workspace-a",
+        subjectId: "user:member",
+        principalKind: "human_session",
+        permissions: ["connections:write"],
+      },
+    ],
+  };
+
+  test.each([false, true])(
+    "no discovery or sign-in without both a flag and a person (enabled: %s)",
+    async (enabled) => {
+      context.accessContext = enabled ? null : person;
+      context.clientConfig.antigravitySubscriptionEnabled = enabled;
+      const view = await render();
+      try {
+        await act(async () => navigateTo({ view: "connect" }));
+        expect(view.container.textContent).not.toContain("Google Antigravity");
+        await act(async () => navigateTo({ view: "connect:antigravity" }));
+        expect(button(view.container, "Sign in with Google")).toBeUndefined();
+        expect(client.listAntigravityAccounts).not.toHaveBeenCalled();
+      } finally {
+        context.accessContext = null;
+        delete context.clientConfig.antigravitySubscriptionEnabled;
+        await cleanup(view);
+      }
+    },
+  );
+
+  test("an expired personal session gives recovery advice rather than an empty list", async () => {
+    context.accessContext = person;
+    context.clientConfig.antigravitySubscriptionEnabled = true;
+    client.listAntigravityAccounts.mockRejectedValueOnce(
+      Object.assign(new Error("Request failed"), { status: 401 }),
+    );
+    const view = await render();
+    try {
+      expect(view.container.textContent).toContain("Your session ended. Sign in again");
+      await act(async () => button(view.container, "Try again")!.click());
+      await flush();
+      expect(view.container.textContent).not.toContain("Your session ended.");
+      expect(client.listAntigravityAccounts).toHaveBeenCalledTimes(2);
+    } finally {
+      context.accessContext = null;
+      delete context.clientConfig.antigravitySubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+
+  test("an admin connects only for themselves and can retry a failed redirect", async () => {
+    context.accessContext = person;
+    context.clientConfig.antigravitySubscriptionEnabled = true;
+    asOrganizationAdmin();
+    organizationList = true;
+    const view = await render();
+    try {
+      await act(async () => navigateTo({ view: "connect" }));
+      const row = connectChoiceRows(view.container).find((item) =>
+        item.textContent?.includes("Google Antigravity"),
+      )!;
+      expect(row.textContent).toContain("Only you");
+      await act(async () => row.querySelector<HTMLElement>("[data-row-action]")!.click());
+      expect(lastNavigation?.search.view).toBe("connect:antigravity");
+      expect(view.container.textContent).toContain("Only you");
+      expect(view.container.querySelector("input,select,[role=combobox]")).toBeNull();
+      client.antigravityConnectStart.mockRejectedValueOnce(new Error("Sign-in unavailable"));
+      await act(async () => button(view.container, "Sign in with Google")!.click());
+      await flush();
+      expect(view.container.textContent).toContain("Couldn't start Google sign-in");
+      await act(async () => button(view.container, "Sign in with Google")!.click());
+      await flush();
+      expect(client.antigravityConnectStart).toHaveBeenCalledWith("workspace-a", undefined);
+      expect(window.location.hash).toBe("#google-consent");
+    } finally {
+      window.location.hash = "";
+      context.accessContext = null;
+      delete context.clientConfig.antigravitySubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+
+  test("reconnect binds the account; disconnect requires confirmation", async () => {
+    context.accessContext = person;
+    context.clientConfig.antigravitySubscriptionEnabled = true;
+    client.listAntigravityAccounts.mockResolvedValueOnce({
+      accounts: [
+        {
+          id: "google-1",
+          scope: "user",
+          email: "personal@example.test",
+          status: "needs_relogin",
+          allocatorEnabled: true,
+        },
+        {
+          id: "google-2",
+          scope: "workspace",
+          email: "shared@example.test",
+          status: "active",
+          allocatorEnabled: true,
+        },
+      ],
+    });
+    const view = await render();
+    try {
+      expect(view.container.textContent).not.toContain("shared@example.test");
+      const row = rowsNamed(view.container, "personal@example.test")[0]!;
+      await act(async () => row.querySelector<HTMLElement>("[data-row-action]")!.click());
+      expect(view.container.textContent).toContain("Only you");
+      expect(view.container.textContent).toContain("same Google account");
+      await act(async () => button(view.container, "Sign in again")!.click());
+      await act(async () => button(view.container, "Sign in with Google")!.click());
+      await flush();
+      expect(client.antigravityConnectStart).toHaveBeenCalledWith("workspace-a", "google-1");
+      await act(async () => button(view.container, "Cancel")!.click());
+      await act(async () => button(view.container, /Disconnect/)!.click());
+      expect(client.disconnectAntigravityAccount).not.toHaveBeenCalled();
+      await act(async () =>
+        view.container.querySelector<HTMLButtonElement>("[data-confirm]")!.click(),
+      );
+      await flush();
+      expect(client.disconnectAntigravityAccount).toHaveBeenCalledWith("workspace-a", "google-1");
+      expect(client.listAntigravityAccounts.mock.calls.length).toBeGreaterThan(1);
+      expect(view.container.textContent).not.toContain("personal@example.test");
+    } finally {
+      window.location.hash = "";
+      context.accessContext = null;
+      delete context.clientConfig.antigravitySubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+});
 
 test("a workspace lists its accounts in use first and folds the ones turned off away", async () => {
   accounts = {

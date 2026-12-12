@@ -10,7 +10,10 @@ import {
   withResponsesConversation,
 } from "@opengeni/codex";
 import { XAI_CLIENT_VERSION, xaiSubscriptionRequestStorage } from "@opengeni/xai-subscription";
+import { antigravitySubscriptionRequestStorage } from "@opengeni/antigravity-subscription";
 import {
+  antigravityVerifiedModelIds,
+  subscriptionCoreAntigravityProvider,
   buildSubscriptionCoreCodexConnectionTokenResolver,
   readSubscriptionCoreTurnIdentity,
   renewSessionTitleOperation,
@@ -22,7 +25,9 @@ import {
   decodeSubscriptionCoreClaudeQuota,
   type Database,
   type SessionTitleOperation,
+  type SubscriptionCoreProvider,
 } from "@opengeni/db";
+import { assertAntigravityAuthority, assertAntigravityModel } from "./agent-turn/antigravity-core";
 import { withClaudeUsageObserver } from "@opengeni/runtime";
 import {
   createCoreSubscriptionRequests,
@@ -67,13 +72,31 @@ export async function withSessionTitleCustody<T>(
   ) => Promise<T>,
 ): Promise<T> {
   const { db, settings, operation } = input;
+  if (
+    operation.provider === "antigravity" ||
+    input.providerId === "antigravity-subscription" ||
+    input.productModelId.startsWith("antigravity/")
+  ) {
+    assertAntigravityModel(settings, input.productModelId, input.upstreamModelId);
+    if (
+      operation.provider !== "antigravity" ||
+      input.providerId !== "antigravity-subscription" ||
+      !operation.connectionId
+    )
+      throw subscriptionCoreProvider("antigravity").errors.accessLost();
+  }
   if (!operation.connectionId) return run(settings, null, async () => {});
-  const provider = subscriptionCoreProvider(operation.provider);
+  const provider =
+    operation.provider === "antigravity"
+      ? (subscriptionCoreAntigravityProvider(settings) as SubscriptionCoreProvider)
+      : subscriptionCoreProvider(operation.provider);
   const identity = await readSubscriptionCoreTurnIdentity(db, {
     ...operation,
     turnId: operation.sourceTurnId,
   });
   if (!identity || !operation.holderId) throw provider.errors.accessLost();
+  if (operation.provider === "antigravity")
+    assertAntigravityAuthority(identity, operation.connectionId);
   const scope = { kind: "turn" as const, identity };
   const ref = {
     operationId: operation.id,
@@ -240,6 +263,37 @@ export async function withSessionTitleCustody<T>(
       operation.connectionId,
       ref,
     );
+    if (operation.provider === "antigravity") {
+      const map = (value: Awaited<ReturnType<typeof token.getToken>>) => {
+        const { accessToken, projectId } = value.credential as {
+          accessToken: string;
+          projectId: string;
+        };
+        if (
+          !accessToken ||
+          !projectId ||
+          !value.providerAccountId ||
+          !antigravityVerifiedModelIds(value.providerState).includes(input.productModelId)
+        )
+          throw provider.errors.accessLost();
+        return { accessToken, projectId };
+      };
+      return await antigravitySubscriptionRequestStorage.run(
+        {
+          sessionId: operation.sessionId,
+          turnId: operation.sourceTurnId,
+          getToken: async () => map(await token.getToken()),
+          refresh: async () => map(await token.refresh()),
+          nextRequestId,
+          beforeProviderDispatch: async (request) => {
+            await assertDispatch();
+            await lane.reserve(request);
+          },
+          onProviderRequestSettled: lane.observe,
+        },
+        () => invoke({ ...settings, openaiMaxRetries: 0 }),
+      );
+    }
     if (operation.provider === "xai") {
       const map = (value: Awaited<ReturnType<typeof token.getToken>>) => {
         const credential = value.credential as { accessToken?: unknown };

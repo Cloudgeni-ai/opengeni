@@ -350,6 +350,8 @@ export function OrganizationModelsList({
   organizationName,
   administrator,
   claudeEnabled,
+  personalGoogleRows,
+  personalGoogleLoading,
   labels,
   workspaces,
   workspacesError,
@@ -382,6 +384,8 @@ export function OrganizationModelsList({
   /** An organization owner or admin: manages accounts and every workspace. */
   administrator: boolean;
   claudeEnabled: boolean;
+  personalGoogleRows?: ReactNode;
+  personalGoogleLoading?: boolean;
   labels: ModelsScopeLabels;
   /** The workspaces this person can see here, shared ones first. */
   workspaces: readonly ModelsWorkspace[];
@@ -677,6 +681,8 @@ export function OrganizationModelsList({
     !visible.codex &&
     !visible.claude &&
     !visible.supergrok &&
+    !personalGoogleLoading &&
+    !personalGoogleRows &&
     orgKeyIds.length === 0 &&
     orgEndpoints.length === 0 &&
     keyRows.length === 0;
@@ -813,6 +819,12 @@ export function OrganizationModelsList({
               administrator && !orgGrok.unavailable ? orgGrok.loadError : null,
               () => void orgGrok.refresh(),
             )}
+            {personalGoogleRows ? (
+              <>
+                <AccountGroupHeading>Google Antigravity (Gemini)</AccountGroupHeading>
+                {personalGoogleRows}
+              </>
+            ) : null}
             {credits.visible ||
             keyRows.length > 0 ||
             orgKeyIds.length > 0 ||

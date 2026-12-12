@@ -198,7 +198,12 @@ describe.skipIf(!realDb)("SuperGrok on the shared core's writers (M4 X2b)", () =
   });
 
   test("production registers Claude, Codex and SuperGrok", () => {
-    expect(realRegistry.subscriptionCoreProviderIds()).toEqual(["claude", "codex", "xai"]);
+    expect(realRegistry.subscriptionCoreProviderIds()).toEqual([
+      "antigravity",
+      "claude",
+      "codex",
+      "xai",
+    ]);
   });
 
   test("acceptance writes xai's v1 carrier default, never live state", () => {

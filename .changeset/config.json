@@ -6,6 +6,7 @@
     [
       "@opengeni/agent-host",
       "@opengeni/agent-proto",
+      "@opengeni/antigravity-subscription",
       "@opengeni/api-router",
       "@opengeni/artifact-kernel-wasm-document",
       "@opengeni/artifact-kernel-wasm-presentation",

@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { spyOn } from "bun:test";
 import type { AgentInputItem } from "@openai/agents";
+import { antigravitySubscriptionRequestStorage } from "@opengeni/antigravity-subscription";
 import {
   CODEX_MODEL_ID_PREFIX,
   canonicalizePersistedHistoryItem,
@@ -17,6 +18,7 @@ import {
 } from "@opengeni/codex";
 import {
   resolveTurnExecutionPolicyV1,
+  withAntigravitySubscriptionCatalogProvider,
   withCodexCatalogProvider,
   withXaiSubscriptionCatalogProvider,
   type Settings,
@@ -101,6 +103,7 @@ export type WireName =
   | "azure-openai"
   | "anthropic"
   | "xai-subscription"
+  | "antigravity-subscription"
   | "chat-completions";
 
 export type Wire = {
@@ -108,7 +111,7 @@ export type Wire = {
   /** Two models of one provider, for a model switch (the same one when it has one). */
   modelIds: readonly [string, string];
   settings: () => Settings;
-  subscription?: "codex-subscription" | "xai-subscription";
+  subscription?: "codex-subscription" | "xai-subscription" | "antigravity-subscription";
   /** Answer one captured request in the provider's own streaming format. */
   respond: (body: Record<string, unknown>, ordinal: number) => Response;
   prefix: (body: Record<string, unknown>) => RequestPrefix;
@@ -345,6 +348,35 @@ export const WIRES: readonly Wire[] = [
       ),
     respond: responsesReply,
     prefix: responsesPrefix,
+  },
+  {
+    name: "antigravity-subscription",
+    modelIds: ["antigravity/gemini-3-flash", "antigravity/gemini-3-pro"],
+    subscription: "antigravity-subscription",
+    settings: () => withAntigravitySubscriptionCatalogProvider({
+      ...testSettings({ sandboxBackend: "none", webSearchEnabled: false }),
+      antigravitySubscriptionEnabled: true,
+      antigravitySubscriptionModels: ["gemini-3-flash", "gemini-3-pro"],
+    }),
+    respond: (_body, n) => sse([{
+      response: {
+        candidates: [{ index: 0, content: { role: "model", parts: [{ text: `reply ${n}` }] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5, totalTokenCount: 105 },
+      },
+    }]),
+    prefix: (body) => {
+      // Compare Gemini's actual parts and declarations, not the pre-conversion messages.
+      const request = body.request as {
+        systemInstruction?: unknown;
+        contents: unknown[];
+        tools?: { functionDeclarations: unknown[] }[];
+      };
+      return {
+        system: json(request.systemInstruction ?? null),
+        tools: (request.tools ?? []).flatMap((tool) => tool.functionDeclarations.map(json)),
+        items: request.contents.map(json),
+      };
+    },
   },
   registry(
     "chat-completions",
@@ -1310,6 +1342,17 @@ async function withProviderContext<T>(
       resolveModel: (model) => model,
     };
     return await codexRequestStorage.run(context, run);
+  }
+  if (wire.subscription === "antigravity-subscription") {
+    const token = { accessToken: `token-${credentialId}`, projectId: `project-${credentialId}` };
+    return await antigravitySubscriptionRequestStorage.run({
+      sessionId: SCOPE.sessionId,
+      turnId,
+      getToken: async () => token,
+      refresh: async () => token,
+      beforeProviderDispatch: () => {},
+      onProviderRequestSettled: () => {},
+    }, run);
   }
   if (wire.subscription === "xai-subscription") {
     const token = { accessToken: `token-${credentialId}`, userId: credentialId };

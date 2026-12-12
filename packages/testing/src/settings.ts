@@ -355,6 +355,8 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     codexSubscriptionEnabled: false,
     experimentApplyPatchThen: true,
     supergrokSubscriptionEnabled: false,
+    antigravitySubscriptionEnabled: false,
+    antigravitySubscriptionModels: [],
     claudeSubscriptionEnabled: false,
     claudeCodeApiKeyEnabled: false,
     supergrokResponseStreamIdleTimeoutMs: 300_000,

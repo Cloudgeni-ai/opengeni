@@ -63,6 +63,7 @@
 // The shared session UI renders through this app's router and API helpers.
 import "./app-host";
 import { useEffect } from "react";
+import { toast } from "sonner";
 import {
   Navigate,
   RouterProvider,
@@ -1412,6 +1413,7 @@ const workspaceOrganizationRoute = createRoute({
     /** Stripe's session id on a same-tab return, so billing can celebrate its credits. */
     checkoutSession?: string;
     section?: OrganizationAdminSection;
+    antigravity?: "connected" | "denied" | "failed";
     account?: string;
     view?: ModelsView | OrganizationView | DeveloperView | ConnectorView | "credits";
     person?: string;
@@ -1468,6 +1470,12 @@ const workspaceOrganizationRoute = createRoute({
       ...(checkout ? { checkout } : {}),
       ...(checkoutSession ? { checkoutSession } : {}),
       ...(section ? { section } : {}),
+      ...(section === "models" &&
+      (search.antigravity === "connected" ||
+        search.antigravity === "denied" ||
+        search.antigravity === "failed")
+        ? { antigravity: search.antigravity }
+        : {}),
       ...(account ? { account } : {}),
       ...(view ? { view } : {}),
       ...(person ? { person } : {}),
@@ -2294,6 +2302,21 @@ function Organization() {
   const { workspaceId } = workspaceOrganizationRoute.useParams();
   const search = workspaceOrganizationRoute.useSearch();
   const navigate = workspaceOrganizationRoute.useNavigate();
+  const { clientConfig } = useAppContext();
+  useEffect(() => {
+    const { antigravity, ...rest } = search;
+    if (!antigravity || !clientConfig.antigravitySubscriptionEnabled) return;
+    const options = { id: "antigravity-return" };
+    if (antigravity === "connected") toast.success("Google Antigravity connected", options);
+    else
+      toast.error(
+        antigravity === "denied"
+          ? "Google sign-in was cancelled. Choose Connect provider to try again."
+          : "Couldn't connect Google Antigravity. Try again with the Google account that has your subscription.",
+        options,
+      );
+    void navigate({ search: rest, replace: true });
+  }, [clientConfig.antigravitySubscriptionEnabled, navigate, search]);
   const {
     checkout,
     checkoutSession,

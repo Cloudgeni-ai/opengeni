@@ -321,7 +321,9 @@ export type CacheFacts =
   /** Exact cache lifetime Opengeni sent with the request (exact-TTL providers). */
   | { kind: "exact_ttl"; ttlMs: number }
   /** Idle cut-off measured from model-call facts; null until measured. */
-  | { kind: "measured_idle_cutoff"; cutoffMs: number | null };
+  | { kind: "measured_idle_cutoff"; cutoffMs: number | null }
+  /** A placement assumption, not a claim about the provider's actual cache. */
+  | { kind: "conservative_idle_cutoff"; cutoffMs: number };
 
 /** Everything placement reads for one session and one turn. */
 export type PlacementInput = {

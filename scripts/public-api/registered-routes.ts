@@ -16,6 +16,7 @@ export function registeredRoutes(): { method: string; path: string }[] {
     integrationsEnabled: true,
     codexSubscriptionEnabled: true,
     supergrokSubscriptionEnabled: true,
+    antigravitySubscriptionEnabled: true,
     sandboxSelfhostedEnabled: true,
     sandboxDesktopEnabled: true,
     streamControlEnabled: true,
