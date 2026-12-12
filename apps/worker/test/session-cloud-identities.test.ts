@@ -98,6 +98,15 @@ async function chat(agentId?: string) {
   });
 }
 
+/** Makes `sessionId` a chat under `parentId`, as delegation would. */
+async function underChat(sessionId: string, parentId: string) {
+  // Lineage is immutable once written; the fixture sets it directly.
+  await shared!.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set parent_session_id = ${parentId}::uuid where id = ${sessionId}::uuid`;
+  });
+}
+
 /** The Azure app a session's run signs in as. */
 async function azureClientOf(sessionId: string): Promise<string | undefined> {
   const fetch = (async () =>
@@ -171,6 +180,32 @@ describe("a session's cloud identity", () => {
       await sessionCloudIdentityChoices(client.db, { ...scope, sessionId: session.id }),
     ).toEqual({ azure: admin });
     expect(await azureClientOf(session.id)).toBe("admin-app");
+  });
+
+  test("an agent left at the workspace default gets it, even under a chat that chose another", async () => {
+    const parent = await chat(await agentChoosing({ azure: admin }));
+    const child = await chat(await agentChoosing({}));
+    await underChat(child.id, parent.id);
+    expect(await sessionCloudIdentityChoices(client.db, { ...scope, sessionId: child.id })).toEqual(
+      {},
+    );
+    expect(await azureClientOf(child.id)).toBe("read-only-app");
+    // A worker without an agent of its own uses its parent's agent's choice.
+    const worker = await chat();
+    await underChat(worker.id, parent.id);
+    expect(
+      await sessionCloudIdentityChoices(client.db, { ...scope, sessionId: worker.id }),
+    ).toEqual({ azure: admin });
+  });
+
+  test("an unreadable agent choice gives no cloud identities, never the default", async () => {
+    const unreadable = {} as never;
+    expect(
+      await sessionCloudIdentityResolvers(unreadable, settings, {
+        ...scope,
+        sessionId: crypto.randomUUID(),
+      }),
+    ).toEqual([]);
   });
 
   test("a choice whose identity was removed falls back to the default", async () => {

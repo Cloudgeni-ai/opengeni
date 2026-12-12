@@ -83,6 +83,7 @@ function cloud(
     cloud: name,
     providerDomain: `${name}.example`,
     label: name,
+    identityId: name === "aws" ? null : `${name}-identity`,
     resolver: async (request) => issue(request),
   };
 }
@@ -312,6 +313,52 @@ describe("background command credential renewal step", () => {
       reason: "identities_removed",
     });
     expect(disabled.calls).toEqual(["resume", "clear"]);
+  });
+
+  test("renews exactly the identities the turn handed over, and keeps them bound", async () => {
+    const box = target();
+    const asked: unknown[] = [];
+    const { deps } = harness(box, {
+      resolvers: async (...args: unknown[]) => {
+        asked.push(args[4]);
+        return [cloud("azure", (request) => azureResolution(request, "renewed"))];
+      },
+    });
+    const step = await renewBackgroundCommandCredentialsStep(
+      deps,
+      state(box, { identities: { azure: "azure-a" } }),
+    );
+    expect(asked).toEqual([{ azure: "azure-a" }]);
+    expect(step).toMatchObject({ action: "continue", state: { identities: { azure: "azure-a" } } });
+
+    // State from before identities were recorded binds to this renewal's.
+    const legacy = harness(box);
+    const bound = await renewBackgroundCommandCredentialsStep(legacy.deps, state(box));
+    expect(bound).toMatchObject({
+      action: "continue",
+      state: { identities: { azure: "azure-identity" } },
+    });
+  });
+
+  test("an unreadable identity list is not removal: the files stay and the read is retried", async () => {
+    const box = target();
+    const { deps, calls } = harness(box, {
+      resolvers: async () => {
+        throw new Error("statement timeout");
+      },
+    });
+    const at = Date.now();
+    const step = await renewBackgroundCommandCredentialsStep(
+      deps,
+      state(box, { identities: { azure: "azure-a" } }),
+    );
+    expect(calls).not.toContain("clear");
+    expect(calls).not.toContain("write");
+    expect(step).toMatchObject({ action: "continue", state: { identities: { azure: "azure-a" } } });
+    if (step.action === "continue") {
+      expect(Date.parse(step.state.renewAt)).toBeGreaterThan(at);
+      expect(Date.parse(step.state.renewAt)).toBeLessThan(at + 5 * 60_000);
+    }
   });
 
   test("a failed renewal keeps usable files and retries; once unusable it withdraws them", async () => {

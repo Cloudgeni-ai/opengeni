@@ -287,14 +287,16 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
      * `shown` is the saved version the form edits: the server refuses (409)
      * if it changed or was removed since, so a stale form never overwrites
      * another admin's change or brings back a removed identity. Without
-     * `shown` it adds an identity. Saving switches an AWS role to the
-     * workspace's token.
+     * `shown`, `adding` adds another identity; otherwise it sets up the
+     * cloud's first one, only while it still has none (409 once another
+     * admin did). Saving switches an AWS role to the workspace's token.
      */
     save: async (
       cloud: WorkspaceCloud,
       shown: Entry | null,
       form: { values: Record<string, string>; name: string; makeDefault: boolean },
       perIdentity: boolean,
+      adding: boolean,
     ): Promise<{ identities: Identities; identityId: string | null }> => {
       const name = form.name.trim();
       const body = {
@@ -309,6 +311,23 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
           "web_identity",
         );
         return { identities, identityId: null };
+      }
+      if (!shown?.id && !adding) {
+        const identities =
+          cloud === "aws"
+            ? await putWorkspaceCloudIdentity(client, workspaceId, "aws", {
+                ...(body as { roleArn: string; region: string | null }),
+                federation: "web_identity",
+                ...(name ? { name } : {}),
+                expectedUpdatedAt: null,
+              })
+            : await putWorkspaceCloudIdentity(client, workspaceId, cloud as "azure", {
+                ...(body as { tenantId: string; clientId: string }),
+                ...(name ? { name } : {}),
+                expectedUpdatedAt: null,
+              });
+        const first = entriesOf(identities, cloud).find((entry) => entry.default);
+        return { identities, identityId: first?.id ?? null };
       }
       if (!shown?.id) {
         const created = await createWorkspaceCloudIdentity(
@@ -659,7 +678,13 @@ function CloudIdentityForm({
     let shown = saved;
     if (changed) {
       try {
-        const next = await api.save(cloud, saved, { values, name, makeDefault }, perIdentity);
+        const next = await api.save(
+          cloud,
+          saved,
+          { values, name, makeDefault },
+          perIdentity,
+          !saved && others.length > 0,
+        );
         if (!saved && next.identityId) setOwnId(next.identityId);
         showSaved(next.identities, next.identityId ?? saved?.id ?? null);
         shown =
@@ -677,6 +702,8 @@ function CloudIdentityForm({
               ) ?? null)
             : null;
           if (current) showEntry(now);
+          // Another admin set the cloud up first: this page now edits theirs.
+          if (!saved && now?.id) setOwnId(now.id);
           if (saved && current && !now) {
             throw new Error(`Someone removed this ${spec.name} identity meanwhile.`, {
               cause: error,

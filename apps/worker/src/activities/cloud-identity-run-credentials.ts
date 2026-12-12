@@ -27,8 +27,13 @@ import {
 
 const AZURE_TOKEN_FILE = "azure/federated-token.jwt";
 const GCP_ATTEMPT_TIMEOUT_MS = 30_000;
-const GCP_TOKEN_FILE = "gcp/subject-token.jwt";
-const GCP_CREDENTIALS_FILE = "gcp/credentials.json";
+// GCP's files name the identity (its provider and service account), so each
+// identity has its own: a later turn with another identity never replaces the
+// files a command started earlier still reads. Azure's token file holds the
+// same workspace token for every identity; a process's identity comes from
+// the environment it started with.
+const gcpTokenFile = (identityId: string) => `gcp/${identityId}/subject-token.jwt`;
+const gcpCredentialsFile = (identityId: string) => `gcp/${identityId}/credentials.json`;
 const READ_TIMEOUT_MS = 10_000;
 
 export type CloudIdentityResolverDeps = CloudIdentityResolverOptions & CloudExchangeTransport;
@@ -152,7 +157,7 @@ function gcpAdapter(
         audience: cloudIdentityAudience("gcp", gcp),
         subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
         token_url: GCP_STS_TOKEN_URL,
-        credential_source: { file: `${RUN_CREDENTIAL_FILES_DIRECTORY}/${GCP_TOKEN_FILE}` },
+        credential_source: { file: `${RUN_CREDENTIAL_FILES_DIRECTORY}/${gcpTokenFile(row.id)}` },
         ...(gcp.serviceAccountEmail
           ? {
               service_account_impersonation_url: `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${encodeURIComponent(gcp.serviceAccountEmail)}:generateAccessToken`,
@@ -168,17 +173,22 @@ function gcpAdapter(
             }
           : {},
         files: [
-          { path: GCP_TOKEN_FILE, content: subjectToken.token, mode: "0400", renewable: true },
           {
-            path: GCP_CREDENTIALS_FILE,
+            path: gcpTokenFile(row.id),
+            content: subjectToken.token,
+            mode: "0400",
+            renewable: true,
+          },
+          {
+            path: gcpCredentialsFile(row.id),
             content: `${JSON.stringify(configuration, null, 2)}\n`,
             mode: "0400",
             renewable: true,
           },
         ],
         fileEnvironment: {
-          GOOGLE_APPLICATION_CREDENTIALS: GCP_CREDENTIALS_FILE,
-          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: GCP_CREDENTIALS_FILE,
+          GOOGLE_APPLICATION_CREDENTIALS: gcpCredentialsFile(row.id),
+          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: gcpCredentialsFile(row.id),
         },
         expiresAt: subjectToken.expiresAt,
       };
@@ -194,7 +204,8 @@ function gcpAdapter(
  * otherwise the workspace default, and none when that identity is paused.
  * Each resolver stays bound to the identity it started with. With `exact`
  * (a renewal for commands that already hold an identity's files), only the
- * chosen identities, and none for a cloud whose chosen one is gone.
+ * chosen identities, none for a cloud whose chosen one is gone, and an
+ * unreadable list throws instead of reading as none.
  * One bounded read when the workspace has none.
  */
 export async function workspaceCloudIdentityResolvers(
@@ -211,7 +222,9 @@ export async function workspaceCloudIdentityResolvers(
     // wall-clock bound also covers waiting for one.
     const timeoutMs = deps.readTimeoutMs ?? READ_TIMEOUT_MS;
     rows = await withinDeadline(listWorkspaceCloudIdentities(db, scope, { timeoutMs }), timeoutMs);
-  } catch {
+  } catch (error) {
+    // A renewal for files already on the box must not take this for removal.
+    if (options.exact) throw error;
     // Unreadable now: this turn runs without them, as without any.
     return [];
   }

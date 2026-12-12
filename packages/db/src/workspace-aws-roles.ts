@@ -97,6 +97,8 @@ export async function upsertWorkspaceAwsRole(
     enabled?: boolean | undefined;
     /** Omitted keeps the row's federation (`external_id` for a new row). */
     federation?: "external_id" | "web_identity";
+    /** Omitted keeps the row's name (none for a new row). */
+    name?: string | null | undefined;
     /**
      * Update an existing row only while it still has this federation, in the
      * same statement; otherwise throw `WorkspaceAwsRoleFederationChangedError`.
@@ -122,6 +124,7 @@ export async function upsertWorkspaceAwsRole(
       durationSeconds: input.durationSeconds ?? null,
       enabled: input.enabled ?? true,
       ...(input.federation ? { federation: input.federation } : {}),
+      name: input.name ?? null,
       isDefault: true,
       createdBySubjectId: input.createdBySubjectId,
     };
@@ -147,6 +150,7 @@ export async function upsertWorkspaceAwsRole(
             : {}),
           ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
           ...(input.federation ? { federation: input.federation } : {}),
+          ...(input.name !== undefined ? { name: input.name } : {}),
           updatedAt: sql`now()`,
         })
         .where(
@@ -180,6 +184,7 @@ export async function upsertWorkspaceAwsRole(
             : {}),
           ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
           ...(input.federation ? { federation: input.federation } : {}),
+          ...(input.name !== undefined ? { name: input.name } : {}),
           updatedAt: sql`now()`,
         },
         ...(input.onlyIfFederation

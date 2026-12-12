@@ -26,11 +26,12 @@ export type SessionCloudIdentityResolver = {
 };
 
 /**
- * The cloud identities a session's agents chose: per cloud, the nearest agent
- * that names one (its own, then each chat above it, so workers use their
- * parent's choice). Empty for a chat with no agent above it, which uses the
- * workspace defaults without reading anything. `session`, when given, skips
- * the read for such chats.
+ * The cloud identities a session's agent chose: those of the nearest agent
+ * (its own, else the nearest chat above it with one, so workers use their
+ * parent's choice). A cloud that agent leaves at the workspace default gets
+ * the default, never a choice further up. Empty for a chat with no agent above
+ * it, which uses the workspace defaults without reading anything. `session`,
+ * when given, skips the read for such chats.
  */
 export async function sessionCloudIdentityChoices(
   db: Database,
@@ -53,14 +54,8 @@ export async function sessionCloudIdentityChoices(
     workspaceId: input.workspaceId,
     sessionId: input.sessionId,
   });
-  const choices: AgentCloudIdentities = {};
-  for (const agent of agents) {
-    const chosen = agentCloudIdentitiesFrom(agent.cloudIdentities);
-    for (const cloud of ["aws", "azure", "gcp"] as const) {
-      if (!choices[cloud] && chosen[cloud]) choices[cloud] = chosen[cloud];
-    }
-  }
-  return choices;
+  const nearest = agents[0];
+  return nearest ? agentCloudIdentitiesFrom(nearest.cloudIdentities) : {};
 }
 
 /**
@@ -69,7 +64,8 @@ export async function sessionCloudIdentityChoices(
  * workspace default. A turn's resolution and the renewal for its background
  * commands after the turn both come from here. `bound`, for that renewal,
  * names the Azure and GCP identities the turn handed over: only those renew
- * (none for a cloud whose identity is gone), and no AWS role.
+ * (none for a cloud whose identity is gone), and no AWS role. A renewal whose
+ * identities can't be read throws, so it never mistakes that for removal.
  */
 export async function sessionCloudIdentityResolvers(
   db: Database,
@@ -91,11 +87,16 @@ export async function sessionCloudIdentityResolvers(
     });
     return found.map(cloudIdentityEntry);
   }
-  // Unreadable choices fall back to the defaults: the session still gets an
-  // identity, as before agents could choose one.
-  const choices = await sessionCloudIdentityChoices(db, input).catch(
-    (): AgentCloudIdentities => ({}),
-  );
+  // Read twice before giving up; unreadable choices mean no cloud identities
+  // this turn, never the defaults, which the agent may have chosen against.
+  let choices: AgentCloudIdentities;
+  try {
+    choices = await sessionCloudIdentityChoices(db, input).catch(() =>
+      sessionCloudIdentityChoices(db, input),
+    );
+  } catch {
+    return [];
+  }
   const groups = await Promise.all([
     workspaceAwsRoleResolver(db, settings, scope, { identityId: choices.aws ?? null }).then((aws) =>
       aws

@@ -269,7 +269,7 @@ describe("workspace Azure identity", () => {
 
 describe("workspace GCP identity", () => {
   test("delivers an external_account configuration that reads the token file", async () => {
-    await upsertWorkspaceCloudIdentity(client.db, {
+    const identity = await upsertWorkspaceCloudIdentity(client.db, {
       ...workspaceA,
       cloud: "gcp",
       settings: {
@@ -291,20 +291,26 @@ describe("workspace GCP identity", () => {
       CLOUDSDK_CORE_PROJECT: "proj-a",
     });
     expect(result.fileEnvironment).toEqual({
-      GOOGLE_APPLICATION_CREDENTIALS: "gcp/credentials.json",
-      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: "gcp/credentials.json",
+      GOOGLE_APPLICATION_CREDENTIALS: `gcp/${identity.id}/credentials.json`,
+      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: `gcp/${identity.id}/credentials.json`,
     });
+    // Each identity has its own files, so another identity never replaces them.
     const files = Object.fromEntries(result.files!.map((file) => [file.path, file.content]));
-    expect(claims(files["gcp/subject-token.jwt"]!)).toMatchObject({
+    expect(claims(files[`gcp/${identity.id}/subject-token.jwt`]!)).toMatchObject({
       sub: `workspace:${workspaceA.workspaceId}`,
       aud: `//iam.googleapis.com/${PROVIDER}`,
     });
-    const configuration = JSON.parse(files["gcp/credentials.json"]!) as Record<string, unknown>;
+    const configuration = JSON.parse(files[`gcp/${identity.id}/credentials.json`]!) as Record<
+      string,
+      unknown
+    >;
     expect(configuration).toMatchObject({
       type: "external_account",
       audience: `//iam.googleapis.com/${PROVIDER}`,
       token_url: "https://sts.googleapis.com/v1/token",
-      credential_source: { file: "${OPENGENI_RUN_CREDENTIAL_FILES}/gcp/subject-token.jwt" },
+      credential_source: {
+        file: `\${OPENGENI_RUN_CREDENTIAL_FILES}/gcp/${identity.id}/subject-token.jwt`,
+      },
       service_account_impersonation_url:
         "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/agent%40proj-a.iam.gserviceaccount.com:generateAccessToken",
     });

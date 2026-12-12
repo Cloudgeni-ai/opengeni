@@ -659,6 +659,42 @@ describe("Settings > Cloud identities", () => {
     expect(submitButton(page).textContent).toBe("Verify");
   });
 
+  test("setting up a cloud's first identity never adds a second one when another admin was first", async () => {
+    const azure = (current as { azure: Record<string, unknown> }).azure;
+    current = { ...identities({ azure: null }), identities: [] } as typeof current;
+    const page = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        onOpen={() => undefined}
+      />,
+    );
+    const theirs = { ...azure, clientId: "55555555-5555-4555-8555-555555555555" };
+    current = {
+      ...identities({ azure: theirs }),
+      identities: [
+        { ...theirs, cloud: "azure", id: crypto.randomUUID(), name: "Azure", default: true },
+      ],
+    } as typeof current;
+    const inputs = Array.from(page.querySelectorAll("input"));
+    await type(inputs[1]!, "11111111-1111-4111-8111-111111111111");
+    await type(inputs[2]!, "44444444-4444-4444-8444-444444444444");
+    await act(async () => submitButton(page).click());
+    await flush();
+    await flush();
+    const writes = calls.filter((call) => call.method !== "GET");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({
+      method: "PUT",
+      path: `/v1/workspaces/${workspaceId}/cloud-identities/azure`,
+      body: { expectedUpdatedAt: null },
+    });
+    const values = Array.from(page.querySelectorAll("input")).map((input) => input.value);
+    expect(values).toContain("55555555-5555-4555-8555-555555555555");
+    expect(page.textContent).toContain("meanwhile");
+  });
+
   test("someone who isn't a workspace admin is told who can", async () => {
     denied = true;
     const view = await render(

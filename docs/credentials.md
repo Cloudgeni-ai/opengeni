@@ -204,7 +204,9 @@ from others.
 `azure` and `gcp`, and adds `identities`: every identity (`id`, `cloud`,
 `name`, `default`, and the cloud's fields), each cloud's default first. The
 per-cloud routes (`PUT`, `DELETE` and `POST …/verify` on
-`…/cloud-identities/<cloud>`) act on the default, as before. Per identity:
+`…/cloud-identities/<cloud>`) act on the default, as before; the `PUT` also
+takes an optional `name`, so a first setup with `expectedUpdatedAt: null` can
+name the identity it creates. Per identity:
 
 - `POST …/cloud-identities/<cloud>` adds one (`name`, the cloud's fields, and
   `default: true` to make it the default). A cloud's first identity is its

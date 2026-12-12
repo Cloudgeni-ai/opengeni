@@ -29615,6 +29615,7 @@
         "$.enabled": "boolean?",
         "$.expectedUpdatedAt": "string? null",
         "$.federation": "enum?=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
+        "$.name": "string?",
         "$.region": "string? null",
         "$.roleArn": "string!"
       }
@@ -29628,6 +29629,7 @@
         "$.clientId": "string!",
         "$.enabled": "boolean?",
         "$.expectedUpdatedAt": "string? null",
+        "$.name": "string?",
         "$.subscriptionId": "string? null",
         "$.tenantId": "string!"
       }
@@ -29640,6 +29642,7 @@
         "$": "object",
         "$.enabled": "boolean?",
         "$.expectedUpdatedAt": "string? null",
+        "$.name": "string?",
         "$.projectId": "string? null",
         "$.serviceAccountEmail": "string? null",
         "$.workloadIdentityProvider": "string!"

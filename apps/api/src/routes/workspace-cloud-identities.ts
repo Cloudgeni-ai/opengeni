@@ -407,6 +407,7 @@ export function registerWorkspaceCloudIdentityRoutes(
         durationSeconds: request.durationSeconds,
         enabled: request.enabled,
         federation,
+        name: request.name,
         // An omitted federation keeps the mode read above, only if it holds.
         ...(request.federation ? {} : { onlyIfFederation: federation }),
         ...expectedVersion(request.expectedUpdatedAt),
@@ -427,14 +428,15 @@ export function registerWorkspaceCloudIdentityRoutes(
           : cloudBody(PutWorkspaceCloudIdentityGcpRequest, body);
       await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, cloud);
       await requireIssuer(c, grant.accountId);
-      const { enabled, expectedUpdatedAt, ...settings } = request;
+      const { enabled, name, expectedUpdatedAt, ...settings } = request;
       await upsertWorkspaceCloudIdentity(deps.db, {
         ...scope,
         cloud,
         settings: Object.fromEntries(
-          Object.entries(settings).map(([name, value]) => [name, value ?? null]),
+          Object.entries(settings).map(([field, value]) => [field, value ?? null]),
         ),
         enabled,
+        name,
         ...expectedVersion(expectedUpdatedAt),
         createdBySubjectId: grant.subjectId,
       }).catch((error: unknown) => {

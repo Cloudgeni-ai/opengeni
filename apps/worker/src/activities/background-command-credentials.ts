@@ -33,6 +33,7 @@ import {
   buildRunCredentialsRequest,
   sessionCloudIdentityResolvers,
   type BackgroundCloudIdentityMaterial,
+  type SessionCloudIdentityResolver,
 } from "./run-credentials";
 import type { ControlActivityServices } from "./types";
 
@@ -228,15 +229,29 @@ export async function renewBackgroundCommandCredentialsStep(
   // The identities the turn handed over, without the AWS keys: a running
   // process keeps the environment it started with, and stays on the
   // identities it started with.
-  const resolvers = (
-    await (deps.resolvers ?? sessionCloudIdentityResolvers)(
+  let found: SessionCloudIdentityResolver[];
+  try {
+    found = await (deps.resolvers ?? sessionCloudIdentityResolvers)(
       db,
       settings,
       scope,
       {},
       state.identities,
-    )
-  ).filter((cloud) => cloud.cloud !== "aws");
+    );
+  } catch {
+    // Unreadable is not removed: the files stay while usable and the read is
+    // tried again shortly.
+    const at = now();
+    const usableUntil = state.usableUntil ? Date.parse(state.usableUntil) : null;
+    const retry = at + MIN_SLEEP_MS * 12;
+    const next = usableUntil !== null && usableUntil > at ? Math.min(retry, usableUntil) : retry;
+    return {
+      action: "continue",
+      state: { ...state, renewAt: new Date(next).toISOString() },
+      sleepMs: sleep(next, at),
+    };
+  }
+  const resolvers = found.filter((cloud) => cloud.cloud !== "aws");
   if (resolvers.length === 0) return await withdraw("identities_removed");
   const request = buildRunCredentialsRequest({
     accountId: target.accountId,

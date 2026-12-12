@@ -701,6 +701,26 @@ describe("workspace integration routes", () => {
     expect(
       (await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID })).status,
     ).toBe(200);
+    // A first setup can name it; only while the cloud has none (409 after).
+    const named = (await (
+      await call("PUT", "/cloud-identities/azure", {
+        tenantId,
+        clientId: CLIENT_ID,
+        name: "Azure read-only",
+      })
+    ).json()) as Record<string, any>;
+    expect(named.identities.find((identity: any) => identity.cloud === "azure").name).toBe(
+      "Azure read-only",
+    );
+    expect(
+      (
+        await call("PUT", "/cloud-identities/azure", {
+          tenantId,
+          clientId: ADMIN_CLIENT,
+          expectedUpdatedAt: null,
+        })
+      ).status,
+    ).toBe(409);
 
     // While the one-identity-per-cloud index remains (until the next
     // release), a second identity is refused with a clear reason.

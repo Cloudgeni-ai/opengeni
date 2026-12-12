@@ -863,9 +863,12 @@ whole.
   [cloud identity](credentials.md#more-than-one-identity-per-cloud), Can use
   shows a row to pick **Workspace default** or one of them by name
   (`{ aws?, azure?, gcp? }`, identity ids; `{}` by default, and older servers
-  return none). A chat uses exactly one identity per cloud: the nearest
-  agent's choice (its own agent, then each chat above it, so workers use their
-  agent's choice), else the workspace default. A choice must name an identity
+  return none). A chat uses exactly one identity per cloud: its nearest
+  agent's choice (its own agent, else the nearest chat above it with one, so
+  workers use their agent's choice), else the workspace default; an agent set
+  to Workspace default gets the default even when the chat that called it
+  chose another. When the choice can't be read, the turn runs without cloud
+  identities rather than with the default. A choice must name an identity
   of that cloud in the agent's workspace (otherwise 400); a choice whose
   identity was later removed is kept, so other edits still save, and its chats
   use the default meanwhile. `GET /agents/cloud-identities` (`sessions:read`;
