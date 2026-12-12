@@ -189,6 +189,8 @@ export interface NativeSessionScreenProps extends Omit<
    * `SessionComposer` would get (queue dock, approvals and attachment chips
    * included), so a host can restyle it or render its own native composer.
    * A floating composer must report its height through `onHeightChange`.
+   * The floating chips sit 8pt above that height, so a composer with clear
+   * room at its top shows them that much higher.
    * With Liquid Glass (iOS 26), the screen draws the scroll-edge fade above
    * the composer itself, under the floating chips and jump buttons, and
    * passes `scrollEdge: false`.

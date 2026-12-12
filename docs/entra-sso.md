@@ -73,6 +73,10 @@ session-create hook, which every sign-in method passes through:
   else any current owner or admin of the organization's workspaces, who is
   then recorded; accepted as the person). An admin who opens the SSO settings
   when none of the recorded ones is still an admin is recorded too.
+  An invitation an admin sent to their verified email before they had an
+  account counts as pending, and keeps its role. A self-hosted deployment's
+  default organization ([deployment.md](deployment.md#one-organization-for-everyone-who-signs-in))
+  adds people through this same join.
 
 Turning Require SSO on deletes that domain's sessions not created by the
 tenant's Microsoft sign-in (`auth_sessions.microsoft_tenant_id`) and revokes

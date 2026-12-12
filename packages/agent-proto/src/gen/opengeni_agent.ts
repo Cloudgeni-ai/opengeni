@@ -1318,8 +1318,9 @@ export interface ExecRequest_EnvEntry {
 }
 
 /**
- * A per-command GitHub gateway proxy request. It carries no secret: the pass
- * travels only in ExecRequest.env, under the variable named by pass_env.
+ * A per-command GitHub gateway proxy request. The command's pass travels in
+ * ExecRequest.env, under the variable named by pass_env; `pass` may carry the
+ * proxy's own pass.
  */
 export interface GitHubGatewayProxy {
   /**
@@ -1337,6 +1338,11 @@ export interface GitHubGatewayProxy {
    * requests fail with this message instead of using the machine's own login.
    */
   unavailableMessage: string;
+  /**
+   * The pass the proxy uses and renews while the command runs. It is never
+   * put in the child's environment. Empty: the proxy uses pass_env's pass.
+   */
+  pass: string;
 }
 
 export interface ExecResponse {
@@ -5743,7 +5749,7 @@ export const ExecRequest_EnvEntry: MessageFns<ExecRequest_EnvEntry> = {
 };
 
 function createBaseGitHubGatewayProxy(): GitHubGatewayProxy {
-  return { origin: "", passEnv: "", unavailableMessage: "" };
+  return { origin: "", passEnv: "", unavailableMessage: "", pass: "" };
 }
 
 export const GitHubGatewayProxy: MessageFns<GitHubGatewayProxy> = {
@@ -5756,6 +5762,9 @@ export const GitHubGatewayProxy: MessageFns<GitHubGatewayProxy> = {
     }
     if (message.unavailableMessage !== "") {
       writer.uint32(26).string(message.unavailableMessage);
+    }
+    if (message.pass !== "") {
+      writer.uint32(34).string(message.pass);
     }
     return writer;
   },
@@ -5791,6 +5800,14 @@ export const GitHubGatewayProxy: MessageFns<GitHubGatewayProxy> = {
           message.unavailableMessage = reader.string();
           continue;
         }
+        case 4: {
+          if (tag !== 34) {
+            break;
+          }
+
+          message.pass = reader.string();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -5813,6 +5830,7 @@ export const GitHubGatewayProxy: MessageFns<GitHubGatewayProxy> = {
         : isSet(object.unavailable_message)
         ? globalThis.String(object.unavailable_message)
         : "",
+      pass: isSet(object.pass) ? globalThis.String(object.pass) : "",
     };
   },
 
@@ -5827,6 +5845,9 @@ export const GitHubGatewayProxy: MessageFns<GitHubGatewayProxy> = {
     if (message.unavailableMessage !== "") {
       obj.unavailableMessage = message.unavailableMessage;
     }
+    if (message.pass !== "") {
+      obj.pass = message.pass;
+    }
     return obj;
   },
 
@@ -5838,6 +5859,7 @@ export const GitHubGatewayProxy: MessageFns<GitHubGatewayProxy> = {
     message.origin = object.origin ?? "";
     message.passEnv = object.passEnv ?? "";
     message.unavailableMessage = object.unavailableMessage ?? "";
+    message.pass = object.pass ?? "";
     return message;
   },
 };

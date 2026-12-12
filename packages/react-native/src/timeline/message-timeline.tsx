@@ -63,6 +63,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Keyboard,
   Linking,
@@ -114,6 +115,7 @@ import {
 } from "./turn";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
+import { latestReplyId } from "@opengeni/react/app/lib/latest-reply";
 import { resolveAgentSignals, type AgentSignals } from "@opengeni/react/session-agents-model";
 import { TurnStepsLoader } from "./turn-steps";
 import { useNativeTimelineMessages } from "./messages";
@@ -177,6 +179,14 @@ const ROW_GAP_PX = 20;
  * or buttons coming and going never move the conversation.
  */
 export const FLOATING_LANE_PX = 44;
+/**
+ * The floating chips' gap above the composer: the 8pt they had as a row in
+ * it, so floating never lifts them. The lane keeps `SIGNAL_SHADOW_ROOM_PX`
+ * under them, so it sits the rest above `overlayInsetBottom` (the composer's
+ * surface, when nothing else is above it).
+ */
+export const FLOATING_CHIPS_GAP_PX = 8;
+const LANE_LIFT_PX = FLOATING_CHIPS_GAP_PX - SIGNAL_SHADOW_ROOM_PX;
 /** A jump button's visible circle; `hitSlop` makes it a 44pt target. */
 const NAV_BUTTON_PX = 32;
 /** The jump buttons' distance from the right edge. */
@@ -342,6 +352,17 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   );
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(items), [items]);
   const skillTitles = useMemo(() => knownSkillTitles(items), [items]);
+  const screenReader = useScreenReaderEnabled();
+  // The latest reply keeps its actions row (copy, feedback, time) once it has
+  // finished; every other message shows it when tapped, so the reading column
+  // stays quiet. The web timeline does the same on touch screens.
+  // A reply still streaming draws no row yet, so the last finished one keeps it.
+  const latestReply = useMemo(
+    () =>
+      latestReplyId(items.filter((item) => item.kind !== "agent-message" || !item.streaming)) ??
+      undefined,
+    [items],
+  );
   const unloadedStepTurns = useMemo(() => timelineTurnsWithUnloadedSteps(items), [items]);
   const sources = useMemo(() => annotationSources(items), [items]);
   useNativeTextAnnotation(sources, props.onAnnotate);
@@ -382,8 +403,11 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // field both clear it. It only grows: chips leaving or rendering nothing
   // keep the room, so they never move the conversation.
   const [laneHeight, setLaneHeight] = useState(FLOATING_LANE_PX);
-  const laneHeightRef = useRef(FLOATING_LANE_PX);
-  laneHeightRef.current = laneHeight;
+  // The lane sits just above the composer; the room it takes above it.
+  const laneBottom = (props.overlayInsetBottom ?? 0) + LANE_LIFT_PX;
+  const laneRoom = laneHeight + LANE_LIFT_PX;
+  const laneRoomRef = useRef(laneRoom);
+  laneRoomRef.current = laneRoom;
   // A field in a card is being filled in: room for the keyboard below the
   // content (the composer floats over the timeline, so it does not shrink),
   // and no floating buttons over the card.
@@ -484,8 +508,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       scroller.measureInWindow((_scrollX, scrollTop, _scrollWidth, scrollHeight) => {
         node.measureInWindow((_x, top, _width, height) => {
           // Above the floating lane too: its chips stay up while a card is filled in.
-          const bottom =
-            Math.min(scrollTop + scrollHeight - laneHeightRef.current, keyboardTop) - 12;
+          const bottom = Math.min(scrollTop + scrollHeight - laneRoomRef.current, keyboardTop) - 12;
           const above = scrollTop + INLINE_INPUT_CONTEXT_PX;
           let delta = 0;
           if (top + height > bottom) delta = Math.min(top + height - bottom, top - scrollTop - 8);
@@ -902,6 +925,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     onCopy: props.onCopy,
     reportLiveFold,
     onRevealAnnotation: revealSource,
+    latestReplyId: latestReply,
+    screenReader,
   };
   return (
     <AnnotationSourcesContext.Provider value={annotationSourcesValue}>
@@ -955,7 +980,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                           0,
                           (props.contentInsetBottom ?? 24) - (props.overlayInsetBottom ?? 0),
                         ) +
-                        laneHeight +
+                        laneRoom +
                         (keyboardLifted ? 0 : (inlineInput?.keyboard ?? 0)),
                       gap: ROW_GAP_PX,
                       flexGrow: 1,
@@ -1077,7 +1102,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                         position: "absolute",
                         left: 0,
                         right: 0,
-                        bottom: props.overlayInsetBottom ?? 0,
+                        bottom: laneBottom,
                         // Grows upward at the largest text sizes, never into the composer.
                         minHeight: FLOATING_LANE_PX,
                         flexDirection: "row",
@@ -1102,8 +1127,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                       position: "absolute",
                       right: NAV_EDGE_PX,
                       // The bottom button centres on the lane, level with the chips.
-                      bottom:
-                        (props.overlayInsetBottom ?? 0) + (FLOATING_LANE_PX - NAV_BUTTON_PX) / 2,
+                      bottom: laneBottom + (FLOATING_LANE_PX - NAV_BUTTON_PX) / 2,
                       // Always room for both, filled from the bottom: ↓ never moves
                       // when ↑ comes or goes, and either one slides within it.
                       height: 2 * NAV_BUTTON_PX + NAV_STACK_GAP_PX,
@@ -1210,6 +1234,10 @@ type GroupContext = {
   /** A live work row reports its open state, so its progress notes above fold. */
   reportLiveFold?: ((workId: string, open: boolean) => void) | undefined;
   onRevealAnnotation?: AnnotationReveal | undefined;
+  /** The reply whose actions row always shows; other messages reveal theirs on tap. */
+  latestReplyId?: string | undefined;
+  /** With VoiceOver or TalkBack on, every actions row shows and taps don't toggle. */
+  screenReader?: boolean | undefined;
 };
 
 /** A wait's one quiet secondary line under its work row. */
@@ -1845,6 +1873,10 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
   const sourceKey = item.annotationSource?.eventId;
   // A send with only attachments carries a stand-in for the agent; show none.
   const text = displayedUserMessageText(t, item);
+  // Copy and time appear on a tap; a failed send always says so below.
+  const [revealed, setRevealed] = useState(false);
+  // Only attachments: there is no body to tap, so the row stays.
+  const shown = revealed || context.screenReader === true || (!text && annotations.length === 0);
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ alignItems: "flex-end" }}>
       <View style={{ maxWidth: "85%", alignItems: "flex-end", gap: 6 }}>
@@ -1852,7 +1884,10 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
           ? context.renderUserAttachments?.(item)
           : null}
         {text || annotations.length > 0 ? (
-          <View
+          <Pressable
+            {...messageTapProps(
+              context.screenReader ? undefined : () => setRevealed((open) => !open),
+            )}
             style={{
               backgroundColor: theme.colors["surface-2"],
               borderWidth: 1,
@@ -1902,10 +1937,11 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
             {item.presentation ? (
               <UserMessageVoiceContext context={item.presentation.context} />
             ) : null}
-          </View>
+          </Pressable>
         ) : null}
         {/* Until a message is sent, why it isn't takes the time row's place
-            (no copy button or time yet); once sent, the time row returns. */}
+            (no copy button or time yet); once sent, the time row returns,
+            on touch screens once the message is tapped. */}
         {failed ? (
           <View
             testID="message-delivery-failed"
@@ -2012,7 +2048,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
               />
             ) : null}
           </View>
-        ) : (
+        ) : shown ? (
           <MessageFooter
             text={text}
             occurredAt={item.occurredAt}
@@ -2020,10 +2056,41 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
             actions={context.renderMessageActions?.(item)}
             onCopy={context.onCopy}
           />
-        )}
+        ) : null}
       </View>
     </Animated.View>
   );
+}
+
+/** True while VoiceOver or TalkBack is on. */
+function useScreenReaderEnabled(): boolean {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    let live = true;
+    // Optional: some hosts' and tests' stand-ins for AccessibilityInfo lack it.
+    void AccessibilityInfo.isScreenReaderEnabled?.()?.then((value) => {
+      if (live) setEnabled(value);
+    });
+    const subscription = AccessibilityInfo.addEventListener("screenReaderChanged", setEnabled);
+    return () => {
+      live = false;
+      subscription.remove();
+    };
+  }, []);
+  return enabled;
+}
+
+/**
+ * A message body that shows its actions row on a tap. It is not one
+ * accessibility element, so a screen reader still reaches the links and
+ * buttons inside it, and a long press (selecting text) doesn't toggle the row.
+ */
+function messageTapProps(onTap: (() => void) | undefined) {
+  return {
+    accessible: false,
+    onPress: onTap,
+    onLongPress: onTap ? () => {} : undefined,
+  } as const;
 }
 
 /** A failed or waiting send's Edit, Retry or Remove, as on web: underlined words. */
@@ -2059,30 +2126,39 @@ function FailedSendAction({
 
 function AgentMessageRow({ item, context }: { item: AgentMessageItem; context: GroupContext }) {
   const theme = useNativeTimelineTheme();
+  const latest = item.id === context.latestReplyId;
+  const [revealed, setRevealed] = useState(false);
+  const shown = latest || revealed || context.screenReader === true;
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ minWidth: 0 }}>
-      <AnnotationSourceView
-        sourceKey={item.annotationSource?.eventId}
-        style={{ marginHorizontal: -8, paddingHorizontal: 8 }}
-      >
-        {context.renderMarkdown ? (
-          context.renderMarkdown(item.text, { tone: "body", streaming: item.streaming })
-        ) : (
-          <Text
-            selectable
-            {...PROSE_LINE_BREAK}
-            style={{
-              ...fontStyle(theme),
-              fontSize: theme.size.md,
-              lineHeight: 28,
-              color: theme.colors.fg,
-            }}
-          >
-            {item.text}
-          </Text>
+      <Pressable
+        {...messageTapProps(
+          latest || context.screenReader ? undefined : () => setRevealed((open) => !open),
         )}
-      </AnnotationSourceView>
-      {item.streaming ? null : (
+      >
+        <AnnotationSourceView
+          sourceKey={item.annotationSource?.eventId}
+          style={{ marginHorizontal: -8, paddingHorizontal: 8 }}
+        >
+          {context.renderMarkdown ? (
+            context.renderMarkdown(item.text, { tone: "body", streaming: item.streaming })
+          ) : (
+            <Text
+              selectable
+              {...PROSE_LINE_BREAK}
+              style={{
+                ...fontStyle(theme),
+                fontSize: theme.size.md,
+                lineHeight: 28,
+                color: theme.colors.fg,
+              }}
+            >
+              {item.text}
+            </Text>
+          )}
+        </AnnotationSourceView>
+      </Pressable>
+      {item.streaming || !shown ? null : (
         <MessageFooter
           text={item.text}
           occurredAt={item.occurredAt}

@@ -327,7 +327,9 @@ export const AGENT_REPOSITORIES_MAX = 10;
 /**
  * A GitHub repository the agent works in, as Opengeni stores it: GitHub's own
  * name, ids and default branch, read from the workspace's GitHub connection
- * when it was chosen.
+ * when it was chosen. `enabled: false` keeps it on the agent but turned off:
+ * no chat or run opens it, and its GitHub triggers don't start for it.
+ * Absent means on, so lists saved before the switch stay on.
  */
 export const AgentRepository = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -335,14 +337,21 @@ export const AgentRepository = /* @__PURE__ */ defineSchema(() =>
     githubRepositoryId: z.number().int().positive(),
     githubInstallationId: z.number().int().positive(),
     defaultBranch: z.string().trim().min(1).max(255),
+    enabled: z.boolean().optional(),
   }),
 );
 export type AgentRepository = z.infer<typeof AgentRepository>;
 
+/** Whether a repository of the agent is on: chats and runs open it. */
+export function agentRepositoryOn(repository: Pick<AgentRepository, "enabled">): boolean {
+  return repository.enabled !== false;
+}
+
 /**
  * A repository to give the agent, by GitHub id. The server reads its name and
  * default branch from the workspace's GitHub connection; `fullName` and
- * `defaultBranch` sent by a client are ignored.
+ * `defaultBranch` sent by a client are ignored. `enabled` turns it on or off;
+ * omitted, one the agent has keeps its state and a new one is on.
  */
 export const AgentRepositoryInput = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -350,6 +359,7 @@ export const AgentRepositoryInput = /* @__PURE__ */ defineSchema(() =>
     githubInstallationId: z.number().int().positive(),
     fullName: z.string().max(200).optional(),
     defaultBranch: z.string().max(255).optional(),
+    enabled: z.boolean().optional(),
   }),
 );
 export type AgentRepositoryInput = z.infer<typeof AgentRepositoryInput>;

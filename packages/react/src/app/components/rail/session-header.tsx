@@ -21,12 +21,16 @@ import {
 } from "../../../components/session-status";
 import { sessionDisplayStatus, type SessionDisplayStatus } from "../../../session-status-model";
 import { ModelMark } from "../../../components/model-mark";
-import { modelDisplayName } from "@opengeni/sdk/model-display";
+import { modelDisplayName, type ModelDisplayInput } from "@opengeni/sdk/model-display";
 import type { SessionEventsConnectionState } from "../../../hooks/use-session-events";
 import type { ChatSession as SessionSummary } from "@opengeni/sdk";
 import { SiteOriginLink, SiteOriginMenuItem } from "../session/site-origin-link";
 import { sessionSiteOrigin } from "../../lib/session-site-origin";
-import { sessionAgentRef, sessionAgentSourceLine, useSessionAgent } from "../../lib/session-agent";
+import {
+  sessionAgentRef,
+  sessionAgentSourceLine,
+  useSessionAgentState,
+} from "../../lib/session-agent";
 import { SessionAgentChip } from "../agents/session-agent-chip";
 import {
   ArchiveIcon,
@@ -54,18 +58,21 @@ import {
   ZapIcon,
   ZapOffIcon,
 } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type SyntheticEvent,
-} from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 
-import { BillingClassMark, type BillingClass } from "../billing-class-mark";
+import {
+  BillingClassMark,
+  openGeniGroupPresentation,
+  type BillingClass,
+} from "../billing-class-mark";
+import { ModelPolicyMark } from "../../../components/model-policy-picker";
+import { billingClassForMissingSelection } from "../../../model-picker-model";
+import {
+  TITLE_ITEM_CLASS,
+  TITLE_ITEM_INTERACTIVE_CLASS,
+  TITLE_ITEM_LABEL_CLASS,
+} from "../session/private-session-indicator";
 import { ConnectionPill } from "../common";
 import {
   GrantSessionAdminAccessDialog,
@@ -100,6 +107,8 @@ import {
   DropdownMenuTrigger,
 } from "../../../ui/dropdown-menu";
 import { useActionShortcut } from "../../lib/actions/actions-provider";
+import { useComposerModelPicker } from "../../lib/actions/composer-model-picker";
+import { MenuControlRow } from "./menu-control-row";
 import { useChatOperations } from "../../lib/actions/chat-operations";
 import { RENAME_CURRENT_CHAT_EVENT } from "../../lib/actions/events";
 import { Skeleton } from "../../../ui/skeleton";
@@ -140,18 +149,29 @@ const SUBSCRIPTION_RAILS: ReadonlySet<BillingClass> = new Set([
 ]);
 
 /**
- * The calm workbench header (`workbench` feature): the row is the title and
- * Share, the panel and "…". The model and machine live in "…", Find keeps its
- * key and sits in "…", and who can see the chat is under Share. The header
- * says nothing about the chat's state: the sidebar, the conversation and the
- * composer already do.
+ * The calm workbench header (`workbench` feature): the title with who can see
+ * the chat and what runs it beside it, then Share, the panel and "…". The
+ * header says nothing about the chat's state: the sidebar, the conversation
+ * and the composer already do. Find keeps its key and sits in "…"; the
+ * machine is under the composer's + > Runs on and in the panel's Details.
  */
 export const CALM_HEADER_MENU_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
-  "model",
   "machine",
   "find",
-  "access",
   "status",
+]);
+
+/**
+ * What stays in the calm header's row at every width: the small quiet items
+ * beside the title, who can see the chat (Only me / Workspace) and what runs
+ * it (its agent, or its model when it has none), and the panel button. The
+ * title truncates first; they never move into "…", which holds actions only.
+ */
+export const CALM_HEADER_PINNED_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
+  "panel",
+  "access",
+  "agent",
+  "model",
 ]);
 
 export function SessionHeader({
@@ -185,6 +205,7 @@ export function SessionHeader({
   billingClass,
   modelLabel,
   modelLogoUrl,
+  modelCatalog,
   policyLoading,
 }: {
   session: Session;
@@ -256,6 +277,11 @@ export function SessionHeader({
   modelLabel?: string | undefined;
   modelLogoUrl?: string | undefined;
   /**
+   * The model's catalog row (label, upstream, logo), so the calm header's
+   * model mark is the composer picker's, aliased deployments included.
+   */
+  modelCatalog?: ModelDisplayInput | undefined;
+  /**
    * True while last-started policy and/or model catalog are still resolving.
    * Avoids flashing session defaults (wrong provider) before admitted truth.
    */
@@ -294,6 +320,9 @@ export function SessionHeader({
   const modelId = lastStartedModel?.trim() || session.model;
   const resolvedBilling: BillingClass =
     billingClass ?? (isCodexProductModel(modelId) ? "codex_subscription" : "opengeni_credits");
+  // The rail the composer's picker assumes for a model it has no row for, so
+  // the calm header's mark matches it even then.
+  const markBilling: BillingClass = billingClass ?? billingClassForMissingSelection(modelId);
   const resolvedModel = modelLabel?.trim() || modelDisplayName(modelId);
   const displayEffort: IntelligenceEffort = lastStartedReasoningEffort ?? session.reasoningEffort;
   const displayLatency: LatencyMode = lastStartedLatencyMode ?? session.latencyMode;
@@ -358,13 +387,19 @@ export function SessionHeader({
   const hasCrumb =
     Boolean(session.parentSessionId) || ancestors.length > 0 || Boolean(lineageError);
   // A chat with an agent names it beside the title; the agent's icon is on the chip.
-  const agent = useSessionAgent(session.workspaceId, sessionAgentRef(session));
+  const agentRef = sessionAgentRef(session);
+  const { info: agent, loading: agentLoading } = useSessionAgentState(
+    session.workspaceId,
+    agentRef,
+  );
   // Where it started, when not here: "Started in Slack by Kari".
   const sourceLine = sessionAgentSourceLine(session);
   const hasSubline = !hasCrumb && sourceLine !== null;
   const overflow = useSessionHeaderOverflow({
     present: SESSION_HEADER_PARTS.filter((part) => {
-      if (calm && CALM_HEADER_MENU_PARTS.has(part)) return false;
+      if (calm && (CALM_HEADER_MENU_PARTS.has(part) || CALM_HEADER_PINNED_PARTS.has(part))) {
+        return false;
+      }
       switch (part) {
         case "panel":
           return Boolean(onToggleInspector);
@@ -392,7 +427,12 @@ export function SessionHeader({
   });
   // In the "…" menu instead of the row (see SESSION_HEADER_PARTS).
   const inMenu = (part: SessionHeaderPart) =>
-    (calm && CALM_HEADER_MENU_PARTS.has(part)) || overflow.collapsed.has(part);
+    calm
+      ? CALM_HEADER_MENU_PARTS.has(part) ||
+        (!CALM_HEADER_PINNED_PARTS.has(part) && overflow.collapsed.has(part))
+      : overflow.collapsed.has(part);
+  // The composer's model picker, which the calm header's model chip opens.
+  const chooseModel = useComposerModelPicker(uiEvents);
   const part = overflow.partRef;
   // "Rename" from the ⌘K menu or the desktop menu bar edits this title.
   const startRenaming = rename.startEditing;
@@ -447,7 +487,14 @@ export function SessionHeader({
         >
           <div
             ref={overflow.titleRef}
-            className={cn("flex min-w-0 items-center gap-1.5", rename.editing && "flex-1")}
+            className={cn(
+              "flex min-w-0 items-center gap-1.5",
+              // The title gives way first, down to a few words; the quiet
+              // items beside it shrink only after that. A 320px phone keeps
+              // the title, both items and the panel button in one row.
+              calm && "min-w-16 shrink-[100] sm:min-w-20",
+              rename.editing && "flex-1",
+            )}
           >
             {/* A chat's own avatar travels with its title; an agent's is on its chip. */}
             {session.avatar && !agent ? (
@@ -505,8 +552,57 @@ export function SessionHeader({
             </span>
           ) : null}
           {agent && !inMenu("agent") ? (
-            <span ref={part("agent")} className="flex min-w-0 shrink-0 items-center">
-              <SessionAgentChip agent={agent} workspaceId={session.workspaceId} />
+            <span
+              ref={part("agent")}
+              // The title gives way first; the agent shortens only once it is at its least.
+              className={cn("flex min-w-0 items-center", calm ? "shrink-[0.01]" : "shrink-0")}
+            >
+              <SessionAgentChip agent={agent} workspaceId={session.workspaceId} quiet={calm} />
+            </span>
+          ) : null}
+          {calm && agentRef && !agent && agentLoading ? (
+            // The agent's place while its name loads, never the model first.
+            <span
+              data-session-agent-loading=""
+              role="status"
+              className={TITLE_ITEM_CLASS}
+              aria-busy="true"
+              aria-label="Loading agent"
+            >
+              <Skeleton className="size-4 shrink-0 rounded-full" />
+              <Skeleton className={cn(TITLE_ITEM_LABEL_CLASS, "h-3 w-20")} />
+            </span>
+          ) : null}
+          {calm && agentRef && !agent && !agentLoading ? (
+            // An agent chat whose agent can't be read (deleted, or out of
+            // reach) still runs on that agent: say so, never offer the model.
+            <span
+              data-session-agent-unavailable=""
+              role="img"
+              aria-label="Agent unavailable"
+              title="Agent unavailable"
+              className={TITLE_ITEM_CLASS}
+            >
+              <BotIcon className="size-3.5 shrink-0" aria-hidden />
+              <span className={TITLE_ITEM_LABEL_CLASS}>Agent unavailable</span>
+            </span>
+          ) : null}
+          {calm && !agentRef ? (
+            <span className="flex min-w-0 shrink-[0.01] items-center">
+              <SessionModelChip
+                loading={Boolean(policyLoading)}
+                mark={
+                  // The composer picker's own mark for this model, so both say it alike.
+                  <ModelPolicyMark
+                    billingClass={markBilling}
+                    presentation={openGeniGroupPresentation[markBilling]}
+                    model={modelCatalog ?? { id: modelId, logoUrl: modelLogoUrl }}
+                    className="size-3.5 shrink-0"
+                  />
+                }
+                bits={policyBits}
+                onChoose={chooseModel}
+              />
             </span>
           ) : null}
           {onOpenAutomations && !inMenu("automations") ? (
@@ -533,8 +629,9 @@ export function SessionHeader({
         ) : null}
       </div>
       <div ref={overflow.clusterRef} className="flex shrink-0 items-center gap-0.5 lg:gap-2">
-        {/* Provider + model · effort · speed stay one cluster on the action side. */}
-        {inMenu("model") ? null : (
+        {/* Provider + model · effort · speed stay one cluster on the action side.
+            The calm header names them beside the title instead. */}
+        {calm || inMenu("model") ? null : (
           <div
             ref={part("model")}
             className="hidden max-w-[18rem] items-center gap-1.5 overflow-hidden text-2xs leading-4 text-fg-muted lg:flex xl:max-w-[22rem]"
@@ -641,9 +738,8 @@ export function SessionHeader({
           </Button>
         ) : null}
         {calm ? (
-          // Who can see the chat and its link, behind one quiet icon. Phones
-          // keep these in "…". A popover rather than a menu, so Tab reaches
-          // the visibility control (its own dropdown) as well as the links.
+          // The chat's link, behind one quiet icon; phones keep it in "…". Who
+          // can see the chat is beside the title.
           <Popover.Root open={sharePopoverOpen} onOpenChange={setSharePopoverOpen}>
             <Popover.Trigger asChild>
               <Button
@@ -669,15 +765,6 @@ export function SessionHeader({
                 className={cn(MENU_SURFACE_CLASS, "z-50 w-72 outline-hidden")}
                 onCloseAutoFocus={runAfterMenuClose}
               >
-                {accessSlot ? (
-                  <div
-                    data-session-share-access=""
-                    className="flex min-h-9 items-center justify-between gap-2 whitespace-nowrap px-2 text-sm text-fg-muted"
-                  >
-                    Who can see it
-                    {accessSlot}
-                  </div>
-                ) : null}
                 <button
                   type="button"
                   className={MENU_BUTTON_CLASS}
@@ -861,36 +948,18 @@ export function SessionHeader({
                 Open in app
               </DropdownMenuItem>
             ) : null}
-            {calm ? (
-              <>
-                <DropdownMenuSeparator />
-                {isSubscriptionRail && accountSlot && !policyLoading ? (
-                  // The account picker: a real item, so arrow keys reach it.
-                  <MenuControlRow
-                    data-session-header-model=""
-                    className="min-w-0 text-xs text-fg-muted"
-                  >
-                    {providerControl}
-                    <span className="min-w-0 truncate">{policyBits.join(" · ")}</span>
-                  </MenuControlRow>
-                ) : (
-                  <div
-                    data-session-header-model=""
-                    className="flex min-h-9 min-w-0 items-center gap-2 px-2 text-xs text-fg-muted"
-                  >
-                    {policyLoading ? (
-                      <Skeleton className="h-3 w-36" aria-label="Loading model" />
-                    ) : (
-                      <>
-                        {providerControl}
-                        <span className="min-w-0 truncate">{policyBits.join(" · ")}</span>
-                      </>
-                    )}
-                  </div>
-                )}
-              </>
+            {calm && isSubscriptionRail && accountSlot && !policyLoading ? (
+              // The calm header names the agent or model beside the title;
+              // choosing the subscription account it runs on is here.
+              <MenuControlRow
+                data-session-menu-account=""
+                className="justify-between text-fg-muted"
+              >
+                Account
+                {accountSlot}
+              </MenuControlRow>
             ) : null}
-            {sandboxSlot ? (
+            {sandboxSlot && !calm ? (
               <div
                 className={cn(
                   "flex min-h-9 items-center px-2 empty:hidden",
@@ -902,10 +971,7 @@ export function SessionHeader({
             ) : null}
             {/* Parts with no room in the header row (SESSION_HEADER_PARTS). */}
             {accessSlot && inMenu("access") ? (
-              <MenuControlRow
-                data-session-menu-access=""
-                className={cn("justify-between text-fg-muted", calm && "sm:hidden")}
-              >
+              <MenuControlRow data-session-menu-access="" className="justify-between text-fg-muted">
                 Access
                 {accessSlot}
               </MenuControlRow>
@@ -1020,98 +1086,80 @@ export function SessionHeader({
 }
 
 /**
+ * What runs a chat with no agent, beside its title: the mark the composer's
+ * picker shows for the model and the model and effort it last started with,
+ * quiet like who can see it. It opens the composer's model picker, which
+ * chooses the model for the next message. Phones and narrow title bars keep
+ * just the mark; a middling one drops the effort first.
+ */
+function SessionModelChip({
+  loading,
+  mark,
+  bits,
+  onChoose,
+}: {
+  loading: boolean;
+  mark: ReactNode;
+  bits: readonly string[];
+  onChoose: (() => void) | null;
+}) {
+  if (loading) {
+    return (
+      <span role="status" className={TITLE_ITEM_CLASS} aria-busy="true" aria-label="Loading model">
+        <Skeleton className="size-3.5 shrink-0 rounded-full" />
+        <Skeleton className={cn(TITLE_ITEM_LABEL_CLASS, "h-3 w-20")} />
+      </span>
+    );
+  }
+  const [name, ...rest] = bits;
+  const content = (
+    <>
+      {mark}
+      <span className={cn(TITLE_ITEM_LABEL_CLASS, "max-w-64")}>
+        {name}
+        {rest.length > 0 ? (
+          <span className="@max-[44rem]/titlebar:hidden">
+            {rest.map((bit) => ` · ${bit}`).join("")}
+          </span>
+        ) : null}
+      </span>
+    </>
+  );
+  const label = bits.join(", ");
+  if (!onChoose) {
+    return (
+      <span
+        data-session-header-model=""
+        role="img"
+        aria-label={`Model: ${label}`}
+        title={bits.join(" · ")}
+        className={cn(TITLE_ITEM_CLASS, "shrink")}
+      >
+        {content}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      data-session-header-model=""
+      data-session-choose-model=""
+      aria-label={`Model: ${label}. Choose model`}
+      title={bits.join(" · ")}
+      onClick={onChoose}
+      className={cn(TITLE_ITEM_CLASS, TITLE_ITEM_INTERACTIVE_CLASS, "shrink text-left")}
+    >
+      {content}
+    </button>
+  );
+}
+
+/**
  * The automations that post into this chat: what they wait for in a few
  * words, every wait on hover, and their settings on click. A paused or
  * finished automation still links to its settings, marked inactive. Narrow
  * headers keep only the icon; its name always carries the whole wait.
  */
-/**
- * A "…" row that holds its own control (the account picker, who can see the
- * chat): a real menu item, so arrow keys reach it, and choosing it (Enter or
- * a click anywhere on the row) opens that control. Radix menus keep Tab to
- * themselves, so a plain control in a row would be out of the keyboard's reach.
- * When the control's own menu closes, focus comes back to the row, where the
- * arrow keys work again (Radix moves among items only from an item itself).
- * The control's own menu and dialogs are portaled, but React still bubbles
- * their events through this row; those never reach the row, so they can't
- * select it again or pull focus out of the open menu.
- */
-function MenuControlRow({
-  className,
-  children,
-  ...props
-}: { className?: string | undefined; children: ReactNode } & Record<`data-${string}`, string>) {
-  const row = useRef<HTMLDivElement | null>(null);
-  // With nothing to open (a read-only label, a placeholder while loading, a
-  // control busy with its own work) the row is inert and the arrow keys skip
-  // it. It stays the same element, so the control inside never remounts.
-  const [hasControl, setHasControl] = useState(true);
-  useLayoutEffect(() => {
-    const element = row.current;
-    if (!element) return;
-    const check = () => setHasControl(Boolean(element.querySelector("button:not([disabled])")));
-    check();
-    const observer = new MutationObserver(check);
-    observer.observe(element, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ["disabled"],
-    });
-    return () => observer.disconnect();
-  }, []);
-  return (
-    <DropdownMenuItem
-      ref={row}
-      disabled={!hasControl}
-      className={cn(
-        "gap-2 data-[disabled]:pointer-events-auto data-[disabled]:opacity-100",
-        className,
-      )}
-      onSelect={(event) => {
-        // The menu stays open; the row's control opens over it.
-        event.preventDefault();
-        const control = row.current?.querySelector<HTMLElement>("button:not([disabled])");
-        // A menu trigger opens on ArrowDown (and stays open if it already is).
-        control?.dispatchEvent(
-          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
-        );
-      }}
-      onFocusCapture={(event) => {
-        // The control's menu closed and gave focus back to its trigger.
-        const target = event.target;
-        if (
-          target !== event.currentTarget &&
-          target instanceof HTMLElement &&
-          // Only the row's own trigger, never the control's portaled menu.
-          event.currentTarget.contains(target) &&
-          target.getAttribute("aria-expanded") !== "true"
-        )
-          row.current?.focus();
-      }}
-      {...props}
-    >
-      <div
-        className="contents"
-        onClick={stopPortaled}
-        // Not pointerdown: ⋯ hears it on the document to tell an outside tap.
-        onPointerUp={stopPortaled}
-        onPointerMove={stopPortaled}
-        onPointerLeave={stopPortaled}
-        onKeyDown={stopPortaled}
-      >
-        {children}
-      </div>
-    </DropdownMenuItem>
-  );
-}
-
-/** Stops an event that bubbled here through React from a portal (it isn't in this element's DOM). */
-function stopPortaled(event: SyntheticEvent<HTMLElement>) {
-  if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target))
-    event.stopPropagation();
-}
-
 function AutomationWaitChip({ session, onOpen }: { session: Session; onOpen: () => void }) {
   const now = new Date();
   const wait = sessionAutomationWaitWords(t, session, { now });

@@ -59,8 +59,8 @@ const call = (
   base: Awaited<ReturnType<typeof scope>>,
   input: {
     at: number;
-    inputTokens: number;
-    cachedTokens: number;
+    inputTokens: number | null;
+    cachedTokens: number | null;
     promptCache?: Parameters<typeof recordModelCallFact>[1]["promptCache"];
   },
 ) =>
@@ -116,6 +116,110 @@ test("a warm miss is classified against the previous call of the same model", as
     promptCache: { request: fingerprint("c") },
   });
   expect(hit.promptCacheDiagnostics).toEqual({ request: fingerprint("c") });
+}, 180_000);
+
+test("calls without measured input do not hide a warm miss or reset its gap", async () => {
+  const base = await scope();
+  const start = Date.UTC(2026, 0, 1);
+  const observed = { request: fingerprint("b") };
+  // A measured prompt can warm the cache even when its cache read is unknown.
+  const warm = await call(base, {
+    at: start,
+    inputTokens: 200_000,
+    cachedTokens: null,
+    promptCache: observed,
+  });
+  for (const [index, inputTokens] of [null, 0].entries()) {
+    const interrupted = await call(base, {
+      at: start + (index + 1) * 10_000,
+      inputTokens,
+      cachedTokens: null,
+      promptCache: { request: fingerprint("c") },
+    });
+    expect(interrupted.inputTokens).toBe(inputTokens);
+    expect(interrupted.promptCacheDiagnostics).toEqual({ request: fingerprint("c") });
+  }
+  const next = await call(base, {
+    at: start + 30_000,
+    inputTokens: 201_000,
+    cachedTokens: 90_112,
+    promptCache: observed,
+  });
+  expect(next.promptCacheDiagnostics?.warmMiss).toEqual({
+    class: "unexplained",
+    previousSourceKey: warm.sourceKey,
+    expectedCachedTokens: 200_000,
+    gapMs: 30_000,
+  });
+}, 180_000);
+
+test("the shared prefix baseline starts with the first positive input count", async () => {
+  const base = await scope();
+  const start = Date.UTC(2026, 0, 1);
+  const observed = { request: fingerprint("b") };
+  await call(base, { at: start, inputTokens: null, cachedTokens: null, promptCache: observed });
+  await call(base, { at: start + 1_000, inputTokens: 0, cachedTokens: 0, promptCache: observed });
+  const first = await call(base, {
+    at: start + 2_000,
+    inputTokens: 60_000,
+    cachedTokens: 43_520,
+    promptCache: observed,
+  });
+  expect(first.promptCacheDiagnostics).toEqual(observed);
+  const next = await call(base, {
+    at: start + 3_000,
+    inputTokens: 61_000,
+    cachedTokens: 43_520,
+    promptCache: observed,
+  });
+  expect(next.promptCacheDiagnostics?.warmMiss).toEqual({
+    class: "shared_prefix_only",
+    previousSourceKey: first.sourceKey,
+    expectedCachedTokens: 60_000,
+    gapMs: 1_000,
+    sharedPrefixTokens: 43_520,
+  });
+}, 180_000);
+
+test("a miss that reads only what the session's first call read stops at the shared prefix", async () => {
+  const base = await scope();
+  const start = Date.UTC(2026, 0, 1);
+  const observed = { request: fingerprint("b") };
+  // The first call reads the prefix other sessions wrote; the second warms the session.
+  await call(base, { at: start, inputTokens: 60_000, cachedTokens: 43_520, promptCache: observed });
+  await call(base, {
+    at: start + 20_000,
+    inputTokens: 200_000,
+    cachedTokens: 59_000,
+    promptCache: observed,
+  });
+  const warm = await call(base, {
+    at: start + 40_000,
+    inputTokens: 201_000,
+    cachedTokens: 199_500,
+    promptCache: observed,
+  });
+  expect(warm.promptCacheDiagnostics).toEqual(observed);
+  const prefixOnly = await call(base, {
+    at: start + 60_000,
+    inputTokens: 202_000,
+    cachedTokens: 43_520,
+    promptCache: observed,
+  });
+  expect(prefixOnly.promptCacheDiagnostics?.warmMiss).toEqual({
+    class: "shared_prefix_only",
+    expectedCachedTokens: 201_000,
+    previousSourceKey: warm.sourceKey,
+    gapMs: 20_000,
+    sharedPrefixTokens: 43_520,
+  });
+  const deeper = await call(base, {
+    at: start + 80_000,
+    inputTokens: 203_000,
+    cachedTokens: 90_112,
+    promptCache: observed,
+  });
+  expect(deeper.promptCacheDiagnostics?.warmMiss?.class).toBe("unexplained");
 }, 180_000);
 
 test("repair paths that omit the observation leave diagnostics empty", async () => {

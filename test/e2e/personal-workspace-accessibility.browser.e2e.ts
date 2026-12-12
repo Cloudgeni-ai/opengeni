@@ -117,7 +117,7 @@ describe("Personal workspace accessibility in Chromium", () => {
   test("activated private-session controls expose exact state and keyboard actions", async () => {
     const region = tenancyPage.getByRole("region", { name: "Session access", exact: true });
     const trigger = region.getByRole("button", {
-      name: "Private session access. Manage session access",
+      name: "Who can see it: Only me. Manage session access",
       exact: true,
     });
 
@@ -130,7 +130,7 @@ describe("Personal workspace accessibility in Chromium", () => {
       await trigger.press("Enter");
       const menu = tenancyPage.getByRole("menu");
       await menu.waitFor();
-      expect(await menu.textContent()).toContain("Private session");
+      expect(await menu.textContent()).toContain("Only me");
       expect(await menu.textContent()).toContain("Only you can open this session.");
       expect(
         await menu.getByRole("menuitem", { name: "Share this session with workspace…" }).count(),

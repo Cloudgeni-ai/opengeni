@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,15 +9,19 @@ import {
   ffmpegReportedMilliseconds,
   parseSilences,
   prepareRecordingTrackAudio,
+  prepareRecordingTrackAudioFile,
   readChunksInOrder,
   recordingAudioContainer,
+  recordingAudioDirectory,
   RecordingAudioError,
+  recordingAudioSha256,
   renderRecordingAudioPiece,
   soundBetweenSilences,
   SPEECH_PCM_FORMAT,
   startsAdtsFrame,
   startsContainer,
   transcodeRecordingAudio,
+  transcodeRecordingAudioFile,
 } from "../src/activities/recording-audio";
 import { readPcmWav } from "../src/activities/dictation-pieces";
 import {
@@ -177,6 +182,119 @@ describe("recording audio", () => {
     expect(Math.abs(prepared.durationMilliseconds - 3_000)).toBeLessThan(150);
     expect(startsContainer(prepared.bytes)).toBe(true);
     expect(progress).toBe(4);
+  });
+
+  test.skipIf(!hasFfmpeg)(
+    "a track prepared into a file is the same audio as one prepared into memory",
+    async () => {
+      const parts = split(opusWebm(3), 3);
+      const chunks = parts.map((_, index) => ({
+        chunkNumber: index,
+        startMilliseconds: index * 1_000,
+        durationMilliseconds: 1_000,
+        objectKey: `k${index}`,
+      }));
+      const input = {
+        chunks,
+        mimeType: "audio/webm;codecs=opus",
+        format: SPEECH_PCM_FORMAT,
+        ffmpegPath,
+        readChunk: async (chunk: { chunkNumber: number }) => parts[chunk.chunkNumber]!,
+      };
+      const directory = await mkdtemp(join(tmpdir(), "recording-audio-file-"));
+      try {
+        const path = join(directory, "track-0.wav");
+        const inMemory = await prepareRecordingTrackAudio(input);
+        const onDisk = await prepareRecordingTrackAudioFile({ ...input, path });
+        expect(onDisk.path).toBe(path);
+        expect(onDisk.byteLength).toBe(inMemory.bytes.byteLength);
+        expect(onDisk.durationMilliseconds).toBe(inMemory.durationMilliseconds);
+        expect(new Uint8Array(await readFile(path))).toEqual(inMemory.bytes);
+        expect(await recordingAudioSha256({ path, extension: "wav" })).toBe(
+          await recordingAudioSha256({ bytes: inMemory.bytes, extension: "wav" }),
+        );
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.skipIf(!hasFfmpeg)(
+    "pieces cut from a speech PCM file are the pieces cut from its bytes",
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), "recording-audio-piece-"));
+      try {
+        const path = join(directory, "track.wav");
+        const pcm = await transcodeRecordingAudioFile({
+          audio: { bytes: opusWebm(6), extension: "webm" },
+          format: SPEECH_PCM_FORMAT,
+          ffmpegPath,
+          path,
+        });
+        expect(pcm.path).toBe(path);
+        const bytes = new Uint8Array(await readFile(path));
+        const piece = async (
+          audio: { bytes: Uint8Array; extension: string } | { path: string; extension: string },
+          options: { startMilliseconds: number; endMilliseconds: number; whole: boolean },
+          format: "wav" | "flac" = "wav",
+        ) => (await renderRecordingAudioPiece({ audio, ...options, format, ffmpegPath })).bytes;
+        for (const options of [
+          { startMilliseconds: 0, endMilliseconds: 2_000, whole: false },
+          { startMilliseconds: 2_500, endMilliseconds: 5_250, whole: false },
+          // Past the end is cut at the end.
+          { startMilliseconds: 4_000, endMilliseconds: 60_000, whole: false },
+          { startMilliseconds: 0, endMilliseconds: 0, whole: true },
+        ]) {
+          expect(await piece({ path, extension: "wav" }, options)).toEqual(
+            await piece({ bytes, extension: "wav" }, options),
+          );
+        }
+        // A piece for a model that wants another format is converted from the cut samples.
+        const flac = await piece(
+          { path, extension: "wav" },
+          { startMilliseconds: 1_000, endMilliseconds: 3_000, whole: false },
+          "flac",
+        );
+        expect(new TextDecoder().decode(flac.subarray(0, 4))).toBe("fLaC");
+        // Sound is found in the file as in its bytes.
+        expect(
+          await detectRecordingSound({
+            audio: { path, extension: "wav" },
+            durationMilliseconds: 6_000,
+            ffmpegPath,
+          }),
+        ).toEqual(
+          await detectRecordingSound({
+            audio: { bytes, extension: "wav" },
+            durationMilliseconds: 6_000,
+            ffmpegPath,
+          }),
+        );
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("a job's audio directory is made on first use and gone once removed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "recording-audio-root-"));
+    try {
+      const unused = recordingAudioDirectory(root);
+      await unused.remove();
+      expect(
+        await Array.fromAsync(new Bun.Glob("*").scan({ cwd: root, onlyFiles: false })),
+      ).toEqual([]);
+      const directory = recordingAudioDirectory(root);
+      const path = await directory.path();
+      expect(await directory.path()).toBe(path);
+      await writeFile(join(path, "track-0.wav"), new Uint8Array(10));
+      await directory.remove();
+      expect(existsSync(path)).toBe(false);
+      // Work still running after its job ended gets no new directory to leave behind.
+      await expect(directory.path()).rejects.toThrow("already removed");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test.skipIf(!hasFfmpeg)(

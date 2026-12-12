@@ -1,6 +1,7 @@
 import { accountDeletionWork } from "@opengeni/db";
 import { z } from "zod";
 import { startAccountDeletionDispatch } from "./account-deletion";
+import { checkDefaultOrganizationAtStartup } from "./auth/default-organization";
 import { createHash } from "node:crypto";
 import {
   dbSearchPath,
@@ -1030,6 +1031,9 @@ export async function startApi(options: StartApiOptions = {}) {
     port: settings.apiPort,
     ...(metricsServer ? { metricsPort: settings.apiMetricsPort } : {}),
   });
+  // A configured default organization that doesn't exist warns; sign-in
+  // carries on as if it were unset. Never blocks startup.
+  void checkDefaultOrganizationAtStartup(dbClient.db, settings, observability);
   return {
     server,
     close: async () => {

@@ -47,6 +47,7 @@ const OPTIONAL_ANALYTICS_CHUNK_PATH = /^\/assets\/analytics-consent-[A-Za-z0-9_-
 const MANAGED_SESSION_PATH = /^\/v1\/auth\/get-session$/;
 const WORKSPACE_SURFACE_SELECTOR = "[data-workspace-surface]";
 const CHANGES_LAYOUT_SELECTOR = "[data-workbench-changes-layout]";
+const PANEL_TOOL_CURRENT_SELECTOR = "[data-dock-tool-current]";
 const SANDBOX_FILES_VIEWER_SELECTOR = "#sandbox-files-viewer";
 const FILE_TREE_READY_SELECTOR =
   '[role="tree"][aria-activedescendant]:not([aria-activedescendant=""])';
@@ -509,7 +510,7 @@ async function main(): Promise<void> {
           timeout: 45_000,
         });
         await openWorkspaceIfCollapsed(page);
-        await assertChangesDefaultVisible(page);
+        await openChanges(page);
         navigationSamples.push(performance.now() - started);
         assertNoProblems(problems, true);
       } catch (error) {
@@ -576,7 +577,6 @@ async function main(): Promise<void> {
         timeout: 45_000,
       });
       await openWorkspaceIfCollapsed(page);
-      await assertChangesDefaultVisible(page);
       await assertColdReview(page, marker);
       await assertAccessibility(page);
       await assertTouchTargets(page, device.mobile);
@@ -587,7 +587,7 @@ async function main(): Promise<void> {
       await assertScreenshotPainted(page, filesPng, `${device.name} cold Files`);
       artifacts.push(await artifact(filesScreenshot, args.outputDir));
 
-      await selectChangesTab(page);
+      await openChanges(page);
       await assertAccessibility(page);
       await assertTouchTargets(page, device.mobile);
       assertNoProblems(problems, true);
@@ -2756,8 +2756,8 @@ async function runLiveWorkspaceFlow(input: {
       timeout: 45_000,
     });
     await openWorkspaceIfCollapsed(page);
-    await assertChangesDefaultVisible(page);
-    await page.getByRole("tab", { name: "Files", exact: true }).click();
+    await openChanges(page);
+    await openPanelTool(page, "files", "Files");
     await selectTreeFile(page, "api", "base.txt");
     await waitForSandboxFileViewerText(page, "api/base.txt", "On machine", 20_000);
     const fileViewer = page.locator(SANDBOX_FILES_VIEWER_SELECTOR);
@@ -2888,7 +2888,7 @@ mkdir -p '/tmp/opengeni-dir-${marker}'`,
       "The real editor saved, detected a concurrent live change without writing, and required explicit overwrite.",
     );
 
-    await page.getByRole("tab", { name: "Terminal", exact: true }).click();
+    await openPanelTool(page, "terminal", "Terminal");
     const terminalInput = await waitForInteractiveTerminal(page);
     await terminalInput.click();
     const terminalMarker = `TERMINAL_${marker}`;
@@ -2907,10 +2907,7 @@ mkdir -p '/tmp/opengeni-dir-${marker}'`,
     );
 
     if (args.environment === "staging") {
-      const desktopTab = page.getByRole("tab", { name: "Desktop", exact: true });
-      if ((await desktopTab.count()) !== 1)
-        throw new Error("staging Modal session has no Desktop tab");
-      await desktopTab.click();
+      await openPanelTool(page, "desktop", "Desktop");
       const consent = page.getByRole("button", { name: "I understand — show the desktop" });
       if ((await consent.count()) !== 0) {
         throw new Error("Desktop still renders the removed confirmation step");
@@ -4325,21 +4322,39 @@ export async function openWorkspaceIfCollapsed(page: Page): Promise<void> {
   await open.click();
 }
 
-export async function assertChangesDefaultVisible(page: Page): Promise<void> {
-  const changes = page.getByRole("tab", { name: /Changes/ });
-  await changes.waitFor({ state: "visible", timeout: 20_000 });
-  await page
-    .getByRole("tab", { name: /Changes/, selected: true })
-    .waitFor({ state: "visible", timeout: 20_000 });
-
-  await page.locator(CHANGES_LAYOUT_SELECTOR).waitFor({
-    state: "visible",
-    timeout: 20_000,
-  });
+/**
+ * Opens a session panel tool the way a person does. The hosted app's panel
+ * holds one tool: empty, it lists its tools; with one open, the tool's name
+ * in its header opens a menu of the others. A panel without that (embeds)
+ * keeps a tab strip, whose Changes tab name carries a count.
+ */
+export async function openPanelTool(page: Page, toolId: string, name: string): Promise<void> {
+  const listed = page.locator(`[data-dock-launcher] [data-dock-landing-tab="${toolId}"]`);
+  const current = page.locator(PANEL_TOOL_CURRENT_SELECTOR);
+  const tab = page.getByRole(
+    "tab",
+    toolId === "changes" ? { name: /Changes/ } : { name, exact: true },
+  );
+  await listed.or(current).or(tab).first().waitFor({ state: "visible", timeout: 20_000 });
+  if (await listed.isVisible()) {
+    await listed.click();
+  } else if (await current.isVisible()) {
+    if ((await current.getAttribute("data-dock-tool-current")) === toolId) return;
+    await current.click();
+    const item = page.locator(`[data-dock-menu-tab="${toolId}"]`);
+    try {
+      await item.waitFor({ state: "visible", timeout: 10_000 });
+    } catch {
+      throw new Error(`the session panel has no ${name} tool`);
+    }
+    await item.click();
+  } else {
+    await tab.click();
+  }
 }
 
-async function selectChangesTab(page: Page): Promise<void> {
-  await page.getByRole("tab", { name: /Changes/ }).click();
+export async function openChanges(page: Page): Promise<void> {
+  await openPanelTool(page, "changes", "Changes");
   await page.locator(CHANGES_LAYOUT_SELECTOR).waitFor({
     state: "visible",
     timeout: 20_000,
@@ -4549,10 +4564,10 @@ export async function selectTreeFile(page: Page, directory: string, file: string
 }
 
 async function assertColdReview(page: Page, marker: string): Promise<void> {
-  await assertChangesDefaultVisible(page);
+  await openChanges(page);
   await assertRepositoryChangesVisible(page, ["api", "web"]);
 
-  await page.getByRole("tab", { name: "Files", exact: true }).click();
+  await openPanelTool(page, "files", "Files");
   await selectTreeFile(page, "api", "server.ts");
   await waitForSandboxFileViewerText(page, "api/server.ts", marker, 15_000);
 

@@ -10,6 +10,7 @@ import {
   createDb,
   createSession,
   type DbClient,
+  updateAgent,
 } from "../src";
 import { agentRepositoryResource } from "../src/agent-session-repositories";
 
@@ -120,5 +121,32 @@ describe("an agent's repositories in its chats", () => {
     // A chat without the agent gets nothing.
     const plain = await createSession(client.db, { ...chat, resources: [] });
     expect(plain.resources).toEqual([]);
+    // Turned off, it stays on the agent and a new chat doesn't open it; back
+    // on, the next chat does again.
+    const toggled = async (webOn: boolean, expectedVersion: number) => {
+      const outcome = await updateAgent(client.db, scope, {
+        agentId: agent.id,
+        expectedVersion,
+        actorSubjectId: subjectId,
+        patch: { repositories: [api, webOn ? web : { ...web, enabled: false }] },
+      });
+      if (outcome.kind !== "updated") throw new Error(`update: ${outcome.kind}`);
+      return outcome.agent;
+    };
+    const off = await toggled(false, agent.version);
+    expect(off.repositories).toEqual([api, { ...web, enabled: false }]);
+    const whileOff = await createSession(client.db, {
+      ...chat,
+      resources: [],
+      agent: { id: agent.id },
+    });
+    expect(whileOff.resources).toEqual([agentRepositoryResource(api)]);
+    await toggled(true, off.version);
+    const backOn = await createSession(client.db, {
+      ...chat,
+      resources: [],
+      agent: { id: agent.id },
+    });
+    expect(backOn.resources).toEqual([agentRepositoryResource(api), agentRepositoryResource(web)]);
   }, 120_000);
 });

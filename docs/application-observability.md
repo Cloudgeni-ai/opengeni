@@ -18,6 +18,16 @@ Where each finished turn's wall time went (queue, startup, model inference,
 provider and network time, tools, sandbox, waits and gaps) is stored per turn
 in SQL and exported as metrics; see [turn timing profiles](turn-timing-profiles.md).
 
+### Failed browser and computer operations
+
+The API uses the receipt or HTTP refusal classification for both the operation
+counter and the request log. A failed receipt can have HTTP status 200. Logs
+carry the closed `interactionReason`, workspace and resource lookup hashes,
+and, for a verified agent delegation, the caller's session and attempt hashes.
+No locator, URL, page data, raw ID or credential is needed. See the
+`opengeni_interaction_operations_total` entry in [deployment.md](deployment.md)
+for matching a known session. These keys are never metric labels.
+
 ### Managed email delivery failures
 
 Every managed email that fails or has an unknown outcome logs one

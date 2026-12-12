@@ -991,9 +991,15 @@ async function scrubBlobs(context: Context, sessionId: string) {
     let pageChanged = 0;
     try {
       await withRlsContext(context.db, scope, async (tx) => {
-        const rows = await rawRows<{ key: string; value: string; unreferenced: boolean }>(
+        const rows = await rawRows<{ key: string; value: string | null; unreferenced: boolean }>(
           tx,
-          sql`select blob.digest as key, blob.value::text as value,
+          // A reference row (NULL value, migration 1991) is scanned through
+          // the workspace's shared value. The cell writer deletes only a row
+          // whose own value still matches what was read, so it keeps a
+          // reference; the session content collector removes it once nothing
+          // names it, and a reference that still names a matched value is
+          // reported as kept, like a catalog's own copy.
+          sql`select blob.digest as key, coalesce(blob.value, shared.value)::text as value,
               (blob.created_at < now() - ${UNREFERENCED_BLOB_MIN_AGE}::interval
                 and not exists (
                   select 1 from session_attempt_model_context_snapshots snapshot_row
@@ -1007,6 +1013,9 @@ async function scrubBlobs(context: Context, sessionId: string) {
                     and strpos(catalog_row.content_refs::text, '"' || blob.digest || '"') > 0)
               ) as unreferenced
             from session_content_blobs blob
+            left join workspace_content_blobs shared
+              on blob.value is null and shared.workspace_id = blob.workspace_id
+                and shared.digest = blob.digest
             where blob.workspace_id = ${scope.workspaceId}::uuid and blob.session_id = ${sessionId}::uuid
               and blob.digest = any(${arrayLiteral(page)}::text[])`,
         );
@@ -1014,6 +1023,8 @@ async function scrubBlobs(context: Context, sessionId: string) {
         const matched: string[] = [];
         const replaced = context.replacedBlobs.get(sessionId);
         for (const row of rows) {
+          // A reference whose shared value is gone holds nothing to scan.
+          if (row.value === null) continue;
           const result = redactJsonText(row.value, null, context.matchers);
           if (result.matches > 0) {
             counts.rowsMatched += 1;

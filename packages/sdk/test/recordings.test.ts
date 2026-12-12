@@ -779,6 +779,39 @@ describe("RecordingUploader", () => {
     expect(server.state.createdTitle).toBe("Zoom meeting");
   });
 
+  test("a server from before callApp still gets the app's title as a guess", async () => {
+    const server = fakeServer();
+    const sent: Array<Record<string, unknown>> = [];
+    const create0 = server.client.createRecording.bind(server.client);
+    server.client.createRecording = async (...args: Parameters<typeof create0>) => {
+      sent.push({ ...args[1] });
+      if (args[1].callApp !== undefined) {
+        throw Object.assign(new Error("Unrecognized key: callApp"), {
+          status: 400,
+          retryable: false,
+          details: { code: "invalid_request" },
+        });
+      }
+      return await create0(...args);
+    };
+    const { uploader } = uploaderFor(server);
+    await uploader.begin({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create: { ...create, title: "Slack huddle", titleSource: "app", callApp: "Slack" },
+    });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    const status = await uploader.finish(RECORDING);
+    expect(status.failed).toBeNull();
+    expect(status.finalized).toBe(true);
+    expect(server.state.createdTitle).toBe("Slack huddle");
+    // Only the field it doesn't know is left out: the title stays the app's guess.
+    expect(sent.map((request) => [request.titleSource, request.callApp])).toEqual([
+      ["app", "Slack"],
+      ["app", undefined],
+    ]);
+  });
+
   test("a name someone typed is sent as theirs and never replaced by the server's", async () => {
     const server = fakeServer();
     server.state.calendarTitle = "Quarterly planning with Acme";

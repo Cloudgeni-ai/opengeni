@@ -615,6 +615,19 @@ export const BrowserRevisionMaterialization = /* @__PURE__ */ defineSchema(() =>
 );
 export type BrowserRevisionMaterialization = z.infer<typeof BrowserRevisionMaterialization>;
 
+/** The operating system and architecture a saved Chromium profile opens on.
+ *  Chromium encrypts a profile's sign-ins for the system that saved it, so a
+ *  browser elsewhere cannot read them. */
+export const BrowserStatePlatform = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      platform: z.enum(["linux", "macos", "windows"]),
+      architecture: z.enum(["x64", "arm64"]),
+    })
+    .strict(),
+);
+export type BrowserStatePlatform = z.infer<typeof BrowserStatePlatform>;
+
 export const BrowserRevisionComponent = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -658,6 +671,10 @@ export const BrowserIdentity = /* @__PURE__ */ defineSchema(() =>
       status: BrowserIdentityStatus,
       version: primitives.positiveInteger.max(Number.MAX_SAFE_INTEGER),
       defaultRevisionId: primitives.nullableUuid,
+      /** Where the default revision's saved browser opens, so a caller can
+       *  pick a matching placement before opening it. Null without a default
+       *  revision. Defaults to null for records written before it existed. */
+      opensOn: BrowserStatePlatform.nullable().default(null),
       headGeneration: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER),
       revisionCount: primitives.nonnegativeInteger.max(Number.MAX_SAFE_INTEGER),
       createdBySubjectId: z.string().min(1).max(1_024),
@@ -2779,16 +2796,18 @@ export type InteractionDestinationFailureReason =
  * Operator-only classification of why an interaction failed or ended with an
  * unknown outcome, for metrics and logs. A controller sends it beside, never
  * inside, the interaction error, so callers and models are shown the same
- * error with or without it. It is either a destination-side reason, or the
- * specific error code behind a generic `outcome_unknown` (an action that
+ * error with or without it. This can identify an unmet visibility condition,
+ * a destination-side reason, or the specific error behind `outcome_unknown` (an action that
  * failed with `timeout` after it had already sent input, say).
  */
 export type InteractionFailureReason =
   | InteractionError["code"]
+  | "locator_condition_unmet"
   | InteractionDestinationFailureReason;
 
 const INTERACTION_FAILURE_REASONS: ReadonlySet<string> = new Set<string>([
   ...InteractionError.shape.code.options,
+  "locator_condition_unmet",
   ...INTERACTION_DESTINATION_FAILURE_REASONS,
 ]);
 

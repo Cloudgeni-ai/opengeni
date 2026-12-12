@@ -10,10 +10,15 @@
  * connection is read, every repository it lists takes GitHub's current name
  * and default branch, so a renamed repository catches up on the next save.
  *
+ * Each is on or off (`enabled`). A request that says neither keeps the state
+ * one the agent has, and adds a new one on. Off is stored as
+ * `enabled: false`; on is stored without the field, as before.
+ *
  * Adding a repository needs `github:use`, as the repository picker does.
  */
 import {
   agentRepositoriesFrom,
+  agentRepositoryOn,
   type AgentRepository,
   type AgentRepositoryInput,
 } from "@opengeni/contracts";
@@ -76,15 +81,16 @@ export async function agentRepositoriesForSave(
     const key = repositoryKey(repository);
     const found = offered.get(key);
     const existing = kept.get(key);
+    const on = repository.enabled ?? (existing ? agentRepositoryOn(existing) : true);
     if (existing) {
-      saved.push(found ? catalogRepository(found) : existing);
+      saved.push(withOn(found ? catalogRepository(found) : existing, on));
       continue;
     }
     if (!found) {
       missing.push(repository.fullName?.trim() || `#${repository.githubRepositoryId}`);
       continue;
     }
-    saved.push(catalogRepository(found));
+    saved.push(withOn(catalogRepository(found), on));
   }
   if (missing.length > 0) {
     throw new ApiHttpError(422, {
@@ -94,6 +100,13 @@ export async function agentRepositoriesForSave(
     });
   }
   return saved;
+}
+
+/** The repository stored on or off: off as `enabled: false`, on without the field. */
+function withOn(repository: AgentRepository, on: boolean): AgentRepository {
+  const rest = { ...repository };
+  delete rest.enabled;
+  return on ? rest : { ...rest, enabled: false };
 }
 
 function catalogRepository(found: CatalogRepository): AgentRepository {

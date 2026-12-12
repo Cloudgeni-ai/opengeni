@@ -310,11 +310,12 @@ export interface AgentTriggerViewer {
  * What this viewer may do with one trigger, as the server allows it: its
  * owner switches and removes it; an admin may switch someone else's shared
  * one but never removes it. Anyone else sees the switch without changing it.
+ * `removeReason` says why this viewer can't remove it.
  */
 export function agentTriggerAccess(
   task: Pick<ScheduledTask, "ownerSubjectId" | "visibility" | "creatorLocked">,
   viewer: AgentTriggerViewer,
-): { canToggle: boolean; canRemove: boolean; reason: string | null } {
+): { canToggle: boolean; canRemove: boolean; reason: string | null; removeReason: string | null } {
   const own = task.ownerSubjectId == null || task.ownerSubjectId === viewer.subjectId;
   const canToggle =
     viewer.canManage &&
@@ -330,6 +331,11 @@ export function agentTriggerAccess(
       : task.ownerSubjectId == null
         ? "Only people who can manage automations can turn it off and on."
         : "Only whoever added it, or a workspace admin, can turn it off and on.",
+    removeReason: canRemove
+      ? null
+      : !viewer.canManage
+        ? "Only people who can manage automations can remove it."
+        : "Only whoever added it can remove it.",
   };
 }
 

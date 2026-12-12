@@ -98,6 +98,25 @@ test("a required repository the App no longer shares doesn't let a trigger turn 
   ).resolves.toBeUndefined();
 });
 
+test("repositories that are all off don't let a trigger turn on, and it says to turn one on", async () => {
+  repositories = [{ ...repository(2), enabled: false }];
+  const refused = await requireAgentTriggerReady(deps, grant, "agent-1", {
+    repositoryOnly: true,
+  }).catch((error: unknown) => error);
+  expect((refused as HTTPException).status).toBe(409);
+  expect((refused as HTTPException).message).toBe(
+    "Its repositories are all off. Turn one on under Repositories first.",
+  );
+  // One on is enough.
+  repositories = [
+    { ...repository(2), enabled: true },
+    { ...repository(1), enabled: false },
+  ];
+  await expect(
+    requireAgentTriggerReady(deps, grant, "agent-1", { repositoryOnly: true }),
+  ).resolves.toBeUndefined();
+});
+
 test("a repository someone removed from the chat its runs reuse doesn't count", async () => {
   repositories = [repository(2)];
   const removedFromChat = async () =>

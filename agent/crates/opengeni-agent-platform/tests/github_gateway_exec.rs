@@ -38,9 +38,8 @@ mod unix {
     #[allow(clippy::unnecessary_wraps)] // reads as the request field it fills
     fn unavailable(message: &str) -> Option<GitHubGatewayProxy> {
         Some(GitHubGatewayProxy {
-            origin: String::new(),
-            pass_env: String::new(),
             unavailable_message: message.into(),
+            ..Default::default()
         })
     }
 

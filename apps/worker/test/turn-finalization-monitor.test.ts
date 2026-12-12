@@ -178,6 +178,43 @@ describe("turn finalization diagnostics", () => {
     }
   });
 
+  test("only the snapshot stage waits for actual tar progress, then contains a stalled stream", async () => {
+    const output = spyOn(console, "error").mockImplementation(() => {});
+    let drains = 0;
+    let moving = true;
+    const startedAt = performance.now();
+    let lastWriteAt = startedAt;
+    const monitor = startTurnFinalizationMonitor({
+      observability: observability(),
+      details: { opAcks: {} },
+      heartbeat() {},
+      timeoutMs: 15,
+      snapshotProgress() {
+        if (moving) lastWriteAt = performance.now();
+        return { startedAt, lastWriteAt };
+      },
+      requestWorkerDrain() {
+        drains++;
+      },
+    });
+    try {
+      monitor.enter("workspace_snapshot");
+      await Bun.sleep(50);
+      expect(lastWriteAt).toBeGreaterThan(startedAt);
+      expect(drains).toBe(0);
+      moving = false;
+      await Bun.sleep(40);
+      expect(drains).toBe(1);
+      moving = true;
+      monitor.enter("tool_writers");
+      await Bun.sleep(40);
+      expect(drains).toBe(2);
+    } finally {
+      monitor.stop();
+      output.mockRestore();
+    }
+  });
+
   test("a contained stage holds the host containment until the finalizer moves on", async () => {
     const output = spyOn(console, "error").mockImplementation(() => {});
     const warning = spyOn(console, "warn").mockImplementation(() => {});

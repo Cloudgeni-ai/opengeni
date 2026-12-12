@@ -893,6 +893,9 @@ function fullPlan(
       // The public API surface snapshot (docs/design/api-compatibility-policy.md).
       "public-api",
       "publish-closure",
+      // `bun run dev` must load and reach its prerequisite check from a fresh
+      // clone with no node_modules (scripts/check-development-bootstrap.ts).
+      "development-bootstrap",
       ...(examples.length > 0 ? ["example-builds"] : []),
     ],
     reasons,
@@ -1136,6 +1139,11 @@ export function createImpactPlan(
   }
   if (buildPackages.length > 0) guards.push("publish-closure");
   if (examples.length > 0) guards.push("example-builds");
+  // Only scripts/ and the root manifest can change what `bun run dev` loads
+  // before it installs dependencies.
+  if (changedFiles.some((path) => path.startsWith("scripts/") || path === "package.json")) {
+    guards.push("development-bootstrap");
+  }
 
   return {
     schemaVersion: 1,

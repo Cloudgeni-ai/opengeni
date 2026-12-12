@@ -128,6 +128,7 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
       }
     },
     requestWorkerDrain: deps.requestWorkerDrain,
+    snapshotProgress: () => deps.sandboxState.snapshotInFlight?.tarProgress,
     outstandingWriters: () =>
       deps.eventing.toolCancellationFenceRef.current?.outstandingWriters?.() ?? [],
     execution: {

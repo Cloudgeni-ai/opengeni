@@ -385,7 +385,22 @@ export function ActivityDisclosure({
     return (
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
         {iconNode}
-        <View style={{ flexShrink: 0, maxWidth: preview == null ? "100%" : "75%" }}>
+        {/*
+          The title shrinks into what the icon leaves, so a long one ends in its
+          ellipsis inside the window. Details that follow it get at least a
+          quarter of the row. A title the renderer drew itself (not a string)
+          has no line limit of its own: the box holds it to one line.
+        */}
+        <View
+          testID="activity-reel-title"
+          style={{
+            flexShrink: 1,
+            minWidth: 0,
+            maxHeight: scaled(20),
+            overflow: "hidden",
+            ...(preview == null ? null : { maxWidth: "75%" as const }),
+          }}
+        >
           {typeof title === "string" ? (
             <ShimmerText style={reelTitle} active={Boolean(running)} numberOfLines={1} wrap={false}>
               {title}

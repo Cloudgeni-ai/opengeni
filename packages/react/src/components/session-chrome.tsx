@@ -75,7 +75,17 @@ import {
   TargetIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type ReactNode,
+} from "react";
 
 import type { ComposerOptimisticMessage, ComposerState } from "../hooks/use-composer";
 import type { UseGoalResult } from "../hooks/use-goal";
@@ -99,6 +109,7 @@ import { TimelineAnnotationsChip, type TimelineAnnotationLike } from "./timeline
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 import { SingleSendWording, useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { useCalmServiceFailure } from "../lib/use-calm-service-failure";
+import { FLOATING_RELEASE_ATTRIBUTE } from "../lib/phone-touch";
 
 export type SessionChromeSignalId =
   | "wait"
@@ -162,6 +173,15 @@ export type SessionChromeProps = {
   onOpenSession?: ((sessionId: string) => void) | undefined;
   readOnly?: boolean | undefined;
   className?: string | undefined;
+  /**
+   * Phone layout: the Goal and Activity chips float as their own pills over
+   * the conversation's bottom edge instead of taking a row; the wait, queue
+   * and panels stay in the row. The chips sit just above the nearest
+   * positioned ancestor, so the host makes its whole status row `relative`
+   * and gives the timeline room at its end (MessageTimeline
+   * `floatingControls`). Off by default.
+   */
+  floatingSignals?: boolean | undefined;
   /** Controlled active segment; omit for uncontrolled. */
   active?: SessionChromeSignalId | null | undefined;
   defaultActive?: SessionChromeSignalId | null | undefined;
@@ -178,6 +198,15 @@ type GoalPillState =
   | "paused"
   | "invariant_broken"
   | "completed";
+
+/** Signals grouped behind the Activity button. */
+const ACTIVITY_SIGNAL_IDS: readonly SessionChromeSignalId[] = ["incoming", "agents", "commands"];
+/**
+ * A chip floating over the conversation on a phone: its own pill, matching the
+ * timeline's jump buttons.
+ */
+const FLOATING_PILL_CLASS =
+  "pointer-events-auto rounded-full border border-og-border bg-og-surface-3/90 shadow-og-md backdrop-blur";
 
 const GOAL_LABEL = (t: OpenGeniText): Record<GoalPillState, string> => ({
   pursuing: t("sessionChrome.pursuing"),
@@ -702,6 +731,7 @@ function SessionChromeView({
   onOpenSession,
   readOnly = false,
   className,
+  floatingSignals = false,
   active: activeControlled,
   defaultActive = null,
   onActiveChange,
@@ -1056,6 +1086,31 @@ function SessionChromeView({
   const [replaceDraftFor, setReplaceDraftFor] = useState<string | null>(null);
 
   const chipRefs = useRef<Partial<Record<SessionChromeSignalId, HTMLButtonElement | null>>>({});
+  const activityRef = useRef<HTMLButtonElement | null>(null);
+  // Moving between the floating lane and the row remounts Goal and Activity;
+  // the control that had focus keeps it in its new place.
+  const focusedControlRef = useRef<SessionChromeSignalId | "activity" | null>(null);
+  const trackControlFocus = (id: SessionChromeSignalId | "activity") => ({
+    onFocus: () => {
+      focusedControlRef.current = id;
+    },
+    onBlur: (event: FocusEvent<HTMLButtonElement>) => {
+      const node = event.currentTarget;
+      // A control blurring because it left the page keeps its claim.
+      queueMicrotask(() => {
+        if (node.isConnected && focusedControlRef.current === id) focusedControlRef.current = null;
+      });
+    },
+  });
+  useLayoutEffect(() => {
+    const id = focusedControlRef.current;
+    focusedControlRef.current = null;
+    if (id === null) return;
+    const current = document.activeElement;
+    if (current && current !== document.body) return;
+    const target = id === "activity" ? activityRef.current : chipRefs.current[id];
+    target?.focus({ preventScroll: true });
+  }, [floatingSignals]);
   const railRef = useRef<HTMLDivElement | null>(null);
   const [pill, setPill] = useState({ left: 0, top: 0, width: 0, height: 0, opacity: 0 });
 
@@ -1086,7 +1141,8 @@ function SessionChromeView({
         return;
       }
       const chip = chipRefs.current[active];
-      if (!chip) {
+      // A floating chip carries its own selected pill.
+      if (!chip || !rail.contains(chip)) {
         setPill((prev) => ({ ...prev, opacity: 0 }));
         return;
       }
@@ -1114,7 +1170,7 @@ function SessionChromeView({
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [active, signals]);
+  }, [active, signals, floatingSignals]);
 
   const open = active !== null;
   // Collapsed queue chip shows the latest queued message so a Send that lands
@@ -1248,6 +1304,241 @@ function SessionChromeView({
       </div>
     ) : null;
 
+  const hasActivity = signals.some((signal) => ACTIVITY_SIGNAL_IDS.includes(signal.id));
+  // On a phone the goal and Activity float over the conversation; the rest
+  // (and every panel) stays in the row.
+  const rowSignals = signals.filter(
+    (signal) =>
+      !ACTIVITY_SIGNAL_IDS.includes(signal.id) && !(floatingSignals && signal.id === "goal"),
+  );
+  const floatingGoal = floatingSignals ? signals.find((signal) => signal.id === "goal") : undefined;
+  const showFloatingLane = floatingSignals && (floatingGoal !== undefined || hasActivity);
+  const rowHasChips = rowSignals.length > 0 || stopping || (hasActivity && !floatingSignals);
+  // In the row only for Goal and Activity: floating them would remove the rail
+  // and the frame's border.
+  const railReleasedByFloating =
+    !floatingSignals &&
+    !stopping &&
+    signals.every((signal) => signal.id === "goal" || ACTIVITY_SIGNAL_IDS.includes(signal.id));
+
+  const renderSignal = (signal: (typeof signals)[number], floating = false) => {
+    const selected = active === signal.id;
+    return (
+      <div
+        key={signal.id}
+        role="group"
+        aria-label={
+          signal.id === "queue"
+            ? t("sessionChrome.queuedMessagesAndActions")
+            : signal.id === "goal"
+              ? t("sessionChrome.goalAndActions")
+              : signal.id === "wait"
+                ? t("sessionChrome.waitStatus")
+                : signal.label
+        }
+        className={cn(
+          "group/signal relative z-[1] inline-flex min-w-0 max-w-full items-center",
+          // The wait reason gives way first; short chips keep their size. A
+          // floating goal truncates so Activity stays clear of the jump buttons.
+          signal.id === "goal" && !floating ? "shrink-0" : "shrink",
+          floating ? FLOATING_PILL_CLASS : "rounded-og-md",
+          selected && (floating ? "border-og-border-strong bg-og-surface-3" : "bg-og-surface-3"),
+        )}
+      >
+        <button
+          type="button"
+          ref={(node) => {
+            chipRefs.current[signal.id] = node;
+          }}
+          {...trackControlFocus(signal.id)}
+          aria-expanded={selected}
+          aria-controls={panelId}
+          aria-label={
+            signal.id === "goal"
+              ? t("sessionChrome.goalValue", {
+                  value: goalState === "pursuing" ? t("sessionChrome.running") : signal.label,
+                })
+              : selected
+                ? t("sessionChrome.closeLabel", { label: signal.label })
+                : signal.id === "wait" && waitView
+                  ? waitView.label
+                  : undefined
+          }
+          data-testid={`session-chrome-${signal.id}`}
+          data-og-session-chrome-signal={signal.id}
+          title={signal.title ?? signal.label}
+          onClick={() => {
+            setActivityOpen(false);
+            setActive(selected ? null : signal.id);
+          }}
+          className={cn(
+            "group relative z-[1] inline-flex min-w-0 min-h-[var(--og-session-chrome-chip-min-height)] max-w-full items-center gap-1.5 py-1 text-left text-og-xs outline-hidden",
+            // Coarse pointers keep a 44px target (session-pins acceptance)
+            // through an invisible hit area, so the row itself stays slim. A
+            // floating chip is 30px inside its 1px pill border: 32px like the
+            // jump buttons, with 7px of hit area above and below.
+            floating
+              ? "min-h-7.5 rounded-full focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:before:-inset-y-[7px]"
+              : "rounded-og-md pointer-coarse:min-h-8 pointer-coarse:before:-inset-y-1.5",
+            "pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']",
+            "transition-colors duration-150 motion-reduce:transition-none",
+            "hover:bg-og-surface-2/70 hover:text-og-fg focus-visible:bg-og-surface-3/50",
+            selected ? "text-og-fg" : "text-og-fg-muted",
+          )}
+          style={{
+            paddingInline: "var(--og-session-chrome-chip-pad-x)",
+          }}
+        >
+          {signal.id === "queue" && queueArrivalNonce > 0 && !reduceMotion ? (
+            <motion.span
+              key={queueArrivalNonce}
+              aria-hidden="true"
+              data-testid="session-chrome-queue-arrival"
+              className="pointer-events-none absolute inset-0 rounded-og-md bg-og-accent-soft"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: [0, 0.38, 0] }}
+              transition={{ duration: 0.72, times: [0, 0.18, 1], ease }}
+            />
+          ) : null}
+          <span className={cn("shrink-0", toneClass(signal.tone, selected))}>{signal.icon}</span>
+          <span
+            className={cn(
+              signal.id === "wait" ? "text-og-fg" : "font-medium text-og-fg",
+              signal.id === "queue" && queuePeek?.text && !selected
+                ? "shrink-0"
+                : "min-w-0 truncate",
+            )}
+          >
+            {signal.id === "goal"
+              ? // Held for the agent's own wait: the wait signal already
+                // says why, so the goal chip only names itself.
+                waitView && goalState === "held"
+                ? t("sessionChrome.goal")
+                : `${t("sessionChrome.goalPrefix")} ${
+                    goalState === "pursuing" ? t("sessionChrome.running") : signal.label
+                  }`
+              : signal.id === "queue"
+                ? queueLoadError || queue.mutationError
+                  ? signal.label
+                  : t("sessionChrome.queuedCount", {
+                      count: queuedTurns.length + optimisticQueued.length,
+                    })
+                : signal.label}
+          </span>
+          {signal.id === "wait" && signal.detail ? (
+            <span className="shrink-0 tabular-nums text-og-fg-subtle">{signal.detail}</span>
+          ) : null}
+          {signal.id === "queue" && queuePeek?.text && !selected ? (
+            <AnimatePresence initial={false} mode="popLayout">
+              <motion.span
+                key={queuePeek.text}
+                data-testid="session-chrome-queue-peek"
+                className="min-w-0 max-w-[min(24rem,60vw)] truncate text-og-fg-muted"
+                initial={reduceMotion ? false : { opacity: 0, y: 3 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, transition: { duration: crossfadeDuration } }}
+                transition={{ duration: crossfadeDuration, ease }}
+              >
+                {queuePeek.text}
+              </motion.span>
+            </AnimatePresence>
+          ) : null}
+        </button>
+        {signal.id === "queue" && canSteerQueued && queuePeek && !selected ? (
+          <div className="flex shrink-0 items-center pr-1 pl-0.5">
+            <IconAction
+              label={
+                steerAllCount > 1
+                  ? t("sessionChrome.steerAllQueuedMessages", {
+                      count: steerAllCount,
+                    })
+                  : t("sessionChrome.steerLatestQueuedMessage")
+              }
+              analyticsAction="steer"
+              text={
+                steerAllCount > 1
+                  ? t("sessionChrome.steerCount", { count: steerAllCount })
+                  : t("sessionChrome.steer")
+              }
+              tip={<QueueSteerTip several={steerAllCount > 1} />}
+              disabled={queuePeekSteering || steerAllCount === 0}
+              onClick={() => {
+                steerAll.request(
+                  steerableTurnIds,
+                  steerablePending.map((message) => message.clientEventId),
+                );
+              }}
+            >
+              {queuePeekSteering ? (
+                <Loader2Icon className="size-3 animate-og-spin" />
+              ) : (
+                <CornerDownRightIcon className="size-3" />
+              )}
+            </IconAction>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+  const renderActivity = (floating = false) => (
+    <button
+      type="button"
+      ref={activityRef}
+      {...trackControlFocus("activity")}
+      aria-label={t("sessionChrome.sessionActivity")}
+      aria-describedby={commandsCount > 0 ? `${panelId}-commands-count` : undefined}
+      title={
+        activityOpen ? t("sessionChrome.closeActivity") : t("sessionChrome.inboxAgentsAndCommands")
+      }
+      aria-controls={panelId}
+      aria-expanded={activityOpen}
+      onClick={() => {
+        setActivityOpen(!activityOpen);
+        setActive(
+          activityOpen
+            ? null
+            : commandsCount > 0 && hasCommandsPanel
+              ? "commands"
+              : (signals.find((signal) => ["incoming", "agents", "commands"].includes(signal.id))
+                  ?.id ?? null),
+        );
+      }}
+      className={cn(
+        "relative inline-flex min-h-[var(--og-session-chrome-chip-min-height)] shrink-0 items-center justify-center gap-1.5 text-og-xs transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
+        // Floating: a 32px circle (an oval once it counts commands), like the
+        // jump buttons, with 7px of invisible hit area all round for 44px.
+        floating
+          ? `${FLOATING_PILL_CLASS} min-h-8 min-w-8 px-2 pointer-coarse:before:absolute pointer-coarse:before:-inset-[7px] pointer-coarse:before:content-['']`
+          : // 44px coarse target without a taller row (see the signal chips).
+            "rounded-og-md px-2 pointer-coarse:min-h-8 pointer-coarse:min-w-11 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']",
+        // A stopping status before it takes the free space instead.
+        !stopping && !floating && "ml-auto",
+        activityOpen
+          ? floating
+            ? "border-og-border-strong bg-og-surface-3 text-og-fg"
+            : "bg-og-surface-3 text-og-fg"
+          : floating
+            ? "text-og-fg-muted hover:text-og-fg"
+            : "text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg",
+      )}
+    >
+      <ActivityIcon className="size-3.5" />
+      <span className="sr-only">{t("sessionChrome.activity")}</span>
+      {commandsCount > 0 ? (
+        <>
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 animate-og-pulse rounded-full bg-og-fg-muted motion-reduce:animate-none"
+          />
+          <span id={`${panelId}-commands-count`}>
+            {t("sessionChrome.commands", { count: commandsCount })}
+          </span>
+        </>
+      ) : null}
+      {incoming.length > 0 ? <span className="size-1.5 rounded-full bg-og-accent" /> : null}
+    </button>
+  );
+
   return (
     <TooltipProvider delayDuration={300}>
       <div
@@ -1261,9 +1552,25 @@ function SessionChromeView({
         <span className="sr-only" role="status" aria-live="polite">
           {waitAnnouncement}
         </span>
+        {showFloatingLane ? (
+          <div
+            // Over the conversation just above the status row, left-aligned;
+            // the timeline's jump buttons keep the right edge. 7px up: where
+            // the chips sat in their own row (its 6px coarse padding and 1px
+            // frame), so floating never lifts them. Only the pills take
+            // touches, so the reader can still scroll between them.
+            data-og-session-chrome-floating=""
+            className="pointer-events-none absolute bottom-full left-0 z-20 mb-1.75 flex max-w-[calc(100%-3.5rem)] items-center gap-2"
+          >
+            {floatingGoal ? renderSignal(floatingGoal, true) : null}
+            {hasActivity ? renderActivity(true) : null}
+          </div>
+        ) : null}
         <div
           className={cn(
-            "relative overflow-hidden border",
+            "relative overflow-hidden",
+            // Nothing left in the row on a phone: no frame line either.
+            rowHasChips && "border",
             "transition-[background-color,border-color,box-shadow] motion-reduce:transition-none",
           )}
           style={{
@@ -1275,274 +1582,65 @@ function SessionChromeView({
             transitionTimingFunction: "var(--_og-session-chrome-ease)",
           }}
         >
-          <div
-            // The frame clips its children. On coarse pointers the rail leaves
-            // room for the chips' invisible hit areas so each stays a 44px target.
-            className="relative py-[var(--og-session-chrome-rail-pad)] pointer-coarse:py-1.5"
-            style={{
-              paddingLeft: "var(--og-session-chrome-rail-pad)",
-              paddingRight: "var(--og-session-chrome-rail-pad)",
-            }}
-          >
+          {rowHasChips ? (
             <div
-              ref={railRef}
-              className="relative flex flex-nowrap items-center"
+              // The frame clips its children. On coarse pointers the rail leaves
+              // room for the chips' invisible hit areas so each stays a 44px target.
+              data-og-session-chrome-rail=""
+              {...(railReleasedByFloating ? { [FLOATING_RELEASE_ATTRIBUTE]: "" } : {})}
+              className="relative py-[var(--og-session-chrome-rail-pad)] pointer-coarse:py-1.5"
               style={{
-                gap: "6px",
+                paddingLeft: "var(--og-session-chrome-rail-pad)",
+                paddingRight: "var(--og-session-chrome-rail-pad)",
               }}
             >
-              <motion.div
-                aria-hidden
-                className="pointer-events-none absolute left-0 top-0 rounded-og-md"
+              <div
+                ref={railRef}
+                className="relative flex flex-nowrap items-center"
                 style={{
-                  background: "var(--_og-session-chrome-highlight)",
-                  boxShadow: "inset 0 0 0 1px var(--_og-session-chrome-highlight-ring)",
+                  gap: "6px",
                 }}
-                initial={false}
-                animate={{
-                  x: pill.left,
-                  y: pill.top,
-                  width: pill.width,
-                  height: pill.height,
-                  opacity: pill.opacity,
-                }}
-                transition={{ duration: shellDuration, ease }}
-              />
-              {signals
-                .filter((signal) => !["incoming", "agents", "commands"].includes(signal.id))
-                .map((signal) => {
-                  const selected = active === signal.id;
-                  return (
-                    <div
-                      key={signal.id}
-                      role="group"
-                      aria-label={
-                        signal.id === "queue"
-                          ? t("sessionChrome.queuedMessagesAndActions")
-                          : signal.id === "goal"
-                            ? t("sessionChrome.goalAndActions")
-                            : signal.id === "wait"
-                              ? t("sessionChrome.waitStatus")
-                              : signal.label
-                      }
-                      className={cn(
-                        "group/signal relative z-[1] inline-flex min-w-0 max-w-full items-center rounded-og-md",
-                        // The wait reason gives way first; short chips keep their size.
-                        signal.id === "goal" ? "shrink-0" : "shrink",
-                        selected && "bg-og-surface-3",
-                      )}
-                    >
-                      <button
-                        type="button"
-                        ref={(node) => {
-                          chipRefs.current[signal.id] = node;
-                        }}
-                        aria-expanded={selected}
-                        aria-controls={panelId}
-                        aria-label={
-                          signal.id === "goal"
-                            ? t("sessionChrome.goalValue", {
-                                value:
-                                  goalState === "pursuing"
-                                    ? t("sessionChrome.running")
-                                    : signal.label,
-                              })
-                            : selected
-                              ? t("sessionChrome.closeLabel", { label: signal.label })
-                              : signal.id === "wait" && waitView
-                                ? waitView.label
-                                : undefined
-                        }
-                        data-testid={`session-chrome-${signal.id}`}
-                        data-og-session-chrome-signal={signal.id}
-                        title={signal.title ?? signal.label}
-                        onClick={() => {
-                          setActivityOpen(false);
-                          setActive(selected ? null : signal.id);
-                        }}
-                        className={cn(
-                          "group relative z-[1] inline-flex min-w-0 min-h-[var(--og-session-chrome-chip-min-height)] max-w-full items-center gap-1.5 rounded-og-md py-1 text-left text-og-xs outline-hidden",
-                          // Coarse pointers keep a 44px target (session-pins acceptance)
-                          // through an invisible hit area, so the row itself stays slim.
-                          "pointer-coarse:min-h-8 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']",
-                          "transition-colors duration-150 motion-reduce:transition-none",
-                          "hover:bg-og-surface-2/70 hover:text-og-fg focus-visible:bg-og-surface-3/50",
-                          selected ? "text-og-fg" : "text-og-fg-muted",
-                        )}
-                        style={{
-                          paddingInline: "var(--og-session-chrome-chip-pad-x)",
-                        }}
-                      >
-                        {signal.id === "queue" && queueArrivalNonce > 0 && !reduceMotion ? (
-                          <motion.span
-                            key={queueArrivalNonce}
-                            aria-hidden="true"
-                            data-testid="session-chrome-queue-arrival"
-                            className="pointer-events-none absolute inset-0 rounded-og-md bg-og-accent-soft"
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: [0, 0.38, 0] }}
-                            transition={{ duration: 0.72, times: [0, 0.18, 1], ease }}
-                          />
-                        ) : null}
-                        <span className={cn("shrink-0", toneClass(signal.tone, selected))}>
-                          {signal.icon}
-                        </span>
-                        <span
-                          className={cn(
-                            signal.id === "wait" ? "text-og-fg" : "font-medium text-og-fg",
-                            signal.id === "queue" && queuePeek?.text && !selected
-                              ? "shrink-0"
-                              : "min-w-0 truncate",
-                          )}
-                        >
-                          {signal.id === "goal"
-                            ? // Held for the agent's own wait: the wait signal already
-                              // says why, so the goal chip only names itself.
-                              waitView && goalState === "held"
-                              ? t("sessionChrome.goal")
-                              : `${t("sessionChrome.goalPrefix")} ${
-                                  goalState === "pursuing"
-                                    ? t("sessionChrome.running")
-                                    : signal.label
-                                }`
-                            : signal.id === "queue"
-                              ? queueLoadError || queue.mutationError
-                                ? signal.label
-                                : t("sessionChrome.queuedCount", {
-                                    count: queuedTurns.length + optimisticQueued.length,
-                                  })
-                              : signal.label}
-                        </span>
-                        {signal.id === "wait" && signal.detail ? (
-                          <span className="shrink-0 tabular-nums text-og-fg-subtle">
-                            {signal.detail}
-                          </span>
-                        ) : null}
-                        {signal.id === "queue" && queuePeek?.text && !selected ? (
-                          <AnimatePresence initial={false} mode="popLayout">
-                            <motion.span
-                              key={queuePeek.text}
-                              data-testid="session-chrome-queue-peek"
-                              className="min-w-0 max-w-[min(24rem,60vw)] truncate text-og-fg-muted"
-                              initial={reduceMotion ? false : { opacity: 0, y: 3 }}
-                              animate={{ opacity: 1, y: 0 }}
-                              exit={{ opacity: 0, transition: { duration: crossfadeDuration } }}
-                              transition={{ duration: crossfadeDuration, ease }}
-                            >
-                              {queuePeek.text}
-                            </motion.span>
-                          </AnimatePresence>
-                        ) : null}
-                      </button>
-                      {signal.id === "queue" && canSteerQueued && queuePeek && !selected ? (
-                        <div className="flex shrink-0 items-center pr-1 pl-0.5">
-                          <IconAction
-                            label={
-                              steerAllCount > 1
-                                ? t("sessionChrome.steerAllQueuedMessages", {
-                                    count: steerAllCount,
-                                  })
-                                : t("sessionChrome.steerLatestQueuedMessage")
-                            }
-                            analyticsAction="steer"
-                            text={
-                              steerAllCount > 1
-                                ? t("sessionChrome.steerCount", { count: steerAllCount })
-                                : t("sessionChrome.steer")
-                            }
-                            tip={<QueueSteerTip several={steerAllCount > 1} />}
-                            disabled={queuePeekSteering || steerAllCount === 0}
-                            onClick={() => {
-                              steerAll.request(
-                                steerableTurnIds,
-                                steerablePending.map((message) => message.clientEventId),
-                              );
-                            }}
-                          >
-                            {queuePeekSteering ? (
-                              <Loader2Icon className="size-3 animate-og-spin" />
-                            ) : (
-                              <CornerDownRightIcon className="size-3" />
-                            )}
-                          </IconAction>
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              {stopping ? (
-                // Beside Activity at the rail's end, on one line. In a full rail
-                // its words give way first so other chips keep their size; the
-                // spinner always stays.
-                <span
-                  role="status"
-                  aria-live="polite"
-                  title={stoppingLabel}
-                  className="ml-auto inline-flex min-h-[var(--og-session-chrome-chip-min-height)] min-w-6 shrink-[9999] items-center gap-1.5 px-1.5 text-og-xs whitespace-nowrap text-og-fg-muted"
-                  data-testid="session-chrome-stopping"
-                >
-                  <Loader2Icon
-                    aria-hidden="true"
-                    className="size-3 shrink-0 animate-og-spin motion-reduce:animate-none"
-                  />
-                  <span className="min-w-0 truncate">{stoppingLabel}</span>
-                </span>
-              ) : null}
-              {signals.some((signal) => ["incoming", "agents", "commands"].includes(signal.id)) ? (
-                <button
-                  type="button"
-                  aria-label={t("sessionChrome.sessionActivity")}
-                  aria-describedby={commandsCount > 0 ? `${panelId}-commands-count` : undefined}
-                  title={
-                    activityOpen
-                      ? t("sessionChrome.closeActivity")
-                      : t("sessionChrome.inboxAgentsAndCommands")
-                  }
-                  aria-controls={panelId}
-                  aria-expanded={activityOpen}
-                  onClick={() => {
-                    setActivityOpen(!activityOpen);
-                    setActive(
-                      activityOpen
-                        ? null
-                        : commandsCount > 0 && hasCommandsPanel
-                          ? "commands"
-                          : (signals.find((signal) =>
-                              ["incoming", "agents", "commands"].includes(signal.id),
-                            )?.id ?? null),
-                    );
+              >
+                <motion.div
+                  aria-hidden
+                  className="pointer-events-none absolute left-0 top-0 rounded-og-md"
+                  style={{
+                    background: "var(--_og-session-chrome-highlight)",
+                    boxShadow: "inset 0 0 0 1px var(--_og-session-chrome-highlight-ring)",
                   }}
-                  className={cn(
-                    "relative inline-flex min-h-[var(--og-session-chrome-chip-min-height)] shrink-0 items-center justify-center gap-1.5 rounded-og-md px-2 text-og-xs transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
-                    // A stopping status before it takes the free space instead.
-                    !stopping && "ml-auto",
-                    // 44px coarse target without a taller row (see the signal chips).
-                    "pointer-coarse:min-h-8 pointer-coarse:min-w-11 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']",
-                    activityOpen
-                      ? "bg-og-surface-3 text-og-fg"
-                      : "text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg",
-                  )}
-                >
-                  <ActivityIcon className="size-3.5" />
-                  <span className="sr-only">{t("sessionChrome.activity")}</span>
-                  {commandsCount > 0 ? (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 shrink-0 animate-og-pulse rounded-full bg-og-fg-muted motion-reduce:animate-none"
-                      />
-                      <span id={`${panelId}-commands-count`}>
-                        {t("sessionChrome.commands", { count: commandsCount })}
-                      </span>
-                    </>
-                  ) : null}
-                  {incoming.length > 0 ? (
-                    <span className="size-1.5 rounded-full bg-og-accent" />
-                  ) : null}
-                </button>
-              ) : null}
+                  initial={false}
+                  animate={{
+                    x: pill.left,
+                    y: pill.top,
+                    width: pill.width,
+                    height: pill.height,
+                    opacity: pill.opacity,
+                  }}
+                  transition={{ duration: shellDuration, ease }}
+                />
+                {rowSignals.map((signal) => renderSignal(signal))}
+                {stopping ? (
+                  // Beside Activity at the rail's end, on one line. In a full rail
+                  // its words give way first so other chips keep their size; the
+                  // spinner always stays.
+                  <span
+                    role="status"
+                    aria-live="polite"
+                    title={stoppingLabel}
+                    className="ml-auto inline-flex min-h-[var(--og-session-chrome-chip-min-height)] min-w-6 shrink-[9999] items-center gap-1.5 px-1.5 text-og-xs whitespace-nowrap text-og-fg-muted"
+                    data-testid="session-chrome-stopping"
+                  >
+                    <Loader2Icon
+                      aria-hidden="true"
+                      className="size-3 shrink-0 animate-og-spin motion-reduce:animate-none"
+                    />
+                    <span className="min-w-0 truncate">{stoppingLabel}</span>
+                  </span>
+                ) : null}
+                {hasActivity && !floatingSignals ? renderActivity() : null}
+              </div>
             </div>
-          </div>
+          ) : null}
 
           <AnimatePresence initial={false}>
             {activityOpen ? (

@@ -140,12 +140,17 @@ async function withPage(
       params: Readonly<Record<string, unknown>>,
       send: (method: string, params?: Record<string, unknown>) => Promise<unknown>,
     ) => void;
+    /** Response headers of the page, beside its content type. */
+    headers?: Record<string, string>;
   } = {},
 ): Promise<void> {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: () => new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }),
+    fetch: () =>
+      new Response(html, {
+        headers: { "content-type": "text/html; charset=utf-8", ...options.headers },
+      }),
   });
   const directory = await mkdtemp("/tmp/ogb-full-page-");
   const browserSessionId = randomUUID();
@@ -509,6 +514,32 @@ e2e(
       ).rejects.toThrow("browser image dimensions exceed their bounded envelope");
       expect(methods.slice(sent).filter((method) => method.startsWith("CSS."))).toEqual([]);
     });
+  },
+  120_000,
+);
+
+e2e(
+  "a full-page capture of a page served no-store reports no failed request of its own",
+  async () => {
+    // Keeping the scrollbar gutters enables the CSS domain, and Chrome then
+    // reads the document again from its cache only. A no-store document is
+    // not there, so that read fails with ERR_CACHE_MISS; it is the
+    // inspector's own request, not the page's.
+    await withPage(
+      page(VERTICAL_PANES),
+      { deviceScaleFactor: 1 },
+      async ({ driver, observation, methods }) => {
+        const sent = methods.length;
+        await driver.captureScreenshot(observation.target.id, { fullPage: true, format: "png" });
+        expect(methods.slice(sent)).toContain("CSS.enable");
+        await Bun.sleep(300);
+        const debug = await driver.debug(observation.target.id, { kinds: ["failed_request"] });
+        expect(debug.entries).toEqual([]);
+        const after = await driver.observe(observation.target.id);
+        expect(after.diagnostics.failedRequestCount).toBe(0);
+      },
+      { headers: { "cache-control": "no-store" } },
+    );
   },
   120_000,
 );

@@ -1,12 +1,14 @@
 import type { ChatClient } from "@opengeni/sdk";
 import type { AppShotCapture, FileAsset, FileResourceRef } from "@opengeni/sdk";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   useEmbeddedFileAttachments,
   type EmbeddedFileAttachmentClientOverride,
 } from "../session-context";
 import { useErrorMessage } from "../lib/error-message";
+import { useOpenGeniText } from "../messages/runtime";
 import { readStoredFilePreviewUrl } from "../stored-file-preview";
+import { keepPastes, pastesToken, takePastes } from "./pastes-left-uploading";
 
 export type UseFileAttachmentsOptions = EmbeddedFileAttachmentClientOverride<ChatClient> & {
   /**
@@ -19,7 +21,31 @@ export type UseFileAttachmentsOptions = EmbeddedFileAttachmentClientOverride<Cha
   /** Retain original uploads in the chat owner’s personal scope when private. */
   scope?: "workspace" | "personal" | undefined;
   pasteFilter?: ((file: File) => boolean) | undefined;
+  /**
+   * The draft these attachments belong to, such as the chat's id. A pasted
+   * text still uploading when this closes or the key changes (the person opens
+   * another chat) is kept on the page and comes back as its chip when the same
+   * key opens again with the same client, so the paste is never lost the way
+   * typed text never is.
+   */
+  draftKey?: string | undefined;
+  /**
+   * `false` while who can see the draft's chat is not yet confirmed. A kept
+   * paste that comes back meanwhile shows as its chip but waits to upload,
+   * then uploads to the more private of its earlier and the confirmed scope.
+   * `"unavailable"` when that can't be confirmed on this visit (reading it
+   * failed): such a paste fails without uploading, so the composer puts its
+   * text back in the box. Defaults to `true`.
+   */
+  pasteUploadsReady?: boolean | "unavailable" | undefined;
 };
+
+type UploadScope = "workspace" | "personal" | undefined;
+
+/** The more private of two upload scopes; "personal" wins. */
+function morePrivate(first: UploadScope, second: UploadScope): UploadScope {
+  return first === "personal" || second === "personal" ? "personal" : (first ?? second);
+}
 
 export type FileAttachment = {
   id: string;
@@ -31,8 +57,12 @@ export type FileAttachment = {
   file?: FileAsset | undefined;
   /** Object-URL for an inline preview; minted for `image/*` files only. */
   previewUrl?: string | undefined;
-  /** Stable SDK failure code for UI behavior that must not parse error copy. */
-  errorCode?: "secure_context_required" | undefined;
+  /**
+   * Stable failure code for UI behavior that must not parse error copy. Both
+   * codes mark failures that Retry can't fix: `audience_unconfirmed` is a kept
+   * paste whose chat audience couldn't be confirmed.
+   */
+  errorCode?: "secure_context_required" | "audience_unconfirmed" | undefined;
   error?: string | undefined;
   /** Original diagnostic failure; presentation copy is kept separately in `error`. */
   errorCause?: unknown;
@@ -110,6 +140,18 @@ export type UseFileAttachmentsResult = {
   /** Remove one attachment; revokes its object-URL after retained users finish. */
   remove: (id: string) => void;
   /**
+   * The text of an attachment made from a long paste, while this page still
+   * holds it, so the composer can put it back in the message as text.
+   */
+  pastedTextFile?: ((id: string) => File | undefined) | undefined;
+  /**
+   * `true` lets the composer make a new long paste a file. A file uploads
+   * before Send, so a host sets it only once it knows who will see the chat
+   * (`usePasteChips` does this); otherwise the paste stays text in the box.
+   * Chips already made can still be put back as text through `pastedTextFile`.
+   */
+  pasteAsFile?: boolean | undefined;
+  /**
    * Remove only finalized files whose durable ids were accepted by a send.
    * Attachments added while that request was in flight remain queued for the
    * next message.
@@ -144,6 +186,141 @@ export function uploadScopeForSession(
 
 let fallbackAttachmentId = 0;
 
+/**
+ * `files` for a composer, where a long paste becomes a file only when
+ * `pasteChips` is true (who can see the chat is known). Otherwise the paste
+ * goes into the box as text, as it always did. A chip already made can still
+ * be put back as text either way, so a failed one is never stuck.
+ */
+export function usePasteChips(
+  files: UseFileAttachmentsResult,
+  pasteChips: boolean,
+): UseFileAttachmentsResult {
+  return useMemo(() => ({ ...files, pasteAsFile: pasteChips }), [files, pasteChips]);
+}
+
+/**
+ * Whether New Chat knows who will see the chat, so a long paste may become a
+ * file before Send. Not while the workspace's default is loading, and not when
+ * reading it failed: the fallback audience is a guess, and an Only me default
+ * must never get a shared file. The paste then stays text in the box.
+ */
+export function newChatUploadScopeKnown(capabilities: { reason: string } | null): boolean {
+  return capabilities !== null && capabilities.reason !== "unavailable";
+}
+
+/**
+ * `useFileAttachments`' `pasteUploadsReady` from whether who can see the chat
+ * is confirmed and whether reading it failed on this visit.
+ */
+export function pasteUploadsGate(confirmed: boolean, readFailed: boolean): boolean | "unavailable" {
+  if (confirmed) return true;
+  return readFailed ? "unavailable" : false;
+}
+
+/** What New Chat knows about its saved draft on this visit. */
+export type NewChatSavedDraftStatus = "loading" | "read" | "failed";
+
+/**
+ * Whether New Chat's saved draft has been read on this visit, so who can see
+ * the chat is settled: the draft was shown in the form, or the person picked
+ * the audience themselves. Once read it stays read: a later save error, or a
+ * sent chat using the draft up, doesn't change that. A first read that failed
+ * stays "failed" until a reconnect shows the draft or the person picks.
+ */
+export function newChatSavedDraftStatus(
+  previous: NewChatSavedDraftStatus,
+  current: { loading: boolean; read: boolean; failed: boolean },
+): NewChatSavedDraftStatus {
+  if (current.loading) return "loading";
+  if (current.read || previous === "read") return "read";
+  return current.failed ? "failed" : previous;
+}
+
+/**
+ * Whether the agent chosen for a new chat leaves its audience settled. An
+ * Only me agent makes the chat Only me once it has loaded, so until then, and
+ * until the form shows Only me, a paste waits. If the agent can't be used,
+ * a waiting paste goes back to text.
+ */
+export function newChatAgentAudience(agent: {
+  agentChosen: boolean;
+  loading: boolean;
+  failed: boolean;
+  onlyMe: boolean;
+  visibility: "private" | "workspace";
+}): "settled" | "waiting" | "failed" {
+  if (!agent.agentChosen) return "settled";
+  if (agent.loading) return "waiting";
+  if (agent.failed) return "failed";
+  return agent.onlyMe && agent.visibility !== "private" ? "waiting" : "settled";
+}
+
+/**
+ * Whether the project chosen for a new chat leaves its audience settled. An
+ * Only me project makes the chat Only me, known only from a read of the
+ * project list on this visit (a list cached from earlier may be out of date).
+ * Until then, and until the form shows Only me, a paste waits. If that read
+ * fails, a waiting paste goes back to text.
+ */
+export function newChatProjectAudience(project: {
+  projectChosen: boolean;
+  /** Whether the project list read on this visit holds the chosen project. */
+  found: boolean;
+  /** Whether the project list has been read on this visit. */
+  listed: boolean;
+  failed: boolean;
+  onlyMe: boolean;
+  visibility: "private" | "workspace";
+}): "settled" | "waiting" | "failed" {
+  if (!project.projectChosen) return "settled";
+  if (!project.listed) return project.failed ? "failed" : "waiting";
+  // Read, and the project isn't there (it was deleted): none applies.
+  if (!project.found) return "settled";
+  return project.onlyMe && project.visibility !== "private" ? "waiting" : "settled";
+}
+
+/**
+ * New Chat's `pasteUploadsReady`. Who can see a new chat is settled once the
+ * workspace's default (Only me or shared) has loaded and the saved draft,
+ * which can change it, has been read, and once a chosen agent has loaded and
+ * applied its audience. If any of these failed, a paste waiting to upload
+ * goes back to text instead of uploading to a guessed audience.
+ */
+export function newChatPasteUploadsGate(
+  capabilities: { reason: string } | null,
+  savedDraft: NewChatSavedDraftStatus,
+  ...chosen: ("settled" | "waiting" | "failed")[]
+): boolean | "unavailable" {
+  return pasteUploadsGate(
+    newChatUploadScopeKnown(capabilities) &&
+      savedDraft === "read" &&
+      chosen.every((audience) => audience === "settled"),
+    capabilities?.reason === "unavailable" || savedDraft === "failed" || chosen.includes("failed"),
+  );
+}
+
+/**
+ * Whether a chat's upload scope can be trusted for an upload nobody asked for
+ * (a long paste becoming a file): its detail is a read this visit started
+ * itself, not a copy kept from an earlier visit or a read started on hover
+ * before the open, and no visibility change has happened since that read.
+ * Until then a long paste stays text.
+ */
+export function sessionUploadScopeCurrent(
+  sessionId: string | null | undefined,
+  detail: { session: { id: string; lastSequence: number } | null; ownReadRevision: number },
+  events: readonly { type: string; sequence: number }[] | undefined,
+): boolean {
+  const session = detail.session;
+  if (!sessionId || !session || session.id !== sessionId || detail.ownReadRevision === 0) {
+    return false;
+  }
+  return !(events ?? []).some(
+    (event) => event.type === "session.visibility.changed" && event.sequence > session.lastSequence,
+  );
+}
+
 function createAttachmentId(): string {
   const cryptoSource = globalThis.crypto;
   if (typeof cryptoSource?.randomUUID === "function") return cryptoSource.randomUUID();
@@ -177,6 +354,7 @@ export function useFileAttachments(
 ): UseFileAttachmentsResult {
   const { client, workspaceId } = useEmbeddedFileAttachments(options);
   const formatError = useErrorMessage();
+  const t = useOpenGeniText();
   const pasteFilter = options.pasteFilter ?? isImage;
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
   const attachmentsRef = useRef(attachments);
@@ -187,6 +365,20 @@ export function useFileAttachments(
   const appShots = useRef<Map<string, AppShotCapture>>(new Map());
   // A pasted text's line count, sent with its upload and stored with the file.
   const pastedTexts = useRef<Map<string, { lines: number }>>(new Map());
+  // The scope a pasted text has uploaded to. Its uploads never get less
+  // private, even when the host's scope is briefly unknown (a chat whose
+  // visibility is still loading) or the paste comes back in a reopened draft.
+  const pasteScopes = useRef<Map<string, UploadScope>>(new Map());
+  // The person's own pasted text, kept after upload so the composer can put it
+  // back in the box. Never used to upload or retry.
+  const pastedTextFiles = useRef<Map<string, File>>(new Map());
+  // Kept pastes that came back before the chat's audience was confirmed: their
+  // upload starts once `pasteUploadsReady` is true.
+  const heldPasteUploads = useRef<Map<string, File>>(new Map());
+  const pasteUploadsReady = options.pasteUploadsReady ?? true;
+  const pasteUploadsReadyRef = useRef(pasteUploadsReady);
+  pasteUploadsReadyRef.current = pasteUploadsReady;
+  const draftKey = options.draftKey ? `${workspaceId}\u0000${options.draftKey}` : null;
   // Object URLs must be owned synchronously: React may discard an attachment
   // state update when its component unmounts in the same batch that minted the
   // preview. The registry remains available to cleanup even before a render.
@@ -252,18 +444,76 @@ export function useFileAttachments(
     sources.current.clear();
     appShots.current.clear();
     pastedTexts.current.clear();
+    pasteScopes.current.clear();
+    pastedTextFiles.current.clear();
+    heldPasteUploads.current.clear();
     revokeAllPreviews();
     setAttachments([]);
   }, [client, revokeAllPreviews, workspaceId]);
+
+  // A pasted text not yet uploaded is not in the saved draft: when its draft
+  // closes or changes, keep it for that draft (it comes back below), and take
+  // it out of this one. A layout cleanup, so it runs before a host's own
+  // layout effect clears the list on the same change.
+  useLayoutEffect(() => {
+    if (!draftKey) return;
+    const openedWith = pastesToken(true);
+    // These maps live as long as the hook; only their entries change.
+    const sourceFiles = sources.current;
+    const pasteLines = pastedTexts.current;
+    const scopes = pasteScopes.current;
+    const pasteFiles = pastedTextFiles.current;
+    const held = heldPasteUploads.current;
+    return () => {
+      const left = attachmentsRef.current.flatMap((attachment) => {
+        const file = pasteFiles.get(attachment.id);
+        return attachment.pastedText && attachment.status !== "ready" && file
+          ? [
+              {
+                id: attachment.id,
+                file,
+                lines: attachment.pastedText.lines,
+                scope: scopes.get(attachment.id),
+              },
+            ]
+          : [];
+      });
+      keepPastes(
+        client,
+        draftKey,
+        openedWith,
+        left.map(({ file, lines, scope }) => ({ file, lines, scope })),
+      );
+      if (left.length === 0) return;
+      const gone = new Set(left.map(({ id }) => id));
+      for (const id of gone) {
+        sourceFiles.delete(id);
+        pasteLines.delete(id);
+        scopes.delete(id);
+        pasteFiles.delete(id);
+        held.delete(id);
+      }
+      setAttachments((current) => current.filter((attachment) => !gone.has(attachment.id)));
+    };
+  }, [client, draftKey]);
 
   useEffect(
     () => () => {
       scopeGeneration.current += 1;
       sources.current.clear();
+      pastedTextFiles.current.clear();
+      heldPasteUploads.current.clear();
       revokeAllPreviews();
     },
     [revokeAllPreviews],
   );
+  // A sent or removed chip's pasted text goes with it.
+  useEffect(() => {
+    const live = new Set(attachments.map((attachment) => attachment.id));
+    for (const id of pastedTextFiles.current.keys()) {
+      if (!live.has(id)) pastedTextFiles.current.delete(id);
+    }
+  }, [attachments]);
 
   // Run (or re-run) the upload for one already-tracked attachment id. Sets it
   // back to `uploading`, then resolves to `ready` (with the asset) or `failed`
@@ -271,12 +521,17 @@ export function useFileAttachments(
   const startUpload = useCallback(
     (id: string, file: File) => {
       const generation = scopeGeneration.current;
+      const pasted = pastedTexts.current.has(id);
+      const scope = pasted
+        ? morePrivate(pasteScopes.current.get(id), options.scope)
+        : options.scope;
+      if (pasted) pasteScopes.current.set(id, scope);
       void client
         .uploadFile(workspaceId, {
           filename: file.name || "file",
           contentType: file.type || "application/octet-stream",
           data: file,
-          ...(options.scope ? { scope: options.scope } : {}),
+          ...(scope ? { scope } : {}),
           ...(appShots.current.has(id) ? { appShot: appShots.current.get(id) } : {}),
           ...(pastedTexts.current.has(id) ? { pastedText: pastedTexts.current.get(id) } : {}),
         })
@@ -288,6 +543,7 @@ export function useFileAttachments(
           sources.current.delete(id);
           appShots.current.delete(id);
           pastedTexts.current.delete(id);
+          pasteScopes.current.delete(id);
           setAttachments((current) =>
             current.map((attachment) =>
               attachment.id === id
@@ -329,12 +585,44 @@ export function useFileAttachments(
     [client, workspaceId, options.scope, formatError],
   );
 
-  const addFiles = useCallback(
-    (files: Iterable<File>, addOptions?: { pastedText?: { lines: number } }) => {
+  // Kept pastes whose chat audience can't be confirmed: failed, never
+  // uploaded, and not retryable here (no source), so a host shows them as
+  // failed and the composer puts their text back in the box.
+  const failPasteUploads = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length === 0) return;
+      const failed = new Set(ids);
+      for (const id of failed) sources.current.delete(id);
+      setAttachments((current) =>
+        current.map((attachment) =>
+          failed.has(attachment.id)
+            ? {
+                ...attachment,
+                status: "failed",
+                errorCode: "audience_unconfirmed",
+                error: t("composerMessages.uploadFailed"),
+              }
+            : attachment,
+        ),
+      );
+    },
+    [t],
+  );
+
+  const addFilesIn = useCallback(
+    (
+      files: Iterable<File>,
+      addOptions: { pastedText?: { lines: number } } | undefined,
+      kept: { scope: UploadScope } | undefined,
+    ) => {
       for (const file of files) {
         const id = createAttachmentId();
         sources.current.set(id, file);
-        if (addOptions?.pastedText) pastedTexts.current.set(id, addOptions.pastedText);
+        if (addOptions?.pastedText) {
+          pastedTexts.current.set(id, addOptions.pastedText);
+          pastedTextFiles.current.set(id, file);
+          if (kept?.scope) pasteScopes.current.set(id, kept.scope);
+        }
         const previewUrl = isImage(file) ? URL.createObjectURL(file) : undefined;
         if (previewUrl) previewUrls.current.set(id, previewUrl);
         setAttachments((current) => [
@@ -349,11 +637,46 @@ export function useFileAttachments(
             ...(addOptions?.pastedText ? { pastedText: addOptions.pastedText } : {}),
           },
         ]);
-        startUpload(id, file);
+        if (!kept || pasteUploadsReadyRef.current === true) startUpload(id, file);
+        else if (pasteUploadsReadyRef.current === false) heldPasteUploads.current.set(id, file);
+        else failPasteUploads([id]);
       }
     },
-    [startUpload],
+    [failPasteUploads, startUpload],
   );
+  const addFiles = useCallback(
+    (files: Iterable<File>, addOptions?: { pastedText?: { lines: number } }) =>
+      addFilesIn(files, addOptions, undefined),
+    [addFilesIn],
+  );
+
+  // The draft opens again: its pastes left uploading come back as chips. After
+  // layout effects, so a host clearing the list on this change keeps them. A
+  // paste that was uploading privately stays private, and none uploads again
+  // before the host has confirmed who can see the reopened chat.
+  const addFilesRef = useRef(addFilesIn);
+  addFilesRef.current = addFilesIn;
+  useEffect(() => {
+    if (!draftKey) return;
+    for (const { file, lines, scope } of takePastes(client, draftKey)) {
+      addFilesRef.current([file], { pastedText: { lines } }, { scope });
+    }
+  }, [client, draftKey]);
+  // Confirmed: the waiting pastes upload, to the more private of their earlier
+  // and the confirmed scope (`startUpload`). Unconfirmable: they fail without
+  // uploading, so their text goes back in the box.
+  useEffect(() => {
+    if (pasteUploadsReady === false) return;
+    const waiting = [...heldPasteUploads.current];
+    heldPasteUploads.current.clear();
+    if (pasteUploadsReady === "unavailable") {
+      failPasteUploads(waiting.map(([id]) => id));
+      return;
+    }
+    for (const [id, file] of waiting) {
+      if (sources.current.has(id)) startUpload(id, file);
+    }
+  }, [failPasteUploads, pasteUploadsReady, startUpload]);
 
   const addAppShot = useCallback(
     (image: File, appShot: AppShotCapture) => {
@@ -514,6 +837,9 @@ export function useFileAttachments(
       sources.current.delete(id);
       appShots.current.delete(id);
       pastedTexts.current.delete(id);
+      pasteScopes.current.delete(id);
+      pastedTextFiles.current.delete(id);
+      heldPasteUploads.current.delete(id);
       revokePreview(id);
       setAttachments((current) => current.filter((attachment) => attachment.id !== id));
     },
@@ -538,9 +864,14 @@ export function useFileAttachments(
     sources.current.clear();
     appShots.current.clear();
     pastedTexts.current.clear();
+    pasteScopes.current.clear();
+    pastedTextFiles.current.clear();
+    heldPasteUploads.current.clear();
     revokeAllPreviews();
     setAttachments([]);
   }, [revokeAllPreviews]);
+
+  const pastedTextFile = useCallback((id: string) => pastedTextFiles.current.get(id), []);
 
   return {
     attachments,
@@ -562,5 +893,6 @@ export function useFileAttachments(
     remove,
     removeReadyFiles,
     clear,
+    pastedTextFile,
   };
 }

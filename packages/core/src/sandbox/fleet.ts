@@ -1109,10 +1109,16 @@ export type RunOnResult = {
   notice?: string;
   /** Exec only: credential profile variables that were skipped and why (never values). */
   credentialProfileNote?: string;
+  /** Exec only: why gh was blocked for this command. */
+  githubNote?: string;
   /** Present only after the session command ledger accepted a running exec. */
   commandId?: string;
   state?: "running";
 };
+
+/** Why gh failed in a `run_on` command with Your GitHub on an older connector. */
+export const GH_BLOCKED_ON_OLDER_CONNECTOR =
+  "gh is blocked in this command (GH_TOKEN and GH_CONFIG_DIR are replaced): this machine's Opengeni connector is too old for gh to act as the person through Your GitHub. Update the connector there to use gh.";
 
 export type RunOnSelfhostedMachine = {
   /** Session-owned commands may yield into the existing durable ledger.
@@ -1309,6 +1315,9 @@ export async function executeRunOnSelfhostedMachine(
       ? { transientExecEnvironment: () => machine.transientExecEnvironment! }
       : {}),
     ...(machine.githubGatewayProxySupported === true ? { githubGatewayProxySupported: true } : {}),
+    // Nothing told the agent gh uses this machine's own login, so with Your
+    // GitHub gh acts as the person here or not at all.
+    githubGatewayRequired: true,
     ...(machine.opStream !== undefined ? { opStream: machine.opStream } : {}),
   });
 
@@ -1384,6 +1393,7 @@ export async function executeRunOnSelfhostedMachine(
       // Read after dispatch: the machine may add a delivery note to the same list.
       const profileNote = credentialProfileNoteText(prepared?.notes);
       const credentialProfileNote = profileNote ? { credentialProfileNote: profileNote } : {};
+      const githubNote = res.ghWithoutProxy ? { githubNote: GH_BLOCKED_ON_OLDER_CONNECTOR } : {};
       if (res.backgroundCommandId) {
         return {
           target,
@@ -1399,6 +1409,7 @@ export async function executeRunOnSelfhostedMachine(
           notice:
             "Command is still running. Use command_read or command_wait with this commandId; do not restart it.",
           ...credentialProfileNote,
+          ...githubNote,
         };
       }
       const timedOut = res.timedOut === true;
@@ -1428,6 +1439,7 @@ export async function executeRunOnSelfhostedMachine(
           ? { notice: CONNECTED_COMMAND_CHILD_CLEANUP_NOTICE }
           : {}),
         ...credentialProfileNote,
+        ...githubNote,
       };
     }
     if (op.kind === "read") {

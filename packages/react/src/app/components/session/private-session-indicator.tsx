@@ -1,6 +1,9 @@
-import { LockIcon } from "lucide-react";
+import type { SessionVisibility } from "@opengeni/sdk";
+import { Loader2Icon, LockIcon, UsersIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../ui/tooltip";
+import { cn } from "../../lib/utils";
 
 /*
  * Chats in a Personal workspace are private to its owner (docs/organization-
@@ -12,6 +15,85 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../
 export const PRIVATE_SESSION_EXPLANATION =
   "Only you can see this chat. Organization admins can't open it; Insights shows only usage amounts.";
 
+/** Who can see a chat, in the words the sidebar and the new-chat setup use. */
+export function sessionVisibilityLabel(visibility: SessionVisibility): string {
+  return visibility === "private" ? "Only me" : "Workspace";
+}
+
+/**
+ * The quiet items beside a chat's title (who can see it, its agent or model)
+ * share one look: an icon and a few muted words, no fill, 24px tall and at
+ * least 44px each way to touch. Phones and narrow title bars keep just the icon.
+ */
+export const TITLE_ITEM_CLASS =
+  "relative inline-flex h-6 min-w-0 shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-xs whitespace-nowrap text-fg-muted transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-w-11 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:inset-x-0";
+/** A title item that opens something answers the pointer. */
+export const TITLE_ITEM_INTERACTIVE_CLASS = "hover:bg-hover hover:text-fg";
+/** A title item's words: gone on phones and in narrow title bars. */
+export const TITLE_ITEM_LABEL_CLASS =
+  "hidden min-w-0 truncate sm:block @max-[34rem]/titlebar:hidden!";
+
+/**
+ * Who can see the chat, as a small quiet item beside its title: a lock and
+ * "Only me", or people and "Workspace". Phones and narrow title bars (a pane
+ * beside another, a small window) show just the icon, still 44px tall to
+ * touch. The same face everywhere: the header, a pane's header and the
+ * read-only mark while the access control loads.
+ */
+export function SessionVisibilityFace({
+  visibility,
+  busy = false,
+  interactive = false,
+  alert,
+}: {
+  visibility: SessionVisibility;
+  /** A change is being saved. */
+  busy?: boolean | undefined;
+  /** It opens the access menu: it answers the pointer. */
+  interactive?: boolean | undefined;
+  /** A mark after the label, such as a failed change. */
+  alert?: ReactNode;
+}) {
+  const onlyMe = visibility === "private";
+  return (
+    <span
+      data-session-visibility={visibility}
+      className={cn(TITLE_ITEM_CLASS, interactive && TITLE_ITEM_INTERACTIVE_CLASS)}
+    >
+      {busy ? (
+        <Loader2Icon
+          className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+          aria-hidden
+        />
+      ) : onlyMe ? (
+        <LockIcon className="size-3.5 shrink-0" aria-hidden />
+      ) : (
+        <UsersIcon className="size-3.5 shrink-0" aria-hidden />
+      )}
+      <span className={TITLE_ITEM_LABEL_CLASS}>
+        {busy ? "Updating" : sessionVisibilityLabel(visibility)}
+      </span>
+      {alert}
+    </span>
+  );
+}
+
+/**
+ * Who can see the chat, read-only (while the access control loads, or where
+ * it can't act): named for assistive technology even when only its icon shows.
+ */
+export function SessionVisibilityMark({ visibility }: { visibility: SessionVisibility }) {
+  return (
+    <span
+      role="img"
+      aria-label={`Who can see it: ${sessionVisibilityLabel(visibility)}`}
+      className="inline-flex shrink-0"
+    >
+      <SessionVisibilityFace visibility={visibility} />
+    </span>
+  );
+}
+
 /** The session header's read-only mark for a chat in a Personal workspace. */
 export function PrivateSessionIndicator() {
   return (
@@ -21,11 +103,10 @@ export function PrivateSessionIndicator() {
           <span
             role="img"
             tabIndex={0}
-            aria-label={`Private. ${PRIVATE_SESSION_EXPLANATION}`}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 text-2xs text-fg-muted focus-visible:outline-2 focus-visible:outline-ring/55"
+            aria-label={`Only me. ${PRIVATE_SESSION_EXPLANATION}`}
+            className="inline-flex shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-ring/55"
           >
-            <LockIcon aria-hidden="true" className="size-3 shrink-0" />
-            <span className="hidden sm:inline">Private</span>
+            <SessionVisibilityFace visibility="private" />
           </span>
         </TooltipTrigger>
         <TooltipContent side="bottom" className="max-w-64">

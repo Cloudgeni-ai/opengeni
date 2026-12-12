@@ -38,7 +38,7 @@ boundary and accounting semantics.
 
 ## 1. Startup
 
-Preflight: `scripts/run-development-stack.ts`; ownership: `scripts/dev-stack-lock.ts`; readiness: `scripts/dev-stack.sh`.
+Preflight: `scripts/run-development-stack.ts`; ownership: `scripts/dev-stack-lock.ts`; readiness: `scripts/dev-stack-readiness.sh`.
 
 Turn post-provision timing uses the existing startup events/metrics through
 `apps/worker/src/activities/agent-turn/sandbox-startup-phase.ts`. Lazy credential
@@ -510,6 +510,11 @@ event-write locks never read them. Only readers that return a complete
 `sessionSkillsColumn` in the same statement, and responses that never carry
 them (the compact chat projection) read with `skills: "omit"`. See
 [the measurements](benchmarks/session-skills-row-model.md).
+Tool catalog entries, recorded for every attempt and nearly identical across a
+workspace's sessions, can likewise live once per workspace in
+`workspace_content_blobs`, named by a session content blob row with a NULL
+value (see
+[workspace content blobs](session-storage-lifecycle.md#workspace-content-blobs)).
 Exact tool-name pages merge two disjoint ordered index branches in one statement:
 bounded non-null name projections and legacy/oversized-name fallbacks. Each
 branch retains its keyset and limit; names keep the database collation and no

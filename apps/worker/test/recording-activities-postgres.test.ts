@@ -44,7 +44,10 @@ import {
 } from "@opengeni/core/transcription-service";
 import { InferenceRegionRestrictedError } from "@opengeni/runtime/model-call";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { sql } from "drizzle-orm";
+import { pcmWavLayout } from "../src/activities/dictation-pieces";
 import {
   createRecordingActivities,
   recordingPieceRequestKey,
@@ -1168,11 +1171,16 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       return bytes;
     };
     const scans: Array<{ fileName: string; cache: Uint8Array | null }> = [];
+    const scanFiles: Array<{ path: string; wav: boolean }> = [];
     const caches: Array<Uint8Array | null> = [];
     const ours: RecordingDiarizer = {
       id: "test",
       scan: async (audio, options) => {
         scans.push({ fileName: audio.fileName, cache: options.cache ?? null });
+        if ("path" in audio) {
+          const header = new Uint8Array(await readFile(audio.path)).subarray(0, 4_096);
+          scanFiles.push({ path: audio.path, wav: pcmWavLayout(header)?.sampleRate === 16_000 });
+        }
         return scanReaching(64_000);
       },
       diarize: async (_audio, options) => {
@@ -1208,6 +1216,10 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
 
     expect(await run.scanRecordingSpeakers(work)).toEqual({ again: true });
     expect(scans).toEqual([{ fileName: "track-0.wav", cache: null }]);
+    // The scan hears the track from a file of speech PCM, removed after it.
+    expect(scanFiles).toHaveLength(1);
+    expect(scanFiles[0]!.wav).toBe(true);
+    expect(existsSync(scanFiles[0]!.path)).toBe(false);
     expect(speakerScanMilliseconds(storage.objects.get(scanKey)!.bytes)).toBe(64_000);
     // Nothing new since: no scan.
     expect(await run.scanRecordingSpeakers(work)).toEqual({ again: true });
@@ -1218,6 +1230,131 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     expect(await run.transcribeRecordingVersion(recording.input)).toEqual({ outcome: "complete" });
     expect(caches).toEqual([scanReaching(64_000)]);
     // Used, it is gone: voice features aren't kept beside the audio.
+    expect(storage.objects.has(scanKey)).toBe(false);
+  });
+
+  /** A meeting being recorded with our diarizer, its scan's key and its activities' input. */
+  async function scannedMeeting(storage: ReturnType<typeof memoryStorage>) {
+    const recording = await capturedRecording(
+      storage,
+      {
+        providerId: "elevenlabs",
+        model: "scribe_v2",
+        options: { language: "en", diarizer: "ours" },
+      },
+      ["microphone"],
+      [],
+      true,
+    );
+    const scanKey = recordingSpeakerScanObjectKey({
+      workspaceId: recording.input.workspaceId,
+      recordingId: recording.input.recordingId,
+      trackNumber: 0,
+    });
+    const work = {
+      accountId: recording.input.accountId,
+      workspaceId: recording.input.workspaceId,
+      recordingId: recording.input.recordingId,
+      ownerSubjectId: recording.input.ownerSubjectId,
+    };
+    const provider = fakeProvider(async () => ({
+      languages: ["eng"],
+      audioMilliseconds: 2_000,
+      diarized: false,
+      words: [],
+    }));
+    return { recording, scanKey, work, provider };
+  }
+
+  test("a meeting that ends while its speakers are scanned stops the scan, which keeps nothing", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const { recording, scanKey, work, provider } = await scannedMeeting(storage);
+    let stopped = false;
+    const ours: RecordingDiarizer = {
+      id: "test",
+      scan: async (_audio, options) => {
+        await recording.finalize();
+        await new Promise<void>((resolve) =>
+          options.signal?.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        stopped = true;
+        throw new Error("speaker detection was stopped");
+      },
+      diarize: async () => ({ turns: [], voices: [], voiceModel: "test-voices" }),
+    };
+    const { activities: run } = activities(
+      storage,
+      provider,
+      "key",
+      ours,
+      null,
+      undefined,
+      undefined,
+      {},
+      undefined,
+      { speakerScanStateCheckMilliseconds: 20 },
+    );
+    expect(await run.scanRecordingSpeakers(work)).toEqual({ again: false });
+    expect(stopped).toBe(true);
+    expect(storage.objects.has(scanKey)).toBe(false);
+  });
+
+  test("a scan that finishes after its meeting ended doesn't keep voice features", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const { recording, scanKey, work, provider } = await scannedMeeting(storage);
+    const ours: RecordingDiarizer = {
+      id: "test",
+      // Ends between two checks: the scan finishes and is written, and only then is the end seen.
+      scan: async () => {
+        await recording.finalize();
+        return new Uint8Array(40);
+      },
+      diarize: async () => ({ turns: [], voices: [], voiceModel: "test-voices" }),
+    };
+    const { activities: run } = activities(
+      storage,
+      provider,
+      "key",
+      ours,
+      null,
+      undefined,
+      undefined,
+      {},
+      undefined,
+      { speakerScanStateCheckMilliseconds: 60_000 },
+    );
+    expect(await run.scanRecordingSpeakers(work)).toEqual({ again: false });
+    expect(storage.objects.has(scanKey)).toBe(false);
+  });
+
+  test("a meeting whose transcript fails keeps no speaker scan", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const { recording, scanKey, provider } = await scannedMeeting(storage);
+    storage.objects.set(scanKey, {
+      bytes: new Uint8Array(40),
+      contentType: "application/octet-stream",
+    });
+    await recording.finalize();
+    const ours: RecordingDiarizer = {
+      id: "test",
+      diarize: async () => ({ turns: [], voices: [], voiceModel: "test-voices" }),
+    };
+    // No key for the model: the version fails at once.
+    const { activities: run } = activities(storage, provider, null, ours);
+    expect(await run.transcribeRecordingVersion(recording.input)).toMatchObject({
+      outcome: "failed",
+    });
+    expect(storage.objects.has(scanKey)).toBe(false);
+
+    // Retries that run out fail it the same way.
+    storage.objects.set(scanKey, {
+      bytes: new Uint8Array(40),
+      contentType: "application/octet-stream",
+    });
+    await run.failRecordingTranscript({ ...recording.input, errorCode: "provider_unavailable" });
     expect(storage.objects.has(scanKey)).toBe(false);
   });
 
@@ -1259,10 +1396,16 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
           : [word("Hi", 900, "speaker_0"), word("Yes", 1_300, "speaker_0")],
     }));
     const diarized: string[] = [];
+    /** The track files our diarizer was given, and whether each held speech PCM then. */
+    const files: Array<{ path: string; wav: boolean }> = [];
     const ours: RecordingDiarizer = {
       id: "test",
       diarize: async (audio) => {
         diarized.push(audio.fileName);
+        if ("path" in audio) {
+          const header = new Uint8Array(await readFile(audio.path)).subarray(0, 4_096);
+          files.push({ path: audio.path, wav: pcmWavLayout(header)?.sampleRate === 16_000 });
+        }
         return {
           turns: [
             { startMilliseconds: 800, endMilliseconds: 1_200, speaker: "S0" },
@@ -1306,6 +1449,11 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       await activities(storage, provider, "key", ours).activities.transcribeRecordingVersion(first),
     ).toEqual({ outcome: "complete" });
     expect(diarized.sort()).toEqual(["track-0.wav", "track-1.wav"]);
+    // Each track is handed over as a file of speech PCM, never held in memory,
+    // and the files are gone once the attempt ends.
+    expect(files).toHaveLength(2);
+    expect(files.every((file) => file.wav)).toBe(true);
+    expect(files.some((file) => existsSync(file.path))).toBe(false);
     const mine = await page(first.versionId);
     expect(mine.version.diarization).toBe("ours");
     expect(mine.segments.map((segment) => [segment.speakerLabel, segment.text])).toEqual([

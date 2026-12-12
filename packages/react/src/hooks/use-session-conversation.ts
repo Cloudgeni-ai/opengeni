@@ -14,7 +14,13 @@ import {
 import { useWorkspaceModelCatalog } from "./use-available-models";
 import { useClientConfigFlags } from "./use-client-config-flags";
 import { useComposer, type UseComposerOptions } from "./use-composer";
-import { uploadScopeForSession, useFileAttachments } from "./use-file-attachments";
+import {
+  sessionUploadScopeCurrent,
+  pasteUploadsGate,
+  uploadScopeForSession,
+  useFileAttachments,
+  usePasteChips,
+} from "./use-file-attachments";
 import { useHumanInputRequests } from "./use-human-input";
 import { useSession } from "./use-session";
 import { useSessionControl } from "./use-session-control";
@@ -105,7 +111,19 @@ export function useSessionConversation(
   const control = useSessionControl(sessionId, scope);
   const approvals = useMemo(() => projectPendingApprovals(feed.events), [feed.events]);
   // As in the web app: a private chat's attachments are its owner's alone.
-  const files = useFileAttachments({ ...scope, scope: uploadScopeForSession(detail.session) });
+  // A paste still uploading when the host switches chats comes back with its chat.
+  const uploadScope = uploadScopeForSession(detail.session);
+  // A long paste becomes a file, and a kept one uploads again, only once this
+  // visit has read who can see the chat, so a private chat's paste is never
+  // stored for the whole workspace.
+  const uploadScopeCurrent = sessionUploadScopeCurrent(sessionId, detail, feed.events);
+  const files = useFileAttachments({
+    ...scope,
+    scope: uploadScope,
+    draftKey: sessionId ?? undefined,
+    pasteUploadsReady: pasteUploadsGate(uploadScopeCurrent, Boolean(detail.error)),
+  });
+  const composerFiles = usePasteChips(files, uploadScopeCurrent);
   const clearFiles = files.clear;
   const attachmentSession = useRef(sessionId);
   useLayoutEffect(() => {
@@ -234,7 +252,7 @@ export function useSessionConversation(
     human,
     control,
     approvals,
-    files,
+    files: composerFiles,
     uploadsEnabled,
     composer,
     /** The same live application context for text and durable voice messages. */

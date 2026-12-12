@@ -1410,6 +1410,7 @@ function browserIdentity(): BrowserIdentity {
     status: "active",
     version: 1,
     defaultRevisionId: null,
+    opensOn: null,
     headGeneration: 0,
     revisionCount: 0,
     createdBySubjectId: "user:1",

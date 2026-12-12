@@ -16,6 +16,7 @@ const PORTABLE_WORKSPACE_DESTINATIONS: Readonly<
   >
 > = {
   sessions: { anyWorkspacePermissions: ["sessions:read"] },
+  "get-started": { anyWorkspacePermissions: ["workspace:read"] },
   agents: { anyWorkspacePermissions: ["sessions:read"] },
   priority: { anyWorkspacePermissions: ["sessions:read"] },
   secrets: { anyWorkspacePermissions: ["secrets:list"] },

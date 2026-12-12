@@ -819,6 +819,7 @@ function LiveSession(props: {
           loading={catalog.loading && catalog.rows.length === 0}
           error={catalog.error}
           model={policy.model}
+          keepVisible={session?.model ? [session.model] : undefined}
           effort={policy.reasoningEffort}
           latencyMode={policy.latencyMode}
           hasImageAttachments={controller.attachments.attachments.some(

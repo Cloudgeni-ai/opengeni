@@ -66,6 +66,8 @@ import {
   type RoutingRetainedProcess,
   type RoutingRetainedProcessTerminalProof,
   type RoutingSandboxOperationObserver,
+  type RoutingSandboxProviderCallAdmission,
+  type RoutingSandboxMutationTracker,
   type RoutingSandboxCaptureWaitObserver,
   type SelfhostedRelayConfig,
   type SelfhostedConnectionBinding,
@@ -144,6 +146,12 @@ export type ChannelARoutingServices = {
   settings: Settings;
   bus?: EventBus;
   onSandboxOperation?: RoutingSandboxOperationObserver;
+  /** Admit each physical provider call of this request (see
+   * `RoutingSandboxSessionDeps.admitProviderCall`). */
+  admitProviderCall?: RoutingSandboxProviderCallAdmission;
+  /** Track each workspace-mutating dispatch of this request (see
+   * `RoutingSandboxSessionDeps.trackWorkspaceMutation`). */
+  trackWorkspaceMutation?: RoutingSandboxMutationTracker;
   onSandboxCaptureWait?: RoutingSandboxCaptureWaitObserver;
   waitSignal?: AbortSignal;
   /** Wakes a session waiting on a background command this routing settles.
@@ -845,6 +853,10 @@ export function wrapChannelABoxWithRouting(
     },
     resolveActiveBackend: resolver,
     ...(services.onSandboxOperation ? { onOperation: services.onSandboxOperation } : {}),
+    ...(services.admitProviderCall ? { admitProviderCall: services.admitProviderCall } : {}),
+    ...(services.trackWorkspaceMutation
+      ? { trackWorkspaceMutation: services.trackWorkspaceMutation }
+      : {}),
     ...(services.onSandboxCaptureWait ? { onCaptureWait: services.onSandboxCaptureWait } : {}),
     ...(beforeMutation ? { beforeMutation } : {}),
     ...(afterMutation ? { afterMutation } : {}),

@@ -1279,19 +1279,31 @@ export class RecordingUploader {
     if (!recording.created) {
       const workspaceId = recording.workspaceId;
       const sent = recording.create;
+      const refused = (error: unknown) =>
+        error instanceof PermanentRecordingError && error.status === 400;
       const made = await guarded(() => client.createRecording(workspaceId, sent)).catch(
         async (error: unknown) => {
+          if (!refused(error)) throw error;
+          const { callApp, ...withoutCallApp } = sent;
+          if (callApp !== undefined) {
+            // A server from before callApp refuses it: sent without it.
+            const older = await guarded(() => client.createRecording(workspaceId, withoutCallApp))
+              .then((value) => ({ value }))
+              .catch((again: unknown) => {
+                if (refused(again)) return null;
+                throw again;
+              });
+            if (older) return older.value;
+          }
           // A server from before titleSource (or calendarEvent) refuses the
           // field: the recording is sent without them, as every one was then.
-          if (
-            !(error instanceof PermanentRecordingError) ||
-            error.status !== 400 ||
-            (sent.titleSource === undefined && sent.calendarEvent === undefined)
-          ) {
-            throw error;
-          }
-          const { titleSource: _unknownThere, calendarEvent: _unknownToo, ...older } = sent;
-          return await guarded(() => client.createRecording(workspaceId, older));
+          if (sent.titleSource === undefined && sent.calendarEvent === undefined) throw error;
+          const {
+            titleSource: _unknownThere,
+            calendarEvent: _unknownToo,
+            ...oldest
+          } = withoutCallApp;
+          return await guarded(() => client.createRecording(workspaceId, oldest));
         },
       );
       recording = await this.mutate(recordingId, (current) => ({
@@ -2021,6 +2033,11 @@ export type RecorderOptions = {
    * `listUpcomingMeetings` that the person joined; it names the meeting.
    */
   calendarEvent?: CreateRecordingRequest["calendarEvent"];
+  /**
+   * The app the recorded call is in, such as "Slack" or "Zoom", when your app
+   * noticed it; not a browser. See CreateRecordingRequest.
+   */
+  callApp?: CreateRecordingRequest["callApp"];
   transcription?: RecordingTranscriptionRequest;
   /**
    * The person recording's name, as your app knows it: their microphone's
@@ -2958,6 +2975,7 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
           ...(options.externalRef ? { externalRef: options.externalRef } : {}),
           ...(options.metadata ? { metadata: options.metadata } : {}),
           ...(options.calendarEvent ? { calendarEvent: options.calendarEvent } : {}),
+          ...(options.callApp ? { callApp: options.callApp } : {}),
           ...(options.transcription ? { transcription: options.transcription } : {}),
           ...ownerNameField(options.ownerName, captures),
           tracks: captures.map((capture) => ({

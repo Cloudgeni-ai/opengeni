@@ -76,6 +76,17 @@ function cost(settings: Settings, model: string, input = usage) {
 }
 
 describe("Azure usage is priced by the deployment type that serves it", () => {
+  test("GPT-6.3 Astra does not inherit unverified Microsoft SKU rates", () => {
+    const id = "gpt-6.3-astra";
+    for (const declaration of Object.values(declarations)) {
+      const settings = builtinAzure(id, declaration);
+      expect(azureDeploymentPriceBps(id, declaration)).toBeNull();
+      expect(servedModelPricingSchedules(settings)[id]).toBeUndefined();
+      expect(configuredModelListPricingSchedules(settings)[id]).toBeUndefined();
+    }
+    expect(servedModelPricingSchedules(builtinAzure(id))[id]).toBeUndefined();
+  });
+
   test("built-in deployments: Global and undeclared at the catalogue rate, Data Zone by zone, Regional unknown", () => {
     const model = "gpt-6.2-sol";
     const global = cost(builtinAzure(model, declarations.global), model);

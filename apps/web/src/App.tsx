@@ -173,7 +173,17 @@ import {
   workspaceNavigationPreferenceStorageId,
 } from "@opengeni/react/app/lib/workspace-navigation-preference";
 import { navigableWorkspaces } from "@opengeni/react/app/lib/managed-self-context";
-import { installDesktopShell, warmDesktopPages } from "@opengeni/react/app/lib/desktop";
+import { installDesktopShell } from "@opengeni/react/app/lib/desktop";
+import {
+  restoreMissedStylesheets,
+  warmablePageImport,
+  warmAppPages,
+} from "@opengeni/react/app/lib/warm-pages";
+import {
+  availableSessionStorage,
+  claimVitePreloadRecovery,
+  currentViteBuildId,
+} from "@/lib/vite-preload-recovery";
 import { configureAppLinks } from "@opengeni/react/app/lib/app-links";
 import { recordFeedbackNavigation } from "@opengeni/react/app/lib/feedback-trail";
 import type { DocumentAuthorityKind } from "@opengeni/sdk";
@@ -202,12 +212,10 @@ export {
   workspaceSessionsPath,
 } from "@opengeni/react/app/lib/routes";
 
-const LazyCapabilitiesRoute = lazyRouteComponent(
-  () => import("@/routes/capabilities"),
-  "CapabilitiesRoute",
-);
+const capabilitiesRouteModule = warmablePageImport(() => import("@/routes/capabilities"));
+const LazyCapabilitiesRoute = lazyRouteComponent(capabilitiesRouteModule, "CapabilitiesRoute");
 const LazyIntegrationsReturnRoute = lazyRouteComponent(
-  () => import("@/routes/capabilities"),
+  capabilitiesRouteModule,
   "IntegrationsReturnRoute",
 );
 const LazySidebarCustomizeRoute = lazyRouteComponent(
@@ -307,66 +315,47 @@ const LazyReadOnlyChatsRoute = lazyRouteComponent(
   () => import("@/routes/read-only-chats"),
   "ReadOnlyChatsRoute",
 );
-const LazyInboxRoute = lazyRouteComponent(() => import("@/routes/inbox"), "InboxRoute");
+const inboxRouteModule = warmablePageImport(() => import("@/routes/inbox"));
+const LazyInboxRoute = lazyRouteComponent(inboxRouteModule, "InboxRoute");
 const LazyRigDetailRoute = lazyRouteComponent(
   () => import("@/routes/rig-detail"),
   "RigDetailRoute",
 );
-const LazyAutomationsRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
-  "AutomationsRoute",
-);
-const LazyMeetingsRoute = lazyRouteComponent(() => import("@/routes/meetings"), "MeetingsRoute");
-const LazyMeetingDetailRoute = lazyRouteComponent(
-  () => import("@/routes/meetings"),
-  "MeetingDetailRoute",
-);
+const automationsRouteModule = warmablePageImport(() => import("@/routes/automations"));
+const LazyAutomationsRoute = lazyRouteComponent(automationsRouteModule, "AutomationsRoute");
+const meetingsRouteModule = warmablePageImport(() => import("@/routes/meetings"));
+const LazyMeetingsRoute = lazyRouteComponent(meetingsRouteModule, "MeetingsRoute");
+const LazyMeetingDetailRoute = lazyRouteComponent(meetingsRouteModule, "MeetingDetailRoute");
 const LazyAutomationDetailRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
+  automationsRouteModule,
   "AutomationDetailRoute",
 );
-const LazyAutomationFormRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
-  "AutomationFormRoute",
-);
-const LazyEventSourcesRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
-  "EventSourcesRoute",
-);
-const LazyEventSourceNewRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
-  "EventSourceNewRoute",
-);
+const LazyAutomationFormRoute = lazyRouteComponent(automationsRouteModule, "AutomationFormRoute");
+const LazyEventSourcesRoute = lazyRouteComponent(automationsRouteModule, "EventSourcesRoute");
+const LazyEventSourceNewRoute = lazyRouteComponent(automationsRouteModule, "EventSourceNewRoute");
 const LazyEventSourceDetailRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
+  automationsRouteModule,
   "EventSourceDetailRoute",
 );
 const LazyAutomationTemplatesRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
+  automationsRouteModule,
   "AutomationTemplatesRoute",
 );
-const LazyAgentsRoute = lazyRouteComponent(() => import("@/routes/agents"), "AgentsRoute");
+const agentsRouteModule = warmablePageImport(() => import("@/routes/agents"));
+const LazyAgentsRoute = lazyRouteComponent(agentsRouteModule, "AgentsRoute");
 const LazyGetStartedRoute = lazyRouteComponent(
   () => import("@/routes/get-started"),
   "GetStartedRoute",
 );
 const LazyEnableRoute = lazyRouteComponent(() => import("@/routes/enable"), "EnableRoute");
-const LazyAgentRoute = lazyRouteComponent(() => import("@/routes/agents"), "AgentRoute");
-const LazyNewAgentRoute = lazyRouteComponent(() => import("@/routes/agents"), "NewAgentRoute");
-const LazyEditAgentRoute = lazyRouteComponent(() => import("@/routes/agents"), "EditAgentRoute");
-const LazyAgentSettingsRoute = lazyRouteComponent(
-  () => import("@/routes/agents"),
-  "AgentSettingsRoute",
-);
-const LazyReadyMadeAgentRoute = lazyRouteComponent(
-  () => import("@/routes/agents"),
-  "ReadyMadeAgentRoute",
-);
-const LazyAgentSlackIntroRoute = lazyRouteComponent(
-  () => import("@/routes/agents"),
-  "AgentSlackIntroRoute",
-);
-const LazySessionRoute = lazyRouteComponent(() => import("@/routes/session-route"), "SessionRoute");
+const LazyAgentRoute = lazyRouteComponent(agentsRouteModule, "AgentRoute");
+const LazyNewAgentRoute = lazyRouteComponent(agentsRouteModule, "NewAgentRoute");
+const LazyEditAgentRoute = lazyRouteComponent(agentsRouteModule, "EditAgentRoute");
+const LazyAgentSettingsRoute = lazyRouteComponent(agentsRouteModule, "AgentSettingsRoute");
+const LazyReadyMadeAgentRoute = lazyRouteComponent(agentsRouteModule, "ReadyMadeAgentRoute");
+const LazyAgentSlackIntroRoute = lazyRouteComponent(agentsRouteModule, "AgentSlackIntroRoute");
+const sessionRouteModule = warmablePageImport(() => import("@/routes/session-route"));
+const LazySessionRoute = lazyRouteComponent(sessionRouteModule, "SessionRoute");
 const LazyPlaygroundRoute = lazyRouteComponent(
   () => import("@/routes/playground"),
   "PlaygroundRoute",
@@ -375,26 +364,25 @@ const LazySessionDeepLinkRoute = lazyRouteComponent(
   () => import("@/routes/session-deep-link"),
   "SessionDeepLinkRoute",
 );
-const LazySessionsIndexRoute = lazyRouteComponent(
+const sessionsIndexRouteModule = warmablePageImport(
   () => import("@opengeni/react/app/routes/sessions-index"),
-  "SessionsIndexRoute",
 );
+const LazySessionsIndexRoute = lazyRouteComponent(sessionsIndexRouteModule, "SessionsIndexRoute");
 const LazyWorkspaceSettingsRoute = lazyRouteComponent(
   () => import("@/routes/workspace-settings"),
   "WorkspaceSettingsRoute",
 );
+const workspaceStateRouteModule = warmablePageImport(() => import("@/routes/workspace-state"));
 const LazyWorkspaceStateRoute = lazyRouteComponent(
-  () => import("@/routes/workspace-state"),
+  workspaceStateRouteModule,
   "WorkspaceStateRoute",
 );
-const LazyArtifactsRoute = lazyRouteComponent(
+const artifactsRouteModule = warmablePageImport(
   () => import("@opengeni/react/app/routes/artifacts"),
-  "ArtifactsRoute",
 );
-const LazyAppsRoute = lazyRouteComponent(
-  () => import("@opengeni/react/app/routes/apps"),
-  "AppsRoute",
-);
+const LazyArtifactsRoute = lazyRouteComponent(artifactsRouteModule, "ArtifactsRoute");
+const appsRouteModule = warmablePageImport(() => import("@opengeni/react/app/routes/apps"));
+const LazyAppsRoute = lazyRouteComponent(appsRouteModule, "AppsRoute");
 const LazySiteViewRoute = lazyRouteComponent(
   () => import("@opengeni/react/app/routes/site-view"),
   "SiteViewRoute",
@@ -495,7 +483,7 @@ const LazyConsoleSettingsRoute = lazyRouteComponent(
 const rootRoute = createRootRoute({
   // On a Console host, an in-app link into the app (a workspace, a chat, the
   // organization settings) opens the matching Console page instead.
-  beforeLoad: ({ location }) => {
+  beforeLoad: ({ location, preload, abortController }) => {
     if (typeof window === "undefined") return;
     const target = consoleHostRedirectPath(
       window.location.hostname,
@@ -503,6 +491,22 @@ const rootRoute = createRootRoute({
       location.searchStr,
     );
     if (target) throw redirect({ href: target, replace: true });
+    // A stylesheet a page warm-up missed is fetched again before the next page
+    // draws (for a moment at most): many pages and panels share it, and Vite
+    // never asks again. Which pages need it isn't known here, so an outage
+    // never reloads (the page whose own warm-up missed it does that). Only a
+    // stylesheet the server no longer has, from an older build, makes this
+    // navigation the tab's one recovery reload.
+    const { signal } = abortController;
+    const restoring = restoreMissedStylesheets(preload ? undefined : { signal });
+    if (!restoring) return;
+    return restoring.then((outcome) => {
+      // A navigation replaced by another must not spend the one reload.
+      if (outcome !== "gone" || preload || signal.aborted) return;
+      const storage = availableSessionStorage(window);
+      if (storage && claimVitePreloadRecovery(storage, currentViteBuildId(document)))
+        throw redirect({ href: location.href, reloadDocument: true });
+    });
   },
   component: RootRouteComponent,
   errorComponent: RootRouteErrorPanel,
@@ -1642,13 +1646,18 @@ configureAppLinks({
 });
 // The screens the person moved through go with their next feedback report.
 router.history.subscribe(({ location }) => recordFeedbackNavigation(location.pathname));
-warmDesktopPages([
-  LazySessionRoute,
-  LazySessionsIndexRoute,
-  LazyInboxRoute,
-  LazyCapabilitiesRoute,
-  LazyAutomationsRoute,
-  LazyArtifactsRoute,
+// The pages people move between open at once, without a loading flash.
+warmAppPages([
+  { load: sessionRouteModule, page: LazySessionRoute },
+  { load: sessionsIndexRouteModule, page: LazySessionsIndexRoute },
+  { load: inboxRouteModule, page: LazyInboxRoute },
+  { load: agentsRouteModule, page: LazyAgentsRoute },
+  { load: appsRouteModule, page: LazyAppsRoute },
+  { load: automationsRouteModule, page: LazyAutomationsRoute },
+  { load: workspaceStateRouteModule, page: LazyWorkspaceStateRoute },
+  { load: meetingsRouteModule, page: LazyMeetingsRoute },
+  { load: capabilitiesRouteModule, page: LazyCapabilitiesRoute },
+  { load: artifactsRouteModule, page: LazyArtifactsRoute },
 ]);
 
 /** The matched route pattern (for example `/workspaces/$workspaceId/sessions`), never the URL. */

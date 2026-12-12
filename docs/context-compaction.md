@@ -540,11 +540,14 @@ request's start, and the earlier tools keep their bytes and order.
 counts 1, 2, 4, … and the full count, plus a digest of the latest compaction
 summary in the history when there is one). `model_call_facts.prompt_cache_diagnostics`
 stores that fingerprint, Claude's dropped signed-thinking counts by reason,
-and, when a call reads much less cache than the previous call of the same model
-in the session, a warm-miss class: `idle_gap`, `context_replaced`,
+and a warm-miss class when a call reads much less cache than the previous
+measured prompt of the same model in the session. The previous prompt and
+the first prompt used as the shared-prefix baseline must have a positive input
+token count. Interrupted calls with zero or unknown input keep their own
+observations but do not reset either comparison. Classes: `idle_gap`, `context_replaced`,
 `tools_changed`, `system_changed`, `release_changed`, `history_rewritten` (with
 the first diverging checkpoint), `thinking_dropped`, `account_changed`,
-`unobserved` or `unexplained`. The worker checks them in that order. Time comes
+`unobserved`, `shared_prefix_only` or `unexplained`. The worker checks them in that order. Time comes
 first: more than 5 minutes after the previous call (the cache lifetime Opengeni
 requests by default) the prefix may have expired anyway, so no request change
 is blamed. `context_replaced` needs the prompt to fall below 60% of the
@@ -570,9 +573,11 @@ deployment.
 for the previous call: a long conversation can drop the same old blocks on
 every request, which leaves the prompt unchanged, so a steady drop count falls
 through to the account, idle-gap or unexplained class. `unobserved` means
-either call has no request fingerprint, so a prefix change cannot be ruled out;
-`unexplained` means both were fingerprinted with an identical prefix (provider
-eviction or routing). Every transport is fingerprinted: JSON text bodies and
+either call has no request fingerprint. `shared_prefix_only` means a nonzero
+cache read did not exceed the first measured prompt's cache read.
+`unexplained` means none of these checks identified the cause. Matching
+checkpoints do not rule out changes beyond the last shared checkpoint.
+Every transport is fingerprinted: JSON text bodies and
 the replayable stream the OpenAI-family clients send.
 The worker
 also exports `opengeni_model_prompt_cache_warm_misses_total{class}`,

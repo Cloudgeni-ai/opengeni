@@ -24,7 +24,12 @@ import { createHmac } from "node:crypto";
 import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
-import { agentTriggerRepositoryIds, eventInRepositories } from "./agent-trigger-repositories";
+import {
+  agentTriggerRepositoriesOff,
+  agentTriggerRepositoryIds,
+  eventAboutRepositories,
+  eventInRepositories,
+} from "./agent-trigger-repositories";
 import { triggerHearsSource } from "./event-trigger-listening";
 import * as schema from "./schema";
 
@@ -1038,10 +1043,16 @@ async function queueMatchingEvents(
       trigger.agent_repositories,
       conditions.data,
     );
+    // Even one that names its own repositories doesn't start for the agent's that are off.
+    const repositoriesOff = agentTriggerRepositoriesOff(
+      trigger.source_kind,
+      trigger.agent_repositories,
+    );
     for (const { id, event } of events) {
       if (
         trigger.stream_key !== event.streamKey ||
         (repositoryIds !== null && !eventInRepositories(event.data, repositoryIds)) ||
+        eventAboutRepositories(event.data, repositoriesOff) ||
         !input.match(event, {
           eventTypes: trigger.event_types,
           conditions: conditions.data,

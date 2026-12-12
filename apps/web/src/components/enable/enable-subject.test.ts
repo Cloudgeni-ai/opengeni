@@ -113,6 +113,9 @@ describe("enable", () => {
     expect(turnOnBlocker({ ...base, repositoriesMissing: true })).toBe(
       "Choose at least one repository.",
     );
+    expect(turnOnBlocker({ ...base, repositoriesOff: true })).toBe(
+      "Its repositories are all off. Add another here, or turn one on from the agent's page.",
+    );
     // Who may add it comes first.
     expect(turnOnBlocker({ ...base, canAdd: false, repositoriesMissing: true })).toBe(
       "Ask an admin to add Triage.",

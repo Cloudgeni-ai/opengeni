@@ -1370,6 +1370,10 @@ export async function grantDeferredRuntimeAccess(
     GRANT EXECUTE ON FUNCTION
       opengeni_private.cold_sandboxes_of_archived_chats_v1(integer, uuid, uuid, integer)
       TO ${grantee};
+    GRANT EXECUTE ON FUNCTION
+      opengeni_private.workspace_content_garbage_candidates_v1(integer),
+      opengeni_private.collect_workspace_content_garbage_v1(uuid, integer)
+      TO ${grantee};
   `);
 }
 

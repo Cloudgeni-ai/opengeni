@@ -72,6 +72,26 @@ describe("authorized workspace route recovery", () => {
     });
   });
 
+  test("recovers the onboarding landing page only in a workspace the new account can read", () => {
+    const recover = (permissions: string[], suffix = "get-started") =>
+      resolveAuthorizedWorkspaceFallback({
+        requestedWorkspaceId,
+        location: {
+          pathname: `/workspaces/${requestedWorkspaceId}/${suffix}`,
+          search: "?setup=product-analytics",
+          hash: "",
+        },
+        workspaces: [workspace(fallbackWorkspaceId)],
+        accessContext: context({ [fallbackWorkspaceId]: permissions }),
+      });
+    expect(recover(["workspace:read"])).toEqual({
+      workspaceId: fallbackWorkspaceId,
+      target: `/workspaces/${fallbackWorkspaceId}/get-started?setup=product-analytics`,
+    });
+    expect(recover([])).toBeNull();
+    expect(recover(["workspace:admin"], "get-started/detail")).toBeNull();
+  });
+
   test("requires both a server-listed workspace and an exact matching grant", () => {
     expect(
       resolveAuthorizedWorkspaceFallback({
