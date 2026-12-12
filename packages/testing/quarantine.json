@@ -1,13 +1,5 @@
 [
   {
-    "file": "test/e2e/browser-accounts-acceptance.e2e.ts",
-    "test": "real users add, race, switch, re-authenticate, deep-link, and revoke without stale tenant state",
-    "issue": "https://github.com/Cloudgeni-ai/opengeni/issues/7549",
-    "reason": "Extra WebKit 'access control checks' page errors and account-menu timeouts during account switching.",
-    "added": "2026-11-11",
-    "expires": "2026-12-11"
-  },
-  {
     "file": "test/e2e/timeline-exchange-fold.browser.e2e.ts",
     "test": "expanding live work pulls its progress notes into the row at 1280px",
     "issue": "https://github.com/Cloudgeni-ai/opengeni/issues/7550",

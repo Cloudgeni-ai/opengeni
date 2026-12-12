@@ -36308,49 +36308,65 @@ export async function deleteSessionTreeIfQuiescent(
             return { status: "active_sessions" as const };
           }
 
-          const [liveAttempts, activeVideoGenerations, externalForks] = await Promise.all([
-            tx
-              .select({ id: schema.sessionTurnAttempts.id })
-              .from(schema.sessionTurnAttempts)
-              .where(
-                and(
-                  eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
-                  inArray(schema.sessionTurnAttempts.sessionId, sessionIds),
-                  inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
-                ),
-              )
-              .for("update", { noWait: true }),
-            tx
-              .select({ id: schema.videoGenerationOperations.id })
-              .from(schema.videoGenerationOperations)
-              .where(
-                and(
-                  eq(schema.videoGenerationOperations.workspaceId, input.workspaceId),
-                  inArray(schema.videoGenerationOperations.sessionId, sessionIds),
-                  inArray(schema.videoGenerationOperations.status, [
-                    "preparing",
-                    "prepared",
-                    "accepted",
-                    "submission_uncertain",
-                    "provider_started",
-                    "retaining",
-                  ]),
-                ),
-              )
-              .for("update", { noWait: true }),
-            tx
-              .select({ id: schema.sessions.id })
-              .from(schema.sessions)
-              .where(
-                and(
-                  eq(schema.sessions.workspaceId, input.workspaceId),
-                  inArray(schema.sessions.forkedFromSessionId, sessionIds),
-                  notInArray(schema.sessions.id, sessionIds),
-                ),
-              )
-              .limit(1),
-          ]);
-          if (liveAttempts.length > 0) return { status: "active_sessions" as const };
+          const [liveAttempts, activeVideoGenerations, externalForks, unfinishedRuns] =
+            await Promise.all([
+              tx
+                .select({ id: schema.sessionTurnAttempts.id })
+                .from(schema.sessionTurnAttempts)
+                .where(
+                  and(
+                    eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
+                    inArray(schema.sessionTurnAttempts.sessionId, sessionIds),
+                    inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
+                  ),
+                )
+                .for("update", { noWait: true }),
+              tx
+                .select({ id: schema.videoGenerationOperations.id })
+                .from(schema.videoGenerationOperations)
+                .where(
+                  and(
+                    eq(schema.videoGenerationOperations.workspaceId, input.workspaceId),
+                    inArray(schema.videoGenerationOperations.sessionId, sessionIds),
+                    inArray(schema.videoGenerationOperations.status, [
+                      "preparing",
+                      "prepared",
+                      "accepted",
+                      "submission_uncertain",
+                      "provider_started",
+                      "retaining",
+                    ]),
+                  ),
+                )
+                .for("update", { noWait: true }),
+              tx
+                .select({ id: schema.sessions.id })
+                .from(schema.sessions)
+                .where(
+                  and(
+                    eq(schema.sessions.workspaceId, input.workspaceId),
+                    inArray(schema.sessions.forkedFromSessionId, sessionIds),
+                    notInArray(schema.sessions.id, sessionIds),
+                  ),
+                )
+                .limit(1),
+              // Deleting a chat detaches its finished automation runs (1994). A
+              // run still queued or dispatched is about to work in it.
+              tx
+                .select({ id: schema.scheduledTaskRuns.id })
+                .from(schema.scheduledTaskRuns)
+                .where(
+                  and(
+                    eq(schema.scheduledTaskRuns.workspaceId, input.workspaceId),
+                    inArray(schema.scheduledTaskRuns.sessionId, sessionIds),
+                    notInArray(schema.scheduledTaskRuns.status, ["succeeded", "failed", "skipped"]),
+                  ),
+                )
+                .limit(1),
+            ]);
+          if (liveAttempts.length > 0 || unfinishedRuns.length > 0) {
+            return { status: "active_sessions" as const };
+          }
           if (activeVideoGenerations.length > 0) {
             return { status: "active_video_generations" as const };
           }
