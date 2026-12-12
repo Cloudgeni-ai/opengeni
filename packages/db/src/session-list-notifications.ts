@@ -266,7 +266,7 @@ function parseFacts(payload: string): { schema: string; workspaceId: string } | 
 
 /**
  * How often a listening process sends the session-list hints queued while it
- * drains (migration 2007). Streams pass hints on at most every 15 seconds, so
+ * drains (migration 2004). Streams pass hints on at most every 15 seconds, so
  * this adds nothing a client sees; idle, it costs one statement per interval.
  */
 export const SESSION_LIST_HINT_PUMP_INTERVAL_MS = 1_000;
@@ -315,7 +315,7 @@ function sessionListHintDrainSql(schema: string): string {
 
 function isUnavailableHintPumpError(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
-  // Undefined table or insufficient privilege: a database before migration 2007.
+  // Undefined table or insufficient privilege: a database before migration 2004.
   return code === "42P01" || code === "42501";
 }
 

@@ -112,7 +112,7 @@ suites listed in §5.
    without it). Hints go out after commit from a per-process sender.
    The session-list trigger that the turn activities fire on both engines
    queues its hints for the API listeners to send after commit as well
-   (migration 2007, "Session-list hints" in `docs/architecture.md`).
+   (migration 2004, "Session-list hints" in `docs/architecture.md`).
 
 **Session state machine** (one row in `orchestrator_sessions`):
 
