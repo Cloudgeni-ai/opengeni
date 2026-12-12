@@ -9,7 +9,8 @@ import type {
   BrowserAccountsClientLike,
   ManagedAuthSessionSetProjection,
 } from "@opengeni/sdk/accounts";
-import { act, useEffect, type ReactNode } from "react";
+import { act, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
 import { BrowserAccountsLoadingGate } from "./browser-accounts-runtime";
@@ -55,6 +56,48 @@ async function flush(): Promise<void> {
 }
 
 describe("browser actor generation (#6248)", () => {
+  test("a cross-tab hold never mounts an outgoing account again while resetting the recorder", async () => {
+    let transition!: ReturnType<typeof useBrowserActorGeneration>[1];
+    const mounts: string[] = [];
+    function Screen({ actor }: { actor: string }) {
+      useLayoutEffect(() => {
+        mounts.push(actor);
+      }, [actor]);
+      return <span>{actor}</span>;
+    }
+    function Harness() {
+      const [actor, setActor] = useState<string | null>(FIRST_SLOT);
+      const [generation, change] = useBrowserActorGeneration(async ({ to }) => {
+        // The host removes the old screen synchronously, then loads the new actor.
+        flushSync(() => setActor(null));
+        if (to) {
+          await Promise.resolve();
+          setActor(to.selectedSlotId);
+        }
+      });
+      transition = change;
+      return <div key={generation}>{actor && <Screen actor={actor} />}</div>;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<Harness />));
+      const hold = {
+        kind: "cross_tab" as const,
+        from: projection(1, 1, FIRST_SLOT),
+        to: null,
+        signal: new AbortController().signal,
+      };
+      await act(async () => await transition(hold));
+      expect(container.textContent).toBe("");
+      expect(mounts).toEqual([FIRST_SLOT]);
+      await act(async () => await transition({ ...hold, to: projection(2, 2, SECOND_SLOT) }));
+      expect(mounts).toEqual([FIRST_SLOT, SECOND_SLOT]);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   test("keeps a keyed recorder across a same-person reload and remounts it on a real actor change", async () => {
     let authority = projection(1, 1, FIRST_SLOT);
     let holdNextReconcile = false;

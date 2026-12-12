@@ -20,9 +20,14 @@ export function useBrowserActorGeneration(
   useLayoutEffect(() => {
     latest.current = onActorTransition;
   });
-  const handleActorTransition = useCallback(async (transition: BrowserAccountTransition) => {
+  const handleActorTransition = useCallback((transition: BrowserAccountTransition) => {
+    // The host synchronously clears the outgoing account before its first
+    // await. Changing the key first would mount that account's readers again
+    // while the sibling tab is signing out. Reset the recorder on the neutral
+    // surface, without waiting for the next person's session to load.
+    const settled = latest.current(transition);
     flushSync(() => setGeneration((value) => value + 1));
-    await latest.current(transition);
+    return settled;
   }, []);
   return [generation, handleActorTransition];
 }
