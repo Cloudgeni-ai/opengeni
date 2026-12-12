@@ -46,12 +46,7 @@ import {
   writeAccountToken,
 } from "@/account-store";
 import { planAccountPick, wayBackWhenLeaving } from "@/account-switching";
-import {
-  listenForUnauthorized,
-  noteUnauthorized,
-  unauthorizedRechecks,
-  watchUnauthorized,
-} from "@/unauthorized-fetch";
+import { accountFetch, listenForUnauthorized, unauthorizedRechecks } from "@/unauthorized-fetch";
 import { noteAiConsentRefused, watchAiConsentRefusals } from "@/ai-consent-gate";
 import { openLinkFromApp } from "@/app-link-registry";
 import { recordingRequests } from "@/feedback/recent-errors";
@@ -122,7 +117,11 @@ interface AccountState {
 
 const AccountContext = createContext<AccountState | null>(null);
 
-function newClient(baseUrl: string, token?: string | null): ChatClient<OpenGeniClient> {
+function newClient(
+  baseUrl: string,
+  token?: string | null,
+  purpose: "screens" | "check" = "screens",
+): ChatClient<OpenGeniClient> {
   const watched = watchAiConsentRefusals(recordingRequests(expoStreamingFetch), () =>
     noteAiConsentRefused(baseUrl),
   );
@@ -131,8 +130,9 @@ function newClient(baseUrl: string, token?: string | null): ChatClient<OpenGeniC
     // The latest requests are remembered (in memory) so a feedback report can
     // show them, and a request the server refuses for want of the person's AI
     // provider permission asks for it again (see ai-consent.tsx). A refused
-    // sign-in checks the account again, which signs it out if it has ended.
-    fetch: token ? watchUnauthorized(watched, () => noteUnauthorized(baseUrl)) : watched,
+    // sign-in checks the account again, which signs it out if it has ended;
+    // the checks themselves don't report theirs.
+    fetch: accountFetch(watched, baseUrl, token, purpose),
     ...(token ? { apiKey: token } : {}),
   }).withSessionResponse("chat");
 }
@@ -164,6 +164,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const activeToken = token && token.id === accountId ? token.value : null;
   const baseUrl = account?.baseUrl ?? DEFAULT_SERVER_URL;
   const client = useMemo(() => newClient(baseUrl, activeToken), [baseUrl, activeToken]);
+  const checkClient = useMemo(
+    () => newClient(baseUrl, activeToken, "check"),
+    [baseUrl, activeToken],
+  );
   const adapters = useMemo(
     () => ({
       ...createExpoOpenGeniAdapters({
@@ -335,10 +339,6 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   // the latest one may apply, so a slow older answer never brings back a stale list.
   const reloadGeneration = useRef(0);
   const models = useMemo(() => config?.models ?? [], [config]);
-  // Any screen's 401 re-checks the account (at most every 10 s): one that has
-  // really ended is signed out, and its screens give way to sign-in. The
-  // check's own requests decide for themselves; their 401s start nothing new.
-  const rechecks = useMemo(() => unauthorizedRechecks(baseUrl), [baseUrl]);
 
   const reload = useCallback(async () => {
     if (!accountId || !activeToken) return;
@@ -346,9 +346,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     const startedAt = Date.now();
     try {
       const [nextContext, next, nextConfig] = await Promise.all([
-        rechecks.checking(client.getAccessContext()),
-        rechecks.checking(client.listWorkspaces()),
-        rechecks.checking(client.getClientConfig()).catch(() => null),
+        checkClient.getAccessContext(),
+        checkClient.listWorkspaces(),
+        checkClient.getClientConfig().catch(() => null),
       ]);
       if (generation !== reloadGeneration.current) return;
       setAccessContext(nextContext);
@@ -383,17 +383,20 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }
       setError(caught instanceof Error ? caught : new Error(String(caught)));
     }
-  }, [accountId, activeToken, client, rechecks, updateAccount]);
+  }, [accountId, activeToken, checkClient, updateAccount]);
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
 
-  useEffect(
-    () =>
-      listenForUnauthorized((from) => {
-        if (rechecks.heard(from)) void reloadRef.current();
-      }),
-    [rechecks],
-  );
+  // Any screen's 401 re-checks the account (at most every 10 s): one that has
+  // really ended is signed out, and its screens give way to sign-in.
+  useEffect(() => {
+    const rechecks = unauthorizedRechecks(baseUrl, () => void reloadRef.current());
+    const stop = listenForUnauthorized((from) => rechecks.heard(from));
+    return () => {
+      stop();
+      rechecks.stop();
+    };
+  }, [baseUrl]);
 
   useEffect(() => {
     setAccessContext(null);
@@ -444,7 +447,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       if (result.kind !== "signedIn") return result;
       let context: AccessContext;
       try {
-        context = await newClient(serverUrl, result.accessToken).getAccessContext();
+        context = await newClient(serverUrl, result.accessToken, "check").getAccessContext();
       } catch (caught) {
         return {
           kind: "failed",
@@ -550,7 +553,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       const stored = await readAccountToken(id);
       if (stored) {
         // Revoke on the server first; the device forgets the account either way.
-        await newClient(target.baseUrl, stored)
+        await newClient(target.baseUrl, stored, "check")
           .signOutNativeApp()
           .catch((caught: unknown) => {
             if (__DEV__) console.warn("Native sign-out was not confirmed by the server", caught);

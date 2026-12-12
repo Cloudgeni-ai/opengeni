@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   RECHECK_EVERY_MS,
+  accountFetch,
   listenForUnauthorized,
   noteUnauthorized,
   unauthorizedRechecks,
@@ -31,34 +32,71 @@ test("401 notices reach listeners until they stop listening", () => {
   expect(heard).toEqual(["https://a"]);
 });
 
-test("a 401 re-checks the account at most every 10 s, and only for its own server", () => {
+function fakeTimers() {
   let clock = 0;
-  const watcher = unauthorizedRechecks("https://a", () => clock);
-  expect(watcher.heard("https://a")).toBe(true);
-  expect(watcher.heard("https://b")).toBe(false);
-  clock += RECHECK_EVERY_MS - 1;
-  expect(watcher.heard("https://a")).toBe(false);
-  clock += 1;
-  expect(watcher.heard("https://a")).toBe(true);
+  const due: { at: number; run: () => void }[] = [];
+  return {
+    now: () => clock,
+    setTimeout(run: () => void, ms: number) {
+      const timer = { at: clock + ms, run };
+      due.push(timer);
+      return timer;
+    },
+    clearTimeout(timer: unknown) {
+      due.splice(due.indexOf(timer as (typeof due)[number]), 1);
+    },
+    advance(ms: number) {
+      clock += ms;
+      for (const timer of due.filter((each) => each.at <= clock)) {
+        due.splice(due.indexOf(timer), 1);
+        timer.run();
+      }
+    },
+  };
+}
+
+test("401s re-check their own server's account at most every 10 s, and none is dropped", () => {
+  const timers = fakeTimers();
+  let rechecks = 0;
+  const watcher = unauthorizedRechecks("https://a", () => (rechecks += 1), timers);
+  watcher.heard("https://a");
+  watcher.heard("https://b");
+  expect(rechecks).toBe(1);
+  // A sign-in that ends while that check passes: the next screen's 401 still
+  // re-checks, once the interval is over.
+  timers.advance(2_000);
+  watcher.heard("https://a");
+  watcher.heard("https://a");
+  timers.advance(RECHECK_EVERY_MS - 2_001);
+  expect(rechecks).toBe(1);
+  timers.advance(1);
+  expect(rechecks).toBe(2);
+  watcher.heard("https://a");
+  watcher.stop();
+  timers.advance(RECHECK_EVERY_MS);
+  expect(rechecks).toBe(2);
 });
 
-test("a check whose own 401 comes after the throttle starts no new check, so it signs out", async () => {
-  let clock = 0;
+test("an account check answered 401 after the throttle starts no new check", async () => {
+  const timers = fakeTimers();
   let rechecks = 0;
-  const watcher = unauthorizedRechecks("https://a", () => clock);
-  const heard = () => {
-    if (watcher.heard("https://a")) rechecks += 1;
-  };
-  // The first check of the account, answered 401 only after the throttle.
+  const watcher = unauthorizedRechecks("https://a", () => (rechecks += 1), timers);
+  const stop = listenForUnauthorized((from) => watcher.heard(from));
   let answer: (value: { status: number }) => void = () => {};
   const answered = new Promise<{ status: number }>((resolve) => (answer = resolve));
-  const fetch = watchUnauthorized(() => answered, heard);
-  const check = watcher.checking(fetch("https://a/access"));
-  clock += RECHECK_EVERY_MS * 3;
+  const check = accountFetch(() => answered, "https://a", "token", "check");
+  const request = check("https://a/access");
+  timers.advance(RECHECK_EVERY_MS * 3);
   answer({ status: 401 });
-  expect((await check).status).toBe(401);
+  expect((await request).status).toBe(401);
   expect(rechecks).toBe(0);
-  // Once the check is done, another screen's 401 re-checks again.
-  heard();
+  // A screen's 401 on the same account does re-check it.
+  const screens = accountFetch(async () => ({ status: 401 }), "https://a", "token", "screens");
+  await screens("https://a/sessions");
   expect(rechecks).toBe(1);
+  // Signed out (no token), nothing is reported.
+  await accountFetch(async () => ({ status: 401 }), "https://a", null, "screens")("https://a/x");
+  timers.advance(RECHECK_EVERY_MS * 3);
+  expect(rechecks).toBe(1);
+  stop();
 });

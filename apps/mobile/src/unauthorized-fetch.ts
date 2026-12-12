@@ -23,37 +23,67 @@ export function listenForUnauthorized(listener: (baseUrl: string) => void): () =
   return () => listeners.delete(listener);
 }
 
+type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<{ status: number }>;
+
+/**
+ * The fetch for an account's client on `baseUrl`. A screen's requests report
+ * a 401, which re-checks the account; the account's own checks don't, so a
+ * check answered 401 decides by itself and never starts another check.
+ */
+export function accountFetch<F extends Fetch>(
+  fetchImpl: F,
+  baseUrl: string,
+  token: string | null | undefined,
+  purpose: "screens" | "check",
+): F {
+  return token && purpose === "screens"
+    ? watchUnauthorized(fetchImpl, () => noteUnauthorized(baseUrl))
+    : fetchImpl;
+}
+
 /** How often a 401 may start a new check of the account, at most. */
 export const RECHECK_EVERY_MS = 10_000;
 
+export interface RecheckTimers {
+  now(): number;
+  setTimeout(run: () => void, ms: number): unknown;
+  clearTimeout(timer: unknown): void;
+}
+
+const realTimers: RecheckTimers = {
+  now: () => Date.now(),
+  setTimeout: (run, ms) => setTimeout(run, ms),
+  clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+};
+
 /**
- * Decides when a 401 from `baseUrl` re-checks the account: at most every
- * {@link RECHECK_EVERY_MS}. A 401 heard while one of the account's own checks
- * is still waiting starts nothing: that check decides, so a slow 401 from the
- * check itself can't start the next one (and so on, forever).
+ * Re-check the account when a request to `baseUrl` is answered 401, at most
+ * every {@link RECHECK_EVERY_MS}. A 401 heard sooner isn't dropped: it
+ * re-checks once when the interval ends, so one heard while a check was
+ * passing on a sign-in that ended meanwhile still signs it out.
  */
 export function unauthorizedRechecks(
   baseUrl: string,
-  now: () => number = Date.now,
-): {
-  /** A 401 was heard: whether to re-check the account now. */
-  heard(from: string): boolean;
-  /** One of the account's own check requests, until it answers. */
-  checking<T>(request: Promise<T>): Promise<T>;
-} {
+  recheck: () => void,
+  timers: RecheckTimers = realTimers,
+): { heard(from: string): void; stop(): void } {
   let lastRecheck = Number.NEGATIVE_INFINITY;
-  let waiting = 0;
+  let waiting: unknown = null;
+  const run = () => {
+    waiting = null;
+    lastRecheck = timers.now();
+    recheck();
+  };
   return {
     heard(from) {
-      if (from !== baseUrl || waiting > 0 || now() - lastRecheck < RECHECK_EVERY_MS) return false;
-      lastRecheck = now();
-      return true;
+      if (from !== baseUrl || waiting !== null) return;
+      const wait = lastRecheck + RECHECK_EVERY_MS - timers.now();
+      if (wait <= 0) run();
+      else waiting = timers.setTimeout(run, wait);
     },
-    checking(request) {
-      waiting += 1;
-      return request.finally(() => {
-        waiting -= 1;
-      });
+    stop() {
+      if (waiting !== null) timers.clearTimeout(waiting);
+      waiting = null;
     },
   };
 }
