@@ -108,6 +108,21 @@ newer edit or pause. Compensation commits before releasing the synchronization
 lock, so queued writers observe the restored state. Remote timeouts remain errors with potentially unknown
 outcomes, not confirmation that Temporal accepted the change.
 
+A scheduler that is unreachable or does not answer in time (gRPC
+`DEADLINE_EXCEEDED`, `UNAVAILABLE`, `ABORTED`) keeps the saved write and queues
+its reconciliation. A scheduler that answers with a limit refusal
+(`RESOURCE_EXHAUSTED`: a rate, capacity or schedule-count limit) applied nothing,
+so the write is undone and the request fails with a retryable `503
+upstream_unavailable` (`details.code` `scheduled_task_scheduler_refused`);
+a limit could refuse every later retry, so it is never kept as a silent
+pending schedule. Other scheduler errors keep their `500`
+(`scheduled_task_scheduler_error`); either error says whether the change was
+saved, with `outcomeUnknown` when it could not be undone. A new task's schedule
+registration commits with its row (`scheduled_task_schedule_outbox`, due after
+a short grace), and the create settles it once the schedule is registered. A
+create that stops before that (a lost answer, a stopped process) is registered
+by the lifecycle pump from the saved row, on either orchestrator.
+
 If a move changes the environment, it returns a
 409 with `details.code = scheduled_target_access_change` and the affected
 identifiers. Review the destination's attachments, then retry with

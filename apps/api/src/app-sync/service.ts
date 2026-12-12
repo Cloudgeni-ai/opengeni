@@ -63,6 +63,7 @@ import {
   renewAppSyncLease,
   countAppSyncSubscriptions,
   createScheduledTask,
+  enqueueCreatedScheduledTaskScheduleRegistration,
   createScheduledTaskRun,
   enqueueAppSyncRun,
   finishAppSyncRun,
@@ -1746,6 +1747,7 @@ async function insertSync(
       createdBy: { kind: "subject", subjectId: ownerSubjectId },
       metadata: { appSync: { siteId } },
     });
+    await enqueueCreatedScheduledTaskScheduleRegistration(tx, created);
     if (events && events.triggers.length > 0) await writeScheduledTaskEvents(tx, created, events);
     return created;
   });

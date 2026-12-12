@@ -60,7 +60,11 @@ import {
   type KnowledgeContext,
   dbSql,
   deleteScheduledTask,
+  acknowledgeScheduledTaskScheduleReconciliation,
+  discardScheduledTaskScheduleReconciliation,
+  enqueueCreatedScheduledTaskScheduleRegistration,
   enqueueScheduledTaskScheduleReconciliation,
+  pendingScheduledTaskScheduleReconciliationId,
   wakeScheduledTaskEventSubscriptions,
   getEnrollment,
   getLiveEnrollmentConnection,
@@ -865,6 +869,9 @@ export async function createValidatedScheduledTask(input: {
         ...(creatorLocked ? { creatorLocked } : {}),
         ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
       });
+      // Committed with the row, so a schedule the request never registers
+      // (a stopped process, a lost answer) is still registered by the pump.
+      await enqueueCreatedScheduledTaskScheduleRegistration(transaction, task);
       await recordScheduledTaskAccountChoiceChanges(transaction, {
         grant: input.grant,
         taskId: task.id,
@@ -3010,15 +3017,32 @@ export class ScheduledTaskScheduleUnavailableError extends Error {
 }
 
 /**
+ * The scheduler answered and refused the write for now (Temporal's
+ * RESOURCE_EXHAUSTED: a rate, capacity or count limit). Nothing was applied,
+ * so this is a definite rejection, not an unknown outcome: the write is
+ * undone and the caller told, since a limit can refuse every later retry too.
+ * The same write can succeed once the limit allows it.
+ */
+export class ScheduledTaskScheduleRefusedError extends Error {
+  constructor(cause: unknown) {
+    super(errorMessage(cause), { cause });
+    this.name = "ScheduledTaskScheduleRefusedError";
+  }
+}
+
+/**
  * Why a scheduled-task write could not be brought in line with Temporal:
  * - `scheduler_unavailable`: Temporal was unreachable and the retry could not
  *   be queued durably either.
+ * - `scheduler_refused`: Temporal refused the write for now (a rate or
+ *   capacity limit); retrying later can succeed.
  * - `scheduler_error`: Temporal (or the sync itself) answered with an error;
  *   repeating the same write is expected to fail the same way.
  * - `storage_error`: the writer lock or its transaction commit failed.
  */
 export type ScheduledTaskSyncFailureReason =
   | "scheduler_unavailable"
+  | "scheduler_refused"
   | "scheduler_error"
   | "storage_error";
 
@@ -3031,7 +3055,9 @@ export class ScheduledTaskSyncError extends Error {
     persistenceRestored: boolean,
     reason: ScheduledTaskSyncFailureReason = cause instanceof ScheduledTaskScheduleUnavailableError
       ? "scheduler_unavailable"
-      : "scheduler_error",
+      : cause instanceof ScheduledTaskScheduleRefusedError
+        ? "scheduler_refused"
+        : "scheduler_error",
   ) {
     super(errorMessage(cause), { cause });
     this.name = "ScheduledTaskSyncError";
@@ -3120,6 +3146,13 @@ export async function syncCreatedScheduledTask(input: {
   task: ScheduledTask;
 }): Promise<ScheduledTaskSyncResult> {
   let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
+  // The registration entry committed with the row. Read before the sync, so
+  // an entry queued again later (a new id) is never acknowledged here.
+  const registration = await pendingScheduledTaskScheduleReconciliationId(
+    input.db,
+    input.task.workspaceId,
+    input.task.id,
+  ).catch(() => null);
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
@@ -3135,6 +3168,12 @@ export async function syncCreatedScheduledTask(input: {
           await db.transaction(async (tx) => {
             await requireUnchangedScheduledTaskForCompensation(tx, input.task);
             await deleteScheduledTask(tx, input.task.workspaceId, input.task.id);
+            // The deletion's own cleanup removes any external schedule.
+            await discardScheduledTaskScheduleReconciliation(
+              tx,
+              input.task.workspaceId,
+              input.task.id,
+            );
           });
         } catch {
           persistenceRestored = false;
@@ -3146,8 +3185,16 @@ export async function syncCreatedScheduledTask(input: {
     if (error instanceof ScheduledTaskSyncError) throw error;
     // Lock admission or transaction commit failed. No committed restoration
     // was acknowledged; never compensate outside the synchronizer's lock.
+    // The registration entry stays, so the pump still registers the saved task.
     throw new ScheduledTaskSyncError(error, false, "storage_error");
   }
+  // Registered: settle the entry. If this fails, the pump syncs once more.
+  if (schedule === "synced" && registration !== null)
+    await acknowledgeScheduledTaskScheduleReconciliation(
+      input.db,
+      input.task.workspaceId,
+      registration,
+    ).catch(() => undefined);
   return { schedule };
 }
 

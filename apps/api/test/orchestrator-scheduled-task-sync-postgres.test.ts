@@ -1,6 +1,12 @@
 import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
+import {
+  createValidatedScheduledTask,
+  ScheduledTaskSyncError,
+  syncCreatedScheduledTask,
+  type SessionWorkflowClient,
+} from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { ScheduledTask } from "@opengeni/contracts";
+import { CreateScheduledTaskRequest, type ScheduledTask } from "@opengeni/contracts";
 import { scheduledActionWorkflowId, scheduleMatchingTimes } from "@opengeni/orchestrator/testing";
 import { advanceScheduledTaskFires } from "@opengeni/orchestrator/testing";
 import {
@@ -8,6 +14,7 @@ import {
   createDb,
   createScheduledTask,
   deleteScheduledTask,
+  getScheduledTask,
   updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
@@ -28,12 +35,17 @@ import {
 } from "@opengeni/testing/shared-pg";
 import {
   createScheduledTaskSynchronizer,
+  ScheduledTaskHandoverPendingError,
   type ScheduledTaskSynchronizer,
 } from "@opengeni/orchestrator/schedules";
 import { runScheduledTaskHandoverSweep } from "@opengeni/orchestrator/testing";
 import { startScheduledTaskHandoverSweep } from "@opengeni/orchestrator/schedules";
 import type { ScheduledTaskTemporalPort } from "@opengeni/orchestrator/schedules";
 import type { TemporalScheduledTaskSchedule } from "@opengeni/orchestrator/testing";
+import { testSettings } from "@opengeni/testing/settings";
+import { ServiceError } from "@temporalio/client";
+import { orchestratedScheduleWriteFailure } from "../src/orchestrator/workflow-client";
+import { reconcileExhaustedScheduledTasks } from "../src/scheduled-task-lifecycle";
 import {
   processTemporalScheduleCleanupClaims,
   scheduleCleanupDeleteInput,
@@ -123,6 +135,54 @@ async function row(of: ScheduledTask) {
   return await withScheduledTaskScope(client!.db, of, (tx) =>
     readScheduledTaskOrchestration(tx, of.id),
   );
+}
+
+/** A task created through the product's create lane (HTTP, MCP and packages share it). */
+async function createdThroughTheApi(): Promise<ScheduledTask> {
+  return await createValidatedScheduledTask({
+    settings: testSettings({ sandboxBackend: "none" }),
+    db: client!.db,
+    objectStorage: null,
+    grant: {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      subjectId: scope.subjectId,
+      subjectLabel: "Schedule owner",
+      principalKind: "human_session",
+      permissions: ["workspace:read", "scheduled_tasks:manage", "scheduled_tasks:run"],
+      metadata: {},
+    },
+    toolsProvided: false,
+    payload: CreateScheduledTaskRequest.parse({
+      name: "Created review",
+      schedule: { type: "interval", everySeconds: 60 },
+      runMode: "new_session_per_run",
+      overlapPolicy: "allow_concurrent",
+      agentConfig: { prompt: "Review activity" },
+    }),
+  });
+}
+
+function workflowClientFor(synchronizer: ScheduledTaskSynchronizer): SessionWorkflowClient {
+  return {
+    syncScheduledTask: async ({ task: saved, onFailure }) => synchronizer.sync(saved, onFailure),
+  } as SessionWorkflowClient;
+}
+
+async function outboxEntries(taskId: string): Promise<number> {
+  const [found] = await shared!.admin<{ n: number }[]>`
+    select count(*)::int as n from scheduled_task_schedule_outbox where task_id = ${taskId}::uuid`;
+  return found!.n;
+}
+
+/** What the Temporal SDK throws when an RPC fails with a gRPC status. */
+function temporalRpcFailure(rpc: string, code: number) {
+  const status = Object.assign(new Error(`${code} status: synthetic`), {
+    code,
+    details: "synthetic",
+    metadata: {},
+  });
+  return new ServiceError(`Failed to ${rpc} schedule`, { cause: status });
 }
 
 async function fired(of: ScheduledTask): Promise<string[]> {
@@ -482,6 +542,85 @@ describe("Postgres schedule synchronizer", () => {
       where task_id = ${created.id}::uuid`;
     const claimed = await claimDueScheduledTaskFires(client.db, { limit: 500, leaseSeconds: 5 });
     expect(claimed.map((ref) => ref.taskId)).toContain(created.id);
+  });
+
+  test("a create registers its orchestration row and settles its registration entry", async () => {
+    if (!client) return;
+    const created = await createdThroughTheApi();
+    expect(await outboxEntries(created.id)).toBe(1);
+    expect(
+      await syncCreatedScheduledTask({
+        db: client.db,
+        workflowClient: workflowClientFor(sync!),
+        task: created,
+      }),
+    ).toEqual({ schedule: "synced" });
+    expect(await row(created)).toMatchObject({ backend: "postgres", handover: null });
+    expect(await outboxEntries(created.id)).toBe(0);
+  });
+
+  test("a create whose request never registered its schedule gets its orchestration row from the pump", async () => {
+    if (!client) return;
+    const created = await createdThroughTheApi();
+    // The request stopped after the row committed (a lost answer, a stopped
+    // process): no orchestration row, so no tick would ever fire the task.
+    expect(await row(created)).toBeNull();
+    await shared!.admin`
+      update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${created.id}::uuid`;
+    await reconcileExhaustedScheduledTasks({
+      db: client.db,
+      sync: (pending) => sync!.sync(pending),
+    });
+    const registered = await row(created);
+    expect(registered).toMatchObject({
+      backend: "postgres",
+      appliedSchedule: created.schedule,
+      handover: null,
+    });
+    expect(registered!.nextFireAtMs).not.toBeNull();
+    expect(await outboxEntries(created.id)).toBe(0);
+    // A retried sync of the same create converges on the same single row.
+    await syncCreatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(sync!),
+      task: created,
+    });
+    expect(await claimsRows([created.id])).toBe(1);
+    expect((await row(created))?.backend).toBe("postgres");
+  });
+
+  test("a transitional create that Temporal refuses for a limit fails clearly and leaves nothing", async () => {
+    if (!client) return;
+    const { port } = fakeTemporalPort();
+    const refusing = createScheduledTaskSynchronizer({
+      engines: { primary: "postgres", temporal: true, postgres: true },
+      temporalSynchronizer: unusedTemporal,
+      db: client.db,
+      jobs: jobs!,
+      temporal: {
+        ...port,
+        // RESOURCE_EXHAUSTED: Temporal answered and applied nothing.
+        describe: async () => {
+          throw temporalRpcFailure("describe", 8);
+        },
+      },
+      schedulerError: (error) =>
+        orchestratedScheduleWriteFailure(error, ScheduledTaskHandoverPendingError),
+    });
+    const created = await createdThroughTheApi();
+    const error = await syncCreatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(refusing),
+      task: created,
+    }).then(
+      (result) => result,
+      (rejected: unknown) => rejected,
+    );
+    expect(error).toBeInstanceOf(ScheduledTaskSyncError);
+    expect(error).toMatchObject({ persistenceRestored: true, reason: "scheduler_refused" });
+    expect(await getScheduledTask(client.db, scope.workspaceId, created.id)).toBeNull();
+    expect(await row(created)).toBeNull();
+    expect(await outboxEntries(created.id)).toBe(0);
   });
 });
 
