@@ -468,6 +468,9 @@ variable, the bindings work as before. Host run credentials
 ([credentials.md](credentials.md)) are applied after the profile and win for
 the same variable names. On Connected Machines there are no wrappers, so `gh`
 reads `GH_TOKEN` directly.
+For a self-managed GitLab, put `GITLAB_HOST` (and `GITLAB_SUBFOLDER` for a
+GitLab under a subpath) in the profile next to `GITLAB_TOKEN`: glab 1.126 and
+later send a token only to a host they are told about.
 
 **Rules.** Names use letters, digits and underscores, do not start with a
 digit, are unique ignoring case, and never start with `OPENGENI_` (reserved).
