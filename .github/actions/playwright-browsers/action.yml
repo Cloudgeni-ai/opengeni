@@ -169,13 +169,16 @@ runs:
     # claimed. Removing it is therefore cheap hygiene rather than a large
     # saving: it keeps a lock out of an immutable cache entry and avoids the
     # onCompromised path entirely.
+    #
+    # Merge batcher candidates (batch/**) never save: their caches are
+    # readable only by that short-lived ref, and they restore main's.
     - name: Drop stale Playwright dirlock before saving
-      if: ${{ always() && steps.restore.outputs.cache-hit != 'true' }}
+      if: ${{ always() && steps.restore.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/batch/') }}
       shell: bash
       run: rm -rf ~/.cache/ms-playwright/__dirlock
 
     - name: Save pinned Playwright browsers
-      if: ${{ always() && steps.restore.outputs.cache-hit != 'true' }}
+      if: ${{ always() && steps.restore.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/batch/') }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/ms-playwright
