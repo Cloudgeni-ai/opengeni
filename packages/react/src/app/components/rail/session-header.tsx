@@ -60,15 +60,7 @@ import {
   ZapIcon,
   ZapOffIcon,
 } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 
 import { BillingClassMark, type BillingClass } from "../billing-class-mark";
@@ -140,42 +132,6 @@ import {
 import { useUiEventTarget } from "../../lib/ui-events";
 
 const SharePopoverPortal = containedPortal(Popover.Portal);
-
-/**
- * The controls beside a child chat's title sit above its breadcrumb line: on
- * touch their 44px boxes reach up into it, and a tap there is theirs. The
- * title stays below it, and on touch the breadcrumb ends where the title does
- * (useCrumbReach), so the way back keeps every word it shows.
- */
-const ABOVE_CRUMB = "relative z-20";
-
-/**
- * Tells a child chat's breadcrumb how far it may reach: the title's width, so
- * on touch the way back never runs over the controls beside the title.
- */
-function useCrumbReach(
-  titleRef: RefObject<HTMLDivElement | null>,
-  columnRef: RefObject<HTMLDivElement | null>,
-  active: boolean,
-): void {
-  useLayoutEffect(() => {
-    const title = titleRef.current;
-    const column = columnRef.current;
-    if (!active || !title || !column) return;
-    const reach = () =>
-      column.style.setProperty(
-        "--og-crumb-reach",
-        `${Math.floor(title.getBoundingClientRect().width)}px`,
-      );
-    reach();
-    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reach);
-    sizes?.observe(title);
-    return () => {
-      sizes?.disconnect();
-      column.style.removeProperty("--og-crumb-reach");
-    };
-  }, [titleRef, columnRef, active]);
-}
 
 const SUBSCRIPTION_RAILS: ReadonlySet<BillingClass> = new Set([
   "codex_subscription",
@@ -461,8 +417,6 @@ export function SessionHeader({
     resetKey: session.id,
     frozen: rename.editing,
   });
-  const titleColumnRef = useRef<HTMLDivElement | null>(null);
-  useCrumbReach(overflow.titleRef, titleColumnRef, hasCrumb);
   // In the "…" menu instead of the row (see SESSION_HEADER_PARTS).
   const inMenu = (part: SessionHeaderPart) =>
     calm
@@ -510,7 +464,7 @@ export function SessionHeader({
           way back is a small line above its title, never beside it. The title
           keeps a readable width: when the row is too narrow, the least
           important parts move into the "…" menu (SESSION_HEADER_PARTS). */}
-      <div ref={titleColumnRef} className="flex min-w-0 flex-1 flex-col justify-center">
+      <div className="flex min-w-0 flex-1 flex-col justify-center">
         <SessionAncestryBreadcrumb
           workspaceId={session.workspaceId}
           parentSessionId={session.parentSessionId}
@@ -579,15 +533,12 @@ export function SessionHeader({
             />
           )}
           {accessSlot && !inMenu("access") ? (
-            <span ref={part("access")} className={cn("flex shrink-0 items-center", ABOVE_CRUMB)}>
+            <span ref={part("access")} className="flex shrink-0 items-center">
               {accessSlot}
             </span>
           ) : null}
           {adminAccess?.state.active && !inMenu("fullAccess") ? (
-            <span
-              ref={part("fullAccess")}
-              className={cn("flex shrink-0 items-center", ABOVE_CRUMB)}
-            >
+            <span ref={part("fullAccess")} className="flex shrink-0 items-center">
               <SessionAdminAccessIndicator
                 control={adminAccess}
                 onChangeTimeLimit={() => setGrantAdminOpen(true)}
@@ -595,7 +546,7 @@ export function SessionHeader({
             </span>
           ) : null}
           {sessionSiteOrigin(session) && !inMenu("site") ? (
-            <span ref={part("site")} className={cn("flex shrink-0 items-center", ABOVE_CRUMB)}>
+            <span ref={part("site")} className="flex shrink-0 items-center">
               <SiteOriginLink session={session} touchTarget />
             </span>
           ) : null}
@@ -606,7 +557,6 @@ export function SessionHeader({
               // at its least, and never below its avatar's touch target.
               className={cn(
                 "flex items-center",
-                ABOVE_CRUMB,
                 calm ? "min-w-7 shrink-[0.01] pointer-coarse:min-w-11" : "min-w-0 shrink-0",
               )}
             >
@@ -618,7 +568,7 @@ export function SessionHeader({
             <span
               data-session-agent-loading=""
               role="status"
-              className={cn(TITLE_ITEM_CLASS, ABOVE_CRUMB)}
+              className={TITLE_ITEM_CLASS}
               aria-busy="true"
               aria-label="Loading agent"
             >
@@ -634,7 +584,7 @@ export function SessionHeader({
               role="img"
               aria-label="Agent unavailable"
               title="Agent unavailable"
-              className={cn(TITLE_ITEM_CLASS, ABOVE_CRUMB)}
+              className={TITLE_ITEM_CLASS}
             >
               <BotIcon className="size-3.5 shrink-0" aria-hidden />
               <span className={TITLE_ITEM_LABEL_CLASS}>Agent unavailable</span>
@@ -647,10 +597,7 @@ export function SessionHeader({
             // truncate it).
             <span
               ref={part("automations")}
-              className={cn(
-                "flex min-w-6 shrink-[100000] items-center pointer-coarse:min-w-11",
-                ABOVE_CRUMB,
-              )}
+              className="flex min-w-6 shrink-[100000] items-center pointer-coarse:min-w-11"
             >
               <AutomationWaitChip session={session} onOpen={onOpenAutomations} />
             </span>

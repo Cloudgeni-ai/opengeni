@@ -233,12 +233,11 @@ export function SubagentsLabel({ count }: { count: number }) {
  * A small line above the child chat's title, so the header keeps one height
  * with or without it and the title keeps its row. Phones and narrow headers
  * show "‹ Parent"; wider ones show the parent with earlier sessions in a menu
- * before it. On touch it ends where the title does (`--og-crumb-reach`, set
- * by the header), clear of the 44px controls beside the title, and keeps at
- * least 44px for the way back.
+ * before it. The title row's 44px touch boxes reach up into this line, so
+ * only its own words take a tap there; the rest passes to the row below.
  */
 const CRUMB_NAV =
-  "relative z-10 flex h-4 min-w-0 items-center gap-0.5 text-2xs leading-4 text-fg-muted pointer-coarse:max-w-[max(2.75rem,var(--og-crumb-reach))]";
+  "pointer-events-none relative z-10 flex h-4 min-w-0 items-center gap-0.5 text-2xs leading-4 text-fg-muted *:pointer-events-auto";
 const WIDE_CRUMB = "hidden min-w-0 items-center gap-0.5 sm:flex @max-[34rem]/titlebar:hidden!";
 const NARROW_CRUMB = "sm:hidden @max-[34rem]/titlebar:inline-flex!";
 const CRUMB_LINK =

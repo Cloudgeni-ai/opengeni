@@ -4160,10 +4160,10 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       has: page.getByRole("button", { name: "More session actions" }),
     });
     // The breadcrumb line sits above the title row, and the row's 44px
-    // controls reach up into it. On touch the back link ends where the title
-    // does, so a tap on any word it shows goes back, and a tap anywhere in a
-    // control's box is the control's.
-    // Their boxes also end 2.5px below the header (it keeps the height of a
+    // controls reach up into it. A long parent name runs over them: a tap on
+    // a word it shows goes back, and the rest of each control's box is the
+    // control's. The breadcrumb keeps its length (nothing looks different).
+    // The boxes also end 2.5px below the header (it keeps the height of a
     // chat without a breadcrumb), and the conversation takes those 2.5px.
     const back = header
       .getByRole("navigation", { name: "Session ancestry" })
@@ -4171,20 +4171,15 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     await back.waitFor();
     const site = header.getByRole("link", { name: /^Created through Launch tracker/ });
     await site.waitFor();
-    const crumb = await back.evaluate((element) => {
-      const words = element.querySelector("bdi")!;
-      const controls = [...document.querySelector("[data-session-title-row]")!.children].slice(1);
-      return {
-        truncated: words.scrollWidth > words.clientWidth,
-        right: element.getBoundingClientRect().right,
-        controlsLeft: Math.min(...controls.map((item) => item.getBoundingClientRect().left)),
-      };
-    });
-    // Long enough to have run over the controls, and it stops short of them.
-    expect(crumb.truncated).toBe(true);
-    expect(crumb.right).toBeLessThanOrEqual(crumb.controlsLeft);
+    const runsOver = await page.evaluate(
+      ([backLink, siteLink]) =>
+        backLink!.getBoundingClientRect().right > siteLink!.getBoundingClientRect().left,
+      [await back.elementHandle(), await site.elementHandle()],
+    );
+    expect(runsOver).toBe(true);
+    const backLink = await back.elementHandle();
     for (const control of [site, header.locator("[data-session-visibility]")]) {
-      await expectWholeTapBox(control, { below: 18 });
+      await expectWholeTapBox(control, { below: 18, yieldTo: backLink });
     }
     const backMisses = await back.evaluate((element) => {
       const box = element.getBoundingClientRect();
@@ -5235,15 +5230,18 @@ async function expectTouchTarget(locator: ReturnType<Page["getByRole"]>): Promis
 // it. A button's usual small corner radius passes; a round 44px box, which
 // a browser hit-tests as a circle, does not.
 // `below` is how far under the centre the box must still take a tap.
+// `yieldTo` is a visible element drawn over part of the box (a breadcrumb's
+// words); a tap on it is its own.
 async function expectWholeTapBox(
   locator: ReturnType<Page["locator"]>,
-  { below = 21 }: { below?: number } = {},
+  { below = 21, yieldTo = null }: { below?: number; yieldTo?: Awaited<ReturnType<Page["$"]>> } = {},
 ): Promise<void> {
   let last = "not measured";
   await waitFor(
     async () => {
       const result = await locator.evaluate(
-        (element, reachBelow) => {
+        (element, { reachBelow, over }) => {
+          const overBox = over?.getBoundingClientRect();
           const box = element.getBoundingClientRect();
           const x = box.left + box.width / 2;
           const y = box.top + box.height / 2;
@@ -5259,12 +5257,23 @@ async function expectWholeTapBox(
             [18, Math.min(18, reachBelow)],
           ];
           const misses = points.filter(([dx, dy]) => {
-            const hit = document.elementFromPoint(x + dx!, y + dy!);
-            return hit === null || !element.contains(hit);
+            const px = x + dx!;
+            const py = y + dy!;
+            const owner =
+              over &&
+              overBox &&
+              px >= overBox.left &&
+              px <= overBox.right &&
+              py >= overBox.top &&
+              py <= overBox.bottom
+                ? over
+                : element;
+            const hit = document.elementFromPoint(px, py);
+            return hit === null || !owner.contains(hit);
           });
           return { width: box.width, height: box.height, misses };
         },
-        below,
+        { reachBelow: below, over: yieldTo },
         { timeout: 1_000 },
       );
       last = JSON.stringify(result);
