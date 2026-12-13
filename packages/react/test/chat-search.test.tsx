@@ -103,8 +103,8 @@ describe("server searches", () => {
         }),
       );
     };
-    const view = await renderHook(
-      (query: string) => useServerChatSearch(loadPage, ids, query),
+    const view = await renderHook<ReturnType<typeof useServerChatSearch<Row>>, string>(
+      (query) => useServerChatSearch(loadPage, ids, query),
       "notes",
     );
     await flush(180);
