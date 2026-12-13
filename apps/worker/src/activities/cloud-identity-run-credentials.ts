@@ -59,20 +59,36 @@ const READ_TIMEOUT_MS = 10_000;
 
 export type CloudIdentityResolverDeps = CloudIdentityResolverOptions & CloudExchangeTransport;
 
+type IssuedMaterial = Awaited<ReturnType<CloudIdentityAdapter<WorkspaceCloudIdentityRow>["issue"]>>;
+
+/** How a resolver is bound: to one identity, and in renewal to one binding. */
+type ResolverBinding = {
+  identityId: string;
+  /** Renewal only: the binding the files on the box come from. */
+  exact?: string | undefined;
+  /** Told the binding of every material issued. */
+  issued: (binding: string) => void;
+};
+
 /**
  * The identity a session's resolver was bound to when it started: always the
  * same row, read again at each renewal so changed settings apply and pausing
  * or removing it withdraws its material. A different default or agent choice
  * applies from the session's next turn, never to files commands already read.
+ * In renewal, a row that now names another principal reads as none.
  */
 async function readIdentity(
   db: Database,
   scope: { accountId: string; workspaceId: string },
   cloud: "azure" | "gcp",
-  identityId: string,
+  bound: ResolverBinding,
   timeoutMs: number,
 ): Promise<WorkspaceCloudIdentityRow | null> {
-  return await getWorkspaceCloudIdentity(db, scope, cloud, { timeoutMs, identityId });
+  const row = await getWorkspaceCloudIdentity(db, scope, cloud, {
+    timeoutMs,
+    identityId: bound.identityId,
+  });
+  return row && bound.exact && cloudIdentityBinding(cloud, row) !== bound.exact ? null : row;
 }
 
 /**
@@ -89,12 +105,12 @@ function azureAdapter(
   settings: Settings,
   scope: { accountId: string; workspaceId: string },
   deps: CloudIdentityResolverDeps,
-  identityId: string,
+  bound: ResolverBinding,
 ): CloudIdentityAdapter<WorkspaceCloudIdentityRow> {
   const trust = workspaceCloudIdentityTrust(settings, scope);
   return {
     providerDomain: "azure.microsoft.com",
-    read: ({ timeoutMs }) => readIdentity(db, scope, "azure", identityId, timeoutMs),
+    read: ({ timeoutMs }) => readIdentity(db, scope, "azure", bound, timeoutMs),
     fingerprint: (row) => JSON.stringify(["azure", row.id, row.settings]),
     resource: (row) => azureIdentitySettings(row).clientId,
     readFailureMessage: (name) =>
@@ -113,7 +129,7 @@ function azureAdapter(
       const subscription = azure.subscriptionId
         ? { AZURE_SUBSCRIPTION_ID: azure.subscriptionId, ARM_SUBSCRIPTION_ID: azure.subscriptionId }
         : {};
-      return {
+      const material: IssuedMaterial = {
         environment: {
           AZURE_TENANT_ID: azure.tenantId,
           AZURE_CLIENT_ID: azure.clientId,
@@ -137,6 +153,8 @@ function azureAdapter(
         },
         expiresAt: assertion.expiresAt,
       };
+      bound.issued(binding);
+      return material;
     },
     failureMessage: (row, error) =>
       cloudIdentityFailureMessage("azure", error, { ...trust, azure: azureIdentitySettings(row) }),
@@ -157,12 +175,12 @@ function gcpAdapter(
   settings: Settings,
   scope: { accountId: string; workspaceId: string },
   deps: CloudIdentityResolverDeps,
-  identityId: string,
+  bound: ResolverBinding,
 ): CloudIdentityAdapter<WorkspaceCloudIdentityRow> {
   const trust = workspaceCloudIdentityTrust(settings, scope);
   return {
     providerDomain: "cloud.google.com",
-    read: ({ timeoutMs }) => readIdentity(db, scope, "gcp", identityId, timeoutMs),
+    read: ({ timeoutMs }) => readIdentity(db, scope, "gcp", bound, timeoutMs),
     fingerprint: (row) => JSON.stringify(["gcp", row.id, row.settings]),
     resource: (row) => {
       const gcp = gcpIdentitySettings(row);
@@ -193,7 +211,7 @@ function gcpAdapter(
           : {}),
         universe_domain: "googleapis.com",
       };
-      return {
+      const material: IssuedMaterial = {
         environment: gcp.projectId
           ? {
               GOOGLE_CLOUD_PROJECT: gcp.projectId,
@@ -220,17 +238,20 @@ function gcpAdapter(
         },
         expiresAt: subjectToken.expiresAt,
       };
+      bound.issued(binding);
+      return material;
     },
     failureMessage: (row, error) =>
       cloudIdentityFailureMessage("gcp", error, { ...trust, gcp: gcpIdentitySettings(row) }),
   };
 }
 
-/** One cloud's resolver, with the identity and binding it renews. */
+/** One cloud's resolver, with the identity it renews. */
 export type CloudIdentityResolverEntry = {
   cloud: "azure" | "gcp";
   identityId: string;
-  binding: string;
+  /** The binding of the files it issued last (before any, the one it starts on). */
+  binding: () => string;
   resolver: CloudIdentityResolver;
 };
 
@@ -241,8 +262,10 @@ export type CloudIdentityResolverEntry = {
  * Each resolver stays bound to the identity it started with. With `exact`
  * (a renewal for commands that already hold an identity's files), `chosen`
  * names bindings ({@link cloudIdentityBinding}): only those renew, none for a
- * cloud whose identity is gone or names another principal now, and an
- * unreadable list throws instead of reading as none.
+ * cloud whose identity is gone or names another principal now, or, given
+ * `selected` (the session's choices), is no longer its selection (the chosen
+ * identity while it exists, otherwise the default), and an unreadable list
+ * throws instead of reading as none.
  * One bounded read when the workspace has none.
  */
 export async function workspaceCloudIdentityResolvers(
@@ -251,7 +274,10 @@ export async function workspaceCloudIdentityResolvers(
   scope: { accountId: string; workspaceId: string },
   deps: CloudIdentityResolverDeps = {},
   chosen: { azure?: string | undefined; gcp?: string | undefined } = {},
-  options: { exact?: boolean } = {},
+  options: {
+    exact?: boolean;
+    selected?: { azure?: string | undefined; gcp?: string | undefined };
+  } = {},
 ): Promise<CloudIdentityResolverEntry[]> {
   let rows: WorkspaceCloudIdentityRow[];
   try {
@@ -276,10 +302,26 @@ export async function workspaceCloudIdentityResolvers(
     const row =
       choice ?? (options.exact ? undefined : ofCloud.find((candidate) => candidate.isDefault));
     if (!row?.enabled) continue;
+    if (options.exact && options.selected) {
+      // Switched to another identity (paused or not): the files go.
+      const selected =
+        ofCloud.find((candidate) => candidate.id === options.selected?.[cloud]) ??
+        ofCloud.find((candidate) => candidate.isDefault);
+      if (selected?.id !== row.id) continue;
+    }
+    // The binding of the files last issued, which background commands keep.
+    let issued = cloudIdentityBinding(cloud, row);
+    const bound: ResolverBinding = {
+      identityId: row.id,
+      exact: options.exact ? chosen[cloud] : undefined,
+      issued: (binding) => {
+        issued = binding;
+      },
+    };
     const adapter =
       cloud === "azure"
-        ? azureAdapter(db, settings, scope, deps, row.id)
-        : gcpAdapter(db, settings, scope, deps, row.id);
+        ? azureAdapter(db, settings, scope, deps, bound)
+        : gcpAdapter(db, settings, scope, deps, bound);
     // GCP makes two exchanges in a row (STS, then impersonation).
     const attemptTimeoutMs =
       deps.attemptTimeoutMs ?? (cloud === "gcp" ? GCP_ATTEMPT_TIMEOUT_MS : undefined);
@@ -289,12 +331,7 @@ export async function workspaceCloudIdentityResolvers(
       ...(attemptTimeoutMs ? { attemptTimeoutMs, readTimeoutMs: READ_TIMEOUT_MS } : {}),
     });
     if (resolver) {
-      resolvers.push({
-        cloud,
-        identityId: row.id,
-        binding: cloudIdentityBinding(cloud, row),
-        resolver,
-      });
+      resolvers.push({ cloud, identityId: row.id, binding: () => issued, resolver });
     }
   }
   return resolvers;

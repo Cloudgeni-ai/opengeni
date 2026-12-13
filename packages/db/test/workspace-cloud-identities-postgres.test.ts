@@ -15,6 +15,7 @@ import {
   listWorkspaceAwsRoles,
   listWorkspaceCloudIdentities,
   updateWorkspaceCloudIdentity,
+  withSandboxLeaseWriteFence,
   WorkspaceCloudIdentityDefaultInUseError,
 } from "../src/index";
 
@@ -159,5 +160,60 @@ describe("workspace cloud identities under concurrent writes", () => {
       workloadIdentityProviderId: "provider",
       serviceAccountEmail: "new@example.iam.gserviceaccount.com",
     });
+  });
+});
+
+describe("background credential writes on a box", () => {
+  async function box() {
+    const scope = await workspace();
+    const sandboxGroupId = crypto.randomUUID();
+    await shared.admin`insert into sandbox_leases ${shared.admin({
+      id: crypto.randomUUID(),
+      account_id: scope.accountId,
+      workspace_id: scope.workspaceId,
+      sandbox_group_id: sandboxGroupId,
+      backend: "modal",
+      expires_at: new Date(Date.now() + 60_000),
+    })}`;
+    return { ...scope, sandboxGroupId };
+  }
+
+  test("no capture or rotation can start while a write holds the lease", async () => {
+    const target = await box();
+    const outcome = await withSandboxLeaseWriteFence(app.db, target, async (lease) => {
+      expect(lease?.sandboxGroupId).toBe(target.sandboxGroupId);
+      // A capture claim or rotation request updates the row: it waits.
+      const claim = shared.admin.begin(async (tx) => {
+        await tx`set local lock_timeout = '300ms'`;
+        await tx`update sandbox_leases set rotation_requested_at = now()
+          where sandbox_group_id = ${target.sandboxGroupId}::uuid`;
+      });
+      await expect(claim).rejects.toMatchObject({ code: "55P03" });
+      return "written";
+    });
+    expect(outcome).toEqual({ status: "held", value: "written" });
+  });
+
+  test("a write waits briefly behind a lease being claimed, then tries again later", async () => {
+    const target = await box();
+    const holder = await shared.admin.reserve();
+    try {
+      await holder`begin`;
+      await holder`select id from sandbox_leases
+        where sandbox_group_id = ${target.sandboxGroupId}::uuid for update`;
+      let wrote = false;
+      const outcome = await withSandboxLeaseWriteFence(
+        app.db,
+        { ...target, lockTimeoutMs: 200 },
+        async () => {
+          wrote = true;
+        },
+      );
+      expect(outcome).toEqual({ status: "locked" });
+      expect(wrote).toBe(false);
+      await holder`rollback`;
+    } finally {
+      holder.release();
+    }
   });
 });

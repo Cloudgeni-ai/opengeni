@@ -8,6 +8,8 @@ import {
   createWorkspaceCloudIdentity,
   deleteWorkspaceCloudIdentity,
   generateOrganizationIdentityKey,
+  sessionTurnStartedAfter,
+  updateAgent,
   updateWorkspaceCloudIdentity,
   upsertWorkspaceCloudIdentity,
   type DbClient,
@@ -261,15 +263,31 @@ describe("a session's cloud identity", () => {
       settingsPatch: { subscriptionId: "sub-x" },
     });
     // A subscription is not the principal: renewal keeps the files.
-    expect(await renew(turn!.binding)).toHaveLength(1);
+    const original = turn!.binding();
+    const [renewal] = await renew(original);
+    expect(renewal).toBeDefined();
+    const request = {
+      ...scope,
+      sessionId: session.id,
+      purpose: "renewal",
+      forceRefresh: true,
+    } as unknown as RunCredentialsRequest;
     await updateWorkspaceCloudIdentity(client.db, {
       ...scope,
       cloud: "azure",
       identityId: first.id,
       settingsPatch: { clientId: "another-app" },
     });
-    // Another app on the same identity withdraws the files commands hold.
-    expect(await renew(turn!.binding)).toEqual([]);
+    // Another app on the same identity withdraws the files commands hold, in
+    // a renewal already under way too.
+    expect(await renew(original)).toEqual([]);
+    expect((await renewal!.resolver(request)).status).not.toBe("ok");
+    // The turn's own next renewal issues the new app's files under its new
+    // binding, which is what background commands then keep.
+    const reissued = await turn!.resolver(request);
+    expect(reissued.status === "ok" && reissued.environment?.AZURE_CLIENT_ID).toBe("another-app");
+    expect(turn!.binding()).not.toBe(original);
+    expect(await renew(turn!.binding())).toHaveLength(1);
     expect(
       await deleteWorkspaceCloudIdentity(client.db, scope, "azure", undefined, {
         identityId: temporary.id,
@@ -281,6 +299,109 @@ describe("a session's cloud identity", () => {
     await expect(
       deleteWorkspaceCloudIdentity(client.db, scope, "azure", undefined, { identityId: readOnly }),
     ).rejects.toThrow();
+  });
+
+  test("a later turn counts once it has started, not while it waits", async () => {
+    const session = await chat();
+    const turnAt = async (position: number, status: string) => {
+      const id = crypto.randomUUID();
+      await shared!.admin`
+        insert into session_turns (id, account_id, workspace_id, session_id, trigger_event_id,
+          temporal_workflow_id, status, position, prompt, model, reasoning_effort, sandbox_backend)
+        values (${id}, ${scope.accountId}, ${scope.workspaceId}, ${session.id},
+          ${crypto.randomUUID()}, ${`wf-${id}`}, ${status}, ${position}, 'go', 'gpt', 'medium',
+          'modal')`;
+      return id;
+    };
+    const first = await turnAt(1, "completed");
+    const turn = { workspaceId: scope.workspaceId, sessionId: session.id, turnId: first };
+    expect(await sessionTurnStartedAfter(client.db, turn)).toBe(false);
+    const later = await turnAt(2, "queued");
+    expect(await sessionTurnStartedAfter(client.db, turn)).toBe(false);
+    // A worker's claim starts it; the fixture sets the state directly.
+    await shared!.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turns set status = 'running' where id = ${later}::uuid`;
+    });
+    expect(await sessionTurnStartedAfter(client.db, turn)).toBe(true);
+    // The later turn itself has none after it.
+    expect(await sessionTurnStartedAfter(client.db, { ...turn, turnId: later })).toBe(false);
+  });
+
+  test("after a later turn, switching to a paused identity withdraws the old one's files", async () => {
+    const paused = await createWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      name: "Paused",
+      settings: { tenantId: TENANT, clientId: "paused-app" },
+      createdBySubjectId: "user:owner",
+    });
+    await updateWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      identityId: paused.id,
+      enabled: false,
+    });
+    const agentId = await agentChoosing({ azure: admin });
+    const session = await chat(agentId);
+    const fetch = (async () =>
+      Response.json({
+        access_token: "azure",
+        expires_in: 3600,
+      })) as unknown as typeof globalThis.fetch;
+    const input = { ...scope, sessionId: session.id };
+    const [turn] = await sessionCloudIdentityResolvers(client.db, settings, input, { fetch });
+    const binding = turn!.binding()!;
+    const switched = await updateAgent(client.db, scope, {
+      agentId,
+      expectedVersion: null,
+      patch: { cloudIdentities: { azure: paused.id } },
+      actorSubjectId: subjectId,
+    });
+    expect(switched.kind).toBe("updated");
+    // The next turn gets no Azure identity, so it writes nothing.
+    expect(await sessionCloudIdentityResolvers(client.db, settings, input, { fetch })).toEqual([]);
+    // Until a later turn starts, the running command keeps its identity...
+    expect(
+      await sessionCloudIdentityResolvers(
+        client.db,
+        settings,
+        input,
+        { fetch },
+        { azure: binding },
+      ),
+    ).toHaveLength(1);
+    // ...and once one has, the switch withdraws it.
+    expect(
+      await sessionCloudIdentityResolvers(
+        client.db,
+        settings,
+        input,
+        { fetch },
+        { azure: binding, followSelection: true },
+      ),
+    ).toEqual([]);
+    // Switched back, it renews again.
+    await updateAgent(client.db, scope, {
+      agentId,
+      expectedVersion: null,
+      patch: { cloudIdentities: { azure: admin } },
+      actorSubjectId: subjectId,
+    });
+    expect(
+      await sessionCloudIdentityResolvers(
+        client.db,
+        settings,
+        input,
+        { fetch },
+        { azure: binding, followSelection: true },
+      ),
+    ).toHaveLength(1);
+    expect(
+      await deleteWorkspaceCloudIdentity(client.db, scope, "azure", undefined, {
+        identityId: paused.id,
+      }),
+    ).toBe(true);
   });
 
   test("a new default applies from the next turn; a running one stays on its identity", async () => {
@@ -309,7 +430,7 @@ describe("a session's cloud identity", () => {
       { ...scope, sessionId: running.id },
       { fetch },
     );
-    const binding = turn.find((entry) => entry.cloud === "azure")?.binding;
+    const binding = turn.find((entry) => entry.cloud === "azure")?.binding();
     expect(binding?.startsWith(`${readOnly}-`)).toBe(true);
 
     const updated = await updateWorkspaceCloudIdentity(client.db, {

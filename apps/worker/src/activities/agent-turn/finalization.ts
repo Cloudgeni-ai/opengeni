@@ -311,6 +311,7 @@ async function finalizeTurnAttemptSteps(
           leaseEpoch: backgroundTarget.leaseEpoch,
           providerInstanceId: backgroundTarget.established.instanceId,
           sdkBackendId: backgroundTarget.established.backendId,
+          sessionState: backgroundTarget.established.sessionState,
         },
         write: async (material) => {
           monitor.enter("credential_cleanup");

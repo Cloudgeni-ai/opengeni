@@ -21,8 +21,11 @@ export type SessionCloudIdentityResolver = {
   providerDomain: string;
   /** Plain name of the material, for notices. */
   label: string;
-  /** The identity binding its files come from (Azure, GCP); background renewal stays on it. */
-  binding: string | null;
+  /**
+   * The identity binding its last issued files come from (Azure, GCP), which
+   * background renewal stays on; null for AWS.
+   */
+  binding: () => string | null;
   resolver: CloudIdentityResolver;
 };
 
@@ -65,8 +68,12 @@ export async function sessionCloudIdentityChoices(
  * workspace default. A turn's resolution and the renewal for its background
  * commands after the turn both come from here. `bound`, for that renewal,
  * names the Azure and GCP bindings the turn handed over: only those renew
- * (none for a cloud whose identity is gone), and no AWS role. A renewal whose
- * identities can't be read throws, so it never mistakes that for removal.
+ * (none for a cloud whose identity is gone or paused), and no AWS role. With
+ * `followSelection` (a later turn of the session has started), only while
+ * they are still the session's selection: a later turn that chose another
+ * identity of the cloud, paused or not, withdraws them. A renewal whose
+ * identities or choices can't be read throws, so it never mistakes that for
+ * removal.
  */
 export async function sessionCloudIdentityResolvers(
   db: Database,
@@ -79,12 +86,20 @@ export async function sessionCloudIdentityResolvers(
   },
   /** Azure and GCP exchange seams. */
   deps: CloudIdentityResolverDeps = {},
-  bound?: { azure?: string | undefined; gcp?: string | undefined },
+  bound?: { azure?: string | undefined; gcp?: string | undefined; followSelection?: boolean },
 ): Promise<SessionCloudIdentityResolver[]> {
   const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
   if (bound) {
-    const found = await workspaceCloudIdentityResolvers(db, settings, scope, deps, bound, {
+    const { followSelection, ...bindings } = bound;
+    // Unreadable choices throw here: the caller keeps the files and retries.
+    const selected = followSelection
+      ? await sessionCloudIdentityChoices(db, input).catch(() =>
+          sessionCloudIdentityChoices(db, input),
+        )
+      : undefined;
+    const found = await workspaceCloudIdentityResolvers(db, settings, scope, deps, bindings, {
       exact: true,
+      ...(selected ? { selected } : {}),
     });
     return found.map(cloudIdentityEntry);
   }
@@ -106,7 +121,7 @@ export async function sessionCloudIdentityResolvers(
               cloud: "aws" as const,
               providerDomain: "aws.amazon.com",
               label: "AWS role keys",
-              binding: null,
+              binding: () => null,
               resolver: aws,
             },
           ]

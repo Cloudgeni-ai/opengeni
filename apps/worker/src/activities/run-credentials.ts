@@ -388,7 +388,7 @@ export async function bindRunCredentialResolver(
         clouds.map((cloud, index) => ({
           ...cloud,
           cloud: cloudResolvers[index]!.cloud,
-          binding: cloudResolvers[index]!.binding,
+          binding: cloudResolvers[index]!.binding(),
         })),
       );
       const at = Date.now();

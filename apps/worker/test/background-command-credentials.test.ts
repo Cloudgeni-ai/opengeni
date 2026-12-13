@@ -83,7 +83,7 @@ function cloud(
     cloud: name,
     providerDomain: `${name}.example`,
     label: name,
-    binding: name === "aws" ? null : `${name}-identity`,
+    binding: () => (name === "aws" ? null : `${name}-identity`),
     resolver: async (request) => issue(request),
   };
 }
@@ -133,7 +133,15 @@ function harness(
     db: {} as never,
     settings: {} as Settings,
     hasRunningCommand: async () => true,
+    laterTurnStarted: async () => false,
     readLease: async () => lease(box),
+    // The lease as the fence sees it: the test's readLease at that moment.
+    fence: async (_db, input, write) => ({
+      status: "held",
+      value: await write(
+        await deps.readLease!({} as never, input.workspaceId, input.sandboxGroupId),
+      ),
+    }),
     resumeBox: async () => {
       calls.push("resume");
       return {} as never;
@@ -251,11 +259,11 @@ describe("background command credential renewal step", () => {
         action: "stop",
         reason: "box_changed",
       });
-      expect(running.calls).toEqual([]);
+      expect(running.calls).toEqual(["resolve"]);
     }
   });
 
-  test("between renewals it only checks the commands, at a bounded cadence", async () => {
+  test("between renewals it only checks the commands and identities, at a bounded cadence", async () => {
     const box = target();
     const { deps, calls } = harness(box);
     const later = state(box, { renewAt: new Date(Date.now() + HOUR).toISOString() });
@@ -265,7 +273,44 @@ describe("background command credential renewal step", () => {
       state: later,
       sleepMs: BACKGROUND_CREDENTIAL_CHECK_INTERVAL_MS,
     });
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["resolve"]);
+    // An unreadable read between renewals changes nothing.
+    const unreadable = harness(box, {
+      resolvers: async () => {
+        throw new Error("statement timeout");
+      },
+    });
+    expect(await renewBackgroundCommandCredentialsStep(unreadable.deps, later)).toEqual({
+      action: "continue",
+      state: later,
+      sleepMs: BACKGROUND_CREDENTIAL_CHECK_INTERVAL_MS,
+    });
+    expect(unreadable.calls).toEqual([]);
+  });
+
+  test("an identity switched away from between renewals is withdrawn at that check", async () => {
+    const box = target();
+    // Paused, removed, edited or no longer selected: the resolvers give none.
+    const { deps, calls } = harness(box, { resolvers: async () => [] });
+    const later = state(box, {
+      renewAt: new Date(Date.now() + HOUR).toISOString(),
+      identities: { azure: "azure-a" },
+    });
+    expect(await renewBackgroundCommandCredentialsStep(deps, later)).toEqual({
+      action: "stop",
+      reason: "identities_removed",
+    });
+    expect(calls).toEqual(["resume", "clear"]);
+    // One of two clouds gone: the other is rewritten alone at once.
+    const partly = harness(box, {
+      resolvers: async () => [cloud("gcp", (request) => azureResolution(request, "gcp-token"))],
+    });
+    const step = await renewBackgroundCommandCredentialsStep(
+      partly.deps,
+      state(box, { renewAt: later.renewAt, clouds: ["azure", "gcp"] }),
+    );
+    expect(partly.calls).toEqual(["resume", "write"]);
+    expect(step).toMatchObject({ action: "continue", state: { clouds: ["gcp"] } });
   });
 
   test("renews only the Azure and GCP files with the session's resolvers", async () => {
@@ -317,7 +362,41 @@ describe("background command credential renewal step", () => {
     });
     const step = await renewBackgroundCommandCredentialsStep(deps, state(box));
     expect(step).toMatchObject({ action: "continue", sleepMs: 30_000 });
-    expect(calls).toEqual(["resolve"]);
+    // Seen under the held lease: the box was resumed, nothing was written.
+    expect(calls).toEqual(["resolve", "resume"]);
+  });
+
+  test("a capture claimed before a removal holds the lease defers the removal", async () => {
+    const box = target();
+    let reads = 0;
+    const { deps, calls } = harness(box, {
+      hasRunningCommand: async () => false,
+      readLease: async () => {
+        reads += 1;
+        return lease(box, reads > 1 ? ({ archiveCapture: { id: "capture-1" } } as never) : {});
+      },
+    });
+    expect(await renewBackgroundCommandCredentialsStep(deps, state(box))).toMatchObject({
+      action: "continue",
+      sleepMs: 30_000,
+    });
+    expect(calls).toEqual(["resume"]);
+  });
+
+  test("a lease another writer holds defers both writes and removals", async () => {
+    const box = target();
+    for (const running of [true, false]) {
+      const { deps, calls } = harness(box, {
+        hasRunningCommand: async () => running,
+        fence: async () => ({ status: "locked" }),
+      });
+      expect(await renewBackgroundCommandCredentialsStep(deps, state(box))).toMatchObject({
+        action: "continue",
+        sleepMs: 30_000,
+      });
+      expect(calls).not.toContain("write");
+      expect(calls).not.toContain("clear");
+    }
   });
 
   test("waits while the box is captured or rotated", async () => {
@@ -327,7 +406,7 @@ describe("background command credential renewal step", () => {
     });
     const step = await renewBackgroundCommandCredentialsStep(deps, state(box));
     expect(step).toMatchObject({ action: "continue", sleepMs: 30_000 });
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["resolve"]);
   });
 
   test("a removed or disabled identity is withdrawn", async () => {
@@ -365,6 +444,22 @@ describe("background command credential renewal step", () => {
     );
     expect(asked).toEqual([{ azure: "azure-a" }]);
     expect(step).toMatchObject({ action: "continue", state: { identities: { azure: "azure-a" } } });
+
+    // Once a later turn has started, the session's selection decides too.
+    const after = harness(box, {
+      laterTurnStarted: async () => true,
+      resolvers: async (...args: unknown[]) => {
+        asked.push(args[4]);
+        return [];
+      },
+    });
+    expect(
+      await renewBackgroundCommandCredentialsStep(
+        after.deps,
+        state(box, { identities: { azure: "azure-a" } }),
+      ),
+    ).toEqual({ action: "stop", reason: "identities_removed" });
+    expect(asked.at(-1)).toEqual({ azure: "azure-a", followSelection: true });
 
     // State from before identities were recorded binds to this renewal's.
     const legacy = harness(box);
@@ -443,12 +538,33 @@ describe("turn end handoff", () => {
       authNeeded: [],
     },
     clouds: ["azure"],
+    identities: { azure: "azure-identity" },
     renewAt: new Date(Date.now() + HOUR / 2),
   };
   const handoffTarget = (box = target()) => {
     const { providerBackend: _backend, ...rest } = box;
     return { ...rest, sdkBackendId: "local" };
   };
+
+  test("never keeps the files on a box whose snapshots save the whole machine", async () => {
+    let writes = 0;
+    for (const workspacePersistence of ["snapshot_filesystem", "snapshot"]) {
+      expect(
+        await handOffCloudIdentitiesToBackgroundCommands({
+          db: {} as never,
+          start: async () => "started" as const,
+          background: () => background,
+          target: { ...handoffTarget(), sessionState: { workspacePersistence } },
+          write: async () => {
+            writes += 1;
+            return "written" as const;
+          },
+          hasRunningCommand: async () => true,
+        }),
+      ).toBe(false);
+    }
+    expect(writes).toBe(0);
+  });
 
   test("does nothing at all without cloud identity files or a running background command", async () => {
     let lookups = 0;
@@ -697,7 +813,12 @@ linuxDescribe("background command credentials end to end — real local box", ()
         db: {} as never,
         settings: {} as Settings,
         hasRunningCommand: async () => commandRunning,
+        laterTurnStarted: async () => false,
         readLease: async () => lease(identity),
+        fence: async (_db, _input, write) => ({
+          status: "held",
+          value: await write(lease(identity)),
+        }),
         resumeBox: async () => box as never,
         resolvers: async () => [
           cloud("aws", (input) => awsResolution(input)),
