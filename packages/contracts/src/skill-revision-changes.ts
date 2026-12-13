@@ -1,0 +1,132 @@
+import type { ToolReviewChange } from "./tool-review-changes";
+
+/**
+ * What a Skill revision changes against another: its name and description
+ * as old → new, then each file it adds, removes or changes, SKILL.md first.
+ * Every surface that approves a Skill update (the chat card, the Save this
+ * Skill? question, Knowledge > Review) reads the same rows, drawn by the
+ * same diff view an agent update uses.
+ */
+
+export type SkillRevisionContent = {
+  title: string | null;
+  description: string | null;
+  files: ReadonlyArray<{ path: string; content: string }>;
+};
+
+export type SkillRevisionChange = ToolReviewChange & {
+  /** Set on a file's row: the revision adds it, removes it or changes it. */
+  file?: "added" | "removed" | "changed" | undefined;
+  /** A file that isn't markdown reads in the mono face, lines as they are. */
+  code?: boolean | undefined;
+};
+
+/** Text past this many characters (or with a line break) reads as a line diff. */
+const SHORT_VALUE_LIMIT = 120;
+const MARKDOWN_PATH = /\.(?:md|markdown|mdx)$/iu;
+
+/** SKILL.md first, then the rest by path, as a Skill's folder reads. */
+export function skillFilesInReviewOrder<File extends { path: string }>(
+  files: readonly File[],
+): File[] {
+  return [...files].sort((left, right) =>
+    left.path === "SKILL.md"
+      ? -1
+      : right.path === "SKILL.md"
+        ? 1
+        : left.path.localeCompare(right.path),
+  );
+}
+
+/**
+ * A file's text as a review reads it. SKILL.md's frontmatter `name` and
+ * `description` are left out: the review shows them as their own rows (the
+ * server keeps them equal to the frontmatter), so a changed description
+ * doesn't read twice. Any other frontmatter key stays, and a frontmatter
+ * left with nothing in it goes.
+ */
+export function skillReviewText(path: string, content: string): string {
+  if (path !== "SKILL.md") return content;
+  const lines = content.replace(/\r\n?/gu, "\n").split("\n");
+  if (lines[0]?.trim() !== "---") return content;
+  const close = lines.findIndex(
+    (line, index) => index > 0 && (line.trim() === "---" || line.trim() === "..."),
+  );
+  if (close < 0) return content;
+  const kept: string[] = [];
+  let skipping = false;
+  for (const line of lines.slice(1, close)) {
+    if (/^(?:name|description)\s*:/u.test(line)) {
+      skipping = true;
+      continue;
+    }
+    // A folded or multi-line value continues on indented (or blank) lines.
+    if (skipping && (line.trim() === "" || /^\s/u.test(line))) continue;
+    skipping = false;
+    kept.push(line);
+  }
+  const body = lines.slice(close + 1);
+  while (body.length > 0 && body[0]!.trim() === "") body.shift();
+  if (kept.every((line) => line.trim() === "")) return body.join("\n");
+  return [lines[0]!, ...kept, lines[close]!, ...body].join("\n");
+}
+
+function valueChange(
+  key: string,
+  label: string,
+  before: string | null,
+  after: string | null,
+): SkillRevisionChange | null {
+  const now = before?.trim() ? before : null;
+  const next = after?.trim() ? after : null;
+  if (now === next) return null;
+  const long = [now, next].some(
+    (text) => text !== null && (text.includes("\n") || text.length > SHORT_VALUE_LIMIT),
+  );
+  return { key, label, format: long ? "text" : "value", before: now, after: next };
+}
+
+/**
+ * The rows of what `after` changes against `before`, in reading order:
+ * Name, Description, then one row per added, removed or changed file.
+ * Unchanged files are left out.
+ */
+export function skillRevisionChanges(
+  before: SkillRevisionContent,
+  after: SkillRevisionContent,
+): SkillRevisionChange[] {
+  const changes: SkillRevisionChange[] = [];
+  const name = valueChange("name", "Name", before.title, after.title);
+  if (name) changes.push(name);
+  const description = valueChange(
+    "description",
+    "Description",
+    before.description,
+    after.description,
+  );
+  if (description) changes.push(description);
+  const was = new Map(before.files.map((file) => [file.path, file.content]));
+  const now = new Map(after.files.map((file) => [file.path, file.content]));
+  const paths = skillFilesInReviewOrder(
+    [...new Set([...was.keys(), ...now.keys()])].map((path) => ({ path })),
+  );
+  for (const { path } of paths) {
+    const old = was.get(path);
+    const next = now.get(path);
+    if (old === next) continue;
+    const shownOld = old === undefined ? null : skillReviewText(path, old);
+    const shownNext = next === undefined ? null : skillReviewText(path, next);
+    // Only the name or description changed in it: their own rows say so.
+    if (shownOld === shownNext) continue;
+    changes.push({
+      key: `file:${path}`,
+      label: path,
+      format: "text",
+      before: shownOld,
+      after: shownNext,
+      file: old === undefined ? "added" : next === undefined ? "removed" : "changed",
+      code: !MARKDOWN_PATH.test(path),
+    });
+  }
+  return changes;
+}

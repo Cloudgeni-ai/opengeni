@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { SkillRecord } from "@opengeni/sdk";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 
 const workspaceId = "00000000-0000-4000-8000-000000000001";
@@ -10,6 +10,8 @@ const revisionId = "00000000-0000-4000-8000-000000000003";
 const baselineRevisionId = "00000000-0000-4000-8000-000000000004";
 
 let skills: SkillRecord[] = [];
+/** Exact revisions a test serves by id; the removal fixture otherwise. */
+let skillRevisions: Record<string, SkillRecord> = {};
 let instructions = true;
 const removal: SkillRecord = {
   id: "00000000-0000-4000-8000-000000000010",
@@ -67,9 +69,10 @@ const context = {
     })),
     listWorkspaceSkills: mock(async () => ({ skills, nextCursor: null })),
     readWorkspaceSkill: async (_workspace: string, _id: string, revision?: string) =>
-      revision === removal.activeRevisionId
+      (revision && skillRevisions[revision]) ||
+      (revision === removal.activeRevisionId
         ? { ...removal, removalOperationId: null, revisionId: removal.activeRevisionId }
-        : removal,
+        : removal),
     approveWorkspaceSkill: approveSkill,
     rejectWorkspaceSkill: mock(async () => ({})),
     listWorkspaceInstructionPolicies: mock(async () => ({
@@ -82,6 +85,10 @@ const context = {
   },
 };
 mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => context }));
+// A Skill's page links to Capabilities through the app's router, which this harness has none of.
+mock.module("@opengeni/react/app/components/in-app-help-link", () => ({
+  InAppHelpLink: (props: { children?: ReactNode }) => <a>{props.children}</a>,
+}));
 // The modal renders through a portal happy-dom doesn't lay out; keep its contract.
 mock.module("@opengeni/react/app/components/ui/destructive-confirm", () => ({
   showUndoToast: () => 0,
@@ -223,6 +230,74 @@ test("a skill removal confirms with its consequences and submits the exact opera
     await act(async () => root.unmount());
     container.remove();
     skills = [];
+    instructions = true;
+  }
+});
+
+test("a skill update shows only what changes, file by file, against the live revision", async () => {
+  instructions = false;
+  const liveRevisionId = "00000000-0000-4000-8000-000000000021";
+  const body = (last: string) =>
+    `# Skill\n\n${Array.from({ length: 11 }, (_, index) => `Rule ${index + 1}.`).join("\n")}\n${last}`;
+  const live: SkillRecord = {
+    ...removal,
+    id: "00000000-0000-4000-8000-000000000020",
+    stableKey: "ui-rules",
+    title: "ui-rules",
+    description: "Old description.",
+    removalOperationId: null,
+    activeRevisionId: liveRevisionId,
+    revisionId: liveRevisionId,
+    files: [
+      {
+        path: "SKILL.md",
+        content: `---\nname: ui-rules\ndescription: Old description.\n---\n\n${body("Rule 12.")}`,
+      },
+      { path: "references/old.md", content: "Gone" },
+    ],
+  };
+  const proposal: SkillRecord = {
+    ...live,
+    status: "proposed",
+    revisionId,
+    pendingRevisionIds: [revisionId],
+    description: "New description.",
+    files: [
+      {
+        path: "SKILL.md",
+        content: `---\nname: ui-rules\ndescription: New description.\n---\n\n${body("Rule 12, reworded.")}`,
+      },
+      { path: "references/new.md", content: "Added" },
+    ],
+  };
+  skills = [proposal];
+  skillRevisions = { [liveRevisionId]: live, [revisionId]: proposal };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<Harness />));
+    await settle();
+    await openFirstRow(container);
+    const text = container.textContent ?? "";
+    expect(text).toContain("What changes");
+    expect(container.querySelector("[data-skill-revision-changes]")).not.toBeNull();
+    expect(text).toContain("Old description.");
+    expect(text).toContain("New description.");
+    expect(text).toContain("Rule 12, reworded.");
+    expect(text).not.toContain("Rule 3.");
+    expect(text).toMatch(/Show \d+ unchanged lines/);
+    // Files are their own groups, not headings inside one long text.
+    expect(text).not.toContain("## SKILL.md");
+    expect(text).toContain("references/new.md");
+    expect(text).toContain("New file");
+    expect(text).toContain("references/old.md");
+    expect(text).toContain("Removed");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    skills = [];
+    skillRevisions = {};
     instructions = true;
   }
 });

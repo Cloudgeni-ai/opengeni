@@ -4821,6 +4821,8 @@ export const englishMessages = {
     "Voice calls are turned off for your connected subscription.",
   "realtime.startFailure.usageLimitReached": "You've reached the usage limit for voice calls.",
   "realtime.startFailure.voiceUnavailable": "Voice calls aren't available right now.",
+  "reviewChanges.showOneUnchangedLine": "Show 1 unchanged line",
+  "reviewChanges.showUnchangedLines": "Show {count} unchanged lines",
   "sandboxFiles.bytes": "bytes).",
   "sandboxFiles.bytesLoadedEditingIsDisabled":
     "bytes loaded). Editing is disabled to avoid corrupting the file.",
@@ -5606,6 +5608,12 @@ export const englishMessages = {
   "skillDiscovery.searchSkills": "Search skills",
   "skillDiscovery.skills": "Skills",
   "skillDiscovery.viewAllSkills": "View all skills",
+  "skillReview.compareUnavailable":
+    "Couldn't load the current version to compare. These are the proposed files.",
+  "skillReview.loadingChanges": "Loading changes…",
+  "skillReview.newFile": "New file",
+  "skillReview.noChanges": "Nothing in its files changes.",
+  "skillReview.removedFile": "Removed",
   "thisComputer.title": "Use this computer",
   "thisComputer.offer": "Let agents work on {machineName}.",
   "thisComputer.offerAction": "Use this computer",

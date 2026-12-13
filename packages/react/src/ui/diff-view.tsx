@@ -22,11 +22,13 @@ import { ErrorMessage, type ErrorDetail } from "./error-message";
 import { Skeleton } from "./skeleton";
 import { apiErrorTechnicalFacts, userErrorTextWithoutReference } from "./api-error";
 import {
+  buildDiffRows,
   diffLines,
   diffStats,
   diffWords,
   type DiffLine,
   type DiffLineKind,
+  type DiffRow,
   type DiffSegment,
 } from "@opengeni/contracts/text-diff";
 
@@ -75,77 +77,8 @@ export function failedLoadParts(failure: Pick<FailedLoad, "detail" | "cause">): 
 
 // The pure diff lives in contracts, so a card that counts changed lines and
 // this view that draws them always agree.
-export { diffLines, diffStats, diffWords };
-export type { DiffLine, DiffLineKind, DiffSegment };
-
-/** A row the views render: a single line, a changed pair, or a run of hidden context. */
-export type DiffRow =
-  | { type: "line"; line: DiffLine; words?: DiffSegment[] | undefined }
-  | { type: "collapsed"; lines: DiffLine[]; id: string };
-
-/**
- * Pairs removed and added lines one to one for word highlights, and hides
- * long runs of unchanged lines, keeping `context` lines around each change.
- */
-export function buildDiffRows(lines: readonly DiffLine[], context = 3): DiffRow[] {
-  const rows: DiffRow[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const line = lines[index]!;
-    if (line.kind === "context") {
-      let end = index;
-      while (end < lines.length && lines[end]!.kind === "context") end += 1;
-      const run = lines.slice(index, end);
-      const atStart = index === 0;
-      const atEnd = end === lines.length;
-      const keepBefore = atStart ? 0 : context;
-      const keepAfter = atEnd ? 0 : context;
-      // With no context asked for, even one unchanged line folds.
-      const least = context === 0 ? 0 : 1;
-      if (Number.isFinite(context) && run.length > keepBefore + keepAfter + least) {
-        for (const each of run.slice(0, keepBefore)) rows.push({ type: "line", line: each });
-        rows.push({
-          type: "collapsed",
-          id: `collapsed-${index}`,
-          lines: run.slice(keepBefore, run.length - keepAfter),
-        });
-        for (const each of run.slice(run.length - keepAfter))
-          rows.push({ type: "line", line: each });
-      } else {
-        for (const each of run) rows.push({ type: "line", line: each });
-      }
-      index = end;
-      continue;
-    }
-    // A changed block: removed lines, then added lines.
-    let end = index;
-    while (end < lines.length && lines[end]!.kind !== "context") end += 1;
-    const block = lines.slice(index, end);
-    const removed = block.filter((each) => each.kind === "removed");
-    const added = block.filter((each) => each.kind === "added");
-    const paired = removed.length === added.length;
-    removed.forEach((each, at) =>
-      rows.push({
-        type: "line",
-        line: each,
-        words: paired
-          ? diffWords(each.text, added[at]!.text).filter((s) => s.kind !== "added")
-          : undefined,
-      }),
-    );
-    added.forEach((each, at) =>
-      rows.push({
-        type: "line",
-        line: each,
-        words: paired
-          ? diffWords(removed[at]!.text, each.text).filter((s) => s.kind !== "removed")
-          : undefined,
-      }),
-    );
-    index = end;
-  }
-  return rows;
-}
+export { buildDiffRows, diffLines, diffStats, diffWords };
+export type { DiffLine, DiffLineKind, DiffRow, DiffSegment };
 
 /* ============================================================================
    Rendering
@@ -201,25 +134,30 @@ function isBlank(text: string) {
   return text.trim() === "";
 }
 
-/** Headings and bullets read as text, not as markdown syntax. */
+/** Bold markers, which read as clutter in a line of a diff. */
+const EMPHASIS = /\*\*/g;
+
+/** Headings, bullets and bold read as text, not as markdown syntax. */
 function renderText(
   text: string,
   format: DiffFormat,
 ): { node: ReactNode; heading: boolean; bullet: boolean } {
   if (format !== "markdown") return { node: text, heading: false, bullet: false };
   const heading = /^(#{1,6})\s+(.*)$/.exec(text);
-  if (heading) return { node: heading[2], heading: true, bullet: false };
+  if (heading) return { node: heading[2]!.replace(EMPHASIS, ""), heading: true, bullet: false };
   const bullet = /^\s*[-*+]\s+(.*)$/.exec(text);
-  if (bullet) return { node: bullet[1], heading: false, bullet: true };
-  return { node: text, heading: false, bullet: false };
+  if (bullet) return { node: bullet[1]!.replace(EMPHASIS, ""), heading: false, bullet: true };
+  return { node: text.replace(EMPHASIS, ""), heading: false, bullet: false };
 }
 
-/** Strip the markdown marker from the first segment so word highlights line up. */
+/** Strip the markdown markers from the segments so word highlights line up. */
 function stripMarker(words: DiffSegment[], format: DiffFormat): DiffSegment[] {
   if (format !== "markdown" || words.length === 0) return words;
   const [first, ...rest] = words;
   const stripped = first!.text.replace(/^(#{1,6}\s+|\s*[-*+]\s+)/, "");
-  return stripped === "" ? rest : [{ ...first!, text: stripped }, ...rest];
+  return [{ ...first!, text: stripped }, ...rest]
+    .map((segment) => ({ ...segment, text: segment.text.replace(EMPHASIS, "") }))
+    .filter((segment) => segment.text !== "");
 }
 
 function Words({ words, kind }: { words: DiffSegment[]; kind: DiffLineKind }) {

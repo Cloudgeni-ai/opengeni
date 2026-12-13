@@ -423,4 +423,42 @@ describe("the standard approval card on React Native", () => {
     await flush();
     expect(mounted.container.querySelector('[data-role="alert"]')).toBeNull();
   });
+
+  test("an update's Details show what changes, not the raw values sent", async () => {
+    const instructions = (last: string) =>
+      [...Array.from({ length: 11 }, (_, index) => `Rule ${index + 1}.`), last].join("\n");
+    mounted = await renderComponent(
+      strip([{ ...item("a"), arguments: { instructions: instructions("Rule 12, reworded.") } }], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [
+            { key: "memory", label: "Memory", format: "value", before: "On", after: "Off" },
+            {
+              key: "instructions",
+              label: "Instructions",
+              format: "text",
+              before: instructions("Rule 12."),
+              after: instructions("Rule 12, reworded."),
+            },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    const all = text();
+    expect(all).toContain("Memory");
+    expect(all).toContain("On → Off");
+    expect(all).toContain("Rule 12, reworded.");
+    expect(all).toContain("+1");
+    expect(all).toContain("−1");
+    // Unchanged lines fold; the raw arguments aren't dumped.
+    expect(all).not.toContain("Rule 3.");
+    expect(all).not.toContain('"instructions"');
+    const fold = buttons().find((entry) => /unchanged line/.test(entry.textContent ?? ""));
+    expect(fold?.textContent).toMatch(/^Show\s9\sunchanged\slines$/u);
+    await act(async () => fold!.click());
+    expect(text()).toContain("Rule 3.");
+  });
 });

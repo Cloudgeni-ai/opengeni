@@ -204,3 +204,82 @@ test("identical refreshed questions retain the preview and an in-flight exact re
   await chooseAndSubmit("save");
   expect(responses.length).toBe(1);
 });
+
+test("an update shows only what changes against the revision it replaces", async () => {
+  const live: SkillRecord = {
+    ...skill,
+    revisionId: "live",
+    activeRevisionId: "live",
+    status: "active",
+    description: "Old description.",
+    files: [
+      {
+        path: "SKILL.md",
+        content: `---\nname: test\ndescription: Old description.\n---\n\n# Skill\n\n${Array.from(
+          { length: 12 },
+          (_, index) => `Rule ${index + 1}.`,
+        ).join("\n")}`,
+      },
+      { path: "references/old.md", content: "Gone" },
+    ],
+  };
+  const proposal: SkillRecord = {
+    ...live,
+    revisionId: "revision",
+    status: "proposed",
+    description: "New description.",
+    pendingRevisionIds: ["revision"],
+    files: [
+      {
+        path: "SKILL.md",
+        content: live.files[0]!.content.replace("Old description.", "New description.").replace(
+          "Rule 12.",
+          "Rule 12, reworded.",
+        ),
+      },
+      { path: "references/new.md", content: "Added" },
+    ],
+  };
+  const update = { ...reference, expectedRevisionId: "live" };
+  const reads: string[] = [];
+  mounted = await renderComponent(
+    createElement(HumanInputForm, {
+      request: { ...request, questions: [{ ...question, skillReview: update }] },
+      loadSkillReview: async (ref) => {
+        reads.push(ref.revisionId);
+        return ref.revisionId === "live" ? live : proposal;
+      },
+      onSubmit: () => {},
+    }),
+  );
+  expect(reads).toEqual(["revision", "live"]);
+  const view = mounted.container;
+  expect(view.querySelector("[data-skill-revision-changes]")).not.toBeNull();
+  // The whole file is never dumped: unchanged rules fold away.
+  expect(view.querySelector("pre")).toBeNull();
+  expect(view.textContent).toContain("Old description.");
+  expect(view.textContent).toContain("New description.");
+  expect(view.textContent).toContain("Rule 12, reworded.");
+  expect(view.textContent).not.toContain("Rule 3.");
+  expect(view.textContent).toMatch(/Show \d+ unchanged lines/);
+  expect(view.textContent).toContain("references/new.md");
+  expect(view.textContent).toContain("New file");
+  expect(view.textContent).toContain("references/old.md");
+  expect(view.textContent).toContain("Removed");
+});
+
+test("an update whose current version can't be read shows its files and says so", async () => {
+  const update = { ...reference, expectedRevisionId: "live" };
+  mounted = await renderComponent(
+    createElement(HumanInputForm, {
+      request: { ...request, questions: [{ ...question, skillReview: update }] },
+      loadSkillReview: async (ref) => {
+        if (ref.revisionId === "live") throw new Error("unavailable");
+        return { ...skill, activeRevisionId: "live" };
+      },
+      onSubmit: () => {},
+    }),
+  );
+  expect(mounted.container.textContent).toContain("Couldn't load the current version to compare");
+  expect(mounted.container.querySelectorAll("pre").length).toBe(2);
+});

@@ -25,6 +25,7 @@ import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructiv
 import { DetailPage, DetailPageBody, DetailPageHeader } from "@opengeni/react/ui/detail-page";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
 import { DiffView } from "@opengeni/react/ui/diff-view";
+import { SkillRevisionChanges } from "@opengeni/react/ui/skill-revision-changes";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { Field, TextArea, TextInput } from "@opengeni/react/ui/field";
@@ -916,7 +917,16 @@ type Loaded =
       requiredFor: string | null;
     }
   | { kind: "instruction"; before: string | null }
-  | { kind: "skill"; record: SkillRecord; before: string };
+  | {
+      kind: "skill";
+      record: SkillRecord;
+      before: string;
+      /**
+       * The live revision, which a proposal is always made against: the
+       * server stops offering it for review once a newer revision exists.
+       */
+      live: SkillRecord | null;
+    };
 
 function skillText(record: SkillRecord): string {
   return [...record.files]
@@ -1025,12 +1035,13 @@ function ReviewDetail({
         proposal.skill.id,
         proposal.skill.pendingRevisionIds[0],
       );
-      const active = proposal.skill.activeRevisionId
+      const live = proposal.skill.activeRevisionId
         ? await client
             .readWorkspaceSkill(workspaceId, proposal.skill.id, proposal.skill.activeRevisionId)
+            .then((value) => (value.revisionId === proposal.skill.activeRevisionId ? value : null))
             .catch(() => null)
         : null;
-      return { kind: "skill", record, before: active ? skillText(active) : "" };
+      return { kind: "skill", record, before: live ? skillText(live) : "", live };
     })()
       .then((value) => {
         if (current) setLoaded(value);
@@ -1455,7 +1466,7 @@ function ProposalBody({
     loaded.beforeTitle !== loaded.record.revision.entry.title
       ? loaded.beforeTitle
       : null;
-  const fresh = !before.trim();
+  const fresh = loaded.kind === "skill" ? !loaded.live : !before.trim();
   // Instructions and Skills are long: their changed lines, with the rest
   // folded, read faster than the whole text with words struck through.
   const lineDiff = loaded.kind !== "knowledge";
@@ -1479,6 +1490,8 @@ function ProposalBody({
       >
         {fresh ? (
           read(after)
+        ) : loaded.kind === "skill" && loaded.live ? (
+          <SkillRevisionChanges proposal={loaded.record} base={loaded.live} />
         ) : lineDiff ? (
           <DiffView
             before={before}

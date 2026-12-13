@@ -153,6 +153,26 @@ describe("DiffView rows", () => {
     );
     expect(html.match(/Added: /g)?.length).toBe(3);
   });
+
+  test("markdown bold reads as text, without its ** markers, in changed and unchanged lines", () => {
+    const html = renderToStaticMarkup(
+      <DiffView
+        before={"- **Keep it short.** One line.\n- **Old rule.** Gone."}
+        after={"- **Keep it short.** One line.\n- **New rule.** Here."}
+        bare
+      />,
+    );
+    expect(html).not.toContain("**");
+    expect(html).toContain("Keep it short.");
+    expect(html).toContain("New");
+  });
+
+  test("code keeps its ** as written", () => {
+    const html = renderToStaticMarkup(
+      <DiffView before="" after={"x = 2 ** 8"} format="code" bare />,
+    );
+    expect(html).toContain("2 ** 8");
+  });
 });
 
 describe("failedLoadParts", () => {

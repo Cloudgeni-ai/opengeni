@@ -1,0 +1,197 @@
+import type { ToolActionReview } from "@opengeni/sdk";
+import { buildDiffRows, diffLines, diffStats, type DiffLine } from "@opengeni/contracts/text-diff";
+import { useOpenGeniText } from "@opengeni/react/messages";
+import { useMemo, useState } from "react";
+import { Pressable, Text, View, type TextStyle } from "react-native";
+import { Icon } from "./icon";
+import { fontStyle, useNativeTimelineTheme } from "./theme";
+
+type ReviewChange = NonNullable<ToolActionReview["changes"]>[number];
+
+/**
+ * What an update changes, as the web card shows it: short values on one row
+ * each, the old value struck through; long text and lists as a line diff
+ * with unchanged lines folded behind "Show N unchanged lines".
+ */
+export function NativeReviewChanges({ changes }: { changes: readonly ReviewChange[] }) {
+  const theme = useNativeTimelineTheme();
+  const t = useOpenGeniText();
+  const c = theme.colors;
+  const small: TextStyle = { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 };
+  const values = changes.filter((change) => change.format === "value");
+  const diffs = changes.filter((change) => change.format !== "value");
+  return (
+    <View style={{ gap: 12 }}>
+      {values.length > 0 ? (
+        <View style={{ borderTopWidth: 1, borderBottomWidth: 1, borderColor: c.border }}>
+          {values.map((change, index) => (
+            <View
+              key={change.key}
+              style={{
+                flexDirection: "row",
+                gap: 12,
+                paddingVertical: 10,
+                borderTopWidth: index === 0 ? 0 : 1,
+                borderColor: c.border,
+              }}
+            >
+              <Text style={{ ...small, color: c["fg-muted"], width: 96 }}>{change.label}</Text>
+              <Text style={{ ...small, color: c.fg, flex: 1, minWidth: 0 }}>
+                {change.before !== null ? (
+                  <>
+                    <Text
+                      accessibilityLabel={`${change.before} ${t("toolActionReview.changesTo")}`}
+                      style={{ color: c["fg-muted"], textDecorationLine: "line-through" }}
+                    >
+                      {change.before}
+                    </Text>
+                    <Text style={{ color: c["fg-muted"] }}>{" → "}</Text>
+                  </>
+                ) : null}
+                <Text style={fontStyle(theme, 500)}>
+                  {change.after ?? t("toolActionReview.none")}
+                </Text>
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {diffs.map((change) => (
+        <NativeDiff key={change.key} change={change} />
+      ))}
+    </View>
+  );
+}
+
+function NativeDiff({ change }: { change: ReviewChange }) {
+  const theme = useNativeTimelineTheme();
+  const t = useOpenGeniText();
+  const c = theme.colors;
+  const small: TextStyle = { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 };
+  // Blank lines only space out prose; as diff rows they'd be empty "+" rows.
+  const lines = useMemo(
+    () =>
+      diffLines(change.before ?? "", change.after ?? "").filter((line) => line.text.trim() !== ""),
+    [change.before, change.after],
+  );
+  // A list's unchanged items stay folded; text keeps lines around each change.
+  const rows = useMemo(
+    () => buildDiffRows(lines, change.format === "list" ? 0 : 2),
+    [lines, change.format],
+  );
+  const stats = diffStats(lines);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const line = (each: DiffLine, key: string) => (
+    <View
+      key={key}
+      style={{
+        flexDirection: "row",
+        gap: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 2,
+        borderLeftWidth: 2,
+        borderColor:
+          each.kind === "added"
+            ? c["status-idle"]
+            : each.kind === "removed"
+              ? c.danger
+              : "transparent",
+        backgroundColor:
+          each.kind === "added"
+            ? c["diff-add-bg"]
+            : each.kind === "removed"
+              ? c["diff-del-bg"]
+              : "transparent",
+      }}
+    >
+      <Text
+        accessibilityElementsHidden
+        importantForAccessibility="no"
+        style={{
+          ...small,
+          width: 10,
+          color: each.kind === "added" ? c["status-idle"] : c.danger,
+        }}
+      >
+        {each.kind === "added" ? "+" : each.kind === "removed" ? "−" : ""}
+      </Text>
+      <Text
+        selectable
+        style={{
+          ...small,
+          flex: 1,
+          minWidth: 0,
+          color: each.kind === "context" ? c["fg-muted"] : c.fg,
+        }}
+      >
+        {each.text}
+      </Text>
+    </View>
+  );
+  return (
+    <View
+      style={{
+        borderWidth: 1,
+        borderColor: c.border,
+        borderRadius: theme.radius.md,
+        overflow: "hidden",
+      }}
+    >
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "baseline",
+          flexWrap: "wrap",
+          gap: 8,
+          paddingHorizontal: 10,
+          paddingVertical: 8,
+          borderBottomWidth: 1,
+          borderColor: c.border,
+        }}
+      >
+        <Text style={{ ...small, ...fontStyle(theme, 500), color: c.fg, flexShrink: 1 }}>
+          {change.label}
+        </Text>
+        {stats.added > 0 ? (
+          <Text style={{ ...small, fontSize: theme.size.xs, color: c["status-idle"] }}>
+            +{stats.added}
+          </Text>
+        ) : null}
+        {stats.removed > 0 ? (
+          <Text style={{ ...small, fontSize: theme.size.xs, color: c.danger }}>
+            −{stats.removed}
+          </Text>
+        ) : null}
+      </View>
+      <View style={{ paddingVertical: 6, gap: 1 }}>
+        {rows.map((row, index) =>
+          row.type === "line" ? (
+            line(row.line, `line-${index}`)
+          ) : expanded.has(row.id) ? (
+            row.lines.map((each, at) => line(each, `${row.id}-${at}`))
+          ) : (
+            <Pressable
+              key={row.id}
+              accessibilityRole="button"
+              onPress={() => setExpanded((current) => new Set(current).add(row.id))}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                minHeight: 32,
+                paddingHorizontal: 10,
+              }}
+            >
+              <Icon name="chevrons-up-down" size={14} color={c["fg-muted"]} />
+              <Text style={{ ...small, color: c["fg-muted"] }}>
+                {row.lines.length === 1
+                  ? t("reviewChanges.showOneUnchangedLine")
+                  : t("reviewChanges.showUnchangedLines", { count: row.lines.length })}
+              </Text>
+            </Pressable>
+          ),
+        )}
+      </View>
+    </View>
+  );
+}

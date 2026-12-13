@@ -156,3 +156,72 @@ export function diffStats(lines: readonly DiffLine[]): { added: number; removed:
   }
   return { added, removed };
 }
+
+/** A row the views render: a single line, a changed pair, or a run of hidden context. */
+export type DiffRow =
+  | { type: "line"; line: DiffLine; words?: DiffSegment[] | undefined }
+  | { type: "collapsed"; lines: DiffLine[]; id: string };
+
+/**
+ * Pairs removed and added lines one to one for word highlights, and hides
+ * long runs of unchanged lines, keeping `context` lines around each change.
+ */
+export function buildDiffRows(lines: readonly DiffLine[], context = 3): DiffRow[] {
+  const rows: DiffRow[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index]!;
+    if (line.kind === "context") {
+      let end = index;
+      while (end < lines.length && lines[end]!.kind === "context") end += 1;
+      const run = lines.slice(index, end);
+      const atStart = index === 0;
+      const atEnd = end === lines.length;
+      const keepBefore = atStart ? 0 : context;
+      const keepAfter = atEnd ? 0 : context;
+      // With no context asked for, even one unchanged line folds.
+      const least = context === 0 ? 0 : 1;
+      if (Number.isFinite(context) && run.length > keepBefore + keepAfter + least) {
+        for (const each of run.slice(0, keepBefore)) rows.push({ type: "line", line: each });
+        rows.push({
+          type: "collapsed",
+          id: `collapsed-${index}`,
+          lines: run.slice(keepBefore, run.length - keepAfter),
+        });
+        for (const each of run.slice(run.length - keepAfter))
+          rows.push({ type: "line", line: each });
+      } else {
+        for (const each of run) rows.push({ type: "line", line: each });
+      }
+      index = end;
+      continue;
+    }
+    // A changed block: removed lines, then added lines.
+    let end = index;
+    while (end < lines.length && lines[end]!.kind !== "context") end += 1;
+    const block = lines.slice(index, end);
+    const removed = block.filter((each) => each.kind === "removed");
+    const added = block.filter((each) => each.kind === "added");
+    const paired = removed.length === added.length;
+    removed.forEach((each, at) =>
+      rows.push({
+        type: "line",
+        line: each,
+        words: paired
+          ? diffWords(each.text, added[at]!.text).filter((s) => s.kind !== "added")
+          : undefined,
+      }),
+    );
+    added.forEach((each, at) =>
+      rows.push({
+        type: "line",
+        line: each,
+        words: paired
+          ? diffWords(removed[at]!.text, each.text).filter((s) => s.kind !== "removed")
+          : undefined,
+      }),
+    );
+    index = end;
+  }
+  return rows;
+}

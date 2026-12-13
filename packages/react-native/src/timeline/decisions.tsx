@@ -71,6 +71,7 @@ import {
   DecisionMeta,
 } from "./decision-card";
 import { Icon, type NativeIconName } from "./icon";
+import { NativeReviewChanges } from "./review-changes";
 import type { NativeMarkdownRenderer } from "./message-timeline";
 import { withAlpha } from "./primitives";
 import { SecretQuestionField } from "./secret-field";
@@ -1571,6 +1572,7 @@ export function ApprovalStrip({
     ? loaded.availableActions.includes("approve")
     : fallback.availableActions.includes("approve") || approval.arguments === undefined || loading;
   const showDetails = details[approval.id] === true;
+  const changes = review.changes ?? [];
   const payload = showDetails ? approvalArgumentsText(approval) : "";
   const approveLabel = loaded ? review.approveLabel : (answer?.approve ?? messages.approve);
   const rejectLabel = answer?.reject ?? messages.reject;
@@ -1883,7 +1885,10 @@ export function ApprovalStrip({
                 : t("toolActionReview.theDetailsOfThisOlder")}
             </Text>
           ) : null}
-          {showDetails ? (
+          {/* An update's details lead with what it changes, as on the web;
+              the values sent show too when some aren't part of that. */}
+          {showDetails && changes.length > 0 ? <NativeReviewChanges changes={changes} /> : null}
+          {showDetails && (changes.length === 0 || (review.otherFields ?? []).length > 0) ? (
             <View
               style={{
                 padding: 12,
