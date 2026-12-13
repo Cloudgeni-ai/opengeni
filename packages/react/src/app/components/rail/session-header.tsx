@@ -174,6 +174,30 @@ export const CALM_HEADER_PINNED_PARTS: ReadonlySet<SessionHeaderPart> = new Set(
   "model",
 ]);
 
+/** Narrower than 13rem: the complement of Tailwind's `max-[13rem]:` (a 320px phone at 200% zoom). */
+const TINY_VIEWPORT_QUERY = "not all and (min-width: 13rem)";
+
+/**
+ * Whether the viewport is narrower than 13rem, tracked as it resizes. A menu
+ * item that only belongs there is mounted rather than hidden with CSS, so it
+ * can't catch the menu's type-ahead at other widths.
+ */
+function useTinyViewport(enabled: boolean): boolean {
+  const [tiny, setTiny] = useState(false);
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      setTiny(false);
+      return;
+    }
+    const query = window.matchMedia(TINY_VIEWPORT_QUERY);
+    const apply = () => setTiny(query.matches);
+    apply();
+    query.addEventListener("change", apply);
+    return () => query.removeEventListener("change", apply);
+  }, [enabled]);
+  return tiny;
+}
+
 export function SessionHeader({
   session,
   ancestors,
@@ -446,6 +470,7 @@ export function SessionHeader({
   // there the panel button moves into "…", so "…" (with the way back) stays
   // on screen. The account control can't go into a menu, so it stays.
   const panelYieldsWhenTiny = calm && isSubscriptionRail;
+  const panelInMenuWhenTiny = useTinyViewport(panelYieldsWhenTiny);
   // "Rename" from the ⌘K menu or the desktop menu bar edits this title.
   const startRenaming = rename.startEditing;
   useEffect(() => {
@@ -922,9 +947,8 @@ export function SessionHeader({
                 error={lineageError}
               />
             ) : null}
-            {onToggleInspector && (inMenu("panel") || panelYieldsWhenTiny) ? (
+            {onToggleInspector && (inMenu("panel") || panelInMenuWhenTiny) ? (
               <DropdownMenuItem
-                className={inMenu("panel") ? undefined : "hidden max-[13rem]:flex"}
                 aria-keyshortcuts={panelKeys?.ariaKeys}
                 onSelect={() => {
                   afterMenuClose.current = onToggleInspector;

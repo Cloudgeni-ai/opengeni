@@ -10579,11 +10579,6 @@
       opacity: 100%;
     }
   }
-:where(.og-root).max-\[13rem\]\:flex,:where(.og-root) .max-\[13rem\]\:flex {
-    @media (width < 13rem) {
-      display: flex;
-    }
-  }
 :where(.og-root).max-\[13rem\]\:hidden,:where(.og-root) .max-\[13rem\]\:hidden {
     @media (width < 13rem) {
       display: none;

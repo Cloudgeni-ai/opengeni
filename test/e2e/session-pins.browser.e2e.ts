@@ -4434,8 +4434,15 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         // The first item in the menu.
         const first = page.getByRole("menu").getByRole("menuitem").first();
         expect(await first.getAttribute("aria-label")).toBe(label);
+        // Below 13rem the panel button's item is in "…"; wider, the item
+        // isn't mounted at all, so it can't catch the menu's type-ahead.
+        const workspaceItem = page.getByRole("menuitem", { name: /^Open workspace/ });
         if (shape.agent === "subscription" && shape.width < 208) {
-          await page.getByRole("menuitem", { name: /^Open workspace/ }).waitFor();
+          await workspaceItem.waitFor();
+        } else {
+          expect(
+            await page.locator('[role="menuitem"]', { hasText: "Open workspace" }).count(),
+          ).toBe(0);
         }
         await item.tap();
         await page.waitForURL(`**/sessions/${parent.id}`);
