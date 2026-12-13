@@ -74,6 +74,16 @@ test("at-max autoscaler alerts only while load is at or above its scaling target
   );
   const rule = group.rules.find((candidate: any) => candidate.alert === "OpenGeniHpaAtMaxReplicas");
   expect(rule).toBeDefined();
+  // The application and observability charts render separately. The synthetic
+  // series below must also make it through the bundled exporter's allowlist.
+  const values = Bun.YAML.parse(
+    await Bun.file(resolve(import.meta.dir, "../../../observability/values.yaml")).text(),
+  ) as any;
+  const allowlist = values["kube-prometheus-stack"]["kube-state-metrics"].metricAllowlist;
+  const inputs = new Set((rule.expr as string).match(/\bkube_[a-z_]+/g));
+  expect(inputs.size).toBeGreaterThan(0);
+  for (const metric of inputs) expect(allowlist).toContain(metric);
+
   const control = "fixture-opengeni-worker-control";
   const turns = "fixture-opengeni-worker-turns";
   const cpu = (status: string) => ({ name: "cpu", type: "utilization", target: 70, status });
@@ -139,6 +149,15 @@ test("at-max autoscaler alerts only while load is at or above its scaling target
     noAlert("replica ceiling and excess load from different exporters do not combine", [
       ...hpaSeries({ hpa: control, exporter: "a", current: "4+0x40", metrics: [cpu("5+0x40")] }),
       ...hpaSeries({ hpa: control, exporter: "b", current: "3+0x40", metrics: [cpu("90+0x40")] }),
+    ]),
+    noAlert("the higher reading does not use another exporter's lower target", [
+      ...hpaSeries({ hpa: control, exporter: "a", current: "4+0x40", metrics: [cpu("60+0x40")] }),
+      ...hpaSeries({
+        hpa: control,
+        exporter: "b",
+        current: "4+0x40",
+        metrics: [{ ...cpu("40+0x40"), target: 50 }],
+      }),
     ]),
     firing("each container uses its own target", turns, [
       ...hpaSeries({
