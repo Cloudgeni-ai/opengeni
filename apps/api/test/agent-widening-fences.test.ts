@@ -513,6 +513,51 @@ describe("parentless tool policy: agents narrow, humans may widen (real PostgreS
     ]);
   });
 
+  test("an agent attempt cannot change or turn on its own chat's agent setup", async () => {
+    if (!available) return;
+    const grant = await fixture();
+    const choice = { when: { kind: "manual" }, tools: ["linear.app"] };
+    const root = await createSession(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      initialMessage: "set up an agent",
+      resources: [],
+      tools: [],
+      metadata: { agentSetup: { v: 1, templateKey: "triage", choice } },
+      model: settings().openaiModel,
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      createdBy: { kind: "subject", subjectId: grant.subjectId, label: "Test owner" },
+      createdByContext: {},
+    });
+    const attempt = await liveAttempt(grant, root.id);
+    const app = createApp({
+      settings: settings(),
+      db: client.db,
+      bus: new MemoryEventBus(),
+      workflowClient: {} as SessionWorkflowClient,
+    });
+    const path = `/v1/workspaces/${grant.workspaceId}/sessions/${root.id}/agent-setup`;
+    const send = (authorization: string, method: string, suffix = "", body?: unknown) =>
+      app.request(`${path}${suffix}`, {
+        method,
+        headers: { authorization, "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    const agent = await agentBearer(grant, attempt, []);
+    const opened = { ...choice, tools: ["linear.app", "github.com"] };
+    expect((await send(agent, "PUT", "", { expectedRevision: 0, choice: opened })).status).toBe(
+      403,
+    );
+    expect((await send(agent, "POST", "/activate", { expectedRevision: 0 })).status).toBe(403);
+    // The person who started it can.
+    const human = await humanBearer(grant);
+    const saved = await send(human, "PUT", "", { expectedRevision: 0, choice: opened });
+    expect(saved.status).toBe(200);
+    expect((await saved.json()).setup.revision).toBe(1);
+  });
+
   test("PUT /tool-policy grants an existing session new permissions only within the caller's own", async () => {
     if (!available) return;
     const grant = await fixture();
