@@ -4037,7 +4037,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     await context.close();
   }, 90_000);
 
-  test("a subscription agent chat keeps every header control tappable at 320px", async () => {
+  test("a subscription agent chat keeps every header control tappable from 320 to 390px", async () => {
     const context = await configuredContext(browser, {
       viewport: { width: 320, height: 740 },
       hasTouch: true,
@@ -4083,7 +4083,8 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     const account = header.locator("[data-session-header-account] button");
     await account.waitFor();
     const expectWholeTargets = async (agentControl: ReturnType<Page["getByRole"]>) => {
-      for (const width of [320, 375]) {
+      // 390 is the production workbench acceptance's phone.
+      for (const width of [320, 375, 390]) {
         await page.setViewportSize({ width, height: 740 });
         await expectNoPageOverflow(page);
         for (const control of [
@@ -4093,20 +4094,18 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
           header.getByRole("button", { name: /^(Open|Hide) workspace$/ }),
           header.getByRole("button", { name: "More session actions" }),
         ]) {
-          // Its whole 44px target is its own: nothing beside it covers any side.
-          const box = await control.boundingBox();
-          expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
-          await expectTouchTarget(control as ReturnType<Page["getByRole"]>);
-          const own = await control.evaluate((element) => {
-            const rect = element.getBoundingClientRect();
-            const y = rect.top + rect.height / 2;
-            return [rect.left + 2, rect.left + rect.width / 2, rect.right - 2].every((x) => {
-              const hit = document.elementFromPoint(x, y);
-              return hit !== null && element.contains(hit);
-            });
-          });
-          expect(own).toBe(true);
+          await expectWholeTapBox(control);
         }
+        // The production workbench acceptance's own probe finds nothing small.
+        // At 320 the title gives way first and is the one thing narrower
+        // than 44px (every control beside it is checked above); nothing else
+        // on the page may be.
+        const undersized = await page.evaluate(findUndersizedTouchTargets);
+        expect(
+          width >= 375
+            ? undersized
+            : undersized.filter((entry) => !entry.label?.startsWith("Subscription agent chat")),
+        ).toEqual([]);
       }
     };
     await expectWholeTargets(header.getByRole("link", { name: "Open Release manager" }));
@@ -4120,6 +4119,111 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     const unavailable = header.locator("[data-session-agent-unavailable]");
     await unavailable.waitFor();
     await expectWholeTargets(unavailable as unknown as ReturnType<Page["getByRole"]>);
+    expect(browserPageErrors.get(context)).toEqual([]);
+    await context.close();
+  }, 90_000);
+
+  test("a child chat from a Site keeps its header controls tappable under the breadcrumb", async () => {
+    const context = await configuredContext(browser, {
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      extraHTTPHeaders: ownerHeaders,
+    });
+    const page = await context.newPage();
+    await page.goto(webBaseUrl);
+    const workspaceId = await workspaceFromPage(page, null);
+    const header = page.locator("header", {
+      has: page.getByRole("button", { name: "More session actions" }),
+    });
+    const crumb = header.getByRole("navigation", { name: "Session ancestry" });
+    // The breadcrumb line sits above the title row, and the row's 44px
+    // controls reach up into it. A tap on the breadcrumb's words (its links
+    // and its menu button) is theirs; everything else in a control's box is
+    // the control's: under the line's empty space (a short parent name) and
+    // beside its words (a long parent name that runs over the controls). The
+    // breadcrumb keeps its length.
+    // The boxes also end 2.5px below the header (it keeps the height of a
+    // chat without a breadcrumb), and the conversation takes those 2.5px.
+    for (const shape of [
+      { parent: "Site parent", title: "Site child" },
+      { parent: `Site parent ${"with a long name ".repeat(4)}`.trim(), title: "Site child" },
+    ]) {
+      const parent = await createSessionThroughApi(page, apiBaseUrl, workspaceId, shape.parent);
+      const child = await createTitledSession(dbClient.db, {
+        accountId: parent.accountId,
+        workspaceId,
+        parentSessionId: parent.id,
+        initialMessage: shape.title,
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+        createdBy: { kind: "subject", subjectId: "sessionpin-owner" },
+      });
+      // Only the header's Site link matters here, not a real Site's runtime.
+      const origin = {
+        _opengeniSiteOrigin: { siteId: crypto.randomUUID(), title: "Launch tracker" },
+      };
+      await shared.admin`
+        update sessions set metadata = metadata || ${shared.admin.json(origin)} where id = ${child.id}`;
+      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/sessions/${child.id}`);
+      // The resolved parent link, not the placeholder shown while ancestry loads.
+      const back = crumb.getByRole("link", { name: `Back to ${shape.parent}`, exact: true });
+      await back.waitFor();
+      const site = header.getByRole("link", { name: /^Created through Launch tracker/ });
+      await site.waitFor();
+      const visibility = header.locator("[data-session-visibility]");
+      const reach = await page.evaluate(
+        ([backLink, first]) => ({
+          back: backLink!.getBoundingClientRect().right,
+          controlsLeft: first!.getBoundingClientRect().left,
+        }),
+        [await back.elementHandle(), await visibility.elementHandle()],
+      );
+      // Each shape puts the breadcrumb where it says.
+      if (shape.parent === "Site parent") {
+        expect(reach.back).toBeLessThan(reach.controlsLeft);
+      } else {
+        expect(reach.back).toBeGreaterThan(reach.controlsLeft);
+      }
+      const crumbLine = await crumb.elementHandle();
+      for (const control of [site, visibility]) {
+        await expectWholeTapBox(control, { below: 18, crumb: crumbLine });
+      }
+      const backMisses = await back.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return [0.1, 0.5, 0.9].flatMap((across) =>
+          [-3, 0, 3].flatMap((down) => {
+            const x = box.left + box.width * across;
+            const y = box.top + box.height / 2 + down;
+            const hit = document.elementFromPoint(x, y);
+            return hit !== null && element.contains(hit) ? [] : [[across, down]];
+          }),
+        );
+      });
+      expect(backMisses).toEqual([]);
+      // Only the breadcrumb's own link is small: a 16px line can't hold a
+      // 44px box without covering the title row's controls.
+      const isBack = (entry: { label?: string | null }) =>
+        entry.label?.startsWith("Back to Site parent") ?? false;
+      // The composer's model pill grows to its 44px box for a moment after
+      // it appears, so the probe retries like the other phone probes here.
+      await waitFor(
+        async () => {
+          const undersized = await page.evaluate(findUndersizedTouchTargets);
+          const others = undersized.filter((entry) => !isBack(entry));
+          const backs = undersized.filter(isBack);
+          if (others.length > 0 || backs.length !== 1) {
+            throw new Error(`undersized touch targets: ${JSON.stringify(undersized)}`);
+          }
+          return true;
+        },
+        { timeoutMs: 5_000 },
+      );
+    }
     expect(browserPageErrors.get(context)).toEqual([]);
     await context.close();
   }, 90_000);
@@ -5142,6 +5246,63 @@ async function expectTouchTarget(locator: ReturnType<Page["getByRole"]>): Promis
       return true;
     },
     { timeoutMs: 3_000 },
+  );
+}
+
+// A phone control whose own box is 44px each way (what the production
+// workbench acceptance measures) takes a tap across that box: at its centre,
+// 1px inside each edge and 4px inside each corner, so neither a neighbour
+// (the breadcrumb above a child chat's title, say) nor rounding eats part of
+// it. A button's usual small corner radius passes; a round 44px box, which
+// a browser hit-tests as a circle, does not.
+// `below` is how far under the centre the box must still take a tap.
+// `crumb` is a breadcrumb line drawn over part of the box: a tap on its
+// words (a link or button in it) is theirs; anything else is the control's.
+async function expectWholeTapBox(
+  locator: ReturnType<Page["locator"]>,
+  { below = 21, crumb = null }: { below?: number; crumb?: Awaited<ReturnType<Page["$"]>> } = {},
+): Promise<void> {
+  let last = "not measured";
+  await waitFor(
+    async () => {
+      const result = await locator.evaluate(
+        (element, { reachBelow, line }) => {
+          const box = element.getBoundingClientRect();
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          const points = [
+            [0, 0],
+            [-21, 0],
+            [21, 0],
+            [0, -21],
+            [0, reachBelow],
+            [-18, -18],
+            [18, -18],
+            [-18, Math.min(18, reachBelow)],
+            [18, Math.min(18, reachBelow)],
+            // Under a breadcrumb, the strip it overlaps, every 3px across.
+            ...(line
+              ? Array.from({ length: 15 }, (_, step) => -21 + step * 3).flatMap((dx) => [
+                  [dx, -21],
+                  [dx, -17],
+                ])
+              : []),
+          ];
+          const misses = points.filter(([dx, dy]) => {
+            const hit = document.elementFromPoint(x + dx!, y + dy!);
+            if (hit !== null && element.contains(hit)) return false;
+            const word = hit?.closest("a, button");
+            return !(line && word && line.contains(word));
+          });
+          return { width: box.width, height: box.height, misses };
+        },
+        { reachBelow: below, line: crumb },
+        { timeout: 1_000 },
+      );
+      last = JSON.stringify(result);
+      return result.width >= 44 && result.height >= 44 && result.misses.length === 0;
+    },
+    { timeoutMs: 3_000, describe: () => `Whole tap box of ${String(locator)}: ${last}` },
   );
 }
 

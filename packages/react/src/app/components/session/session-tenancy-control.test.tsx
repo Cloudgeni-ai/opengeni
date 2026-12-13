@@ -289,10 +289,10 @@ describe("SessionTenancyControl", () => {
       "Who can see it: Workspace. Manage session access",
     );
     expect(trigger!.getAttribute("title")).toBe("Workspace");
-    // Small to the eye (no border or fill), 44px tall to a finger.
+    // Small to the eye (no border or fill); on touch its own box is 44px each way.
     expect(face!.className).toContain("h-6");
     expect(face!.className).not.toContain("border");
-    expect(face!.className).toContain("pointer-coarse:after:-inset-y-2.5");
+    expect(face!.className).toContain("pointer-coarse:min-h-11");
     expect(face!.className).toContain("pointer-coarse:min-w-11");
 
     await act(async () => root.unmount());
