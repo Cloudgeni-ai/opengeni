@@ -658,6 +658,19 @@ describe("compute alerts", () => {
     ]);
   }, 180_000);
 
+  test("wake warning counts attempts, not chats still waiting", async () => {
+    const rule = alerts(await render(enabled)).get("OpenGeniComputeHostRefusingWakes")!;
+    const copy = expandAlertAnnotations(rule.annotations!, {
+      labels: { host_name: "h1" },
+      value: 12,
+    });
+    expect(copy.headline).toBe("Compute host h1 refused wake attempts");
+    expect(copy.value).toBe("12 refused attempts (30 min)");
+    expect(copy.user_impact).toContain("includes retries");
+    expect(copy.next_step).toContain("later successful wake");
+    expect(copy.runbook_url).toEndWith("#checking-wake-refusals");
+  }, 60_000);
+
   // The alerts the November 2026 memory-exhaustion incident needed: agents
   // stuck under memory pressure, stopped by their watchdog and registering
   // again, hosts refusing wakes as full, and a fleet at its maximum size.
@@ -784,6 +797,20 @@ describe("compute alerts", () => {
         alert: "OpenGeniComputeHostRefusingWakes",
         at: "22m",
         fires: [],
+      },
+      {
+        // Two bursts at 15m and 22m. The host can have recovered for eight
+        // minutes by the time the warning fires; it measures past pressure.
+        name: "repeated refusals can fire after retries stop",
+        series: [
+          {
+            series: `compute_control_host_refusals_total{${own},pod="a",host_name="h1",kind="wake"}`,
+            values: "0x29 6x13 12x36",
+          },
+        ],
+        alert: "OpenGeniComputeHostRefusingWakes",
+        at: "30m",
+        fires: [{ labels: { host_name: "h1" }, value: 12 }],
       },
       {
         name: "another release's host refusing wakes",
