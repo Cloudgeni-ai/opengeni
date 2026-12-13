@@ -44,9 +44,12 @@ function Runs({ workspaceId }: { workspaceId: string }) {
   );
 
   const runsRef = useRef<Session[] | null>(null);
-  const show = useCallback((next: Session[], nextCursor: string | null) => {
+  // Unpinned runs read so far: what a refresh reads again. Pins come on top.
+  const readRef = useRef(0);
+  const show = useCallback((next: Session[], nextCursor: string | null, read: number) => {
     runsRef.current = next;
     cursorRef.current = nextCursor;
+    readRef.current = read;
     setRuns(next);
     setCursor(nextCursor);
   }, []);
@@ -62,43 +65,47 @@ function Runs({ workspaceId }: { workspaceId: string }) {
     [client, workspaceId],
   );
 
-  /** The next runs, or the first ones before anything was read. */
-  const showMore = useCallback(
+  /** The next runs, or the first ones before anything was read. Run serially. */
+  const readNext = useCallback(async () => {
+    const after = cursorRef.current;
+    if (!id || after === null) return;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const page = await list(runsQuery(id, after));
+      if (gone.current) return;
+      show(
+        withRunsPage(after ? (runsRef.current ?? []) : [], page, id),
+        page.nextCursor,
+        (after ? readRef.current : 0) + page.sessions.length,
+      );
+    } catch {
+      if (!gone.current) setFailed(true);
+    } finally {
+      if (!gone.current) setLoading(false);
+    }
+  }, [id, list, show]);
+  const showMore = useCallback(() => serially(readNext), [readNext, serially]);
+  // Each time the page comes to the front, as the automation pages do, it
+  // reads again as many runs as it has read: new runs join, gone ones leave,
+  // and Show more continues after the last one read. Before anything was
+  // read, it makes the first read.
+  const refresh = useCallback(
     () =>
       serially(async () => {
-        const after = cursorRef.current;
-        if (!id || after === null) return;
-        setLoading(true);
-        setFailed(false);
+        if (!id) return;
+        if (cursorRef.current === undefined) return readNext();
         try {
-          const page = await list(runsQuery(id, after));
+          const read = await readRunsWindow(list, id, readRef.current);
           if (gone.current) return;
-          show(withRunsPage(after ? (runsRef.current ?? []) : [], page, id), page.nextCursor);
+          show(withRunsPage([], read, id), read.nextCursor, read.sessions.length);
+          setFailed(false);
         } catch {
-          if (!gone.current) setFailed(true);
-        } finally {
-          if (!gone.current) setLoading(false);
+          // The runs listed stay; the next visit or pull reads again.
         }
       }),
-    [id, list, serially, show],
+    [id, list, readNext, serially, show],
   );
-  // Each time the page comes to the front, as the automation pages do, it
-  // reads again as many runs as it shows: new runs join, gone ones leave, and
-  // Show more continues after the last one read.
-  const refresh = useCallback(() => {
-    if (cursorRef.current === undefined) return showMore();
-    return serially(async () => {
-      if (!id) return;
-      try {
-        const read = await readRunsWindow(list, id, runsRef.current?.length ?? 0);
-        if (gone.current) return;
-        show(withRunsPage([], read, id), read.nextCursor);
-        setFailed(false);
-      } catch {
-        // The runs listed stay; the next visit or pull reads again.
-      }
-    });
-  }, [id, list, serially, show, showMore]);
   useFocusEffect(
     useCallback(() => {
       void refresh();
