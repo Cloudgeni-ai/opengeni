@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, Text } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
-import { readRunsWindow, runsQuery, withRunsPage } from "@/automation-runs";
+import { readMoreRuns, readRunsWindow, runsQuery, withRunsPage } from "@/automation-runs";
 import { WorkspaceGate } from "@/meetings";
 import { ShowMoreRow } from "@/show-more-row";
 import { AppThemeProvider } from "@/theme";
@@ -72,13 +72,23 @@ function Runs({ workspaceId }: { workspaceId: string }) {
     setLoading(true);
     setFailed(false);
     try {
-      const page = await list(runsQuery(id, after));
+      if (!after) {
+        const page = await list(runsQuery(id, undefined));
+        if (gone.current) return;
+        show(withRunsPage([], page, id), page.nextCursor, page.sessions.length);
+        return;
+      }
+      const more = await readMoreRuns(list, id, after, readRef.current);
       if (gone.current) return;
-      show(
-        withRunsPage(after ? (runsRef.current ?? []) : [], page, id),
-        page.nextCursor,
-        (after ? readRef.current : 0) + page.sessions.length,
-      );
+      if (more.kind === "window") {
+        show(withRunsPage([], more.window, id), more.window.nextCursor, more.read);
+      } else if (more.kind === "page") {
+        show(withRunsPage(runsRef.current ?? [], more.page, id), more.page.nextCursor, more.read);
+      } else {
+        // The end couldn't be checked: Retry reads it again.
+        show(withRunsPage(runsRef.current ?? [], more.page, id), after, more.read);
+        setFailed(true);
+      }
     } catch {
       if (!gone.current) setFailed(true);
     } finally {

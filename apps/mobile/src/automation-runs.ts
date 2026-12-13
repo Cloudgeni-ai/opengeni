@@ -76,3 +76,33 @@ export async function readRunsWindow(
   } while (nextCursor && sessions.length < wanted && page.sessions.length > 0);
   return { sessions, pinned, nextCursor };
 }
+
+/**
+ * Show more from `after`, with `read` unpinned runs read so far. Runs are
+ * ordered by activity, so a run not yet listed that gets new activity moves
+ * above the cursor, and a continuation that reaches the end never meets it.
+ * So when one ends, the newest runs are read again, as many as were read,
+ * which brings that run in and leaves Show more for any older one it pushed
+ * out. If that reread fails, `recheckFailed`: the page applies, its cursor
+ * stays, and Retry reads the end again.
+ */
+export async function readMoreRuns(
+  list: (options: SessionListPageOptions) => Promise<RunsRead>,
+  taskId: string,
+  after: string,
+  read: number,
+): Promise<
+  | { kind: "page"; page: RunsRead; read: number }
+  | { kind: "window"; window: RunsRead & { pinned: readonly Session[] }; read: number }
+  | { kind: "recheckFailed"; page: RunsRead; read: number }
+> {
+  const page = await list(runsQuery(taskId, after));
+  const total = read + page.sessions.length;
+  if (page.nextCursor !== null) return { kind: "page", page, read: total };
+  try {
+    const window = await readRunsWindow(list, taskId, total);
+    return { kind: "window", window, read: window.sessions.length };
+  } catch {
+    return { kind: "recheckFailed", page, read: total };
+  }
+}

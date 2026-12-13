@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import type { ChatSession as Session } from "@opengeni/sdk";
-import { RUNS_STEP, readRunsWindow, runsQuery, withRunsPage } from "./automation-runs";
+import {
+  RUNS_STEP,
+  readMoreRuns,
+  readRunsWindow,
+  runsQuery,
+  withRunsPage,
+} from "./automation-runs";
 
 const run = (id: string, updatedAt: string, task = "nightly", patch: Partial<Session> = {}) =>
   ({
@@ -84,4 +90,36 @@ test("a refresh rereads every run the page shows, past one 500-run page, then co
     40,
   );
   expect([short.sessions.length, short.nextCursor]).toEqual([3, null]);
+});
+
+test("a run that moved above the cursor is reached when Show more ends the history", async () => {
+  // Runs by activity; the cursor is the last run read.
+  let order = Array.from({ length: 30 }, (_, index) => `r${index + 1}`);
+  let fail = false;
+  const list = async (options: Record<string, unknown>) => {
+    if (fail && !options.cursor) throw new Error("offline");
+    const from = options.cursor ? order.indexOf(options.cursor as string) + 1 : 0;
+    const ids = order.slice(from, from + (options.limit as number));
+    const end = from + ids.length;
+    return {
+      sessions: ids.map((id) => run(id, "2026-12-10T00:00:00Z")),
+      nextCursor: end < order.length ? ids.at(-1)! : null,
+    };
+  };
+  // The first page read r1..r25; then r28, never listed, gets new activity.
+  order = ["r28", ...order.filter((id) => id !== "r28")];
+  const more = await readMoreRuns(list, "nightly", "r25", 25);
+  // The continuation ends without r28, so the newest 29 are read again:
+  // r28 is among them and r30 is left for Show more.
+  expect(more.kind).toBe("window");
+  if (more.kind !== "window") return;
+  expect(more.window.sessions.map((session) => session.id)).toContain("r28");
+  expect([more.read, more.window.nextCursor]).toEqual([29, "r29"]);
+  // A continuation that doesn't end is just the next page.
+  const page = await readMoreRuns(list, "nightly", "r1", 2);
+  expect([page.kind, page.read]).toEqual(["page", 27]);
+  // When the reread fails, the page still applies and Retry reads the end again.
+  fail = true;
+  const failed = await readMoreRuns(list, "nightly", "r25", 25);
+  expect([failed.kind, failed.read]).toEqual(["recheckFailed", 29]);
 });

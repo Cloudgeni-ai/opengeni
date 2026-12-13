@@ -312,6 +312,11 @@ test("a project's read of an automation keeps the workspace-wide run count", () 
       [updatedAt, { count: 2 }],
     ]);
   }
+  // At the server's cap, the newest page's "100+" isn't lost to a project's
+  // exact 100.
+  const capped = { ...run(100), scheduledRuns: { count: 100, truncated: true } } as Session;
+  const next = withProjectChats({ pinned: [], sessions: [capped] }, [run(100)]);
+  expect(next.sessions[0]?.scheduledRuns).toEqual({ count: 100, truncated: true });
 });
 
 test("a chat in an unknown project belongs to Default, as the sections group it", () => {

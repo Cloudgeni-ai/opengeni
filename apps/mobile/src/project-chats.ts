@@ -443,7 +443,13 @@ function withMostRuns(kept: Session, copies: readonly Session[]): Session {
   let most = runs;
   for (const copy of copies) {
     const other = scheduledRunsOf(copy);
-    if (other && other.count > most.count) most = other;
+    if (
+      other &&
+      (other.count > most.count ||
+        (other.count === most.count && other.truncated && !most.truncated))
+    ) {
+      most = other;
+    }
   }
   return most === runs ? kept : ({ ...kept, scheduledRuns: most } as Session);
 }
