@@ -230,6 +230,21 @@ describe("DiffView rows", () => {
     expect(html).toContain("Under one");
   });
 
+  test("a fence with a language inside an open block is content, not its end", () => {
+    const before = ["````md", "```bash", "  - one", "```", "````"].join("\n");
+    const after = ["````md", "```bash", "    - one", "```", "````"].join("\n");
+    const html = renderToStaticMarkup(
+      <DiffView before={before} after={after} format="markdown" context={Infinity} bare />,
+    );
+    // Still inside the four-backtick block: the bullets show as written, the indent highlighted.
+    expect(html).toMatch(
+      /font-mono[^"]*"><span class="sr-only">Removed: <\/span><del[^>]*> {2}<\/del>- one/u,
+    );
+    expect(html).toMatch(
+      /font-mono[^"]*"><span class="sr-only">Added: <\/span><ins[^>]*> {4}<\/ins>- one/u,
+    );
+  });
+
   test("code keeps its blank lines", () => {
     const html = renderToStaticMarkup(
       <DiffView before="" after={"a = 1\n\nb = 2"} format="code" bare />,

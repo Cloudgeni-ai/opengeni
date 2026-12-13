@@ -166,6 +166,8 @@ function literalLines(lines: readonly DiffLine[]): Map<DiffLine, DiffFormat> {
   const open = { before: null as string | null, after: null as string | null };
   for (const line of lines) {
     const fence = /^\s*(`{3,}|~{3,})/u.exec(line.text)?.[1];
+    // A closing fence has nothing after it; "```bash" inside a block is content.
+    const closer = /^\s{0,3}(`{3,}|~{3,})\s*$/u.exec(line.text)?.[1];
     const sides =
       line.kind === "removed"
         ? (["before"] as const)
@@ -177,7 +179,9 @@ function literalLines(lines: readonly DiffLine[]): Map<DiffLine, DiffFormat> {
       const current = open[side];
       if (current !== null) {
         inside = true;
-        if (fence && fence[0] === current[0] && fence.length >= current.length) open[side] = null;
+        if (closer && closer[0] === current[0] && closer.length >= current.length) {
+          open[side] = null;
+        }
       } else if (fence) {
         inside = true;
         open[side] = fence;
@@ -189,6 +193,8 @@ function literalLines(lines: readonly DiffLine[]): Map<DiffLine, DiffFormat> {
     const { node, heading, indent } = renderText(line.text, "markdown");
     return `${heading ? "#" : ""}${" ".repeat(indent)}${String(node)}`;
   };
+  // One pass per block: removed lines grouped by how they render, then by
+  // what they say, so a large rewrite stays linear.
   let index = 0;
   while (index < lines.length) {
     if (lines[index]!.kind === "context") {
@@ -198,14 +204,27 @@ function literalLines(lines: readonly DiffLine[]): Map<DiffLine, DiffFormat> {
     let end = index;
     while (end < lines.length && lines[end]!.kind !== "context") end += 1;
     const block = lines.slice(index, end).filter((line) => !literal.has(line));
-    const removed = block.filter((line) => line.kind === "removed");
-    const added = block.filter((line) => line.kind === "added");
-    for (const before of removed) {
-      for (const after of added) {
-        if (before.text !== after.text && shown(before) === shown(after)) {
-          literal.set(before, "text");
-          literal.set(after, "text");
-        }
+    const removed = new Map<string, Map<string, DiffLine[]>>();
+    for (const line of block) {
+      if (line.kind !== "removed") continue;
+      const key = shown(line);
+      const byText = removed.get(key) ?? new Map<string, DiffLine[]>();
+      const same = byText.get(line.text) ?? [];
+      same.push(line);
+      byText.set(line.text, same);
+      removed.set(key, byText);
+    }
+    for (const line of block) {
+      if (line.kind !== "added") continue;
+      const byText = removed.get(shown(line));
+      if (!byText) continue;
+      // A heading's levels or a bullet's markers: a handful of texts at most.
+      for (const [text, matches] of byText) {
+        if (text === line.text) continue;
+        literal.set(line, "text");
+        for (const match of matches) literal.set(match, "text");
+        // Marked once; later added lines only need marking themselves.
+        matches.length = 0;
       }
     }
     index = end;
