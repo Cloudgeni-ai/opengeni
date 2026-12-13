@@ -111,6 +111,17 @@ export function agentSetupGuardrailKey(guardrail: Pick<SetupGuardrail, "connecto
   return `${guardrail.connector.trim().toLowerCase()}:${[...guardrail.tools].sort().join(",")}`;
 }
 
+/** A choice as the API takes it: the same fields, its cadence as a plain object. */
+export function agentSetupChoiceRequest(choice: AgentSetupChoice) {
+  return {
+    ...choice,
+    when:
+      choice.when.kind === "schedule"
+        ? { kind: "schedule" as const, cadence: { ...choice.when.cadence } }
+        : choice.when,
+  };
+}
+
 /** What a guardrail is set to in the choice: its own approval unless the review changed it. */
 export function agentSetupApproval(
   choice: Pick<AgentSetupChoice, "approvals">,
@@ -264,13 +275,13 @@ function AgentSetupChatParts({
     [],
   );
   const refetch = useCallback(
-    () => client.getAgentSetup(workspaceId, session.id).then((response) => keep(response.setup)),
+    () => client.getAgentSetup(workspaceId, session.id).then(keep),
     [client, keep, session.id, workspaceId],
   );
   useEffect(() => {
     let live = true;
     client.getAgentSetup(workspaceId, session.id).then(
-      (response) => live && keep(response.setup),
+      (next) => live && keep(next),
       () => live && setSetup((current) => current ?? null),
     );
     return () => {
@@ -285,11 +296,12 @@ function AgentSetupChatParts({
       if (!setup) throw new Error("This setup isn't ready yet. Try again in a moment.");
       setPending(next);
       try {
-        const response = await client.updateAgentSetup(workspaceId, session.id, {
-          expectedRevision: setup.revision,
-          choice: next,
-        });
-        keep(response.setup);
+        keep(
+          await client.updateAgentSetup(workspaceId, session.id, {
+            expectedRevision: setup.revision,
+            choice: agentSetupChoiceRequest(next),
+          }),
+        );
       } catch (error) {
         if (isRevisionConflict(error)) {
           await refetch().catch(() => undefined);
@@ -651,7 +663,7 @@ function AgentSetupReviewBody({
         if (isRevisionConflict(error)) {
           // Changed in another view: show that before turning anything on.
           const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
-          if (latest) onSetup(latest.setup);
+          if (latest) onSetup(latest);
           toast.error(`${name} changed in another view`, {
             description: "Check the review, then turn it on.",
           });

@@ -544,7 +544,7 @@ function withSetupServer(
   const fake = client as typeof client & Record<string, unknown>;
   fake.getAgentSetup = async (workspaceId: string, id: string) => {
     client.calls.push(["getAgentSetup", workspaceId, id]);
-    return { setup: view() };
+    return view();
   };
   fake.updateAgentSetup = async (
     workspaceId: string,
@@ -555,7 +555,7 @@ function withSetupServer(
     if (request.expectedRevision !== state.revision) throw revisionConflict();
     state.choice = request.choice;
     state.revision += 1;
-    return { setup: view() };
+    return view();
   };
   fake.activateAgentSetup = async (
     workspaceId: string,
