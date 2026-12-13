@@ -83,6 +83,25 @@ test("Show more promises only the chats that are left, and none once read to the
   expect(
     projectMore(research!, { cursor: null, read: 3, loading: false, failed: false }, true),
   ).toBeNull();
+  // Read to its end, but its reread failed while the count says one is
+  // missing (a chat moved above Show more's cursor): Retry, from the newest.
+  expect(
+    projectMore(research!, { cursor: null, read: 1, loading: false, failed: true }, true),
+  ).toEqual({ reveal: 2 });
+  const done = projectChatSections({
+    sessions: [
+      row("a", { channelId: "research" }),
+      row("b", { channelId: "research" }),
+      row("c", { channelId: "research" }),
+    ],
+    projects: projects.slice(0, 1),
+    counts,
+    complete: false,
+  })[0]!;
+  // Nothing missing: a failed reread of a finished project offers nothing.
+  expect(
+    projectMore(done, { cursor: null, read: 3, loading: false, failed: true }, true),
+  ).toBeNull();
   // A failed read keeps the control, to try again.
   expect(
     projectMore(research!, { cursor: undefined, read: 0, loading: false, failed: true }, true),
@@ -519,6 +538,24 @@ test("a chat that moves above Show more's cursor shows again: the end rereads th
   const reread = await readProjectWindow(list, "research", more!.read);
   expect(reread.sessions.map((session) => session.id)).toContain("c30");
   expect(reread.nextCursor).toBe("c53");
+  // Should that reread fail, Retry (from the end) reads from the newest.
+  await readShowMore(
+    list,
+    "research",
+    53,
+    { cursor: null, read: 53 },
+    () => ({ cursor: null, read: 53 }),
+    (result) => {
+      more = {
+        ids: result.sessions.map((session) => session.id),
+        cursor: result.cursor,
+        read: result.read,
+        recheck: result.recheck,
+      };
+    },
+  );
+  expect(more!.ids).toContain("c30");
+  expect(more).toMatchObject({ cursor: null, read: 54, recheck: false });
   // A read from the newest that reaches the end needs no recheck.
   await readShowMore(
     list,

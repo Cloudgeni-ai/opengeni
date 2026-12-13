@@ -108,14 +108,15 @@ export function projectChatSections(input: {
 /**
  * Whether a section offers "Show more", and how many chats it then adds
  * (undefined when the count is unknown). None once the project was read to
- * its end, whatever a stale count says.
+ * its end, whatever a stale count says, unless rereading it then failed
+ * while the count says chats are missing: Retry reads it from its newest.
  */
 export function projectMore(
   section: ProjectChatSection,
   page: ProjectPage | undefined,
   recentTruncated: boolean,
 ): { reveal: number | undefined } | null {
-  if (page?.cursor === null) return null;
+  if (page?.cursor === null && !(page.failed && (section.hidden ?? 0) > 0)) return null;
   if (section.hidden !== undefined)
     return section.hidden > 0 ? { reveal: Math.min(PROJECT_CHATS_STEP, section.hidden) } : null;
   return recentTruncated ? { reveal: undefined } : null;

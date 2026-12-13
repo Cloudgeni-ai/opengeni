@@ -268,13 +268,18 @@ export function SessionsMenu(props: SessionsMenuProps) {
       expanded.forEach((key, index) => {
         const reread = windows[index];
         const current = updated.get(key);
-        if (reread && current)
+        if (!current) return;
+        if (reread)
           updated.set(key, {
             ...current,
             cursor: reread.nextCursor,
             read: reread.sessions.length,
             failed: false,
           });
+        // A project read to its end that fails to reread may be missing a
+        // chat that moved (Show more's recheck): it offers Retry.
+        else if (current.cursor === null && !current.loading)
+          updated.set(key, { ...current, failed: true });
       });
       return updated;
     });
