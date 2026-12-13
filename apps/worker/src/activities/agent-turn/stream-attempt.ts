@@ -1843,11 +1843,19 @@ export async function runTurnStreamAttempt(
           onUsageCommitted: () => markUsageCommitted(),
           ...(responseLatencyFailure === undefined
             ? {
-                checkpoint: (persist) =>
-                  historySink.reconcileConversationTruth({
+                checkpoint: async (persist) => {
+                  // The response's items commit with its usage (below), so
+                  // its history items commit there too: a reply is never
+                  // shown without being in conversation history. The SDK
+                  // adds them to its history only after this commit.
+                  const items = claimedResponseItems;
+                  if (items) await items.closed;
+                  return await historySink.reconcileConversationTruth({
                     requireDurable: true,
                     persist,
-                  }),
+                    responseItems: items?.streamedItems() ?? null,
+                  });
+                },
               }
             : {}),
           contextContributions: eventing.companyBrainContextContributions,

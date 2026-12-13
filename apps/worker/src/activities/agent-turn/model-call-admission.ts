@@ -77,6 +77,7 @@ export function createResponseItemBundle<Event, Mutation>() {
   const callIds: string[] = [];
   const read = new Set<object>();
   let expected: Set<object> | null = null;
+  let streamedItems: readonly unknown[] | null = null;
   let open = true;
   let resolveClosed!: () => void;
   const closed = new Promise<void>((resolve) => {
@@ -93,6 +94,11 @@ export function createResponseItemBundle<Event, Mutation>() {
     callIds,
     closed,
     isOpen: () => open,
+    /**
+     * Every item of this response, as the SDK reported them before any of its
+     * tools ran, or null when the bundle closed before that report.
+     */
+    streamedItems: () => streamedItems,
     /** Consumer: an item of this response was collected. */
     read: (item: object) => {
       read.add(item);
@@ -101,6 +107,7 @@ export function createResponseItemBundle<Event, Mutation>() {
     /** Producer: the SDK streamed this response's items, before its tools. */
     streamed: (items: readonly unknown[]) => {
       if (!open) return;
+      streamedItems = items;
       expected = new Set(
         items.filter(
           (item): item is object =>
