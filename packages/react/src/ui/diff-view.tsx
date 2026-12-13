@@ -167,7 +167,8 @@ function literalLines(lines: readonly DiffLine[]): Map<DiffLine, DiffFormat> {
   for (const line of lines) {
     const fence = /^\s*(`{3,}|~{3,})/u.exec(line.text)?.[1];
     // A closing fence has nothing after it; "```bash" inside a block is content.
-    const closer = /^\s{0,3}(`{3,}|~{3,})\s*$/u.exec(line.text)?.[1];
+    // Like an opener, it may be indented, as in a list item.
+    const closer = /^\s*(`{3,}|~{3,})\s*$/u.exec(line.text)?.[1];
     const sides =
       line.kind === "removed"
         ? (["before"] as const)

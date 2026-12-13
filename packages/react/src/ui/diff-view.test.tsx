@@ -245,6 +245,27 @@ describe("DiffView rows", () => {
     );
   });
 
+  test("a block indented in a list item closes, and what follows reads as markdown", () => {
+    const lines = (last: string) =>
+      ["- Step one:", "    ```bash", "    ls", "    ```", "- Step two", "# Heading", last].join(
+        "\n",
+      );
+    const html = renderToStaticMarkup(
+      <DiffView
+        before={lines("Old text")}
+        after={lines("New text")}
+        format="markdown"
+        context={Infinity}
+        bare
+      />,
+    );
+    // The heading after the block renders as a heading, not as raw "# Heading".
+    expect(html).not.toContain("# Heading");
+    expect(html).toMatch(/font-semibold[^"]*">Heading/u);
+    // The changed line is prose, not mono.
+    expect(html).not.toMatch(/font-mono text-xs leading-5[^"]*"><span class="sr-only">Removed: /u);
+  });
+
   test("code keeps its blank lines", () => {
     const html = renderToStaticMarkup(
       <DiffView before="" after={"a = 1\n\nb = 2"} format="code" bare />,
