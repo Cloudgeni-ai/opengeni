@@ -1,9 +1,13 @@
 import type { SkillReviewReference } from "@opengeni/contracts";
-import { readSkillBase, skillRevisionChanges } from "@opengeni/contracts/skill-revision-changes";
+import {
+  readSkillBase,
+  skillFilesInReviewOrder,
+  skillRevisionChanges,
+} from "@opengeni/contracts/skill-revision-changes";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import type { SkillRecord } from "@opengeni/sdk";
 import { useEffect, useMemo, useState } from "react";
-import { ScrollView, Text, View, type TextStyle } from "react-native";
+import { ScrollView, Text, useWindowDimensions, View, type TextStyle } from "react-native";
 import { DecisionLink } from "./decision-card";
 import { NativeReviewChanges } from "./review-changes";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
@@ -16,23 +20,26 @@ type Loaded =
   | { status: "failed" }
   | { status: "ready"; proposal: SkillRecord; base: SkillRecord | "failed" | null };
 
-const EMPTY = { title: null, description: null, files: [] };
-
 /**
  * What a "Save this Skill?" question saves, as the web form shows it: an
  * update's changes against the revision it was proposed against, a new
- * Skill's files. Only that exact revision is shown; anything else fails.
+ * Skill's files. Only that exact revision is shown; anything else fails,
+ * and `onVerified` tells the form whether Save may go ahead.
  */
 export function NativeSkillReview({
   reference,
   load,
+  onVerified,
 }: {
   reference: SkillReviewReference;
   load: NativeSkillReviewLoader;
+  onVerified?: ((verified: boolean) => void) | undefined;
 }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const t = useOpenGeniText();
+  // In-chat cards stay compact: what it saves takes under a third of the screen.
+  const { height: windowHeight } = useWindowDimensions();
   const small: TextStyle = { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 };
   const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -45,7 +52,9 @@ export function NativeSkillReview({
       if (
         proposal.id !== reference.skillId ||
         proposal.revisionId !== reference.revisionId ||
-        (proposal.removalOperationId ?? undefined) !== (reference.removalOperationId ?? undefined)
+        (proposal.removalOperationId ?? undefined) !==
+          (reference.removalOperationId ?? undefined) ||
+        !proposal.files.some((file) => file.path === "SKILL.md")
       )
         return { status: "failed" };
       const base = update
@@ -76,21 +85,25 @@ export function NativeSkillReview({
     reference.removalOperationId,
     attempt,
   ]);
+  // Save goes ahead only once the exact proposal has been read and checked.
+  const verified = loaded.status === "ready";
+  useEffect(() => {
+    onVerified?.(verified);
+  }, [onVerified, verified]);
+  const base = loaded.status === "ready" ? loaded.base : null;
+  const compared = base !== null && base !== "failed";
   const changes = useMemo(() => {
-    if (loaded.status !== "ready" || reference.removalOperationId) return [];
-    const base = loaded.base;
-    return skillRevisionChanges(base && base !== "failed" ? base : EMPTY, loaded.proposal).map(
-      (change) => ({
-        ...change,
-        note:
-          base && base !== "failed" && change.file === "added"
-            ? t("skillReview.newFile")
-            : change.file === "removed"
-              ? t("skillReview.removedFile")
-              : undefined,
-      }),
-    );
-  }, [loaded, reference.removalOperationId, t]);
+    if (loaded.status !== "ready" || base === null || base === "failed") return [];
+    return skillRevisionChanges(base, loaded.proposal).map((change) => ({
+      ...change,
+      note:
+        change.file === "added"
+          ? t("skillReview.newFile")
+          : change.file === "removed"
+            ? t("skillReview.removedFile")
+            : undefined,
+    }));
+  }, [loaded, base, t]);
   const retry = () => setAttempt((value) => value + 1);
   if (reference.removalOperationId && loaded.status !== "failed") return null;
   if (loaded.status === "loading")
@@ -110,7 +123,7 @@ export function NativeSkillReview({
     );
   return (
     <View style={{ gap: 8 }}>
-      {loaded.base === "failed" ? (
+      {base === "failed" ? (
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
           <Text style={{ ...small, color: c["fg-muted"] }}>
             {t("skillReview.compareUnavailable")}
@@ -118,9 +131,32 @@ export function NativeSkillReview({
           <DecisionLink label={t("skillReview.retry")} onPress={retry} />
         </View>
       ) : null}
-      {/* The card stays compact: what changes scrolls in place. */}
-      <ScrollView nestedScrollEnabled style={{ maxHeight: 360 }}>
-        {changes.length > 0 ? (
+      <ScrollView nestedScrollEnabled style={{ maxHeight: Math.round(windowHeight * 0.3) }}>
+        {!compared ? (
+          // A new Skill, or one that couldn't be compared: its files as they are.
+          <View style={{ gap: 10 }}>
+            {skillFilesInReviewOrder(loaded.proposal.files).map((file) => (
+              <View key={file.path} style={{ gap: 4 }}>
+                <Text style={{ ...small, color: c["fg-muted"] }}>{file.path}</Text>
+                <Text
+                  selectable
+                  style={{
+                    ...small,
+                    ...fontStyle(theme, 400, "mono"),
+                    fontSize: theme.size.xs,
+                    color: c.fg,
+                    padding: 8,
+                    borderRadius: theme.radius.md,
+                    borderWidth: 1,
+                    borderColor: c.border,
+                  }}
+                >
+                  {file.content}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : changes.length > 0 ? (
           <NativeReviewChanges changes={changes} />
         ) : (
           <Text style={{ ...small, color: c["fg-muted"] }}>{t("skillReview.noChanges")}</Text>

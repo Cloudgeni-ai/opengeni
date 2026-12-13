@@ -430,7 +430,7 @@ function HumanInputRequestForm({
             <p className="text-og-xs text-og-fg-muted">
               {removal
                 ? t("humanInputForm.permanentlyDeletesThisSkillAnd")
-                : base
+                : base && base !== "failed"
                   ? t("humanInputForm.savingAppliesTheseChanges")
                   : t("humanInputForm.savingActivatesTheseExactFiles")}
             </p>

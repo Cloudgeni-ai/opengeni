@@ -319,6 +319,17 @@ function HumanInputForm({
     for (const clear of Object.values(secretClears.current)) clear();
   };
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // Skill questions whose exact proposal has been read and checked: as on the
+  // web, Save fails closed until then when this host can read Skills.
+  const loadSkillReview = useContext(SkillReviewLoaderContext);
+  const [verifiedSkills, setVerifiedSkills] = useState<Record<string, boolean>>({});
+  const skillVerified = useCallback(
+    (id: string, verified: boolean) =>
+      setVerifiedSkills((existing) =>
+        existing[id] === verified ? existing : { ...existing, [id]: verified },
+      ),
+    [],
+  );
   const [collapsed, setCollapsed] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [inFlight, setInFlight] = useState(false);
@@ -344,7 +355,23 @@ function HumanInputForm({
       messages,
     );
     const secret = secretSubmission(subset, secretDrafts, secretValues.current, messages.required);
-    return { result, secret, errors: { ...result.errors, ...secret.errors } };
+    const unreviewed = Object.fromEntries(
+      subset
+        .filter(
+          (question) =>
+            question.skillReview &&
+            loadSkillReview &&
+            !verifiedSkills[question.id] &&
+            (drafts[question.id]?.values ?? []).includes("save"),
+        )
+        .map((question) => [
+          question.id,
+          question.skillReview?.removalOperationId
+            ? t("humanInputForm.loadTheExactSkillProposal")
+            : t("humanInputForm.loadTheExactSkillFiles"),
+        ]),
+    );
+    return { result, secret, errors: { ...result.errors, ...secret.errors, ...unreviewed } };
   };
   const next = () => {
     const { errors: stepErrors } = validate([questions[current]!]);
@@ -513,6 +540,7 @@ function HumanInputForm({
                 error={isSecretQuestion(question) ? undefined : errors[question.id]}
                 disabled={busy}
                 onChange={(change) => update(question.id, change)}
+                onSkillVerified={skillVerified}
               >
                 {isSecretQuestion(question) ? (
                   <SecretQuestionField
@@ -651,6 +679,7 @@ function QuestionControls({
   error,
   disabled,
   onChange,
+  onSkillVerified,
   children,
 }: {
   question: HumanInputQuestion;
@@ -658,6 +687,8 @@ function QuestionControls({
   error?: string | undefined;
   disabled: boolean;
   onChange: (change: (draft: HumanInputAnswerDraft) => HumanInputAnswerDraft) => void;
+  /** Whether a Skill question's exact proposal has been read and checked. */
+  onSkillVerified?: ((questionId: string, verified: boolean) => void) | undefined;
   /** A control that replaces the built-in ones (the secret field). */
   children?: ReactNode;
 }) {
@@ -668,6 +699,11 @@ function QuestionControls({
   const messages = useContext(HumanInputMessagesContext);
   const m = useNativeTimelineMessages();
   const loadSkillReview = useContext(SkillReviewLoaderContext);
+  const questionId = question.id;
+  const verifiedSkill = useCallback(
+    (verified: boolean) => onSkillVerified?.(questionId, verified),
+    [onSkillVerified, questionId],
+  );
   const otherInput = useRef<ComponentRef<typeof TextInput>>(null);
   const multi = question.kind === "multi_select";
   const toggle = (value: string) =>
@@ -715,7 +751,11 @@ function QuestionControls({
     <View style={{ gap: 10 }}>
       {help ? <QuestionText text={help} tone="muted" style={secondary} /> : null}
       {question.skillReview && loadSkillReview ? (
-        <NativeSkillReview reference={question.skillReview} load={loadSkillReview} />
+        <NativeSkillReview
+          reference={question.skillReview}
+          load={loadSkillReview}
+          onVerified={verifiedSkill}
+        />
       ) : null}
       {hint ? (
         <Text

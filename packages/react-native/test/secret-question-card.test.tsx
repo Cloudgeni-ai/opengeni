@@ -583,11 +583,14 @@ describe('"Save this Skill?" on React Native', () => {
     await view.unmount();
   });
 
-  test("a revision other than the one asked for is never shown", async () => {
+  test("a revision other than the one asked for is never shown, and Save fails closed", async () => {
+    const submitted: SubmitHumanInputResponseRequest[] = [];
     const view = await renderComponent(
       <SkillCard
         requests={[request([question])]}
-        onSubmit={async () => {}}
+        onSubmit={async (_id, response) => {
+          submitted.push(response);
+        }}
         loadSkillReview={async () => skill("newer", "Rule 12.", "Old description.")}
       />,
     );
@@ -596,6 +599,59 @@ describe('"Save this Skill?" on React Native', () => {
     const text = view.container.textContent ?? "";
     expect(text).toContain("The requested Skill revision could not be verified.");
     expect(text).not.toContain("Rule 12.");
+    const press = async (label: string) => {
+      const found = [...view.container.querySelectorAll("button")].find(
+        (element) => element.textContent?.trim() === label,
+      );
+      if (!found) throw new Error(`no button ${label}`);
+      await act(async () => found.click());
+    };
+    await press("Save");
+    await press("Send answer");
+    expect(submitted).toEqual([]);
+    expect(view.container.textContent).toContain("Load the exact Skill files before saving.");
+    // Declining never needs the preview.
+    await press("Don't save");
+    await press("Send answer");
+    expect(submitted).toEqual([
+      { outcome: "answered", answers: [{ questionId: "skill:revision", values: ["skip"] }] },
+    ]);
+    await view.unmount();
+  });
+
+  test("a new Skill shows its files as they are, and can be saved once checked", async () => {
+    const submitted: SubmitHumanInputResponseRequest[] = [];
+    const view = await renderComponent(
+      <SkillCard
+        requests={[
+          request([{ ...question, skillReview: { ...reference, expectedRevisionId: null } }]),
+        ]}
+        onSubmit={async (_id, response) => {
+          submitted.push(response);
+        }}
+        loadSkillReview={async () => ({
+          ...skill("revision", "Rule 12.", "New description."),
+          activeRevisionId: null,
+        })}
+      />,
+    );
+    await act(async () => {});
+    await act(async () => {});
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("SKILL.md");
+    expect(text).toContain("Rule 3.");
+    expect(text).not.toContain("+");
+    const press = async (label: string) => {
+      const found = [...view.container.querySelectorAll("button")].find(
+        (element) => element.textContent?.trim() === label,
+      );
+      await act(async () => found!.click());
+    };
+    await press("Save");
+    await press("Send answer");
+    expect(submitted).toEqual([
+      { outcome: "answered", answers: [{ questionId: "skill:revision", values: ["save"] }] },
+    ]);
     await view.unmount();
   });
 });

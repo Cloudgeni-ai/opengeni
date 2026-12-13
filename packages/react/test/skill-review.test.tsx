@@ -307,6 +307,8 @@ test("a base that isn't the expected revision is never compared with, and Retry 
   );
   const view = mounted.container;
   expect(view.textContent).toContain("Couldn't load the current version to compare");
+  // Without a comparison, the files are what saves.
+  expect(view.textContent).toContain("Saving activates these exact files.");
   expect(view.querySelector("[data-skill-revision-changes]")).toBeNull();
   substitute = false;
   const retry = [...view.querySelectorAll("button")].find((each) => each.textContent === "Retry");
