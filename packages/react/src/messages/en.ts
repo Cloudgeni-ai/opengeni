@@ -5617,7 +5617,7 @@ export const englishMessages = {
     "Couldn't load the current version to compare. These are the proposed files.",
   "skillReview.lineEndingsChange": "Line endings change to {endings}",
   "skillReview.loadingChanges": "Loading changes…",
-  "skillReview.markedLineEndings": "␍ marks a line that ends in CR or CRLF",
+  "skillReview.markedLineEndings": "␍␊ marks a line that ends in CRLF, ␍ one that ends in CR",
   "skillReview.newFile": "New file",
   "skillReview.noChanges": "Nothing in its files changes.",
   "skillReview.onlyLineEndingsChange": "Only the line endings change.",

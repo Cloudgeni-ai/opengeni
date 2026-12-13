@@ -162,8 +162,8 @@ describe("skillReviewText", () => {
     expect(changes).toHaveLength(1);
     expect(changes[0]).toMatchObject({
       markedLineEndings: true,
-      before: "#!/bin/sh\necho old\u240d\n",
-      after: "#!/bin/sh\u240d\necho new\n",
+      before: "#!/bin/sh\necho old\u240d\u240a\n",
+      after: "#!/bin/sh\u240d\u240a\necho new\n",
     });
     expect(changes[0]!.lineEndings).toBeUndefined();
     // An inserted line next to an edited one can't hide a changed ending: every
@@ -172,14 +172,14 @@ describe("skillReviewText", () => {
       { ...live, files: files("#!/bin/sh\r\nprintf 'a' \\\nx\n") },
       { ...live, files: files("#!/bin/sh\r\n# note\nprintf 'b' \\\r\nx\n") },
     );
-    expect(inserted[0]!.after).toContain("printf 'b' \\\u240d\n");
+    expect(inserted[0]!.after).toContain("printf 'b' \\\u240d\u240a\n");
     // A file going from LF to mixed says what its endings become, and marks them.
     const mixed = skillRevisionChanges(
       { ...live, files: files("a\nb\n") },
       { ...live, files: files("a\r\nb\n") },
     );
     expect(mixed[0]).toMatchObject({ lineEndings: "CRLF and LF", markedLineEndings: true });
-    expect(mixed[0]!.after).toBe("a\u240d\nb\n");
+    expect(mixed[0]!.after).toBe("a\u240d\u240a\nb\n");
     // A file with one kind of ending isn't marked.
     const uniform = skillRevisionChanges(
       { ...live, files: files("a\r\nb\r\n") },
@@ -200,7 +200,7 @@ describe("skillReviewText", () => {
         files: [{ path: "SKILL.md", content: "---\r\nname: a\r\ndescription: b\n---\n\n# One\n" }],
       },
     );
-    expect(skill[0]).toMatchObject({ before: "# One\u240d\n", after: "# One\n" });
+    expect(skill[0]).toMatchObject({ before: "# One\u240d\u240a\n", after: "# One\n" });
     // Adding or dropping a CRLF file's final newline keeps its endings.
     for (const [before, after] of [
       ["a\r\nb\r\n", "a\r\nb"],
@@ -213,6 +213,19 @@ describe("skillReviewText", () => {
       );
       expect(change!.lineEndings).toBeUndefined();
     }
+  });
+
+  test("in a file with CRLF, CR and LF, a CRLF turned to CR shows as a changed line", () => {
+    const files = (content: string) => [...live.files, { path: "scripts/run.sh", content }];
+    const [change] = skillRevisionChanges(
+      { ...live, files: files("a\r\nb\rc\r\nd\n") },
+      { ...live, files: files("a\rb\rc\r\nd\n") },
+    );
+    expect(change).toMatchObject({
+      markedLineEndings: true,
+      before: "a\u240d\u240a\nb\u240d\nc\u240d\u240a\nd\n",
+      after: "a\u240d\nb\u240d\nc\u240d\u240a\nd\n",
+    });
   });
 
   test("a one-line file that gains CRLF lines says so", () => {

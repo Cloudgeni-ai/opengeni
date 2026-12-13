@@ -386,6 +386,6 @@ test("in a script that mixes line endings, a CRLF line carries its mark", async 
     }),
   );
   const text = mounted.container.textContent ?? "";
-  expect(text).toContain("␍ marks a line that ends in CR or CRLF");
-  expect(text).toContain("#!/bin/sh␍");
+  expect(text).toContain("␍␊ marks a line that ends in CRLF, ␍ one that ends in CR");
+  expect(text).toContain("#!/bin/sh␍␊");
 });

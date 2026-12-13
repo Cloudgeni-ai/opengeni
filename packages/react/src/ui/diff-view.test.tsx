@@ -268,7 +268,14 @@ describe("DiffView rows", () => {
 
   test("a fence marked with ␍ (a CRLF line in a mixed file) still closes its block", () => {
     const lines = (last: string) =>
-      ["Intro\u240d", "```bash\u240d", "ls\u240d", "```\u240d", "# After\u240d", last].join("\n");
+      [
+        "Intro\u240d\u240a",
+        "```bash\u240d\u240a",
+        "ls\u240d",
+        "```\u240d\u240a",
+        "# After\u240d\u240a",
+        last,
+      ].join("\n");
     const html = renderToStaticMarkup(
       <DiffView
         before={lines("Old")}

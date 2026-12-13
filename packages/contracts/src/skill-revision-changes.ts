@@ -81,8 +81,8 @@ export async function readSkillBase<Revision extends { id: string; revisionId: s
 export function skillReviewText(path: string, content: string): string {
   if (path !== "SKILL.md") return content;
   const lines = content.replace(/\r\n?/gu, "\n").split("\n");
-  // A line read with its ␍ mark (see markedLineEndings) is the same line.
-  const bare = (line: string) => line.replace(/\u240d$/u, "").trim();
+  // A line read with its ␍␊ or ␍ mark (see markedLineEndings) is the same line.
+  const bare = (line: string) => line.replace(/\u240d\u240a?$/u, "").trim();
   if (bare(lines[0] ?? "") !== "---") return content;
   const close = lines.findIndex(
     (line, index) => index > 0 && (bare(line) === "---" || bare(line) === "..."),
@@ -132,11 +132,12 @@ function lineEndingsOf(text: string): string | null {
 }
 
 /** Marks a line that ends in CR or CRLF when a file mixes line endings. */
-const CRLF_MARK = "\u240d";
+const CR_MARK = "\u240d";
+const LF_MARK = "\u240a";
 
 /** A text with its CR and CRLF line ends shown as ␍, so the line diff sees them. */
 function markCarriageReturns(text: string): string {
-  return text.replace(/\r\n?/gu, `${CRLF_MARK}\n`);
+  return text.replace(/\r\n/gu, `${CR_MARK}${LF_MARK}\n`).replace(/\r/gu, `${CR_MARK}\n`);
 }
 
 /** Whether a text mixes kinds of line ending, such as CRLF and LF. */
@@ -197,7 +198,7 @@ export function skillRevisionChanges(
       old !== undefined && next !== undefined && (mixedLineEndings(old) || mixedLineEndings(next));
     // A file that already has ␍ in it can't be marked unambiguously: it says
     // what its endings become whenever they're arranged differently instead.
-    const marked = mixed && !old.includes(CRLF_MARK) && !next.includes(CRLF_MARK);
+    const marked = mixed && ![old, next].some((text) => /[\u240d\u240a]/u.test(text));
     const read = (content: string) =>
       skillReviewText(path, marked ? markCarriageReturns(content) : content);
     const shownOld = old === undefined ? null : read(old);
