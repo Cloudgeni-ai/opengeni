@@ -701,8 +701,12 @@ const NAV_ENTRY_LABELS: Record<SidebarNavEntry, string> = {
   meetings: "Meetings",
   artifacts: "Artifacts",
   apps: "Apps",
+  // Retired: kept only so a saved choice stays valid; not offered below.
   get_started: "Get started",
 };
+
+/** The built-in entries a person can show or hide here; Get started is retired. */
+const CUSTOMIZABLE_NAV_ENTRIES = SIDEBAR_NAV_ENTRIES.filter((entry) => entry !== "get_started");
 
 /**
  * The page's More, for the scope shown: chats grouped under their app in the
@@ -727,7 +731,7 @@ function PageMoreMenu({
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>Menu entries</DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="min-w-40">
-          {SIDEBAR_NAV_ENTRIES.map((entry) => (
+          {CUSTOMIZABLE_NAV_ENTRIES.map((entry) => (
             <DropdownMenuCheckboxItem
               key={entry}
               checked={!hidden.has(entry)}

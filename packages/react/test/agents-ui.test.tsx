@@ -3962,7 +3962,7 @@ test("a listed GitHub connection's row also offers Opengeni's own GitHub tools",
   expect(rows[0]!.textContent).toContain("Merge pull request");
 });
 
-test("Add agent offers every ready-made agent's content file not yet added here", async () => {
+test("Agents features only PR reviewer, Optimizer and Incident responder, each until it is added here", async () => {
   const keys = [
     "triage",
     "bug-fixer",
@@ -3977,14 +3977,18 @@ test("Add agent offers every ready-made agent's content file not yet added here"
     keys.map(
       async (key) =>
         (await import(`../../core/src/agent-templates/${key}.agent.json`)).default as {
+          key: string;
           name: string;
           description: string;
         },
     ),
   );
-  const client = fakeAgentsClient([makeAgent({ name: "Triage", templateKey: "triage" })], {
-    templates,
-  });
+  const client = fakeAgentsClient(
+    [makeAgent({ name: "PR reviewer", templateKey: "pr-reviewer" })],
+    {
+      templates,
+    },
+  );
   const container = await render(
     <AgentsTestHost context={canCreate(client)}>
       <AgentsPage workspaceId={WORKSPACE_ID} />
@@ -3992,16 +3996,27 @@ test("Add agent offers every ready-made agent's content file not yet added here"
   );
   await flush();
   const text = container.textContent ?? "";
-  // Triage is already here, so it isn't offered again.
-  expect(text).not.toContain(templates[0]!.description);
-  for (const template of templates.slice(1)) {
-    expect(text).toContain(template.name);
-    expect(text).toContain(template.description);
+  const byKey = new Map(templates.map((template) => [template.key, template]));
+  // PR reviewer is already here, so it isn't offered again.
+  expect(text).not.toContain(byKey.get("pr-reviewer")!.description);
+  for (const key of ["optimizer", "incident-responder"]) {
+    expect(text).toContain(byKey.get(key)!.name);
+    expect(text).toContain(byKey.get(key)!.description);
+  }
+  // The other ready-made agents stay available by their links, not featured here.
+  for (const key of [
+    "triage",
+    "bug-fixer",
+    "cve-scanner",
+    "dependency-updater",
+    "product-analyst",
+  ]) {
+    expect(text).not.toContain(byKey.get(key)!.description);
   }
 });
 
 test("with no agents, the page asks what the first one should do, then offers ready-made ones", async () => {
-  const client = fakeAgentsClient([], { templates: [TRIAGE_TEMPLATE] });
+  const client = fakeAgentsClient([], { templates: [TRIAGE_TEMPLATE, REVIEWER_TEMPLATE] });
   let path = "";
   const container = await render(
     <AgentsTestHost context={canCreate(client)} onLocation={(location) => (path = location.href)}>
@@ -4017,9 +4032,9 @@ test("with no agents, the page asks what the first one should do, then offers re
   const first = container.querySelector<HTMLElement>("[data-agents-first]")!;
   expect(first.textContent).toContain("What should your first agent do?");
   expect(first.textContent).toContain("Or start from a ready-made agent");
-  // Ready-made agents show once, as cards, never in the menu too.
+  // Featured ready-made agents show once, as cards, never in the menu too; Triage isn't featured.
   const readyMade = [...container.querySelectorAll<HTMLElement>("[data-ready-made-agent]")];
-  expect(readyMade.map((card) => card.dataset.readyMadeAgent)).toEqual(["triage"]);
+  expect(readyMade.map((card) => card.dataset.readyMadeAgent)).toEqual(["pr-reviewer"]);
   // Describing it opens its guided setup, with the words kept.
   const field = first.querySelector<HTMLTextAreaElement>("textarea")!;
   await act(async () => {
@@ -4169,7 +4184,7 @@ test("a ready-made agent's preview says what it does, when and what it needs; on
 });
 
 test("Ready-made agents aren't offered to someone who can't add agents", async () => {
-  const client = fakeAgentsClient([], { templates: [TRIAGE_TEMPLATE] });
+  const client = fakeAgentsClient([], { templates: [REVIEWER_TEMPLATE] });
   const container = await render(
     <AgentsTestHost context={appContext(client)}>
       <AgentsPage workspaceId={WORKSPACE_ID} />

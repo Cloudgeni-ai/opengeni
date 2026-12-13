@@ -1096,10 +1096,10 @@ export const SECTIONS: readonly SectionMeta[] = [
   {
     key: "page-enable",
     group: "Pages",
-    title: "Get started and Enable",
+    title: "Enable and first run",
     purpose:
-      "Production Get started showcase, Enable page and first-run question with an in-memory API fixture.",
-    usedOn: "Get started; Agents and Capabilities > Ready-made",
+      "Production Enable page and first-run questions (how you'll use it, your first agent) with an in-memory API fixture.",
+    usedOn: "Onboarding; Agents and Capabilities > Ready-made",
     load: () => import("./page-enable"),
   },
   {

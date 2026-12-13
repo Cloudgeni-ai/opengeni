@@ -201,11 +201,10 @@ import {
 } from "@/components/capabilities/capabilities-section";
 import {
   enableHref,
-  enableStepOf,
   parseEnableSearch,
   type EnableSearch,
-  type EnableStep,
 } from "@/components/enable/enable-subject";
+import { getStartedRedirectHref } from "@/components/enable/enable-setup";
 
 // Legacy section names (overview, knowledge, recovery, retention) still parse,
 // so older links keep working; they land on the page that holds them now.
@@ -348,10 +347,6 @@ const LazyAutomationTemplatesRoute = lazyRouteComponent(
 );
 const agentsRouteModule = warmablePageImport(() => import("@/routes/agents"));
 const LazyAgentsRoute = lazyRouteComponent(agentsRouteModule, "AgentsRoute");
-const LazyGetStartedRoute = lazyRouteComponent(
-  () => import("@/routes/get-started"),
-  "GetStartedRoute",
-);
 const LazyEnableRoute = lazyRouteComponent(() => import("@/routes/enable"), "EnableRoute");
 const LazyAgentRoute = lazyRouteComponent(agentsRouteModule, "AgentRoute");
 const LazyNewAgentRoute = lazyRouteComponent(agentsRouteModule, "NewAgentRoute");
@@ -1167,20 +1162,18 @@ const workspaceAgentsRoute = createRoute({
   path: "agents",
   component: Agents,
 });
-// The guided setups; `?setup=` opens one by its key (the page ignores one it doesn't know).
+// Get started was retired for onboarding's first-agent step and the Agents
+// page; its links (bookmarks, sidebar links, a Connect step returning after a
+// sign-in) open the matching guided setup, Enable step or Agents.
 const workspaceGetStartedRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "get-started",
-  validateSearch: (search: Record<string, unknown>): { setup?: string; step?: EnableStep } => {
-    const step = enableStepOf(search.step);
-    return {
-      ...(typeof search.setup === "string" && /^[a-z][a-z0-9-]{0,39}$/u.test(search.setup)
-        ? { setup: search.setup }
-        : {}),
-      ...(step ? { step } : {}),
-    };
+  beforeLoad: ({ params, search }) => {
+    throw redirect({
+      href: getStartedRedirectHref(params.workspaceId, search as Record<string, unknown>),
+      replace: true,
+    });
   },
-  component: GetStarted,
 });
 // Enable: one ready-made agent (?agent=) or app (?app=), opened on a step (?step=).
 const workspaceEnableRoute = createRoute({
@@ -1988,12 +1981,6 @@ function AutomationTemplates() {
 function Agents() {
   const { workspaceId } = workspaceAgentsRoute.useParams();
   return <LazyAgentsRoute workspaceId={workspaceId} />;
-}
-
-function GetStarted() {
-  const { workspaceId } = workspaceGetStartedRoute.useParams();
-  const { setup, step } = workspaceGetStartedRoute.useSearch();
-  return <LazyGetStartedRoute workspaceId={workspaceId} setup={setup} step={step} />;
 }
 
 function Enable() {

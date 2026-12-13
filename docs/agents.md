@@ -930,12 +930,17 @@ Opengeni's own GitHub tools) and suggested triggers:
 
 GitHub events carry no changed file paths, so CVE scanner's pull request
 trigger fires for every pull request and its run stops at once when no
-lockfile, dependency manifest or Dockerfile changed. The Agents page lists
-the ones not added here yet under the workspace's agents, as **Ready-made**
-cards (each opening its [guided setup](#guided-setup-from-the-agents-page)),
-for someone who can add agents; **New agent** offers the same. A new ready-made agent
+lockfile, dependency manifest or Dockerfile changed. The Agents page features
+three of them, PR reviewer, Optimizer and Incident responder
+(`FEATURED_READY_MADE_AGENTS`), each only while none here was added from it,
+under the workspace's agents as **Ready-made** cards (each opening its
+[guided setup](#guided-setup-from-the-agents-page)), for someone who can add
+agents; **New agent** and New session feature the same. The others aren't
+featured but stay available: agents added from them stay, and their setup
+links (`/agents/setup?template=<key>`) and Enable links still open. A new ready-made agent
 is one more content file; the only product code that names any of them is the
-guided setups on the Get started page ([Guided setups](#guided-setups)). Suggested triggers are
+featured list, onboarding's first-agent step ([Guided setups](#guided-setups))
+and the engineering sidebar preset. Suggested triggers are
 never created on add: the agent page lists each, off, with a switch;
 switching one on opens the same dialog filled in from the suggestion (its events,
 conditions, note and name) so the person only picks the source and, for
@@ -1050,36 +1055,35 @@ should do" box, then the Ready-made cards). Code:
   it as `name`. Every save and Turn on appends `session.agent_setup.changed`, so other
   open views read the setup again (they also do when their window comes back
   into view). If the agent is deleted later, the chat says it was removed.
-- New session shows **Suggestions**: Optimizer and Incident responder, each
+- New session shows **Suggestions**: PR reviewer, Optimizer and Incident responder, each
   only while no agent here was added from it, in the same card, for people
   who can add agents, in Opengeni's own app only (not when embedded, and not
   when the host passes starters, even an empty list) with the simplified
   interface off. Nothing paints until the templates and agents are read and
-  the cards are loaded, and the heading holds its place meanwhile, so two
-  become one, then none, without a flash or a jump.
+  the cards are loaded, and the heading holds its place meanwhile, so three
+  become two, one, then none, without a flash or a jump. The cards sit
+  side by side once each has room for its name, else one under another.
 
 ### Guided setups
 
-The workspace's **Get started** page (`/workspaces/<id>/get-started`, under
-the rail's More group) is the front door into [Enable](#enable): an example
-of what the selected setup produces (labelled **Example**), the three setups
-beside it, and one button that opens the selected setup on Enable, with what
-it needs underneath ("Needs GitHub"). Hovering or selecting a setup swaps the
-example. `?setup=<key>` opens that setup on Enable, with its own title and
-**Get started** as the way back.
+Onboarding's **For engineering** answer ends, after the model step, on one
+optional question: **What should your first agent do?** It shows the three
+featured ready-made agents (PR reviewer, Optimizer, Incident responder) as
+whole-card choices, each with an example of what it produces (labelled
+**Example**). A card finishes onboarding in that agent's
+[guided setup](#guided-setup-from-the-agents-page) in the new Personal
+workspace; **Skip** finishes it on New session. Nothing is added until the
+person turns it on there. Code:
+`apps/web/src/components/onboarding/first-agent-step.tsx`.
 
-| Setup | Needs | Agent | Trigger |
-| --- | --- | --- | --- |
-| Review pull requests | GitHub | PR reviewer | When a pull request opens |
-| Triage new issues | Linear | Triage | When a Linear issue is created |
-| Weekly product report | PostHog | Product analyst | Every Monday morning |
-
-They are a list in `apps/web/src/components/get-started/guided-setups.ts`:
-the agent, the trigger it turns on and the example. What a setup needs comes
-from its agent's `setup.connections`; a setup may only make more of them
-required (Triage alone works from GitHub, Linear or Slack, so none is
-required; the Linear setup requires Linear). Onboarding's **Software
-engineer** choice ends on this page.
+The workspace **Get started** page this replaced is retired, and the rail's
+More group no longer lists it. Its links still work
+(`getStartedRedirectHref` in `apps/web/src/components/enable/enable-setup.ts`):
+`get-started?setup=pr-reviews|issue-triage|product-analytics` opens PR
+reviewer's, Triage's or Product analyst's guided setup; with `&step=` (a
+Connect step returning after a sign-in) it continues on that agent's Enable
+step; anything else opens Agents. A saved `get_started` in a sidebar's
+`hiddenNavEntries` stays valid and hides nothing.
 
 ### Agent setup kept on its chat
 
@@ -1142,7 +1146,7 @@ routes in `apps/api/src/routes/agents.ts`.
 ### Enable
 
 One guided page turns on a ready-made agent (`/workspaces/<id>/enable?agent=<key>`),
-a ready-made app (`?app=<key>`) or a Get started setup (`get-started?setup=<key>`);
+or a ready-made app (`?app=<key>`);
 `&step=connect|check|turn-on` opens it on that step. Capabilities
 **Ready-made** opens it for an agent. Three steps:
 
@@ -1174,8 +1178,8 @@ a ready-made app (`?app=<key>`) or a Get started setup (`get-started?setup=<key>
    one repository." while a required one has none (after the permission
    reasons); resuming a paused trigger an older setup added is never blocked
    by it.
-   A Get started setup can require a connection its agent template doesn't
-   (the Linear setup requires Linear); that is client-side only
+   A subject can require a connection its agent template doesn't
+   (`requireProviders`); that is client-side only
    (`withRequiredProviders` in `apps/web/src/components/enable/enable-subject.ts`),
    and the server's check reads the template alone.
 2. **Check**: what gets set up (the agent, the trigger, a first message), at
@@ -1279,12 +1283,12 @@ a template requires another agent or setup.
 Onboarding's answer fills the person's **own** sidebar once with one group
 of suggestions (never the workspace default), from one preset file per
 answer (`apps/web/src/components/onboarding/presets/`): **For
-engineering** gets Engineering (PR reviewer, Bug fixer, Dependency updater,
-Connect GitHub, Slack and Linear), **For everything else** gets Your work
+engineering** gets Engineering (PR reviewer, Optimizer, Incident responder,
+Work summary, Connect GitHub, Slack and Linear), **For everything else** gets Your work
 (Work summary, Connect Slack, Google Drive and more, which opens
 Connections for Slack, Google Drive, Gmail and Google Calendar).
-Presets list only ready-mades that exist. The links open Get started, an
-agent's ready-made preview (Add leads to Enable), an app's Enable or
+Presets list only ready-mades that exist. The links open an agent's guided
+setup (`agents/setup?template=<key>`), an app's Enable or
 Connections, so nothing is added until the person turns it on. A saved link
 to a retired ready-made app (an older For everything else sidebar linked Feedback
 board) opens the copy added here, or says it is no longer offered

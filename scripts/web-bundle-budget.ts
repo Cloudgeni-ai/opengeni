@@ -114,22 +114,28 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_735_615, gzip: 758_149, files: 81 },
+    // 13 Dec 2026: the shared session view's guided setup card and the agent
+    // setup contract and SDK calls it uses (#8916).
+    measured: { raw: 2_772_307, gzip: 772_052, files: 83 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_735_242, gzip: 758_041, files: 80 },
+    // 13 Dec 2026: as Console opened directly (#8916).
+    measured: { raw: 2_771_934, gzip: 771_952, files: 82 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_755_031, gzip: 765_015, files: 82 },
+    // 13 Dec 2026: as Console opened directly (#8916).
+    measured: { raw: 2_791_461, gzip: 778_833, files: 84 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_776_338, gzip: 772_907, files: 85 },
+    // 13 Dec 2026: the agent page's guided setup (setup review, trigger summary,
+    // tool picker and connect cards) and the featured ready-made agents (#8916).
+    measured: { raw: 2_813_038, gzip: 786_888, files: 87 },
   },
   {
     name: "Console members or usage opened directly",

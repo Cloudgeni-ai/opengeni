@@ -414,7 +414,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   const navigate = useNavigate();
   const searchStr = useLocation({ select: (location) => location.searchStr });
   const openKey = new URLSearchParams(searchStr).get("open");
-  // Opened from a page's Connect step (Enable, Get started): Back, and a
+  // Opened from a page's Connect step (Enable): Back, and a
   // finished sign-in, return there.
   const returnTo = useMemo(
     () => returnToOf(parseReturnTo(Object.fromEntries(new URLSearchParams(searchStr)))),

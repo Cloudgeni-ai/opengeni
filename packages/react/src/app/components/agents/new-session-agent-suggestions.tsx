@@ -1,15 +1,16 @@
 /**
- * New session's own suggestions: ready-made agents this workspace doesn't
- * have yet, in the Agents page's card, each opening its guided setup. Each
- * hides once an agent is added from it, so two become one, then none.
- * Nothing shows until both reads are in, so no card appears and then goes.
+ * New session's own suggestions: the featured ready-made agents this
+ * workspace doesn't have yet, in the Agents page's card, each opening its
+ * guided setup. Each hides once an agent is added from it, so three become
+ * two, one, then none. Nothing shows until both reads are in, so no card
+ * appears and then goes.
  */
 import { useNavigate } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
 import { ReadyMadeCard } from "./agent-cards";
 import {
   agentSetupHref,
-  newSessionAgentSuggestions,
+  featuredReadyMade,
   useReadyMadeOffers,
   viewerTimeZone,
 } from "./agent-setup-offers";
@@ -19,12 +20,12 @@ export function NewSessionAgentSuggestions({ workspaceId }: { workspaceId: strin
   const navigate = useNavigate();
   // The same shared read New session used to decide to show this.
   const offers = useReadyMadeOffers(workspaceId);
-  const shown = newSessionAgentSuggestions(offers.offered);
+  const shown = featuredReadyMade(offers.offered);
   if (!shown || shown.length === 0) return null;
   const timeZone = viewerTimeZone();
   return (
     <section
-      className="mt-8 w-full text-left"
+      className="@container mt-8 w-full text-left"
       aria-label="Suggestions"
       data-new-session-agent-suggestions={shown.length}
     >
@@ -34,10 +35,13 @@ export function NewSessionAgentSuggestions({ workspaceId }: { workspaceId: strin
       <ul
         className={cn(
           "m-0 grid list-none auto-rows-fr grid-cols-1 gap-3 p-0",
-          // One card keeps the width it has beside another, centered.
+          // Side by side once each card has room for its name; one card keeps
+          // the width it has beside another, centered.
           shown.length === 1
-            ? "sm:grid-cols-[minmax(0,23.625rem)] sm:justify-center"
-            : "sm:grid-cols-2",
+            ? "@[34rem]:grid-cols-[minmax(0,23.625rem)] @[34rem]:justify-center"
+            : shown.length === 2
+              ? "@[34rem]:grid-cols-2"
+              : "@[44rem]:grid-cols-3",
         )}
       >
         {shown.map((template) => {

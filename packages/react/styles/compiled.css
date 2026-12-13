@@ -6682,13 +6682,6 @@
       }
     }
   }
-:where(.og-root).group-hover\:bg-hover,:where(.og-root) .group-hover\:bg-hover {
-    &:is(:where(.group):hover *) {
-      @media (hover: hover) {
-        background-color: var(--color-hover);
-      }
-    }
-  }
 :where(.og-root).group-hover\:bg-og-accent,:where(.og-root) .group-hover\:bg-og-accent {
     &:is(:where(.group):hover *) {
       @media (hover: hover) {
@@ -9179,6 +9172,11 @@
       }
     }
   }
+:where(.og-root).active\:bg-hover,:where(.og-root) .active\:bg-hover {
+    &:active {
+      background-color: var(--color-hover);
+    }
+  }
 :where(.og-root).active\:bg-og-danger-fill\/80,:where(.og-root) .active\:bg-og-danger-fill\/80 {
     &:active {
       background-color: var(--og-color-danger-fill);
@@ -10998,11 +10996,6 @@
       grid-template-columns: minmax(0,1fr) minmax(7rem,0.42fr);
     }
   }
-:where(.og-root).sm\:grid-cols-\[minmax\(0\,23\.625rem\)\],:where(.og-root) .sm\:grid-cols-\[minmax\(0\,23\.625rem\)\] {
-    @media (width >= 40rem) {
-      grid-template-columns: minmax(0,23.625rem);
-    }
-  }
 :where(.og-root).sm\:flex-row,:where(.og-root) .sm\:flex-row {
     @media (width >= 40rem) {
       flex-direction: row;
@@ -11026,11 +11019,6 @@
 :where(.og-root).sm\:justify-between,:where(.og-root) .sm\:justify-between {
     @media (width >= 40rem) {
       justify-content: space-between;
-    }
-  }
-:where(.og-root).sm\:justify-center,:where(.og-root) .sm\:justify-center {
-    @media (width >= 40rem) {
-      justify-content: center;
     }
   }
 :where(.og-root).sm\:justify-end,:where(.og-root) .sm\:justify-end {
@@ -12001,6 +11989,21 @@
       gap: calc(var(--spacing) * 4);
     }
   }
+:where(.og-root).\@\[34rem\]\:grid-cols-2,:where(.og-root) .\@\[34rem\]\:grid-cols-2 {
+    @container (width >= 34rem) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+:where(.og-root).\@\[34rem\]\:grid-cols-\[minmax\(0\,23\.625rem\)\],:where(.og-root) .\@\[34rem\]\:grid-cols-\[minmax\(0\,23\.625rem\)\] {
+    @container (width >= 34rem) {
+      grid-template-columns: minmax(0,23.625rem);
+    }
+  }
+:where(.og-root).\@\[34rem\]\:justify-center,:where(.og-root) .\@\[34rem\]\:justify-center {
+    @container (width >= 34rem) {
+      justify-content: center;
+    }
+  }
 :where(.og-root).\@xl\/computer-viewer\:max-h-none,:where(.og-root) .\@xl\/computer-viewer\:max-h-none {
     @container computer-viewer (width >= 36rem) {
       max-height: none;
@@ -12097,6 +12100,11 @@
 :where(.og-root).\@2xl\/history\:grid-cols-\[15rem_minmax\(0\,1fr\)\],:where(.og-root) .\@2xl\/history\:grid-cols-\[15rem_minmax\(0\,1fr\)\] {
     @container history (width >= 42rem) {
       grid-template-columns: 15rem minmax(0,1fr);
+    }
+  }
+:where(.og-root).\@\[44rem\]\:grid-cols-3,:where(.og-root) .\@\[44rem\]\:grid-cols-3 {
+    @container (width >= 44rem) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
   }
 :where(.og-root).\@3xl\:grid-cols-3,:where(.og-root) .\@3xl\:grid-cols-3 {

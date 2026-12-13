@@ -2,7 +2,6 @@
 // `workspace-config-link.tsx`.
 
 export type WorkspaceConfigTarget =
-  | "/workspaces/$workspaceId/get-started"
   | "/workspaces/$workspaceId/insights"
   | "/workspaces/$workspaceId/secrets"
   | "/workspaces/$workspaceId/rigs"
@@ -96,14 +95,6 @@ export const APPS_WORKSPACE_ITEM: WorkspaceConfigItem = {
   icon: "app-window",
   label: "Apps",
   description: "Your team's apps, and ready-made ones to add",
-};
-
-/** The guided setups, first under More in the full console. */
-export const GET_STARTED_WORKSPACE_ITEM: WorkspaceConfigItem = {
-  to: "/workspaces/$workspaceId/get-started",
-  icon: "rocket",
-  label: "Get started",
-  description: "Guided setups that end with an agent at work",
 };
 
 /** A rail entry's identity. */
@@ -286,9 +277,9 @@ export function primaryWorkspaceItems(simplified: boolean): WorkspaceConfigItem[
 }
 
 /**
- * The rail's one folded group: "More" in the full console (Get started,
- * Capabilities, Automations, Knowledge, Artifacts, Meetings), "Advanced"
- * in the simplified interface (Knowledge, Automations).
+ * The rail's one folded group: "More" in the full console (Capabilities,
+ * Automations, Knowledge, Artifacts, Meetings), "Advanced" in the simplified
+ * interface (Knowledge, Automations).
  */
 export function groupedWorkspaceItems(simplified: boolean): {
   label: string;
@@ -301,7 +292,7 @@ export function groupedWorkspaceItems(simplified: boolean): {
           SIMPLIFIED_ADVANCED_DESTINATIONS.has(item.to),
         ),
       }
-    : { label: "More", items: [GET_STARTED_WORKSPACE_ITEM, ...itemsFor(FULL_SETUP_TARGETS)] };
+    : { label: "More", items: itemsFor(FULL_SETUP_TARGETS) };
 }
 
 export function filterWorkspaceConfigGroups(
@@ -382,12 +373,7 @@ export function workspaceSectionForPath(
   const prefix = `/workspaces/${workspaceId}/`;
   if (!pathname.startsWith(prefix)) return null;
   const first = pathname.slice(prefix.length).split("/")[0] ?? "";
-  const items = [
-    ...PRIMARY_WORKSPACE_ITEMS,
-    APPS_WORKSPACE_ITEM,
-    GET_STARTED_WORKSPACE_ITEM,
-    ...WORKSPACE_BROWSE_ITEMS,
-  ];
+  const items = [...PRIMARY_WORKSPACE_ITEMS, APPS_WORKSPACE_ITEM, ...WORKSPACE_BROWSE_ITEMS];
   const target = SECTION_ALIASES[first];
   const item = items.find((each) =>
     target ? each.to === target : configPathSuffix(each.to) === first,

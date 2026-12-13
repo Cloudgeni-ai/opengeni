@@ -1,5 +1,5 @@
 // Enable: turns on one ready-made agent or app (components/enable). The page
-// draws its own detail frame, like Get started.
+// draws its own detail frame.
 import { ContentPage } from "@opengeni/react/ui/content-layout";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { listSearchKey, returnToList } from "@opengeni/react/app/lib/list-search";

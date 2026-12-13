@@ -31,7 +31,7 @@ import { t } from "../../lib/console-text";
 import { toast } from "../../lib/toast";
 import { useDismissedNotice } from "./agent-notices";
 import { AgentCard, AgentCardGrid } from "./agent-cards";
-import { agentSetupHref, useReadyMadeOffers } from "./agent-setup-offers";
+import { agentSetupHref, featuredReadyMade, useReadyMadeOffers } from "./agent-setup-offers";
 import { CreateWithChat, ReadyMadeGrid } from "./agent-setup-page";
 import { agentTriggers } from "./agent-setup-sections";
 import { agentStartsWords, agentStatus, type AgentReadinessSummary } from "./agent-status";
@@ -118,7 +118,7 @@ export function AgentsPage({
     void navigate({ to: "/workspaces/$workspaceId/agents/setup", params: { workspaceId } });
   const createManually = () =>
     void navigate({ to: "/workspaces/$workspaceId/agents/new", params: { workspaceId } });
-  // Ready-made agents nobody here added yet; null until that is known, so no card flashes.
+  // Featured ready-made agents nobody here added yet; null until that is known, so no card flashes.
   const offers = useReadyMadeOffers(workspaceId, state.supported && canAdd);
   const facts = useAgentListFacts(workspaceId, agents);
   const checked = useAgentsReadiness(workspaceId, agents);
@@ -187,7 +187,7 @@ export function AgentsPage({
   const loaded = listed.value !== undefined;
   const noAgents = listedFilter === "all" && loaded && listed.value?.length === 0 && !state.error;
   const headerActions = state.supported && canAdd && loaded;
-  const offered = offers.offered;
+  const offered = featuredReadyMade(offers.offered);
 
   // The notes show only while the moved agents are here to see.
   const showTemplatesNote =

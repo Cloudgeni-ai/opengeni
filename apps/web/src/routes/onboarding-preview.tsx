@@ -14,6 +14,7 @@ import { CreditRequiredPromptView } from "@opengeni/react/app/components/credit-
 import { ManagedAuthPanel } from "@/components/managed-auth-panel";
 import { ModelAccessOnboardingPanel } from "@/components/model-access-onboarding";
 import { OrganizationOnboardingPanel } from "@/components/organization-onboarding-panel";
+import { FIRST_AGENT_CHOICES } from "@/components/onboarding/first-agent-step";
 import { CreateOrganizationDialog } from "@/components/rail/create-organization-dialog";
 import { OrganizationSwitcherLine } from "@/components/rail/switcher-block";
 import { SetupAccountRoute } from "@/routes/setup-account";
@@ -461,7 +462,9 @@ function CreditBalancePreview() {
 }
 
 function ModelPreview({ organization = false }: { organization?: boolean }) {
-  const [completed, setCompleted] = useState<false | { sessionId?: string }>(false);
+  const [completed, setCompleted] = useState<false | { sessionId?: string; agentSetup?: string }>(
+    false,
+  );
   const includedModel = previewIncludedModel();
   const startingCredits = previewStartingCredits();
   if (completed)
@@ -473,7 +476,9 @@ function ModelPreview({ organization = false }: { organization?: boolean }) {
           <p className="text-sm text-fg-muted">
             {completed.sessionId
               ? "In the app, you now arrive in the setup chat, in the Opengeni setup workspace."
-              : "In the app, you now arrive in your Personal workspace. The connected model is selected for your next chat."}
+              : completed.agentSetup
+                ? `In the app, you now arrive in the ${FIRST_AGENT_CHOICES.find((choice) => choice.templateKey === completed.agentSetup)?.name ?? completed.agentSetup} guided setup, in your Personal workspace.`
+                : "In the app, you now arrive in your Personal workspace. The connected model is selected for your next chat."}
           </p>
           <Button onClick={() => setCompleted(false)}>Try another option</Button>
           <Button asChild variant="ghost">

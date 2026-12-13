@@ -87,8 +87,16 @@ export function useReadyMadeOffers(workspaceId: string, enabled = true): ReadyMa
   }, [added.data, added.error, templates.data, templates.error]);
 }
 
-/** The ready-made agents New session suggests, in order. */
-export const NEW_SESSION_AGENT_SUGGESTIONS = ["optimizer", "incident-responder"] as const;
+/**
+ * The ready-made agents Agents, New agent and New session feature, in order.
+ * The others stay available: an agent added from one stays, and its setup
+ * link (`/agents/setup?template=<key>`) still opens.
+ */
+export const FEATURED_READY_MADE_AGENTS = [
+  "pr-reviewer",
+  "optimizer",
+  "incident-responder",
+] as const;
 
 /**
  * Whether New session suggests ready-made agents: in Opengeni's own app
@@ -127,12 +135,12 @@ export function newSessionHoldsHeading(input: {
   return input.suggested.length > 0 && !input.cardsLoaded;
 }
 
-/** The suggestions still to show: those offered here, in suggestion order; null while loading. */
-export function newSessionAgentSuggestions(
+/** The featured ready-made agents nobody here added yet, in featured order; null while loading. */
+export function featuredReadyMade(
   offered: readonly AgentTemplate[] | null,
 ): AgentTemplate[] | null {
   if (offered === null) return null;
-  return NEW_SESSION_AGENT_SUGGESTIONS.flatMap((key) => {
+  return FEATURED_READY_MADE_AGENTS.flatMap((key) => {
     const template = offered.find((entry) => entry.key === key);
     return template ? [template] : [];
   });

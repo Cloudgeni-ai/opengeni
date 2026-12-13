@@ -7,7 +7,6 @@ import type { ReactNode } from "react";
 import { CalendarClockIcon, ZapIcon } from "lucide-react";
 import { agentInitialsAvatar, type AgentSummary, type AgentTemplate } from "@opengeni/contracts";
 
-import { buttonVariants } from "../../../ui/button";
 import { inAppClick } from "../../../ui/in-app-click";
 import { MetaChip } from "../../../ui/meta-chip";
 import { RelativeTime } from "../../../ui/relative-time";
@@ -162,7 +161,8 @@ export function ReadyMadeCard({
         aria-label={`Set up ${template.name}`}
         data-ready-made-agent={template.key}
         onClick={inAppClick(onOpen)}
-        className={cn(AGENT_CARD_CLASS, "min-h-[9.5rem]", className)}
+        // The whole card is the action (no Set up button on it); it answers a press too.
+        className={cn(AGENT_CARD_CLASS, "min-h-[9.5rem] active:bg-hover", className)}
       >
         <span className="flex w-full min-w-0 items-center gap-3">
           <SessionAvatar
@@ -173,17 +173,10 @@ export function ReadyMadeCard({
             size="md"
           />
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-sm font-medium text-fg">{template.name}</span>
+            <span className="line-clamp-2 text-sm font-medium text-fg [overflow-wrap:anywhere]">
+              {template.name}
+            </span>
             {marked ? <span className="text-xs text-fg-subtle">Agent</span> : null}
-          </span>
-          <span
-            aria-hidden="true"
-            className={cn(
-              buttonVariants({ variant: "outline", size: "sm" }),
-              "pointer-events-none shrink-0 group-hover:bg-hover",
-            )}
-          >
-            Set up
           </span>
         </span>
         {template.description ? (

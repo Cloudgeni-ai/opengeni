@@ -29,7 +29,12 @@ import { cn } from "../../lib/utils";
 import { SessionAvatar } from "../session/session-avatar";
 import { AgentCardGrid, ReadyMadeCard } from "./agent-cards";
 import { AgentSetupCard } from "./agent-setup-card";
-import { agentSetupHref, useReadyMadeOffers, viewerTimeZone } from "./agent-setup-offers";
+import {
+  agentSetupHref,
+  featuredReadyMade,
+  useReadyMadeOffers,
+  viewerTimeZone,
+} from "./agent-setup-offers";
 import {
   AGENT_SETUP_METADATA_KEY,
   agentSetupChoiceMessage,
@@ -188,6 +193,7 @@ export function AgentSetupPage({
 }) {
   const navigate = useNavigate();
   const offers = useReadyMadeOffers(workspaceId);
+  const featured = featuredReadyMade(offers.offered);
   const back = {
     label: "Agents",
     onClick: () =>
@@ -213,9 +219,9 @@ export function AgentSetupPage({
               })
             }
           />
-          {offers.offered && offers.offered.length > 0 ? (
+          {featured && featured.length > 0 ? (
             <Section title="Ready-made" className="mt-10">
-              <ReadyMadeGrid workspaceId={workspaceId} templates={offers.offered} />
+              <ReadyMadeGrid workspaceId={workspaceId} templates={featured} />
             </Section>
           ) : null}
         </div>

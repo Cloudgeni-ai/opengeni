@@ -29,6 +29,7 @@ import {
   DeveloperSetupStep,
   type OnboardingDestination,
 } from "@/components/onboarding/developer-setup-step";
+import { FirstAgentStep } from "@/components/onboarding/first-agent-step";
 import { OnboardingUseCaseStep } from "@/components/onboarding/use-case-step";
 import { applyPersonaSidebar } from "@/components/onboarding/persona-sidebar";
 import { Button } from "@opengeni/react/ui/button";
@@ -188,7 +189,8 @@ export function OrganizationOnboardingPanel({
     }
     void pending.finally(() => onComplete(destination));
   };
-  // "Add AI agents to my product" continues past the model step to developer setup.
+  // "Add AI agents to my product" continues past the model step to developer
+  // setup, "For engineering" to the first agent question.
   const [modelStepDone, setModelStepDone] = useState(false);
   const operationId = useRef(crypto.randomUUID());
   const invitationOperationIds = useRef(new Map<string, string>());
@@ -615,15 +617,22 @@ export function OrganizationOnboardingPanel({
     const effectiveStartingCredits =
       startingCredits !== undefined ? startingCredits : (live?.startingCredits ?? null);
     const developerSetup = useCase === "embed";
-    // A software engineer goes on to the guided setups in their workspace.
-    const afterModelStep =
-      useCase === "cloud"
-        ? () =>
+    // A software engineer is asked, last and optionally, what their first agent should do.
+    const firstAgentStep = useCase === "cloud";
+    const afterModelStep = firstAgentStep ? () => setModelStepDone(true) : () => finishOnboarding();
+    if (firstAgentStep && modelStepDone)
+      return frame(
+        <FirstAgentStep
+          workspaceId={createdSetup.personalWorkspaceId}
+          onChoose={(templateKey) =>
             finishOnboarding({
               workspaceId: createdSetup.personalWorkspaceId,
-              page: "get-started",
+              agentSetup: templateKey,
             })
-        : () => finishOnboarding();
+          }
+          onSkip={() => finishOnboarding({ workspaceId: createdSetup.personalWorkspaceId })}
+        />,
+      );
     if (developerSetup && modelStepDone)
       return frame(
         <DeveloperSetupStep

@@ -28,8 +28,7 @@ function server(kind: Kind): MCPServer {
           bridge: {
             contractVersion: LOCAL_MCP_BRIDGE_CONTRACT_VERSION,
             transport: "in_process",
-            toolSurface:
-              kind === "bridge" ? "static_reviewed" : "remote_with_reviewed_extensions",
+            toolSurface: kind === "bridge" ? "static_reviewed" : "remote_with_reviewed_extensions",
           },
         }),
     // A pass-through bridge defines only its own extension.
@@ -116,7 +115,8 @@ async function checkedCalls(kind: Kind): Promise<{
     if (!environment) throw new Error("attempt tool environment missing");
     for (const tool of toolNames) {
       const entry = environment.catalog.entries.find(
-        (candidate) => candidate.identity.serverId === serverId && candidate.identity.toolName === tool,
+        (candidate) =>
+          candidate.identity.serverId === serverId && candidate.identity.toolName === tool,
       );
       if (!entry) throw new Error(`${tool} missing from the gateway`);
       await environment.gateway

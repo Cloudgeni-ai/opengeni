@@ -44,7 +44,7 @@ const kit = await import("./agents-test-kit");
 const { OpenGeniApiError } = await import("@opengeni/sdk");
 const model = await import("../src/app/components/agents/agent-setup-model");
 const { AgentSetupPage } = await import("../src/app/components/agents/agent-setup-page");
-const { newSessionAgentSuggestions } =
+const { featuredReadyMade, FEATURED_READY_MADE_AGENTS } =
   await import("../src/app/components/agents/agent-setup-offers");
 const { NewSessionAgentSuggestions } =
   await import("../src/app/components/agents/new-session-agent-suggestions");
@@ -54,6 +54,8 @@ const { buildCreateSessionRequest } = await import("../src/app/lib/session-creat
 const optimizer = (await import("../../core/src/agent-templates/optimizer.agent.json")).default;
 const incident = (await import("../../core/src/agent-templates/incident-responder.agent.json"))
   .default;
+const reviewer = (await import("../../core/src/agent-templates/pr-reviewer.agent.json")).default;
+const triage = (await import("../../core/src/agent-templates/triage.agent.json")).default;
 
 const { WORKSPACE_ID, makeAgent, fakeAgentsClient, appContext, AgentsTestHost } = kit;
 const AgentSetupReview = review.default;
@@ -291,6 +293,31 @@ test("a new chat carries a setup's metadata and profile, and an agent's avatar s
 
 // --- The setup page --------------------------------------------------------------
 
+test("New agent features PR reviewer, Optimizer and Incident responder; another ready-made agent's link still opens its setup", async () => {
+  const client = fakeAgentsClient([], { templates: [triage, reviewer, incident, optimizer] });
+  const page = (templateKey?: string) => (
+    <AgentsTestHost context={setupContext(client)}>
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey={templateKey}
+        startChat={async () => true}
+      />
+    </AgentsTestHost>
+  );
+  const container = await render(page());
+  await flush();
+  const cards = [...container.querySelectorAll<HTMLElement>("[data-ready-made-agent]")];
+  expect(cards.map((card) => card.dataset.readyMadeAgent)).toEqual([
+    "pr-reviewer",
+    "optimizer",
+    "incident-responder",
+  ]);
+  const linked = await render(page("triage"));
+  await flush();
+  expect(linked.querySelector("[data-agent-setup-card]")).not.toBeNull();
+  expect(linked.querySelector("h1")?.textContent).toContain("Triage");
+});
+
 test("setup shows one sentence for when it runs, details only on Change, and optional tools", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   const starts: unknown[] = [];
@@ -387,9 +414,11 @@ test("Slack updates need a channel before Continue", async () => {
 
 // --- New session's suggestions -------------------------------------------------
 
-test("New session suggests Optimizer and Incident responder until each is added: 2, then 1, then 0", async () => {
-  expect(newSessionAgentSuggestions(null)).toBeNull();
-  const client = fakeAgentsClient([], { templates: [incident, optimizer] });
+test("New session suggests PR reviewer, Optimizer and Incident responder until each is added: 3, 2, 1, then 0", async () => {
+  expect(featuredReadyMade(null)).toBeNull();
+  expect(FEATURED_READY_MADE_AGENTS).toEqual(["pr-reviewer", "optimizer", "incident-responder"]);
+  // In gallery order, with one that isn't featured.
+  const client = fakeAgentsClient([], { templates: [triage, reviewer, incident, optimizer] });
   // Nothing shows until both reads are in.
   const listAgents = client.listAgents.bind(client);
   let release: () => void = () => undefined;
@@ -410,12 +439,26 @@ test("New session suggests Optimizer and Incident responder until each is added:
     [...container.querySelectorAll<HTMLElement>("[data-ready-made-agent]")].map(
       (card) => card.dataset.readyMadeAgent,
     );
-  expect(keys()).toEqual(["optimizer", "incident-responder"]);
+  expect(keys()).toEqual(["pr-reviewer", "optimizer", "incident-responder"]);
+  expect(
+    container
+      .querySelector("[data-new-session-agent-suggestions]")
+      ?.getAttribute("data-new-session-agent-suggestions"),
+  ).toBe("3");
+  expect(container.querySelector("[data-ready-made-agent='pr-reviewer']")?.textContent).toContain(
+    "Suggested: when a pull request opens",
+  );
   const first = container.querySelector<HTMLAnchorElement>("[data-ready-made-agent='optimizer']")!;
   expect(first.getAttribute("href")).toBe(
     `/workspaces/${WORKSPACE_ID}/agents/setup?template=optimizer`,
   );
   expect(first.textContent).toContain("Suggested: every Monday at 09:00");
+  await act(async () => {
+    await client.createAgentFromTemplate(WORKSPACE_ID, "pr-reviewer");
+    await invalidateSharedQueries(client, ["agent-setup"]);
+  });
+  await flush();
+  expect(keys()).toEqual(["optimizer", "incident-responder"]);
   await act(async () => {
     await client.createAgentFromTemplate(WORKSPACE_ID, "optimizer");
     await invalidateSharedQueries(client, ["agent-setup"]);

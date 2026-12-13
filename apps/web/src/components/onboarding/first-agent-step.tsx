@@ -1,0 +1,171 @@
+/**
+ * The last, optional step of "For engineering" onboarding: "What should your
+ * first agent do?" The ready-made agents Agents and New session feature, each
+ * with an example of what it produces (labelled Example). A card opens that
+ * agent's guided setup in the new workspace, the same setup the Agents page
+ * opens; Skip goes straight to New session. Nothing is added here.
+ */
+import type { SessionAvatar as SessionAvatarValue } from "@opengeni/contracts";
+
+import { AGENT_CARD_CLASS } from "@opengeni/react/app/components/agents/agent-cards";
+import { SessionAvatar } from "@opengeni/react/app/components/session/session-avatar";
+import { cn } from "@opengeni/react/app/lib/utils";
+import { Button } from "@opengeni/react/ui/button";
+import { MetaChip } from "@opengeni/react/ui/meta-chip";
+import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import { StatusDot } from "@opengeni/react/ui/status-dot";
+
+/** One line of an example outcome, with its status dot. */
+type ExampleLine = { tone: "danger" | "attention" | "success" | "neutral"; text: string };
+
+export type FirstAgentChoice = {
+  /** The ready-made agent (packages/core/src/agent-templates) its card opens. */
+  templateKey: "pr-reviewer" | "optimizer" | "incident-responder";
+  /** As the template names and draws it. */
+  name: string;
+  avatar: Extract<SessionAvatarValue, { kind: "icon" }>;
+  /** Its job, in one line. */
+  job: string;
+  example: {
+    subject: string;
+    verdict: string;
+    verdictTone: "attention" | "success" | "progress";
+    lines: readonly ExampleLine[];
+  };
+};
+
+/** In the featured order (FEATURED_READY_MADE_AGENTS). */
+export const FIRST_AGENT_CHOICES: readonly FirstAgentChoice[] = [
+  {
+    templateKey: "pr-reviewer",
+    name: "PR reviewer",
+    avatar: { kind: "icon", icon: "code", hue: 265 },
+    job: "Reviews every pull request and says clearly what must change.",
+    example: {
+      subject: "Retry webhook delivery with backoff",
+      verdict: "Changes requested",
+      verdictTone: "attention",
+      lines: [
+        { tone: "danger", text: "Retries never stop when the endpoint returns 410." },
+        { tone: "attention", text: "Backoff has no jitter, so retries arrive together." },
+        { tone: "success", text: "Tests cover the timeout path." },
+      ],
+    },
+  },
+  {
+    templateKey: "optimizer",
+    name: "Optimizer",
+    avatar: { kind: "icon", icon: "rocket", hue: 265 },
+    job: "Finds cost, performance and CI improvements, and proposes the changes.",
+    example: {
+      subject: "Weekly improvements",
+      verdict: "2 pull requests",
+      verdictTone: "progress",
+      lines: [
+        { tone: "success", text: "Cache dependencies in CI: tests take 4 minutes, not 9." },
+        { tone: "success", text: "Scale the idle staging database down at night." },
+        { tone: "neutral", text: "Proposed: split the largest web bundle." },
+      ],
+    },
+  },
+  {
+    templateKey: "incident-responder",
+    name: "Incident responder",
+    avatar: { kind: "icon", icon: "megaphone", hue: 25 },
+    job: "Investigates alerts and reported outages and finds the likely cause.",
+    example: {
+      subject: "Checkout errors at 8%",
+      verdict: "Likely cause found",
+      verdictTone: "success",
+      lines: [
+        { tone: "danger", text: "Errors began at 14:02, two minutes after a deploy." },
+        { tone: "attention", text: "That deploy cut the payments timeout to 3 seconds." },
+        { tone: "success", text: "Mitigation: roll the deploy back." },
+      ],
+    },
+  },
+];
+
+export function FirstAgentStep({
+  workspaceId,
+  onChoose,
+  onSkip,
+}: {
+  /** The workspace the setup opens in (the new Personal workspace). */
+  workspaceId: string;
+  onChoose: (templateKey: FirstAgentChoice["templateKey"]) => void;
+  onSkip: () => void;
+}) {
+  return (
+    <section
+      className="og-page-glow flex flex-1 items-center justify-center px-4 py-8"
+      aria-labelledby="first-agent-title"
+      data-onboarding-first-agent=""
+    >
+      <div className="flex w-full max-w-5xl flex-col items-center">
+        <h1
+          id="first-agent-title"
+          className="m-0 text-center text-xl font-semibold tracking-tight text-balance text-fg"
+        >
+          What should your first agent do?
+        </h1>
+        <ul className="m-0 mt-6 grid w-full list-none auto-rows-fr grid-cols-1 gap-3 p-0 md:grid-cols-3">
+          {FIRST_AGENT_CHOICES.map((choice) => (
+            <li key={choice.templateKey} className="flex min-w-0">
+              <button
+                type="button"
+                aria-label={`Set up ${choice.name}`}
+                data-first-agent={choice.templateKey}
+                onClick={() => onChoose(choice.templateKey)}
+                className={cn(AGENT_CARD_CLASS, "active:bg-hover")}
+              >
+                <span className="flex w-full min-w-0 items-center gap-3">
+                  <SessionAvatar
+                    avatar={choice.avatar}
+                    name={choice.name}
+                    workspaceId={workspaceId}
+                    seed={choice.templateKey}
+                    size="md"
+                  />
+                  <span className="min-w-0 text-sm font-medium text-fg">{choice.name}</span>
+                </span>
+                <span className="text-xs leading-[18px] text-fg-muted">{choice.job}</span>
+                <ExampleResult choice={choice} />
+              </button>
+            </li>
+          ))}
+        </ul>
+        <Button type="button" variant="ghost" className="mt-4 text-fg-muted" onClick={onSkip}>
+          Skip
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+/** What the agent produces, labelled "Example", in the card's lower half. */
+function ExampleResult({ choice }: { choice: FirstAgentChoice }) {
+  const { example } = choice;
+  return (
+    <span
+      className="mt-auto flex w-full min-w-0 flex-col gap-2 rounded-lg border border-border bg-surface-2 p-3"
+      data-first-agent-example=""
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <MetaChip variant="outline">Example</MetaChip>
+        <span className="min-w-0 truncate text-xs font-medium text-fg">{example.subject}</span>
+      </span>
+      <StatusBadge tone={example.verdictTone} variant="outline" className="self-start">
+        {example.verdict}
+      </StatusBadge>
+      <span className="flex flex-col gap-1.5">
+        {example.lines.map((line) => (
+          <span key={line.text} className="flex items-baseline gap-2 text-xs leading-[18px]">
+            <StatusDot tone={line.tone} size="sm" className="shrink-0 translate-y-[-1px]" />
+            <span className="text-fg">{line.text}</span>
+          </span>
+        ))}
+      </span>
+    </span>
+  );
+}

@@ -1,6 +1,6 @@
 /**
- * Enable: turns on a ready-made agent, a ready-made app or a Get started
- * setup (docs/agents.md#enable). Reads the workspace and runs the actions;
+ * Enable: turns on a ready-made agent or a ready-made app
+ * (docs/agents.md#enable). Reads the workspace and runs the actions;
  * ./enable-view.tsx draws the page. Nothing here is new machinery: Connect
  * opens the existing Connect flows, the agent is added from its template, its
  * trigger is the template's suggested trigger (through the agent page's Add
@@ -58,7 +58,7 @@ import type { DetailBackLink } from "@opengeni/react/ui/detail-page";
 import { logoTileHue } from "@opengeni/react/ui/logo-tile";
 import { CheckboxField } from "@opengeni/react/ui/field";
 
-import { agentForSetup, catalogConnectHref, setupTriggerTask } from "../get-started/guided-setups";
+import { agentForSetup, catalogConnectHref, setupTriggerTask } from "./enable-setup";
 import {
   NOTHING_TO_CONNECT,
   enableHref,
@@ -90,7 +90,7 @@ export interface EnablePageProps {
   workspaceId: string;
   subject: EnableSubject;
   step?: EnableStep | undefined;
-  /** Overrides for a Get started setup: its own title, line and icon. */
+  /** Overrides for the page's own title, line and icon. */
   title?: string | undefined;
   description?: string | undefined;
   icon?: ReactNode | undefined;
@@ -705,7 +705,7 @@ function AppEnable({
       return null;
     }
   }, [template]);
-  // Already added here (opened again from Get started or the sidebar): it
+  // Already added here (opened again from Apps or the sidebar): it
   // opens that app instead of adding another.
   const packages = useAppPackageStatus(client, workspaceId);
   // A retired ready-made app still opens a copy added here before.

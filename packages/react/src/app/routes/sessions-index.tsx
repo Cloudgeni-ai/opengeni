@@ -88,7 +88,7 @@ import {
 } from "../components/session/pending-first-message";
 import { NewSessionStarters } from "../components/new-session-starters";
 import {
-  newSessionAgentSuggestions,
+  featuredReadyMade,
   newSessionHoldsHeading,
   newSessionSuggestsAgents,
   useReadyMadeOffers,
@@ -2168,9 +2168,7 @@ function SessionsIndexRouteContent({
   });
   // Nothing shows until both reads are in, and none once each agent is added.
   const agentOffers = useReadyMadeOffers(workspaceId, agentSuggestionsWanted);
-  const suggestedAgents = agentSuggestionsWanted
-    ? newSessionAgentSuggestions(agentOffers.offered)
-    : [];
+  const suggestedAgents = agentSuggestionsWanted ? featuredReadyMade(agentOffers.offered) : [];
   const [AgentSuggestions, setAgentSuggestions] = useState<{
     view: AgentSuggestionsView | null;
   } | null>(null);

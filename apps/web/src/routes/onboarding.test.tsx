@@ -580,6 +580,9 @@ describe("organization onboarding UI", () => {
           .find((button) => button.textContent?.trim() === "Skip for now")!
           .click(),
       );
+      // Engineering ends with the optional first agent question.
+      expect(onComplete).not.toHaveBeenCalled();
+      await clickButton(container, "Skip");
       expect(onComplete).toHaveBeenCalledTimes(1);
     } finally {
       await act(async () => root.unmount());
@@ -1807,7 +1810,7 @@ describe("organization onboarding UI", () => {
     }
   });
 
-  test("signup asks what the person does first, and the engineer path ends at the guided setups", async () => {
+  test("signup asks what the person does first, and the engineer path ends asking for a first agent", async () => {
     const onComplete = mock((_destination?: unknown) => undefined);
     const createOrganizationApiKey = mock(async () => {
       throw new Error("the cloud path creates no key");
@@ -1852,11 +1855,64 @@ describe("organization onboarding UI", () => {
           .find((button) => button.textContent?.trim() === "Start chatting for free")!
           .click(),
       );
+      // Last and optional: the three featured agents, each opening its guided setup.
+      expect(onComplete).not.toHaveBeenCalled();
+      expect(container.querySelector("h1")!.textContent).toBe("What should your first agent do?");
+      const cards = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button[data-first-agent]"),
+      );
+      expect(cards.map((card) => card.dataset.firstAgent)).toEqual([
+        "pr-reviewer",
+        "optimizer",
+        "incident-responder",
+      ]);
+      await act(async () => cards[0]!.click());
       expect(onComplete).toHaveBeenCalledTimes(1);
       expect(onComplete.mock.calls[0]).toEqual([
-        { workspaceId: "preview-workspace", page: "get-started" },
+        { workspaceId: "preview-workspace", agentSetup: "pr-reviewer" },
       ]);
       expect(createOrganizationApiKey).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("Skip on the first agent question goes straight to the new workspace's New session", async () => {
+    const onComplete = mock((_destination?: unknown) => undefined);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <OrganizationOnboardingPanel
+            client={setupClient as never}
+            previewState="required"
+            includedModel={{ id: "free-model", label: "Free Model", free: true }}
+            activeName="Northwind Research"
+            onComplete={onComplete}
+          />,
+        ),
+      );
+      await act(async () =>
+        Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+          .find((button) => button.textContent?.includes("For engineering"))!
+          .click(),
+      );
+      await flush();
+      await act(async () =>
+        Array.from(container.querySelectorAll("button"))
+          .find((button) => button.textContent?.trim() === "Start chatting for free")!
+          .click(),
+      );
+      await act(async () =>
+        Array.from(container.querySelectorAll("button"))
+          .find((button) => button.textContent?.trim() === "Skip")!
+          .click(),
+      );
+      expect(onComplete).toHaveBeenCalledTimes(1);
+      expect(onComplete.mock.calls[0]).toEqual([{ workspaceId: "preview-workspace" }]);
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -2341,6 +2397,8 @@ describe("organization onboarding UI", () => {
       saveNewSessionDraft.mockImplementation(async () => undefined);
       await clickButton(container, "Try again");
       expect(saveNewSessionDraft).toHaveBeenCalledTimes(2);
+      expect(container.querySelector("h1")!.textContent).toBe("What should your first agent do?");
+      await clickButton(container, "Skip");
       expect(onComplete).toHaveBeenCalledTimes(1);
     } finally {
       window.open = originalOpen;
