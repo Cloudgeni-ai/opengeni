@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { useWindowLayerOpen } from "../src/lib/window-layer";
-import { registerDom, renderComponent } from "./render-hook";
+import { useWindowLayerIsOpen, useWindowLayerOpen } from "../src/lib/window-layer";
+import { flush, registerDom, renderComponent } from "./render-hook";
 
 registerDom();
 
@@ -24,4 +24,22 @@ test("the document is marked while any full-window layer is open", async () => {
   expect(marked()).toBe(false);
   await first.unmount();
   expect(marked()).toBe(false);
+});
+
+function CoveredChrome() {
+  return <span data-covered={String(useWindowLayerIsOpen())} />;
+}
+
+test("chrome under a full-window layer knows while it is covered", async () => {
+  const chrome = await renderComponent(<CoveredChrome />);
+  const covered = () => chrome.container.querySelector("span")?.getAttribute("data-covered");
+  expect(covered()).toBe("false");
+  const layer = await renderComponent(<Layer open />);
+  await flush();
+  expect(covered()).toBe("true");
+  await layer.rerender(<Layer open={false} />);
+  await flush();
+  expect(covered()).toBe("false");
+  await layer.unmount();
+  await chrome.unmount();
 });
