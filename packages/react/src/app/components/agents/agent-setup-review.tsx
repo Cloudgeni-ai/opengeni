@@ -680,6 +680,11 @@ function AgentSetupReviewBody({
           return;
         }
         const event = agentEvents.find((entry) => entry.key === when.key);
+        if (!agent) {
+          // Added, but not visible to this person any more: its page takes over.
+          await finish("no_trigger");
+          return;
+        }
         triggerSaved.current = false;
         setPendingTrigger({ agent, suggestion: event?.suggestion ?? null });
         return;
@@ -872,9 +877,9 @@ function AgentSetupReviewBody({
             });
             onSetup(activated.setup);
             if (activated.triggerError) throw new Error(activated.triggerError.message);
-            if (!activated.trigger)
-              throw new Error("Its trigger couldn't be read. Check its page.");
-            return activated.trigger;
+            const taskId = activated.setup.triggerTaskId;
+            if (!taskId) throw new Error("Its trigger couldn't be added. Add it on its page.");
+            return await client.getScheduledTask(workspaceId, taskId);
           }}
           onCreated={() => {
             triggerSaved.current = true;
