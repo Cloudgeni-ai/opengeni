@@ -19,6 +19,7 @@ import {
   withSandboxLeaseWriteFence,
   WorkspaceCloudIdentityChangedError,
   WorkspaceCloudIdentityDefaultInUseError,
+  WorkspaceCloudIdentityNameTakenError,
 } from "../src/index";
 
 let shared: RestrictedRuntimeTestDatabase;
@@ -149,6 +150,70 @@ describe("workspace cloud identities under concurrent writes", () => {
     ).rejects.toBeInstanceOf(WorkspaceCloudIdentityChangedError);
     const [row] = await listWorkspaceAwsRoles(app.db, scope);
     expect(row?.federation).toBe("web_identity");
+  });
+
+  test("no two identities of a cloud show as the same name", async () => {
+    const scope = await workspace();
+    const azure = (name: string | null) =>
+      createWorkspaceCloudIdentity(app.db, {
+        ...scope,
+        cloud: "azure",
+        name,
+        settings: { tenantId: "t", clientId: crypto.randomUUID() },
+        createdBySubjectId: null,
+      });
+    // The single identity from before, unnamed: it shows as "Azure".
+    await azure(null);
+    await expect(azure(" azure ")).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
+    await expect(azure(null)).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
+    const admin = await azure("Azure admin");
+    await expect(azure("AZURE ADMIN")).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
+    await expect(
+      updateWorkspaceCloudIdentity(app.db, {
+        ...scope,
+        cloud: "azure",
+        identityId: admin.id,
+        name: null,
+      }),
+    ).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
+    // Its own name again, and another cloud's identity of the same name, are fine.
+    await updateWorkspaceCloudIdentity(app.db, {
+      ...scope,
+      cloud: "azure",
+      identityId: admin.id,
+      name: "Azure admin",
+    });
+    await createWorkspaceCloudIdentity(app.db, {
+      ...scope,
+      cloud: "gcp",
+      name: "Azure admin",
+      settings: {
+        projectNumber: "1",
+        workloadIdentityPoolId: "pool",
+        workloadIdentityProviderId: "provider",
+        serviceAccountEmail: "sa@example.iam.gserviceaccount.com",
+      },
+      createdBySubjectId: null,
+    });
+    const role = (name: string | null) => ({
+      ...scope,
+      name,
+      roleArn: "arn:aws:iam::123456789012:role/Role",
+      externalId: `ogx-${crypto.randomUUID()}`,
+      region: null,
+      federation: "web_identity" as const,
+      createdBySubjectId: null,
+    });
+    await createWorkspaceAwsRole(app.db, role("Read-only"));
+    const second = await createWorkspaceAwsRole(app.db, role(null));
+    await expect(createWorkspaceAwsRole(app.db, role("aws"))).rejects.toBeInstanceOf(
+      WorkspaceCloudIdentityNameTakenError,
+    );
+    await expect(
+      updateWorkspaceAwsRole(app.db, { ...scope, identityId: second.id, name: "read-only" }),
+    ).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
+    expect((await listWorkspaceCloudIdentities(app.db, scope)).length).toBe(3);
+    expect((await listWorkspaceAwsRoles(app.db, scope)).length).toBe(2);
   });
 
   test("concurrent changes of different fields both stay", async () => {

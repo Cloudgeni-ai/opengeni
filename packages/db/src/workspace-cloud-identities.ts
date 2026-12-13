@@ -29,6 +29,38 @@ export class WorkspaceCloudIdentityChangedError extends Error {
   }
 }
 
+/** Each cloud's own name: what an identity saved without a name shows as. */
+export const WORKSPACE_CLOUD_NAMES = { aws: "AWS", azure: "Azure", gcp: "Google Cloud" } as const;
+
+/**
+ * Another identity of the cloud already shows as this name (its own, or the
+ * cloud's when it has none), so the two could not be told apart where they
+ * are chosen. Nothing was written.
+ */
+export class WorkspaceCloudIdentityNameTakenError extends Error {
+  constructor(readonly shownName: string) {
+    super(`Another identity of this cloud is already called ${shownName}.`);
+    this.name = "WorkspaceCloudIdentityNameTakenError";
+  }
+}
+
+/**
+ * Throws `WorkspaceCloudIdentityNameTakenError` when one of `others` (the
+ * cloud's other identities, read under its write lock) shows as the same
+ * name as `name`, ignoring case and surrounding spaces.
+ */
+export function requireCloudIdentityNameFree(
+  cloud: keyof typeof WORKSPACE_CLOUD_NAMES,
+  name: string | null | undefined,
+  others: readonly { name: string | null }[],
+): void {
+  const shown = (value: string | null | undefined) => value?.trim() || WORKSPACE_CLOUD_NAMES[cloud];
+  const wanted = shown(name);
+  if (others.some((other) => shown(other.name).toLowerCase() === wanted.toLowerCase())) {
+    throw new WorkspaceCloudIdentityNameTakenError(wanted);
+  }
+}
+
 /**
  * Serialize the writes to one cloud's identities in a workspace, so the
  * default checks (first identity, removing the default) never interleave.
@@ -155,6 +187,22 @@ export async function upsertWorkspaceCloudIdentity(
 ): Promise<WorkspaceCloudIdentityRow> {
   return withRlsContext(db, input, async (scopedDb) => {
     await lockCloudIdentities(scopedDb, input.workspaceId, input.cloud);
+    if (input.name !== undefined) {
+      // The cloud's default is the identity written here; the others keep
+      // their names.
+      const others = await scopedDb
+        .select({ name: workspaceCloudIdentities.name })
+        .from(workspaceCloudIdentities)
+        .where(
+          and(
+            eq(workspaceCloudIdentities.accountId, input.accountId),
+            eq(workspaceCloudIdentities.workspaceId, input.workspaceId),
+            eq(workspaceCloudIdentities.cloud, input.cloud),
+            eq(workspaceCloudIdentities.isDefault, false),
+          ),
+        );
+      requireCloudIdentityNameFree(input.cloud, input.name, others);
+    }
     const values = {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
@@ -236,6 +284,14 @@ export async function createWorkspaceCloudIdentity(
       eq(workspaceCloudIdentities.workspaceId, input.workspaceId),
       eq(workspaceCloudIdentities.cloud, input.cloud),
     );
+    requireCloudIdentityNameFree(
+      input.cloud,
+      input.name,
+      await scopedDb
+        .select({ name: workspaceCloudIdentities.name })
+        .from(workspaceCloudIdentities)
+        .where(sameCloud),
+    );
     let isDefault = true;
     if (input.makeDefault) {
       await scopedDb
@@ -303,6 +359,16 @@ export async function updateWorkspaceCloudIdentity(
         ? updatedAtIs(workspaceCloudIdentities.updatedAt, input.expectedUpdatedAt)
         : undefined,
     );
+    if (input.name !== undefined) {
+      requireCloudIdentityNameFree(
+        input.cloud,
+        input.name,
+        await scopedDb
+          .select({ name: workspaceCloudIdentities.name })
+          .from(workspaceCloudIdentities)
+          .where(and(sameCloud, ne(workspaceCloudIdentities.id, input.identityId))),
+      );
+    }
     if (input.makeDefault) {
       // Only once the target is known to be the version read: a stale write
       // changes nothing.

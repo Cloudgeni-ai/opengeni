@@ -768,6 +768,14 @@ describe("workspace integration routes", () => {
     ]);
     expect(azureIdentities[1].name).toBe("Azure admin");
     const defaultId = azureIdentities[0].id as string;
+    // Two identities of a cloud never show as the same name.
+    const sameName = await call("POST", "/cloud-identities/azure", {
+      name: "azure admin",
+      tenantId,
+      clientId: ADMIN_CLIENT,
+    });
+    expect(sameName.status).toBe(409);
+    expect(await sameName.text()).toContain("Another Azure identity is already called azure admin");
 
     // The legacy save still changes the default only.
     const legacy = (await (

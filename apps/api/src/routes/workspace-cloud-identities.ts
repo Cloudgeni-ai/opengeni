@@ -61,6 +61,7 @@ import {
   WorkspaceAwsRoleFederationChangedError,
   WorkspaceCloudIdentityChangedError,
   WorkspaceCloudIdentityDefaultInUseError,
+  WorkspaceCloudIdentityNameTakenError,
   type WorkspaceAwsRoleRow,
   type WorkspaceCloudIdentityRow,
 } from "@opengeni/db";
@@ -132,6 +133,11 @@ function identityLabel(cloud: "aws" | "azure" | "gcp"): string {
 export function cloudIdentityWriteError(error: unknown, cloud: "aws" | "azure" | "gcp"): unknown {
   if (error instanceof WorkspaceCloudIdentityChangedError) {
     return changedMeanwhile(identityLabel(cloud));
+  }
+  if (error instanceof WorkspaceCloudIdentityNameTakenError) {
+    return new HTTPException(409, {
+      message: `Another ${CLOUD_NAMES[cloud]} identity is already called ${error.shownName}. Use another name.`,
+    });
   }
   if (error instanceof WorkspaceCloudIdentityDefaultInUseError) {
     return new HTTPException(409, {

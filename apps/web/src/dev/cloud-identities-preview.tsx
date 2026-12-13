@@ -8,6 +8,7 @@ type Fixture = Record<string, unknown> & {
   id: string;
   cloud: CloudIdentityCloud;
   name: string;
+  named: boolean;
   default: boolean;
   enabled: boolean;
 };
@@ -31,6 +32,7 @@ export function CloudIdentitiesPreview() {
       id,
       cloud: "azure",
       name,
+      named: true,
       default: isDefault,
       tenantId: "4b2a1c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
       clientId,
@@ -45,6 +47,7 @@ export function CloudIdentitiesPreview() {
         id: "a0b1c2d3-0000-4000-8000-000000000001",
         cloud: "aws",
         name: "AWS",
+        named: false,
         default: true,
         workspaceId,
         roleArn: "arn:aws:iam::123456789012:role/opengeni-agent",
@@ -81,7 +84,14 @@ export function CloudIdentitiesPreview() {
       const fallback = (target: CloudIdentityCloud) => {
         const found = identities.find((entry) => entry.cloud === target && entry.default);
         if (!found) return null;
-        const { id: _id, cloud: _cloud, name: _name, default: _default, ...rest } = found;
+        const {
+          id: _id,
+          cloud: _cloud,
+          name: _name,
+          named: _named,
+          default: _default,
+          ...rest
+        } = found;
         return rest;
       };
       return {
@@ -129,6 +139,7 @@ export function CloudIdentitiesPreview() {
               id: newId,
               cloud: target,
               name: (name as string | undefined) || cloudNames[target],
+              named: Boolean(name),
               default: first || makeDefault === true,
               enabled: true,
               audience: target === "azure" ? "api://AzureADTokenExchange" : "sts.amazonaws.com",
@@ -146,7 +157,7 @@ export function CloudIdentitiesPreview() {
               ...entry,
               ...fields,
               ...(name !== undefined
-                ? { name: (name as string | null) || cloudNames[target] }
+                ? { name: (name as string | null) || cloudNames[target], named: Boolean(name) }
                 : {}),
               ...(makeDefault ? { default: true } : {}),
             };

@@ -2,6 +2,7 @@ import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
 import { type Database, withRlsContext } from "./database";
 import { workspaceAwsRoles } from "./schema";
 import {
+  requireCloudIdentityNameFree,
   updatedAtIs,
   withBoundedRead,
   WorkspaceCloudIdentityChangedError,
@@ -115,6 +116,20 @@ export async function upsertWorkspaceAwsRole(
 ): Promise<{ row: WorkspaceAwsRoleRow; created: boolean }> {
   return withRlsContext(db, input, async (scopedDb) => {
     await lockAwsRoles(scopedDb, input.workspaceId);
+    if (input.name !== undefined) {
+      // The default is the role written here; the others keep their names.
+      const others = await scopedDb
+        .select({ name: workspaceAwsRoles.name })
+        .from(workspaceAwsRoles)
+        .where(
+          and(
+            eq(workspaceAwsRoles.accountId, input.accountId),
+            eq(workspaceAwsRoles.workspaceId, input.workspaceId),
+            eq(workspaceAwsRoles.isDefault, false),
+          ),
+        );
+      requireCloudIdentityNameFree("aws", input.name, others);
+    }
     const values = {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
@@ -273,6 +288,14 @@ export async function createWorkspaceAwsRole(
       eq(workspaceAwsRoles.accountId, input.accountId),
       eq(workspaceAwsRoles.workspaceId, input.workspaceId),
     );
+    requireCloudIdentityNameFree(
+      "aws",
+      input.name,
+      await scopedDb
+        .select({ name: workspaceAwsRoles.name })
+        .from(workspaceAwsRoles)
+        .where(workspace),
+    );
     let isDefault = true;
     if (input.makeDefault) {
       await scopedDb
@@ -338,6 +361,16 @@ export async function updateWorkspaceAwsRole(
       eq(workspaceAwsRoles.accountId, input.accountId),
       eq(workspaceAwsRoles.workspaceId, input.workspaceId),
     );
+    if (input.name !== undefined) {
+      requireCloudIdentityNameFree(
+        "aws",
+        input.name,
+        await scopedDb
+          .select({ name: workspaceAwsRoles.name })
+          .from(workspaceAwsRoles)
+          .where(and(workspace, ne(workspaceAwsRoles.id, input.identityId))),
+      );
+    }
     const target = and(
       workspace,
       eq(workspaceAwsRoles.id, input.identityId),
