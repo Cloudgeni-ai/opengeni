@@ -42,12 +42,20 @@ pre-merge soak (`profiles/soak.env`; continuous exerciser in
 Private state (kubeconfig, generated values, passwords, raw results) lives in
 `$HARNESS_STATE_DIR` (default `~/.opengeni-pgorch-harness`, mode 700) and is never
 committed. It needs a file `$HARNESS_STATE_DIR/env` with `ARM_TENANT_ID`,
-`ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`, `ARM_SUBSCRIPTION_ID`, `PG_ADMIN_PASSWORD`,
+`ARM_SUBSCRIPTION_ID`, `PG_ADMIN_PASSWORD`,
 `PG_APP_PASSWORD`, `PG_TEMPORAL_PASSWORD` and `OPENGENI_ACCESS_KEY` (generate
 the last four with `openssl rand -hex 24`).
 
+Azure sign-in needs no secret. On the dev VM pgorch-soak-dev the scripts use
+its managed identity `id-pgorch-soak-dev` (client id
+`e174230c-423d-4261-840b-c3fd09c365c2`; Contributor on `rg-opengeni-pgorch-soak`
+and Storage Blob Data Contributor on `pgorchsoaktfstate`). In an Opengeni
+managed sandbox they use the workspace cloud identity (`ARM_USE_OIDC` and the
+federated token file are already set). A legacy `ARM_CLIENT_SECRET` still works
+if set, but the shared service principal is being retired.
+
 Tools: terraform, kubectl, helm, bun, python3, curl. No az CLI needed (ARM REST
-with a client-credentials token).
+with a managed-identity or federated token).
 
 ## Fake model directives
 

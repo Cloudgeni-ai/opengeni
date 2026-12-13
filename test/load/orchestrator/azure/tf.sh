@@ -12,14 +12,17 @@
 # TF_TARGET="addr1 addr2" limits plan to those resources (for example to leave
 # subscription-policy drift such as AKS Defender settings untouched).
 #
-# Env: ARM_TENANT_ID ARM_CLIENT_ID ARM_CLIENT_SECRET ARM_SUBSCRIPTION_ID and
-# PG_ADMIN_PASSWORD (see env.example). Nothing secret is printed.
+# Env: ARM_TENANT_ID ARM_SUBSCRIPTION_ID, optional ARM_CLIENT_ID, and
+# PG_ADMIN_PASSWORD. Azure sign-in: ARM_USE_OIDC (Opengeni managed sandboxes),
+# else the VM's managed identity (ARM_USE_MSI, set here), or a legacy
+# ARM_CLIENT_SECRET if one is set. Nothing secret is printed.
 # TF_ROOT (default: this checkout's deploy/terraform/azure; point it at the
 # deployed commit's worktree), TFVARS_FILE (default azure/test-env.tfvars.json),
 # TF_STATE_KEY (default pgorch-test.tfstate), DEVVM_IP (Postgres firewall).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 source "$HERE/../lib/common.sh"
+if [ -z "${ARM_CLIENT_SECRET:-}" ] && [ -z "${ARM_USE_OIDC:-}" ]; then export ARM_USE_MSI=true; fi
 ROOT="${TF_ROOT:-$REPO_ROOT/deploy/terraform/azure}"
 TFVARS="${TFVARS_FILE:-azure/test-env.tfvars.json}"
 case "$TFVARS" in /*) ;; *) TFVARS="$HARNESS_DIR/$TFVARS";; esac

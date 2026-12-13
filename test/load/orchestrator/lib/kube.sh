@@ -1,11 +1,30 @@
 #!/usr/bin/env bash
 # Refresh the admin kubeconfig for the test AKS cluster through ARM REST
 # (no az CLI needed). Source after common.sh.
+#
+# ARM token, first match wins:
+# 1. ARM_CLIENT_SECRET set: client credentials (legacy service principal).
+# 2. ARM_OIDC_TOKEN_FILE_PATH or AZURE_FEDERATED_TOKEN_FILE set: federated token
+#    (Opengeni managed sandboxes, workspace cloud identity).
+# 3. Otherwise the managed identity of the VM via IMDS (pgorch-soak-dev has
+#    id-pgorch-soak-dev; ARM_CLIENT_ID picks it if several are attached).
 arm_token() {
-  curl -fsS -X POST "https://login.microsoftonline.com/$ARM_TENANT_ID/oauth2/v2.0/token" \
-    --data-urlencode "client_id=$ARM_CLIENT_ID" --data-urlencode "client_secret=$ARM_CLIENT_SECRET" \
-    --data-urlencode "scope=https://management.azure.com/.default" --data-urlencode "grant_type=client_credentials" \
-    | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])'
+  local fed="${ARM_OIDC_TOKEN_FILE_PATH:-${AZURE_FEDERATED_TOKEN_FILE:-}}"
+  local login="${AZURE_AUTHORITY_HOST:-https://login.microsoftonline.com/}"
+  if [ -n "${ARM_CLIENT_SECRET:-}" ]; then
+    curl -fsS -X POST "${login%/}/$ARM_TENANT_ID/oauth2/v2.0/token" \
+      --data-urlencode "client_id=$ARM_CLIENT_ID" --data-urlencode "client_secret=$ARM_CLIENT_SECRET" \
+      --data-urlencode "scope=https://management.azure.com/.default" --data-urlencode "grant_type=client_credentials"
+  elif [ -n "$fed" ] && [ -r "$fed" ]; then
+    curl -fsS -X POST "${login%/}/$ARM_TENANT_ID/oauth2/v2.0/token" \
+      --data-urlencode "client_id=$ARM_CLIENT_ID" \
+      --data-urlencode "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" \
+      --data-urlencode "client_assertion=$(cat "$fed")" \
+      --data-urlencode "scope=https://management.azure.com/.default" --data-urlencode "grant_type=client_credentials"
+  else
+    curl -fsS -H Metadata:true \
+      "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/${ARM_CLIENT_ID:+&client_id=$ARM_CLIENT_ID}"
+  fi | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])'
 }
 # arm METHOD PATH-under-subscription [json]
 arm() {
