@@ -389,3 +389,65 @@ test("in a script that mixes line endings, a CRLF line carries its mark", async 
   expect(text).toContain("␍␊ marks a line that ends in CRLF, ␍ one that ends in CR");
   expect(text).toContain("#!/bin/sh␍␊");
 });
+
+test("a Skill update with many large files draws one page of rows, the rest a click away", async () => {
+  const csv = (file: number) =>
+    Array.from({ length: 400 }, (_, row) => `${file},${row},value-${row}`).join("\n");
+  const references = Array.from({ length: 64 }, (_, file) => ({
+    path: `references/data-${file}.csv`,
+    content: csv(file),
+  }));
+  mounted = await renderComponent(
+    createElement(SkillRevisionChanges, {
+      base: {
+        title: "Test Skill",
+        description: null,
+        files: [{ path: "SKILL.md", content: "# Skill" }],
+      },
+      proposal: {
+        title: "Test Skill",
+        description: null,
+        files: [{ path: "SKILL.md", content: "# Skill" }, ...references],
+      },
+    }),
+  );
+  const container = mounted.container;
+  // Every file is listed with its counts, but only one page of rows is drawn.
+  expect(container.textContent).toContain("references/data-63.csv");
+  expect((container.textContent ?? "").match(/Added: /gu)?.length).toBe(400);
+  const showChanges = [...container.querySelectorAll("button")].filter(
+    (button) => button.textContent === "Show changes",
+  );
+  expect(showChanges.length).toBe(63);
+  await act(async () => showChanges[0]!.click());
+  expect(container.textContent).toContain("1,399,value-399");
+});
+
+test("opening unchanged lines keeps the change in view, and they can be hidden again", async () => {
+  const same = Array.from({ length: 2_000 }, (_, row) => `row ${row}`);
+  const file = (last: string) => [
+    { path: "SKILL.md", content: "# Skill" },
+    { path: "data.txt", content: [...same, last].join("\n") },
+  ];
+  mounted = await renderComponent(
+    createElement(SkillRevisionChanges, {
+      base: { title: "Test Skill", description: null, files: file("last") },
+      proposal: { title: "Test Skill", description: null, files: file("last, edited") },
+    }),
+  );
+  const container = mounted.container;
+  const buttons = () => [...container.querySelectorAll("button")];
+  const fold = buttons().find((button) => /unchanged lines$/u.test(button.textContent ?? ""));
+  await act(async () => fold!.click());
+  const text = container.textContent ?? "";
+  expect(text).toContain("row 399");
+  expect(text).not.toContain("row 400");
+  expect(text).toContain("last, edited");
+  expect(buttons().some((button) => button.textContent === "Show 1598\u00a0unchanged lines")).toBe(
+    true,
+  );
+  const hide = buttons().find((button) => button.textContent === "Hide unchanged lines");
+  await act(async () => hide!.click());
+  expect(container.textContent).not.toContain("row 399");
+  expect(container.textContent).toContain("last, edited");
+});

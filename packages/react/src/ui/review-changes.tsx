@@ -1,6 +1,8 @@
 import type { ToolActionReview } from "@opengeni/sdk";
+import { countDiffRows, diffLines, shareDiffRowPage } from "@opengeni/contracts/text-diff";
+import { useMemo } from "react";
 import { useOpenGeniText } from "../messages/runtime";
-import { DiffView } from "./diff-view";
+import { DiffView, type DiffFormat } from "./diff-view";
 
 type ToolReviewChange = NonNullable<ToolActionReview["changes"]>[number];
 
@@ -28,7 +30,29 @@ export type ReviewChange = Pick<
 export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] }) {
   const t = useOpenGeniText();
   const values = changes.filter((change) => change.format === "value");
-  const diffs = changes.filter((change) => change.format !== "value");
+  // The diffs share one page of rows, so many changed files still open quickly.
+  const diffs = useMemo(() => {
+    const each = changes
+      .filter((change) => change.format !== "value")
+      .map((change) => {
+        const format: DiffFormat = change.code
+          ? "code"
+          : change.format === "text"
+            ? "markdown"
+            : "text";
+        // A list's unchanged items stay folded; text keeps lines around each change.
+        const context = change.format === "list" ? 0 : 2;
+        const lines = diffLines(change.before ?? "", change.after ?? "");
+        // DiffView leaves out unchanged blank lines outside code; count as it draws.
+        const drawn =
+          format === "code"
+            ? lines
+            : lines.filter((line) => line.kind !== "context" || line.text.trim() !== "");
+        return { change, format, context, lines, rows: countDiffRows(drawn, context) };
+      });
+    const starts = shareDiffRowPage(each.map((diff) => diff.rows));
+    return each.map((diff, index) => ({ ...diff, initialRows: starts[index]! }));
+  }, [changes]);
   return (
     <div className="flex min-w-0 flex-col gap-3" data-og-review-changes="">
       {values.length > 0 ? (
@@ -58,18 +82,17 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           ))}
         </dl>
       ) : null}
-      {diffs.map((change) => (
+      {diffs.map(({ change, format, context, lines, initialRows }) => (
         <DiffView
           key={change.key}
           title={change.label}
           meta={change.note}
-          before={change.before ?? ""}
-          after={change.after ?? ""}
-          format={change.code ? "code" : change.format === "text" ? "markdown" : "text"}
+          lines={lines}
+          format={format}
           size="sm"
           emptyMessage={change.empty}
-          // A list's unchanged items stay folded; text keeps lines around each change.
-          context={change.format === "list" ? 0 : 2}
+          context={context}
+          initialRows={initialRows}
         />
       ))}
     </div>

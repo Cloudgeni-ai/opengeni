@@ -162,30 +162,84 @@ export type DiffRow =
   | { type: "line"; line: DiffLine; words?: DiffSegment[] | undefined }
   | { type: "collapsed"; lines: DiffLine[]; id: string };
 
-/** Rows a view draws at first, and again on each "Show more", so a large change opens quickly. */
+/**
+ * Rows a view draws at first, and again on each "Show more", so a large
+ * change opens quickly. An opened fold also shows this many lines at a time.
+ */
 export const DIFF_ROW_PAGE = 400;
 
+/** A row to draw: a diff row, or a control for a fold the person opened. */
+export type PagedDiffRow =
+  | DiffRow
+  /** "hide" closes an opened fold of `count` lines; "more" shows the next of its `count` lines left. */
+  | { type: "fold"; id: string; action: "hide" | "more"; count: number };
+
 /**
- * The rows to draw: folds the person opened become their lines, and only the
- * first `limit` rows are kept. `hidden` counts the lines left out.
+ * The rows to draw: the first `limit` rows, with `hidden` counting the lines
+ * left out. A fold the person opened shows its first `opened.get(id)` lines
+ * in place, between a control to hide it and one to show more of it. Those
+ * lines don't count toward `limit`, so opening a fold never pushes a change
+ * that was in view out of it.
  */
 export function pageDiffRows(
   rows: readonly DiffRow[],
-  expanded: ReadonlySet<string>,
+  opened: ReadonlyMap<string, number>,
   limit: number,
-): { rows: DiffRow[]; hidden: number } {
-  const shown: DiffRow[] = [];
+): { rows: PagedDiffRow[]; hidden: number } {
+  const shown: PagedDiffRow[] = [];
   let hidden = 0;
-  const take = (row: DiffRow) => {
-    if (shown.length < limit) shown.push(row);
-    else hidden += row.type === "collapsed" ? row.lines.length : 1;
-  };
-  for (const row of rows) {
-    if (row.type === "collapsed" && expanded.has(row.id)) {
-      for (const line of row.lines) take({ type: "line", line });
-    } else take(row);
-  }
+  rows.forEach((row, index) => {
+    if (index >= limit) {
+      hidden += row.type === "collapsed" ? row.lines.length : 1;
+      return;
+    }
+    const open = row.type === "collapsed" ? opened.get(row.id) : undefined;
+    if (row.type !== "collapsed" || open === undefined) {
+      shown.push(row);
+      return;
+    }
+    const count = Math.min(open, row.lines.length);
+    shown.push({ type: "fold", id: row.id, action: "hide", count: row.lines.length });
+    for (const line of row.lines.slice(0, count)) shown.push({ type: "line", line });
+    if (count < row.lines.length) {
+      shown.push({ type: "fold", id: row.id, action: "more", count: row.lines.length - count });
+    }
+  });
   return { rows: shown, hidden };
+}
+
+/** How many rows `buildDiffRows(lines, context)` makes, without pairing words. */
+export function countDiffRows(lines: readonly DiffLine[], context = 3): number {
+  let count = 0;
+  let index = 0;
+  while (index < lines.length) {
+    let end = index;
+    const kind = lines[index]!.kind === "context";
+    while (end < lines.length && (lines[end]!.kind === "context") === kind) end += 1;
+    const run = end - index;
+    if (kind) {
+      const keep = (index === 0 ? 0 : context) + (end === lines.length ? 0 : context);
+      const least = context === 0 ? 0 : 1;
+      count += Number.isFinite(context) && run > keep + least ? keep + 1 : run;
+    } else count += run;
+    index = end;
+  }
+  return count;
+}
+
+/**
+ * Shares one page of rows across the diffs of one approval, in order: each
+ * diff starts with what's left, so many files together still open quickly.
+ * A diff that starts with none shows its title and counts, and its rows a
+ * click away.
+ */
+export function shareDiffRowPage(rowCounts: readonly number[], page = DIFF_ROW_PAGE): number[] {
+  let left = page;
+  return rowCounts.map((count) => {
+    const start = left;
+    left -= Math.min(left, count);
+    return start;
+  });
 }
 
 /**

@@ -2,9 +2,11 @@ import type { ToolActionReview } from "@opengeni/sdk";
 import {
   DIFF_ROW_PAGE,
   buildDiffRows,
+  countDiffRows,
   diffLines,
   diffStats,
   pageDiffRows,
+  shareDiffRowPage,
   type DiffLine,
 } from "@opengeni/contracts/text-diff";
 import { useOpenGeniText } from "@opengeni/react/messages";
@@ -35,7 +37,23 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
   const c = theme.colors;
   const small: TextStyle = { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 };
   const values = changes.filter((change) => change.format === "value");
-  const diffs = changes.filter((change) => change.format !== "value");
+  // The diffs share one page of rows, so many changed files still open quickly.
+  const diffs = useMemo(() => {
+    const each = changes
+      .filter((change) => change.format !== "value")
+      .map((change) => {
+        // Unchanged blank lines only space out prose, so they're dropped; an
+        // added or removed one is part of what saves, so it stays and counts.
+        const lines = diffLines(change.before ?? "", change.after ?? "").filter(
+          (line) => line.kind !== "context" || line.text.trim() !== "",
+        );
+        // A list's unchanged items stay folded; text keeps lines around each change.
+        const context = change.format === "list" ? 0 : 2;
+        return { change, lines, context, rows: countDiffRows(lines, context) };
+      });
+    const starts = shareDiffRowPage(each.map((diff) => diff.rows));
+    return each.map((diff, index) => ({ ...diff, initialRows: starts[index]! }));
+  }, [changes]);
   return (
     <View style={{ gap: 12 }}>
       {values.length > 0 ? (
@@ -72,38 +90,43 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
           ))}
         </View>
       ) : null}
-      {diffs.map((change) => (
-        <NativeDiff key={change.key} change={change} />
+      {diffs.map(({ change, lines, context, initialRows }) => (
+        <NativeDiff
+          key={change.key}
+          change={change}
+          lines={lines}
+          context={context}
+          initialRows={initialRows}
+        />
       ))}
     </View>
   );
 }
 
-function NativeDiff({ change }: { change: ReviewChange }) {
+function NativeDiff({
+  change,
+  lines,
+  context,
+  initialRows,
+}: {
+  change: ReviewChange;
+  lines: readonly DiffLine[];
+  context: number;
+  /** Rows drawn at first; with 0 the diff shows its title and counts, and its rows a tap away. */
+  initialRows: number;
+}) {
   const theme = useNativeTimelineTheme();
   const t = useOpenGeniText();
   const c = theme.colors;
   const small: TextStyle = { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 };
-  // Unchanged blank lines only space out prose, so they're dropped; an added
-  // or removed one is part of what saves, so it stays and counts.
-  const lines = useMemo(
-    () =>
-      diffLines(change.before ?? "", change.after ?? "").filter(
-        (line) => line.kind !== "context" || line.text.trim() !== "",
-      ),
-    [change.before, change.after],
-  );
-  // A list's unchanged items stay folded; text keeps lines around each change.
-  const rows = useMemo(
-    () => buildDiffRows(lines, change.format === "list" ? 0 : 2),
-    [lines, change.format],
-  );
+  const rows = useMemo(() => buildDiffRows(lines, context), [lines, context]);
   const stats = diffStats(lines);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  // An opened fold shows a page of its lines at a time, and can close again.
+  const [opened, setOpened] = useState<ReadonlyMap<string, number>>(() => new Map());
   // A large change draws a page of rows at a time, so it opens quickly.
-  const [limit, setLimit] = useState(DIFF_ROW_PAGE);
-  const page = useMemo(() => pageDiffRows(rows, expanded, limit), [expanded, limit, rows]);
-  const fold = (key: string, label: string, onPress: () => void) => (
+  const [limit, setLimit] = useState(initialRows);
+  const page = useMemo(() => pageDiffRows(rows, opened, limit), [opened, limit, rows]);
+  const fold = (key: string, label: string, onPress: () => void, hide = false) => (
     <Pressable
       key={key}
       accessibilityRole="button"
@@ -116,7 +139,7 @@ function NativeDiff({ change }: { change: ReviewChange }) {
         paddingHorizontal: 10,
       }}
     >
-      <Icon name="chevrons-up-down" size={14} color={c["fg-muted"]} />
+      <Icon name={hide ? "chevron-up" : "chevrons-up-down"} size={14} color={c["fg-muted"]} />
       <Text style={{ ...small, color: c["fg-muted"] }}>{label}</Text>
     </Pressable>
   );
@@ -221,23 +244,41 @@ function NativeDiff({ change }: { change: ReviewChange }) {
         <Text style={{ ...small, color: c["fg-muted"], padding: 10 }}>{change.empty}</Text>
       ) : (
         <View style={{ paddingVertical: 6, gap: 1 }}>
-          {page.rows.map((row, index) =>
-            row.type === "line"
-              ? line(row.line, `line-${index}`)
-              : fold(
-                  row.id,
-                  row.lines.length === 1
-                    ? t("reviewChanges.showOneUnchangedLine")
-                    : t("reviewChanges.showUnchangedLines", { count: row.lines.length }),
-                  () => setExpanded((current) => new Set(current).add(row.id)),
+          {page.rows.map((row, index) => {
+            if (row.type === "line") return line(row.line, `line-${index}`);
+            if (row.type === "fold" && row.action === "hide") {
+              return fold(
+                `${row.id}-hide`,
+                t("reviewChanges.hideUnchangedLines"),
+                () =>
+                  setOpened((current) => {
+                    const next = new Map(current);
+                    next.delete(row.id);
+                    return next;
+                  }),
+                true,
+              );
+            }
+            const count = row.type === "collapsed" ? row.lines.length : row.count;
+            return fold(
+              row.type === "collapsed" ? row.id : `${row.id}-more`,
+              count === 1
+                ? t("reviewChanges.showOneUnchangedLine")
+                : t("reviewChanges.showUnchangedLines", { count }),
+              () =>
+                setOpened((current) =>
+                  new Map(current).set(row.id, (current.get(row.id) ?? 0) + DIFF_ROW_PAGE),
                 ),
-          )}
+            );
+          })}
           {page.hidden > 0
             ? fold(
                 "more",
-                page.hidden === 1
-                  ? t("reviewChanges.showOneMoreLine")
-                  : t("reviewChanges.showMoreLines", { count: page.hidden }),
+                page.rows.length === 0
+                  ? t("reviewChanges.showChanges")
+                  : page.hidden === 1
+                    ? t("reviewChanges.showOneMoreLine")
+                    : t("reviewChanges.showMoreLines", { count: page.hidden }),
                 () => setLimit((current) => current + DIFF_ROW_PAGE),
               )
             : null}

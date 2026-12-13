@@ -15,12 +15,19 @@ import {
   toolReviewOtherFields,
   TOOL_REVIEW_CHANGE_TEXT_LIMIT,
 } from "../src/tool-review-changes";
-import { buildDiffRows, diffLines, diffStats, pageDiffRows } from "../src/text-diff";
+import {
+  buildDiffRows,
+  countDiffRows,
+  diffLines,
+  diffStats,
+  pageDiffRows,
+  shareDiffRowPage,
+} from "../src/text-diff";
 import { ToolActionReview, ToolReviewContext } from "../src/tool-action-review";
 
 const here = { workspaceId: "ws-1", sessionId: "chat-1" };
 
-test("pageDiffRows keeps the first rows, opens folds in place and counts the lines left out", () => {
+test("pageDiffRows keeps the first rows and counts the lines left out", () => {
   const before = Array.from({ length: 30 }, (_, index) => `same ${index}`).join("\n");
   const after = `${before}\nnew 1\nnew 2\nnew 3`;
   const rows = buildDiffRows(diffLines(before, after), 2);
@@ -33,18 +40,54 @@ test("pageDiffRows keeps the first rows, opens folds in place and counts the lin
     "line",
     "line",
   ]);
-  const folded = pageDiffRows(rows, new Set(), 4);
+  expect(countDiffRows(diffLines(before, after), 2)).toBe(rows.length);
+  const folded = pageDiffRows(rows, new Map(), 4);
   expect(folded.rows).toHaveLength(4);
   expect(folded.hidden).toBe(2);
-  const opened = pageDiffRows(
-    rows,
-    new Set([rows[0]!.type === "collapsed" ? rows[0]!.id : ""]),
-    10,
-  );
-  expect(opened.rows.every((row) => row.type === "line")).toBe(true);
-  expect(opened.rows).toHaveLength(10);
-  expect(opened.hidden).toBe(23);
 });
+
+test("pageDiffRows opens a fold in place without pushing changes out of view", () => {
+  // A 25,000-line file whose only edit is its last line.
+  const same = Array.from({ length: 25_000 }, (_, index) => `row ${index}`);
+  const lines = diffLines([...same, "last"].join("\n"), [...same, "last, edited"].join("\n"));
+  const rows = buildDiffRows(lines, 2);
+  const fold = rows[0]!;
+  if (fold.type !== "collapsed") throw new Error("expected a leading fold");
+  const opened = pageDiffRows(rows, new Map([[fold.id, 400]]), 400);
+  expect(opened.rows[0]).toEqual({
+    type: "fold",
+    id: fold.id,
+    action: "hide",
+    count: fold.lines.length,
+  });
+  expect(
+    opened.rows.filter((row) => row.type === "line" && row.line.kind === "context").length,
+  ).toBe(402);
+  expect(opened.rows).toContainEqual({
+    type: "fold",
+    id: fold.id,
+    action: "more",
+    count: fold.lines.length - 400,
+  });
+  // The edit is still drawn, and nothing is left behind Show more.
+  expect(opened.rows.some((row) => row.type === "line" && row.line.text === "last, edited")).toBe(
+    true,
+  );
+  expect(opened.hidden).toBe(0);
+});
+
+test("countDiffRows matches buildDiffRows, and shareDiffRowPage splits one page in order", () => {
+  const before = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n");
+  const after = before.replace("line 5", "line five").replace("line 30", "line thirty");
+  for (const context of [0, 2, 3, Number.POSITIVE_INFINITY]) {
+    const lines = diffLines(before, after);
+    expect(countDiffRows(lines, context)).toBe(buildDiffRows(lines, context).length);
+  }
+  expect(countDiffRows([], 2)).toBe(0);
+  expect(shareDiffRowPage([300, 300, 5], 400)).toEqual([400, 100, 0]);
+  expect(shareDiffRowPage([0, 10], 400)).toEqual([400, 400]);
+});
+
 const agentId = "2fee105a-c49b-410f-b85b-8f793d00bf54";
 const instructions = [
   "You build and change Opengeni for Bendik.",

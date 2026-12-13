@@ -487,6 +487,42 @@ describe("the standard approval card on React Native", () => {
     expect(buttons().some((entry) => /^Show more/u.test(entry.textContent ?? ""))).toBe(false);
   });
 
+  test("several diffs share one page, and an opened fold keeps the change in view", async () => {
+    const big = Array.from({ length: 450 }, (_, index) => `row ${index + 1}.`).join("\n");
+    const same = Array.from({ length: 900 }, (_, index) => `same ${index}.`);
+    const before = [...same, "Last rule."].join("\n");
+    const after = [...same, "Last rule, reworded."].join("\n");
+    mounted = await renderComponent(
+      strip([{ ...item("a"), arguments: { instructions: after } }], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [
+            { key: "notes", label: "Notes", format: "text", before: "", after: big },
+            { key: "instructions", label: "Instructions", format: "text", before, after },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    // The first diff takes the page; the second shows its title and counts.
+    expect(text()).toContain("Instructions");
+    expect(text()).not.toContain("Last rule, reworded.");
+    await act(async () => button("Show changes")!.click());
+    expect(text()).toContain("Last rule, reworded.");
+    const fold = buttons().find((entry) =>
+      /^Show\s898\sunchanged\slines$/u.test(entry.textContent ?? ""),
+    );
+    await act(async () => fold!.click());
+    expect(text()).toContain("same 399.");
+    expect(text()).not.toContain("same 400.");
+    expect(text()).toContain("Last rule, reworded.");
+    await act(async () => button("Hide unchanged lines")!.click());
+    expect(text()).not.toContain("same 399.");
+    expect(text()).toContain("Last rule, reworded.");
+  });
+
   test("an update that also sets other fields says so, warns when stale, and keeps the values sent one tap away", async () => {
     mounted = await renderComponent(
       strip([{ ...item("a"), arguments: { memory: false, schedule: "daily" } }], {

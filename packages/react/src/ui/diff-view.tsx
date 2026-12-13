@@ -14,7 +14,7 @@
    -------------------------------------------------------------------------- */
 
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
-import { ChevronsUpDownIcon } from "lucide-react";
+import { ChevronUpIcon, ChevronsUpDownIcon } from "lucide-react";
 
 import { cn } from "../lib/cn";
 import { useOpenGeniText } from "../messages/runtime";
@@ -33,6 +33,7 @@ import {
   type DiffLineKind,
   type DiffRow,
   type DiffSegment,
+  type PagedDiffRow,
 } from "@opengeni/contracts/text-diff";
 
 /* ============================================================================
@@ -106,6 +107,12 @@ export interface DiffViewProps {
   size?: "sm" | "md" | undefined;
   /** Unchanged lines kept around each change before the rest collapses. Infinity shows all. */
   context?: number | undefined;
+  /**
+   * Rows drawn at first (default 400); "Show more" draws more. An approval
+   * with several diffs shares one page between them; with 0 the diff shows
+   * its title and counts, and its rows a click away.
+   */
+  initialRows?: number | undefined;
   /** A heading inside the frame, for example the entry's name. */
   title?: ReactNode | undefined;
   /** Quiet line under the title: "From schedule Weekly dependency update PR". */
@@ -346,10 +353,13 @@ function FoldButton({
   label,
   onExpand,
   size,
+  hide,
 }: {
   label: string;
   onExpand: () => void;
   size: "sm" | "md";
+  /** Closes an opened fold instead of opening one. */
+  hide?: boolean | undefined;
 }) {
   return (
     <button
@@ -360,34 +370,18 @@ function FoldButton({
         size === "sm" ? "h-7 text-xs" : "h-8 text-xs",
       )}
     >
-      <ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      {hide ? (
+        <ChevronUpIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      ) : (
+        <ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      )}
       {label}
     </button>
   );
 }
 
-function CollapsedRow({
-  count,
-  onExpand,
-  size,
-}: {
-  count: number;
-  onExpand: () => void;
-  size: "sm" | "md";
-}) {
-  const t = useOpenGeniText();
-  return (
-    <FoldButton
-      size={size}
-      onExpand={onExpand}
-      label={
-        count === 1
-          ? t("reviewChanges.showOneUnchangedLine")
-          : t("reviewChanges.showUnchangedLines", { count })
-      }
-    />
-  );
-}
+/** A fold of unchanged lines, or a control on one the person opened. */
+type FoldRow = Extract<PagedDiffRow, { type: "collapsed" | "fold" }>;
 
 function Stats({ added, removed }: { added: number; removed: number }) {
   return (
@@ -413,25 +407,22 @@ function InlineBody({
   format,
   literal,
   size,
-  expand,
+  fold,
 }: {
-  rows: DiffRow[];
+  rows: PagedDiffRow[];
   format: DiffFormat;
   /** Lines shown as written instead of in `format`. */
   literal: ReadonlyMap<DiffLine, DiffFormat>;
   size: "sm" | "md";
-  expand: (id: string) => void;
+  fold: (row: FoldRow) => ReactNode;
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5 py-2">
       {rows.map((row, index) =>
-        row.type === "collapsed" ? (
-          <CollapsedRow
-            key={row.id}
-            count={row.lines.length}
-            size={size}
-            onExpand={() => expand(row.id)}
-          />
+        row.type !== "line" ? (
+          <Fragment key={row.type === "fold" ? `${row.id}-${row.action}` : row.id}>
+            {fold(row)}
+          </Fragment>
         ) : (
           <LineRow
             // oxlint-disable-next-line react/no-array-index-key -- rows never reorder
@@ -452,14 +443,14 @@ function SplitBody({
   format,
   literal,
   size,
-  expand,
+  fold,
 }: {
-  rows: DiffRow[];
+  rows: PagedDiffRow[];
   format: DiffFormat;
   /** Lines shown as written instead of in `format`. */
   literal: ReadonlyMap<DiffLine, DiffFormat>;
   size: "sm" | "md";
-  expand: (id: string) => void;
+  fold: (row: FoldRow) => ReactNode;
 }) {
   // Align each changed block: removed on the left, added on the right.
   type Pair =
@@ -468,14 +459,14 @@ function SplitBody({
         before?: (DiffRow & { type: "line" }) | undefined;
         after?: (DiffRow & { type: "line" }) | undefined;
       }
-    | { collapsed: DiffRow & { type: "collapsed" } };
+    | { key: string; fold: FoldRow };
   const pairs: Pair[] = [];
   const key = () => `row-${pairs.length}`;
   let index = 0;
   while (index < rows.length) {
     const row = rows[index]!;
-    if (row.type === "collapsed") {
-      pairs.push({ collapsed: row });
+    if (row.type !== "line") {
+      pairs.push({ key: key(), fold: row });
       index += 1;
       continue;
     }
@@ -503,16 +494,7 @@ function SplitBody({
         {side === "before" ? "Before" : "After"}
       </div>
       {pairs.map((pair) => {
-        if ("collapsed" in pair) {
-          return (
-            <CollapsedRow
-              key={pair.collapsed.id}
-              count={pair.collapsed.lines.length}
-              size={size}
-              onExpand={() => expand(pair.collapsed.id)}
-            />
-          );
-        }
+        if ("fold" in pair) return <Fragment key={pair.key}>{fold(pair.fold)}</Fragment>;
         const row = side === "before" ? pair.before : pair.after;
         if (!row) {
           return (
@@ -681,6 +663,7 @@ export function DiffView({
   format = "markdown",
   size = "md",
   context = 3,
+  initialRows = DIFF_ROW_PAGE,
   title,
   meta,
   actions,
@@ -707,14 +690,47 @@ export function DiffView({
     () => (format === "markdown" ? literalLines(lines) : new Map<DiffLine, DiffFormat>()),
     [format, lines],
   );
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const expand = (id: string) => setExpanded((current) => new Set(current).add(id));
+  // An opened fold shows a page of its lines at a time, and can close again.
+  const [opened, setOpened] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const openMore = (id: string) =>
+    setOpened((current) => new Map(current).set(id, (current.get(id) ?? 0) + DIFF_ROW_PAGE));
+  const close = (id: string) =>
+    setOpened((current) => {
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
   // A large change draws a page of rows at a time, so it opens quickly.
-  const [limit, setLimit] = useState(DIFF_ROW_PAGE);
-  const page = useMemo(() => pageDiffRows(rows, expanded, limit), [expanded, limit, rows]);
+  const [limit, setLimit] = useState(initialRows);
+  const page = useMemo(() => pageDiffRows(rows, opened, limit), [opened, limit, rows]);
   const proseHidden = Math.max(0, lines.length - limit);
   const hidden = variant === "prose" ? proseHidden : page.hidden;
+  const nothingShown = variant === "prose" ? limit <= 0 : page.rows.length === 0;
   const t = useOpenGeniText();
+  const fold = (row: FoldRow) => {
+    const count = row.type === "collapsed" ? row.lines.length : row.count;
+    if (row.type === "fold" && row.action === "hide") {
+      return (
+        <FoldButton
+          hide
+          size={size}
+          onExpand={() => close(row.id)}
+          label={t("reviewChanges.hideUnchangedLines")}
+        />
+      );
+    }
+    return (
+      <FoldButton
+        size={size}
+        onExpand={() => openMore(row.id)}
+        label={
+          count === 1
+            ? t("reviewChanges.showOneUnchangedLine")
+            : t("reviewChanges.showUnchangedLines", { count })
+        }
+      />
+    );
+  };
   const stats = diffStats(lines);
   const failure = error ? failedLoadParts(error) : undefined;
   const unchanged = !loading && !error && stats.added === 0 && stats.removed === 0;
@@ -788,31 +804,27 @@ export function DiffView({
         </ErrorMessage>
       ) : unchanged ? (
         <p className="px-4 py-4 text-sm text-fg-muted">{emptyMessage}</p>
-      ) : variant === "prose" ? (
+      ) : nothingShown ? null : variant === "prose" ? (
         <ProseBody
           lines={proseHidden > 0 ? lines.slice(0, limit) : lines}
           format={format}
           size={size}
         />
       ) : variant === "split" ? (
-        <SplitBody rows={page.rows} format={format} literal={literal} size={size} expand={expand} />
+        <SplitBody rows={page.rows} format={format} literal={literal} size={size} fold={fold} />
       ) : (
-        <InlineBody
-          rows={page.rows}
-          format={format}
-          literal={literal}
-          size={size}
-          expand={expand}
-        />
+        <InlineBody rows={page.rows} format={format} literal={literal} size={size} fold={fold} />
       )}
       {!loading && !error && !unchanged && hidden > 0 ? (
         <FoldButton
           size={size}
           onExpand={() => setLimit((current) => current + DIFF_ROW_PAGE)}
           label={
-            hidden === 1
-              ? t("reviewChanges.showOneMoreLine")
-              : t("reviewChanges.showMoreLines", { count: hidden })
+            nothingShown
+              ? t("reviewChanges.showChanges")
+              : hidden === 1
+                ? t("reviewChanges.showOneMoreLine")
+                : t("reviewChanges.showMoreLines", { count: hidden })
           }
         />
       ) : null}
