@@ -381,7 +381,10 @@ tasks across tenants without a SECURITY DEFINER routine.
 - **Handover.** The API moves each task between a Temporal Schedule and its
   row, from its sync and from a 30 s sweep, every step its own transaction
   under the task's schedule writer lock, recorded in the row and safe to
-  repeat. Temporal to Postgres: pause the schedule (deferring while a SKIP or
+  repeat. Each sweep pass lists a bounded number of pages of candidates and
+  the next pass resumes after the last one listed, wrapping to the start, so
+  tasks whose move keeps failing do not hold back the ones after them.
+  Temporal to Postgres: pause the schedule (deferring while a SKIP or
   BUFFER_ONE action runs), take `processed_through` = W from the last action,
   flip the owner, delete the schedule. Postgres to Temporal: process fires
   up to T1, flip the owner, create the schedule at C and backfill (T1, C];

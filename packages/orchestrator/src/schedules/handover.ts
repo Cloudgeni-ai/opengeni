@@ -81,6 +81,15 @@ export type ScheduledTaskHandoverContext = {
 /** Workspaces that run on Postgres while the deployment's primary is Temporal (§3.1). */
 export type ScheduledTaskWorkspaceEngines = { postgresWorkspaces(): string[] };
 
+/**
+ * Where the next handover sweep pass resumes listing candidates: after
+ * `afterTaskId`, or from the lowest task id when null. A pass that stops at
+ * its page limit leaves it at the last task it listed, and one that reaches
+ * the last candidate wraps it to the start, so candidates that keep failing
+ * cannot hold back the tasks after them. In memory, per sweep.
+ */
+export type ScheduledTaskHandoverSweepCursor = { afterTaskId: string | null };
+
 export type ScheduledTaskHandoverTask = Pick<
   ScheduledTask,
   "id" | "workspaceId" | "temporalScheduleId"
@@ -557,6 +566,8 @@ export async function runScheduledTaskHandoverSweep(
     workspaces?: ScheduledTaskWorkspaceEngines;
     pageSize?: number;
     maxPages?: number;
+    /** Carried from pass to pass; without one, each pass lists from the start. */
+    cursor?: ScheduledTaskHandoverSweepCursor;
   },
 ): Promise<ScheduledTaskHandoverSweepResult> {
   const result: ScheduledTaskHandoverSweepResult = {
@@ -618,7 +629,12 @@ export async function runScheduledTaskHandoverSweep(
     }
   };
 
-  let after: string | null = null;
+  const cursor = context.cursor ?? { afterTaskId: null };
+  let after = cursor.afterTaskId;
+  // A pass that resumed after the start wraps to it once it lists the last
+  // candidate, and stops where it began.
+  let wrapped = after === null;
+  cursor.afterTaskId = null;
   for (let page = 0; page < maxPages; page += 1) {
     const refs = await listScheduledTaskHandoverCandidates(context.db, {
       backend: context.primary,
@@ -626,14 +642,24 @@ export async function runScheduledTaskHandoverSweep(
       limit: pageSize,
       excludeWorkspaceIds: onPostgres,
     });
-    if (refs.length === 0) break;
-    result.listed += refs.length;
-    for (const ref of refs) {
+    const fresh = refs.filter((ref) => !visited.has(ref.taskId));
+    result.listed += fresh.length;
+    for (const ref of fresh) {
       await move(ref, null);
       if (result.yieldedToPostgresPrimary) return result;
     }
-    after = refs[refs.length - 1]!.taskId;
-    if (refs.length < pageSize) break;
+    // Back where this pass began: the next one starts from the start.
+    if (fresh.length < refs.length) break;
+    if (refs.length === pageSize) {
+      // More may follow: the next page, or the next pass, resumes from here.
+      after = refs[refs.length - 1]!.taskId;
+      cursor.afterTaskId = after;
+      continue;
+    }
+    cursor.afterTaskId = null;
+    if (wrapped) break;
+    wrapped = true;
+    after = null;
   }
 
   if (context.primary === "postgres" && context.temporal) {
@@ -703,12 +729,15 @@ export function startScheduledTaskHandoverSweep(
   context: ScheduledTaskHandoverContext & {
     primary: ScheduledTaskOrchestrationBackend;
     workspaces?: ScheduledTaskWorkspaceEngines;
+    pageSize?: number;
+    maxPages?: number;
     intervalMs?: number;
     primaryHeartbeatMs?: number;
   },
 ): ScheduledTaskHandoverSweepHandle {
   const logger = context.logger ?? console;
   const intervalMs = context.intervalMs ?? 30_000;
+  const cursor: ScheduledTaskHandoverSweepCursor = { afterTaskId: null };
   const state = { closed: false };
   let yielding = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -736,7 +765,7 @@ export function startScheduledTaskHandoverSweep(
   const loop = (async () => {
     while (!state.closed) {
       try {
-        const swept = await runScheduledTaskHandoverSweep(context);
+        const swept = await runScheduledTaskHandoverSweep({ ...context, cursor });
         const yielded = swept.yieldedToPostgresPrimary === true;
         if (yielded !== yielding) {
           yielding = yielded;
