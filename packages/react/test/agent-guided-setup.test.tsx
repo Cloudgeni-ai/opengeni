@@ -698,6 +698,33 @@ test("the review waits for the chat's turn, then Turn on adds the agent and its 
   expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(1);
 });
 
+test("turned on in another view while this one is open: coming back shows it added", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  expect(container.querySelector("[data-agent-setup-review]")).not.toBeNull();
+  // The other view turns it on; no chat event says so.
+  server.state.agentAdded = true;
+  server.state.triggerTaskId = "task-from-other-view";
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await flush();
+  expect(container.querySelector("[data-agent-setup-review]")).toBeNull();
+  expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain(
+    "Optimizer is added.",
+  );
+  expect(client.calls.some((call) => call[0] === "activateAgentSetup")).toBe(false);
+});
+
 test("a trigger that fails to save leaves the added agent, and says its trigger isn't on", async () => {
   const client = fakeAgentsClient([], {
     templates: [optimizer],

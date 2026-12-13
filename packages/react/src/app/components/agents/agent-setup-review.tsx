@@ -265,8 +265,9 @@ function AgentSetupChatParts({
     () => (eventsEnabled ? agentSetupEvents(template) : []),
     [eventsEnabled, template],
   );
-  // The server keeps the choice with the chat. It is read again whenever the
-  // chat's setup changes (here, in another tab or on another device).
+  // The server keeps the choice with the chat. Another tab or device can
+  // change it or turn it on without a chat event, so it is read again when
+  // this window comes back into view; a stale save still gets a 409.
   const setupKey = JSON.stringify(session.metadata?.[AGENT_SETUP_METADATA_KEY] ?? null);
   const [setup, setSetup] = useState<AgentSetup | null | undefined>(undefined);
   const keep = useCallback(
@@ -288,6 +289,17 @@ function AgentSetupChatParts({
       live = false;
     };
   }, [client, keep, session.id, setupKey, workspaceId]);
+  useEffect(() => {
+    const reread = () => {
+      if (document.visibilityState === "visible") void refetch().catch(() => undefined);
+    };
+    window.addEventListener("focus", reread);
+    document.addEventListener("visibilitychange", reread);
+    return () => {
+      window.removeEventListener("focus", reread);
+      document.removeEventListener("visibilitychange", reread);
+    };
+  }, [refetch]);
   // A change made here shows at once, until the server's answer replaces it.
   const [pending, setPending] = useState<AgentSetupChoice | null>(null);
   const choice = pending ?? (setup ? parseAgentSetupChoice(setup.choice) : null) ?? record.choice;
