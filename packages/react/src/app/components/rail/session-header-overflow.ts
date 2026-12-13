@@ -8,8 +8,16 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
  * no part needs its own breakpoint. A part that can shrink (flex-shrink above
  * 1, like the automation chip's words) gives way first, down to its minimum
  * width, before anything leaves.
+ *
+ * "back" is a child chat's back icon on phones. It outranks the others: it
+ * comes back first and leaves last, only when the title would otherwise fall
+ * below TITLE_FLOOR_PX with every other movable part gone (a phone at 200% zoom,
+ * or pinned controls on a narrow phone). It then lives in the "…" menu like
+ * the rest. While the icon is in the row, the title's own minimum is at most
+ * that floor.
  */
 export const SESSION_HEADER_PARTS = [
+  "back",
   "panel",
   "status",
   "access",
@@ -30,6 +38,8 @@ const TITLE_HEADER_SHARE = 0.4;
 const TITLE_MAX_REM = 20;
 /** A part comes back only with this much to spare, so a part on the edge never flickers. */
 const RETURN_SLACK_PX = 8;
+/** The narrowest the title may get before the back icon leaves the row. */
+const TITLE_FLOOR_PX = 40;
 
 const NONE: ReadonlySet<SessionHeaderPart> = new Set();
 
@@ -107,10 +117,33 @@ export function useSessionHeaderOverflow({
     let room = start;
     const available = new Set(parts);
     const next = new Set([...current.current].filter((part) => available.has(part)));
-    if (room < need) {
-      for (let index = SESSION_HEADER_PARTS.length - 1; index >= 0 && room < need; index -= 1) {
+    const ranked = (part: SessionHeaderPart) => part !== "back" && available.has(part);
+    // The back icon comes back first: it outranks every other part, so it
+    // may send them to the menu, as long as the title keeps its floor.
+    let backReturned = false;
+    if (grow && available.has("back") && next.has("back")) {
+      const width = widths.current.get("back");
+      let spare = room;
+      for (const part of SESSION_HEADER_PARTS) {
+        if (ranked(part) && !next.has(part)) spare += partWidth(elements.current.get(part));
+      }
+      if (width !== undefined && spare - width >= TITLE_FLOOR_PX + RETURN_SLACK_PX) {
+        next.delete("back");
+        room -= width;
+        backReturned = true;
+      }
+    }
+    // While the back icon is in the row (phones only), the title keeps at
+    // least its floor before the icon itself gives way.
+    const backShown =
+      available.has("back") &&
+      !next.has("back") &&
+      (backReturned || partWidth(elements.current.get("back")) > 0);
+    const target = backShown ? Math.max(need, TITLE_FLOOR_PX) : need;
+    if (room < target) {
+      for (let index = SESSION_HEADER_PARTS.length - 1; index >= 0 && room < target; index -= 1) {
         const part = SESSION_HEADER_PARTS[index]!;
-        if (!available.has(part) || next.has(part)) continue;
+        if (!ranked(part) || next.has(part)) continue;
         const width = partWidth(elements.current.get(part));
         // Hidden at this size anyway (desktop-only parts on a phone).
         if (width <= 0) continue;
@@ -120,12 +153,22 @@ export function useSessionHeaderOverflow({
       }
     } else if (grow) {
       for (const part of SESSION_HEADER_PARTS) {
-        if (!next.has(part)) continue;
+        if (!ranked(part) || !next.has(part)) continue;
         const width = widths.current.get(part);
-        if (width === undefined || room - width < need + RETURN_SLACK_PX) continue;
+        if (width === undefined || room - width < target + RETURN_SLACK_PX) continue;
         next.delete(part);
         room -= width;
       }
+    }
+    // Everything else is in the menu and the title still lacks its floor
+    // (pinned controls on a narrow phone, or 200% zoom): the icon goes too.
+    if (backShown && room < TITLE_FLOOR_PX) {
+      const width = backReturned
+        ? widths.current.get("back")!
+        : partWidth(elements.current.get("back"));
+      widths.current.set("back", width);
+      next.add("back");
+      room += width;
     }
     if (sameParts(next, current.current)) return;
     current.current = next;
