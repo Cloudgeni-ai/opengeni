@@ -474,7 +474,7 @@ export function SessionHeader({
       data-titlebar
       aria-hidden={coveredByWindowLayer || undefined}
       {...inertProps(coveredByWindowLayer)}
-      className="@container/titlebar flex min-h-14 min-w-0 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 pb-1 pl-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-left))] pr-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-right))] pt-[max(0.375rem,env(safe-area-inset-top))] backdrop-blur supports-[backdrop-filter]:bg-canvas/65"
+      className="@container/titlebar isolate flex min-h-14 min-w-0 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 pb-1 pl-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-left))] pr-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-right))] pt-[max(0.375rem,env(safe-area-inset-top))] backdrop-blur supports-[backdrop-filter]:bg-canvas/65"
     >
       {leading}
       {/* Every chat's header is one row of the same height. A child chat's
@@ -654,9 +654,10 @@ export function SessionHeader({
           </p>
         ) : null}
       </div>
-      {/* Above the title column: when even the title's minimum and the
-          pinned controls can't fit (a phone at 200% zoom), the title row runs
-          under this cluster, and "…" (with the way back) stays tappable. */}
+      {/* Above the title column, within the header's own layer (`isolate`):
+          when even the title's minimum and the pinned controls can't fit (a
+          phone at 200% zoom), the title row runs under this cluster, and "…"
+          (with the way back) stays tappable. */}
       <div
         ref={overflow.clusterRef}
         className="relative z-10 flex shrink-0 items-center gap-0.5 lg:gap-2"

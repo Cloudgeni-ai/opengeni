@@ -4293,6 +4293,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       // An agent chat's agent stays in the row; at 320 that leaves no room.
       { width: 320, parent: "Agent parent", title: "Agent child", agent: "plain", back: "menu" },
       { width: 375, parent: "Agent parent", title: "Agent child", agent: "plain", back: "icon" },
+      // A 320px phone at 200% zoom: the pinned controls alone fill the row,
+      // the title runs under "…", and "…" (with the way back) stays tappable.
+      { width: 160, parent: "Site parent", title: "Site child", site: true, back: "menu" },
       // A subscription agent chat also keeps its account control.
       {
         width: 375,
@@ -4375,12 +4378,15 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         },
         { timeoutMs: 5_000 },
       );
-      for (const control of [
-        icon,
-        header.locator("[data-session-visibility]"),
-        header.getByRole("link", { name: /^Created through Launch tracker/ }),
-        header.getByRole("link", { name: "Open Release manager" }),
-      ]) {
+      // At 160px the title row runs under the right-hand controls.
+      for (const control of shape.width < 320
+        ? []
+        : [
+            icon,
+            header.locator("[data-session-visibility]"),
+            header.getByRole("link", { name: /^Created through Launch tracker/ }),
+            header.getByRole("link", { name: "Open Release manager" }),
+          ]) {
         if (await control.isVisible()) await expectWholeTapBox(control);
       }
       if (shape.back === "icon") {
