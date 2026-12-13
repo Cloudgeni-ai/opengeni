@@ -196,16 +196,29 @@ describe("sandbox and desktop image security refresh", () => {
     expect(stage).not.toMatch(/npmrc|npm_config_nodedir|node_gyp_nodedir/iu);
     // npm prints no config warnings.
     expect(step).toContain('test -z "$(npm prefix -g 2>&1 >/dev/null)";');
-    // The build proves node-gyp compiles and loads an add-on, offline, against
-    // this release's headers mounted only for the build.
+    // The /usr/bin names earlier desktop images used still run this Node.
     expect(step).toContain(
-      "RUN --mount=type=bind,from=node-target,source=/usr/local/include/node,target=/opt/opengeni-node-headers/include/node \\\n",
+      'for tool in node nodejs; do test "$("/usr/bin/$tool" --version)" = "v22.24.0"; done;',
     );
+    expect(step).toContain('test "$(/usr/bin/npm --version)" = "${NPM_VERSION}";');
+    // With no network, node-gyp compiles a C++ add-on bound to this Node's ABI
+    // (node.h and V8, like canvas 2 and better-sqlite3) against this release's
+    // headers, mounted only for the build, and it loads.
+    expect(step).toContain(
+      "RUN --network=none \\\n    --mount=type=bind,from=node-target,source=/usr/local/include/node,target=/opt/opengeni-node-headers/include/node \\\n",
+    );
+    expect(step).toContain("'#include <node.h>'");
+    expect(step).toContain("'NODE_MODULE_INIT() {'");
     expect(step).toContain(
       'HOME="$probe/home" npm run build -- --nodedir=/opt/opengeni-node-headers',
     );
-    expect(step).toContain("node -e 'require(\"./build/Release/probe.node\")'");
+    expect(step).toContain(
+      "node -e 'if (require(\"./build/Release/probe.node\").abi !== Number(process.versions.modules)) process.exit(1)'",
+    );
     expect(step).toContain('test ! -e "$probe/home/.cache/node-gyp";');
+    // No build leftovers or Node headers ship.
+    expect(step).toContain('rm -rf "$probe" /root/.npm /tmp/node-compile-cache;');
+    expect(step).toContain("test ! -e /usr/local/include/node\n");
   });
 
   test("install pip only through the agent toolchain on the desktop", async () => {

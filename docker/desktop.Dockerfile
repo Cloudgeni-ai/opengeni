@@ -800,12 +800,15 @@ RUN set -eux; \
 # images had Node in /usr/bin, so those paths still lead here.
 # node-gyp fetches this release's checksummed headers on first use, as with
 # any official Node and the earlier desktop images; the build probe compiles
-# against headers mounted only for the build, so it needs no download.
+# against headers mounted only for the build, with no network. The probe is a
+# C++ add-on on node.h and V8, the kind that is bound to one Node release and
+# needs `npm rebuild` after a Node change (canvas 2, better-sqlite3).
 COPY --from=node-runtime /out/node /usr/local/bin/node
 ARG NPM_VERSION
 COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
 COPY --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack
-RUN --mount=type=bind,from=node-target,source=/usr/local/include/node,target=/opt/opengeni-node-headers/include/node \
+RUN --network=none \
+    --mount=type=bind,from=node-target,source=/usr/local/include/node,target=/opt/opengeni-node-headers/include/node \
     set -eux; \
     test "$(node --version)" = "v22.24.0"; \
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
@@ -813,6 +816,10 @@ RUN --mount=type=bind,from=node-target,source=/usr/local/include/node,target=/op
     ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack; \
     for tool in node npm npx corepack; do ln -s "/usr/local/bin/$tool" "/usr/bin/$tool"; done; \
     ln -s /usr/local/bin/node /usr/bin/nodejs; \
+    for tool in node nodejs; do test "$("/usr/bin/$tool" --version)" = "v22.24.0"; done; \
+    test "$(/usr/bin/npm --version)" = "${NPM_VERSION}"; \
+    test "$(/usr/bin/npx --version)" = "${NPM_VERSION}"; \
+    /usr/bin/corepack --version; \
     test "$(npm --version)" = "${NPM_VERSION}"; \
     test "$(npm prefix -g)" = /usr/local; \
     test -z "$(npm prefix -g 2>&1 >/dev/null)"; \
@@ -820,15 +827,18 @@ RUN --mount=type=bind,from=node-target,source=/usr/local/include/node,target=/op
     npx --version; \
     corepack --version; \
     probe="$(mktemp -d)"; \
-    printf '%s\n' '{"targets":[{"target_name":"probe","sources":["probe.c"]}]}' > "$probe/binding.gyp"; \
-    printf '%s\n' '#include <node_api.h>' \
-      'static napi_value Init(napi_env env, napi_value exports) { return exports; }' \
-      'NAPI_MODULE(NODE_GYP_MODULE_NAME, Init)' > "$probe/probe.c"; \
+    printf '%s\n' '{"targets":[{"target_name":"probe","sources":["probe.cc"]}]}' > "$probe/binding.gyp"; \
+    printf '%s\n' '#include <node.h>' \
+      'NODE_MODULE_INIT() {' \
+      '  exports->Set(context, v8::String::NewFromUtf8Literal(context->GetIsolate(), "abi"),' \
+      '    v8::Integer::New(context->GetIsolate(), NODE_MODULE_VERSION)).Check();' \
+      '}' > "$probe/probe.cc"; \
     printf '%s\n' '{"name":"probe","version":"1.0.0","private":true,"scripts":{"build":"node-gyp rebuild"}}' > "$probe/package.json"; \
     (cd "$probe" && HOME="$probe/home" npm run build -- --nodedir=/opt/opengeni-node-headers \
-      && node -e 'require("./build/Release/probe.node")'); \
+      && node -e 'if (require("./build/Release/probe.node").abi !== Number(process.versions.modules)) process.exit(1)'); \
     test ! -e "$probe/home/.cache/node-gyp"; \
-    rm -rf "$probe"
+    rm -rf "$probe" /root/.npm /tmp/node-compile-cache; \
+    test ! -e /usr/local/include/node
 COPY --from=artifact-runtime-builder /opt/opengeni/artifact-runtime /opt/opengeni/artifact-runtime
 RUN set -eux; \
     if [ -f /opt/opengeni/artifact-runtime/installation.json ]; then \
