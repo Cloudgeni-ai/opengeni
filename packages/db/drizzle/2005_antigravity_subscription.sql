@@ -7,7 +7,7 @@ INSERT INTO opengeni_private.subscription_core_providers
 VALUES ('antigravity', false, NULL, 'subscription');
 INSERT INTO opengeni_private.subscription_provider_cutover_receipts
   (provider, migration, committed_at, seed_rotation)
-VALUES ('antigravity', '2004_antigravity_subscription.sql', '-infinity', '{"mode":"spread"}');
+VALUES ('antigravity', '2005_antigravity_subscription.sql', '-infinity', '{"mode":"spread"}');
 
 -- Enforce personal ownership even for a caller of a generic shared writer.
 ALTER TABLE subscription_connections
