@@ -60,7 +60,15 @@ import {
   ZapIcon,
   ZapOffIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Popover } from "radix-ui";
 
 import { BillingClassMark, type BillingClass } from "../billing-class-mark";
@@ -136,9 +144,38 @@ const SharePopoverPortal = containedPortal(Popover.Portal);
 /**
  * The controls beside a child chat's title sit above its breadcrumb line: on
  * touch their 44px boxes reach up into it, and a tap there is theirs. The
- * title stays below it, so the way back keeps its words over the title.
+ * title stays below it, and on touch the breadcrumb ends where the title does
+ * (useCrumbReach), so the way back keeps every word it shows.
  */
 const ABOVE_CRUMB = "relative z-20";
+
+/**
+ * Tells a child chat's breadcrumb how far it may reach: the title's width, so
+ * on touch the way back never runs over the controls beside the title.
+ */
+function useCrumbReach(
+  titleRef: RefObject<HTMLDivElement | null>,
+  columnRef: RefObject<HTMLDivElement | null>,
+  active: boolean,
+): void {
+  useLayoutEffect(() => {
+    const title = titleRef.current;
+    const column = columnRef.current;
+    if (!active || !title || !column) return;
+    const reach = () =>
+      column.style.setProperty(
+        "--og-crumb-reach",
+        `${Math.floor(title.getBoundingClientRect().width)}px`,
+      );
+    reach();
+    const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reach);
+    sizes?.observe(title);
+    return () => {
+      sizes?.disconnect();
+      column.style.removeProperty("--og-crumb-reach");
+    };
+  }, [titleRef, columnRef, active]);
+}
 
 const SUBSCRIPTION_RAILS: ReadonlySet<BillingClass> = new Set([
   "codex_subscription",
@@ -424,6 +461,8 @@ export function SessionHeader({
     resetKey: session.id,
     frozen: rename.editing,
   });
+  const titleColumnRef = useRef<HTMLDivElement | null>(null);
+  useCrumbReach(overflow.titleRef, titleColumnRef, hasCrumb);
   // In the "…" menu instead of the row (see SESSION_HEADER_PARTS).
   const inMenu = (part: SessionHeaderPart) =>
     calm
@@ -471,7 +510,7 @@ export function SessionHeader({
           way back is a small line above its title, never beside it. The title
           keeps a readable width: when the row is too narrow, the least
           important parts move into the "…" menu (SESSION_HEADER_PARTS). */}
-      <div className="flex min-w-0 flex-1 flex-col justify-center">
+      <div ref={titleColumnRef} className="flex min-w-0 flex-1 flex-col justify-center">
         <SessionAncestryBreadcrumb
           workspaceId={session.workspaceId}
           parentSessionId={session.parentSessionId}

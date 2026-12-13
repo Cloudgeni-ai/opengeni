@@ -12429,6 +12429,11 @@
       width: auto;
     }
   }
+:where(.og-root).pointer-coarse\:max-w-\[max\(2\.75rem\,var\(--og-crumb-reach\)\)\],:where(.og-root) .pointer-coarse\:max-w-\[max\(2\.75rem\,var\(--og-crumb-reach\)\)\] {
+    @media (pointer: coarse) {
+      max-width: max(2.75rem, var(--og-crumb-reach));
+    }
+  }
 :where(.og-root).pointer-coarse\:min-w-0,:where(.og-root) .pointer-coarse\:min-w-0 {
     @media (pointer: coarse) {
       min-width: calc(var(--spacing) * 0);

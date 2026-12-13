@@ -4159,9 +4159,10 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     const header = page.locator("header", {
       has: page.getByRole("button", { name: "More session actions" }),
     });
-    // The breadcrumb line sits above the title row. The row's 44px controls
-    // reach into it and take the tap there; the back link keeps its words
-    // beside them.
+    // The breadcrumb line sits above the title row, and the row's 44px
+    // controls reach up into it. On touch the back link ends where the title
+    // does, so a tap on any word it shows goes back, and a tap anywhere in a
+    // control's box is the control's.
     // Their boxes also end 2.5px below the header (it keeps the height of a
     // chat without a breadcrumb), and the conversation takes those 2.5px.
     const back = header
@@ -4170,21 +4171,33 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     await back.waitFor();
     const site = header.getByRole("link", { name: /^Created through Launch tracker/ });
     await site.waitFor();
-    const overlaps = await page.evaluate(
-      ([backLink, siteLink]) =>
-        backLink!.getBoundingClientRect().right > siteLink!.getBoundingClientRect().left,
-      [await back.elementHandle(), await site.elementHandle()],
-    );
-    expect(overlaps).toBe(true);
+    const crumb = await back.evaluate((element) => {
+      const words = element.querySelector("bdi")!;
+      const controls = [...document.querySelector("[data-session-title-row]")!.children].slice(1);
+      return {
+        truncated: words.scrollWidth > words.clientWidth,
+        right: element.getBoundingClientRect().right,
+        controlsLeft: Math.min(...controls.map((item) => item.getBoundingClientRect().left)),
+      };
+    });
+    // Long enough to have run over the controls, and it stops short of them.
+    expect(crumb.truncated).toBe(true);
+    expect(crumb.right).toBeLessThanOrEqual(crumb.controlsLeft);
     for (const control of [site, header.locator("[data-session-visibility]")]) {
       await expectWholeTapBox(control, { below: 18 });
     }
-    const backTakesItsWords = await back.evaluate((element) => {
+    const backMisses = await back.evaluate((element) => {
       const box = element.getBoundingClientRect();
-      const hit = document.elementFromPoint(box.left + 8, box.top + box.height / 2);
-      return hit !== null && element.contains(hit);
+      return [0.1, 0.5, 0.9].flatMap((across) =>
+        [-3, 0, 3].flatMap((down) => {
+          const x = box.left + box.width * across;
+          const y = box.top + box.height / 2 + down;
+          const hit = document.elementFromPoint(x, y);
+          return hit !== null && element.contains(hit) ? [] : [[across, down]];
+        }),
+      );
     });
-    expect(backTakesItsWords).toBe(true);
+    expect(backMisses).toEqual([]);
     // Only the breadcrumb's own link is small: a 16px line can't hold a 44px
     // box without covering the title row's controls.
     const undersized = await page.evaluate(findUndersizedTouchTargets);
