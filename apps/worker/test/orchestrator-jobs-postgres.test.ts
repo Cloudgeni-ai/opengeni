@@ -94,6 +94,7 @@ async function runtime(
     role?: "control" | "turn";
     onWorkflowDone?: Parameters<typeof openPostgresJobsRuntime>[0]["onWorkflowDone"];
     idlePollMs?: number;
+    idlePollStartMs?: number;
     notifications?: OrchestratorNotificationSource;
   } = {},
 ) {
@@ -105,6 +106,7 @@ async function runtime(
     definitions: jobStepDefinition,
     log,
     idlePollMs: options.idlePollMs ?? 100,
+    ...(options.idlePollStartMs ? { idlePollStartMs: options.idlePollStartMs } : {}),
     shutdownGraceMs: 2_000,
     ...(options.onWorkflowDone ? { onWorkflowDone: options.onWorkflowDone } : {}),
     ...(options.notifications ? { notifications: options.notifications } : {}),
@@ -376,20 +378,21 @@ describe("job engine on PostgreSQL", () => {
     const requested = Date.now();
     await engine.workflow.start("transientObjectDeletionWorkflow", {
       workflowId,
-      startDelay: 2_500,
+      startDelay: 1_500,
       args: [{ workspaceId: "w", objectKeys: ["k"] }],
     });
     await until(
       async () => started.length,
       (count) => count === 1,
     );
-    expect(started[0]! - requested).toBeGreaterThanOrEqual(2_400);
+    expect(started[0]! - requested).toBeGreaterThanOrEqual(1_400);
   }, 60_000);
 
   test("a local start wakes its lane at once, a delayed one at its start time, a transactional one on nudge", async () => {
     if (skip()) return;
     const ran = new Map<string, number>();
-    // Idle polling far slower than every expectation below: only wakes can meet them.
+    // Idle polling far slower than every expectation below, from the first
+    // idle poll on (no 1 s, 2 s, 4 s backoff): only wakes can meet them.
     const engine = await runtime(
       {
         indexDocument: async (input: { documentId: string }) =>
@@ -397,9 +400,10 @@ describe("job engine on PostgreSQL", () => {
         deleteTransientObjects: async (input: { workspaceId: string }) =>
           void ran.set(input.workspaceId, Date.now()),
       },
-      { idlePollMs: 30_000 },
+      { idlePollMs: 30_000, idlePollStartMs: 30_000 },
     );
-    const idle = () => Bun.sleep(3_500);
+    // The lane settles into its 30 s idle poll after its last fetch.
+    const idle = () => Bun.sleep(500);
     const ranAfter = async (key: string, fromMs: number) => {
       await until(
         async () => ran.has(key),
@@ -462,13 +466,14 @@ describe("job engine on PostgreSQL", () => {
           resolve();
         });
       });
-      // Idle polling far slower than the expectation: only the hint can meet it.
+      // Idle polling far slower than the expectation from the first idle
+      // poll on: only the hint can meet it.
       await runtime(
         {
           indexDocument: async (input: { documentId: string }) =>
             void ran.set(input.documentId, Date.now()),
         },
-        { idlePollMs: 30_000, notifications },
+        { idlePollMs: 30_000, idlePollStartMs: 30_000, notifications },
       );
       await boss.start();
       const workflow = createOrchestratorWorkflowFacade(
@@ -478,7 +483,7 @@ describe("job engine on PostgreSQL", () => {
         }),
       );
       for (const documentId of ["api-1", "api-2", "api-3"]) {
-        await Bun.sleep(3_500);
+        await Bun.sleep(500);
         const startedAt = Date.now();
         await workflow.start("documentIndexWorkflow", {
           workflowId: unique("document-index"),

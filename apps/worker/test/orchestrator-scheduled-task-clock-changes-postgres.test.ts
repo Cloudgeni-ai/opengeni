@@ -621,13 +621,17 @@ describe("handover across a clock-change night", () => {
               "postgres",
             );
           const runEngines = async (toMs: number) => {
+            // Only the moves between these runs and the engine's own ticks
+            // change the row, so it is read once per run and then carried
+            // from each tick's result instead of read again every step.
+            let row = await withScheduledTaskScope(client.db, task, (tx) =>
+              readScheduledTaskOrchestration(tx, task.id),
+            );
             for (let at = clock.nowMs + STEP_MS; at <= toMs; at += STEP_MS) {
               clock.nowMs = at;
               temporal.runTo(at);
-              const row = await withScheduledTaskScope(client.db, task, (tx) =>
-                readScheduledTaskOrchestration(tx, task.id),
-              );
-              if (row?.backend === "postgres" && row.handover === null) await tick(task, jobs, at);
+              if (row?.backend === "postgres" && row.handover === null)
+                row = await tick(task, jobs, at);
             }
             clock.nowMs = toMs;
           };

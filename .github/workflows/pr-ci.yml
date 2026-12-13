@@ -191,10 +191,11 @@ jobs:
           bun scripts/ci/batch-setup.ts postgres
           bun scripts/ci/run-unit-shard.ts --plan "$RUNNER_TEMP/pr-plan/pr-plan.json" --shard 0 --shards 1
 
-  # Every direct unit test of a changed shared module (more than a handful,
-  # at most PR_SHARED_TEST_FAN_IN, of direct tests) that the fast checks do
-  # not run, in shards beside them (pr-fast-plan.ts selectPrSharedTests). In
-  # the fast checks' sample they tie with the module's hundreds of indirect
+  # The PR's own unit files past the fast checks' budget, then every direct
+  # unit test of a changed shared module (more than a handful, at most
+  # PR_SHARED_TEST_FAN_IN, of direct tests) that the fast checks do not run,
+  # in shards beside them (pr-fast-plan.ts selectPrSharedTests). In the fast
+  # checks' sample those tie with the module's hundreds of indirect
   # dependents, so a broken one otherwise fails a whole batch (#8591).
   shared:
     name: PR shared-module tests (shard ${{ matrix.number }}/${{ matrix.total }})
