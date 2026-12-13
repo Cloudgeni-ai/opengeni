@@ -182,6 +182,12 @@ export type OrchestratorStuckWorkCheckerOptions = {
   electionHoldMs?: number;
   /** Elect one checker per slot (default true; a test drives one checker). */
   elect?: boolean;
+  /**
+   * Check every slot on the checker's own timer (default true). A test that
+   * drives checks only through runNow turns it off, so the timer never takes
+   * a slot from under it.
+   */
+  timer?: boolean;
   graceMs?: Partial<Record<OrchestratorStuckWorkKind, number>>;
 };
 
@@ -319,7 +325,7 @@ export function startOrchestratorStuckWorkChecker(
     return running;
   };
   const arm = () => {
-    if (closed) return;
+    if (closed || options.timer === false) return;
     const now = Date.now();
     // Aligned to the wall clock, so every control worker tries in the same
     // slot and the election admits one; jittered within the slot.

@@ -1145,7 +1145,14 @@ describe("Postgres orchestrator stuck-work checker", () => {
       const db = database.db;
       const taskQueue = `pg-stuck-${crypto.randomUUID()}`;
       const sessions = { taskQueue, turnTaskQueue: `${taskQueue}-turns` };
-      const options = { elect: true, checkEveryMs: 2_000, electionHoldMs: 1_500, sessions };
+      // Only runNow checks: the checkers' own timers could take the slot first.
+      const options = {
+        elect: true,
+        timer: false,
+        checkEveryMs: 2_000,
+        electionHoldMs: 1_500,
+        sessions,
+      };
       const a = checkerFor(db, options);
       const b = checkerFor(db, options);
       try {
