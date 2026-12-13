@@ -48,7 +48,7 @@ import { finalizeCoreClaudeTurn } from "./claude-core";
 import { drainPhysicalSandboxResumes } from "./sandbox-provision";
 import { isWorkerShutdownCancellation, safeErrorDiagnostic, safeErrorForTelemetry } from "./errors";
 import { handOffCloudIdentitiesToBackgroundCommands } from "./background-credential-handoff";
-import { CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS } from "../run-credentials";
+import { CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS } from "../run-credentials";
 import {
   assertPhysicalToolQuiescenceForCancellation,
   assertSessionAttemptQuiescenceRecoveryDurable,
@@ -314,17 +314,18 @@ async function finalizeTurnAttemptSteps(
           sdkBackendId: backgroundTarget.established.backendId,
           sessionState: backgroundTarget.established.sessionState,
         },
-        write: async (material, { keepLiveDirectories, onKept }) => {
+        write: async (material, { keepLiveDirectories, onKept, boxDeadlineSeconds }) => {
           monitor.enter("credential_cleanup");
           const writeExact = async () =>
             await materializeBackgroundRunCredentials(credentialSessionToClear, material, {
               sessionId: input.sessionId,
               attemptId: input.attemptId,
               executionGeneration: attempt.executionGeneration,
+              boxDeadlineSeconds,
               ...(keepLiveDirectories.length > 0
                 ? {
                     keepLiveDirectories,
-                    keepLiveMaxAgeSeconds: CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS,
+                    keepLiveMinRemainingSeconds: CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
                     onKept,
                   }
                 : {}),

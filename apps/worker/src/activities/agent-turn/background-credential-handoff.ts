@@ -3,11 +3,12 @@ import { sessionHasRunningBackgroundCommandOnBox } from "@opengeni/db/session-ba
 import {
   sandboxBackendForSdkBackendId,
   type NormalizedRunCredentialMaterial,
+  type RunCredentialKeptDirectory,
 } from "@opengeni/runtime/sandbox";
 import type { BackgroundCommandCredentialsTarget } from "../../background-command-credentials-contract";
 import {
+  BACKGROUND_CREDENTIAL_BOX_DEADLINE_SECONDS,
   initialBackgroundCredentialsState,
-  type KeptOnBox,
 } from "../background-command-credentials";
 import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
 import type { StartBackgroundCommandCredentialRenewal } from "../types";
@@ -38,12 +39,18 @@ export async function handOffCloudIdentitiesToBackgroundCommands(input: {
     | null;
   /**
    * Writes the background generation on the box under the attempt's fences,
-   * carrying `keepLiveDirectories` over while young enough and telling
-   * `onKept` which were.
+   * carrying `keepLiveDirectories` over while enough time is left and telling
+   * `onKept` which were. The box ends the write at `boxDeadlineSeconds`; a box
+   * that can't (no `timeout`) refuses it, so the files are removed as before,
+   * never left where later renewals and removals can't reach them.
    */
   write: (
     material: NormalizedRunCredentialMaterial,
-    keep: { keepLiveDirectories: string[]; onKept: (kept: KeptOnBox[]) => void },
+    options: {
+      keepLiveDirectories: string[];
+      onKept: (kept: RunCredentialKeptDirectory[]) => void;
+      boxDeadlineSeconds: number;
+    },
   ) => Promise<"written" | "superseded">;
   onFailure?: (stage: "lookup" | "write" | "start", error: unknown) => void;
   hasRunningCommand?: typeof sessionHasRunningBackgroundCommandOnBox;
@@ -75,13 +82,16 @@ export async function handOffCloudIdentitiesToBackgroundCommands(input: {
     input.onFailure?.("lookup", error);
     return false;
   }
-  let carried: KeptOnBox[] = [];
+  let carried: RunCredentialKeptDirectory[] = [];
+  // What the box reports left is measured after this.
+  const writeStartedAt = (input.now ?? Date.now)();
   try {
     const written = await input.write(background.material, {
       keepLiveDirectories: (background.kept ?? []).map((kept) => kept.directory),
       onKept: (kept) => {
         carried = kept;
       },
+      boxDeadlineSeconds: BACKGROUND_CREDENTIAL_BOX_DEADLINE_SECONDS,
     });
     if (written === "superseded") return false;
   } catch (error) {
@@ -91,7 +101,7 @@ export async function handOffCloudIdentitiesToBackgroundCommands(input: {
   const state = initialBackgroundCredentialsState(
     { ...box, providerBackend },
     background,
-    (input.now ?? Date.now)(),
+    writeStartedAt,
     carried,
   );
   // Nothing was written or carried over: the caller removes the generation.

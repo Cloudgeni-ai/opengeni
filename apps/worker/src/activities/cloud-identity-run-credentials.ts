@@ -17,7 +17,10 @@ import {
   type WorkspaceCloudIdentityRow,
 } from "@opengeni/db";
 import { AZURE_MANAGEMENT_SCOPE, GCP_STS_TOKEN_URL } from "@opengeni/runtime";
-import { RUN_CREDENTIAL_FILES_DIRECTORY } from "@opengeni/runtime/sandbox";
+import {
+  RUN_CREDENTIAL_EXPIRY_FILE,
+  RUN_CREDENTIAL_FILES_DIRECTORY,
+} from "@opengeni/runtime/sandbox";
 import {
   createCloudIdentityResolver,
   withinDeadline,
@@ -38,6 +41,16 @@ const gcpCredentialsFile = (binding: string) => `gcp/${binding}/credentials.json
 /** The directory holding one identity binding's files. */
 export const cloudIdentityFileDirectory = (cloud: "azure" | "gcp", binding: string) =>
   `${cloud}/${binding}`;
+/**
+ * When the binding's files expire, next to them: a successor that can't renew
+ * them keeps them for background commands only while enough time is left.
+ */
+const expiryFile = (cloud: "azure" | "gcp", binding: string, expiresAt: Date) => ({
+  path: `${cloudIdentityFileDirectory(cloud, binding)}/${RUN_CREDENTIAL_EXPIRY_FILE}`,
+  content: String(Math.floor(expiresAt.getTime() / 1_000)),
+  mode: "0400" as const,
+  renewable: true,
+});
 
 /**
  * What a session's files of `row` are bound to: its id and the principal its
@@ -147,6 +160,7 @@ function azureAdapter(
             mode: "0400",
             renewable: true,
           },
+          expiryFile("azure", binding, assertion.expiresAt),
         ],
         fileEnvironment: {
           AZURE_FEDERATED_TOKEN_FILE: azureTokenFile(binding),
@@ -232,6 +246,7 @@ function gcpAdapter(
             mode: "0400",
             renewable: true,
           },
+          expiryFile("gcp", binding, subjectToken.expiresAt),
         ],
         fileEnvironment: {
           GOOGLE_APPLICATION_CREDENTIALS: gcpCredentialsFile(binding),

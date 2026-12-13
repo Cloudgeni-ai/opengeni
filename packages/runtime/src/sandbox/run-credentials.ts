@@ -635,13 +635,25 @@ export type MaterializeRunCredentialsOptions = {
   /**
    * Directories under `live/files` (for example `gcp/<binding>`) carried over
    * from the generation `live` names into this one, when this one does not
-   * write them and their oldest file is younger than `keepLiveMaxAgeSeconds`
-   * by the box's clock. `onKept` is told which were carried and that age.
+   * write them and their expiry file ({@link RUN_CREDENTIAL_EXPIRY_FILE}) says
+   * at least `keepLiveMinRemainingSeconds` are left by the box's clock.
+   * `onKept` is told which were carried and how many seconds they had left.
    */
   keepLiveDirectories?: readonly string[];
-  keepLiveMaxAgeSeconds?: number;
-  onKept?: (kept: Array<{ directory: string; ageSeconds: number }>) => void;
+  keepLiveMinRemainingSeconds?: number;
+  onKept?: (kept: RunCredentialKeptDirectory[]) => void;
 };
+
+/** A directory a write carried over, and the seconds its files had left. */
+export type RunCredentialKeptDirectory = { directory: string; remainingSeconds: number };
+
+/**
+ * The file in a renewable directory (for example `azure/<binding>`) that
+ * holds, as Unix seconds, when the credentials in it expire. Written with
+ * them, so a rewrite of the same credentials keeps their expiry; only a
+ * directory with one can be carried over (keepLiveDirectories).
+ */
+export const RUN_CREDENTIAL_EXPIRY_FILE = "expires-at";
 
 const KEPT_MARKER = "__OPENGENI_RUN_CREDENTIAL_KEPT__";
 
@@ -649,9 +661,11 @@ const KEPT_MARKER = "__OPENGENI_RUN_CREDENTIAL_KEPT__";
 function keptDirectorySteps(options: MaterializeRunCredentialsOptions): string[] {
   const directories = options.keepLiveDirectories ?? [];
   if (directories.length === 0) return [];
-  const maxAge = options.keepLiveMaxAgeSeconds;
-  if (maxAge === undefined || !Number.isSafeInteger(maxAge) || maxAge <= 0) {
-    throw new RunCredentialValidationError("keepLiveMaxAgeSeconds must be a positive integer");
+  const minimum = options.keepLiveMinRemainingSeconds;
+  if (minimum === undefined || !Number.isSafeInteger(minimum) || minimum <= 0) {
+    throw new RunCredentialValidationError(
+      "keepLiveMinRemainingSeconds must be a positive integer",
+    );
   }
   return directories.flatMap((directory) => {
     if (!KEPT_DIRECTORY.test(directory)) {
@@ -661,18 +675,14 @@ function keptDirectorySteps(options: MaterializeRunCredentialsOptions): string[]
     const to = `"$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name/files/"${shellQuote(directory)}`;
     return [
       `if [ -d ${from} ] && [ ! -e ${to} ]; then`,
-      "  _opengeni_now=$(date +%s)",
-      '  _opengeni_oldest="$_opengeni_now"',
-      `  for _opengeni_file in $(find ${from} -type f); do`,
-      '    _opengeni_mtime=$(stat -c %Y -- "$_opengeni_file" 2>/dev/null || echo 0)',
-      '    [ "$_opengeni_mtime" -lt "$_opengeni_oldest" ] && _opengeni_oldest="$_opengeni_mtime"',
-      "  done",
-      "  _opengeni_age=$((_opengeni_now - _opengeni_oldest))",
-      `  if [ "$_opengeni_age" -lt ${maxAge} ]; then`,
+      `  _opengeni_expires=$(cat -- ${from}/${RUN_CREDENTIAL_EXPIRY_FILE} 2>/dev/null || :)`,
+      '  case "$_opengeni_expires" in ""|*[!0-9]*) _opengeni_expires=0 ;; esac',
+      "  _opengeni_remaining=$((_opengeni_expires - $(date +%s)))",
+      `  if [ "$_opengeni_remaining" -ge ${minimum} ]; then`,
       `    _opengeni_kept=${to}`,
       '    mkdir -p -- "${_opengeni_kept%/*}"',
       `    cp -pR -- ${from} "$_opengeni_kept"`,
-      `    printf '\n%s %s %s\n' ${KEPT_MARKER} ${shellQuote(directory)} "$_opengeni_age"`,
+      `    printf '\n%s %s %s\n' ${KEPT_MARKER} ${shellQuote(directory)} "$_opengeni_remaining"`,
       "  fi",
       "fi",
     ];
@@ -685,14 +695,16 @@ function reportKept(options: MaterializeRunCredentialsOptions, output: string): 
   // A box can report its output more than once (as output and as stdout).
   const kept = new Map<string, number>();
   for (const line of output.split("\n")) {
-    const [marker, directory, age] = line.trim().split(" ");
+    const [marker, directory, remaining] = line.trim().split(" ");
     if (marker !== KEPT_MARKER || !directory || !wanted.has(directory)) continue;
-    const ageSeconds = Number(age);
-    if (Number.isSafeInteger(ageSeconds) && ageSeconds >= 0) {
-      kept.set(directory, Math.max(ageSeconds, kept.get(directory) ?? 0));
+    const remainingSeconds = Number(remaining);
+    if (Number.isSafeInteger(remainingSeconds) && remainingSeconds >= 0) {
+      kept.set(directory, Math.min(remainingSeconds, kept.get(directory) ?? remainingSeconds));
     }
   }
-  options.onKept([...kept].map(([directory, ageSeconds]) => ({ directory, ageSeconds })));
+  options.onKept(
+    [...kept].map(([directory, remainingSeconds]) => ({ directory, remainingSeconds })),
+  );
 }
 
 function boxDeadline(seconds: number): number {
@@ -747,7 +759,7 @@ export async function materializeBackgroundRunCredentials(
     | "commandRunner"
     | "boxDeadlineSeconds"
     | "keepLiveDirectories"
-    | "keepLiveMaxAgeSeconds"
+    | "keepLiveMinRemainingSeconds"
     | "onKept"
   >,
 ): Promise<"written" | "superseded"> {

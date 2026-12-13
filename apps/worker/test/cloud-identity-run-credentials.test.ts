@@ -188,6 +188,13 @@ describe("workspace Azure identity", () => {
       result.files![0]!.content,
     );
     expect(seen[0]!.url).toContain(`/${TENANT}/oauth2/v2.0/token`);
+    // When the token expires, next to it, so a rewrite of it keeps its expiry.
+    expect(result.files![1]).toEqual({
+      path: `azure/${cloudIdentityBinding("azure", identity)}/expires-at`,
+      content: String(token.exp),
+      mode: "0400",
+      renewable: true,
+    });
   });
 
   test("a missing federated credential is a notice that says exactly what to add", async () => {

@@ -36,8 +36,16 @@ export type BackgroundCommandCredentialsState = {
   target: BackgroundCommandCredentialsTarget;
   /** ISO time the identities are renewed next. */
   renewAt: string;
-  /** ISO time the files on the box stop being usable, if they hold any. */
+  /**
+   * ISO time the files on the box stop being usable, if they hold any: the
+   * earliest of `cloudsUsableUntil`.
+   */
   usableUntil: string | null;
+  /**
+   * Each cloud's own cutoff. Absent in state written before it existed:
+   * `usableUntil` for every cloud.
+   */
+  cloudsUsableUntil?: { azure?: string; gcp?: string };
   /** The clouds whose files are on the box. */
   clouds: Array<"azure" | "gcp">;
   /**

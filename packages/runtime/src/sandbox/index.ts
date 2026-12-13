@@ -447,6 +447,7 @@ export {
 export {
   RunCredentialValidationError,
   RUN_CREDENTIAL_FILES_DIRECTORY,
+  RUN_CREDENTIAL_EXPIRY_FILE,
   normalizeRunCredentialsResolution,
   runCredentialRoot,
   runCredentialPointerFile,
@@ -464,6 +465,7 @@ export {
   type RunCredentialCommandRunner,
   type RunCredentialSessionReady,
   type MaterializeRunCredentialsOptions,
+  type RunCredentialKeptDirectory,
 } from "./run-credentials";
 
 // Secret references delivered at the physical exec boundary (W1). Values ride

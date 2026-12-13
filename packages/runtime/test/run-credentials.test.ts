@@ -1345,18 +1345,18 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
         materializeBackgroundRunCredentials(session as never, material, {
           ...options,
           keepLiveDirectories: [directory],
-          keepLiveMaxAgeSeconds: 60,
+          keepLiveMinRemainingSeconds: 60,
         }),
       ).rejects.toThrow("kept directory is invalid");
     }
-    for (const keepLiveMaxAgeSeconds of [undefined, 0, 1.5]) {
+    for (const keepLiveMinRemainingSeconds of [undefined, 0, 1.5]) {
       await expect(
         materializeRunCredentials(session as never, material, {
           ...options,
           keepLiveDirectories: ["gcp/identity"],
-          ...(keepLiveMaxAgeSeconds === undefined ? {} : { keepLiveMaxAgeSeconds }),
+          ...(keepLiveMinRemainingSeconds === undefined ? {} : { keepLiveMinRemainingSeconds }),
         }),
-      ).rejects.toThrow("keepLiveMaxAgeSeconds");
+      ).rejects.toThrow("keepLiveMinRemainingSeconds");
     }
     await expect(
       materializeBackgroundRunCredentials(session as never, material, {
@@ -1401,12 +1401,14 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     const { fakeDirectory, azure, az } = await installFakeAz(session, sessionId);
     const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
     const withGcp = azure("token-one");
+    const expiresAt = (seconds: number) => String(Math.floor(Date.now() / 1_000) + seconds);
     await materializeRunCredentials(
       session as never,
       {
         ...withGcp,
         files: [
           ...withGcp.files,
+          { path: "azure/expires-at", content: expiresAt(3_600), mode: "0400", renewable: true },
           { path: "gcp/identity/subject-token.jwt", content: "gcp", mode: "0400", renewable: true },
         ],
       },
@@ -1414,7 +1416,7 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     );
     expect((await az("account show")).stdout).toBe("signed-in:token-one");
     const empty = normalizeRunCredentialsResolution(resolution(), expected);
-    const keep = { keepLiveDirectories: ["azure"], keepLiveMaxAgeSeconds: 3_000 };
+    const keep = { keepLiveDirectories: ["azure"], keepLiveMinRemainingSeconds: 360 };
     const survives = async () =>
       (
         await session.exec({
@@ -1429,7 +1431,7 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
         .trim()
         .split("\n");
     // After the turn: GCP's identity went and Azure's renewal failed.
-    const background: Array<{ directory: string; ageSeconds: number }>[] = [];
+    const background: Array<{ directory: string; remainingSeconds: number }>[] = [];
     expect(
       await materializeBackgroundRunCredentials(session as never, empty, {
         ...options,
@@ -1440,7 +1442,7 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(background[0]!.map((kept) => kept.directory)).toEqual(["azure"]);
     expect(await survives()).toEqual(["token-one", "0", "0", "1"]);
     // A successor attempt whose exchange failed does the same.
-    const successor: Array<{ directory: string; ageSeconds: number }>[] = [];
+    const successor: Array<{ directory: string; remainingSeconds: number }>[] = [];
     await materializeRunCredentials(session as never, empty, {
       sessionId,
       attemptId: crypto.randomUUID(),
@@ -1451,7 +1453,51 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       onKept: (kept) => successor.push(kept),
     });
     expect(successor[0]!.map((kept) => kept.directory)).toEqual(["azure"]);
+    expect(successor[0]![0]!.remainingSeconds).toBeGreaterThan(3_500);
     expect(await survives()).toEqual(["token-one", "0", "0", "1"]);
+    // Too little time left, or no usable expiry: nothing is carried over.
+    for (const expiry of [expiresAt(300), "soon", null]) {
+      await materializeRunCredentials(
+        session as never,
+        {
+          ...withGcp,
+          files: [
+            ...withGcp.files,
+            ...(expiry === null
+              ? []
+              : [
+                  {
+                    path: "azure/expires-at",
+                    content: expiry,
+                    mode: "0400" as const,
+                    renewable: true,
+                  },
+                ]),
+          ],
+        },
+        {
+          sessionId,
+          attemptId: crypto.randomUUID(),
+          executionGeneration: 3,
+          pruneOtherAttempts: true,
+        },
+      );
+      const none: Array<{ directory: string; remainingSeconds: number }>[] = [];
+      await materializeRunCredentials(session as never, empty, {
+        sessionId,
+        attemptId: crypto.randomUUID(),
+        executionGeneration: 4,
+        pruneOtherAttempts: true,
+        prunePreviousGenerations: true,
+        ...keep,
+        onKept: (kept) => none.push(kept),
+      });
+      expect(none).toEqual([[]]);
+      const gone = await session.exec({
+        cmd: `test -e ${root}/live/files/azure; echo $?`,
+      });
+      expect(gone.stdout.trim()).toBe("1");
+    }
     await clearRunCredentials(session as never, sessionId);
     await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
   });

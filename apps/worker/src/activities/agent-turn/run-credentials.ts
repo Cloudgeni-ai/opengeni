@@ -59,7 +59,7 @@ import {
 } from "../codemode-token-renewal";
 import {
   bindRunCredentialResolver,
-  CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS,
+  CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
   runCredentialAuthNeededPayloads,
   runCredentialModelNote,
 } from "../run-credentials";
@@ -950,7 +950,7 @@ async function prepareRunCredentialsObserved(
                   ...(keepLiveDirectories.length > 0
                     ? {
                         keepLiveDirectories,
-                        keepLiveMaxAgeSeconds: CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS,
+                        keepLiveMinRemainingSeconds: CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
                       }
                     : {}),
                   ...(commandRunner ? { commandRunner } : {}),

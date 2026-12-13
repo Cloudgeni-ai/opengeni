@@ -8,11 +8,7 @@ import type {
   ToolRef,
 } from "@opengeni/contracts";
 import type { Settings } from "@opengeni/config";
-import {
-  getSessionRootId,
-  WORKSPACE_IDENTITY_TOKEN_LIFETIME_SECONDS,
-  type Database,
-} from "@opengeni/db";
+import { getSessionRootId, type Database } from "@opengeni/db";
 import {
   normalizeRunCredentialsResolution,
   renewableRunCredentialMaterial,
@@ -44,12 +40,11 @@ const PROVIDER_RENEWAL_WAIT_MS = 20_000;
 
 /**
  * Azure and GCP files a later attempt could not renew (its exchange failed)
- * stay on the box for background commands while their oldest file is younger
- * than this by the box's clock: the workspace token's lifetime less the keep
- * margin and the longest wait for the next write, which checks again.
+ * stay on the box for background commands while at least this long is left
+ * before they expire: the keep margin and the longest wait for the next
+ * write, which checks again.
  */
-export const CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS =
-  WORKSPACE_IDENTITY_TOKEN_LIFETIME_SECONDS -
+export const CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS =
   (CLOUD_IDENTITY_KEEP_MARGIN_MS + RUN_CREDENTIAL_MAX_RETRY_MS) / 1_000;
 
 export type RunCredentialResolutionContext = {
@@ -96,8 +91,8 @@ export type BoundRunCredentialResolver = {
   backgroundCloudIdentities?(): BackgroundCloudIdentityMaterial | null;
   /**
    * Directories under `live/files` of the clouds whose latest renewal failed
-   * on the identity their files come from: writes carry them over while they
-   * are young enough (CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS).
+   * on the identity their files come from: writes carry them over while
+   * enough time is left (CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS).
    */
   keptCloudDirectories?(): string[];
 };
@@ -111,11 +106,14 @@ export type BackgroundCloudIdentityMaterial = {
   clouds: Array<"azure" | "gcp">;
   /** The identity binding each of those clouds' files come from. */
   identities: { azure?: string; gcp?: string };
+  /** When each of those clouds' files expire. */
+  expiresAt: { azure?: Date; gcp?: Date };
   /** When their resolvers want to be called again. */
   renewAt: Date | null;
   /**
    * Clouds whose renewal failed on the same identity: their files already on
-   * the box are carried over while young enough, not written from `material`.
+   * the box are carried over while enough time is left, not written from
+   * `material`.
    */
   kept?: KeptCloudDirectory[];
 };
@@ -170,6 +168,7 @@ export function backgroundCloudIdentityMaterial(
   let merged: NormalizedRunCredentialMaterial | null = null;
   const delivered: Array<"azure" | "gcp"> = [];
   const identities: { azure?: string; gcp?: string } = {};
+  const expiresAt: { azure?: Date; gcp?: Date } = {};
   const wakes: number[] = [];
   for (const entry of clouds) {
     if (entry.cloud === "aws") continue;
@@ -178,6 +177,7 @@ export function backgroundCloudIdentityMaterial(
     if (!renewable) continue;
     delivered.push(entry.cloud);
     if (entry.binding) identities[entry.cloud] = entry.binding;
+    if (renewable.expiresAt) expiresAt[entry.cloud] = renewable.expiresAt;
     merged = mergeRunCredentialMaterial(merged, renewable);
   }
   const kept = keptCloudDirectories(clouds);
@@ -186,6 +186,7 @@ export function backgroundCloudIdentityMaterial(
     material: merged ?? emptyRunCredentialMaterial(),
     clouds: delivered,
     identities,
+    expiresAt,
     renewAt: wakes.length ? new Date(Math.min(...wakes)) : null,
     ...(kept.length ? { kept } : {}),
   };

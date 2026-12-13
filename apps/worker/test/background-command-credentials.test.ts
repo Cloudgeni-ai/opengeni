@@ -30,7 +30,7 @@ import {
 import { createTurnContext } from "../src/activities/agent-turn/turn-context";
 import {
   backgroundCloudIdentityMaterial,
-  CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS,
+  CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
   type BackgroundCloudIdentityMaterial,
   type SessionCloudIdentityResolver,
 } from "../src/activities/run-credentials";
@@ -152,9 +152,12 @@ function harness(
       calls.push("write");
       written.push(material);
       writeOptions.push(options);
-      // The box carries every kept directory over, written a minute ago.
+      // The box carries every kept directory over, with 50 minutes left.
       options?.onKept?.(
-        (options.keepLiveDirectories ?? []).map((directory) => ({ directory, ageSeconds: 60 })),
+        (options.keepLiveDirectories ?? []).map((directory) => ({
+          directory,
+          remainingSeconds: 3_000,
+        })),
       );
       return "written";
     },
@@ -536,7 +539,7 @@ describe("background command credential renewal step", () => {
     expect(written[0]!.files).toEqual([]);
     expect(writeOptions[0]).toMatchObject({
       keepLiveDirectories: ["gcp/gcp-identity"],
-      keepLiveMaxAgeSeconds: CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS,
+      keepLiveMinRemainingSeconds: CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
       boxDeadlineSeconds: 60,
     });
     expect(step).toMatchObject({
@@ -544,7 +547,7 @@ describe("background command credential renewal step", () => {
       state: { clouds: ["gcp"], usableUntil, renewAt: new Date(retryAt).toISOString() },
     });
 
-    // Files the box found too old are not carried over, so nothing is kept.
+    // Files the box found too close to expiry are not carried over.
     const old = harness(box, {
       resolvers: deps.resolvers!,
       write: async (_session, _material, options) => {
@@ -561,6 +564,66 @@ describe("background command credential renewal step", () => {
       }),
     );
     expect(dropped).toMatchObject({ action: "continue", state: { clouds: [], usableUntil: null } });
+  });
+
+  test("one cloud reaching its own cutoff never drops the other cloud's usable files", async () => {
+    const box = target();
+    const at = Date.now();
+    const failing = (name: "azure" | "gcp", binding: string) => ({
+      ...cloud(name, (request) => ({
+        status: "auth_needed",
+        ...echo(request),
+        authNeeded: [{ reason: "refresh_failed", message: "no answer" }],
+        renewAt: new Date(at + 30_000).toISOString(),
+      })),
+      binding: () => binding,
+    });
+    const gcpUntil = new Date(at + 42 * 60_000).toISOString();
+    const { deps, written, writeOptions } = harness(box, {
+      resolvers: async () => [failing("azure", "a-1"), failing("gcp", "g-1")],
+    });
+    const step = await renewBackgroundCommandCredentialsStep(
+      deps,
+      state(box, {
+        clouds: ["azure", "gcp"],
+        usableUntil: new Date(at - 1_000).toISOString(),
+        cloudsUsableUntil: { azure: new Date(at - 1_000).toISOString(), gcp: gcpUntil },
+        identities: { azure: "a-1", gcp: "g-1" },
+      }),
+    );
+    // Azure's files go; GCP's stay until their own cutoff.
+    expect(written).toHaveLength(1);
+    expect(written[0]!.files).toEqual([]);
+    expect(writeOptions[0]).toMatchObject({ keepLiveDirectories: ["gcp/g-1"] });
+    expect(step).toMatchObject({
+      action: "continue",
+      state: {
+        clouds: ["gcp"],
+        usableUntil: gcpUntil,
+        cloudsUsableUntil: { gcp: gcpUntil },
+        renewAt: new Date(at + 30_000).toISOString(),
+      },
+    });
+
+    // While both are within their cutoffs, nothing is written.
+    const both = harness(box, {
+      resolvers: async () => [failing("azure", "a-1"), failing("gcp", "g-1")],
+    });
+    const azureUntil = new Date(at + 5 * 60_000).toISOString();
+    const waited = await renewBackgroundCommandCredentialsStep(
+      both.deps,
+      state(box, {
+        clouds: ["azure", "gcp"],
+        usableUntil: azureUntil,
+        cloudsUsableUntil: { azure: azureUntil, gcp: gcpUntil },
+        identities: { azure: "a-1", gcp: "g-1" },
+      }),
+    );
+    expect(both.written).toHaveLength(0);
+    expect(waited).toMatchObject({
+      action: "continue",
+      state: { renewAt: new Date(at + 30_000).toISOString() },
+    });
   });
 
   test("an unknown write outcome keeps the lease until the box has ended the command", async () => {
@@ -983,7 +1046,7 @@ linuxDescribe("background command credentials end to end — real local box", ()
     }
   });
 
-  test("a later turn whose exchange fails keeps the same identity's young files for an older command, through its own turn end", async () => {
+  test("a later turn whose exchange fails keeps the same identity's unexpired files for an older command, through its own turn end", async () => {
     const box = await makeBox();
     const identity = target();
     const { sessionId, executionGeneration } = identity;
@@ -992,18 +1055,29 @@ linuxDescribe("background command credentials end to end — real local box", ()
     const scope = { accountId: identity.accountId, workspaceId: identity.workspaceId, sessionId };
     const request = { ...scope } as RunCredentialsRequest;
     const path = "azure/identity-a/federated-token.jwt";
-    await materializeRunCredentials(
-      box as never,
-      normalizeRunCredentialsResolution(
-        {
-          ...azureResolution(request, "a-token"),
-          files: [{ path, content: "a-token", mode: "0400", renewable: true }],
-          fileEnvironment: { AZURE_FEDERATED_TOKEN_FILE: path },
-        },
-        scope,
-      ),
-      { sessionId, attemptId: crypto.randomUUID(), executionGeneration, pruneOtherAttempts: true },
-    );
+    // A turn's Azure files, with when the token expires next to them.
+    const turnWrites = async (attemptId: string, generation: number, expiresInSeconds: number) =>
+      await materializeRunCredentials(
+        box as never,
+        normalizeRunCredentialsResolution(
+          {
+            ...azureResolution(request, "a-token"),
+            files: [
+              { path, content: "a-token", mode: "0400", renewable: true },
+              {
+                path: "azure/identity-a/expires-at",
+                content: String(Math.floor(Date.now() / 1_000) + expiresInSeconds),
+                mode: "0400",
+                renewable: true,
+              },
+            ],
+            fileEnvironment: { AZURE_FEDERATED_TOKEN_FILE: path },
+          },
+          scope,
+        ),
+        { sessionId, attemptId, executionGeneration: generation, pruneOtherAttempts: true },
+      );
+    await turnWrites(crypto.randomUUID(), executionGeneration, 3_600);
     const wrapped = withRunCredentialsSession(box, sessionId);
     await wrapped.exec({
       cmd: [
@@ -1047,11 +1121,11 @@ linuxDescribe("background command credentials end to end — real local box", ()
     const successor = crypto.randomUUID();
     const keep = {
       keepLiveDirectories: ["azure/identity-a"],
-      keepLiveMaxAgeSeconds: CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS,
+      keepLiveMinRemainingSeconds: CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
     };
     try {
       expect(await seen("a-token")).toBe("a-token");
-      const reported: Array<{ directory: string; ageSeconds: number }>[] = [];
+      const reported: Array<{ directory: string; remainingSeconds: number }>[] = [];
       await materializeRunCredentials(box as never, failed, {
         sessionId,
         attemptId: successor,
@@ -1063,7 +1137,8 @@ linuxDescribe("background command credentials end to end — real local box", ()
       });
       expect(reported).toHaveLength(1);
       expect(reported[0]!.map((kept) => kept.directory)).toEqual(["azure/identity-a"]);
-      expect(reported[0]![0]!.ageSeconds).toBeLessThan(60);
+      expect(reported[0]![0]!.remainingSeconds).toBeGreaterThan(3_500);
+      expect(reported[0]![0]!.remainingSeconds).toBeLessThanOrEqual(3_600);
       expect(await seen("a-token")).toBe("a-token");
 
       // The successor's turn ends while the command runs: the handoff
@@ -1091,29 +1166,31 @@ linuxDescribe("background command credentials end to end — real local box", ()
               executionGeneration: executionGeneration + 1,
               ...keep,
               onKept: options.onKept,
+              boxDeadlineSeconds: options.boxDeadlineSeconds,
             }),
           hasRunningCommand: async () => true,
         }),
       ).toBe(true);
       expect(started).toHaveLength(1);
       expect(started[0]).toMatchObject({ clouds: ["azure"], identities: { azure: "identity-a" } });
+      // Usable until the token's own expiry less the keep margin.
       const until = Date.parse(started[0]!.usableUntil!);
-      expect(until).toBeGreaterThan(
-        Date.now() + (CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS - 120) * 1_000,
-      );
-      expect(until).toBeLessThanOrEqual(Date.now() + CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS * 1_000);
+      expect(until).toBeGreaterThan(Date.now() + 3_400_000);
+      expect(until).toBeLessThanOrEqual(Date.now() + 3_540_000);
+      expect(started[0]!.cloudsUsableUntil).toEqual({ azure: started[0]!.usableUntil! });
       expect(Date.parse(started[0]!.renewAt)).toBeLessThanOrEqual(until);
       expect(await seen("a-token")).toBe("a-token");
 
-      // Files too old to still be valid are never carried over.
-      await box.exec({
-        cmd: `find ${root}/versions -type f -path '*/files/azure/*' -exec touch -d @$(( $(date +%s) - ${CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS} )) {} +`,
-      });
-      const tooOld: Array<{ directory: string; ageSeconds: number }>[] = [];
+      // A later turn rewrites the same token close to its expiry (a cached
+      // token kept through failed renewals): the rewrite keeps that expiry,
+      // so a successor whose exchange fails never carries it over.
+      await turnWrites(crypto.randomUUID(), executionGeneration + 2, 65);
+      expect(await seen("a-token")).toBe("a-token");
+      const tooOld: Array<{ directory: string; remainingSeconds: number }>[] = [];
       await materializeRunCredentials(box as never, failed, {
         sessionId,
         attemptId: crypto.randomUUID(),
-        executionGeneration: executionGeneration + 2,
+        executionGeneration: executionGeneration + 3,
         pruneOtherAttempts: true,
         prunePreviousGenerations: true,
         ...keep,
@@ -1148,6 +1225,7 @@ linuxDescribe("background command credentials end to end — real local box", ()
           files: [
             file("azure/a-1/federated-token.jwt", "azure-token"),
             file("gcp/g-1/subject-token.jwt", "gcp-token"),
+            file("gcp/g-1/expires-at", String(Math.floor((Date.now() + HOUR) / 1_000))),
           ],
           fileEnvironment: {},
           expiresAt: new Date(Date.now() + HOUR).toISOString(),
@@ -1201,22 +1279,23 @@ linuxDescribe("background command credentials end to end — real local box", ()
     }
   });
 
-  test("without a running background command the turn removes its credentials, as before", async () => {
-    const box = await makeBox();
+  // Ends a turn through the real finalizer on `session`, whose attempt wrote
+  // an Azure identity; true when the renewal for background commands started.
+  async function finalizeAzureTurn(session: LocalBox, running: boolean) {
     const identity = target();
     const { sessionId, attemptId, executionGeneration } = identity;
     const root = runCredentialRoot(sessionId);
     const scope = { accountId: identity.accountId, workspaceId: identity.workspaceId, sessionId };
     const request = { ...scope } as RunCredentialsRequest;
     await materializeRunCredentials(
-      box as never,
+      session as never,
       normalizeRunCredentialsResolution(azureResolution(request, "turn-token"), scope),
       { sessionId, attemptId, executionGeneration },
     );
-    const running = spyOn(
+    const lookup = spyOn(
       backgroundCommands,
       "sessionHasRunningBackgroundCommandOnBox",
-    ).mockImplementation(async () => false);
+    ).mockImplementation(async () => running);
     const started: unknown[] = [];
     try {
       const settings = { workspaceCaptureEnabled: false } as Settings;
@@ -1226,11 +1305,15 @@ linuxDescribe("background command credentials end to end — real local box", ()
       context.attempt.executionGeneration = executionGeneration;
       context.sandboxState.sandboxGroupId = identity.sandboxGroupId;
       context.sandboxState.resolvedSandbox = {
-        established: { session: box, instanceId: identity.providerInstanceId, backendId: "local" },
+        established: {
+          session,
+          instanceId: identity.providerInstanceId,
+          backendId: "local",
+        },
         leaseEpoch: identity.leaseEpoch,
         release: async () => undefined,
       } as never;
-      context.renewals.runCredentialSession = box as never;
+      context.renewals.runCredentialSession = session as never;
       context.renewals.backgroundCloudIdentities = () =>
         backgroundCloudIdentityMaterial([
           {
@@ -1281,13 +1364,48 @@ linuxDescribe("background command credentials end to end — real local box", ()
         },
       } as unknown as TurnFinalizationDeps);
     } finally {
-      running.mockRestore();
+      lookup.mockRestore();
     }
-    expect(started).toEqual([]);
-    const cleared = await box.exec({
+    const cleared = await session.exec({
       cmd: `test -e ${root}/live; echo $?; test -e ${root}/current; echo $?; ls -A ${root}/versions | wc -l`,
     });
-    expect(cleared.stdout.trim().split("\n")).toEqual(["1", "1", "0"]);
-    await box.exec({ cmd: `rm -rf ${root}` });
+    await session.exec({ cmd: `rm -rf ${root}` });
+    return { started: started.length > 0, cleared: cleared.stdout.trim().split("\n") };
+  }
+
+  test("without a running background command the turn removes its credentials, as before", async () => {
+    expect(await finalizeAzureTurn(await makeBox(), false)).toEqual({
+      started: false,
+      cleared: ["1", "1", "0"],
+    });
+  });
+
+  test("on a box without `timeout` the turn removes its credentials instead of handing them over", async () => {
+    const box = await makeBox();
+    // The box's commands, minus `timeout`.
+    const bin = `/tmp/opengeni-no-timeout-${crypto.randomUUID()}`;
+    const linked = await box.exec({
+      cmd: [
+        `mkdir -p ${bin}`,
+        "for f in /usr/local/sbin/* /usr/local/bin/* /usr/sbin/* /usr/bin/* /sbin/* /bin/*; do",
+        '  n="${f##*/}"',
+        `  [ "$n" = timeout ] || [ -e "${bin}/$n" ] || ln -s "$f" "${bin}/$n"`,
+        "done",
+        `test ! -e ${bin}/timeout && test -e ${bin}/rm`,
+      ].join("\n"),
+    });
+    expect(linked.exitCode ?? 0).toBe(0);
+    const withoutTimeout: LocalBox = {
+      exec: async (args) => await box.exec({ ...args, cmd: `PATH=${bin}\n${args.cmd}` }),
+      close: async () => undefined,
+    };
+    try {
+      expect(await finalizeAzureTurn(withoutTimeout, true)).toEqual({
+        started: false,
+        cleared: ["1", "1", "0"],
+      });
+    } finally {
+      await box.exec({ cmd: `rm -rf ${bin}` });
+    }
   });
 });
