@@ -4118,7 +4118,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         expect(
           width >= 375
             ? undersized
-            : undersized.filter((target) => !target.label?.startsWith("Subscription agent chat")),
+            : undersized.filter((entry) => !entry.label?.startsWith("Subscription agent chat")),
         ).toEqual([]);
       }
     };
