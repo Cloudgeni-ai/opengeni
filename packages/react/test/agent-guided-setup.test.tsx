@@ -1210,3 +1210,13 @@ test("the setup chat leaves what it looks at to the review", () => {
   expect(instructions).not.toContain("request_human_input");
   expect(instructions).toContain("the review under this chat is where they pick its repositories");
 });
+
+test("a trigger's failure reads as the server's sentence, never a raw API error", () => {
+  expect(review.agentSetupTriggerErrorText({ message: "Ask an admin to connect GitHub." })).toBe(
+    "Ask an admin to connect GitHub.",
+  );
+  expect(review.agentSetupTriggerErrorText({ message: "API 409: conflict. Reference: abc." })).toBe(
+    "Add its trigger on its page.",
+  );
+  expect(review.agentSetupTriggerErrorText({ message: "  " })).toBe("Add its trigger on its page.");
+});

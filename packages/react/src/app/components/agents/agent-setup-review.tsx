@@ -91,6 +91,18 @@ function isRevisionConflict(error: unknown): boolean {
   return setupErrorCode(error) === "agent_setup_revision_conflict";
 }
 
+/**
+ * What to say when Turn on added the agent but not its trigger. The server
+ * writes that reason for people; anything that reads like a raw API error
+ * becomes the plain next step instead.
+ */
+export function agentSetupTriggerErrorText(triggerError: { message: string }): string {
+  const text = triggerError.message.trim();
+  return text && !/^(?:API|Opengeni API)\b|\bReference:/iu.test(text)
+    ? text
+    : "Add its trigger on its page.";
+}
+
 /** A scheduled run's own words; the server adds where it posts its Slack update. */
 export function agentSetupRunPrompt(base: string): string {
   return base.trim() || "Do your job, and report what you found.";
@@ -807,9 +819,8 @@ function AgentSetupReviewBody({
       if (agent) setAddedName(agent.name);
       if (activated.triggerError) {
         // The agent is added; only its trigger failed, which its page can add later.
-        toast.error(`Added ${name}, but couldn't turn on its trigger`, {
-          description: activated.triggerError.message,
-        });
+        const reason = agentSetupTriggerErrorText(activated.triggerError);
+        toast.error(`Added ${name}, but couldn't turn on its trigger`, { description: reason });
         onSetup(activated.setup);
         await finish("no_trigger");
         return;
@@ -1056,7 +1067,8 @@ function AgentSetupReviewBody({
               trigger: request,
             });
             onSetup(activated.setup);
-            if (activated.triggerError) throw new Error(activated.triggerError.message);
+            if (activated.triggerError)
+              throw new Error(agentSetupTriggerErrorText(activated.triggerError));
             const taskId = activated.setup.triggerTaskId;
             if (!taskId) throw new Error("Its trigger couldn't be added. Add it on its page.");
             return await client.getScheduledTask(workspaceId, taskId);

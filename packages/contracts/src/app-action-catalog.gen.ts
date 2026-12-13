@@ -61,6 +61,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "activateAgentSetup",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/agent-setup/activate",
+    "request": [
+      "ActivateAgentSetupRequest"
+    ],
+    "response": [
+      "ActivateAgentSetupResponse"
+    ]
+  },
+  {
     "id": "activateClaudeSubscriptionAccount",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/claude/accounts/:accountId/activate",
@@ -3675,6 +3686,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "SetupReadiness",
       "SetupReadinessResponse"
+    ]
+  },
+  {
+    "id": "getAgentSetup",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/agent-setup",
+    "request": [],
+    "response": [
+      "AgentSetup",
+      "AgentSetupResponse"
     ]
   },
   {
@@ -11193,6 +11214,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "Agent",
       "AgentResponse"
+    ]
+  },
+  {
+    "id": "updateAgentSetup",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/agent-setup",
+    "request": [
+      "UpdateAgentSetupRequest"
+    ],
+    "response": [
+      "AgentSetup",
+      "AgentSetupResponse"
     ]
   },
   {
