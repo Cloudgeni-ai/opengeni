@@ -292,11 +292,11 @@ export class InvariantChecker {
    * When the interrupted attempt's reply reached the turn's conversation
    * history, the recovered attempt must settle the turn with it
    * (apps/worker/src/activities/agent-turn/claim.ts), so a re-run is a
-   * violation (`rerun_after_committed_reply`). A reply that was shown but
-   * never reached history (the attempt died between the response's commit and
-   * its history checkpoint) leaves recovery nothing to settle with; that
-   * re-run is a known finding (`rerun_before_reply_history`). Anything else is
-   * `reply_committed_twice`.
+   * violation (`rerun_after_committed_reply`). A reply's history items commit
+   * in the same transaction as its `agent.message.completed`
+   * (apps/worker/src/activities/agent-turn/history-sink.ts), so a shown reply
+   * missing from history is a violation too (`rerun_before_reply_history`).
+   * Anything else is `reply_committed_twice`.
    */
   private async reportDoubleReply(
     key: string,
@@ -384,9 +384,6 @@ export class InvariantChecker {
         reasons,
         answeredInHistory,
       },
-      ...(kind === "rerun_before_reply_history"
-        ? { known: "turn re-run after its reply was shown but before it reached history" }
-        : {}),
     });
   }
 

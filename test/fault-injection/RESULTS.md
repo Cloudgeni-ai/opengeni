@@ -278,12 +278,16 @@ Replay: `bun test/fault-injection/run.ts --scenario netcut --seed 308 --iteratio
    final answer is not appended twice (`withoutRepeatedTurnFinalAnswersTx`).
    Regression tests: test/integration/worker-restart.integration.ts
    ("database loss after the reply was committed ...", both engines) and
-   packages/db/test/session-turn-final-answer.test.ts. Still open, reported
-   as the known finding `rerun_before_reply_history`: the response's
-   `agent.message.completed` commits with its usage before the SDK adds the
-   response's items to its history, so a worker death between the two leaves
-   a shown reply that conversation history does not have, and recovery runs
-   the model again (2 times in the short profile with seed 1). Original
+   packages/db/test/session-turn-final-answer.test.ts. The remaining case,
+   formerly the known finding `rerun_before_reply_history`, is fixed too and
+   is now a violation: the response's `agent.message.completed` committed
+   with its usage before the SDK added the response's items to its history,
+   so a worker death between the two left a shown reply that conversation
+   history did not have, and recovery ran the model again (2 times in the
+   short profile with seed 1). A reply's history items now commit in that
+   same transaction (apps/worker/src/activities/agent-turn/history-sink.ts);
+   regression test "database loss while saving a reply's history never
+   shows that reply without it" (same file, both engines). Original
    finding: Temporal had the same semantics. An attempt commits its final
    reply (`agent.message.completed`) and is then interrupted before the turn
    settles: a session pause, a lost lease, or a worker death (a kill, or a

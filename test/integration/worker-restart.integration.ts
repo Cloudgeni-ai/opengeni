@@ -639,6 +639,164 @@ describe("worker restart resilience", () => {
     }
   }, 180_000);
 
+  test("database loss while saving a reply's history never shows that reply without it", async () => {
+    const grant = await testGrant();
+    const taskQueue = `reply-history-${crypto.randomUUID()}`;
+    const model = new ScriptedModel([
+      { id: "unsaved-reply", outputText: "first answer", chunks: ["first ", "answer"] },
+      // The recovered attempt's reply, when the first one never became durable.
+      { id: "recovered-reply", outputText: "second answer", chunks: ["second ", "answer"] },
+    ]);
+    const settings = testSettings({
+      databaseUrl: services.databaseUrl,
+      natsUrl: services.natsUrl,
+      temporalHost: services.temporalHost,
+      temporalTaskQueue: taskQueue,
+    });
+    const signaler = await testWorkflowSignaler(settings, dbClient);
+    const activities = createActivityTestHarness({
+      settings,
+      db: dbClient.db,
+      bus,
+      runtime: createProductionAgentRuntime({ model }),
+      wakeSessionWorkflow: signaler.wakeSessionWorkflow,
+      signalSessionAttemptQuiesced: signaler.signalSessionAttemptQuiesced,
+      inspectSessionAttemptActivity: signaler.inspectSessionAttemptActivity,
+    });
+    const session = await createSession(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      initialMessage: "answer exactly once",
+      resources: [],
+      tools: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const accepted = await submitTestHumanPrompt(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      subjectId: grant.subjectId,
+      text: "answer exactly once",
+      resources: [],
+      tools: [],
+      delivery: "send",
+      reasoningEffortFallback: settings.openaiReasoningEffort,
+    });
+    const admin = postgres(services.databaseUrl, { max: 1 });
+    const lockKey = Math.floor(Math.random() * 0x3fffffff);
+    const functionName = `test_reply_history_${lockKey}`;
+    const triggerName = `test_reply_history_${lockKey}`;
+    let worker: Awaited<ReturnType<typeof restartTestWorker>> | undefined;
+    let run: Promise<void> | undefined;
+    try {
+      // Every write of the first reply's conversation-history row loses its
+      // database backend (a restart or a failover), so that row never
+      // commits. Whatever committed alongside it is lost with it.
+      await admin.unsafe(`CREATE FUNCTION ${functionName}() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.session_id = '${session.id}'::uuid AND NEW.item::text LIKE '%first answer%' THEN
+          PERFORM pg_advisory_xact_lock(6791, ${lockKey});
+          PERFORM pg_sleep(30);
+        END IF; RETURN NEW; END $$;
+        CREATE TRIGGER ${triggerName} BEFORE INSERT ON session_history_items
+        FOR EACH ROW EXECUTE FUNCTION ${functionName}();`);
+      worker = await restartTestWorker(nativeConnection, taskQueue, activities);
+      run = worker.run();
+      const handle = await sessionClient(connection, dbClient).workflow.start("sessionWorkflow", {
+        taskQueue,
+        workflowId: `session-${session.id}`,
+        args: [
+          { accountId: grant.accountId, workspaceId: grant.workspaceId, sessionId: session.id },
+        ],
+      });
+      const shownBeforeHistory: string[] = [];
+      let losses = 0;
+      await waitFor(
+        async () => {
+          const blocked = await admin<Array<{ pid: number }>>`
+          select activity.pid from pg_locks lock join pg_stat_activity activity on activity.pid = lock.pid
+          where lock.locktype = 'advisory' and lock.classid = 6791 and lock.objid = ${lockKey}
+            and lock.granted and activity.datname = current_database() and activity.wait_event = 'PgSleep'
+        `;
+          for (const { pid } of blocked) {
+            // The reply's history row is not durable yet: the reply may not be.
+            const shown = await listSessionEvents(
+              dbClient.db,
+              grant.workspaceId,
+              session.id,
+              0,
+              500,
+            );
+            for (const event of shown) {
+              if (
+                event.type === "agent.message.completed" &&
+                (event.payload as { text?: unknown }).text === "first answer"
+              )
+                shownBeforeHistory.push(event.id);
+            }
+            await admin`select pg_terminate_backend(${pid})`;
+            losses += 1;
+          }
+          const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+          return model.calls === 2 && turns[0]?.executionGeneration === 2;
+        },
+        { timeoutMs: 60_000, intervalMs: 10 },
+      );
+      expect(losses).toBeGreaterThan(0);
+      await admin.unsafe(
+        `DROP TRIGGER ${triggerName} ON session_history_items; DROP FUNCTION ${functionName}();`,
+      );
+      await handle.result();
+      await waitFor(
+        async () => {
+          await activities.dispatchSessionWorkflowWakes();
+          const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+          return turns[0]?.status === "completed" || turns[0]?.status === "failed";
+        },
+        { timeoutMs: 30_000, intervalMs: 50 },
+      );
+      const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+      expect(turns).toHaveLength(1);
+      expect(turns[0]).toMatchObject({ id: accepted.turn.id, status: "completed" });
+      const events = await listSessionEvents(dbClient.db, grant.workspaceId, session.id, 0, 500);
+      // The first reply committed only with its history, so it was lost with
+      // it: the person sees exactly one answer, the recovered attempt's.
+      const replies = events.filter(
+        (event) =>
+          event.type === "agent.message.completed" &&
+          (event.turnAssociation ?? "current") === "current" &&
+          !event.duplicateOfEventId,
+      );
+      expect(replies.map((event) => (event.payload as { text?: unknown }).text)).toEqual([
+        "second answer",
+      ]);
+      expect(shownBeforeHistory).toEqual([]);
+      const completed = events.filter((event) => event.type === "turn.completed");
+      expect(completed).toHaveLength(1);
+      expect(completed[0]?.payload).toMatchObject({ output: "second answer" });
+      const history = await getSessionHistoryItems(dbClient.db, grant.workspaceId, session.id);
+      const answers = history.filter(
+        (row) => (row.item as { role?: unknown }).role === "assistant",
+      );
+      expect(answers.map((row) => JSON.stringify(row.item))).toEqual([
+        expect.stringContaining("second answer"),
+      ]);
+      expect((await getSession(dbClient.db, grant.workspaceId, session.id))?.status).toBe("idle");
+    } finally {
+      await admin.unsafe(
+        `DROP TRIGGER IF EXISTS ${triggerName} ON session_history_items; DROP FUNCTION IF EXISTS ${functionName}();`,
+      );
+      worker?.shutdown();
+      await run;
+      await admin.end({ timeout: 1 });
+      await signaler.close();
+    }
+  }, 180_000);
+
   test("a draining worker completes a streamed turn naturally beyond the old five-second grace", async () => {
     const grant = await testGrant();
     const taskQueue = `natural-drain-${crypto.randomUUID()}`;
