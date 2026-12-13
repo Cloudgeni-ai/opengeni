@@ -782,7 +782,9 @@ function CloudIdentityForm({
       back={back}
       title={title}
       headerAside={
-        saved ? (
+        // The default can't be removed while another identity exists: the
+        // Default row says to move the default first.
+        saved && !(saved.default && several) ? (
           <Button
             type="button"
             variant="ghost"
@@ -841,7 +843,7 @@ function CloudIdentityForm({
             label="Default"
             description={
               saved?.default
-                ? "Chats and schedules use it unless their agent chooses another. Make another identity the default to change this."
+                ? "Chats and schedules use it unless their agent chooses another. Make another identity the default to change or remove this one."
                 : "Chats and schedules use it unless their agent chooses another."
             }
             control={

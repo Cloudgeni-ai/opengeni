@@ -802,6 +802,15 @@ describe("workspace integration routes", () => {
       404,
     );
     expect((await call("DELETE", `/cloud-identities/azure/${defaultId}`)).status).toBe(204);
+    // A versioned save of an identity someone just removed changed meanwhile.
+    const gone = await call("PUT", `/cloud-identities/azure/${defaultId}`, {
+      name: "x",
+      expectedUpdatedAt: new Date().toISOString(),
+    });
+    expect(gone.status).toBe(409);
+    expect(
+      ((await gone.json()) as { error: { details?: { code?: string } } }).error.details?.code,
+    ).toBe("cloud_identity_changed");
     const left = (await (await call("GET", "/cloud-identities")).json()) as Record<string, any>;
     expect(left.azure.clientId).toBe(ADMIN_CLIENT);
     expect(left.identities.filter((identity: any) => identity.cloud === "azure")).toHaveLength(1);

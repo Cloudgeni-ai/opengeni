@@ -325,6 +325,11 @@ export async function updateWorkspaceAwsRole(
     makeDefault?: boolean | undefined;
     /** Otherwise throw `WorkspaceCloudIdentityChangedError`. */
     expectedUpdatedAt?: Date | undefined;
+    /**
+     * Write only while the role still uses this federation; otherwise throw
+     * `WorkspaceCloudIdentityChangedError`.
+     */
+    onlyIfFederation?: "external_id" | "web_identity" | undefined;
   },
 ): Promise<WorkspaceAwsRoleRow> {
   return withRlsContext(db, input, async (scopedDb) => {
@@ -339,6 +344,7 @@ export async function updateWorkspaceAwsRole(
       input.expectedUpdatedAt
         ? updatedAtIs(workspaceAwsRoles.updatedAt, input.expectedUpdatedAt)
         : undefined,
+      input.onlyIfFederation ? eq(workspaceAwsRoles.federation, input.onlyIfFederation) : undefined,
     );
     if (input.makeDefault) {
       const [current] = await scopedDb

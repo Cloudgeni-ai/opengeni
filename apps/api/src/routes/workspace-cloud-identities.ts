@@ -632,13 +632,17 @@ export function registerWorkspaceCloudIdentityRoutes(
       const request = cloudBody(UpdateWorkspaceCloudIdentityAwsRequest, body);
       await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, cloud);
       const current = await getWorkspaceAwsRole(deps.db, scope, { identityId });
-      if (!current) throw new HTTPException(404, { message: "The workspace has no such AWS role" });
+      if (!current) {
+        // A versioned write to a role someone removed changed meanwhile.
+        if (request.expectedUpdatedAt) throw changedMeanwhile(identityLabel(cloud));
+        throw new HTTPException(404, { message: "The workspace has no such AWS role" });
+      }
       const federation = request.federation ?? current.federation;
-      if (
-        request.federation === "external_id" &&
-        current.federation !== "external_id" &&
-        deps.settings.awsRoleCredentialsEnabled !== true
-      ) {
+      // With external-ID roles turned off, a role may keep that mode only
+      // while it still has it when written.
+      const keepsDisabledExternalId =
+        request.federation === "external_id" && deps.settings.awsRoleCredentialsEnabled !== true;
+      if (keepsDisabledExternalId && current.federation !== "external_id") {
         throw new HTTPException(409, {
           message:
             'AWS roles with an external ID are turned off on this deployment. Use "federation": "web_identity", or the operator turns them on with OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true.',
@@ -656,6 +660,7 @@ export function registerWorkspaceCloudIdentityRoutes(
         federation: request.federation,
         makeDefault: request.default,
         ...expectedUpdatedAt(request.expectedUpdatedAt),
+        ...(keepsDisabledExternalId ? { onlyIfFederation: "external_id" as const } : {}),
       }).catch((error: unknown) => {
         throw cloudIdentityWriteError(error, cloud);
       });
@@ -667,6 +672,8 @@ export function registerWorkspaceCloudIdentityRoutes(
       await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, cloud);
       const current = await getWorkspaceCloudIdentity(deps.db, scope, cloud, { identityId });
       if (!current) {
+        // A versioned write to an identity someone removed changed meanwhile.
+        if (request.expectedUpdatedAt) throw changedMeanwhile(identityLabel(cloud));
         throw new HTTPException(404, {
           message: `The workspace has no such ${identityLabel(cloud)}`,
         });

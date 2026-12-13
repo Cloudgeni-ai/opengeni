@@ -14,8 +14,10 @@ import {
   deleteWorkspaceCloudIdentity,
   listWorkspaceAwsRoles,
   listWorkspaceCloudIdentities,
+  updateWorkspaceAwsRole,
   updateWorkspaceCloudIdentity,
   withSandboxLeaseWriteFence,
+  WorkspaceCloudIdentityChangedError,
   WorkspaceCloudIdentityDefaultInUseError,
 } from "../src/index";
 
@@ -124,6 +126,29 @@ describe("workspace cloud identities under concurrent writes", () => {
     const rows = await listWorkspaceAwsRoles(app.db, scope);
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.filter((row) => row.isDefault)).toHaveLength(1);
+  });
+
+  test("a write that needs the role's federation unchanged fails once it changed", async () => {
+    const scope = await workspace();
+    const role = await createWorkspaceAwsRole(app.db, {
+      ...scope,
+      name: "Role",
+      roleArn: "arn:aws:iam::123456789012:role/Role",
+      externalId: `ogx-${crypto.randomUUID()}`,
+      region: null,
+      federation: "web_identity",
+      createdBySubjectId: null,
+    });
+    await expect(
+      updateWorkspaceAwsRole(app.db, {
+        ...scope,
+        identityId: role.id,
+        federation: "external_id",
+        onlyIfFederation: "external_id",
+      }),
+    ).rejects.toBeInstanceOf(WorkspaceCloudIdentityChangedError);
+    const [row] = await listWorkspaceAwsRoles(app.db, scope);
+    expect(row?.federation).toBe("web_identity");
   });
 
   test("concurrent changes of different fields both stay", async () => {

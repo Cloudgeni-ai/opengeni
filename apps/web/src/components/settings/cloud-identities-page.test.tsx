@@ -609,6 +609,24 @@ describe("Settings > Cloud identities", () => {
     const name = page.querySelector('input[placeholder="Azure read-only"]') as HTMLInputElement;
     expect(name.value).toBe("Azure admin");
     expect(page.querySelector('button[aria-label="Default"]')).not.toBeNull();
+    expect(page.querySelector('button[aria-label="Remove Azure admin"]')).not.toBeNull();
+
+    // The default can't be removed while another identity exists: no Remove,
+    // and its Default row says what to do first.
+    const defaultPage = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        identity={READ_ONLY}
+        onOpen={() => undefined}
+      />,
+    );
+    expect(defaultPage.querySelector('button[aria-label="Remove Azure read-only"]')).toBeNull();
+    expect(defaultPage.textContent).toContain(
+      "Make another identity the default to change or remove this one.",
+    );
+
     await type(name, "Azure admin (prod)");
     await act(async () => submitButton(page).click());
     await flush();
