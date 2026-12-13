@@ -151,7 +151,9 @@ describe("sandbox and desktop image security refresh", () => {
     );
     expect(step).toContain('test "$(node --version)" = "v22.24.0";');
     for (const tool of ["npm", "npx", "corepack"]) {
-      expect(step).toMatch(new RegExp(`ln -s \\.\\./lib/node_modules/\\S+ /usr/local/bin/${tool};`, "u"));
+      expect(step).toMatch(
+        new RegExp(`ln -s \\.\\./lib/node_modules/\\S+ /usr/local/bin/${tool};`, "u"),
+      );
     }
     // Earlier desktop images had node, nodejs, npm, npx and corepack in /usr/bin.
     expect(step).toContain(
@@ -177,7 +179,9 @@ describe("sandbox and desktop image security refresh", () => {
       "libgif-dev",
       "librsvg2-dev",
     ]) {
-      expect(toolchain).toMatch(new RegExp(`toolchain_packages="[^"]*\\s${pkg.replace(".", "\\.")}\\s`, "u"));
+      expect(toolchain).toMatch(
+        new RegExp(`toolchain_packages="[^"]*\\s${pkg.replace(".", "\\.")}\\s`, "u"),
+      );
     }
     expect(toolchain).toContain("pkg-config --exists cairo pangocairo libjpeg librsvg-2.0");
     // Before the late Node layer, so a Node bump keeps the toolchain cached.
@@ -186,7 +190,9 @@ describe("sandbox and desktop image security refresh", () => {
     );
     // node-gyp keeps stock behaviour: no nodedir override in the image, which
     // would also beat a project's own --nodedir or Electron target.
-    const step = stage.slice(stage.indexOf("COPY --from=node-runtime /out/node /usr/local/bin/node\n"));
+    const step = stage.slice(
+      stage.indexOf("COPY --from=node-runtime /out/node /usr/local/bin/node\n"),
+    );
     expect(stage).not.toMatch(/npmrc|npm_config_nodedir|node_gyp_nodedir/iu);
     // npm prints no config warnings.
     expect(step).toContain('test -z "$(npm prefix -g 2>&1 >/dev/null)";');
