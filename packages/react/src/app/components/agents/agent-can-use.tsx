@@ -404,17 +404,28 @@ export function withAgentCloudIdentity(
 }
 
 /** The clouds where this agent has a choice: more than one workspace identity. */
-function cloudsToChoose(identities: readonly AgentCloudIdentityChoice[]) {
+function cloudsToChoose(
+  identities: readonly AgentCloudIdentityChoice[],
+  chosen: AgentCloudIdentities,
+) {
   return (["aws", "azure", "gcp"] as const).filter(
-    (cloud) => identities.filter((identity) => identity.cloud === cloud).length > 1,
+    (cloud) =>
+      identities.filter((identity) => identity.cloud === cloud).length > 1 ||
+      identities.some((identity) => identity.cloud === cloud && identity.id === chosen[cloud]),
   );
 }
 
+/** The extra option that clears a pin on the identity that is now the default. */
+const FOLLOW_DEFAULT = "follow-default";
+
 /**
- * One row per cloud with more than one identity, like a connection's row
- * (logo and name): the identity this agent's chats (and the chats they start)
- * use. Each identity is listed once; the workspace default is marked Default,
- * and choosing it follows the default. Clouds with one identity need no choice.
+ * One row per cloud with more than one identity (or with this agent's own
+ * choice), like a connection's row (logo and name): the identity this agent's
+ * chats (and the chats they start) use. Each identity is listed once; the
+ * workspace default is marked Default, and choosing it follows the default.
+ * An agent whose own choice has since become the default shows Pinned, with
+ * one extra option to follow the default instead. Clouds with one identity
+ * and no choice need no row.
  */
 function CloudIdentityRows({
   identities,
@@ -427,11 +438,23 @@ function CloudIdentityRows({
   disabled: boolean;
   onChange: (cloud: AgentCloudIdentityChoice["cloud"], identityId: string | null) => void;
 }) {
-  return cloudsToChoose(identities).map((cloud) => {
+  return cloudsToChoose(identities, chosen).map((cloud) => {
     const ofCloud = identities.filter((identity) => identity.cloud === cloud);
     const fallback = ofCloud.find((identity) => identity.default);
     const own = ofCloud.find((identity) => identity.id === chosen[cloud]);
+    // Pinned on the identity that is the default now: it stays on it when the
+    // default changes, unlike following the default.
+    const pinnedOnDefault = own !== undefined && own.id === fallback?.id;
     const label = `${CLOUD_NAMES[cloud]} identity`;
+    const options = ofCloud.map((identity) => ({
+      value: identity.id,
+      label: identity.name,
+      ...(identity.default ? { description: "Default" } : {}),
+      ...(!identity.enabled ? { meta: "Paused" } : {}),
+      ...(pinnedOnDefault && identity.id === own.id
+        ? { triggerMeta: identity.enabled ? "Pinned" : "Pinned, paused" }
+        : {}),
+    }));
     return (
       <SettingRow
         key={cloud}
@@ -450,16 +473,23 @@ function CloudIdentityRows({
             size="sm"
             value={own?.id ?? fallback?.id ?? ""}
             disabled={disabled}
-            options={ofCloud.map((identity) => ({
-              value: identity.id,
-              label: identity.name,
-              ...(identity.default
-                ? { description: "Default" }
-                : identity.enabled
-                  ? {}
-                  : { description: "Paused" }),
-            }))}
-            onValueChange={(value) => onChange(cloud, value === fallback?.id ? null : value)}
+            options={
+              pinnedOnDefault
+                ? [
+                    ...options,
+                    {
+                      value: FOLLOW_DEFAULT,
+                      label: "Follow the default",
+                      description: "Uses whichever identity is the default",
+                    },
+                  ]
+                : options
+            }
+            onValueChange={(value) => {
+              // Picking what is already chosen changes nothing.
+              if (value === (own?.id ?? fallback?.id)) return;
+              onChange(cloud, value === FOLLOW_DEFAULT || value === fallback?.id ? null : value);
+            }}
           />
         }
       />
@@ -571,7 +601,9 @@ export function AgentCanUse({
       }
     >
       {ruled === null ? <SettingRowSkeleton /> : null}
-      {ruled?.length === 0 && !adding && cloudsToChoose(cloudIdentities).length === 0 ? (
+      {ruled?.length === 0 &&
+      !adding &&
+      cloudsToChoose(cloudIdentities, agent.cloudIdentities ?? {}).length === 0 ? (
         <p className="m-0 text-sm text-fg-muted">Each connection uses its own approvals.</p>
       ) : null}
       {ruled?.map((connection) => (

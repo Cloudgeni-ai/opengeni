@@ -12,6 +12,8 @@ GlobalRegistrator.register({ url: "https://example.test" });
 const updates: unknown[] = [];
 const cloudUpdates: unknown[] = [];
 const AZURE_ADMIN = "22222222-2222-4222-8222-222222222222";
+const AZURE_READ_ONLY = "11111111-1111-4111-8111-111111111111";
+let pausedDefault = false;
 const toolReads: string[] = [];
 const asset = (path: string | null) => (path ? `/assets/${path}` : null);
 function item(
@@ -69,11 +71,11 @@ const context = {
     },
     listAgentCloudIdentities: async () => [
       {
-        id: "11111111-1111-4111-8111-111111111111",
+        id: AZURE_READ_ONLY,
         cloud: "azure",
         name: "Azure read-only",
         default: true,
-        enabled: true,
+        enabled: !pausedDefault,
       },
       {
         id: AZURE_ADMIN,
@@ -394,6 +396,52 @@ describe("AgentCanUse", () => {
     await settle();
     await pick("Azure identity", "Azure read-only");
     expect(cloudUpdates).toEqual([{}]);
+  });
+
+  test("a pin on the identity that became the default shows Pinned, keeps it on a repeat pick, and can follow the default", async () => {
+    cloudUpdates.length = 0;
+    await act(async () =>
+      root.render(
+        <AgentCanUse
+          agent={{ ...agent, cloudIdentities: { azure: AZURE_READ_ONLY } }}
+          workspaceId="ws"
+          onSaved={() => undefined}
+          onError={() => undefined}
+        />,
+      ),
+    );
+    await settle();
+    const row = container.querySelector('[data-agent-cloud-identity="azure"]')!;
+    expect(row.textContent).toContain("Azure read-only");
+    expect(row.textContent).toContain("Pinned");
+    // Picking the pinned identity again keeps the pin.
+    await pick("Azure identity", "Azure read-only");
+    expect(cloudUpdates).toEqual([]);
+    await pick("Azure identity", "Follow the default");
+    expect(cloudUpdates).toEqual([{}]);
+  });
+
+  test("following the default shows no Pinned, and a paused default shows Paused", async () => {
+    pausedDefault = true;
+    try {
+      await act(async () =>
+        root.render(
+          <AgentCanUse
+            agent={agent}
+            workspaceId="ws"
+            onSaved={() => undefined}
+            onError={() => undefined}
+          />,
+        ),
+      );
+      await settle();
+      const row = container.querySelector('[data-agent-cloud-identity="azure"]')!;
+      expect(row.textContent).toContain("Azure read-only");
+      expect(row.textContent).toContain("Paused");
+      expect(row.textContent).not.toContain("Pinned");
+    } finally {
+      pausedDefault = false;
+    }
   });
 });
 
