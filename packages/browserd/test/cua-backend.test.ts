@@ -1870,6 +1870,92 @@ describe("CUA desktop boundary", () => {
     }
   });
 
+  test("Windows refuses a picture of a window it does not show, saying how to show it", async () => {
+    // CUA lists a cloaked window (another virtual desktop, a suspended app's
+    // old frame) or a minimized one as not on screen. Its elements are still
+    // read; no picture is asked of it, since CUA has none to give.
+    class HiddenWindowFixture extends WindowsFixture {
+      async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const response = await super.callTool(name, argumentsJson);
+        if (name === "list_windows") {
+          const data = JSON.parse(response.structuredJson!);
+          data.windows[0].is_on_screen = false;
+          response.structuredJson = JSON.stringify(data);
+        }
+        return response;
+      }
+    }
+    const fixture = new HiddenWindowFixture();
+    const backend = await CuaComputerBackend.open(fixture, "windows");
+    try {
+      const target = (await backend.targets())[0]!;
+      const observation = await backend.observe(target.id);
+      expect(observation.nodeCount).toBeGreaterThan(0);
+      const before = fixture.calls.length;
+      await expect(backend.capture(target.id)).rejects.toMatchObject({
+        code: "unsupported",
+        retryable: false,
+        dispatched: false,
+        message: expect.stringContaining(
+          "Windows is not showing it on this screen (it is on another virtual desktop, or its app is suspended), so it has no picture. Its elements can still be read",
+        ),
+      });
+      expect(
+        fixture.calls
+          .slice(before)
+          .some(
+            (call) => call.name === "get_window_state" && call.args.include_screenshot === true,
+          ),
+      ).toBe(false);
+    } finally {
+      await backend.close();
+    }
+  });
+
+  test("a Windows window hidden after it was listed is refused as not shown, not as a failure", async () => {
+    // Listed on screen, then cloaked before its picture was taken: CUA
+    // refuses the capture, and the listing read afterwards says why.
+    class HiddenLaterFixture extends WindowsFixture {
+      hidden = false;
+      async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+        const response = await super.callTool(name, argumentsJson);
+        if (name === "list_windows" && this.hidden) {
+          const data = JSON.parse(response.structuredJson!);
+          data.windows[0].is_on_screen = false;
+          response.structuredJson = JSON.stringify(data);
+        }
+        if (name === "get_window_state" && args.include_screenshot) {
+          this.hidden = true;
+          response.structuredJson = JSON.stringify({
+            ...JSON.parse(response.structuredJson!),
+            screenshot_error: "cannot capture window 0x1: Windows is not showing it",
+          });
+          response.images = [];
+        }
+        return response;
+      }
+    }
+    const fixture = new HiddenLaterFixture();
+    const backend = await CuaComputerBackend.open(fixture, "windows");
+    try {
+      const target = (await backend.targets())[0]!;
+      await expect(backend.capture(target.id)).rejects.toMatchObject({
+        code: "unsupported",
+        dispatched: false,
+        message: expect.stringContaining("so it has no picture"),
+      });
+      // Refused at once, not tried again as a failed read.
+      expect(
+        fixture.calls.filter(
+          (call) => call.name === "get_window_state" && call.args.include_screenshot === true,
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await backend.close();
+    }
+  });
+
   test("a window whose picture cannot be verified is still observed through its elements", async () => {
     // A window with a sheet sticking out past it: CUA reads its tree, but the
     // picture it takes does not match the window's size.
