@@ -15,10 +15,36 @@ import {
   toolReviewOtherFields,
   TOOL_REVIEW_CHANGE_TEXT_LIMIT,
 } from "../src/tool-review-changes";
-import { diffLines, diffStats } from "../src/text-diff";
+import { buildDiffRows, diffLines, diffStats, pageDiffRows } from "../src/text-diff";
 import { ToolActionReview, ToolReviewContext } from "../src/tool-action-review";
 
 const here = { workspaceId: "ws-1", sessionId: "chat-1" };
+
+test("pageDiffRows keeps the first rows, opens folds in place and counts the lines left out", () => {
+  const before = Array.from({ length: 30 }, (_, index) => `same ${index}`).join("\n");
+  const after = `${before}\nnew 1\nnew 2\nnew 3`;
+  const rows = buildDiffRows(diffLines(before, after), 2);
+  // One fold of 28 unchanged lines, 2 kept for context, then 3 added lines.
+  expect(rows.map((row) => row.type)).toEqual([
+    "collapsed",
+    "line",
+    "line",
+    "line",
+    "line",
+    "line",
+  ]);
+  const folded = pageDiffRows(rows, new Set(), 4);
+  expect(folded.rows).toHaveLength(4);
+  expect(folded.hidden).toBe(2);
+  const opened = pageDiffRows(
+    rows,
+    new Set([rows[0]!.type === "collapsed" ? rows[0]!.id : ""]),
+    10,
+  );
+  expect(opened.rows.every((row) => row.type === "line")).toBe(true);
+  expect(opened.rows).toHaveLength(10);
+  expect(opened.hidden).toBe(23);
+});
 const agentId = "2fee105a-c49b-410f-b85b-8f793d00bf54";
 const instructions = [
   "You build and change Opengeni for Bendik.",

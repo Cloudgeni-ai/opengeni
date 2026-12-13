@@ -4826,6 +4826,7 @@ export const englishMessages = {
   "reviewChanges.addedLine": "Added: {text}",
   "reviewChanges.blankLine": "blank line",
   "reviewChanges.removedLine": "Removed: {text}",
+  "reviewChanges.showMoreLines": "Show more · {count} lines left",
   "reviewChanges.showOneUnchangedLine": "Show 1 unchanged line",
   "reviewChanges.showUnchangedLines": "Show {count} unchanged lines",
   "sandboxFiles.bytes": "bytes).",

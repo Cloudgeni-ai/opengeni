@@ -162,6 +162,32 @@ export type DiffRow =
   | { type: "line"; line: DiffLine; words?: DiffSegment[] | undefined }
   | { type: "collapsed"; lines: DiffLine[]; id: string };
 
+/** Rows a view draws at first, and again on each "Show more", so a large change opens quickly. */
+export const DIFF_ROW_PAGE = 400;
+
+/**
+ * The rows to draw: folds the person opened become their lines, and only the
+ * first `limit` rows are kept. `hidden` counts the lines left out.
+ */
+export function pageDiffRows(
+  rows: readonly DiffRow[],
+  expanded: ReadonlySet<string>,
+  limit: number,
+): { rows: DiffRow[]; hidden: number } {
+  const shown: DiffRow[] = [];
+  let hidden = 0;
+  const take = (row: DiffRow) => {
+    if (shown.length < limit) shown.push(row);
+    else hidden += row.type === "collapsed" ? row.lines.length : 1;
+  };
+  for (const row of rows) {
+    if (row.type === "collapsed" && expanded.has(row.id)) {
+      for (const line of row.lines) take({ type: "line", line });
+    } else take(row);
+  }
+  return { rows: shown, hidden };
+}
+
 /**
  * Pairs removed and added lines one to one for word highlights, and hides
  * long runs of unchanged lines, keeping `context` lines around each change.

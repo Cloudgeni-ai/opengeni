@@ -140,6 +140,17 @@ describe("DiffView", () => {
 });
 
 describe("DiffView rows", () => {
+  test("a large change draws one page of rows, with the rest behind Show more", () => {
+    const after = Array.from({ length: 1000 }, (_, index) => `row ${index + 1}`).join("\n");
+    const html = renderToStaticMarkup(<DiffView before="" after={after} format="code" bare />);
+    expect(html.match(/Added: /g)?.length).toBe(400);
+    expect(html).toContain("row 400");
+    expect(html).not.toContain("row 401");
+    // The counts still cover the whole change.
+    expect(html).toContain("+1000");
+    expect(html).toContain("Show more · 600\u00a0lines left");
+  });
+
   test("plain text drops unchanged blank lines but keeps and counts changed ones", () => {
     const html = renderToStaticMarkup(
       <DiffView

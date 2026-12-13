@@ -23,10 +23,12 @@ import { ErrorMessage, type ErrorDetail } from "./error-message";
 import { Skeleton } from "./skeleton";
 import { apiErrorTechnicalFacts, userErrorTextWithoutReference } from "./api-error";
 import {
+  DIFF_ROW_PAGE,
   buildDiffRows,
   diffLines,
   diffStats,
   diffWords,
+  pageDiffRows,
   type DiffLine,
   type DiffLineKind,
   type DiffRow,
@@ -340,6 +342,30 @@ function LineRow({
   );
 }
 
+function FoldButton({
+  label,
+  onExpand,
+  size,
+}: {
+  label: string;
+  onExpand: () => void;
+  size: "sm" | "md";
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onExpand}
+      className={cn(
+        "flex w-full items-center gap-2 bg-surface-2/60 px-4 text-left text-fg-muted transition-colors duration-[120ms] hover:bg-surface-2 hover:text-fg pointer-coarse:min-h-11",
+        size === "sm" ? "h-7 text-xs" : "h-8 text-xs",
+      )}
+    >
+      <ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      {label}
+    </button>
+  );
+}
+
 function CollapsedRow({
   count,
   onExpand,
@@ -351,19 +377,15 @@ function CollapsedRow({
 }) {
   const t = useOpenGeniText();
   return (
-    <button
-      type="button"
-      onClick={onExpand}
-      className={cn(
-        "flex w-full items-center gap-2 bg-surface-2/60 px-4 text-left text-fg-muted transition-colors duration-[120ms] hover:bg-surface-2 hover:text-fg pointer-coarse:min-h-11",
-        size === "sm" ? "h-7 text-xs" : "h-8 text-xs",
-      )}
-    >
-      <ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0" />
-      {count === 1
-        ? t("reviewChanges.showOneUnchangedLine")
-        : t("reviewChanges.showUnchangedLines", { count })}
-    </button>
+    <FoldButton
+      size={size}
+      onExpand={onExpand}
+      label={
+        count === 1
+          ? t("reviewChanges.showOneUnchangedLine")
+          : t("reviewChanges.showUnchangedLines", { count })
+      }
+    />
   );
 }
 
@@ -391,7 +413,6 @@ function InlineBody({
   format,
   literal,
   size,
-  expanded,
   expand,
 }: {
   rows: DiffRow[];
@@ -399,31 +420,18 @@ function InlineBody({
   /** Lines shown as written instead of in `format`. */
   literal: ReadonlyMap<DiffLine, DiffFormat>;
   size: "sm" | "md";
-  expanded: Set<string>;
   expand: (id: string) => void;
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5 py-2">
       {rows.map((row, index) =>
         row.type === "collapsed" ? (
-          expanded.has(row.id) ? (
-            row.lines.map((line, at) => (
-              <LineRow
-                // oxlint-disable-next-line react/no-array-index-key -- lines never reorder
-                key={`${row.id}-${at}`}
-                line={line}
-                format={literal.get(line) ?? format}
-                size={size}
-              />
-            ))
-          ) : (
-            <CollapsedRow
-              key={row.id}
-              count={row.lines.length}
-              size={size}
-              onExpand={() => expand(row.id)}
-            />
-          )
+          <CollapsedRow
+            key={row.id}
+            count={row.lines.length}
+            size={size}
+            onExpand={() => expand(row.id)}
+          />
         ) : (
           <LineRow
             // oxlint-disable-next-line react/no-array-index-key -- rows never reorder
@@ -444,7 +452,6 @@ function SplitBody({
   format,
   literal,
   size,
-  expanded,
   expand,
 }: {
   rows: DiffRow[];
@@ -452,7 +459,6 @@ function SplitBody({
   /** Lines shown as written instead of in `format`. */
   literal: ReadonlyMap<DiffLine, DiffFormat>;
   size: "sm" | "md";
-  expanded: Set<string>;
   expand: (id: string) => void;
 }) {
   // Align each changed block: removed on the left, added on the right.
@@ -469,12 +475,7 @@ function SplitBody({
   while (index < rows.length) {
     const row = rows[index]!;
     if (row.type === "collapsed") {
-      if (expanded.has(row.id)) {
-        for (const line of row.lines) {
-          const each = { type: "line" as const, line };
-          pairs.push({ key: key(), before: each, after: each });
-        }
-      } else pairs.push({ collapsed: row });
+      pairs.push({ collapsed: row });
       index += 1;
       continue;
     }
@@ -708,6 +709,12 @@ export function DiffView({
   );
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const expand = (id: string) => setExpanded((current) => new Set(current).add(id));
+  // A large change draws a page of rows at a time, so it opens quickly.
+  const [limit, setLimit] = useState(DIFF_ROW_PAGE);
+  const page = useMemo(() => pageDiffRows(rows, expanded, limit), [expanded, limit, rows]);
+  const proseHidden = Math.max(0, lines.length - limit);
+  const hidden = variant === "prose" ? proseHidden : page.hidden;
+  const t = useOpenGeniText();
   const stats = diffStats(lines);
   const failure = error ? failedLoadParts(error) : undefined;
   const unchanged = !loading && !error && stats.added === 0 && stats.removed === 0;
@@ -782,26 +789,29 @@ export function DiffView({
       ) : unchanged ? (
         <p className="px-4 py-4 text-sm text-fg-muted">{emptyMessage}</p>
       ) : variant === "prose" ? (
-        <ProseBody lines={lines} format={format} size={size} />
-      ) : variant === "split" ? (
-        <SplitBody
-          rows={rows}
+        <ProseBody
+          lines={proseHidden > 0 ? lines.slice(0, limit) : lines}
           format={format}
-          literal={literal}
           size={size}
-          expanded={expanded}
-          expand={expand}
         />
+      ) : variant === "split" ? (
+        <SplitBody rows={page.rows} format={format} literal={literal} size={size} expand={expand} />
       ) : (
         <InlineBody
-          rows={rows}
+          rows={page.rows}
           format={format}
           literal={literal}
           size={size}
-          expanded={expanded}
           expand={expand}
         />
       )}
+      {!loading && !error && !unchanged && hidden > 0 ? (
+        <FoldButton
+          size={size}
+          onExpand={() => setLimit((current) => current + DIFF_ROW_PAGE)}
+          label={t("reviewChanges.showMoreLines", { count: hidden })}
+        />
+      ) : null}
     </figure>
   );
 }

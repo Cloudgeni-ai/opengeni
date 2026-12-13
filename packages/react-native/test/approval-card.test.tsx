@@ -462,6 +462,31 @@ describe("the standard approval card on React Native", () => {
     expect(text()).toContain("Rule 3.");
   });
 
+  test("a large change draws one page of rows, with the rest one tap away", async () => {
+    const after = Array.from({ length: 450 }, (_, index) => `row ${index + 1}.`).join("\n");
+    mounted = await renderComponent(
+      strip([{ ...item("a"), arguments: { instructions: after } }], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [
+            { key: "instructions", label: "Instructions", format: "text", before: "", after },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    expect(text()).toContain("+450");
+    expect(text()).toContain("row 400.");
+    expect(text()).not.toContain("row 401.");
+    const more = buttons().find((entry) => /^Show more/u.test(entry.textContent ?? ""));
+    expect(more?.textContent).toBe("Show more · 50\u00a0lines left");
+    await act(async () => more!.click());
+    expect(text()).toContain("row 450.");
+    expect(buttons().some((entry) => /^Show more/u.test(entry.textContent ?? ""))).toBe(false);
+  });
+
   test("an update that also sets other fields says so, warns when stale, and keeps the values sent one tap away", async () => {
     mounted = await renderComponent(
       strip([{ ...item("a"), arguments: { memory: false, schedule: "daily" } }], {

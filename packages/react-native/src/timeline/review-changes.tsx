@@ -1,5 +1,12 @@
 import type { ToolActionReview } from "@opengeni/sdk";
-import { buildDiffRows, diffLines, diffStats, type DiffLine } from "@opengeni/contracts/text-diff";
+import {
+  DIFF_ROW_PAGE,
+  buildDiffRows,
+  diffLines,
+  diffStats,
+  pageDiffRows,
+  type DiffLine,
+} from "@opengeni/contracts/text-diff";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { useMemo, useState } from "react";
 import { Pressable, Text, View, type TextStyle } from "react-native";
@@ -93,6 +100,26 @@ function NativeDiff({ change }: { change: ReviewChange }) {
   );
   const stats = diffStats(lines);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  // A large change draws a page of rows at a time, so it opens quickly.
+  const [limit, setLimit] = useState(DIFF_ROW_PAGE);
+  const page = useMemo(() => pageDiffRows(rows, expanded, limit), [expanded, limit, rows]);
+  const fold = (key: string, label: string, onPress: () => void) => (
+    <Pressable
+      key={key}
+      accessibilityRole="button"
+      onPress={onPress}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        minHeight: 32,
+        paddingHorizontal: 10,
+      }}
+    >
+      <Icon name="chevrons-up-down" size={14} color={c["fg-muted"]} />
+      <Text style={{ ...small, color: c["fg-muted"] }}>{label}</Text>
+    </Pressable>
+  );
   const line = (each: DiffLine, key: string) => (
     <View
       key={key}
@@ -194,33 +221,22 @@ function NativeDiff({ change }: { change: ReviewChange }) {
         <Text style={{ ...small, color: c["fg-muted"], padding: 10 }}>{change.empty}</Text>
       ) : (
         <View style={{ paddingVertical: 6, gap: 1 }}>
-          {rows.map((row, index) =>
-            row.type === "line" ? (
-              line(row.line, `line-${index}`)
-            ) : expanded.has(row.id) ? (
-              row.lines.map((each, at) => line(each, `${row.id}-${at}`))
-            ) : (
-              <Pressable
-                key={row.id}
-                accessibilityRole="button"
-                onPress={() => setExpanded((current) => new Set(current).add(row.id))}
-                style={{
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 6,
-                  minHeight: 32,
-                  paddingHorizontal: 10,
-                }}
-              >
-                <Icon name="chevrons-up-down" size={14} color={c["fg-muted"]} />
-                <Text style={{ ...small, color: c["fg-muted"] }}>
-                  {row.lines.length === 1
+          {page.rows.map((row, index) =>
+            row.type === "line"
+              ? line(row.line, `line-${index}`)
+              : fold(
+                  row.id,
+                  row.lines.length === 1
                     ? t("reviewChanges.showOneUnchangedLine")
-                    : t("reviewChanges.showUnchangedLines", { count: row.lines.length })}
-                </Text>
-              </Pressable>
-            ),
+                    : t("reviewChanges.showUnchangedLines", { count: row.lines.length }),
+                  () => setExpanded((current) => new Set(current).add(row.id)),
+                ),
           )}
+          {page.hidden > 0
+            ? fold("more", t("reviewChanges.showMoreLines", { count: page.hidden }), () =>
+                setLimit((current) => current + DIFF_ROW_PAGE),
+              )
+            : null}
         </View>
       )}
     </View>
