@@ -32,11 +32,13 @@ import {
   fixtureSetupScript,
   isDormantSandboxLiveness,
   isExactControlExec,
+  isLiveStopSubmission,
   isExpectedBrowserCancellation,
   isBrowserGpuDriverDiagnostic,
   LIVE_STOPPING_STATE_PATTERN,
   LIVE_STOPPING_SURFACES,
   liveStoppingStateLocator,
+  liveStopReceiptProblem,
   maskKnownPublicEvidenceValues,
   openChanges,
   openPanelTool,
@@ -46,6 +48,9 @@ import {
   parseProtectedEmails,
   runCaptureApiRegionalProbe,
   selectTreeFile,
+  sessionControlUrl,
+  STOP_FIXTURE_SLEEP_SECONDS,
+  stopFixtureCommand,
   terminalOutputCommand,
   validateCaptureApiRegionalProbeResult,
   waitForCold,
@@ -166,6 +171,96 @@ describe("workbench live acceptance preflight", () => {
     expect(queueState).toContain('data-testid="stopping-previous-attempt"');
     expect(queueState).toContain('t("queueSurfaceState.stoppingCurrentAttempt")');
     expect(queueState).toContain('t("queueSurfaceState.stoppingPreviousAttempt")');
+  });
+
+  test("drives the hosted composer's real run control: Stop, not Pause", async () => {
+    // A renamed Stop control or a hosted composer that offers Pause again must
+    // break here, not on a hosted run.
+    const conversation = await readFile(
+      resolve(import.meta.dir, "../packages/react/src/components/session-conversation.tsx"),
+      "utf8",
+    );
+    expect(conversation).toContain('runControl="stop"');
+    expect(conversation).not.toContain('runControl="pause"');
+    const composer = await readFile(
+      resolve(import.meta.dir, "../packages/react/src/components/composer.tsx"),
+      "utf8",
+    );
+    expect(composer).toContain('data-og-composer-stop=""');
+    expect(englishMessages["composerMessages.stop"]).toBe("Stop");
+    // The Pause proof's Resume, its paused strip and the composer it types in.
+    expect(englishMessages["composerMessages.resumeThisWorkstream"]).toBe("Resume this workstream");
+    expect(englishMessages["composerMessages.pausedHere"]).toBe("Paused here");
+    expect(englishMessages["composerMessages.messageTheAgent2"]).toBe("Message the agent");
+    const script = await readFile(resolve(import.meta.dir, "workbench-live-acceptance.ts"), "utf8");
+    expect(script).not.toContain("Pause this workstream");
+  });
+
+  test("recognises only the composer's Stop request on the session control route", () => {
+    const response = (url: string, method: string, body: unknown) => ({
+      url: () => url,
+      request: () => ({
+        method: () => method,
+        postDataJSON: () => {
+          if (body instanceof Error) throw body;
+          return body;
+        },
+      }),
+    });
+    const control = sessionControlUrl("https://api.example.test", "ws 1", "s/1");
+    expect(control).toBe("https://api.example.test/v1/workspaces/ws%201/sessions/s%2F1/control");
+    expect(isLiveStopSubmission(response(control, "POST", { action: "stop" }), "ws 1", "s/1")).toBe(
+      true,
+    );
+    expect(
+      isLiveStopSubmission(response(control, "POST", { action: "pause" }), "ws 1", "s/1"),
+    ).toBe(false);
+    expect(isLiveStopSubmission(response(control, "GET", { action: "stop" }), "ws 1", "s/1")).toBe(
+      false,
+    );
+    expect(
+      isLiveStopSubmission(response(control, "POST", { action: "stop" }), "ws 1", "other"),
+    ).toBe(false);
+    expect(
+      isLiveStopSubmission(response(control, "POST", new Error("no body")), "ws 1", "s/1"),
+    ).toBe(false);
+  });
+
+  test("accepts a Stop receipt only when it ended the running turn and left the chat active", () => {
+    const receipt = {
+      receipt: { id: "op-1" },
+      effectiveControl: { state: "active" },
+      interruptionCount: 1,
+      cancelledTurnCount: 1,
+    };
+    expect(liveStopReceiptProblem(receipt)).toBeNull();
+    expect(liveStopReceiptProblem({ ...receipt, receipt: {} })).toContain("malformed");
+    expect(liveStopReceiptProblem({ ...receipt, effectiveControl: { state: "paused" } })).toContain(
+      "active",
+    );
+    expect(liveStopReceiptProblem({ ...receipt, interruptionCount: 0 })).toContain("interrupt");
+    expect(liveStopReceiptProblem({ ...receipt, cancelledTurnCount: 0 })).toContain("running turn");
+    expect(liveStopReceiptProblem(null)).toContain("malformed");
+  });
+
+  test("runs a Stop test command that prints its marker, sleeps and writes nothing", () => {
+    const marker = "OPENGENI_WORKBENCH_RUN_1";
+    const command = stopFixtureCommand(marker);
+    expect(command).toBe(
+      `printf '%s\\n' 'STOP_READY_${marker}'; sleep ${STOP_FIXTURE_SLEEP_SECONDS}`,
+    );
+    expect(command).not.toContain(">");
+    expect(() => stopFixtureCommand("OPENGENI_WORKBENCH_x'; rm -rf .")).toThrow();
+    // The running marker is read the same way as the Steer and Pause fixtures.
+    expect(
+      classifyControlCommandMarkerEvent(
+        {
+          type: "agent.toolCall.output",
+          payload: { output: `Process running with session ID 7\nSTOP_READY_${marker}\n` },
+        },
+        `STOP_READY_${marker}`,
+      ),
+    ).toBe("running");
   });
 
   test("observes split binary terminal output without depending on xterm DOM rows", async () => {

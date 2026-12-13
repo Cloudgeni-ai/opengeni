@@ -1556,9 +1556,7 @@ export async function writeControlFailureDiagnostics(input: {
       return {
         path: location.pathname,
         composerChoice: alternate ? alternate.getAttribute("data-analytics-action") : null,
-        pauseOffered: Array.from(document.querySelectorAll("button")).some(
-          (button) => button.getAttribute("aria-label") === "Pause this workstream",
-        ),
+        stopOffered: document.querySelector("[data-og-composer-stop]") !== null,
         resumeOffered: Array.from(document.querySelectorAll("button")).some(
           (button) => button.getAttribute("aria-label") === "Resume this workstream",
         ),
@@ -2980,6 +2978,7 @@ mkdir -p '/tmp/opengeni-dir-${marker}'`,
         await proveLivePauseCancellation({
           client,
           page,
+          apiUrl: args.apiUrl,
           workspaceId,
           sessionId,
           marker,
@@ -3019,11 +3018,38 @@ mkdir -p '/tmp/opengeni-dir-${marker}'`,
     }
     await auditControlFixtureCustody(client, workspaceId, sessionId, controlAudit);
     await auditCancelledPredecessorEvents(client, workspaceId, sessionId, controlAudit);
+    // Stop runs after the custody audit: its own exact command is outside the
+    // Steer/Pause custody window, and it proves the composer's real run control.
+    const stopDiagnosticsAfter = (await client.getSession(workspaceId, sessionId)).lastSequence;
+    try {
+      await proveLiveComposerStop({
+        client,
+        page,
+        workspaceId,
+        sessionId,
+        marker,
+        sessionTimeoutMs: args.sessionTimeoutMs,
+      });
+    } catch (error) {
+      await Promise.race([
+        writeControlFailureDiagnostics({
+          client,
+          page,
+          workspaceId,
+          sessionId,
+          afterSequence: stopDiagnosticsAfter,
+          outputDir: args.outputDir,
+          error,
+        }),
+        new Promise((wake) => setTimeout(wake, 30_000).unref()),
+      ]);
+      throw error;
+    }
     const controlSummary = measurement(controlCancellationSamples);
     pass(
       checks,
       "functional.control-cancellation",
-      `${args.steerRepetitions} real Modal turns with a 4,500-entry workspace were Steered and one hostile terminal turn was Paused without zombie output or late capture commits; the shutdown fence rendered whenever cancellation exceeded the immediate-feedback budget.`,
+      `${args.steerRepetitions} real Modal turns with a 4,500-entry workspace were Steered and one hostile terminal turn was Paused without zombie output or late capture commits; the shutdown fence rendered whenever cancellation exceeded the immediate-feedback budget. The composer's Stop ended a live run as stopped, returned its waiting message to the composer and nothing restarted.`,
     );
     pass(
       checks,
@@ -3558,13 +3584,14 @@ async function proveLiveSteerCancellation(input: {
 async function proveLivePauseCancellation(input: {
   client: OpenGeniClient;
   page: Page;
+  apiUrl: string;
   workspaceId: string;
   sessionId: string;
   marker: string;
   audit: ControlCancellationAudit;
   sessionTimeoutMs: number;
 }): Promise<number> {
-  const { client, page, workspaceId, sessionId, marker, audit, sessionTimeoutMs } = input;
+  const { client, page, apiUrl, workspaceId, sessionId, marker, audit, sessionTimeoutMs } = input;
   const terminalCommand = await installControlFixture(
     client,
     workspaceId,
@@ -3614,19 +3641,15 @@ async function proveLivePauseCancellation(input: {
   const stoppingState = liveStoppingStateLocator(page, "pause");
   await startStoppingStateObservation(page, "pause"); // Pause full-fence observer
   const pauseQueueSnapshots = observeStoppingQueueSnapshots(page, workspaceId, sessionId);
-  const pauseResponsePromise = page.waitForResponse(
-    (response) => {
-      const url = new URL(response.url());
-      return (
-        response.request().method() === "POST" &&
-        url.pathname ===
-          `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/control`
-      );
-    },
-    { timeout: 30_000 },
-  );
-  await page.getByRole("button", { name: "Pause this workstream", exact: true }).click();
-  const pauseResponse = await pauseResponsePromise;
+  // The hosted composer's run control is Stop (#8765) and no hosted surface
+  // offers Pause, which stays a supported session control (API and SDK). Send
+  // the composer's former Pause request through the page's own authenticated
+  // browser context; the page then reconciles the paused workstream, and the
+  // Resume below is still its real control.
+  const pauseResponse = await page.request.post(sessionControlUrl(apiUrl, workspaceId, sessionId), {
+    data: { action: "pause", clientEventId: `workbench-pause:${crypto.randomUUID()}` },
+    timeout: 30_000,
+  });
   if (pauseResponse.status() !== 200) {
     throw new Error(`live Pause returned HTTP ${pauseResponse.status()}`);
   }
@@ -3842,6 +3865,216 @@ async function proveLivePauseCancellation(input: {
     throw new Error("the interrupted Pause fixture performed a delayed write after Resume");
   }
   return controlCancellationMs;
+}
+
+/** The session control route, the one the hosted composer's Stop and Pause call. */
+export function sessionControlPath(workspaceId: string, sessionId: string): string {
+  return `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/control`;
+}
+
+export function sessionControlUrl(apiUrl: string, workspaceId: string, sessionId: string): string {
+  return new URL(sessionControlPath(workspaceId, sessionId), apiUrl).toString();
+}
+
+/** How long the Stop test command sleeps. The quiet window after Stop outlasts it. */
+export const STOP_FIXTURE_SLEEP_SECONDS = 45;
+const STOP_QUIET_MARGIN_MS = 15_000;
+
+/** The Stop test command: prints its marker, then sleeps. It writes nothing. */
+export function stopFixtureCommand(marker: string): string {
+  if (!/^OPENGENI_WORKBENCH_[A-Z0-9_]+$/.test(marker)) {
+    throw new Error("invalid owned Stop fixture identity");
+  }
+  return `printf '%s\\n' 'STOP_READY_${marker}'; sleep ${STOP_FIXTURE_SLEEP_SECONDS}`;
+}
+
+/** The composer's Stop: a POST to the session control route with action stop. */
+export function isLiveStopSubmission(
+  response: { url(): string; request(): { method(): string; postDataJSON(): unknown } },
+  workspaceId: string,
+  sessionId: string,
+): boolean {
+  if (response.request().method() !== "POST") return false;
+  let path: string;
+  try {
+    path = new URL(response.url()).pathname;
+  } catch {
+    return false;
+  }
+  if (path !== sessionControlPath(workspaceId, sessionId)) return false;
+  try {
+    return (response.request().postDataJSON() as any)?.action === "stop";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Why a Stop response does not prove the run was stopped, or null. Stop ends
+ * the running turn but never pauses the workstream.
+ */
+export function liveStopReceiptProblem(result: unknown): string | null {
+  if (!isRecord(result) || !isRecord(result.receipt) || typeof result.receipt.id !== "string") {
+    return "live Stop returned a malformed receipt";
+  }
+  if (!isRecord(result.effectiveControl) || result.effectiveControl.state !== "active") {
+    return "live Stop left the workstream in a state other than active";
+  }
+  if (typeof result.interruptionCount !== "number" || result.interruptionCount < 1) {
+    return "live Stop did not interrupt the running attempt";
+  }
+  if (typeof result.cancelledTurnCount !== "number" || result.cancelledTurnCount < 1) {
+    return "live Stop did not end the running turn";
+  }
+  return null;
+}
+
+/**
+ * Proves the hosted composer's real run control: Stop on a live run ends the
+ * running turn as stopped, puts the waiting message back in the composer, and
+ * leaves the chat idle with nothing starting again, even after the stopped
+ * command would have finished.
+ */
+async function proveLiveComposerStop(input: {
+  client: OpenGeniClient;
+  page: Page;
+  workspaceId: string;
+  sessionId: string;
+  marker: string;
+  sessionTimeoutMs: number;
+}): Promise<void> {
+  const { client, page, workspaceId, sessionId, marker, sessionTimeoutMs } = input;
+  const before = await client.getSession(workspaceId, sessionId);
+  if (before.status !== "idle") throw new Error(`Stop began with the chat ${before.status}`);
+  const afterSequence = before.lastSequence;
+  const stopMarker = `STOP_READY_${marker}`;
+  await client.sendMessage(workspaceId, sessionId, {
+    text: controlFixturePrompt(stopFixtureCommand(marker)),
+    controlEtag: (await client.getQueue(workspaceId, sessionId)).effectiveControl.controlEtag,
+    clientEventId: `workbench-stop-initial:${crypto.randomUUID()}`,
+  });
+  const ready = await waitForSessionEvent(
+    client,
+    workspaceId,
+    sessionId,
+    afterSequence,
+    CONTROL_FIXTURE_READY_MS,
+    (event) => isRunningControlCommandMarkerEvent(event, stopMarker),
+    "the running Stop test command marker",
+  );
+  if (!ready.turnId) throw new Error("Stop test output was not bound to its turn");
+  const stoppedTurnId = ready.turnId;
+  const commandEndsAt = performance.now() + STOP_FIXTURE_SLEEP_SECONDS * 1_000;
+
+  // A message sent while the run works waits in the queue; Stop returns it to
+  // its sender's composer.
+  const waitingText = `Waiting message ${marker}: reply only STOP_WAITING_${marker}.`;
+  await client.sendMessage(workspaceId, sessionId, {
+    text: waitingText,
+    controlEtag: (await client.getQueue(workspaceId, sessionId)).effectiveControl.controlEtag,
+    clientEventId: `workbench-stop-waiting:${crypto.randomUUID()}`,
+  });
+  const queueDeadline = Date.now() + 15_000;
+  let waitingTurnId: string | null = null;
+  while (Date.now() < queueDeadline && waitingTurnId === null) {
+    const items = (await client.getQueue(workspaceId, sessionId)).items;
+    if (items.length === 1 && items[0]!.id !== stoppedTurnId) waitingTurnId = items[0]!.id;
+    else await Bun.sleep(500);
+  }
+  if (waitingTurnId === null) throw new Error("the waiting message did not wait in the queue");
+
+  const composer = page.getByLabel("Message the agent");
+  const stopButton = page.locator("[data-og-composer-stop]");
+  await stopButton.waitFor({ state: "visible", timeout: 30_000 });
+  if ((await stopButton.getAttribute("aria-label")) !== "Stop") {
+    throw new Error("the composer's run control is not labelled Stop");
+  }
+  const stopResponsePromise = page.waitForResponse(
+    (response) => isLiveStopSubmission(response, workspaceId, sessionId),
+    { timeout: 30_000 },
+  );
+  await stopButton.click();
+  const stopResponse = await stopResponsePromise;
+  if (stopResponse.status() !== 200) {
+    throw new Error(`live Stop returned HTTP ${stopResponse.status()}`);
+  }
+  const stopResult = (await stopResponse.json()) as any;
+  const receiptProblem = liveStopReceiptProblem(stopResult);
+  if (receiptProblem) throw new Error(receiptProblem);
+  const operationId = stopResult.receipt.id as string;
+
+  await waitForSessionEvent(
+    client,
+    workspaceId,
+    sessionId,
+    ready.sequence,
+    CONTROL_CANCELLATION_WORST_MS,
+    (event) =>
+      event.type === "turn.cancelled" &&
+      event.turnId === stoppedTurnId &&
+      isRecord(event.payload) &&
+      event.payload.reason === "stopped" &&
+      event.payload.operationId === operationId,
+    "the running turn ended as stopped",
+  );
+  await waitForSessionEvent(
+    client,
+    workspaceId,
+    sessionId,
+    ready.sequence,
+    CONTROL_CANCELLATION_WORST_MS,
+    (event) =>
+      event.type === "session.queue.changed" &&
+      event.turnId === waitingTurnId &&
+      isRecord(event.payload) &&
+      event.payload.operation === "edit" &&
+      event.payload.reason === "stopped",
+    "the waiting message returned to the composer",
+  );
+  const settled = await waitForSettled(client, workspaceId, sessionId, sessionTimeoutMs);
+  if (settled.status !== "idle") throw new Error(`the stopped chat ended ${settled.status}`);
+  const draft = await client.getComposerDraft(workspaceId, sessionId);
+  if (!draft.text.includes(waitingText)) {
+    throw new Error("Stop did not return the waiting message to the composer draft");
+  }
+  await waitForUi(
+    async () => (await composer.inputValue()).includes(waitingText),
+    20_000,
+    "the composer to show the waiting message Stop returned",
+  );
+  await stopButton.waitFor({ state: "hidden", timeout: 10_000 });
+
+  // Nothing starts again, not even once the stopped command would have ended.
+  await Bun.sleep(Math.max(0, commandEndsAt - performance.now()) + STOP_QUIET_MARGIN_MS);
+  const after = await client.getSession(workspaceId, sessionId);
+  if (after.status !== "idle") throw new Error(`the stopped chat restarted (${after.status})`);
+  const restarted = (
+    await listAllSessionEventsAfter(client, workspaceId, sessionId, ready.sequence)
+  ).find((event) => event.type === "turn.started");
+  if (restarted) throw new Error("a turn started after Stop without a new message");
+  if ((await client.getQueue(workspaceId, sessionId)).items.length !== 0) {
+    throw new Error("work is waiting in the queue after Stop");
+  }
+
+  // Leave the composer empty for the rest of the run.
+  await composer.fill("");
+  await waitForUi(
+    async () => (await client.getComposerDraft(workspaceId, sessionId)).text === "",
+    20_000,
+    "the cleared composer draft to save",
+  );
+}
+
+async function waitForUi(
+  condition: () => Promise<boolean>,
+  timeoutMs: number,
+  label: string,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await condition())) {
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}`);
+    await Bun.sleep(250);
+  }
 }
 
 async function auditCancelledPredecessorEvents(
