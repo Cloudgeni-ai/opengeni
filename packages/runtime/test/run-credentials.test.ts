@@ -20,6 +20,7 @@ import {
   AZURE_CLI_ON_DEMAND_VERSION,
 } from "../src/sandbox/azure-cli-sign-in";
 import {
+  GOOGLE_CLOUD_CLI_ON_DEMAND_ARCHIVES,
   GOOGLE_CLOUD_CLI_ON_DEMAND_CACHE_DIRECTORIES,
   GOOGLE_CLOUD_CLI_ON_DEMAND_VERSION,
   googleCloudCliWrapper,
@@ -1185,6 +1186,37 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await session.exec({ cmd: `rm -rf ${directory} ${fakeDirectory}` });
   });
 
+  test("two first az commands at once share a failed install instead of trying twice", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const { fakeDirectory, azure } = await installFakeAz(session, sessionId);
+    const { directory, command, uvCalls } = await withoutAzureCli(
+      session,
+      sessionId,
+      `${fakeDirectory}/az`,
+    );
+    await materializeRunCredentials(session as never, azure("token-one"), {
+      sessionId,
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+    });
+    const failing = "export FAKE_UV_SECONDS=2 FAKE_UV_FAILURE='network unreachable'";
+    const both = await withRunCredentialsSession(session, sessionId).exec({
+      cmd: [
+        `(${command("version", failing)}) 2>${directory}/first.err & first=$!`,
+        `sleep 0.3; (${command("account show", failing)}) 2>${directory}/second.err & second=$!`,
+        'wait "$first"; first=$?',
+        'wait "$second"; printf "%s|%s|" "$first" "$?"',
+        `grep -c 'network unreachable' ${directory}/first.err ${directory}/second.err | cut -d: -f2 | tr '\\n' '|'`,
+        `grep -c 'is installing azure-cli' ${directory}/first.err ${directory}/second.err | cut -d: -f2 | tr '\\n' '|'`,
+      ].join("\n"),
+    });
+    expect(both.stdout).toBe("127|127|1|1|1|0|");
+    expect((await uvCalls()).filter((line) => line.startsWith("pip "))).toHaveLength(1);
+    await clearRunCredentials(session as never, sessionId);
+    await session.exec({ cmd: `rm -rf ${directory} ${fakeDirectory}` });
+  });
+
   test("a background command keeps reading renewed identity files after its turn, until they are withdrawn", async () => {
     const session = await makeBox();
     const sessionId = crypto.randomUUID();
@@ -1741,6 +1773,84 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     ).toBe("0");
     expect(GOOGLE_CLOUD_CLI_ON_DEMAND_CACHE_DIRECTORIES).not.toContain("/workspace");
     expect(GOOGLE_CLOUD_CLI_ON_DEMAND_CACHE_DIRECTORIES).not.toContain("HOME");
+    await session.exec({ cmd: `rm -rf ${directory}` });
+  });
+
+  test("first gcloud commands that run together download once and share its failure", async () => {
+    const session = await makeBox();
+    const directory = `/tmp/opengeni-gcloud-race-${crypto.randomUUID()}`;
+    const cache = `${directory}/cache`;
+    const commands =
+      "sh cat chmod cut date dirname env find flock grep id mkdir mv readlink rm sha256sum sleep tail timeout uname";
+    const prepared = await session.exec({
+      cmd: [
+        `mkdir -p ${directory}/bin ${directory}/wrapper`,
+        `for name in ${commands}; do found="$(command -v "$name")" && ln -s "$found" ${directory}/bin/"$name" || exit 1; done`,
+        // A slow download that is not the pinned archive, counting its runs.
+        `printf '%s\\n' '#!/bin/sh' 'echo run >> ${directory}/downloads' 'sleep 2' 'while [ "$1" != -o ]; do shift; done' 'echo tampered > "$2"' > ${directory}/bin/curl`,
+        `chmod 0755 ${directory}/bin/curl`,
+      ].join("\n"),
+    });
+    expect(prepared.exitCode).toBe(0);
+    const wrapper = `${directory}/wrapper/gcloud`;
+    await session.exec({
+      cmd: `cat > ${wrapper} <<'SH'\n${googleCloudCliWrapper()}SH\nchmod 0700 ${wrapper}`,
+    });
+    const run = async (index: number) =>
+      await session.exec({
+        cmd: `export OPENGENI_GOOGLE_CLOUD_CLI_CACHE=${cache} CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/dev/null; PATH="${directory}/wrapper:${directory}/bin"; sleep 0.${index}; gcloud version`,
+      });
+    const results = await Promise.all([run(0), run(2), run(4)]);
+    for (const result of results) {
+      expect(result.exitCode).toBe(127);
+      expect(result.stderr).toContain("the download does not match its pinned SHA-256.");
+    }
+    expect(results.filter((result) => result.stderr.includes("installing gcloud"))).toHaveLength(1);
+    expect((await session.exec({ cmd: `wc -l < ${directory}/downloads` })).stdout.trim()).toBe("1");
+    await session.exec({ cmd: `rm -rf ${directory}` });
+  });
+
+  test("gcloud installed on first use runs on the box's python3 even under a path with a space", async () => {
+    const session = await makeBox();
+    const directory = `/tmp/opengeni-gcloud-python-${crypto.randomUUID()}`;
+    const cache = `${directory}/cache`;
+    const python = `${directory}/Python 3/bin/python3`;
+    const commands =
+      "sh cat chmod cut date dirname env find flock grep gzip id mkdir mv readlink rm sed sha256sum sleep tail tar timeout uname";
+    const prepared = await session.exec({
+      cmd: [
+        `real_python="$(command -v python3)" || exit 1`,
+        `mkdir -p ${directory}/bin ${directory}/wrapper "${directory}/Python 3/bin" ${directory}/archive/google-cloud-sdk/bin`,
+        `for name in ${commands}; do found="$(command -v "$name")" && ln -s "$found" ${directory}/bin/"$name" || exit 1; done`,
+        `printf '%s\\n' '#!/bin/sh' "exec \\"$real_python\\" \\"\\$@\\"" > "${python}"`,
+        // A stand-in for the CLI that shows which Python it was given.
+        `printf '%s\\n' '#!/bin/sh' 'printf "python:%s" "$CLOUDSDK_PYTHON"' > ${directory}/archive/google-cloud-sdk/bin/gcloud`,
+        `chmod 0755 "${python}" ${directory}/archive/google-cloud-sdk/bin/gcloud`,
+        `tar -czf ${directory}/gcloud.tar.gz -C ${directory}/archive google-cloud-sdk`,
+        `printf '%s\\n' '#!/bin/sh' 'while [ "$1" != -o ]; do shift; done' 'cat ${directory}/gcloud.tar.gz > "$2"' > ${directory}/bin/curl`,
+        `chmod 0755 ${directory}/bin/curl`,
+        `sha256sum ${directory}/gcloud.tar.gz | cut -d ' ' -f 1`,
+      ].join("\n"),
+    });
+    expect(prepared.exitCode).toBe(0);
+    const sha = prepared.stdout.trim();
+    // The test archive stands in for the pinned one.
+    const script = googleCloudCliWrapper()
+      .replace(GOOGLE_CLOUD_CLI_ON_DEMAND_ARCHIVES.x86_64, sha)
+      .replace(GOOGLE_CLOUD_CLI_ON_DEMAND_ARCHIVES.arm, sha);
+    const wrapper = `${directory}/wrapper/gcloud`;
+    await session.exec({ cmd: `cat > ${wrapper} <<'SH'\n${script}SH\nchmod 0700 ${wrapper}` });
+    const run = async () =>
+      await session.exec({
+        cmd: `export OPENGENI_GOOGLE_CLOUD_CLI_CACHE=${cache} CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/dev/null; unset CLOUDSDK_PYTHON; PATH="${directory}/wrapper:${directory}/Python 3/bin:${directory}/bin"; gcloud version`,
+      });
+    const first = await run();
+    expect(first.exitCode).toBe(0);
+    expect(first.stdout).toBe(`python:${python}`);
+    const again = await run();
+    expect(again.exitCode).toBe(0);
+    expect(again.stderr).toBe("");
+    expect(again.stdout).toBe(`python:${python}`);
     await session.exec({ cmd: `rm -rf ${directory}` });
   });
 });
