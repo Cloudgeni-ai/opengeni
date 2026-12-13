@@ -39535,6 +39535,7 @@
         "$.federation": "enum!=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
         "$.id": "string!",
         "$.name": "string!",
+        "$.named": "boolean!",
         "$.region": "string! null",
         "$.roleArn": "string!",
         "$.updatedAt": "string!",
@@ -39570,6 +39571,7 @@
         "$.enabled": "boolean!",
         "$.id": "string!",
         "$.name": "string!",
+        "$.named": "boolean!",
         "$.subscriptionId": "string! null",
         "$.tenantId": "string!",
         "$.updatedAt": "string!"
@@ -39603,6 +39605,7 @@
         "$.enabled": "boolean!",
         "$.id": "string!",
         "$.name": "string!",
+        "$.named": "boolean!",
         "$.projectId": "string! null",
         "$.serviceAccountEmail": "string! null",
         "$.updatedAt": "string!",

@@ -208,7 +208,9 @@ from others.
 
 `GET …/cloud-identities` keeps returning each cloud's default as `aws`,
 `azure` and `gcp`, and adds `identities`: every identity (`id`, `cloud`,
-`name`, `default`, and the cloud's fields), each cloud's default first. The
+`name`, `named`, `default`, and the cloud's fields), each cloud's default
+first. An identity saved without a name has the cloud's own name as `name`
+and `named: false`. The
 per-cloud routes (`PUT`, `DELETE` and `POST …/verify` on
 `…/cloud-identities/<cloud>`) act on the default, as before; the `PUT` also
 takes an optional `name`, so a first setup with `expectedUpdatedAt: null` can

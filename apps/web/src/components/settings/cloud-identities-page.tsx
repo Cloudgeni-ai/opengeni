@@ -156,6 +156,8 @@ function CloudTile({ cloud }: { cloud: WorkspaceCloud }) {
 type Entry = {
   id: string | null;
   name: string;
+  /** A name was given; otherwise `name` is the cloud's own name. */
+  named: boolean;
   default: boolean;
   enabled: boolean;
   updatedAt: string;
@@ -176,6 +178,8 @@ function entriesOf(identities: Identities, cloud: WorkspaceCloud): Entry[] {
       .map((identity) => ({
         id: identity.id,
         name: identity.name,
+        // A server from before `named` gave the cloud's name to unnamed ones.
+        named: (identity as { named?: boolean }).named ?? identity.name !== CLOUDS[cloud].name,
         default: identity.default,
         enabled: identity.enabled,
         updatedAt: identity.updatedAt,
@@ -189,6 +193,7 @@ function entriesOf(identities: Identities, cloud: WorkspaceCloud): Entry[] {
     {
       id: null,
       name: CLOUDS[cloud].name,
+      named: false,
       default: true,
       enabled: saved.enabled,
       updatedAt: saved.updatedAt,
@@ -230,8 +235,8 @@ function savedValues(cloud: WorkspaceCloud, entry: Entry | null): Record<string,
 }
 
 /** The name field's value: empty while it shows the cloud's own name. */
-function savedName(cloud: WorkspaceCloud, entry: Entry | null): string {
-  return entry && entry.name !== CLOUDS[cloud].name ? entry.name : "";
+function savedName(entry: Entry | null): string {
+  return entry?.named ? entry.name : "";
 }
 
 /**
@@ -638,7 +643,7 @@ function CloudIdentityForm({
   const several = perIdentity && others.length > 0;
   const paused = saved?.enabled === false;
   const initialValues = savedValues(cloud, saved);
-  const initialName = savedName(cloud, saved);
+  const initialName = savedName(saved);
   const [values, setValues] = useState(initialValues);
   const [name, setName] = useState(initialName);
   const [makeDefault, setMakeDefault] = useState(saved?.default ?? false);
@@ -666,7 +671,7 @@ function CloudIdentityForm({
   /** The form shows exactly what `entry` saves. */
   const showEntry = (entry: Entry | null) => {
     setValues(savedValues(cloud, entry));
-    setName(savedName(cloud, entry));
+    setName(savedName(entry));
     setMakeDefault(entry?.default ?? false);
   };
 

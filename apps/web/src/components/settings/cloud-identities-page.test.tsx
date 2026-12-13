@@ -643,7 +643,7 @@ describe("Settings > Cloud identities", () => {
       ...identities(),
       identities: [
         // Unnamed: the API shows it as the cloud's name.
-        { ...azure, cloud: "azure", id: DEFAULT, name: "Azure", default: true },
+        { ...azure, cloud: "azure", id: DEFAULT, name: "Azure", named: false, default: true },
         { ...azure, cloud: "azure", id: ADMIN, name: "Azure admin", default: false },
       ],
     } as typeof current;
@@ -672,6 +672,30 @@ describe("Settings > Cloud identities", () => {
     );
     await type(named.querySelector('input[placeholder="Azure read-only"]') as HTMLInputElement, "");
     expect(submitButton(named).disabled).toBe(true);
+
+    // A name given as the cloud's own name is a name: it shows and is kept.
+    current = {
+      ...identities(),
+      identities: [
+        { ...azure, cloud: "azure", id: DEFAULT, name: "Azure", named: true, default: true },
+        { ...azure, cloud: "azure", id: ADMIN, name: "Azure admin", named: true, default: false },
+      ],
+    } as typeof current;
+    const explicit = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        identity={DEFAULT}
+        onOpen={() => undefined}
+      />,
+    );
+    const explicitName = explicit.querySelector(
+      'input[placeholder="Azure read-only"]',
+    ) as HTMLInputElement;
+    expect(explicitName.value).toBe("Azure");
+    await type(explicitName, "");
+    expect(submitButton(explicit).disabled).toBe(true);
   });
 
   test("a Save another admin's change refused shows what is saved, the default switch too", async () => {

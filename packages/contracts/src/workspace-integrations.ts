@@ -611,12 +611,14 @@ export const WorkspaceCloudIdentityName = /* @__PURE__ */ defineSchema(() =>
 
 /**
  * What every identity in `identities` adds: its id, cloud, name (the cloud's
- * own name when none was given) and whether it is its cloud's default, which
- * chats and schedules without an agent choice use.
+ * own name when none was given), whether a name was given, and whether it is
+ * its cloud's default, which chats and schedules without an agent choice use.
  */
 const identityEntry = {
   id: primitives.uuid,
   name: primitives.string,
+  /** False when `name` is only the cloud's own name, shown for an unnamed identity. */
+  named: primitives.boolean,
   default: primitives.boolean,
 };
 

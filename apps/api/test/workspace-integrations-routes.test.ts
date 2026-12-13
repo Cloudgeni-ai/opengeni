@@ -698,9 +698,14 @@ describe("workspace integration routes", () => {
       on conflict do nothing`;
     await call("DELETE", "/cloud-identities/azure");
     // The existing single identity, saved the way it always was.
+    const unnamed = await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID });
+    expect(unnamed.status).toBe(200);
+    // Unnamed: it shows as the cloud's name, and says it has none.
     expect(
-      (await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID })).status,
-    ).toBe(200);
+      ((await unnamed.json()) as Record<string, any>).identities.find(
+        (identity: any) => identity.cloud === "azure",
+      ),
+    ).toMatchObject({ name: "Azure", named: false });
     // A first setup can name it; only while the cloud has none (409 after).
     const named = (await (
       await call("PUT", "/cloud-identities/azure", {
@@ -712,6 +717,7 @@ describe("workspace integration routes", () => {
     expect(named.identities.find((identity: any) => identity.cloud === "azure").name).toBe(
       "Azure read-only",
     );
+    expect(named.identities.find((identity: any) => identity.cloud === "azure").named).toBe(true);
     expect(
       (
         await call("PUT", "/cloud-identities/azure", {

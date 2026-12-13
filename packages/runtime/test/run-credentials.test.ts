@@ -1456,7 +1456,9 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     });
     const retained = async (args: string) =>
       await session.exec({
-        cmd: `. ${savedEnvironment}; PATH="$PATH:${fakeDirectory}"; timeout 20 az ${args}`,
+        // The wrapper's directory first, then the fake az ahead of any the
+        // host ships.
+        cmd: `. ${savedEnvironment}; PATH="\${PATH%%:*}:${fakeDirectory}:$PATH"; timeout 20 az ${args}`,
       });
     expect((await retained("account show")).stdout).toBe("signed-in:token-one");
     const wrapper = async () =>

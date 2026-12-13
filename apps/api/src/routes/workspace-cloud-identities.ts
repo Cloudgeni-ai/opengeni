@@ -278,6 +278,7 @@ export function registerWorkspaceCloudIdentityRoutes(
       id: row.id,
       cloud,
       name: identityName(cloud, row.name),
+      named: Boolean(row.name?.trim()),
       default: row.isDefault,
     });
     return GetWorkspaceCloudIdentitiesResponse.parse({
