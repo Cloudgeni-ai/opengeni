@@ -14,13 +14,15 @@ import {
 } from "../src/index";
 
 // 2008: while queued rows span a grant expiry or a period end, usage and
-// check replay the fold in memory (usage_allowance_read) instead of folding.
+// check replay the fold in memory (usage_allowance_read) instead of folding,
+// and a read of the earlier period replays the fold's capture of it too.
 // Random sequences of debits, video debits and refunds, unbilled usage,
-// grants, policy edits and folds run across a grant expiry and a period end
-// on many workspaces at once. At random points, and after each phase, every
-// read (usage with and without a member, check) must equal the same read
-// after folding the queue for real in the same transaction, field for field;
-// the fold is then rolled back so the sequence goes on.
+// grants, policy edits, membership changes and folds run across a grant
+// expiry and a period end on many workspaces at once. At random points, and
+// after each phase, every read (usage with and without a member, check, and
+// usage of the earlier period with and without a member) must equal the same
+// read after folding the queue for real in the same transaction, field for
+// field; the fold is then rolled back so the sequence goes on.
 
 setDefaultTimeout(240_000);
 const SEEDS = Array.from({ length: 12 }, (_, index) => index + 1);
@@ -49,6 +51,7 @@ type Op =
   | { k: "unbilled"; amount: number; human: Human }
   | { k: "grant"; credits: number; expires: boolean }
   | { k: "set"; included: number; listPrice: boolean }
+  | { k: "member" }
   | { k: "fold" }
   | { k: "parity" };
 type Run = {
@@ -57,8 +60,12 @@ type Run = {
   version: number;
   grants: number;
   videos: Array<{ operationId: string; amount: number; refunded: boolean }>;
+  /** A second member whom membership changes add and remove. */
+  member: { subjectId: string; joined: boolean };
   /** Checkpoints whose reads replayed rows across a boundary. */
   replayed: number;
+  /** Checkpoints whose read of the earlier period replayed rows queued in it. */
+  historical: number;
   checkpoints: number;
   /** No checkpoint this close before a boundary: the two reads must see one window. */
   quietUntil: number;
@@ -84,10 +91,11 @@ function phase(next: () => number, length: number, folds: number): Op[] {
     const roll = next();
     if (roll < folds) {
       const which = next();
-      if (which < 0.3) ops.push({ k: "fold" });
-      else if (which < 0.55) ops.push({ k: "refund", video: pick(8) });
-      else if (which < 0.8)
+      if (which < 0.25) ops.push({ k: "fold" });
+      else if (which < 0.45) ops.push({ k: "refund", video: pick(8) });
+      else if (which < 0.65)
         ops.push({ k: "grant", credits: 10 + pick(120), expires: next() < 0.6 });
+      else if (which < 0.8) ops.push({ k: "member" });
       else ops.push({ k: "set", included: 50 + pick(250), listPrice: next() < 0.7 });
     } else if (roll < folds + 0.4) ops.push({ k: "debit", amount: 1 + pick(60), human });
     else if (roll < folds + 0.55) ops.push({ k: "video", amount: 5 + pick(80), human });
@@ -114,6 +122,11 @@ async function workspace(seed: number): Promise<Run> {
   await admin`insert into workspaces(id,account_id,name) values(${personalId},${grant.accountId},'Personal')`;
   await admin`insert into organization_memberships(account_id,subject_id,role,status,personal_workspace_id)
     values(${grant.accountId},${subjectId},'owner','active',${personalId})`;
+  const memberId = `user:parity:member:${crypto.randomUUID()}`;
+  const memberPersonalId = crypto.randomUUID();
+  await admin`insert into workspaces(id,account_id,name) values(${memberPersonalId},${grant.accountId},'Personal')`;
+  await admin`insert into organization_memberships(account_id,subject_id,role,status,personal_workspace_id)
+    values(${grant.accountId},${memberId},'member','active',${memberPersonalId})`;
   const scope = {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId!,
@@ -152,7 +165,9 @@ async function workspace(seed: number): Promise<Run> {
     version: 1,
     grants: 0,
     videos: [],
+    member: { subjectId: memberId, joined: false },
     replayed: 0,
+    historical: 0,
     checkpoints: 0,
     quietUntil: 0,
   };
@@ -221,6 +236,16 @@ async function apply(run: Run, op: Op) {
       });
       run.version += 1;
       return;
+    case "member":
+      if (run.member.joined) {
+        await admin`delete from workspace_memberships
+          where workspace_id=${scope.workspaceId} and subject_id=${run.member.subjectId}`;
+      } else {
+        await admin`insert into workspace_memberships(account_id,workspace_id,subject_id)
+          values(${scope.accountId},${scope.workspaceId},${run.member.subjectId})`;
+      }
+      run.member.joined = !run.member.joined;
+      return;
     case "fold":
       await foldUsageAllowances(admin, scope.workspaceId);
       return;
@@ -239,18 +264,21 @@ async function parity(run: Run) {
     { action: "usage", subjectId },
     { action: "usage" },
     { action: "check", subjectId, limit: 1 },
+    { action: "usage", period: "2000-01", subjectId },
+    { action: "usage", period: "2000-01" },
   ];
   const before: unknown[] = [];
   const after: unknown[] = [];
   let queued = 0;
   let spans = false;
+  let early = false;
   await shared.admin
     .begin(async (tx) => {
       await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${workspaceId}`}, 0))`;
       for (const input of inputs) {
         const [row] =
           await tx`select usage_allowance_read(${tx.json({ ...input, accountId, workspaceId })}::jsonb,
-          ${accountId}::uuid,${workspaceId}::uuid,false) as r`;
+          ${accountId}::uuid,${workspaceId}::uuid) as r`;
         before.push(row!.r);
       }
       const [state] = await tx`select count(*)::int as n,
@@ -263,11 +291,12 @@ async function parity(run: Run) {
         where q.workspace_id=${workspaceId}`;
       queued = state!.n;
       spans = Boolean(state!.period_end) || Boolean(state!.expiry);
+      early = Boolean(state!.period_end);
       await tx`select fold_usage_allowance_pending(${accountId}::uuid,${workspaceId}::uuid,null)`;
       for (const input of inputs) {
         const [row] =
           await tx`select usage_allowance_read(${tx.json({ ...input, accountId, workspaceId })}::jsonb,
-          ${accountId}::uuid,${workspaceId}::uuid,false) as r`;
+          ${accountId}::uuid,${workspaceId}::uuid) as r`;
         after.push(row!.r);
       }
       throw rollback;
@@ -277,6 +306,7 @@ async function parity(run: Run) {
     });
   run.checkpoints += 1;
   if (queued > 0 && spans) run.replayed += 1;
+  if (queued > 0 && early) run.historical += 1;
   expect({ seed: run.seed, queued, reads: before }).toEqual({
     seed: run.seed,
     queued,
@@ -334,6 +364,11 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
         where workspace_id=${scope.workspaceId} and period_key=${saved!.active_period_key}`;
       await tx`update opengeni_private.workspace_allowance_counters set period_key='2000-01'
         where workspace_id=${scope.workspaceId} and period_key=${saved!.active_period_key}`;
+      // A video debited before the move is refunded against the moved counters.
+      await tx`update opengeni_private.workspace_video_allowance_allocations set period_key='2000-01'
+        where workspace_id=${scope.workspaceId} and period_key=${saved!.active_period_key}`;
+      await tx`update opengeni_private.usage_allowance_fold_state set roster_period_key='2000-01'
+        where workspace_id=${scope.workspaceId} and roster_period_key=${saved!.active_period_key}`;
     });
   });
   await play((plan) => plan.beforeEnd);
@@ -343,8 +378,11 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
   await each(runs, parity);
 
   const replayed = runs.reduce((sum, run) => sum + run.replayed, 0);
+  const historical = runs.reduce((sum, run) => sum + run.historical, 0);
   const checkpoints = runs.reduce((sum, run) => sum + run.checkpoints, 0);
   // Most checkpoints read rows across a boundary, through the replay.
   expect(replayed).toBeGreaterThanOrEqual(SEEDS.length * 2);
   expect(checkpoints).toBeGreaterThan(replayed);
+  // Reads of the earlier period replayed its queued rows too.
+  expect(historical).toBeGreaterThanOrEqual(SEEDS.length);
 });

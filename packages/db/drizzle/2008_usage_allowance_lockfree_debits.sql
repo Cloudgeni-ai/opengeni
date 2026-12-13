@@ -49,9 +49,12 @@
 --   writes nothing, so a check refused and rolled back inside a caller's
 --   transaction (Send/Steer, prepaid image and video admission) loses no
 --   work and never holds the key the background pass needs: the next pass
---   folds the rows for real. Only a read of an earlier period with unfolded
---   rows (usage, never check) folds for real under the lock, as every read
---   held it before. The pool (included credits + grants used + grants
+--   folds the rows for real. A read of an earlier period (usage with
+--   period=YYYY-MM) is affected only when the rows reach back before the
+--   current window, and then replays them the same way up to that period,
+--   closing each period as the fold's capture would (its window, grants
+--   and members), so every usage and check read stays read-only, as the
+--   API documents. The pool (included credits + grants used + grants
 --   remaining) is unchanged by unfolded rows.
 --   A read no longer waits for a debit that is still committing, so
 --   admission can overshoot by the debits committing at that moment; before,
@@ -72,10 +75,14 @@
 --   this migration does not alter: an old-trigger writer open across the
 --   migration holds it.
 --   A roster goes with its workspace (foreign key, on delete cascade), and
---   the fold drops a superseded one once the workspace's roster of a later
+--   a superseded one is dropped once the workspace's roster of a later
 --   revision is an hour old and no queued row needs it: only a debit that
 --   read the older revision and is still open an hour after the change
 --   could need it, and without it the snapshot keeps the members it has.
+--   Every fold drops what is due and records when the next drop is due
+--   (usage_allowance_fold_state.roster_prune_at); maintenance drops due
+--   rosters of workspaces with nothing queued, so an idle workspace keeps
+--   no old member list.
 -- * Policy edits (set, clear, member, grant), video refunds and maintenance
 --   fold the workspace first, under the lock they already take, then run as
 --   before. A refund therefore always finds its debit's allocation.
@@ -165,8 +172,14 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     -- holds, as its last capture wrote it.
     roster_period_key text,
     roster_revision bigint,
+    -- When a superseded roster of the workspace may next be dropped (an hour
+    -- after the later revision's roster was written), so maintenance drops
+    -- it even if the workspace never folds again. NULL: nothing to drop.
+    roster_prune_at timestamp with time zone,
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
+CREATE INDEX usage_allowance_fold_state_roster_prune_idx
+  ON opengeni_private.usage_allowance_fold_state (roster_prune_at) WHERE roster_prune_at IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
   'Per workspace: the allowance fold watermark (2008).';
 
@@ -175,8 +188,10 @@ COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
 -- an equal copy: the members are a function of the revision). Member rules
 -- are not kept: policy edits fold first under the lock, so the rules when a
 -- row is folded are the rules it would have seen. Deleted with the
--- workspace; the fold drops duplicates, and a revision once the roster of a
--- later one has been there for an hour and no queued row needs it.
+-- workspace; usage_allowance_prune_rosters drops duplicates, and a revision
+-- once the roster of a later one has been there for an hour and no queued row
+-- needs it, after every fold and, for a workspace that has gone idle, from
+-- maintenance when usage_allowance_fold_state.roster_prune_at is due.
 CREATE TABLE opengeni_private.usage_allowance_rosters (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     data_schema text NOT NULL,
@@ -359,6 +374,57 @@ CREATE OR REPLACE FUNCTION usage_allowance_fold_mark(p_account uuid, p_workspace
 $body$
 $create$, data_schema);
 
+  -- Drops the rosters of a workspace no queued row needs: copies of a newer
+  -- roster of the same revision, and a revision whose workspace has had a
+  -- later revision's roster for an hour. That roster was written after the
+  -- change committed, so only a debit that read the older revision and is
+  -- still open an hour later could need it. Then schedules the next drop
+  -- (usage_allowance_fold_state.roster_prune_at) for maintenance, so a
+  -- workspace that goes idle still loses its superseded rosters. A roster a
+  -- queued row needs is left to the fold of that row, which calls this
+  -- again. The caller holds the workspace's 'usage-allowance:' lock.
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION usage_allowance_prune_rosters(p_account uuid, p_workspace uuid)
+  RETURNS void
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+DECLARE
+  v_data_schema text := (SELECT n.nspname FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+    WHERE t.oid='workspaces'::regclass);
+  due timestamptz;
+BEGIN
+  DELETE FROM opengeni_private.usage_allowance_rosters r
+    WHERE r.workspace_id=p_workspace AND r.data_schema=v_data_schema
+      AND (EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters newer
+          WHERE newer.workspace_id=r.workspace_id AND newer.revision=r.revision
+            AND newer.data_schema=r.data_schema AND newer.id>r.id)
+        OR (EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters later
+            WHERE later.workspace_id=r.workspace_id AND later.data_schema=r.data_schema
+              AND later.revision>r.revision AND later.created_at<clock_timestamp()-interval '1 hour')
+          AND NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending q
+            WHERE q.workspace_id=p_workspace AND q.data_schema=v_data_schema
+              AND q.member_revision=r.revision)));
+  SELECT min(later.written)+interval '1 hour' INTO due
+    FROM opengeni_private.usage_allowance_rosters r
+    CROSS JOIN LATERAL (SELECT min(l.created_at) AS written FROM opengeni_private.usage_allowance_rosters l
+      WHERE l.workspace_id=r.workspace_id AND l.data_schema=r.data_schema AND l.revision>r.revision) later
+    WHERE r.workspace_id=p_workspace AND r.data_schema=v_data_schema AND later.written IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending q
+        WHERE q.workspace_id=p_workspace AND q.data_schema=v_data_schema AND q.member_revision=r.revision);
+  IF due IS NOT NULL THEN
+    INSERT INTO opengeni_private.usage_allowance_fold_state AS state
+      (workspace_id,account_id,watermark,roster_prune_at)
+    VALUES (p_workspace,p_account,'-infinity',due)
+    ON CONFLICT (workspace_id) DO UPDATE SET roster_prune_at=excluded.roster_prune_at
+      WHERE state.roster_prune_at IS DISTINCT FROM excluded.roster_prune_at;
+  ELSE
+    UPDATE opengeni_private.usage_allowance_fold_state SET roster_prune_at=NULL
+      WHERE workspace_id=p_workspace AND roster_prune_at IS NOT NULL;
+  END IF;
+END $body$
+$create$, data_schema);
+
   -- Applies up to p_limit (null: all) queued rows of one workspace, in id
   -- order, exactly as the triggers applied each before 2008. The caller holds
   -- the workspace's 'usage-allowance:' lock. Returns the rows taken.
@@ -531,22 +597,7 @@ BEGIN
   UPDATE opengeni_private.usage_allowance_fold_state SET fold_error=NULL,fold_failed_at=NULL
     WHERE workspace_id=p_workspace AND fold_error IS NOT NULL;
   DELETE FROM opengeni_private.usage_allowance_pending WHERE id=ANY(r_id);
-  -- Rosters no queued row needs: copies of a newer roster of the same
-  -- revision, and a revision whose workspace has had a later revision's
-  -- roster for an hour. That roster was written after the change committed,
-  -- so only a debit that read the older revision and is still open an hour
-  -- later could need it.
-  DELETE FROM opengeni_private.usage_allowance_rosters r
-    WHERE r.workspace_id=p_workspace AND r.data_schema=v_data_schema
-      AND (EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters newer
-          WHERE newer.workspace_id=r.workspace_id AND newer.revision=r.revision
-            AND newer.data_schema=r.data_schema AND newer.id>r.id)
-        OR (EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters later
-            WHERE later.workspace_id=r.workspace_id AND later.data_schema=r.data_schema
-              AND later.revision>r.revision AND later.created_at<clock_timestamp()-interval '1 hour')
-          AND NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending q
-            WHERE q.workspace_id=p_workspace AND q.data_schema=v_data_schema
-              AND q.member_revision=r.revision)));
+  PERFORM usage_allowance_prune_rosters(p_account,p_workspace);
   IF opened=1 THEN
     DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
       AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=v_data_schema AND workspace_id=p_workspace;
@@ -712,12 +763,14 @@ $create$, data_schema);
   -- usage/check against the counters plus the unfolded rows, in one
   -- snapshot and without a lock. When the closed form is not provably what a
   -- fold would give (the rows reach back into another period, or a grant
-  -- with credit left expired since the oldest of them), a read of the current
-  -- period runs the fold's loop in memory instead; a read of an earlier
-  -- period returns NULL (unless p_force) and the caller folds under the lock.
+  -- with credit left expired since the oldest of them), the read runs the
+  -- fold's loop in memory instead. A read of an earlier period is affected
+  -- only when the rows reach back before the current window; it then replays
+  -- the fold's captures too (the period's window, grants and members) and
+  -- reads the period as the fold would leave it. It never locks or writes.
   -- The caller has opened the workspace's capability.
   EXECUTE format($create$
-CREATE OR REPLACE FUNCTION usage_allowance_read(p_input jsonb, a uuid, w uuid, p_force boolean)
+CREATE OR REPLACE FUNCTION usage_allowance_read(p_input jsonb, a uuid, w uuid)
   RETURNS jsonb
   LANGUAGE plpgsql STABLE SECURITY DEFINER
   SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
@@ -742,6 +795,15 @@ DECLARE
   s_seg_used bigint; s_seg_grants bigint; s_used bigint := 0; s_included bigint := 0; s_grants bigint := 0;
   s_inc bigint; s_grant bigint; s_pending bigint; s_take bigint; s_members jsonb := '{}'::jsonb;
   s_g_remaining bigint[]; s_g_expires timestamptz[]; s_grants_remaining bigint;
+  spans boolean := false;
+  -- The segment being replayed as the fold closes it (capture_usage_allowance_period_at).
+  s_seg_at timestamptz; s_seg_txat timestamptz; s_seg_revision bigint;
+  s_seg_cur_key text; s_seg_cur_start timestamptz; s_seg_cur_end timestamptz;
+  s_live_revision bigint; s_roster_key text; s_roster_revision bigint;
+  s_window record; s_stored opengeni_private.workspace_allowance_periods%%ROWTYPE; s_found boolean;
+  s_how text; s_given text[];
+  -- The requested earlier period as the fold would leave it.
+  h_replayed boolean := false;
   result jsonb;
 BEGIN
   SELECT * INTO prior FROM opengeni_private.workspace_usage_allowances WHERE workspace_id = w AND account_id = a;
@@ -754,11 +816,11 @@ BEGIN
     tail_from := greatest(tail_first,(SELECT state.watermark FROM opengeni_private.usage_allowance_fold_state state
       WHERE state.workspace_id=w));
     SELECT * INTO first_period FROM usage_allowance_effective_period(w,prior.config,tail_from);
-    IF NOT p_force AND (first_period.period_key IS DISTINCT FROM now_period.period_key
+    spans := first_period.period_key IS DISTINCT FROM now_period.period_key
       OR first_period.start_at IS DISTINCT FROM now_period.start_at
-      OR first_period.end_at IS DISTINCT FROM now_period.end_at
-      OR (prior.config IS NOT NULL AND EXISTS (SELECT 1 FROM opengeni_private.workspace_allowance_grants g
-        WHERE g.workspace_id=w AND g.remaining>0 AND g.expires_at>tail_from AND g.expires_at<=read_at))) THEN
+      OR first_period.end_at IS DISTINCT FROM now_period.end_at;
+    IF spans OR (prior.config IS NOT NULL AND EXISTS (SELECT 1 FROM opengeni_private.workspace_allowance_grants g
+        WHERE g.workspace_id=w AND g.remaining>0 AND g.expires_at>tail_from AND g.expires_at<=read_at)) THEN
       simulate := true;
     ELSE
       tail := true;
@@ -767,8 +829,11 @@ BEGIN
   read_config:=prior.config;
   historical_read:=coalesce(p_input->>'period','current')<>'current' AND
     p_input->>'period' IS DISTINCT FROM now_period.period_key;
-  -- An earlier period's snapshot is written by the fold: fold under the lock.
-  IF simulate AND historical_read THEN RETURN NULL; END IF;
+  -- Rows that all fall in the current window (a grant expiry alone) leave
+  -- every earlier period as it is stored.
+  IF historical_read THEN
+    simulate := simulate AND spans;
+  END IF;
   IF coalesce(p_input->>'period','current') <> 'current' THEN
     IF p_input->>'period' !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' THEN
       RAISE EXCEPTION 'invalid allowance period' USING ERRCODE = '22023';
@@ -805,6 +870,10 @@ BEGIN
     -- snapshot. It takes no lock and writes nothing, so a check that is
     -- refused and rolled back loses no work and never holds the key the
     -- background fold needs; the next pass folds the rows for real.
+    -- A read of an earlier period runs the same loop up to that period and
+    -- closes each segment as the fold's capture would (its window, grants
+    -- and the members its last row saw), so it too reads what the fold
+    -- leaves without folding.
     s_cur_key := prior.active_period_key; s_cur_start := prior.active_start_at; s_cur_end := prior.active_end_at;
     s_wm := (SELECT state.watermark FROM opengeni_private.usage_allowance_fold_state state WHERE state.workspace_id=w);
     IF prior.config IS NOT NULL THEN
@@ -814,24 +883,90 @@ BEGIN
       FROM opengeni_private.workspace_allowance_grants g WHERE g.workspace_id=w AND g.remaining>0;
       s_ng := coalesce(array_length(s_g_remaining,1),0);
     END IF;
-    FOR s_row IN SELECT pending.kind,pending.amount,pending.human_subject_id,pending.settled_at
+    IF historical_read THEN
+      s_live_revision := coalesce((SELECT c.revision FROM opengeni_private.usage_allowance_membership_changes c
+        WHERE c.data_schema=v_data_schema AND c.account_id=a),0);
+      SELECT state.roster_period_key,state.roster_revision INTO s_roster_key,s_roster_revision
+        FROM opengeni_private.usage_allowance_fold_state state WHERE state.workspace_id=w;
+    END IF;
+    -- The rows in id order, then one marker row that closes the last segment.
+    FOR s_row IN SELECT pending.id,pending.kind,pending.amount,pending.human_subject_id,pending.settled_at,
+        pending.transaction_at,pending.member_revision,false AS last
       FROM opengeni_private.usage_allowance_pending pending
-      WHERE pending.workspace_id=w AND pending.data_schema=v_data_schema ORDER BY pending.id
+      WHERE pending.workspace_id=w AND pending.data_schema=v_data_schema
+      UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,true
+      ORDER BY last,id
     LOOP
-      s_eff := greatest(s_row.settled_at,s_wm); s_wm := s_eff;
-      CONTINUE WHEN s_row.kind<>'debit' AND NOT list_price;
-      -- Inside the current window the period is that window, as the
-      -- function would return; only a row past its end needs the call.
-      IF s_cur_key IS NOT NULL AND s_cur_end IS NOT NULL AND s_eff<s_cur_end
-        AND prior.config->>'period' IS DISTINCT FROM 'none' THEN
-        s_key := s_cur_key; s_start := s_cur_start; s_end := s_cur_end;
-      ELSE
-        SELECT e.period_key,e.start_at,e.end_at INTO s_key,s_start,s_end
-          FROM usage_allowance_effective_period_from(s_cur_key,s_cur_start,s_cur_end,prior.config,s_eff) e;
-        IF prior.config IS NOT NULL THEN
-          s_cur_key := s_key; s_cur_start := s_start; s_cur_end := s_end;
+      IF NOT s_row.last THEN
+        s_eff := greatest(s_row.settled_at,s_wm); s_wm := s_eff;
+        CONTINUE WHEN s_row.kind<>'debit' AND NOT list_price;
+        -- Inside the current window the period is that window, as the
+        -- function would return; only a row past its end needs the call.
+        IF s_cur_key IS NOT NULL AND s_cur_end IS NOT NULL AND s_eff<s_cur_end
+          AND prior.config->>'period' IS DISTINCT FROM 'none' THEN
+          s_key := s_cur_key; s_start := s_cur_start; s_end := s_cur_end;
+        ELSE
+          SELECT e.period_key,e.start_at,e.end_at INTO s_key,s_start,s_end
+            FROM usage_allowance_effective_period_from(s_cur_key,s_cur_start,s_cur_end,prior.config,s_eff) e;
+          IF prior.config IS NOT NULL THEN
+            s_cur_key := s_key; s_cur_start := s_start; s_cur_end := s_end;
+          END IF;
         END IF;
       END IF;
+      -- An earlier period's read: close the segment as
+      -- capture_usage_allowance_period_at does, without its writes. A closed
+      -- snapshot is not rewritten; otherwise the members are the live ones
+      -- if the segment's last row saw the live revision, the snapshot's own
+      -- if it already holds that revision or a later one, else that
+      -- revision's roster, else the snapshot's own, else the live ones.
+      IF historical_read AND s_seg_open AND (s_row.last OR s_key IS DISTINCT FROM s_seg_key) THEN
+        SELECT e.period_key,e.start_at,e.end_at INTO s_window
+          FROM usage_allowance_effective_period_from(s_seg_cur_key,s_seg_cur_start,s_seg_cur_end,
+            prior.config,s_seg_at) e;
+        SELECT * INTO s_stored FROM opengeni_private.workspace_allowance_periods saved
+          WHERE saved.workspace_id=w AND saved.period_key=s_window.period_key;
+        s_found := FOUND;
+        s_given := (SELECT r.members FROM opengeni_private.usage_allowance_rosters r
+          WHERE r.workspace_id=w AND r.revision=s_seg_revision AND r.data_schema=v_data_schema
+          ORDER BY r.id DESC LIMIT 1);
+        s_how := CASE WHEN s_found AND s_stored.closed_at IS NOT NULL THEN 'closed'
+          WHEN s_seg_revision=s_live_revision THEN 'live'
+          WHEN s_found AND s_roster_key=s_window.period_key AND s_roster_revision>=s_seg_revision THEN 'keep'
+          WHEN s_given IS NOT NULL THEN 'given'
+          WHEN s_found THEN 'keep'
+          ELSE 'live' END;
+        IF s_how IN ('live','given') THEN
+          s_roster_key := s_window.period_key;
+          s_roster_revision := CASE s_how WHEN 'given' THEN s_seg_revision ELSE s_live_revision END;
+        END IF;
+        IF s_window.period_key=p_input->>'period' THEN
+          h_replayed := true;
+          IF s_how<>'closed' THEN
+            s_stored.config := prior.config;
+            s_stored.start_at := s_window.start_at; s_stored.end_at := s_window.end_at;
+            s_stored.updated_at := s_seg_txat;
+            -- The grants as the segment's last row left them.
+            s_stored.grants_snapshot := CASE WHEN prior.config IS NULL
+              THEN coalesce((SELECT jsonb_agg(jsonb_build_object('remaining',g.remaining,'expiresAt',g.expires_at))
+                FROM opengeni_private.workspace_allowance_grants g WHERE g.workspace_id=w AND g.remaining>0),'[]'::jsonb)
+              ELSE coalesce((SELECT jsonb_agg(jsonb_build_object('remaining',g.remaining,'expiresAt',g.expires_at))
+                FROM unnest(s_g_remaining,s_g_expires) g(remaining,expires_at) WHERE g.remaining>0),'[]'::jsonb) END;
+            IF s_how<>'keep' THEN
+              s_stored.member_count := CASE s_how WHEN 'given' THEN cardinality(s_given)
+                ELSE (SELECT count(*) FROM usage_allowance_members(a,w)) END;
+              s_stored.member_rules := coalesce((SELECT jsonb_object_agg(m.subject_id,
+                  jsonb_build_object('rule',rules.rule,'version',coalesce(rules.version,0)))
+                FROM (SELECT unnest(s_given) AS subject_id WHERE s_how='given'
+                  UNION ALL SELECT live_members.subject_id FROM usage_allowance_members(a,w) live_members
+                    WHERE s_how='live') m
+                LEFT JOIN opengeni_private.workspace_member_allowances rules
+                  ON rules.workspace_id=w AND rules.subject_id=m.subject_id),'{}'::jsonb);
+            END IF;
+          END IF;
+        END IF;
+        s_seg_open := false;
+      END IF;
+      EXIT WHEN s_row.last OR h_replayed;
       IF NOT s_seg_open OR s_key IS DISTINCT FROM s_seg_key THEN
         s_seg_open := true; s_seg_key := s_key;
         SELECT coalesce(c.used,0),coalesce(c.grants_used,0) INTO s_seg_used,s_seg_grants
@@ -855,21 +990,36 @@ BEGIN
       END IF;
       s_seg_used := s_seg_used+s_row.amount; s_seg_grants := s_seg_grants+s_grant;
       s_used := s_used+s_row.amount; s_included := s_included+s_inc; s_grants := s_grants+s_grant;
+      s_seg_at := s_eff; s_seg_txat := s_row.transaction_at; s_seg_revision := s_row.member_revision;
+      s_seg_cur_key := s_cur_key; s_seg_cur_start := s_cur_start; s_seg_cur_end := s_cur_end;
       IF s_row.human_subject_id IS NOT NULL THEN
         s_members := s_members||jsonb_build_object(s_row.human_subject_id,
           coalesce((s_members->>s_row.human_subject_id)::bigint,0)+s_row.amount);
       END IF;
     END LOOP;
-    -- The current window as the fold would leave it; the rows' deltas count
-    -- only if the last of them fell in it.
-    SELECT e.period_key,e.start_at,e.end_at INTO period_row
-      FROM usage_allowance_effective_period_from(s_cur_key,s_cur_start,s_cur_end,prior.config,read_at) e;
-    IF period_row.period_key IS DISTINCT FROM s_seg_key THEN
-      s_used := 0; s_included := 0; s_grants := 0; s_members := '{}'::jsonb;
+    IF historical_read THEN
+      -- The requested period with the deltas of its segment, as the fold
+      -- leaves it; a period no row falls in stays as it is stored.
+      IF h_replayed THEN
+        historical := s_stored; read_config := s_stored.config;
+        period_row.period_key := p_input->>'period';
+        period_row.start_at := s_stored.start_at; period_row.end_at := s_stored.end_at;
+        tail := true; tail_total := s_used; tail_included := s_included; tail_grants := s_grants;
+      ELSE
+        s_members := '{}'::jsonb;
+      END IF;
+    ELSE
+      -- The current window as the fold would leave it; the rows' deltas count
+      -- only if the last of them fell in it.
+      SELECT e.period_key,e.start_at,e.end_at INTO period_row
+        FROM usage_allowance_effective_period_from(s_cur_key,s_cur_start,s_cur_end,prior.config,read_at) e;
+      IF period_row.period_key IS DISTINCT FROM s_seg_key THEN
+        s_used := 0; s_included := 0; s_grants := 0; s_members := '{}'::jsonb;
+      END IF;
+      tail := true; tail_total := s_used; tail_included := s_included; tail_grants := s_grants;
+      SELECT coalesce(sum(g.remaining),0) INTO s_grants_remaining FROM unnest(s_g_remaining,s_g_expires) g(remaining,expires_at)
+        WHERE g.expires_at IS NULL OR g.expires_at>read_at;
     END IF;
-    tail := true; tail_total := s_used; tail_included := s_included; tail_grants := s_grants;
-    SELECT coalesce(sum(g.remaining),0) INTO s_grants_remaining FROM unnest(s_g_remaining,s_g_expires) g(remaining,expires_at)
-      WHERE g.expires_at IS NULL OR g.expires_at>read_at;
   ELSIF tail AND prior.config IS NOT NULL THEN
     -- The fold's split of the rows, summed: included credits first, then the
     -- grants valid throughout (checked above) in any order.
@@ -912,6 +1062,8 @@ BEGIN
           THEN historical.member_rules ELSE '{}'::jsonb END) WHERE historical_read AND action<>'check'
         UNION SELECT subject_id FROM opengeni_private.workspace_allowance_counters WHERE workspace_id=w
           AND period_key=period_row.period_key AND subject_id<>'' AND historical_read AND action<>'check'
+        -- The counters the fold would add to the requested earlier period.
+        UNION SELECT jsonb_object_keys(s_members) WHERE historical_read AND action<>'check'
       ) subjects
       LEFT JOIN opengeni_private.workspace_member_allowances rules ON rules.workspace_id=w AND rules.subject_id=subjects.subject_id
       LEFT JOIN opengeni_private.workspace_allowance_counters counter ON counter.workspace_id=w AND counter.period_key=period_row.period_key AND counter.subject_id=subjects.subject_id
@@ -937,10 +1089,11 @@ REVOKE ALL ON FUNCTION usage_allowance_effective_period(uuid, jsonb, timestamp w
 REVOKE ALL ON FUNCTION capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone, bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION capture_usage_allowance_period(uuid, uuid, jsonb, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION usage_allowance_fold_mark(uuid, uuid, timestamp with time zone) FROM PUBLIC;
+REVOKE ALL ON FUNCTION usage_allowance_prune_rosters(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION fold_usage_allowance_pending(uuid, uuid, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION count_workspace_allowance_debit() FROM PUBLIC;
 REVOKE ALL ON FUNCTION count_unbilled_allowance_usage(uuid, uuid, text, bigint, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION usage_allowance_read(jsonb, uuid, uuid, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION usage_allowance_read(jsonb, uuid, uuid) FROM PUBLIC;
 
 DO $install$
 DECLARE
@@ -1172,18 +1325,8 @@ BEGIN
     result := jsonb_build_object('version',coalesce(prior.version,0),'config',
       CASE WHEN prior.config IS NULL THEN NULL ELSE prior.config || jsonb_build_object('version',prior.version) END);
   ELSIF action IN ('usage','check') THEN
-    result := usage_allowance_read(p_input,a,w,false);
-    IF result IS NULL THEN
-      -- Only a read of an earlier period whose queued rows are not folded
-      -- yet gets here (usage, from the API; never check): fold for real
-      -- under the lock, after the workspace row as above, then read.
-      PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:' || w::text, 0));
-      FOR attempt IN 1..5 LOOP
-        PERFORM fold_usage_allowance_pending(a,w,NULL);
-        result := usage_allowance_read(p_input,a,w,attempt=5);
-        EXIT WHEN result IS NOT NULL;
-      END LOOP;
-    END IF;
+    -- Read-only, for every period: no lock, no fold, no write.
+    result := usage_allowance_read(p_input,a,w);
   ELSE
     RAISE EXCEPTION 'invalid allowance action' USING ERRCODE = '22023';
   END IF;
@@ -1350,6 +1493,7 @@ DECLARE
     WHERE c.oid='workspaces'::regclass);
   member_limit integer:=greatest(1,least(coalesce(p_member_limit,100),200));
   fold_limit integer:=greatest(1,least(coalesce(p_limit,20),100)); folded integer:=0;
+  pruned integer:=0;
   -- Rows one pass folds at most, so a pass after a backlog stays short and
   -- holds each workspace lock it took only briefly.
   fold_budget integer:=50000; fold_rows integer; fold_cap integer;
@@ -1414,6 +1558,31 @@ BEGIN
     PERFORM set_config('opengeni.account_id',coalesce(previous_account,''),true);
     PERFORM set_config('opengeni.workspace_id',coalesce(previous_workspace,''),true);
   END IF;
+  -- Superseded rosters that are due, also of workspaces with nothing queued
+  -- (a workspace that goes idle after a membership change never folds
+  -- again). The same fence as the fold above (row with SKIP LOCKED, then a
+  -- try-lock), so a pass never waits; a busy workspace stays due. At most
+  -- fold_limit workspaces a pass, each a few index probes.
+  FOR target IN SELECT state.account_id,state.workspace_id
+    FROM opengeni_private.usage_allowance_fold_state state
+    WHERE state.roster_prune_at<=clock_timestamp()
+    ORDER BY state.roster_prune_at LIMIT fold_limit
+  LOOP
+    IF EXISTS (SELECT 1 FROM workspaces WHERE id=target.workspace_id AND account_id=target.account_id
+        FOR KEY SHARE SKIP LOCKED)
+      AND pg_try_advisory_xact_lock(hashtextextended('usage-allowance:'||target.workspace_id::text,0)) THEN
+      BEGIN
+        PERFORM usage_allowance_prune_rosters(target.account_id,target.workspace_id);
+        pruned:=pruned+1;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'usage allowance roster cleanup of workspace %% failed: %%',target.workspace_id,SQLSTATE;
+        UPDATE opengeni_private.usage_allowance_fold_state SET roster_prune_at=clock_timestamp()+interval '1 minute'
+          WHERE workspace_id=target.workspace_id;
+      END;
+    ELSE
+      busy:=busy+1;
+    END IF;
+  END LOOP;
   IF NOT EXISTS (SELECT 1 FROM opengeni_private.usage_maintenance_due
     WHERE data_schema=v_data_schema AND kind='allowance' AND due_at<=clock_timestamp())
     AND NOT EXISTS (SELECT 1 FROM opengeni_private.usage_maintenance_due projection
@@ -1421,7 +1590,7 @@ BEGIN
         ON changes.data_schema=projection.data_schema AND changes.account_id=projection.account_id
       WHERE projection.data_schema=v_data_schema AND projection.kind='allowance'
         AND projection.membership_ready AND changes.revision>projection.seen_membership_revision) THEN
-    RETURN folded+busy;
+    RETURN folded+pruned+busy;
   END IF;
   INSERT INTO opengeni_private.usage_allowance_capabilities VALUES(pg_backend_pid(),pg_current_xact_id(),
     v_data_schema,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000')
@@ -1523,7 +1692,7 @@ BEGIN
   PERFORM set_config('opengeni.workspace_id',coalesce(previous_workspace,''),true);
   -- Busy workspaces are still due: counting them brings the pump back soon
   -- (1990).
-  RETURN processed+folded+busy;
+  RETURN processed+folded+pruned+busy;
 END $body$
 $create$, data_schema);
 

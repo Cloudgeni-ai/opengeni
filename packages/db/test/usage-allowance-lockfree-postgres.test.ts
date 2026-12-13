@@ -88,7 +88,7 @@ function debitInput(scope: Scope, micros: number, human = false) {
   };
 }
 
-async function rawUsage(scope: Scope, db = app.db) {
+async function rawUsage(scope: Scope, db = app.db, period?: string) {
   return await withRlsContext(db, scope, async (tx) => {
     const rows = await tx.execute(
       sql`select usage_allowance_command(${JSON.stringify({
@@ -96,10 +96,34 @@ async function rawUsage(scope: Scope, db = app.db) {
         workspaceId: scope.workspaceId,
         subjectId: scope.subjectId,
         action: "usage",
+        ...(period ? { period } : {}),
       })}::jsonb) as r`,
     );
     return (rows as unknown as Array<{ r: RawUsage }>)[0]!.r;
   });
+}
+
+/** The full usage read of an earlier period: every member, no subject filter. */
+async function periodUsage(scope: Scope, period: string) {
+  return await withRlsContext(app.db, scope, async (tx) => {
+    const rows = await tx.execute(
+      sql`select usage_allowance_command(${JSON.stringify({
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        action: "usage",
+        period,
+      })}::jsonb) as r`,
+    );
+    return (rows as unknown as Array<{ r: Record<string, unknown> }>)[0]!.r;
+  });
+}
+
+/** Holds the workspace's allowance fence (the 'usage-allowance:' lock) until released. */
+async function holdFence(scope: Scope) {
+  return await hold(
+    async (tx) =>
+      await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${scope.workspaceId}`}, 0))`,
+  );
 }
 type RawUsage = {
   used: number;
@@ -221,6 +245,15 @@ async function addMember(scope: Scope, subjectId: string) {
 async function ageRosters(scope: Scope) {
   await shared.admin`update opengeni_private.usage_allowance_rosters
     set created_at=created_at-interval '2 hours' where workspace_id=${scope.workspaceId}`;
+  // And for the next drop scheduled from them (absent before round 6, so
+  // the same file runs against the older migration).
+  const [scheduled] = await shared.admin`select count(*)::int as n from information_schema.columns
+    where table_schema='opengeni_private' and table_name='usage_allowance_fold_state'
+      and column_name='roster_prune_at'`;
+  if (scheduled!.n > 0) {
+    await shared.admin`update opengeni_private.usage_allowance_fold_state
+      set roster_prune_at=roster_prune_at-interval '2 hours' where workspace_id=${scope.workspaceId}`;
+  }
 }
 
 /** Resolves once `pass` has finished or some backend is waiting for a lock in it. */
@@ -995,6 +1028,103 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     await shared.admin`delete from workspaces where id=${scope.workspaceId}`;
     await shared.admin`select maintain_usage_allowances(100, 100)`;
     expect(await left()).toEqual({ rosters: 0, queued: 0 });
+  });
+
+  test("a workspace that goes idle after a membership change drops the old roster an hour later, without another debit", async () => {
+    const scope = await fixture(1_000);
+    const second = `user:lockfree:${crypto.randomUUID()}`;
+    await addMember(scope, second);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 1));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    await shared.admin`delete from workspace_memberships
+      where workspace_id=${scope.workspaceId} and subject_id=${second}`;
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 1));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    const state = async () => {
+      const rosters = await shared.admin`select revision::int,members
+        from opengeni_private.usage_allowance_rosters where workspace_id=${scope.workspaceId} order by revision`;
+      return { rosters, queued: await pendingRows(scope.workspaceId) };
+    };
+    const before = await state();
+    expect(before.queued).toBe(0);
+    expect(before.rosters).toHaveLength(2);
+    // Within the hour a debit still committing may need the old roster.
+    await shared.admin`select maintain_usage_allowances(100, 100)`;
+    expect((await state()).rosters).toHaveLength(2);
+    // The workspace stays idle; an hour on, background passes drop it.
+    await ageRosters(scope);
+    for (let pass = 0; pass < 3; pass += 1) {
+      await shared.admin`select maintain_usage_allowances(100, 100)`;
+    }
+    const after = await state();
+    expect(after.queued).toBe(0);
+    expect(after.rosters.map((row) => row.revision)).toEqual([before.rosters[1]!.revision]);
+    expect(after.rosters[0]!.members).not.toContain(second);
+    expect(await rawUsage(scope)).toMatchObject({ used: 2 });
+  });
+
+  test("a read of an earlier period leaves a queue it cannot affect alone, and takes no fence", async () => {
+    // Debits queued in the current window, then a grant with credit left
+    // expires: a current read replays them, an earlier period is unaffected.
+    const scope = await fixture(100);
+    await grantWorkspaceCredits(app.db, {
+      ...scope,
+      operationId: "expiring",
+      credits: 500,
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    for (let i = 0; i < 3; i += 1) await applyCreditLedgerEntry(app.db, debitInput(scope, 200));
+    await shared.admin`update opengeni_private.workspace_allowance_grants set expires_at=clock_timestamp()
+      where workspace_id=${scope.workspaceId} and operation_id='expiring'`;
+    expect(await pendingRows(scope.workspaceId)).toBe(3);
+    const release = await holdFence(scope);
+    try {
+      const old = await within(5_000, periodUsage(scope, "2000-01"));
+      expect(old).toMatchObject({ used: 0, period: { start: null, end: null } });
+      expect(await pendingRows(scope.workspaceId)).toBe(3);
+      // The current read replays the expiry without the fence too.
+      expect(await within(5_000, rawUsage(scope))).toMatchObject({
+        used: 600,
+        includedUsed: 100,
+        grantsUsed: 500,
+        grantsRemaining: 0,
+      });
+    } finally {
+      await release();
+    }
+    expect(await pendingRows(scope.workspaceId)).toBe(3);
+  });
+
+  test("a read of an earlier period whose rows are still queued reads what the fold leaves, without folding", async () => {
+    // A member is in the workspace when the period's last debit settles and
+    // leaves after the period ends, before anything folds.
+    const scope = await fixture(1_000);
+    const second = `user:lockfree:${crypto.randomUUID()}`;
+    await addMember(scope, second);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    const end = new Date(Date.now() + 1_500);
+    await oldWindowEndingAt(scope, end);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 20, true));
+    await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
+    await shared.admin`delete from workspace_memberships
+      where workspace_id=${scope.workspaceId} and subject_id=${second}`;
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 30, true));
+    expect(await pendingRows(scope.workspaceId)).toBe(2);
+    const release = await holdFence(scope);
+    let replayed: Record<string, unknown>;
+    try {
+      replayed = await within(5_000, periodUsage(scope, "2000-01"));
+    } finally {
+      await release();
+    }
+    expect(await pendingRows(scope.workspaceId)).toBe(2);
+    expect(replayed).toMatchObject({ used: 30, memberCount: 2 });
+    expect((replayed.members as Array<{ subjectId: string }>).map((m) => m.subjectId)).toContain(
+      second,
+    );
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    expect(await periodUsage(scope, "2000-01")).toEqual(replayed);
   });
 
   test("unbilled usage settling while an edit turns list-price accounting on counts once the edit commits", async () => {

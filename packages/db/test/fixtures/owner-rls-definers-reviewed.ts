@@ -126,7 +126,7 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.upsert_organization_shared_workspace_member(uuid,uuid,text,uuid,text,text,jsonb,boolean)": TENANT,
   "<data>.usage_allowance_effective_period(uuid,jsonb,timestamp with time zone)": INNER_CAPABILITY,
   "<data>.usage_allowance_members(uuid,uuid)": TENANT,
-  "<data>.usage_allowance_read(jsonb,uuid,uuid,boolean)": INNER_CAPABILITY,
+  "<data>.usage_allowance_read(jsonb,uuid,uuid)": INNER_CAPABILITY,
   "<data>.validate_scheduled_occurrence_accepted_execution()": TENANT_WRITE,
   "<data>.workspace_instruction_policy_get_or_create_snapshot(uuid,uuid,uuid,uuid,uuid,integer)": SCOPE,
   "<data>.workspace_learning_policy_get_or_create_snapshot(uuid,uuid,uuid,uuid,uuid,integer)": SCOPE,
