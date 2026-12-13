@@ -173,6 +173,18 @@ describe("skillReviewText", () => {
       { ...live, files: files("a2\nb2\r\n") },
     );
     expect(flipped[0]!.lineEndings).toBe("CRLF and LF");
+    // Adding or dropping a CRLF file's final newline keeps its endings.
+    for (const [before, after] of [
+      ["a\r\nb\r\n", "a\r\nb"],
+      ["a\r\nb", "a\r\nb\r\n"],
+      ["a\r\nb\r\n", "a\r\nb2"],
+    ] as const) {
+      const [change] = skillRevisionChanges(
+        { ...live, files: files(before) },
+        { ...live, files: files(after) },
+      );
+      expect(change!.lineEndings).toBeUndefined();
+    }
   });
 
   test("drops name and description, folded values included, and keeps other keys", () => {

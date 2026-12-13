@@ -144,8 +144,14 @@ function endingMoved(old: string, next: string): boolean {
   let to = 0;
   let removed: string[] = [];
   let added: string[] = [];
+  // A last line without an ending isn't one that changed: the diff already
+  // shows an added or dropped final newline as a blank line.
+  const moved = (before: string, after: string) =>
+    before !== "" && after !== "" && before !== after;
   const pairedDiffer = () => {
-    const differ = removed.some((ending, index) => index < added.length && ending !== added[index]);
+    const differ = removed.some(
+      (ending, index) => index < added.length && moved(ending, added[index]!),
+    );
     removed = [];
     added = [];
     return differ;
@@ -155,7 +161,7 @@ function endingMoved(old: string, next: string): boolean {
     else if (line.kind === "added") added.push(now[to++] ?? "");
     else {
       if (pairedDiffer()) return true;
-      if ((was[at++] ?? "") !== (now[to++] ?? "")) return true;
+      if (moved(was[at++] ?? "", now[to++] ?? "")) return true;
     }
   }
   return pairedDiffer();
