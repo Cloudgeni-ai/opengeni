@@ -858,9 +858,9 @@ RUN --network=none \
       '    v8::Integer::New(context->GetIsolate(), NODE_MODULE_VERSION)).Check();' \
       '}' > "$probe/probe.cc"; \
     printf '%s\n' '{"name":"probe","version":"1.0.0","private":true,"scripts":{"build":"node-gyp rebuild"}}' > "$probe/package.json"; \
-    (cd "$probe" && HOME="$probe/home" npm run build -- --nodedir=/opt/opengeni-node-headers \
+    (cd "$probe" && HOME="$probe/npm-home" npm run build -- --nodedir=/opt/opengeni-node-headers \
       && node -e 'if (require("./build/Release/probe.node").abi !== Number(process.versions.modules)) process.exit(1)'); \
-    test ! -e "$probe/home/.cache/node-gyp"; \
+    test ! -e "$probe/npm-home/.cache/node-gyp"; \
     rm -rf "$probe" /root/.npm; \
     find /usr/local/lib/node_modules/npm -name __pycache__ -prune -exec rm -rf {} +; \
     test ! -e /tmp/node-compile-cache; \

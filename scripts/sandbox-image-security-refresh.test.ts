@@ -223,12 +223,12 @@ describe("sandbox and desktop image security refresh", () => {
     expect(step).toContain("'#include <node.h>'");
     expect(step).toContain("'NODE_MODULE_INIT() {'");
     expect(step).toContain(
-      'HOME="$probe/home" npm run build -- --nodedir=/opt/opengeni-node-headers',
+      'HOME="$probe/npm-home" npm run build -- --nodedir=/opt/opengeni-node-headers',
     );
     expect(step).toContain(
       "node -e 'if (require(\"./build/Release/probe.node\").abi !== Number(process.versions.modules)) process.exit(1)'",
     );
-    expect(step).toContain('test ! -e "$probe/home/.cache/node-gyp";');
+    expect(step).toContain('test ! -e "$probe/npm-home/.cache/node-gyp";');
     // No build leftovers or Node headers ship.
     expect(stage).toContain(`ARG NODE_DISABLE_COMPILE_CACHE=1\n${desktopNodeCopy}`);
     expect(stage).not.toMatch(/^ENV NODE_DISABLE_COMPILE_CACHE/mu);
