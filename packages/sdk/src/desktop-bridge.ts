@@ -348,12 +348,21 @@ export type DesktopAppShotMeetingImage =
       positionMilliseconds: number;
       /** The captured app's name. */
       app: string;
+      /**
+       * A chat can take it instead (the default). False in a host without
+       * chats: the notification then only says where it went.
+       */
+      toChat?: boolean;
     }
   | {
-      /** It couldn't be added to the meeting; it went to a chat instead. */
+      /**
+       * It couldn't be added to the meeting; it went to a chat instead,
+       * unless `toChat` is false (a host without chats).
+       */
       kind: "failed";
       /** A plain English sentence. */
       message: string;
+      toChat?: boolean;
     };
 
 /** A modifier key a dictation shortcut can hold; `fn` is the Fn (Globe) key on a Mac. */

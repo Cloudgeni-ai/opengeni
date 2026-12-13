@@ -2970,6 +2970,8 @@ export const englishMessages = {
   "meetings.images.addImage": "Add image",
   "meetings.images.addImageOrPaste":
     "Add an image to this moment. You can also paste a screenshot.",
+  /** After a picture was added to the meeting being recorded: "Image added at 12:34". */
+  "meetings.images.addedAt": "Image added at {time}",
   "meetings.images.adding": "Adding…",
   "meetings.images.couldntAddImage": "Couldn't add the image",
   "meetings.images.couldntRemoveImage": "Couldn't remove the image",
@@ -3309,6 +3311,35 @@ export const englishMessages = {
   "meetings.recordings.unknownSpeaker": "Unknown speaker",
   /** A new recording's title until someone names it: "Meeting, Oct 23, 14:05". */
   "meetings.recordings.defaultTitle": "Meeting, {date}, {time}",
+  "meetings.screenshots.addedAt": "Screenshot added to the meeting at {time}",
+  "meetings.screenshots.allow": "Allow",
+  "meetings.screenshots.allowAccessibility":
+    "Allow Accessibility so screenshots include the window's text.",
+  "meetings.screenshots.allowScreenRecording": "Allow Screen Recording to take screenshots.",
+  /** A pair of modifier keys pressed together: "both ⌘ Command keys". */
+  "meetings.screenshots.bothKeys": "both {key} keys",
+  "meetings.screenshots.couldntAdd": "Couldn't add the screenshot to the meeting",
+  "meetings.screenshots.couldntAddSoInChat":
+    "Couldn't add the screenshot to the meeting, so it's in a chat instead.",
+  "meetings.screenshots.couldntCapture": "Couldn't take the screenshot.",
+  "meetings.screenshots.couldntTurnOff": "Couldn't turn the screenshot shortcut off",
+  "meetings.screenshots.couldntTurnOn": "Couldn't turn the screenshot shortcut on",
+  "meetings.screenshots.inChatButNotRemoved":
+    "It's in the chat, but couldn't be removed from the meeting.",
+  "meetings.screenshots.noWindow": "There was no other window to take a screenshot of.",
+  /** While recording, when the screenshot shortcut is off; "Turn on" follows. */
+  "meetings.screenshots.offHint": "Add screenshots of other windows with a shortcut.",
+  "meetings.screenshots.onlyWhileRecording":
+    "The screenshot shortcut adds to a meeting while you record one.",
+  /** While recording: "Press both ⌘ Command keys in any window to add a screenshot of it here." */
+  "meetings.screenshots.pressToAdd":
+    "Press {shortcut} in any window to add a screenshot of it here.",
+  "meetings.screenshots.sendToChatInstead": "Send to chat instead",
+  "meetings.screenshots.settingDescription":
+    "While you record a meeting, press {shortcut} in any window to add a screenshot of it, with its app, title and text. Only on this computer.",
+  "meetings.screenshots.settingLabel": "Screenshot shortcut",
+  "meetings.screenshots.turnOn": "Turn on",
+  "meetings.screenshots.uploadDidntGoThrough": "The upload didn't go through.",
   "meetings.settings.agreedForThemselves": "Agreed for themselves",
   "meetings.settings.agreedForThemselvesNotHeard":
     "Agreed for themselves · Not heard in a meeting yet",
