@@ -423,7 +423,7 @@ function AgentSetupConnect({
     <section
       aria-label="Connect what it uses"
       data-agent-setup-connect={missing.length}
-      className="mb-1 flex flex-col gap-2"
+      className="mb-1 flex max-w-[540px] flex-col gap-2"
     >
       {cards.map((item) => (
         <SessionCapabilityCard

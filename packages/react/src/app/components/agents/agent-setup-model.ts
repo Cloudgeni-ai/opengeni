@@ -323,7 +323,7 @@ function whenForModel(choice: AgentSetupChoice, events: readonly AgentSetupEvent
 function connectLines(missing: readonly AgentSetupTool[]): string[] {
   return missing.length > 0
     ? [
-        `- Not connected yet: ${namesList(missing.map((tool) => tool.name))}. The app shows a Connect card for each in this chat, so don't ask to connect anything yourself. Say in one short sentence that they can connect them above, then end your turn; carry on when they say they're done, without whatever they didn't connect.`,
+        `- Not connected yet: ${namesList(missing.map((tool) => tool.name))}. The app shows a Connect card for each under your message, so don't ask to connect anything yourself. Say in one short sentence that they can connect them below, then end your turn; carry on when they say they're done, without whatever they didn't connect.`,
       ]
     : ["- Everything it uses is already connected: don't ask to connect anything."];
 }
