@@ -24,6 +24,7 @@ import {
   diffStats,
   pageDiffRows,
   shareDiffRowPage,
+  shareDiffWordCells,
 } from "../src/text-diff";
 import { ToolActionReview, ToolReviewContext } from "../src/tool-action-review";
 
@@ -117,6 +118,22 @@ test("drawnRowWords highlights both sides of an edit or neither", () => {
   const drawn = drawnRowWords(buildDiffRows(diffLines(before, after), 2, { words: false }));
   const highlighted = drawn.map((row) => row.type === "line" && row.words !== undefined);
   expect(new Set(highlighted).size).toBe(1);
+});
+
+test("diffs share one alignment budget; past it, a diff reads as replaced lines", () => {
+  // The shared first line needs no alignment; the middle b, c, d against x, c, y does.
+  const middle = "a\nb\nc\nd";
+  const roughMiddle = diffLines(middle, "a\nx\nc\ny", { cells: 1 });
+  expect(diffStats(roughMiddle)).toEqual({ added: 3, removed: 3 });
+  const spend = { cells: 1_000 };
+  expect(diffStats(diffLines(middle, "a\nx\nc\ny", spend))).toEqual({ added: 2, removed: 2 });
+  expect(spend.cells).toBeLessThan(1_000);
+});
+
+test("shareDiffWordCells splits one page of word work by the rows each diff draws", () => {
+  expect(shareDiffWordCells([2, 2], [400, 398], 1_000)).toEqual([500, 500]);
+  expect(shareDiffWordCells([400, 50], [400, 0], 1_000)).toEqual([1_000, 0]);
+  expect(shareDiffWordCells([], [], 1_000)).toEqual([]);
 });
 
 test("countDiffRows matches buildDiffRows, and shareDiffRowPage splits one page in order", () => {

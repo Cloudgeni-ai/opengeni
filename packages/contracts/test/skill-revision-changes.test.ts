@@ -6,6 +6,7 @@ import {
   skillRevisionChanges,
   type SkillRevisionContent,
 } from "../src/skill-revision-changes";
+import { diffLines, diffStats } from "../src/text-diff";
 
 const skillMd = (description: string, body: string) =>
   `---\nname: ui-principles\ndescription: ${description}\n---\n\n${body}`;
@@ -49,8 +50,8 @@ describe("skillRevisionChanges", () => {
       after: "Use when designing or reviewing UI.",
     });
     // The description reads once, on its own row, not again in the frontmatter.
-    expect(changes[1]!.before).toBe("# Rules\n\n1. One\n2. Two");
-    expect(changes[1]!.after).toBe("# Rules\n\n1. One\n2. Two, changed\n3. Three");
+    expect(changes[1]!.before).toBe("\n# Rules\n\n1. One\n2. Two");
+    expect(changes[1]!.after).toBe("\n# Rules\n\n1. One\n2. Two, changed\n3. Three");
     expect(changes[2]).toMatchObject({ before: null, after: "New checklist", code: false });
     expect(changes[3]).toMatchObject({ before: "Old checklist", after: null });
   });
@@ -99,10 +100,23 @@ describe("skillReviewText", () => {
         "SKILL.md",
         "---\r\nname: a\r\ndescription: |\r\n  Line one.\r\n\r\n  Line two.\r\nlicense: MIT\r\n...\r\n\r\n# Body",
       ),
-    ).toBe("---\nlicense: MIT\n...\n# Body");
+    ).toBe("---\nlicense: MIT\n...\n\n# Body");
     expect(skillReviewText("SKILL.md", "---\nname: a\ndescription: b\n...\n\n# Body")).toBe(
-      "# Body",
+      "\n# Body",
     );
+  });
+
+  test("a blank line removed right after the metadata shows as a removed line", () => {
+    const skill = (content: string) => ({
+      ...live,
+      files: [{ path: "SKILL.md", content }],
+    });
+    const [change] = skillRevisionChanges(
+      skill("---\nname: a\ndescription: b\n---\n\n# Body"),
+      skill("---\nname: a\ndescription: b\n---\n# Body"),
+    );
+    expect(change).toMatchObject({ label: "SKILL.md", before: "\n# Body", after: "# Body" });
+    expect(diffStats(diffLines(change!.before!, change!.after!))).toEqual({ added: 0, removed: 1 });
   });
 
   test("leaves other files and a SKILL.md without frontmatter as they are", () => {
@@ -200,7 +214,7 @@ describe("skillReviewText", () => {
         files: [{ path: "SKILL.md", content: "---\r\nname: a\r\ndescription: b\n---\n\n# One\n" }],
       },
     );
-    expect(skill[0]).toMatchObject({ before: "# One\u240d\u240a\n", after: "# One\n" });
+    expect(skill[0]).toMatchObject({ before: "\n# One\u240d\u240a\n", after: "\n# One\n" });
     // Adding or dropping a CRLF file's final newline keeps its endings.
     for (const [before, after] of [
       ["a\r\nb\r\n", "a\r\nb"],
@@ -258,8 +272,8 @@ describe("skillReviewText", () => {
         "SKILL.md",
         "---\nname: a\ndescription: >\n  folded\n  value\nlicense: MIT\n---\n\nBody",
       ),
-    ).toBe("---\nlicense: MIT\n---\nBody");
-    expect(skillReviewText("SKILL.md", "---\nname: a\ndescription: b\n---\n\nBody")).toBe("Body");
+    ).toBe("---\nlicense: MIT\n---\n\nBody");
+    expect(skillReviewText("SKILL.md", "---\nname: a\ndescription: b\n---\n\nBody")).toBe("\nBody");
     expect(skillReviewText("SKILL.md", "No frontmatter")).toBe("No frontmatter");
     expect(skillReviewText("notes.md", "---\nname: a\n---\nBody")).toBe("---\nname: a\n---\nBody");
   });

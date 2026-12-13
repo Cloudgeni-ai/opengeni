@@ -39,9 +39,21 @@ function lcsMatrix<T>(a: readonly T[], b: readonly T[]): Uint32Array[] {
   return rows;
 }
 
+/**
+ * Line-alignment work (table cells) shared by the diffs of one approval.
+ * Past it, a diff's middle reads as removed and added lines, as a huge one does.
+ */
+export const DIFF_ALIGN_CELLS = 8_000_000;
+
+/** Work left for aligning lines, shared by several diffs and spent as they align. */
+export interface DiffAlignBudget {
+  cells: number;
+}
+
 function diffSequence<T>(
   a: readonly T[],
   b: readonly T[],
+  budget?: DiffAlignBudget,
 ): Array<{ kind: "same" | "added" | "removed"; value: T }> {
   // The shared start and end need no table: most edits touch a small middle.
   let start = 0;
@@ -56,10 +68,12 @@ function diffSequence<T>(
   for (let index = 0; index < start; index += 1) out.push({ kind: "same", value: a[index]! });
   const midA = a.slice(start, endA);
   const midB = b.slice(start, endB);
-  if ((midA.length + 1) * (midB.length + 1) > MAX_TABLE_CELLS) {
+  const cells = (midA.length + 1) * (midB.length + 1);
+  if (cells > Math.min(MAX_TABLE_CELLS, budget?.cells ?? MAX_TABLE_CELLS)) {
     for (const value of midA) out.push({ kind: "removed", value });
     for (const value of midB) out.push({ kind: "added", value });
   } else {
+    if (budget) budget.cells -= cells;
     const table = lcsMatrix(midA, midB);
     let i = 0;
     let j = 0;
@@ -92,8 +106,8 @@ function splitLines(text: string): string[] {
  * Line diff of two texts. Within each changed block, removed lines come
  * before added ones, like a reviewer reads them.
  */
-export function diffLines(before: string, after: string): DiffLine[] {
-  const raw = diffSequence(splitLines(before), splitLines(after));
+export function diffLines(before: string, after: string, budget?: DiffAlignBudget): DiffLine[] {
+  const raw = diffSequence(splitLines(before), splitLines(after), budget);
   const out: DiffLine[] = [];
   let removed: string[] = [];
   let added: string[] = [];
@@ -179,17 +193,20 @@ export type DiffRow =
 /** Paired lines longer than this together show whole, without word highlights. */
 const WORD_DIFF_MAX_CHARS = 4_000;
 /** Word-alignment work (token pairs compared) one page of drawn rows may do. */
-const PAGE_WORD_CELLS = 4_000_000;
+export const DIFF_WORD_CELLS = 4_000_000;
 /** A line that would split into more highlights than this shows whole. */
 const ROW_WORD_SEGMENTS = 120;
 
 /**
  * Word highlights for the rows a view draws. Each changed pair is compared
- * once, within a budget per page of rows; a pair past it, too long, or that
- * would split into too many highlights shows as whole lines.
+ * once, within `budget` token pairs; a pair past it, too long, or that would
+ * split into too many highlights shows as whole lines.
  */
-export function drawnRowWords(rows: readonly PagedDiffRow[]): PagedDiffRow[] {
-  let cells = PAGE_WORD_CELLS * Math.max(1, Math.ceil(rows.length / DIFF_ROW_PAGE));
+export function drawnRowWords(
+  rows: readonly PagedDiffRow[],
+  budget = DIFF_WORD_CELLS,
+): PagedDiffRow[] {
+  let cells = budget;
   // Decided once per pair, so both sides of an edit read the same way.
   const compared = new Map<DiffLine, { removed: DiffSegment[]; added: DiffSegment[] } | null>();
   return rows.map((row) => {
@@ -317,6 +334,20 @@ export function shareDiffRowPage(rowCounts: readonly number[], page = DIFF_ROW_P
     left -= Math.min(left, count);
     return start;
   });
+}
+
+/**
+ * Splits one page's word-highlight work between the diffs of one approval,
+ * in proportion to the rows each draws at first (`shareDiffRowPage`).
+ */
+export function shareDiffWordCells(
+  rowCounts: readonly number[],
+  initialRows: readonly number[],
+  cells = DIFF_WORD_CELLS,
+): number[] {
+  const drawn = rowCounts.map((count, index) => Math.min(count, initialRows[index] ?? 0));
+  const total = drawn.reduce((sum, each) => sum + each, 0);
+  return drawn.map((each) => (total > 0 ? Math.floor((cells * each) / total) : 0));
 }
 
 /**

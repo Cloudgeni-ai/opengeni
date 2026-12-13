@@ -24,6 +24,7 @@ import { Skeleton } from "./skeleton";
 import { apiErrorTechnicalFacts, userErrorTextWithoutReference } from "./api-error";
 import {
   DIFF_ROW_PAGE,
+  DIFF_WORD_CELLS,
   buildDiffRows,
   diffLines,
   diffStats,
@@ -114,6 +115,11 @@ export interface DiffViewProps {
    * its title and counts, and its rows a click away.
    */
   initialRows?: number | undefined;
+  /**
+   * Word-highlight work for the first rows (default one page's worth). An
+   * approval with several diffs shares one page's worth between them.
+   */
+  wordCells?: number | undefined;
   /** A heading inside the frame, for example the entry's name. */
   title?: ReactNode | undefined;
   /** Quiet line under the title: "From schedule Weekly dependency update PR". */
@@ -665,6 +671,7 @@ export function DiffView({
   size = "md",
   context = 3,
   initialRows = DIFF_ROW_PAGE,
+  wordCells = DIFF_WORD_CELLS,
   title,
   meta,
   actions,
@@ -687,10 +694,18 @@ export function DiffView({
     return all.filter((line) => line.kind !== "context" || !isBlank(line.text));
   }, [after, before, format, linesProp, variant]);
   // Word highlights wait until a row is drawn, so a long diff opens quickly.
-  const rows = useMemo(() => buildDiffRows(lines, context, { words: false }), [context, lines]);
+  // A large change draws a page of rows at a time, so it opens quickly; with
+  // none to draw yet, its rows wait until the person opens it.
+  const [limit, setLimit] = useState(initialRows);
+  const deferred = limit <= 0;
+  const rows = useMemo(
+    () => (deferred ? [] : buildDiffRows(lines, context, { words: false })),
+    [context, deferred, lines],
+  );
   const literal = useMemo(
-    () => (format === "markdown" ? literalLines(lines) : new Map<DiffLine, DiffFormat>()),
-    [format, lines],
+    () =>
+      format === "markdown" && !deferred ? literalLines(lines) : new Map<DiffLine, DiffFormat>(),
+    [deferred, format, lines],
   );
   // An opened fold shows a page of its lines at a time, and can close again.
   const [opened, setOpened] = useState<ReadonlyMap<string, number>>(() => new Map());
@@ -702,15 +717,16 @@ export function DiffView({
       next.delete(id);
       return next;
     });
-  // A large change draws a page of rows at a time, so it opens quickly.
-  const [limit, setLimit] = useState(initialRows);
   const page = useMemo(() => {
     const paged = pageDiffRows(rows, opened, limit);
-    return { rows: drawnRowWords(paged.rows), hidden: paged.hidden };
-  }, [opened, limit, rows]);
+    // Each "Show more" brings its own page's worth of word-highlight work.
+    const pages = Math.max(0, Math.ceil((limit - initialRows) / DIFF_ROW_PAGE));
+    const budget = wordCells + DIFF_WORD_CELLS * pages;
+    return { rows: drawnRowWords(paged.rows, budget), hidden: paged.hidden };
+  }, [opened, limit, rows, initialRows, wordCells]);
   const proseHidden = Math.max(0, lines.length - limit);
-  const hidden = variant === "prose" ? proseHidden : page.hidden;
-  const nothingShown = variant === "prose" ? limit <= 0 : page.rows.length === 0;
+  const hidden = variant === "prose" ? proseHidden : deferred ? 1 : page.hidden;
+  const nothingShown = deferred || page.rows.length === 0;
   const t = useOpenGeniText();
   const fold = (row: FoldRow) => {
     const count = row.type === "collapsed" ? row.lines.length : row.count;

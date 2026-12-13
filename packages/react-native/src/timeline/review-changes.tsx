@@ -1,5 +1,6 @@
 import type { ToolActionReview } from "@opengeni/sdk";
 import {
+  DIFF_ALIGN_CELLS,
   DIFF_ROW_PAGE,
   buildDiffRows,
   countDiffRows,
@@ -40,12 +41,14 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
   const values = changes.filter((change) => change.format === "value");
   // The diffs share one page of rows, so many changed files still open quickly.
   const diffs = useMemo(() => {
+    // Aligning lines is shared work too: past it, a diff reads as replaced lines.
+    const align = { cells: DIFF_ALIGN_CELLS };
     const each = changes
       .filter((change) => change.format !== "value")
       .map((change) => {
         // Unchanged blank lines only space out prose, so they're dropped; an
         // added or removed one is part of what saves, so it stays and counts.
-        const lines = diffLines(change.before ?? "", change.after ?? "").filter(
+        const lines = diffLines(change.before ?? "", change.after ?? "", align).filter(
           (line) => line.kind !== "context" || line.text.trim() !== "",
         );
         // A list's unchanged items stay folded; text keeps lines around each change.
@@ -127,13 +130,18 @@ function NativeDiff({
   const t = useOpenGeniText();
   const c = theme.colors;
   const small: TextStyle = { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 };
+  // A large change draws a page of rows at a time, so it opens quickly; with
+  // none to draw yet, its rows wait until the person opens it.
+  const [limit, setLimit] = useState(initialRows);
+  const deferred = limit <= 0;
   // Mobile draws no word highlights, so the pairs aren't compared word by word.
-  const rows = useMemo(() => buildDiffRows(lines, context, { words: false }), [lines, context]);
+  const rows = useMemo(
+    () => (deferred ? [] : buildDiffRows(lines, context, { words: false })),
+    [context, deferred, lines],
+  );
   const stats = diffStats(lines);
   // An opened fold shows a page of its lines at a time, and can close again.
   const [opened, setOpened] = useState<ReadonlyMap<string, number>>(() => new Map());
-  // A large change draws a page of rows at a time, so it opens quickly.
-  const [limit, setLimit] = useState(initialRows);
   const page = useMemo(() => pageDiffRows(rows, opened, limit), [opened, limit, rows]);
   const fold = (key: string, label: string, onPress: () => void, hide = false) => (
     <Pressable
@@ -282,10 +290,10 @@ function NativeDiff({
                 ),
             );
           })}
-          {page.hidden > 0
+          {(deferred && stats.added + stats.removed > 0) || page.hidden > 0
             ? fold(
                 "more",
-                page.rows.length === 0
+                deferred || page.rows.length === 0
                   ? t("reviewChanges.showChanges")
                   : page.hidden === 1
                     ? t("reviewChanges.showOneMoreLine")

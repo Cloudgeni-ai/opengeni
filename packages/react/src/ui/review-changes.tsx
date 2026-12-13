@@ -1,9 +1,11 @@
 import type { ToolActionReview } from "@opengeni/sdk";
 import {
+  DIFF_ALIGN_CELLS,
   countDiffRows,
   diffContentKey,
   diffLines,
   shareDiffRowPage,
+  shareDiffWordCells,
 } from "@opengeni/contracts/text-diff";
 import { useMemo } from "react";
 import { useOpenGeniText } from "../messages/runtime";
@@ -37,6 +39,8 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
   const values = changes.filter((change) => change.format === "value");
   // The diffs share one page of rows, so many changed files still open quickly.
   const diffs = useMemo(() => {
+    // Aligning lines is shared work too: past it, a diff reads as replaced lines.
+    const align = { cells: DIFF_ALIGN_CELLS };
     const each = changes
       .filter((change) => change.format !== "value")
       .map((change) => {
@@ -47,7 +51,7 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
             : "text";
         // A list's unchanged items stay folded; text keeps lines around each change.
         const context = change.format === "list" ? 0 : 2;
-        const lines = diffLines(change.before ?? "", change.after ?? "");
+        const lines = diffLines(change.before ?? "", change.after ?? "", align);
         // DiffView leaves out unchanged blank lines outside code; count as it draws.
         const drawn =
           format === "code"
@@ -62,8 +66,14 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           content: diffContentKey(change.before ?? "", change.after ?? ""),
         };
       });
-    const starts = shareDiffRowPage(each.map((diff) => diff.rows));
-    return each.map((diff, index) => ({ ...diff, initialRows: starts[index]! }));
+    const counts = each.map((diff) => diff.rows);
+    const starts = shareDiffRowPage(counts);
+    const words = shareDiffWordCells(counts, starts);
+    return each.map((diff, index) => ({
+      ...diff,
+      initialRows: starts[index]!,
+      wordCells: words[index]!,
+    }));
   }, [changes]);
   return (
     <div className="flex min-w-0 flex-col gap-3" data-og-review-changes="">
@@ -94,7 +104,7 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           ))}
         </dl>
       ) : null}
-      {diffs.map(({ change, format, context, lines, initialRows, content }) => (
+      {diffs.map(({ change, format, context, lines, initialRows, wordCells, content }) => (
         <DiffView
           // New content starts over: its own first page, with no folds open.
           key={`${change.key}:${initialRows}:${content}`}
@@ -106,6 +116,7 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           emptyMessage={change.empty}
           context={context}
           initialRows={initialRows}
+          wordCells={wordCells}
         />
       ))}
     </div>

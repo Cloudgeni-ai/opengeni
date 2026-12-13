@@ -100,8 +100,8 @@ export function skillReviewText(path: string, content: string): string {
     skipping = false;
     kept.push(line);
   }
+  // The body stays as written, so a blank line removed after the metadata shows.
   const body = lines.slice(close + 1);
-  while (body.length > 0 && bare(body[0]!) === "") body.shift();
   if (kept.every((line) => bare(line) === "")) return body.join("\n");
   return [lines[0]!, ...kept, lines[close]!, ...body].join("\n");
 }
