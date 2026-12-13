@@ -91,38 +91,18 @@ export function googleCloudCliWrapper(): string {
     '  [ "$opengeni_gc_left" -gt 0 ]',
     "}",
     "",
+    // timeout ends the command's whole process group at the deadline, with
+    // KILL 2 seconds after TERM; past the deadline it reports a timeout.
     "opengeni_gc_bounded() {",
     "  opengeni_gc_left || return 124",
+    // Installs refuse to start without timeout, so this always has it.
     "  if command -v timeout >/dev/null 2>&1; then",
-    '    timeout "$opengeni_gc_left" "$@" 9>&-',
-    "    return",
+    '    timeout -k 2 "$opengeni_gc_left" "$@" 9>&-',
+    "    opengeni_gc_ran=$?",
+    '    [ "$opengeni_gc_ran" -eq 0 ] || opengeni_gc_left || return 124',
+    '    return "$opengeni_gc_ran"',
     "  fi",
-    // Without timeout: a watcher ends the command at the deadline (TERM,
-    // then KILL), and is itself ended and reaped when the command finishes
-    // first. Neither holds the install lock (fd 9), and the command writes
-    // to a file, so a caller reading its output does not wait on anything
-    // the command left running.
-    '  opengeni_gc_log="$(mktemp 2>/dev/null)" || opengeni_gc_log=/dev/null',
-    '  "$@" >"$opengeni_gc_log" 2>&1 9>&- &',
-    "  opengeni_gc_pid=$!",
-    "  (",
-    "    trap 'kill \"$opengeni_gc_timer\" 2>/dev/null; exit 0' TERM",
-    '    sleep "$opengeni_gc_left" & opengeni_gc_timer=$!',
-    '    wait "$opengeni_gc_timer" || exit 0',
-    '    kill "$opengeni_gc_pid"',
-    "    sleep 2 & opengeni_gc_timer=$!",
-    '    wait "$opengeni_gc_timer" || exit 0',
-    '    kill -9 "$opengeni_gc_pid"',
-    "  ) >/dev/null 2>&1 9>&- &",
-    "  opengeni_gc_watch=$!",
-    '  wait "$opengeni_gc_pid"',
-    "  opengeni_gc_ran=$?",
-    '  kill "$opengeni_gc_watch" 2>/dev/null || :',
-    '  wait "$opengeni_gc_watch" 2>/dev/null || :',
-    '  [ "$opengeni_gc_log" = /dev/null ] || { cat "$opengeni_gc_log"; rm -f -- "$opengeni_gc_log"; }',
-    // Past the deadline it timed out, as with timeout, whatever it returned.
-    "  opengeni_gc_left || return 124",
-    '  return "$opengeni_gc_ran"',
+    "  return 127",
     "}",
     "",
     // flock where the box has it, otherwise a lock directory, so two first
@@ -180,6 +160,11 @@ export function googleCloudCliWrapper(): string {
     '  opengeni_gc_seconds="${OPENGENI_GOOGLE_CLOUD_CLI_INSTALL_SECONDS:-180}"',
     '  case "$opengeni_gc_seconds" in ""|*[!0-9]*) opengeni_gc_seconds=180 ;; esac',
     "  opengeni_gc_deadline=$(($(date +%s) + opengeni_gc_seconds))",
+    // Its deadline needs timeout (with -k), to end a step and what it started.
+    "  if ! timeout -k 1 5 sh -c : 2>/dev/null; then",
+    "    printf '%s\\n' 'gcloud: The Google Cloud CLI is not installed, and Opengeni needs the timeout command (coreutils) to install it.' 'Install it from https://cloud.google.com/sdk/docs/install' >&2",
+    "    return 1",
+    "  fi",
     "  opengeni_gc_cache=",
     "  for opengeni_gc_candidate in $(opengeni_gc_caches); do",
     '    if mkdir -p -- "$opengeni_gc_candidate" 2>/dev/null && [ ! -L "$opengeni_gc_candidate" ] && [ -O "$opengeni_gc_candidate" ] && chmod 0700 "$opengeni_gc_candidate" 2>/dev/null; then',

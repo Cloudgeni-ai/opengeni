@@ -134,38 +134,18 @@ export function azureCliSignInWrapper(root: string): string {
     '  [ "$opengeni_az_left" -gt 0 ]',
     "}",
     "",
+    // timeout ends the command's whole process group at the deadline, with
+    // KILL 2 seconds after TERM; past the deadline it reports a timeout.
     "opengeni_az_bounded() {",
     "  opengeni_az_left || return 124",
+    // Without timeout (installs refuse to start then) it runs unbounded.
     "  if command -v timeout >/dev/null 2>&1; then",
-    '    timeout "$opengeni_az_left" "$@" 9>&-',
-    "    return",
+    '    timeout -k 2 "$opengeni_az_left" "$@" 9>&-',
+    "    opengeni_az_ran=$?",
+    '    [ "$opengeni_az_ran" -eq 0 ] || opengeni_az_left || return 124',
+    '    return "$opengeni_az_ran"',
     "  fi",
-    // Without timeout: a watcher ends the command at the deadline (TERM,
-    // then KILL), and is itself ended and reaped when the command finishes
-    // first. Neither holds the install lock (fd 9), and the command writes
-    // to a file, so a caller reading its output does not wait on anything
-    // the command left running.
-    '  opengeni_az_log="$(mktemp 2>/dev/null)" || opengeni_az_log=/dev/null',
-    '  "$@" >"$opengeni_az_log" 2>&1 9>&- &',
-    "  opengeni_az_pid=$!",
-    "  (",
-    "    trap 'kill \"$opengeni_az_timer\" 2>/dev/null; exit 0' TERM",
-    '    sleep "$opengeni_az_left" & opengeni_az_timer=$!',
-    '    wait "$opengeni_az_timer" || exit 0',
-    '    kill "$opengeni_az_pid"',
-    "    sleep 2 & opengeni_az_timer=$!",
-    '    wait "$opengeni_az_timer" || exit 0',
-    '    kill -9 "$opengeni_az_pid"',
-    "  ) >/dev/null 2>&1 9>&- &",
-    "  opengeni_az_watch=$!",
-    '  wait "$opengeni_az_pid"',
-    "  opengeni_az_ran=$?",
-    '  kill "$opengeni_az_watch" 2>/dev/null || :',
-    '  wait "$opengeni_az_watch" 2>/dev/null || :',
-    '  [ "$opengeni_az_log" = /dev/null ] || { cat "$opengeni_az_log"; rm -f -- "$opengeni_az_log"; }',
-    // Past the deadline it timed out, as with timeout, whatever it returned.
-    "  opengeni_az_left || return 124",
-    '  return "$opengeni_az_ran"',
+    '  "$@" 9>&-',
     "}",
     "",
     // flock where the box has it, otherwise a lock directory. Automatic and
@@ -271,6 +251,11 @@ export function azureCliSignInWrapper(root: string): string {
     '  opengeni_az_seconds="${OPENGENI_AZURE_CLI_INSTALL_SECONDS:-180}"',
     '  case "$opengeni_az_seconds" in ""|*[!0-9]*) opengeni_az_seconds=180 ;; esac',
     "  opengeni_az_deadline=$(($(date +%s) + opengeni_az_seconds))",
+    // Its deadline needs timeout (with -k), to end a step and what it started.
+    "  if ! timeout -k 1 5 sh -c : 2>/dev/null; then",
+    "    printf '%s\\n' 'az: The Azure CLI is not installed, and Opengeni needs the timeout command (coreutils) to install it.' 'Install it with: python3 -m pip install azure-cli' >&2",
+    "    return 1",
+    "  fi",
     "  opengeni_az_cache=",
     "  for opengeni_az_candidate in $(opengeni_az_caches); do",
     '    if mkdir -p -- "$opengeni_az_candidate" 2>/dev/null && [ ! -L "$opengeni_az_candidate" ] && [ -O "$opengeni_az_candidate" ] && chmod 0700 "$opengeni_az_candidate" 2>/dev/null; then',
