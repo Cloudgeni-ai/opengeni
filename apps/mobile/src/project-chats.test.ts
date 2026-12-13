@@ -72,7 +72,7 @@ test("a project with chats beyond the newest page shows its real count and Show 
   expect(sections.find((section) => section.key === "default")!.count).toBe(300);
 });
 
-test("Show more promises only the chats that are left, and none once read to the end", () => {
+test("Show more promises only the chats that are left; a known count decides", () => {
   const counts = projectChatCounts(totals(group("research", 3)));
   const [research] = projectChatSections({
     sessions: [row("a", { channelId: "research" })],
@@ -81,14 +81,17 @@ test("Show more promises only the chats that are left, and none once read to the
     complete: false,
   });
   expect(projectMore(research!, undefined, true)).toEqual({ reveal: 2 });
+  // Read to its end while the count says two are missing (a chat moved above
+  // Show more's cursor, or the recheck failed, even offline after reopening):
+  // it still offers them, read from the newest.
   expect(
-    projectMore(research!, { cursor: null, read: 3, loading: false, failed: false }, true),
-  ).toBeNull();
-  // Read to its end, but its reread failed while the count says one is
-  // missing (a chat moved above Show more's cursor): Retry, from the newest.
-  expect(
-    projectMore(research!, { cursor: null, read: 1, loading: false, failed: true }, true),
+    projectMore(research!, { cursor: null, read: 1, loading: false, failed: false }, true),
   ).toEqual({ reveal: 2 });
+  // A failed read keeps the control, to try again.
+  expect(
+    projectMore(research!, { cursor: undefined, read: 0, loading: false, failed: true }, true),
+  ).toEqual({ reveal: 2 });
+  // Nothing missing: nothing offered, whatever the page says.
   const done = projectChatSections({
     sessions: [
       row("a", { channelId: "research" }),
@@ -99,14 +102,29 @@ test("Show more promises only the chats that are left, and none once read to the
     counts,
     complete: false,
   })[0]!;
-  // Nothing missing: a failed reread of a finished project offers nothing.
   expect(
     projectMore(done, { cursor: null, read: 3, loading: false, failed: true }, true),
   ).toBeNull();
-  // A failed read keeps the control, to try again.
   expect(
-    projectMore(research!, { cursor: undefined, read: 0, loading: false, failed: true }, true),
-  ).toEqual({ reveal: 2 });
+    projectMore(done, { cursor: "c", read: 3, loading: false, failed: false }, true),
+  ).toBeNull();
+  // Without counts (an older server): read to its end offers nothing, unless
+  // rereading it failed; then Retry, with no number.
+  const [unknown] = projectChatSections({
+    sessions: [row("a", { channelId: "research" })],
+    projects: projects.slice(0, 1),
+    counts: null,
+    complete: false,
+  });
+  expect(
+    projectMore(unknown!, { cursor: null, read: 1, loading: false, failed: false }, true),
+  ).toBeNull();
+  expect(
+    projectMore(unknown!, { cursor: null, read: 1, loading: false, failed: true }, true),
+  ).toEqual({ reveal: undefined });
+  expect(
+    projectMore(unknown!, { cursor: null, read: 1, loading: false, failed: true }, false),
+  ).toBeNull();
 });
 
 test("Default shows when its chats are all older than the newest page", () => {
@@ -252,9 +270,9 @@ test("rows saved by another menu bring its Show more pages, but not over a read 
     ["failed", page(undefined, 0)],
   ]);
   const saved = new Map([
-    ["research", { cursor: "50", read: 54 }],
-    ["ui", { cursor: "75", read: 79 }],
-    ["features", { cursor: null, read: 31 }],
+    ["research", { cursor: "50", read: 54, failed: false }],
+    ["ui", { cursor: "75", read: 79, failed: false }],
+    ["features", { cursor: null, read: 31, failed: true }],
   ]);
   const next = withSavedPages(pages, saved);
   expect([...next].map(([key, value]) => [key, value.cursor, value.read, value.loading])).toEqual([
@@ -263,11 +281,17 @@ test("rows saved by another menu bring its Show more pages, but not over a read 
     ["failed", undefined, 0, false],
     ["features", null, 31, false],
   ]);
+  // A failed recheck is kept too, so reopening offline still offers Retry.
+  expect(next.get("features")!.failed).toBe(true);
   // In step already: the same map, so nothing re-renders.
   const same = new Map([["research", page("50", 54)]]);
-  expect(withSavedPages(same, new Map([["research", { cursor: "50", read: 54 }]]))).toBe(same);
+  expect(
+    withSavedPages(same, new Map([["research", { cursor: "50", read: 54, failed: false }]])),
+  ).toBe(same);
   // The same cursor but a different count is not in step.
-  expect(withSavedPages(same, new Map([["research", { cursor: "50", read: 60 }]]))).not.toBe(same);
+  expect(
+    withSavedPages(same, new Map([["research", { cursor: "50", read: 60, failed: false }]])),
+  ).not.toBe(same);
 });
 
 test("a project's page counts what Show more read, so a refresh rereads exactly that many", async () => {
@@ -556,7 +580,8 @@ test("a chat that moves above Show more's cursor shows again: the end rereads th
     },
   );
   expect(more!.ids).toContain("c30");
-  expect(more).toMatchObject({ cursor: null, read: 54, recheck: false });
+  // Reaching the end rechecks the counts again, so a count behind settles.
+  expect(more).toMatchObject({ cursor: null, read: 54, recheck: true });
   // A recheck that fails, alone or with the whole refresh (offline), marks
   // only a finished project failed, so it offers Retry; other pages stay.
   const pages = new Map([
@@ -568,16 +593,47 @@ test("a chat that moves above Show more's cursor shows again: the end rereads th
   expect(withEndRereadFailed(pages, "ui")).toBe(pages);
   expect(withEndRereadFailed(pages, "bugs")).toBe(pages);
   expect(withEndRereadFailed(pages, "gone")).toBe(pages);
-  // A read from the newest that reaches the end needs no recheck.
+  // Short of the end, no recheck.
   await readShowMore(
     list,
     "research",
-    54,
+    4,
     { cursor: undefined, read: 0 },
     () => undefined,
     (result) => {
       more = { ids: [], cursor: result.cursor, read: result.read, recheck: result.recheck };
     },
   );
-  expect(more).toMatchObject({ cursor: null, read: 54, recheck: false });
+  expect(more).toMatchObject({ cursor: "c28", read: 29, recheck: false });
+});
+
+test("Retry from the end of a project past 500 chats reads all it shows and a step more", async () => {
+  const chats = Array.from({ length: 526 }, (_, index) => `c${index + 1}`);
+  const limits: Array<number | undefined> = [];
+  const list = async (options: { cursor?: string; limit?: number }) => {
+    limits.push(options.limit);
+    const from = options.cursor ? chats.indexOf(options.cursor) + 1 : 0;
+    const sessions = chats.slice(from, from + (options.limit ?? 0));
+    const last = from + sessions.length;
+    return {
+      sessions: sessions.map((id) => row(id, { channelId: "research" })),
+      nextCursor: last < chats.length ? chats[last - 1]! : null,
+    };
+  };
+  let read = 0;
+  let count = 0;
+  await readShowMore(
+    list,
+    "research",
+    525,
+    { cursor: null, read: 525 },
+    () => ({ cursor: null, read: 525 }),
+    (result) => {
+      read = result.read;
+      count = result.sessions.length;
+    },
+  );
+  // Two pages, so the saved count covers every chat on screen.
+  expect(limits).toEqual([500, 50]);
+  expect([count, read]).toEqual([526, 526]);
 });

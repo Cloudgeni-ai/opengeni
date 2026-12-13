@@ -157,7 +157,8 @@ export function SessionsMenu(props: SessionsMenuProps) {
       setProjectPages(next);
       const saved = new Map<string, SavedProjectPage>();
       for (const [key, page] of next)
-        if (page.cursor !== undefined) saved.set(key, { cursor: page.cursor, read: page.read });
+        if (page.cursor !== undefined)
+          saved.set(key, { cursor: page.cursor, read: page.read, failed: page.failed });
       rememberProjectPages(workspace, saved);
     },
     [],
@@ -815,8 +816,8 @@ function RailRow(props: { icon: "zap"; label: string; onPress: () => void }) {
 /** The projects a workspace's menu read further, as it left them. */
 function restoredPages(workspaceId: string | null | undefined): ReadonlyMap<string, ProjectPage> {
   const pages = new Map<string, ProjectPage>();
-  for (const [key, { cursor, read }] of cachedProjectPages(workspaceId))
-    pages.set(key, { cursor, read, loading: false, failed: false });
+  for (const [key, { cursor, read, failed }] of cachedProjectPages(workspaceId))
+    pages.set(key, { cursor, read, loading: false, failed });
   return pages;
 }
 

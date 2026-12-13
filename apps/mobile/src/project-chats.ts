@@ -43,7 +43,7 @@ export type ProjectPage = {
 };
 
 /** How far a project was read, as kept between menus. */
-export type SavedProjectPage = { cursor: string | null; read: number };
+export type SavedProjectPage = { cursor: string | null; read: number; failed: boolean };
 
 export type ProjectChatSection = SessionProjectSection<Session> & {
   /** Every chat in the project, loaded or not; undefined when the server doesn't say. */
@@ -107,18 +107,20 @@ export function projectChatSections(input: {
 
 /**
  * Whether a section offers "Show more", and how many chats it then adds
- * (undefined when the count is unknown). None once the project was read to
- * its end, whatever a stale count says, unless rereading it then failed
- * while the count says chats are missing: Retry reads it from its newest.
+ * (undefined when the count is unknown). A known count decides: it comes
+ * with the rows it's compared to, and reading a project to its end reads
+ * the counts again, so one off for a moment (a chat that moved past a
+ * cursor, or left) settles. Without counts, a project read to its end
+ * offers nothing, unless rereading it failed: Retry.
  */
 export function projectMore(
   section: ProjectChatSection,
   page: ProjectPage | undefined,
   recentTruncated: boolean,
 ): { reveal: number | undefined } | null {
-  if (page?.cursor === null && !(page.failed && (section.hidden ?? 0) > 0)) return null;
   if (section.hidden !== undefined)
     return section.hidden > 0 ? { reveal: Math.min(PROJECT_CHATS_STEP, section.hidden) } : null;
+  if (page?.cursor === null && !page.failed) return null;
   return recentTruncated ? { reveal: undefined } : null;
 }
 
@@ -210,10 +212,11 @@ export function withSavedPages(
 ): ReadonlyMap<string, ProjectPage> {
   const next = new Map(pages);
   let changed = false;
-  for (const [key, { cursor, read }] of saved) {
+  for (const [key, { cursor, read, failed }] of saved) {
     const page = pages.get(key);
-    if (page?.loading || (page?.cursor === cursor && page.read === read)) continue;
-    next.set(key, { cursor, read, loading: false, failed: false });
+    if (page?.loading || (page?.cursor === cursor && page.read === read && page.failed === failed))
+      continue;
+    next.set(key, { cursor, read, loading: false, failed });
     changed = true;
   }
   for (const [key, page] of pages)
@@ -241,14 +244,16 @@ type ReadPosition = { cursor: string | null | undefined; read: number };
 
 /**
  * Show more's next chats of a project, from `start`, handed to `apply` as
- * soon as they're read. A refresh that reread the project meanwhile may end
- * its window at another chat (a new one moved the rest down): then this
- * reads on from where the refresh ended (`latest`), so no chat between the
- * two is skipped. The check and `apply` run together, with no wait between.
+ * soon as they're read: from a cursor, the next step; otherwise (a first
+ * Show more, or Retry once read to the end) the newest `listed` and a step
+ * more, over as many pages as that takes. A refresh that reread the project
+ * meanwhile may end its window at another chat (a new one moved the rest
+ * down): then this reads on from where the refresh ended (`latest`), so no
+ * chat between the two is skipped. The check and `apply` run together.
  *
- * Reaching the end from a cursor asks for a `recheck`: a chat with new
- * activity meanwhile moved above the cursor, out of this read, so the
- * project is read again from its newest, with fresh counts, to show it.
+ * Reaching the end asks for a `recheck`, a refresh with fresh counts: a
+ * chat with new activity may have moved above the cursor, out of this read,
+ * or the count may be behind; the refresh shows the one and settles the other.
  */
 export async function readShowMore(
   list: (options: SessionListPageOptions) => Promise<ProjectRead>,
@@ -265,10 +270,13 @@ export async function readShowMore(
 ): Promise<void> {
   let { cursor, read } = start;
   for (;;) {
-    const page = await list(projectChatsQuery(channelId, listed, cursor));
+    const page = cursor
+      ? await list(projectChatsQuery(channelId, listed, cursor))
+      : await readProjectWindow(list, channelId, listed + PROJECT_CHATS_STEP);
     const now = latest();
     if (cursor !== undefined && now?.cursor !== undefined && now.cursor !== cursor) {
       ({ cursor, read } = now);
+      // The refresh read it to its end just now: nothing to add or recheck.
       if (cursor === null) return apply({ sessions: [], cursor, read, recheck: false });
       continue;
     }
@@ -276,7 +284,7 @@ export async function readShowMore(
       sessions: page.sessions,
       cursor: page.nextCursor,
       read: readAfterShowMore(read, cursor, page.sessions.length),
-      recheck: Boolean(cursor) && page.nextCursor === null,
+      recheck: page.nextCursor === null,
     });
   }
 }
