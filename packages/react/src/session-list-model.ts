@@ -5,6 +5,7 @@
 import {
   deriveAutomaticSessionTitlePreview,
   deriveSessionDisplayTitle,
+  sessionActivity,
   sessionTitleIsPending,
   type ClientModel,
   type ChatSession as Session,
@@ -197,12 +198,11 @@ export function hasActiveEffectiveControl(session: SessionListRow): boolean {
   return (session.effectiveControl?.state ?? "active") === "active";
 }
 
+/** Working or waiting under active control (`sessionActivity`): a paused chat is never running. */
 export function isEffectivelyRunning(session: SessionListRow): boolean {
   // Background commands have their own chat indicator, not agent working status.
-  return (
-    hasActiveEffectiveControl(session) &&
-    (isRunningStatus(session.status) || Boolean(sessionInputWait(session)))
-  );
+  const activity = sessionActivity(session);
+  return hasActiveEffectiveControl(session) && (activity === "working" || activity === "waiting");
 }
 
 /** Most-recent activity timestamp for a session (updatedAt, then createdAt). */
@@ -391,7 +391,8 @@ export const SESSION_STATUS_TONE: Record<SessionDisplayStatus, SessionStatusTone
 
 /**
  * The status dot of a recent-session row: a background command reads as
- * running, and a connection card the agent waits on reads as waiting on you.
+ * running, a connection card the agent waits on reads as waiting on you, and
+ * a paused chat reads as idle, even while a turn is held for Resume.
  */
 export function recentSessionStatus(
   session: Pick<
@@ -402,12 +403,18 @@ export function recentSessionStatus(
     | "archived"
     | "retention"
     | "awaitingConnectionSince"
-  >,
+  > &
+    Partial<Pick<SessionListRow, "effectiveControl">>,
 ): { tone: SessionStatusTone; pulse: boolean } {
   const hasBackgroundCommand = session.backgroundCommandActivity !== undefined;
+  const paused = sessionActivity(session) === "paused";
   return {
-    tone: hasBackgroundCommand ? "running" : SESSION_STATUS_TONE[sessionDisplayStatus(session)],
-    pulse: hasBackgroundCommand || session.status === "running",
+    tone: hasBackgroundCommand
+      ? "running"
+      : paused && sessionDisplayStatus(session) !== "archived"
+        ? "idle"
+        : SESSION_STATUS_TONE[sessionDisplayStatus(session)],
+    pulse: hasBackgroundCommand || (!paused && session.status === "running"),
   };
 }
 

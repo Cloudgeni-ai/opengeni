@@ -7789,24 +7789,25 @@ function registerWorkspaceOrchestrationTools(
       "session_pause",
       {
         description:
-          "Pause the selected session workstream, including descendants. From an agent, pausing an ancestor also stops this caller; it cannot then issue its own Resume. Do not use ancestor Pause merely to prevent concurrent edits. Waiting prompts stay saved and inert until Resume.",
+          "Pause the selected session workstream, including descendants. From an agent, pausing an ancestor also stops this caller; it cannot then issue its own Resume. Do not use ancestor Pause merely to prevent concurrent edits. Waiting prompts stay saved and inert until Resume. To abandon or replace a sub-chat instead, set stop: its work is cancelled and its goal paused, and nothing waits for Resume.",
         inputSchema: {
           sessionId: z4.string().uuid(),
           idempotencyKey: z4.guid(),
           reason: z4.string().min(1).max(500).optional(),
+          stop: z4.boolean().optional(),
           workspaceId: workspaceIdToolInput(),
         },
       },
-      inThisWorkspaceOr("session_pause", async ({ sessionId, idempotencyKey, reason }) => {
+      inThisWorkspaceOr("session_pause", async ({ sessionId, idempotencyKey, reason, stop }) => {
         if (callerSessionId !== null) {
           const controlled = await controlAgentSessionWorkstream(
             deps,
             exactAgentCommandContext(grant, callerSessionId, "first_party_mcp"),
             {
               targetSessionId: sessionId,
-              action: "pause",
+              action: stop ? "stop" : "pause",
               idempotencyKey,
-              reason: reason ?? "agent_mcp_pause",
+              reason: reason ?? (stop ? "agent_mcp_stop" : "agent_mcp_pause"),
             },
           );
           const effectiveControl = projectEffectiveControlForRelatedAccess(
@@ -7823,6 +7824,7 @@ function registerWorkspaceOrchestrationTools(
               timestamp: controlled.receipt.createdAt.toISOString(),
               outcome: controlled.outcome,
               interruptionCount: controlled.interruptionCount,
+              ...(stop ? { stopped: { cancelledTurnCount: controlled.cancelledTurnCount } } : {}),
             }),
           );
         }
@@ -7836,7 +7838,7 @@ function registerWorkspaceOrchestrationTools(
             authorizationSurface: "first_party_mcp",
           },
           {
-            action: "pause",
+            action: stop ? "stop" : "pause",
             clientEventId: idempotencyKey,
             ...(reason ? { reason } : {}),
           },
@@ -7850,6 +7852,9 @@ function registerWorkspaceOrchestrationTools(
             timestamp: controlled.response.receipt.createdAt,
             outcome: controlled.outcome,
             interruptionCount: controlled.response.interruptionCount,
+            ...(stop
+              ? { stopped: { cancelledTurnCount: controlled.response.cancelledTurnCount } }
+              : {}),
           }),
         );
       }),

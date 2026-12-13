@@ -32059,6 +32059,14 @@
         "$.workspaceId": "string!"
       }
     },
+    "SessionActivity": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"cancelled\\\"\",\"\\\"failed\\\"\",\"\\\"idle\\\"\",\"\\\"paused\\\"\",\"\\\"waiting\\\"\",\"\\\"working\\\"\"]"
+      }
+    },
     "SessionAdminAccess": {
       "io": [
         "output"
@@ -32755,6 +32763,7 @@
         "$.accountId": "string!",
         "$.activeTurnId": "string! null",
         "$.activelyWorking": "boolean!",
+        "$.activity": "ref(SessionActivity)?",
         "$.admissionBlock": "ref(SessionAdmissionBlock)? null",
         "$.agentId": "string? null",
         "$.archiveVersion": "integer!",
@@ -42163,6 +42172,9 @@
       "SESSION_REALTIME_MODELS": "value",
       "SESSION_SCOPE_HEADER": "value",
       "SESSION_SEQUENCE_HEADER": "value",
+      "sessionActivity": "value",
+      "SessionActivity": "type",
+      "SessionActivityInput": "type",
       "SessionAdminAccess": "type",
       "SessionAdmissionBlock": "type",
       "SessionApprovalRequest": "type",
@@ -44037,6 +44049,9 @@
       "SessionImportedArchive": "type"
     },
     "@opengeni/sdk/session-list-entries": {
+      "sessionActivity": "value",
+      "SessionActivity": "type",
+      "SessionActivityInput": "type",
       "sessionListEntry": "value"
     },
     "@opengeni/sdk/session-proxy": {

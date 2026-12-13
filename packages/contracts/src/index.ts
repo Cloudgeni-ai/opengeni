@@ -44,6 +44,8 @@ import { SessionAvatar, SessionDescription } from "./bots";
 import { secretValue } from "./secret-value";
 export * from "./session-target";
 export * from "./session-links";
+export { SESSION_ACTIVITIES, sessionActivity, type SessionActivityInput } from "./session-activity";
+import { SESSION_ACTIVITIES } from "./session-activity";
 export * from "./github-built-in-tools";
 import { SessionWaitingOn } from "./session-links";
 export * from "./turn-serving-policy";
@@ -18790,6 +18792,10 @@ export const SessionListLatestTurn = /* @__PURE__ */ defineSkillContractSchema((
 export type SessionListLatestTurn = z.infer<typeof SessionListLatestTurn>;
 
 /** Compact list-only records; full Session and SessionSummary contracts are unchanged. */
+/** What a chat is doing; see `sessionActivity()` in ./session-activity.ts. */
+export const SessionActivity = /* @__PURE__ */ defineSchema(() => z.enum(SESSION_ACTIVITIES));
+export type SessionActivity = z.infer<typeof SessionActivity>;
+
 export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
   Session.pick({
     id: true,
@@ -18860,6 +18866,13 @@ export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
      * rows the SDK projects from full sessions; read turns for those.
      */
     latestTurn: SessionListLatestTurn.nullable().optional(),
+    /**
+     * What the chat is doing, from `sessionActivity()` over this row's
+     * status, effectiveControl and inputWait: a paused chat reads `paused`
+     * even while a turn is held for Resume. Absent from older servers; a
+     * client that patches those fields live derives it again.
+     */
+    activity: SessionActivity.optional(),
   }),
 );
 export type SessionListEntry = z.infer<typeof SessionListEntry>;

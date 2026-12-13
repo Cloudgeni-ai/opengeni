@@ -9,7 +9,7 @@ import { awaitingPersonSince, awaitsPerson } from "./needs-you";
 import { failureHandledByAgent, needsFailureReview } from "./session-failure";
 import { sessionInputWait } from "./session-rail";
 import { sessionSiteOrigin, type SessionSiteOrigin } from "./session-site-origin";
-import type { SessionListTotals, SiteConversationGroup } from "@opengeni/sdk";
+import { sessionActivity, type SessionListTotals, type SiteConversationGroup } from "@opengeni/sdk";
 import type { RailSession as Session } from "./session-list-entry";
 
 // The flat list rules are shared with native renderers through the pure
@@ -197,15 +197,8 @@ function ownRailStatusCounts(
  */
 function hasPausedWork(session: Session): boolean {
   return (
-    !hasActiveEffectiveControl(session) &&
-    session.status !== "requires_action" &&
-    session.status !== "cancelled" &&
-    session.status !== "failed" &&
-    (Boolean(session.activeTurnId) ||
-      session.status === "running" ||
-      session.status === "recovering" ||
-      session.status === "queued" ||
-      session.status === "waiting_capacity")
+    sessionActivity(session) === "paused" &&
+    (Boolean(session.activeTurnId) || session.status !== "idle")
   );
 }
 

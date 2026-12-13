@@ -1,7 +1,8 @@
-import type {
-  ChatLineageNode as LineageNode,
-  SessionGoal,
-  ChatSession as SessionSummary,
+import {
+  sessionActivity,
+  type ChatLineageNode as LineageNode,
+  type SessionGoal,
+  type ChatSession as SessionSummary,
 } from "@opengeni/sdk";
 import { type OpenGeniText } from "./messages/runtime";
 import { sessionAdmissionBlocked } from "./session-status-model";
@@ -65,10 +66,9 @@ export function sessionAgentsSignal(
   agents: readonly Pick<LineageNode, "session">[],
 ): SessionAgentsSignal | undefined {
   if (agents.length === 0) return undefined;
-  const running = agents.filter(
-    (node) => node.session.status === "running" && node.session.effectiveControl.state === "active",
-  ).length;
-  const paused = agents.filter((node) => node.session.effectiveControl.state === "paused").length;
+  const activities = agents.map((node) => sessionActivity(node.session));
+  const running = activities.filter((activity) => activity === "working").length;
+  const paused = activities.filter((activity) => activity === "paused").length;
   return {
     count: agents.length,
     detail:

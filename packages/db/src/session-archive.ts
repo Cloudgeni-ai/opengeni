@@ -1,6 +1,8 @@
 import {
   SESSION_ARCHIVE_STOP_REASON,
+  sessionActivity,
   type SessionEvent,
+  type SessionStatus,
   type SessionEventType,
 } from "@opengeni/contracts";
 import { and, asc, eq, gt, inArray, isNull, notInArray, sql, type SQL } from "drizzle-orm";
@@ -14,7 +16,7 @@ import {
 import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "./lossless-json";
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import * as schema from "./schema";
-import { lockSessionEventWriteRows } from "./session-control";
+import { evaluateSessionControls, lockSessionEventWriteRows } from "./session-control";
 
 /**
  * Idle-session archive (see docs/session-storage-lifecycle.md).
@@ -1050,12 +1052,15 @@ async function lockSessionTree(
  * working on an active goal, or messaged directly by a person recently.
  * A failed sub-chat is not working on its goal: an active goal there reads as
  * paused until a message revives the chat (projectGoalStoppedBySessionFailure).
+ * A paused sub-chat (its `sessionActivity` is `paused`) is held, not in use,
+ * even with a turn parked for Resume: only a person's recent message counts.
  */
 async function readActiveSubChats(
   tx: Database,
   scope: { workspaceId: string; sessionIds: string[]; now: Date },
 ): Promise<Extract<SessionArchiveBlocker, { kind: "active_sub_chat" }>[]> {
   if (scope.sessionIds.length === 0) return [];
+  const controls = await evaluateSessionControls(tx, scope.workspaceId, scope.sessionIds);
   const ids = sql.join(
     scope.sessionIds.map((id) => sql`${id}::uuid`),
     sql`, `,
@@ -1066,10 +1071,20 @@ async function readActiveSubChats(
   const rows = await rawRows<{
     session_id: string;
     title: string | null;
+    status: SessionStatus;
+    input_wait_until: Date | string | null;
+    messaged: boolean;
     reason: SessionArchiveActiveReason | null;
   }>(
     tx,
-    sql`select s.id as session_id, s.title,
+    sql`select s.id as session_id, s.title, s.status, s.input_wait_until,
+        -- A prompt a person sent directly (the same predicate as
+        -- sessionTurnHumanPromptSql): not an agent, schedule or automation.
+        exists (select 1 from session_turns t
+          where t.workspace_id = s.workspace_id and t.session_id = s.id
+            and t.initiator_kind = 'subject' and t.source in ('user', 'api')
+            and t.surface is distinct from 'agent'
+            and t.created_at >= ${messagedSince.toISOString()}::timestamptz) as messaged,
         case
           when s.status not in ('idle', 'failed', 'cancelled') or s.active_turn_id is not null
             or exists (select 1 from session_turns t
@@ -1087,27 +1102,29 @@ async function readActiveSubChats(
               where g.workspace_id = s.workspace_id and g.session_id = s.id and g.status = 'active')
             and s.status <> 'failed'
             then 'goal'
-          -- A prompt a person sent directly (the same predicate as
-          -- sessionTurnHumanPromptSql): not an agent, schedule or automation.
-          when exists (select 1 from session_turns t
-              where t.workspace_id = s.workspace_id and t.session_id = s.id
-                and t.initiator_kind = 'subject' and t.source in ('user', 'api')
-                and t.surface is distinct from 'agent'
-                and t.created_at >= ${messagedSince.toISOString()}::timestamptz)
-            then 'messaged'
         end as reason
       from sessions s
       where s.workspace_id = ${scope.workspaceId}::uuid and s.id in (${ids})
       order by s.created_at, s.id`,
   );
-  return rows
-    .filter((row) => row.reason !== null)
-    .map((row) => ({
-      kind: "active_sub_chat" as const,
-      sessionId: row.session_id,
-      title: row.title,
-      reason: row.reason!,
-    }));
+  return rows.flatMap((row) => {
+    const activity = sessionActivity({
+      status: row.status,
+      effectiveControl: controls.get(row.session_id) ?? null,
+      inputWait: row.input_wait_until,
+    });
+    const messaged = row.messaged ? ("messaged" as const) : null;
+    // A question or approval reads as waiting, as everywhere else.
+    const reason: SessionArchiveActiveReason | null =
+      activity === "paused"
+        ? messaged
+        : activity === "waiting" && row.status === "requires_action"
+          ? "waiting"
+          : (row.reason ?? messaged);
+    return reason === null
+      ? []
+      : [{ kind: "active_sub_chat" as const, sessionId: row.session_id, title: row.title, reason }];
+  });
 }
 
 /**
