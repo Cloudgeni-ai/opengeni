@@ -775,6 +775,14 @@ describe("workspace integration routes", () => {
       clientId: ADMIN_CLIENT,
     });
     expect(sameName.status).toBe(409);
+    // No identity takes the label of Can use's default choice.
+    const reserved = await call("POST", "/cloud-identities/azure", {
+      name: "Workspace  default",
+      tenantId,
+      clientId: ADMIN_CLIENT,
+    });
+    expect(reserved.status).toBe(400);
+    expect(await reserved.text()).toContain("is taken by the default choice");
     expect(await sameName.text()).toContain("Another Azure identity is already called azure admin");
 
     // The legacy save still changes the default only.

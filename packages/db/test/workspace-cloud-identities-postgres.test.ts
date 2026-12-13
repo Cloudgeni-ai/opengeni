@@ -167,7 +167,9 @@ describe("workspace cloud identities under concurrent writes", () => {
     await expect(azure(" azure ")).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
     await expect(azure(null)).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
     const admin = await azure("Azure admin");
-    await expect(azure("AZURE ADMIN")).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
+    for (const same of ["AZURE ADMIN", "Azure  admin", " azure\tadmin "]) {
+      await expect(azure(same)).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
+    }
     await expect(
       updateWorkspaceCloudIdentity(app.db, {
         ...scope,

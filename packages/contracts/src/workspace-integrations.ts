@@ -599,6 +599,17 @@ export type WorkspaceCloudIdentityGcp = z.infer<typeof WorkspaceCloudIdentityGcp
 /** Longest cloud identity name, in characters. */
 export const WORKSPACE_CLOUD_IDENTITY_NAME_MAX = 80;
 
+/**
+ * The label an agent's Can use gives "use the workspace's default": no
+ * identity may be called that, so a pinned identity never looks like it.
+ */
+export const WORKSPACE_CLOUD_IDENTITY_DEFAULT_LABEL = "Workspace default";
+
+/** A name as it is compared: without case, outer spaces or repeated spaces. */
+export function cloudIdentityNameKey(name: string): string {
+  return name.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 /** A cloud identity's name, like "Azure read-only". */
 export const WorkspaceCloudIdentityName = /* @__PURE__ */ defineSchema(() =>
   primitives.string
@@ -606,7 +617,14 @@ export const WorkspaceCloudIdentityName = /* @__PURE__ */ defineSchema(() =>
     .min(1, { message: "Name the identity" })
     .max(WORKSPACE_CLOUD_IDENTITY_NAME_MAX, {
       message: `Use at most ${WORKSPACE_CLOUD_IDENTITY_NAME_MAX} characters`,
-    }),
+    })
+    .refine(
+      (name) =>
+        cloudIdentityNameKey(name) !== cloudIdentityNameKey(WORKSPACE_CLOUD_IDENTITY_DEFAULT_LABEL),
+      {
+        message: `"${WORKSPACE_CLOUD_IDENTITY_DEFAULT_LABEL}" is taken by the default choice. Use another name.`,
+      },
+    ),
 );
 
 /**

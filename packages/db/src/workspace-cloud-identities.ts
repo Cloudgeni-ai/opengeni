@@ -1,3 +1,4 @@
+import { cloudIdentityNameKey } from "@opengeni/contracts";
 import { and, asc, desc, eq, ne, sql, type AnyColumn } from "drizzle-orm";
 import { type Database, withRlsContext } from "./database";
 import { workspaceCloudIdentities } from "./schema";
@@ -47,7 +48,7 @@ export class WorkspaceCloudIdentityNameTakenError extends Error {
 /**
  * Throws `WorkspaceCloudIdentityNameTakenError` when one of `others` (the
  * cloud's other identities, read under its write lock) shows as the same
- * name as `name`, ignoring case and surrounding spaces.
+ * name as `name`, ignoring case and outer or repeated spaces.
  */
 export function requireCloudIdentityNameFree(
   cloud: keyof typeof WORKSPACE_CLOUD_NAMES,
@@ -56,7 +57,8 @@ export function requireCloudIdentityNameFree(
 ): void {
   const shown = (value: string | null | undefined) => value?.trim() || WORKSPACE_CLOUD_NAMES[cloud];
   const wanted = shown(name);
-  if (others.some((other) => shown(other.name).toLowerCase() === wanted.toLowerCase())) {
+  const key = cloudIdentityNameKey(wanted);
+  if (others.some((other) => cloudIdentityNameKey(shown(other.name)) === key)) {
     throw new WorkspaceCloudIdentityNameTakenError(wanted);
   }
 }
