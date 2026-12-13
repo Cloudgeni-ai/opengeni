@@ -20,7 +20,7 @@ import {
   countDiffRows,
   diffContentKey,
   diffLines,
-  diffRowWords,
+  drawnRowWords,
   diffStats,
   pageDiffRows,
   shareDiffRowPage,
@@ -83,14 +83,28 @@ test("word highlights can wait until a row is drawn, and content keys tell texts
   const eager = buildDiffRows(lines, 2);
   const lazy = buildDiffRows(lines, 2, { words: false });
   expect(lazy.every((row) => row.type !== "line" || row.words === undefined)).toBe(true);
-  expect(lazy.map(diffRowWords)).toEqual(
+  expect(drawnRowWords(lazy).map((row) => (row.type === "line" ? row.words : undefined))).toEqual(
     eager.map((row) => (row.type === "line" ? row.words : undefined)),
   );
   const long = "word ".repeat(500);
   const wide = buildDiffRows(diffLines(long, `${long}more`), 2, { words: false });
-  expect(wide.map(diffRowWords).every((words) => words === undefined)).toBe(true);
+  expect(drawnRowWords(wide).every((row) => row.type !== "line" || !row.words)).toBe(true);
   expect(diffContentKey("", "a\nb")).not.toBe(diffContentKey("", "c\nd"));
   expect(diffContentKey("x", "y")).toBe(diffContentKey("x", "y"));
+});
+
+test("drawnRowWords bounds word matching across a page and skips lines that split too finely", () => {
+  // 400 rows of 800 one-digit columns, every value changed.
+  const row = (value: number) => Array.from({ length: 800 }, () => String(value)).join(",");
+  const before = Array.from({ length: 400 }, () => row(1)).join("\n");
+  const after = Array.from({ length: 400 }, () => row(2)).join("\n");
+  const rows = buildDiffRows(diffLines(before, after), 2, { words: false });
+  const start = performance.now();
+  const drawn = drawnRowWords(rows.slice(0, 400));
+  expect(performance.now() - start).toBeLessThan(2_000);
+  // Every row is still drawn, as whole lines: 800 changed cells is too many highlights.
+  expect(drawn).toHaveLength(400);
+  expect(drawn.every((each) => each.type !== "line" || !each.words)).toBe(true);
 });
 
 test("countDiffRows matches buildDiffRows, and shareDiffRowPage splits one page in order", () => {

@@ -26,9 +26,9 @@ import {
   DIFF_ROW_PAGE,
   buildDiffRows,
   diffLines,
-  diffRowWords,
   diffStats,
   diffWords,
+  drawnRowWords,
   pageDiffRows,
   type DiffLine,
   type DiffLineKind,
@@ -706,10 +706,7 @@ export function DiffView({
   const [limit, setLimit] = useState(initialRows);
   const page = useMemo(() => {
     const paged = pageDiffRows(rows, opened, limit);
-    const drawn = paged.rows.map((row) =>
-      row.type === "line" && row.pair ? { ...row, words: diffRowWords(row) } : row,
-    );
-    return { rows: drawn, hidden: paged.hidden };
+    return { rows: drawnRowWords(paged.rows), hidden: paged.hidden };
   }, [opened, limit, rows]);
   const proseHidden = Math.max(0, lines.length - limit);
   const hidden = variant === "prose" ? proseHidden : page.hidden;

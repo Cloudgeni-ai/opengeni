@@ -115,8 +115,13 @@ export function diffLines(before: string, after: string): DiffLine[] {
 }
 
 /** Word diff of two lines. Whitespace stays attached so the text reads naturally. */
+const WORD_TOKEN = /\s+|[\p{L}\p{N}_'-]+|[^\s\p{L}\p{N}_'-]/gu;
+
+function tokens(text: string): string[] {
+  return text.match(WORD_TOKEN) ?? [];
+}
+
 export function diffWords(before: string, after: string): DiffSegment[] {
-  const tokens = (text: string) => text.match(/\s+|[\p{L}\p{N}_'-]+|[^\s\p{L}\p{N}_'-]/gu) ?? [];
   const merged: DiffSegment[] = [];
   for (const step of diffSequence(tokens(before), tokens(after))) {
     const last = merged.at(-1);
@@ -172,20 +177,40 @@ export type DiffRow =
 
 /** Paired lines longer than this together show whole, without word highlights. */
 const WORD_DIFF_MAX_CHARS = 4_000;
+/** Word-alignment work (token pairs compared) one page of drawn rows may do. */
+const PAGE_WORD_CELLS = 4_000_000;
+/** A line that would split into more highlights than this shows whole. */
+const ROW_WORD_SEGMENTS = 120;
 
 /**
- * A changed row's word highlights, worked out when the row is drawn: its own
- * words, the ones that differ from its pair marked. None for a line without
- * a pair or a pair too long to compare word by word.
+ * Word highlights for the rows a view draws. Each changed pair is compared
+ * once, within a budget per page of rows; a pair past it, too long, or that
+ * would split into too many highlights shows as whole lines.
  */
-export function diffRowWords(row: DiffRow): DiffSegment[] | undefined {
-  if (row.type !== "line") return undefined;
-  if (row.words) return row.words;
-  const pair = row.pair;
-  if (!pair || row.line.text.length + pair.text.length > WORD_DIFF_MAX_CHARS) return undefined;
-  return row.line.kind === "removed"
-    ? diffWords(row.line.text, pair.text).filter((segment) => segment.kind !== "added")
-    : diffWords(pair.text, row.line.text).filter((segment) => segment.kind !== "removed");
+export function drawnRowWords(rows: readonly PagedDiffRow[]): PagedDiffRow[] {
+  let cells = PAGE_WORD_CELLS * Math.max(1, Math.ceil(rows.length / DIFF_ROW_PAGE));
+  const compared = new Map<DiffLine, DiffSegment[] | null>();
+  return rows.map((row) => {
+    if (row.type !== "line" || row.words || !row.pair) return row;
+    const removed = row.line.kind === "removed" ? row.line : row.pair;
+    const added = row.line.kind === "removed" ? row.pair : row.line;
+    let words = compared.get(removed);
+    if (words === undefined) {
+      words = null;
+      if (removed.text.length + added.text.length <= WORD_DIFF_MAX_CHARS) {
+        const cost = (tokens(removed.text).length + 1) * (tokens(added.text).length + 1);
+        if (cost <= cells) {
+          cells -= cost;
+          words = diffWords(removed.text, added.text);
+        }
+      }
+      compared.set(removed, words);
+    }
+    if (!words) return row;
+    const hide = row.line.kind === "removed" ? "added" : "removed";
+    const own = words.filter((segment) => segment.kind !== hide);
+    return own.length > ROW_WORD_SEGMENTS ? row : { ...row, words: own };
+  });
 }
 
 /**
@@ -288,7 +313,7 @@ export function shareDiffRowPage(rowCounts: readonly number[], page = DIFF_ROW_P
  * Pairs removed and added lines one to one for word highlights, and hides
  * long runs of unchanged lines, keeping `context` lines around each change.
  * With `words: false` the pairs are kept but their highlights are left to
- * `diffRowWords`, so a long diff only compares the rows it draws.
+ * `drawnRowWords`, so a long diff only compares the rows it draws.
  */
 export function buildDiffRows(
   lines: readonly DiffLine[],
