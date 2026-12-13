@@ -18686,6 +18686,12 @@ export const SessionListTotals = /* @__PURE__ */ defineSkillContractSchema(() =>
          * chats. Absent from older servers.
          */
         chats: z.number().int().nonnegative().optional(),
+        /**
+         * Only with `scheduledRuns: "group"`: the rows its page lists when it
+         * folds runs, which is `chats` with each automation's runs counted
+         * once. Absent otherwise, and from older servers.
+         */
+        foldedChats: z.number().int().nonnegative().optional(),
         attention: primitives.nonnegativeInteger,
         attentionSince: z.string().datetime().nullable(),
         failed: primitives.nonnegativeInteger,

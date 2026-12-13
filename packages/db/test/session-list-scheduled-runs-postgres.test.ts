@@ -732,4 +732,81 @@ describe("session list folds automation runs into rows (real PostgreSQL + FORCE 
       truncated: true,
     });
   });
+
+  test("folded project counts count each automation's runs once; chats still counts each run", async () => {
+    if (!available) return;
+    const { workspace, owner } = await ownerWorkspace();
+    const viewer = `user:runs-count-viewer-${crypto.randomUUID()}`;
+    await grantWorkspaceAccess(db, {
+      ...workspace,
+      subjectId: viewer,
+      permissions: ["sessions:read"],
+    });
+    const taskA = crypto.randomUUID();
+    const taskB = crypto.randomUUID();
+    const taskPrivate = crypto.randomUUID();
+    await session(workspace, "planning one");
+    for (let index = 0; index < 3; index += 1) {
+      await session(workspace, `run a${index}`, { taskId: taskA });
+      await session(workspace, `run b${index}`, { taskId: taskB });
+    }
+    // A chat that merely names an automation is an ordinary chat.
+    await session(workspace, "forged run", { forgedTaskId: taskA });
+    // Only the owner sees this automation's run.
+    await session(workspace, "private run", { taskId: taskPrivate, privateOwner: owner });
+    const pinnedRun = await session(workspace, "pinned run of b", { taskId: taskB });
+    const archivedRun = await session(workspace, "archived run of a", { taskId: taskA });
+    await session(workspace, "planning two");
+    await setSessionPin(db, {
+      workspaceId: workspace.workspaceId,
+      subjectId: viewer,
+      sessionId: pinnedRun.id,
+      pinned: true,
+    });
+    await requestSessionArchive(db, {
+      accountId: workspace.accountId,
+      workspaceId: workspace.workspaceId,
+      sessionId: archivedRun.id,
+      subjectId: owner,
+    });
+
+    for (const subjectId of [viewer, owner])
+      for (const fold of [true, false]) {
+        const options = {
+          subjectId,
+          parentSessionId: null,
+          includePinned: false,
+          materializeSnapshot: true,
+          channelId: null,
+          ...(fold ? { scheduledRuns: "group" as const } : {}),
+        } satisfies ListSessionsForSubjectOptions;
+        const totals = await listSessionEntriesForSubject(db, workspace.workspaceId, {
+          ...options,
+          includeTotals: true,
+          limit: 1,
+        });
+        const counted = totals.totals?.groups.find((group) => group.channelId === null);
+        // The count for the page's rows is exactly the rows Default's own
+        // page lists, read to its end: folded with the fold, as before without.
+        const rows = (await pages(workspace, { ...options, limit: 2 })).flat();
+        expect(fold ? counted?.foldedChats : counted?.chats).toBe(rows.length);
+        // Only a folded read carries the folded count.
+        if (!fold) expect(counted).not.toHaveProperty("foldedChats");
+      }
+    const folded = await listSessionEntriesForSubject(db, workspace.workspaceId, {
+      subjectId: viewer,
+      parentSessionId: null,
+      includePinned: false,
+      materializeSnapshot: true,
+      includeTotals: true,
+      scheduledRuns: "group",
+      limit: 1,
+    });
+    const defaultGroup = folded.totals?.groups.find((group) => group.channelId === null);
+    // Two plain chats, the forged one, and one row each for A and B.
+    expect(defaultGroup?.foldedChats).toBe(5);
+    // chats keeps its meaning for existing callers: each run on its own
+    // (3 of A, 3 unpinned of B) besides the three ordinary chats.
+    expect(defaultGroup?.chats).toBe(9);
+  });
 });

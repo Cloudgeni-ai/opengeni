@@ -4,6 +4,7 @@ import {
   PROJECT_PREVIEW,
   PROJECT_CHATS_STEP,
   expandedProjects,
+  newestPageFacts,
   pagesToSave,
   withEndRereadFailed,
   projectChatCounts,
@@ -165,16 +166,18 @@ test("a row just added never shows a count below the rows", () => {
   expect(sections[0]!.count).toBe(2);
 });
 
-test("a project's reads stay inside that project's top-level, unpinned chats", () => {
+test("a project's reads stay inside that project's top-level, unpinned chats, runs folded", () => {
   expect(projectChatsQuery("research", 1, undefined)).toEqual({
     channelId: "research",
     parentSessionId: null,
+    scheduledRuns: "group",
     includePinned: false,
     limit: 1 + PROJECT_CHATS_STEP,
   });
   expect(projectChatsQuery(null, 40, "next")).toEqual({
     channelId: null,
     parentSessionId: null,
+    scheduledRuns: "group",
     includePinned: false,
     cursor: "next",
     limit: PROJECT_CHATS_STEP,
@@ -205,6 +208,7 @@ test("a refresh rereads every chat a long project shows, past one 500-row page",
     expect(read).toMatchObject({
       channelId: "research",
       parentSessionId: null,
+      scheduledRuns: "group",
       includePinned: false,
     });
   // A short project ends with no cursor; nothing shown still reads one.
@@ -248,6 +252,71 @@ test("chats read from a project join the lists once, newest row kept, pins left 
     ["b", "b"],
   ]);
   expect(withProjectChats(lists, [])).toBe(lists);
+});
+
+test("an automation stays one row: the newer run read for it replaces the older", () => {
+  const run = (id: string, task: string, updatedAt: string, patch: Partial<Session> = {}) =>
+    row(id, {
+      channelId: "research",
+      updatedAt,
+      createdBy: { kind: "service", subjectId: "scheduler" },
+      createdByContext: { scheduledTaskId: task },
+      metadata: { scheduledTaskId: task },
+      scheduledRuns: { count: 3 },
+      ...patch,
+    } as Partial<Session>);
+  const lists = {
+    pinned: [],
+    sessions: [
+      run("old-run", "nightly", "2026-12-09T00:00:00.000Z"),
+      row("chat", { channelId: "research" }),
+      run("other-project", "nightly", "2026-12-08T00:00:00.000Z", { channelId: "ui" }),
+    ],
+  };
+  const next = withProjectChats(lists, [
+    // A run started between the reads is the automation's row now.
+    run("new-run", "nightly", "2026-12-10T00:00:00.000Z", { scheduledRuns: { count: 4 } }),
+    // Naming an automation in metadata alone doesn't make a chat its run.
+    row("forged", {
+      channelId: "research",
+      metadata: { scheduledTaskId: "nightly" },
+      scheduledRuns: { count: 2 },
+    } as Partial<Session>),
+  ]);
+  expect(next.sessions.map((session) => session.id)).toEqual([
+    "new-run",
+    "chat",
+    "other-project",
+    "forged",
+  ]);
+});
+
+test("a project's read of an automation keeps the workspace-wide run count", () => {
+  // One run in Research, one elsewhere: the newest page counts both, the
+  // project's own read of the same row only Research's.
+  const run = (count: number, updatedAt = "2026-12-10T00:00:00.000Z") =>
+    row("run-a", {
+      channelId: "research",
+      updatedAt,
+      createdBy: { kind: "service", subjectId: "scheduler" },
+      createdByContext: { scheduledTaskId: "nightly" },
+      metadata: { scheduledTaskId: "nightly" },
+      scheduledRuns: { count },
+    } as Partial<Session>);
+  const lists = { pinned: [], sessions: [run(2)] };
+  // Same time, then a newer copy from the project: the newer copy is kept,
+  // with the newest page's count, so the label and Show all runs stay.
+  for (const updatedAt of ["2026-12-10T00:00:00.000Z", "2026-12-11T00:00:00.000Z"]) {
+    const next = withProjectChats(lists, [run(1, updatedAt)]);
+    expect(next.sessions.map((session) => [session.updatedAt, session.scheduledRuns])).toEqual([
+      [updatedAt, { count: 2 }],
+    ]);
+  }
+  // At the server's cap, the newest page's "100+" isn't lost to a project's
+  // exact 100.
+  const capped = { ...run(100), scheduledRuns: { count: 100, truncated: true } } as Session;
+  const next = withProjectChats({ pinned: [], sessions: [capped] }, [run(100)]);
+  expect(next.sessions[0]?.scheduledRuns).toEqual({ count: 100, truncated: true });
 });
 
 test("a chat in an unknown project belongs to Default, as the sections group it", () => {
@@ -662,4 +731,44 @@ test("Retry from the end of a project past 500 chats reads all it shows and a st
   // Two pages, so the saved count covers every chat on screen.
   expect(limits).toEqual([500, 50]);
   expect([count, read]).toEqual([526, 526]);
+});
+
+test("a folded newest page counts by the folded count, and never says it holds every chat", () => {
+  const folded = row("head", {
+    channelId: "research",
+    createdBy: { kind: "service", subjectId: "scheduler" },
+    createdByContext: { scheduledTaskId: "nightly" },
+    metadata: { scheduledTaskId: "nightly" },
+    scheduledRuns: { count: 3 },
+  } as Partial<Session>);
+  const counted = totals(group("research", 2));
+  // The folded count, as the page folds: used, not chats.
+  expect(
+    newestPageFacts({
+      sessions: [folded],
+      nextCursor: null,
+      scheduledRuns: "group",
+      totals: totals({ ...group("research", 5), foldedChats: 2 }),
+    }).counts?.get("research"),
+  ).toBe(2);
+  // A server without the folded count while the page folds: unknown, and its
+  // folded row may stand for runs in another project, so the page isn't whole.
+  expect(
+    newestPageFacts({
+      sessions: [folded],
+      nextCursor: null,
+      scheduledRuns: "group",
+      totals: counted,
+    }),
+  ).toEqual({ counts: null, complete: false });
+  // A page that doesn't fold counts each run, as its rows are.
+  expect(
+    newestPageFacts({ sessions: [row("a")], nextCursor: null, totals: counted }).counts?.get(
+      "research",
+    ),
+  ).toBe(2);
+  // Without folded rows a page with no next cursor is still every chat.
+  expect(
+    newestPageFacts({ sessions: [row("a")], nextCursor: null, scheduledRuns: "group" }),
+  ).toEqual({ counts: null, complete: true });
 });
