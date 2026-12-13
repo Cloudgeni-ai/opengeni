@@ -12,7 +12,8 @@ import type { SessionStatus } from "./session-topology-primitives";
  * - `idle`, `failed`, `cancelled`: nothing is happening.
  *
  * A paused chat that asks a person something still reads `waiting`: the
- * question is open until someone answers it.
+ * question is open until someone answers it. A prompt held by an access
+ * block (`admissionBlock`) waits on a person too, unless the chat is paused.
  */
 export const SESSION_ACTIVITIES = [
   "working",
@@ -29,6 +30,7 @@ export type SessionActivityInput = {
   /** Omitted or null by older servers: read as active. */
   effectiveControl?: { state: "active" | "paused" } | null | undefined;
   inputWait?: unknown;
+  admissionBlock?: unknown;
 };
 
 export function sessionActivity(session: SessionActivityInput): SessionActivity {
@@ -37,7 +39,10 @@ export function sessionActivity(session: SessionActivityInput): SessionActivity 
     case "failed":
       return session.status;
     case "requires_action":
-      return "waiting";
+      if (!session.admissionBlock || session.effectiveControl?.state !== "paused") {
+        return "waiting";
+      }
+      break;
   }
   if (session.effectiveControl?.state === "paused") return "paused";
   if (session.status !== "idle") return "working";

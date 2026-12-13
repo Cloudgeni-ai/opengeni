@@ -1007,6 +1007,28 @@ describe("archiving with a paused sub-chat", () => {
     ]);
   });
 
+  test("a sub-chat whose prompt an access block holds asks as blocked, not waiting", async () => {
+    const { grant, session: parent } = await fixture();
+    const { session: child } = await fixture(parent.id, grant);
+    await send(grant, child.id, "use my personal key", "agent");
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set status = 'requires_action', admission_block = ${tx.json({
+        reason: "personal_resource_grant_required",
+        sqlState: null,
+        retryPolicy: "explicit_recheck",
+        blockedAt: new Date().toISOString(),
+        attemptId: crypto.randomUUID(),
+        fence: { lastSequence: 1, controlVersion: 1 },
+        previousStatus: "queued",
+      })} where id = ${child.id}`;
+    });
+    const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
+    expect((error as SessionArchiveBlockedError).blockers).toEqual([
+      expect.objectContaining({ sessionId: child.id, reason: "blocked" }),
+    ]);
+  });
+
   test("a paused sub-chat holding nothing still asks if a person messaged it", async () => {
     const { grant, session: parent } = await fixture();
     const caller = await runningAgent(grant, parent.id);

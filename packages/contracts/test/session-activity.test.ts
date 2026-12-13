@@ -39,6 +39,24 @@ describe("sessionActivity", () => {
     expect(sessionActivity({ status: "cancelled", effectiveControl: active })).toBe("cancelled");
   });
 
+  test("a prompt an access block holds waits on a person, unless the chat is paused", () => {
+    const block = { reason: "personal_resource_grant_required" };
+    expect(
+      sessionActivity({
+        status: "requires_action",
+        effectiveControl: active,
+        admissionBlock: block,
+      }),
+    ).toBe("waiting");
+    expect(
+      sessionActivity({
+        status: "requires_action",
+        effectiveControl: paused,
+        admissionBlock: block,
+      }),
+    ).toBe("paused");
+  });
+
   test("the schema and the list projection use the same words", () => {
     const entry = sessionListEntry({
       id: crypto.randomUUID(),

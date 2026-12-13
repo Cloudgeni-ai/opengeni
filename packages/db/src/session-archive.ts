@@ -901,7 +901,13 @@ export const ARCHIVED_CHAT_SANDBOX_KEPT_SECONDS = 24 * 60 * 60;
 export const SESSION_ARCHIVE_SUB_CHAT_IN_USE_DAYS = 14;
 
 /** Why a sub-chat counts as in use (see {@link SessionArchiveBlocker}). */
-export type SessionArchiveActiveReason = "running" | "waiting" | "goal" | "messaged" | "paused";
+export type SessionArchiveActiveReason =
+  | "running"
+  | "waiting"
+  | "goal"
+  | "messaged"
+  | "paused"
+  | "blocked";
 
 /**
  * What keeps a chat live, so Archive refuses. Keep-live, a repeating
@@ -938,6 +944,7 @@ const ACTIVE_REASON_TEXT: Record<SessionArchiveActiveReason, string> = {
   goal: "working on a goal",
   messaged: "messaged by a person recently",
   paused: "paused",
+  blocked: "blocked",
 };
 
 /** How many active sub-chats the refusal names one by one. */
@@ -1077,11 +1084,13 @@ async function readActiveSubChats(
     title: string | null;
     status: SessionStatus;
     input_wait_until: Date | string | null;
+    blocked: boolean;
     messaged: boolean;
     reason: SessionArchiveActiveReason | null;
   }>(
     tx,
     sql`select s.id as session_id, s.title, s.status, s.input_wait_until,
+        s.admission_block is not null as blocked,
         -- A prompt a person sent directly (the same predicate as
         -- sessionTurnHumanPromptSql): not an agent, schedule or automation.
         exists (select 1 from session_turns t
@@ -1116,6 +1125,7 @@ async function readActiveSubChats(
       status: row.status,
       effectiveControl: controls.get(row.session_id) ?? null,
       inputWait: row.input_wait_until,
+      admissionBlock: row.blocked || null,
     });
     const messaged = row.messaged ? ("messaged" as const) : null;
     // A question or approval reads as waiting, as everywhere else.
@@ -1125,7 +1135,9 @@ async function readActiveSubChats(
           ? "paused"
           : messaged
         : activity === "waiting" && row.status === "requires_action"
-          ? "waiting"
+          ? row.blocked
+            ? "blocked"
+            : "waiting"
           : (row.reason ?? messaged);
     return reason === null
       ? []
