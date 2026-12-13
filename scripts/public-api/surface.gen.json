@@ -33089,6 +33089,7 @@
         "$.groups[].attention": "integer!",
         "$.groups[].attentionSince": "string! null",
         "$.groups[].channelId": "string! null",
+        "$.groups[].chats": "integer?",
         "$.groups[].failed": "integer!",
         "$.groups[].queued": "integer!",
         "$.groups[].total": "integer!",

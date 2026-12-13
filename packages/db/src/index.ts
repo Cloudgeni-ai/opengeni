@@ -39406,6 +39406,8 @@ async function sessionListTotalsInScope(
         }
     ), grouped as (
       select channel_id as "channelId", count(*)::int as total,
+        -- Top-level chats alone: the rows a project's own page lists.
+        count(*) filter (where parent_session_id is null)::int as chats,
         count(*) filter (where needs_person)::int as attention,
         min(attention_since) filter (where needs_person) as "attentionSince",
         count(*) filter (where status = 'failed' and unread and not failure_handled)::int as failed,
