@@ -51,6 +51,7 @@ const workspaceRouteContracts = {
   workspaceAutomationTemplatesRoute: { kind: "page", source: "routes/automations.tsx" },
   workspaceAgentsRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentNewRoute: { kind: "page", source: "routes/agents.tsx" },
+  workspaceAgentSetupRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentDetailRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentEditRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceAgentIntroRoute: { kind: "page", source: "routes/agents.tsx" },

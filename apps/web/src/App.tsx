@@ -27,6 +27,7 @@
 //   /workspaces/:id/agents                   → agents (all or yours; new, import)
 //   /workspaces/:id/enable                   → turn on a ready-made agent or app (?agent|?app, ?step)
 //   /workspaces/:id/agents/new               → new agent (?sourceSessionId: Make this an agent)
+//   /workspaces/:id/agents/setup             → New agent: Create with chat or ready-made (?template, ?describe: guided setup)
 //   /workspaces/:id/agents/:agentId          → one agent (chats, instructions, memory, Slack)
 //   /workspaces/:id/agents/:agentId/settings → an agent's setup (Instructions, Can use, Memory, access, Skills)
 //   /workspaces/:id/agents/:agentId/edit     → edit agent
@@ -354,6 +355,7 @@ const LazyGetStartedRoute = lazyRouteComponent(
 const LazyEnableRoute = lazyRouteComponent(() => import("@/routes/enable"), "EnableRoute");
 const LazyAgentRoute = lazyRouteComponent(agentsRouteModule, "AgentRoute");
 const LazyNewAgentRoute = lazyRouteComponent(agentsRouteModule, "NewAgentRoute");
+const LazyAgentSetupRoute = lazyRouteComponent(agentsRouteModule, "AgentSetupRoute");
 const LazyEditAgentRoute = lazyRouteComponent(agentsRouteModule, "EditAgentRoute");
 const LazyAgentSettingsRoute = lazyRouteComponent(agentsRouteModule, "AgentSettingsRoute");
 const LazyReadyMadeAgentRoute = lazyRouteComponent(agentsRouteModule, "ReadyMadeAgentRoute");
@@ -1196,6 +1198,19 @@ const workspaceAgentNewRoute = createRoute({
       : {},
   component: AgentNew,
 });
+const AGENT_TEMPLATE_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+const workspaceAgentSetupRoute = createRoute({
+  getParentRoute: () => workspaceRoute,
+  path: "agents/setup",
+  validateSearch: (search: Record<string, unknown>): { template?: string; describe?: string } => {
+    if (typeof search.template === "string" && AGENT_TEMPLATE_KEY.test(search.template))
+      return { template: search.template };
+    if (typeof search.describe === "string" && search.describe.trim())
+      return { describe: search.describe.slice(0, 2000) };
+    return {};
+  },
+  component: AgentSetup,
+});
 const workspaceAgentDetailRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: "agents/$agentId",
@@ -1600,6 +1615,7 @@ const routeTree = rootRoute.addChildren([
     workspaceEnableRoute,
     workspaceAgentsRoute,
     workspaceAgentNewRoute,
+    workspaceAgentSetupRoute,
     workspaceAgentDetailRoute,
     workspaceAgentEditRoute,
     workspaceAgentSettingsRoute,
@@ -1990,6 +2006,14 @@ function AgentNew() {
   const { workspaceId } = workspaceAgentNewRoute.useParams();
   const { sourceSessionId } = workspaceAgentNewRoute.useSearch();
   return <LazyNewAgentRoute workspaceId={workspaceId} sourceSessionId={sourceSessionId} />;
+}
+
+function AgentSetup() {
+  const { workspaceId } = workspaceAgentSetupRoute.useParams();
+  const { template, describe } = workspaceAgentSetupRoute.useSearch();
+  return (
+    <LazyAgentSetupRoute workspaceId={workspaceId} templateKey={template} describe={describe} />
+  );
 }
 
 function AgentDetail() {

@@ -910,7 +910,7 @@ adds one as an ordinary agent with `templateKey` set (SDK
 `listAgentTemplates`, `createAgentFromTemplate`). They are content files in
 `packages/core/src/agent-templates/*.agent.json` (schema `AgentTemplate`),
 listed in gallery order in its `index.ts`: Triage, Bug fixer, PR reviewer,
-CVE scanner, Incident responder, Dependency updater and Product analyst, general for any software team, with
+CVE scanner, Incident responder, Dependency updater, Product analyst and Optimizer, general for any software team, with
 Instructions written for autonomy with judgment (pick up work with what they
 can reach instead of asking for setup first, hand off to another ready-made agent by name only when it exists here,
 and involve a person only when blocked or a decision needs one), suggested Can use rules
@@ -926,13 +926,14 @@ Opengeni's own GitHub tools) and suggested triggers:
 | Incident responder | Gathers logs, metrics and recent deploys from connected tools, posts the likely cause and a mitigation | Bug fixer | Any event on a webhook (`*`, for alerts from monitoring); a new message in a Slack channel |
 | Dependency updater | Batches patch and minor upgrades into one pull request a week | PR reviewer | Every Monday at 09:00 |
 | Product analyst | Reads product analytics in PostHog and writes a short weekly report of what changed and why | None | Every Monday at 09:00 |
+| Optimizer | Finds the cost, performance and CI improvements worth making, opens pull requests for safe ones and proposes the rest | None | Every Monday at 09:00 |
 
 GitHub events carry no changed file paths, so CVE scanner's pull request
 trigger fires for every pull request and its run stops at once when no
 lockfile, dependency manifest or Dockerfile changed. The Agents page lists
 the ones not added here yet under the workspace's agents, as **Ready-made**
-(each one click to add, then its page), for someone who can add agents; **Add
-agent** offers the same. A new ready-made agent
+cards (each opening its [guided setup](#guided-setup-from-the-agents-page)),
+for someone who can add agents; **New agent** offers the same. A new ready-made agent
 is one more content file; the only product code that names any of them is the
 guided setups on the Get started page ([Guided setups](#guided-setups)). Suggested triggers are
 never created on add: the agent page lists each, off, with a switch;
@@ -967,6 +968,54 @@ server still honours it, its sentence still says "except in acme/infra", and
 the full automation form edits it. Ready-made agents
 name no internal Skills. Each names the `team` it is for ("Engineering"); Capabilities
 **Ready-made** groups by it.
+
+### Guided setup from the Agents page
+
+Ready-made agents and **Create with chat** open one guided setup
+(`/workspaces/<id>/agents/setup?template=<key>` or `?describe=<words>`;
+without either it is **New agent**: a composer-like "Describe what the agent
+should do" box, then the Ready-made cards). Code:
+`packages/react/src/app/components/agents/agent-setup-*.ts(x)`.
+
+- A ready-made agent is a job: its template decides what it does, not which
+  tools it gets. The setup card says when it runs as one sentence (its first
+  suggested trigger, in the viewer's time zone) with **Change**, which opens
+  When asked / Schedule / Event (the template's event suggestions; the common
+  triggers for a described agent) and the schedule picker. **What it uses**
+  lists its template's suggested connections (off unless already connected)
+  and a searchable **Add a tool** for any other connection here, one per
+  provider. Tools are optional: with none, the chat is an ordinary chat that
+  works from what the person shares. When it runs on its own, **Send updates
+  to Slack** (off by default) asks for a channel.
+- **Continue** starts an ordinary chat (`context.startSession`, the
+  workspace's model, shown with its payment source) whose first message is the
+  choices in words, with session `instructions` that say what to do with them
+  and `metadata.agentSetup` (`{v: 1, templateKey | describe, choice}`, display
+  and review only). The chat asks with `capability_authorization_request`
+  only for chosen tools that aren't connected (Slack once, whether chosen as
+  a tool or for updates), asks once what to look at with
+  `request_human_input`, and takes a read-only first look with only the chosen
+  tools. A described agent follows the bundled `agents` Skill with exactly the
+  chosen trigger; it is saved when the person confirms there, as before.
+- A ready-made agent's chat never creates anything. When its turn ends, the
+  person who started it sees a review under the chat: **How <agent> runs**,
+  when it runs, what it uses (Connected or Not connected), its template's
+  **Approvals** for the tools it uses (Allow / Ask first / Block, from
+  `setup.wontDoWithoutAsking`), and **Turn on**. **Change** reopens the card
+  with the choices kept and sends "Changed: …" to the chat; the changed
+  choice is kept per chat on this device. **Turn on** calls
+  `createAgentFromTemplate` (`editAccess: everyone`), `updateAgent` with the
+  changed approvals only, then adds the one trigger: a schedule with
+  `createScheduledTask`, an event with `addAgentSuggestedTrigger` (the
+  trigger dialog when a source is missing), none for When asked. Updates to
+  Slack are a line in the trigger's prompt; no new storage or endpoint. Its
+  agent is found again by template, creator and creation time after the
+  chat started, so a reload or a second click never adds a second.
+- New session shows **Suggestions**: Optimizer and Incident responder, each
+  only while no agent here was added from it, in the same card, for people
+  who can add agents, when the host has no starters of its own and the
+  simplified interface is off. Nothing paints until the templates and agents
+  are read, so two become one, then none, without a flash.
 
 ### Guided setups
 
@@ -1178,21 +1227,23 @@ previous release kept apart during the rollout, then drop
 The sidebar's **Agents** page (`/workspaces/:id/agents`) replaces **Bot
 templates** and the Slack agents list; `/bot-templates` redirects there.
 
-- Agents page: All / Yours, one row per agent (icon, name, what it helps with,
-  and an Only me badge on an agent that stays in the app; every shared agent is
-  in Slack, so there is no Slack badge), **New agent** and **Import** (`.agent.json`, or an
-  older `.bot.json` whose setup instructions become the Instructions). Banners
+- Agents page: All / Yours above a grid of cards, one per agent (icon, name,
+  status, what it helps with, what starts it, when it last ran, and an Only me
+  badge on an agent that stays in the app; every shared agent is in Slack, so
+  there is no Slack badge), **New agent** and a ⋯ with **Create manually**
+  and **Import** (`.agent.json`, or an older `.bot.json` whose setup
+  instructions become the Instructions). With no agents yet it asks "What
+  should your first agent do?" with the Create with chat box, then "Or start
+  from a ready-made agent". Banners
   say that templates and Slack agents became agents (shown when such agents
   exist, dismissible per browser), and a notice suggests renaming when names
   repeat.
-- Agents page: **Add an agent** lists ready-made agents not yet added here,
-  each with **Add**, which opens the new agent's page.
+- Agents page: **Ready-made** lists ready-made agents not yet added here as
+  cards, each opening its guided setup.
 - Agents page: the header has one **New agent** button (for people who can
-  start sessions) and a ⋯ menu that starts with **Create with chat**; with no
-  agents yet, both sit in the empty state instead. Create with chat asks
-  "What should the agent do?" and opens a new chat with that request
-  (`agentChatOpeningMessage`, the dialog in `apps/web` shared with
-  automations' Create with Opengeni). The chat follows the bundled `agents`
+  start sessions), which opens New agent: Create with chat and the Ready-made
+  cards. Create with chat opens the guided setup for the described agent,
+  then a new chat with that request (`agentChatOpeningMessage`). The chat follows the bundled `agents`
   Skill (`builtin:agents`, offered when the chat has `bot_template_save`): it
   drafts the name, Instructions, Can use, Skills and triggers, asks once with
   `request_human_input` (one optional multi-select of common triggers;

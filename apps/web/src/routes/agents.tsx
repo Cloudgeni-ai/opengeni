@@ -19,31 +19,107 @@ import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { AgentSlackIntroPage } from "@/components/agents/agent-slack-intro-page";
 import { AgentSlackSection } from "@/components/agents/agent-slack-section";
 import { ManagedInConsoleAgents } from "@/components/agents/managed-in-console-agents";
-import { useStartChatDialog } from "@/components/start-chat-dialog";
+import { useMemo } from "react";
+import {
+  AgentSetupPage,
+  type AgentSetupStart,
+} from "@opengeni/react/app/components/agents/agent-setup-page";
 import { enableHref } from "@/components/enable/enable-subject";
-import { agentChatOpeningMessage } from "@opengeni/react/app/lib/agents";
+import { resolveAgentBrainPromptModel } from "@/lib/agent-brain-prompt-model";
+import { useAgentBrainPromptCatalog } from "@/routes/agent-brain-prompt";
 
 /** Detail pages draw their own 960px frame, back link and padding. */
 const PAGE_FRAME = "max-w-none px-0 py-0 pb-0 sm:px-0 lg:px-0";
 
 export function AgentsRoute({ workspaceId }: { workspaceId: string }) {
-  // Create with chat: describe the agent, and a chat drafts and saves it.
-  const chat = useStartChatDialog(workspaceId, {
-    title: "Create an agent with chat",
-    description: "You check the draft before it's saved.",
-    fieldLabel: "What should the agent do?",
-    placeholder: "Fix new PostHog errors on its own and open a pull request for each",
-    emptyError: "Say what the agent should do.",
-    openingMessage: agentChatOpeningMessage,
-  });
   return (
     <ContentPage width="standard" className="pt-6">
       <AgentsPage
         workspaceId={workspaceId}
-        onCreateWithChat={chat.open}
         after={<ManagedInConsoleAgents workspaceId={workspaceId} />}
       />
-      {chat.dialog}
+    </ContentPage>
+  );
+}
+
+/**
+ * New agent and guided setup (docs/agents.md). The setup chat runs on the
+ * workspace's model and starts the way Create with chat always did:
+ * context.startSession, then the new chat.
+ */
+export function AgentSetupRoute({
+  workspaceId,
+  templateKey,
+  describe,
+}: {
+  workspaceId: string;
+  templateKey?: string | undefined;
+  describe?: string | undefined;
+}) {
+  const context = useAppContext();
+  const navigate = useNavigate();
+  const catalog = useAgentBrainPromptCatalog(workspaceId);
+  const model = useMemo(
+    () =>
+      catalog.loading || catalog.error
+        ? null
+        : resolveAgentBrainPromptModel(catalog.models, {
+            model: context.model,
+            reasoningEffort: context.reasoningEffort,
+            latencyMode: context.latencyMode,
+          }),
+    [
+      catalog.loading,
+      catalog.error,
+      catalog.models,
+      context.model,
+      context.reasoningEffort,
+      context.latencyMode,
+    ],
+  );
+  const unavailable = catalog.loading
+    ? "Loading the workspace's models…"
+    : catalog.error
+      ? "Couldn't load the workspace's models. Reload to try again."
+      : model === null
+        ? "No model is available in this workspace. Check Models in workspace settings."
+        : null;
+  const startChat = async (start: AgentSetupStart) => {
+    if (!model) return false;
+    const created = await context.startSession(
+      workspaceId,
+      {
+        text: start.text,
+        model: model.model,
+        reasoningEffort: model.reasoningEffort,
+        latencyMode: model.latencyMode,
+      },
+      { instructions: start.instructions, profile: start.profile, metadata: start.metadata },
+    );
+    if (!created) return false;
+    await navigate({
+      to: "/workspaces/$workspaceId/sessions/$sessionId",
+      params: { workspaceId, sessionId: created.id },
+    });
+    return true;
+  };
+  return (
+    <ContentPage width="standard" className={PAGE_FRAME}>
+      <AgentSetupPage
+        key={templateKey ?? describe ?? "new"}
+        workspaceId={workspaceId}
+        templateKey={templateKey}
+        describe={describe}
+        startChat={startChat}
+        startUnavailable={unavailable}
+        footer={
+          model ? (
+            <>
+              Uses {model.label} · {model.paymentSource}
+            </>
+          ) : undefined
+        }
+      />
     </ContentPage>
   );
 }

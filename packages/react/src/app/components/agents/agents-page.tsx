@@ -1,55 +1,47 @@
 /**
  * Agents: every agent the reader can chat with in this workspace, theirs or
- * shared, each with one status (Ready, 1 step left, Needs PostHog, On call),
- * what starts it and when it last ran; then one Ready-made list, each opening
- * a preview before it is added. Bot templates and Slack agents became agents,
- * so their old pages land here, with a one-time note saying so.
+ * shared, as cards, each with one status (Ready, 1 step left, Needs PostHog,
+ * On call), its job, what starts it and when it last ran; then the
+ * ready-made agents nobody here added yet, each opening its guided setup
+ * (docs/agents.md, "Guided setup"). With no agents yet, the page asks what
+ * the first one should do. Bot templates and Slack agents became agents, so
+ * their old pages land here, with a one-time note saying so.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { BotIcon, MessageSquarePlusIcon, PlusIcon, UploadIcon } from "lucide-react";
-import {
-  agentInitialsAvatar,
-  type AgentListFilter,
-  type AgentSummary,
-  type AgentTemplate,
-} from "@opengeni/contracts";
+import { BotIcon, PencilLineIcon, PlusIcon, UploadIcon } from "lucide-react";
+import type { AgentListFilter, AgentSummary } from "@opengeni/contracts";
 import type { EventSource, ScheduledTask } from "@opengeni/sdk";
 
 import { apiErrorDetails, userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
-import { DropdownMenuItem, DropdownMenuSeparator } from "../../../ui/dropdown-menu";
-import { EmptyState } from "../../../ui/empty-state";
+import { DropdownMenuItem } from "../../../ui/dropdown-menu";
 import { ErrorMessage } from "../../../ui/error-message";
-import { ListRow, ListRowSkeleton, RowList, type ListRowProps } from "../../../ui/list-row";
-import { MetaChip } from "../../../ui/meta-chip";
 import { Notice } from "../../../ui/notice";
 import { MoreMenu } from "../../../ui/page-actions";
 import { PageHeader } from "../../../ui/page-header";
-import { RelativeTime } from "../../../ui/relative-time";
 import { Section } from "../../../ui/section";
 import { SegmentedControl } from "../../../ui/segmented-control";
-import { StatusBadge } from "../../../ui/status-badge";
+import { Skeleton } from "../../../ui/skeleton";
 import { ContentSwap, useHeldWhileLoading } from "../../../ui/content-swap";
 import { useAppContext } from "../../app-context";
-import { agentAvatar } from "../../lib/agent-avatar";
 import { duplicateAgentNames, parseAgentFile, useAgents } from "../../lib/agents";
 import { useNavigate } from "../../lib/navigation";
 import { hasWorkspacePermission } from "../../lib/permissions";
 import { t } from "../../lib/console-text";
 import { toast } from "../../lib/toast";
-import { SessionAvatar } from "../session/session-avatar";
 import { useDismissedNotice } from "./agent-notices";
+import { AgentCard, AgentCardGrid } from "./agent-cards";
+import { agentSetupHref, useReadyMadeOffers } from "./agent-setup-offers";
+import { CreateWithChat, ReadyMadeGrid } from "./agent-setup-page";
 import { agentTriggers } from "./agent-setup-sections";
 import { agentStartsWords, agentStatus, type AgentReadinessSummary } from "./agent-status";
 import { agentTriggerSentence, agentTriggerShapeOfTask } from "./agent-trigger-words";
-import { readyMadeAgentSetup } from "./ready-made-agent-setup";
 import {
   agentReadinessSummary,
   useAgentsActivity,
   useAgentsReadiness,
   type AgentActivity,
 } from "./agent-readiness";
-import { inAppClick } from "../../../ui/in-app-click";
 import "../../../../styles/connect.css";
 
 const FILTER_OPTIONS = [
@@ -77,16 +69,27 @@ export function duplicateNamesText(names: readonly string[]): string {
     : `More than one agent is called ${list}. Rename them so people can tell them apart.`;
 }
 
+function CardsSkeleton() {
+  return (
+    <AgentCardGrid label="Agents" wide data-agents-loading="">
+      {[0, 1, 2].map((index) => (
+        <li key={index} className="flex min-w-0">
+          <Skeleton className="h-[8.5rem] w-full rounded-[14px]" />
+        </li>
+      ))}
+    </AgentCardGrid>
+  );
+}
+
 export function AgentsPage({
   workspaceId,
   after,
-  onCreateWithChat,
   readinessOf,
 }: {
   workspaceId: string;
   /** More sections under the workspace's own agents (the app's "Managed in Console" list). */
   after?: ReactNode | undefined;
-  /** Opens "Create with chat": describe the agent, and a chat drafts and saves it. */
+  /** @deprecated New agent opens the setup page, which has Create with chat. Ignored. */
   onCreateWithChat?: (() => void) | undefined;
   /** The server's readiness check per agent, once read; absent when unknown. */
   readinessOf?: ((agentId: string) => AgentReadinessSummary | null | undefined) | undefined;
@@ -102,20 +105,21 @@ export function AgentsPage({
   // Switching All and Yours keeps the old list, dimmed, until the new one is in.
   const listed = useHeldWhileLoading(agents, filter, workspaceId);
   const listedFilter = listed.key as AgentListFilter;
+  const canAdd = hasWorkspacePermission(accessContext, workspaceId, "sessions:create");
 
+  const agentHref = (agent: Pick<AgentSummary, "id">) =>
+    `/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agent.id)}`;
   const open = (agent: Pick<AgentSummary, "id">) =>
     void navigate({
       to: "/workspaces/$workspaceId/agents/$agentId",
       params: { workspaceId, agentId: agent.id },
     });
-  const create = () =>
+  const newAgent = () =>
+    void navigate({ to: "/workspaces/$workspaceId/agents/setup", params: { workspaceId } });
+  const createManually = () =>
     void navigate({ to: "/workspaces/$workspaceId/agents/new", params: { workspaceId } });
-  const preview = (template: Pick<AgentTemplate, "key">) =>
-    void navigate({
-      to: "/workspaces/$workspaceId/agents/ready-made/$templateKey",
-      params: { workspaceId, templateKey: template.key },
-    });
-  const readyMade = useReadyMadeAgents(workspaceId, agents, filter === "all");
+  // Ready-made agents nobody here added yet; null until that is known, so no card flashes.
+  const offers = useReadyMadeOffers(workspaceId, state.supported && canAdd);
   const facts = useAgentListFacts(workspaceId, agents);
   const checked = useAgentsReadiness(workspaceId, agents);
   const readinessFor = (agentId: string) => {
@@ -124,11 +128,6 @@ export function AgentsPage({
     const read = checked.get(agentId);
     return read ? agentReadinessSummary(read) : null;
   };
-  const canAdd = hasWorkspacePermission(accessContext, workspaceId, "sessions:create");
-  // Ready-made agents show in one place: their own section when it's there,
-  // otherwise the Add agent menu.
-  const readyMadeSection =
-    state.supported && canAdd && agents !== undefined && readyMade.offered.length > 0;
 
   const importFile = async (file: File) => {
     const parsed = parseAgentFile(await file.text());
@@ -178,20 +177,17 @@ export function AgentsPage({
           if (file) void importFile(file);
         }}
       />
-      <AddAgentMenu
-        onChat={canAdd ? onCreateWithChat : undefined}
-        onImport={() => fileInput.current?.click()}
-      />
+      <AddAgentMenu onManual={createManually} onImport={() => fileInput.current?.click()} />
     </>
   );
-  // While nothing is here yet the empty state holds the one create action,
-  // and there is nothing to filter. Until the list loads nothing is offered,
-  // so no action shows and then disappears. Switching All/Yours keeps the
-  // last list shown (`listed`), so the header and the filter stay put and
-  // keep keyboard focus while the other list loads.
+  // Until the list loads nothing is offered, so no action shows and then
+  // disappears. Switching All/Yours keeps the last list shown (`listed`), so
+  // the header and the filter stay put and keep keyboard focus while the
+  // other list loads. With no agents yet, the page itself asks for the first.
   const loaded = listed.value !== undefined;
-  const noAgents = listedFilter === "all" && loaded && listed.value?.length === 0;
-  const headerActions = state.supported && canAdd && loaded && !noAgents;
+  const noAgents = listedFilter === "all" && loaded && listed.value?.length === 0 && !state.error;
+  const headerActions = state.supported && canAdd && loaded;
+  const offered = offers.offered;
 
   // The notes show only while the moved agents are here to see.
   const showTemplatesNote =
@@ -209,15 +205,17 @@ export function AgentsPage({
         actions={
           headerActions ? (
             <>
-              <Button
-                type="button"
-                onClick={create}
-                className="pointer-coarse:h-11"
-                data-new-agent=""
-              >
-                <PlusIcon aria-hidden="true" />
-                New agent
-              </Button>
+              {noAgents ? null : (
+                <Button
+                  type="button"
+                  onClick={newAgent}
+                  className="pointer-coarse:h-11"
+                  data-new-agent=""
+                >
+                  <PlusIcon aria-hidden="true" />
+                  New agent
+                </Button>
+              )}
               {actions}
             </>
           ) : undefined
@@ -240,13 +238,39 @@ export function AgentsPage({
       ) : null}
       {!state.supported ? (
         <Notice className="mt-6">This server doesn't have agents yet.</Notice>
+      ) : noAgents ? (
+        <div data-agents-first="">
+          {canAdd ? (
+            <section
+              aria-labelledby="first-agent"
+              className="mx-auto mt-10 flex max-w-xl flex-col items-center text-center"
+            >
+              <h2
+                id="first-agent"
+                className="m-0 text-xl font-semibold tracking-tight text-balance text-fg"
+              >
+                What should your first agent do?
+              </h2>
+              <CreateWithChat
+                className="mt-5 text-left"
+                onSubmit={(text) =>
+                  void navigate({ href: agentSetupHref(workspaceId, { describe: text }) })
+                }
+              />
+            </section>
+          ) : (
+            <p className="mt-6 text-sm text-fg-muted">No agents here yet.</p>
+          )}
+          {canAdd && offered && offered.length > 0 ? (
+            <Section title="Or start from a ready-made agent" className="mt-12">
+              <ReadyMadeGrid workspaceId={workspaceId} templates={offered} />
+            </Section>
+          ) : null}
+        </div>
       ) : (
-        <Section
-          title={listedFilter === "yours" ? "Yours" : "Your agents"}
-          className="mt-4"
-          data-agents-list=""
-          action={
-            !loaded || noAgents ? undefined : (
+        <div className="mt-6" data-agents-list="">
+          {loaded ? (
+            <div className="mb-3 flex items-center">
               <SegmentedControl
                 size="sm"
                 aria-label="Show"
@@ -254,14 +278,11 @@ export function AgentsPage({
                 value={filter}
                 onValueChange={setFilter}
               />
-            )
-          }
-        >
+            </div>
+          ) : null}
           <ContentSwap swapKey={listed.key} stale={listed.stale}>
             {listed.value === undefined ? (
-              <RowList label="Agents" variant="catalog" busy>
-                <ListRowSkeleton count={4} />
-              </RowList>
+              <CardsSkeleton />
             ) : state.error && listed.value.length === 0 ? (
               <ErrorMessage
                 variant="inline"
@@ -282,79 +303,36 @@ export function AgentsPage({
                 Check your connection, then try again.
               </ErrorMessage>
             ) : listed.value.length === 0 ? (
-              listedFilter === "yours" ? (
-                <p className="text-sm text-fg-muted">You haven't made an agent here yet.</p>
-              ) : (
-                <EmptyState
-                  icon={<BotIcon />}
-                  title="No agents yet"
-                  description="Make one here, or from a chat with Make this an agent."
-                  action={
-                    canAdd ? (
-                      <div className="flex items-center gap-2">
-                        <Button type="button" size="sm" onClick={create}>
-                          <PlusIcon />
-                          New agent
-                        </Button>
-                        {noAgents ? actions : null}
-                      </div>
-                    ) : undefined
-                  }
-                />
-              )
+              <p className="py-6 text-sm text-fg-muted" data-agents-empty-yours="">
+                You haven't made an agent here yet.
+              </p>
             ) : (
-              <RowList label="Agents" variant="resource" flush>
+              <AgentCardGrid label="Agents" wide>
                 {listed.value.map((agent) => {
                   const row = agentRowFacts(agent, facts, readinessFor(agent.id));
                   return (
-                    <ListRow
+                    <AgentCard
                       key={agent.id}
-                      leading={
-                        <SessionAvatar
-                          avatar={agentAvatar(agent)}
-                          name={agent.name}
-                          workspaceId={workspaceId}
-                          seed={agent.id}
-                          size="md"
-                        />
-                      }
-                      title={agent.name}
-                      // Every shared agent is in Slack, so only Only me (app only) is marked.
-                      titleAddon={
-                        agent.visibility === "private" ? (
-                          <MetaChip variant="soft">Only me</MetaChip>
-                        ) : undefined
-                      }
-                      status={
-                        row.status ? (
-                          <span data-agent-row-status={row.status.key} className="inline-flex">
-                            <StatusBadge variant="dot" tone={row.status.tone}>
-                              {row.status.label}
-                            </StatusBadge>
-                          </span>
-                        ) : undefined
-                      }
-                      meta={[
-                        <span key="starts" data-agent-row-starts="">
-                          {row.starts}
-                        </span>,
-                        ...(row.lastRun
-                          ? [<RelativeTime key="last" date={row.lastRun} prefix="Last ran" />]
-                          : []),
-                      ]}
-                      indicator="open"
+                      workspaceId={workspaceId}
+                      agent={agent}
+                      href={agentHref(agent)}
                       onOpen={() => open(agent)}
+                      status={row.status}
+                      starts={row.starts}
+                      lastRun={row.lastRun}
                     />
                   );
                 })}
-              </RowList>
+              </AgentCardGrid>
             )}
           </ContentSwap>
-        </Section>
+          {canAdd && listedFilter === "all" && offered && offered.length > 0 ? (
+            <Section title="Ready-made" className="mt-10">
+              <ReadyMadeGrid workspaceId={workspaceId} templates={offered} />
+            </Section>
+          ) : null}
+        </div>
       )}
-      {readyMadeSection ? (
-        <ReadyMadeAgents workspaceId={workspaceId} readyMade={readyMade} onPreview={preview} />
-      ) : null}
       {state.supported && facts.withoutAgent > 0 ? (
         <p className="mt-4 mb-0 text-sm text-fg-muted" data-agents-automations-without="">
           {facts.withoutAgent === 1
@@ -378,59 +356,6 @@ export function AgentsPage({
       {after}
     </>
   );
-}
-
-type ReadyMadeAgentsState = {
-  /** Ready-made agents not added here yet, in gallery order. */
-  offered: AgentTemplate[];
-};
-
-/**
- * Ready-made agents nobody here has added yet (whatever the list's filter).
- * Opening one shows its preview; only its Add agent adds it.
- */
-function useReadyMadeAgents(
-  workspaceId: string,
-  agents: readonly AgentSummary[] | undefined,
-  /** Whether `agents` is every agent here (the All filter), not only some. */
-  listedIsAll: boolean,
-): ReadyMadeAgentsState {
-  const { client } = useAppContext();
-  const [templates, setTemplates] = useState<AgentTemplate[] | null>(null);
-  // Ready-made agents anyone here already added, whatever the list's filter.
-  // null when that can't be read: then only the All list can tell.
-  const [addedHere, setAddedHere] = useState<ReadonlySet<string> | null>(new Set());
-  useEffect(() => {
-    let live = true;
-    Promise.all([
-      client.listAgentTemplates(workspaceId),
-      client.listAgents(workspaceId).catch(() => null),
-    ]).then(
-      ([list, all]) => {
-        if (!live) return;
-        setAddedHere(
-          all
-            ? new Set(all.flatMap((agent) => (agent.templateKey ? [agent.templateKey] : [])))
-            : null,
-        );
-        setTemplates(list);
-      },
-      () => live && setTemplates([]),
-    );
-    return () => {
-      live = false;
-    };
-  }, [client, workspaceId]);
-  const listed = new Set(
-    (agents ?? []).flatMap((agent) => (agent.templateKey ? [agent.templateKey] : [])),
-  );
-  const offered =
-    addedHere === null && !listedIsAll
-      ? []
-      : (templates ?? []).filter(
-          (template) => !listed.has(template.key) && !addedHere?.has(template.key),
-        );
-  return { offered };
 }
 
 /** What the list says about each agent: its triggers, their sources and its last chat. */
@@ -521,98 +446,18 @@ function agentRowFacts(
   };
 }
 
-function readyMadeAvatar(workspaceId: string, template: AgentTemplate, size: "sm" | "md") {
-  return (
-    <SessionAvatar
-      avatar={template.avatar ?? agentInitialsAvatar(template.name, template.key)}
-      name={template.name}
-      workspaceId={workspaceId}
-      seed={template.key}
-      size={size}
-    />
-  );
-}
-
-/** Under the workspace's agents: ready-made ones not added yet, each opening its preview. */
-function ReadyMadeAgents({
-  workspaceId,
-  readyMade,
-  onPreview,
-}: {
-  workspaceId: string;
-  readyMade: ReadyMadeAgentsState;
-  onPreview: (template: AgentTemplate) => void;
-}) {
-  return (
-    <Section
-      title="Ready-made"
-      description="Open one to see what it does and what it needs before you add it."
-      className="mt-8"
-      data-ready-made-agents=""
-    >
-      <RowList label="Ready-made agents" variant="resource" flush>
-        {readyMade.offered.map((template) => {
-          const needs = readyMadeAgentSetup(template).needs.filter((need) => need.required);
-          return (
-            <ListRow
-              key={template.key}
-              leading={readyMadeAvatar(workspaceId, template, "md")}
-              title={template.name}
-              description={template.description || undefined}
-              meta={
-                needs.length > 0
-                  ? [
-                      `Needs ${needs
-                        .map((need) => (need.key === "repository" ? "repositories" : need.label))
-                        .join(" and ")}`,
-                    ]
-                  : undefined
-              }
-              indicator="open"
-              href={`/workspaces/${encodeURIComponent(workspaceId)}/agents/ready-made/${encodeURIComponent(template.key)}`}
-              linkProps={
-                {
-                  "data-ready-made-agent": template.key,
-                  onClick: inAppClick(() => onPreview(template)),
-                } as ListRowProps["linkProps"]
-              }
-            />
-          );
-        })}
-      </RowList>
-    </Section>
-  );
-}
-
 /**
- * The other ways to add an agent, behind the header's ⋯ (New agent is the
- * header's one button): by chat (when the host offers it), ready-made agents
- * (each added as an ordinary agent the person then sets up on its page; one
- * already added here is not offered), then one imported from a file.
+ * The ⋯ beside New agent: the other ways to add one. New agent (Create with
+ * chat and ready-made agents) is the header's one button.
  */
-/**
- * The ⋯ beside New agent. Ready-made agents are not repeated here: whoever can
- * add an agent sees them in the page's own Ready-made section.
- */
-function AddAgentMenu({
-  onChat,
-  onImport,
-}: {
-  onChat?: (() => void) | undefined;
-  onImport: () => void;
-}) {
+function AddAgentMenu({ onManual, onImport }: { onManual: () => void; onImport: () => void }) {
   return (
     <MoreMenu label="More ways to add an agent" size="md">
-      <div className="w-72" data-add-agent="">
-        {onChat ? (
-          <>
-            <DropdownMenuItem onSelect={onChat} data-agent-create-with-chat="">
-              <MessageSquarePlusIcon />
-              Create with chat
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-          </>
-        ) : null}
+      <div className="w-64" data-add-agent="">
+        <DropdownMenuItem onSelect={onManual} data-agent-create-manually="">
+          <PencilLineIcon />
+          Create manually
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={onImport} title="Import an .agent.json or .bot.json file">
           <UploadIcon />
           Import from file

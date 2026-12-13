@@ -17,6 +17,7 @@ describe("ready-made agents", () => {
       "incident-responder",
       "dependency-updater",
       "product-analyst",
+      "optimizer",
     ]);
   });
 
@@ -58,6 +59,7 @@ describe("ready-made agents", () => {
     },
     "dependency-updater": { names: ["Every Monday morning"], pullRequests: false },
     "product-analyst": { names: ["Every Monday morning"], pullRequests: false },
+    optimizer: { names: ["Every Monday morning"], pullRequests: false },
   };
   const PULL_REQUEST_EVENTS = /^pull_request|^issue_comment\.created$/u;
   for (const [key, expected] of Object.entries(SUGGESTED)) {
@@ -346,6 +348,7 @@ describe("ready-made agents", () => {
       "incident-responder": [],
       "dependency-updater": ["github.com"],
       "product-analyst": ["posthog.com"],
+      optimizer: [],
     });
   });
 

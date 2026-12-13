@@ -387,7 +387,7 @@ test("the Agents page lists agents, marks Only me ones, and shows the moved-here
   expect(window.localStorage.getItem("opengeni.notice.agents.botTemplatesMoved")).toBe("dismissed");
 });
 
-test("Yours asks for the reader's own agents and New agent opens the form", async () => {
+test("Yours asks for the reader's own agents and New agent opens its setup page", async () => {
   const client = fakeAgentsClient([makeAgent({ name: "Mine" })], { yours: () => false });
   let path = "";
   const container = await render(
@@ -402,8 +402,10 @@ test("Yours asks for the reader's own agents and New agent opens the form", asyn
   await flush();
   expect(client.calls).toContainEqual(["listAgents", WORKSPACE_ID, { filter: "yours" }]);
   expect(container.textContent).toContain("You haven't made an agent here yet.");
+  // The heading and the filter stay put whichever list shows.
+  expect(container.querySelector("h1")?.textContent).toBe("Agents");
   await act(async () => button(container, "New agent").click());
-  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/agents/new`);
+  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/agents/setup`);
 });
 
 test("switching to Yours keeps the filter and New agent in place while it loads", async () => {
@@ -1769,19 +1771,21 @@ test("without GitHub, a new agent offers only the weekday trigger", async () => 
   ).toEqual(["weekday_morning"]);
 });
 
-test("Add agent offers Create with chat first", async () => {
-  const client = fakeAgentsClient([]);
-  let opened = 0;
+test("the ⋯ beside New agent offers Create manually, then Import from file", async () => {
+  const client = fakeAgentsClient([makeAgent({ name: "Mine" })]);
+  let path = "";
   const container = await render(
-    <AgentsTestHost context={canCreate(client)}>
-      <AgentsPage workspaceId={WORKSPACE_ID} onCreateWithChat={() => (opened += 1)} />
+    <AgentsTestHost context={canCreate(client)} onLocation={(location) => (path = location.href)}>
+      <AgentsPage workspaceId={WORKSPACE_ID} />
     </AgentsTestHost>,
   );
+  await flush();
   const items = [...container.querySelectorAll<HTMLElement>("[role='menuitem']")];
-  expect(items[0]?.textContent).toBe("Create with chat");
-  const item = items[0]!;
-  await act(async () => item.click());
-  expect(opened).toBe(1);
+  expect(items.map((item) => item.textContent)).toEqual(["Create manually", "Import from file"]);
+  // Create with chat lives on New agent's page, not in this menu.
+  expect(container.querySelector("[data-agent-create-with-chat]")).toBeNull();
+  await act(async () => items[0]!.click());
+  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/agents/new`);
 });
 
 test("a common trigger switched on in the agent page is added at once; no weekday schedule for every agent", async () => {
@@ -3967,6 +3971,7 @@ test("Add agent offers every ready-made agent's content file not yet added here"
     "incident-responder",
     "dependency-updater",
     "product-analyst",
+    "optimizer",
   ];
   const templates = await Promise.all(
     keys.map(
@@ -3995,23 +4000,37 @@ test("Add agent offers every ready-made agent's content file not yet added here"
   }
 });
 
-test("with no agents, the empty state holds New agent and its menu, and Ready-made offers the rest", async () => {
+test("with no agents, the page asks what the first one should do, then offers ready-made ones", async () => {
   const client = fakeAgentsClient([], { templates: [TRIAGE_TEMPLATE] });
+  let path = "";
   const container = await render(
-    <AgentsTestHost context={canCreate(client)}>
+    <AgentsTestHost context={canCreate(client)} onLocation={(location) => (path = location.href)}>
       <AgentsPage workspaceId={WORKSPACE_ID} />
     </AgentsTestHost>,
   );
   await flush();
-  // The empty state holds the one create action and its menu; the header has none.
+  // The prompt is the one create action; the header keeps only ⋯, and there is nothing to filter.
+  expect(container.querySelector("h1")?.textContent).toBe("Agents");
   expect(container.querySelector("[data-new-agent]")).toBeNull();
-  const empty = container.querySelector<HTMLElement>("[data-agents-list]")!;
-  expect(empty.textContent).toContain("No agents yet");
-  expect(empty.querySelector("[aria-label='More ways to add an agent']")).not.toBeNull();
-  expect(empty.querySelector("[role='radiogroup']")).toBeNull();
-  // Ready-made agents show once, in their own section, never in the menu too.
+  expect(container.querySelector("[aria-label='More ways to add an agent']")).not.toBeNull();
+  expect(container.querySelector("[role='radiogroup']")).toBeNull();
+  const first = container.querySelector<HTMLElement>("[data-agents-first]")!;
+  expect(first.textContent).toContain("What should your first agent do?");
+  expect(first.textContent).toContain("Or start from a ready-made agent");
+  // Ready-made agents show once, as cards, never in the menu too.
   const readyMade = [...container.querySelectorAll<HTMLElement>("[data-ready-made-agent]")];
-  expect(readyMade.map((row) => row.dataset.readyMadeAgent)).toEqual(["triage"]);
+  expect(readyMade.map((card) => card.dataset.readyMadeAgent)).toEqual(["triage"]);
+  // Describing it opens its guided setup, with the words kept.
+  const field = first.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    setter.call(field, "Summarize merged pull requests every Friday");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button(container, "Create with chat").click());
+  const opened = new URL(path, "https://app.test");
+  expect(opened.pathname).toBe(`/workspaces/${WORKSPACE_ID}/agents/setup`);
+  expect(opened.searchParams.get("describe")).toBe("Summarize merged pull requests every Friday");
 });
 
 function canCreate(client: object) {
@@ -4040,7 +4059,7 @@ const REVIEWER_TEMPLATE = {
   suggestedTriggers: [],
 };
 
-test("Ready-made lists the agents not added yet under the workspace's; a click opens its preview", async () => {
+test("Ready-made lists the agents not added yet under the workspace's; a click opens its setup", async () => {
   const added = makeAgent({ name: "Triage", templateKey: "triage" });
   const client = fakeAgentsClient([added], { templates: [TRIAGE_TEMPLATE, REVIEWER_TEMPLATE] });
   let path = "";
@@ -4052,11 +4071,13 @@ test("Ready-made lists the agents not added yet under the workspace's; a click o
   const rows = [...container.querySelectorAll<HTMLAnchorElement>("[data-ready-made-agent]")];
   expect(rows.map((row) => row.dataset.readyMadeAgent)).toEqual(["pr-reviewer"]);
   expect(rows[0]!.getAttribute("href")).toBe(
-    `/workspaces/${WORKSPACE_ID}/agents/ready-made/pr-reviewer`,
+    `/workspaces/${WORKSPACE_ID}/agents/setup?template=pr-reviewer`,
   );
+  // The workspace's own agents are cards too, above.
+  expect(container.querySelector(`[data-agent-card='${added.id}']`)).not.toBeNull();
   await act(async () => rows[0]!.click());
   await flush();
-  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/agents/ready-made/pr-reviewer`);
+  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/agents/setup?template=pr-reviewer`);
   // Nothing is added on click.
   expect(client.calls.some((call) => call[0] === "createAgentFromTemplate")).toBe(false);
 });

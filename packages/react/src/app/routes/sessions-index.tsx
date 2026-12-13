@@ -87,6 +87,10 @@ import {
   type PendingFirstMessage,
 } from "../components/session/pending-first-message";
 import { NewSessionStarters } from "../components/new-session-starters";
+import {
+  newSessionAgentSuggestions,
+  useReadyMadeOffers,
+} from "../components/agents/agent-setup-offers";
 import { NewSessionDraftSyncNotice } from "../components/new-session-draft-sync-notice";
 import { WorkspaceComposerPlus as ComposerMobilePlus } from "../components/workspace-composer-plus";
 import {
@@ -284,6 +288,11 @@ const EmptyCreditsNotice = lazy(() =>
 const CreditTopupPrompt = lazy(() =>
   import("../components/credit-required-prompt").then((module) => ({
     default: module.CreditRequiredPrompt,
+  })),
+);
+const NewSessionAgentSuggestions = lazy(() =>
+  import("../components/agents/new-session-agent-suggestions").then((module) => ({
+    default: module.NewSessionAgentSuggestions,
   })),
 );
 
@@ -2145,6 +2154,18 @@ function SessionsIndexRouteContent({
     />
   ) : null;
 
+  // Opengeni's own suggestions: ready-made agents not added here yet, for
+  // whoever can add one, where the host has no suggestions of its own.
+  const agentSuggestionsWanted =
+    starters &&
+    !(hostStarters && hostStarters.length > 0) &&
+    !simplifiedInterface &&
+    hasWorkspacePermission(context.accessContext, workspaceId, "sessions:create");
+  // Nothing shows until both reads are in, and none once each agent is added.
+  const agentOffers = useReadyMadeOffers(workspaceId, agentSuggestionsWanted);
+  const agentSuggestions =
+    agentSuggestionsWanted && (newSessionAgentSuggestions(agentOffers.offered)?.length ?? 0) > 0;
+
   // The canvas parent is overflow-hidden, so this route owns its scrolling —
   // without it the page clips (recent sessions were unreachable below the fold).
   const newChatForm = (
@@ -2156,7 +2177,8 @@ function SessionsIndexRouteContent({
       }
       extras={
         (canTopUpCredits && workspace?.accountId) ||
-        (starters && hostStarters && hostStarters.length > 0) ? (
+        (starters && hostStarters && hostStarters.length > 0) ||
+        agentSuggestions ? (
           <>
             {canTopUpCredits && workspace?.accountId ? (
               <>
@@ -2190,7 +2212,12 @@ function SessionsIndexRouteContent({
                 </Suspense>
               </>
             ) : null}
-            {/* Opengeni's own suggestions are off Home: about 0.1% of chats started
+            {agentSuggestions ? (
+              <Suspense fallback={null}>
+                <NewSessionAgentSuggestions workspaceId={workspaceId} />
+              </Suspense>
+            ) : null}
+            {/* Opengeni's own task suggestions are off Home: about 0.1% of chats started
               from one. A product that embeds Opengeni and supplies its own keeps them. */}
             {starters && hostStarters && hostStarters.length > 0 ? (
               <NewSessionStarters

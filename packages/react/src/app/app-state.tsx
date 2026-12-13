@@ -2228,6 +2228,8 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           instructions: options?.instructions,
           installedSkillIds: options?.installedSkillIds,
           agent: options?.agent,
+          profile: options?.profile,
+          metadata: options?.metadata,
           omitWorkspaceResources: options?.omitWorkspaceResources,
           selectedTools,
           newSessionDraftToolPolicy: options?.newSessionDraftToolPolicy,

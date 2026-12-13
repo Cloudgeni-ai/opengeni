@@ -269,6 +269,10 @@ export type AppContextValue = {
       installedSkillIds?: string[] | undefined;
       /** Start the chat with an agent: it follows the agent's Instructions and shows its icon. */
       agent?: import("./lib/session-create").NewSessionAgent | undefined;
+      /** The chat's title, description and avatar (display only). */
+      profile?: import("@opengeni/sdk").CreateSessionRequest["profile"] | undefined;
+      /** Opaque metadata stored on the chat (a guided setup's choices, for example). */
+      metadata?: Record<string, unknown> | undefined;
       /** Exact session MCP policy. Omit to use the product UI's workspace selection. */
       sessionTools?: ToolRef[] | undefined;
       newSessionDraftToolPolicy?:
