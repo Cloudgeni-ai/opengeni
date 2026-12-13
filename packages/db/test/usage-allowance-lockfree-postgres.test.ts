@@ -989,4 +989,40 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
       });
     }
   });
+
+  test("a queue of only unbilled usage the policy ignores folds away without a failure", async () => {
+    const scope = await fixture(1_000);
+    await setWorkspaceAllowance(app.db, {
+      ...scope,
+      includedCredits: 1_000,
+      period: "monthly",
+      unbilledUsage: "ignore",
+      expectedVersion: 1,
+    });
+    const unbilled = async () => {
+      for (let i = 0; i < 3; i += 1) {
+        await shared.admin`select count_unbilled_allowance_usage(${scope.accountId}::uuid,
+          ${scope.workspaceId}::uuid,${scope.subjectId},10,'public')`;
+      }
+    };
+    const state = async () => {
+      const [row] = await shared.admin`select
+          (select count(*)::int from opengeni_private.usage_allowance_pending
+            where workspace_id=${scope.workspaceId}) as queued,
+          (select fold_error from opengeni_private.usage_allowance_fold_state
+            where workspace_id=${scope.workspaceId}) as error`;
+      return row;
+    };
+    // Every path that folds: the background pass, an edit (a grant) and a direct fold.
+    await unbilled();
+    await shared.admin`select maintain_usage_allowances(100, 100)`;
+    expect(await state()).toEqual({ queued: 0, error: null });
+    await unbilled();
+    await grantWorkspaceCredits(app.db, { ...scope, operationId: "after-ignored", credits: 5 });
+    expect(await state()).toEqual({ queued: 0, error: null });
+    await unbilled();
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    expect(await state()).toEqual({ queued: 0, error: null });
+    expect(await rawUsage(scope)).toMatchObject({ used: 0, grantsRemaining: 5 });
+  });
 });

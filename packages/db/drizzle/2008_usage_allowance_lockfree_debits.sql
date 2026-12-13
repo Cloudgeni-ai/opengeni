@@ -372,6 +372,10 @@ DECLARE
   cur_key text; cur_start timestamptz; cur_end timestamptz;
   wm timestamptz; eff timestamptz; any_counted boolean := false;
   p record;
+  -- p's key, kept in a scalar: p is unassigned until a row counts, and a
+  -- fold of rows none of which count (unbilled usage the policy ignores)
+  -- still reaches the segment check below.
+  row_key text;
   seg_open boolean := false; seg_key text; seg_used bigint; seg_grants bigint;
   seg_at timestamptz; seg_now timestamptz; seg_last integer;
   included bigint; grant_used bigint; pending bigint; take bigint; allocations jsonb;
@@ -426,10 +430,11 @@ BEGIN
       wm := eff;
       CONTINUE WHEN r_kind[i]<>'debit' AND NOT list_price;
       SELECT * INTO p FROM usage_allowance_effective_period_from(cur_key,cur_start,cur_end,cfg,eff);
+      row_key := p.period_key;
     END IF;
     -- Close a period segment: its grants and its snapshot as its last row
     -- left them, before the next period starts.
-    IF seg_open AND (i>n OR p.period_key IS DISTINCT FROM seg_key) THEN
+    IF seg_open AND (i>n OR row_key IS DISTINCT FROM seg_key) THEN
       UPDATE opengeni_private.workspace_allowance_grants grants SET remaining=grants.remaining-used.amount
         FROM unnest(g_op,g_used) used(operation_id,amount)
         WHERE grants.workspace_id=p_workspace AND grants.operation_id=used.operation_id AND used.amount>0;
