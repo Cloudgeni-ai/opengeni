@@ -2609,6 +2609,12 @@ export type SessionListTotals = {
      * from older servers.
      */
     chats?: number;
+    /**
+     * Only with `scheduledRuns: "group"`: the rows its page lists when it
+     * folds runs, which is `chats` with each automation's runs counted once.
+     * Absent otherwise, and from older servers.
+     */
+    foldedChats?: number;
     attention: number;
     attentionSince: string | null;
     failed: number;

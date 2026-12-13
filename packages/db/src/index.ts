@@ -39284,6 +39284,7 @@ async function sessionListTotalsInScope(
         ${schema.sessions.awaitingConnectionSince} as awaiting_connection_since,
         ${schema.sessions.admissionBlock} is not null as admission_blocked,
         ${schema.sessions.siteId} as site_id,
+        ${schema.sessions.scheduledTaskId} as scheduled_task_id,
         ${schema.sessions.siteAccessRootId} is not null as site_conversation,
         ${schema.sessions.createdAt} as created_at,
         ${schema.sessions.metadata}->'_opengeniSiteOrigin'->>'title' as origin_title,
@@ -39367,6 +39368,7 @@ async function sessionListTotalsInScope(
         root.site_conversation as root_site_conversation, root.site_id as root_site_id,
         root.created_at as root_created_at,
         root.origin_title as root_origin_title,
+        root.scheduled_task_id as root_scheduled_task_id,
         cursor.last_meaningful_sequence > nodes.acknowledged_sequence as unread,
         -- Probed only for unread failures, the only ones it changes.
         case when nodes.status = 'failed'
@@ -39427,6 +39429,14 @@ async function sessionListTotalsInScope(
       select channel_id as "channelId", count(*)::int as total,
         -- Top-level chats alone: the rows a project's own page lists.
         count(*) filter (where parent_session_id is null)::int as chats,
+        -- A page that folds automation runs lists each automation's runs as
+        -- one row: those rows, counted only for such a read.
+        ${
+          options.scheduledRuns === "group"
+            ? sql`count(distinct coalesce('runs:' || root_scheduled_task_id, id::text))
+                filter (where parent_session_id is null)::int as "foldedChats",`
+            : sql``
+        }
         count(*) filter (where needs_person)::int as attention,
         min(attention_since) filter (where needs_person) as "attentionSince",
         count(*) filter (where status = 'failed' and unread and not failure_handled)::int as failed,
