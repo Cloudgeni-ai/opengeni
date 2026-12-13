@@ -7,35 +7,33 @@
  */
 import {
   hasRealChatMatch,
-  OTHER_WORKSPACES_SEARCHED,
   pickChatSearchResults,
   scoreChatSearch,
   type ChatSearchMatch,
   type ServerChatMatch,
 } from "@opengeni/react/chat-search";
-import {
-  LOOSE_MATCH_BELOW,
-  rankLabel,
-  sessionDisplayTitle,
-} from "@opengeni/react/session-list-model";
-import type { ChatSession as Session, Workspace } from "@opengeni/sdk";
+import { LOOSE_MATCH_BELOW, rankLabel } from "@opengeni/react/session-list-model";
+import type { Workspace } from "@opengeni/sdk";
+import { searchTitle, type ChatDirectory, type SearchRow } from "./chat-directory";
 
 const CHAT_RESULT_LIMIT = 15;
 const WORKSPACE_RESULT_LIMIT = 4;
 
 export interface ChatSearchHit {
-  session: Session;
+  session: SearchRow;
   workspaceId: string;
 }
 
 /**
- * The workspaces to search: this one first, then the rest of its organization,
- * then the person's other organizations, as many as the search covers.
+ * Current, recently visited, then the rest in the old organization order.
+ * The shared search bounds concurrent reads, not which workspaces can match.
  */
 export function workspacesToSearch(
   currentWorkspaceId: string | null,
   workspaces: readonly Workspace[],
+  recent: readonly string[] = [],
 ): string[] {
+  if (!currentWorkspaceId) return [];
   const current = workspaces.find((workspace) => workspace.id === currentWorkspaceId);
   const sameOrganization = workspaces.filter(
     (workspace) =>
@@ -45,20 +43,18 @@ export function workspacesToSearch(
     (workspace) =>
       workspace.id !== currentWorkspaceId && workspace.accountId !== current?.accountId,
   );
-  const others = [...sameOrganization, ...elsewhere]
-    .slice(0, OTHER_WORKSPACES_SEARCHED)
-    .map((workspace) => workspace.id);
-  return currentWorkspaceId ? [currentWorkspaceId, ...others] : others;
+  const others = new Set([...sameOrganization, ...elsewhere].map((workspace) => workspace.id));
+  return [currentWorkspaceId, ...recent.filter((id) => others.delete(id)), ...others];
 }
 
-function updatedAtMs(session: Session): number {
+function updatedAtMs(session: SearchRow): number {
   const at = Date.parse(session.updatedAt);
   return Number.isFinite(at) ? at : 0;
 }
 
 /**
  * Ranks chats and workspaces for what the person typed. Chats come from this
- * workspace's loaded list and from the server's searches; a chat appears once.
+ * account's directory, the current list and the server's searches; a chat appears once.
  * Sub-agent chats list on their own, below the chats, as on the web; a pinned
  * one lists with the chats. Letters-in-order guesses only show when nothing
  * really matches.
@@ -67,16 +63,26 @@ export function rankChatSearch(input: {
   query: string;
   currentWorkspaceId: string | null;
   /** This workspace's loaded chats (pins and recents). */
-  local: readonly Session[];
+  local: readonly SearchRow[];
+  directory?: ChatDirectory | undefined;
   /** The server's matches for this query. */
-  remote: readonly ServerChatMatch<Session>[];
+  remote: readonly ServerChatMatch<SearchRow>[];
   workspaces: readonly Workspace[];
 }): { chats: ChatSearchHit[]; subagentChats: ChatSearchHit[]; workspaces: Workspace[] } {
   const query = input.query.trim();
   if (!query) return { chats: [], subagentChats: [], workspaces: [] };
   const hits = new Map<string, ChatSearchHit & { serverMatched: boolean }>();
-  if (input.currentWorkspaceId) {
+  const accessible = new Set(input.workspaces.map((workspace) => workspace.id));
+  const visited = new Map(input.directory?.recent.map((id, index) => [id, index]));
+  for (const session of input.directory?.rows.values() ?? []) {
+    if (accessible.has(session.workspaceId))
+      hits.set(session.id, { session, workspaceId: session.workspaceId, serverMatched: false });
+  }
+  if (input.currentWorkspaceId && accessible.has(input.currentWorkspaceId)) {
     for (const session of input.local) {
+      if (session.workspaceId && session.workspaceId !== input.currentWorkspaceId) continue;
+      const known = hits.get(session.id);
+      if (known && known.session.updatedAt > session.updatedAt) continue;
       hits.set(session.id, {
         session,
         workspaceId: input.currentWorkspaceId,
@@ -85,6 +91,10 @@ export function rankChatSearch(input: {
     }
   }
   for (const match of input.remote) {
+    if (!accessible.has(match.workspaceId)) continue;
+    const known = hits.get(match.row.id);
+    // A response can be older than a rename the open chat already received.
+    if (known && known.session.updatedAt > match.row.updatedAt) continue;
     hits.set(match.row.id, {
       session: match.row,
       workspaceId: match.workspaceId,
@@ -96,7 +106,8 @@ export function rankChatSearch(input: {
     const match = scoreChatSearch(
       { session: hit.session, workspaceId: hit.workspaceId },
       {
-        title: sessionDisplayTitle(hit.session),
+        title: searchTitle(hit.session),
+        recentVisit: visited.get(hit.session.id),
         parentId: hit.session.parentSessionId ?? null,
         pinned: Boolean(hit.session.pinned),
         archived: Boolean(hit.session.archived),
@@ -136,7 +147,7 @@ export function rankChatSearch(input: {
  * the menu already has (its lists, the search, the parents it read).
  */
 export function chatParentTitle(
-  session: Pick<Session, "parentSessionId">,
+  session: Pick<SearchRow, "parentSessionId">,
   known: ReadonlyMap<string, string>,
 ): string | undefined {
   return session.parentSessionId ? known.get(session.parentSessionId) : undefined;
