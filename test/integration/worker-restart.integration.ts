@@ -25,7 +25,12 @@ import {
 } from "../../apps/worker/src/worker-shutdown";
 import { createProductionAgentRuntime } from "@opengeni/runtime";
 import { createTurnToolCancellationController } from "../../packages/runtime/src/sandbox/turn-tool-cancellation";
-import { functionCall, ScriptedModel } from "@opengeni/testing/scripted-model";
+import {
+  assistantMessage,
+  functionCall,
+  ScriptedModel,
+  type ScriptedModelStep,
+} from "@opengeni/testing/scripted-model";
 import { latestStatus } from "@opengeni/testing/assertions";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
@@ -639,11 +644,14 @@ describe("worker restart resilience", () => {
     }
   }, 180_000);
 
-  test("database loss while saving a reply's history never shows that reply without it", async () => {
+  // Every write of the `unsaved` response's reply to conversation history
+  // loses its database backend, so that reply is never in history: it must
+  // never be shown either, and the recovered attempt answers once.
+  const expectUnsavedReplyNeverShown = async (unsaved: ScriptedModelStep) => {
     const grant = await testGrant();
     const taskQueue = `reply-history-${crypto.randomUUID()}`;
     const model = new ScriptedModel([
-      { id: "unsaved-reply", outputText: "first answer", chunks: ["first ", "answer"] },
+      unsaved,
       // The recovered attempt's reply, when the first one never became durable.
       { id: "recovered-reply", outputText: "second answer", chunks: ["second ", "answer"] },
     ]);
@@ -775,6 +783,8 @@ describe("worker restart resilience", () => {
         "second answer",
       ]);
       expect(shownBeforeHistory).toEqual([]);
+      // Nothing of the lost response is shown, its provider-hosted calls included.
+      expect(events.filter((event) => event.type === "agent.toolCall.created")).toEqual([]);
       const completed = events.filter((event) => event.type === "turn.completed");
       expect(completed).toHaveLength(1);
       expect(completed[0]?.payload).toMatchObject({ output: "second answer" });
@@ -785,6 +795,9 @@ describe("worker restart resilience", () => {
       expect(answers.map((row) => JSON.stringify(row.item))).toEqual([
         expect.stringContaining("second answer"),
       ]);
+      expect(
+        history.filter((row) => (row.item as { type?: unknown }).type === "hosted_tool_call"),
+      ).toEqual([]);
       expect((await getSession(dbClient.db, grant.workspaceId, session.id))?.status).toBe("idle");
     } finally {
       await admin.unsafe(
@@ -795,7 +808,44 @@ describe("worker restart resilience", () => {
       await admin.end({ timeout: 1 });
       await signaler.close();
     }
-  }, 180_000);
+  };
+
+  test(
+    "database loss while saving a reply's history never shows that reply without it",
+    () =>
+      expectUnsavedReplyNeverShown({
+        id: "unsaved-reply",
+        outputText: "first answer",
+        chunks: ["first ", "answer"],
+      }),
+    180_000,
+  );
+
+  test(
+    "database loss while saving a reply's history never shows it beside a provider-hosted call",
+    () =>
+      // A web search the provider ran settles in the response itself: the reply
+      // beside it commits with its history exactly like a reply alone.
+      expectUnsavedReplyNeverShown({
+        id: "unsaved-hosted-reply",
+        chunks: ["first ", "answer"],
+        output: [
+          {
+            type: "hosted_tool_call",
+            id: "ws_unsaved",
+            name: "web_search_call",
+            status: "completed",
+            providerData: {
+              type: "web_search_call",
+              id: "ws_unsaved",
+              action: { type: "search", query: "synthetic documentation" },
+            },
+          },
+          assistantMessage("first answer"),
+        ],
+      }),
+    180_000,
+  );
 
   test("a draining worker completes a streamed turn naturally beyond the old five-second grace", async () => {
     const grant = await testGrant();

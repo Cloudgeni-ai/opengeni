@@ -1,4 +1,5 @@
 import type { StreamEvent } from "@openai/agents";
+import { isProviderSettledHostedCall } from "./history";
 
 /**
  * The SDK's terminal model response. It settles while the consumer reads the
@@ -16,7 +17,7 @@ export function settlesAlongsideResponseItems(event: { type: string; data?: unkn
 
 // The items the SDK streams from a model response before any of its tools
 // run. Their events and pending-call receipts commit in the response's usage
-// transaction; they touch no conversation history or media of their own.
+// transaction.
 const RESPONSE_ITEM_EVENT_NAMES = new Set([
   "message_output_created",
   "reasoning_item_created",
@@ -27,19 +28,23 @@ const RESPONSE_ITEM_EVENT_NAMES = new Set([
 /**
  * Whether an event may be read while the previous response's usage is still
  * settling (its items then commit with that usage). Everything else (tool
- * results, provider-hosted calls, another response, the stream end) waits
- * for the settlement first.
+ * results, another response, the stream end) waits for the settlement first.
+ * A provider-hosted call the provider settled in the response (web search,
+ * image generation) is one of its items: its generated image is retained
+ * when it is read, before the response's history is written.
  */
 export function responseSettlementOverlaps(event: { type: string }): boolean {
   if (event.type !== "run_item_stream_event") return false;
   const { name, item } = event as { name?: unknown; item?: { rawItem?: unknown } };
   if (typeof name !== "string" || !RESPONSE_ITEM_EVENT_NAMES.has(name)) return false;
   const raw = item?.rawItem;
-  // Provider-hosted calls carry results and media of their own.
+  // A hosted call still in progress (an MCP approval request) waits for its
+  // own response.
   return !(
     raw &&
     typeof raw === "object" &&
-    (raw as { type?: unknown }).type === "hosted_tool_call"
+    (raw as { type?: unknown }).type === "hosted_tool_call" &&
+    !isProviderSettledHostedCall(raw)
   );
 }
 

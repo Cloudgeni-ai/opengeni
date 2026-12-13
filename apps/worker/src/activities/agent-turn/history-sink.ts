@@ -21,7 +21,11 @@ import { compactGeneratedImageHistory } from "../generated-images";
 import { compactRetainedScreenshotHistory } from "../retained-screenshots";
 import type { turnInput } from "../run-input";
 import { safeErrorDiagnostic } from "./errors";
-import { historyRowsToAppend, isModelOrToolProgressHistoryItem } from "./history";
+import {
+  historyRowsToAppend,
+  isModelOrToolProgressHistoryItem,
+  isProviderSettledHostedCall,
+} from "./history";
 import { runMandatoryHistoryPersistenceStep } from "./quiescence";
 import type { TurnMediaArtifacts } from "./media-artifacts";
 import { HistoryPrefixGuard } from "./history-prefix";
@@ -47,25 +51,30 @@ type HistoryCheckpointOptions = {
   persist?: (history: SessionEventMutation<"event">) => Promise<boolean>;
   /**
    * The SDK run items of the model response this checkpoint commits with
-   * (`persist` carries its usage and events). A response of only messages
-   * and reasoning (a reply) commits its history items in that same write,
-   * although the SDK adds them to its history only after it.
+   * (`persist` carries its usage and events). A response that settles no
+   * call of ours (a reply: messages, reasoning and provider-settled hosted
+   * calls) commits its history items in that same write, although the SDK
+   * adds them to its history only after it.
    */
   responseItems?: readonly unknown[] | null;
 };
 
-// A response of only these items settles no tool call: the SDK history the
-// run reaches next is the current one followed by them.
+// A response of only these items leaves no tool call for us to settle: the
+// SDK history the run reaches next is the current one followed by them. A
+// provider-hosted call (web search, image generation) qualifies once the
+// provider settled it: its call and result are one item, nothing to pair.
 const REPLY_ITEM_TYPES = new Set(["message_output_item", "reasoning_item"]);
+
+function isReplyItem(item: unknown): item is object {
+  if (!item || typeof item !== "object") return false;
+  const { type, rawItem } = item as { type?: unknown; rawItem?: unknown };
+  if (REPLY_ITEM_TYPES.has(String(type))) return true;
+  return type === "tool_call_item" && isProviderSettledHostedCall(rawItem);
+}
 
 function replyItems(items: readonly unknown[] | null | undefined): object[] {
   if (!items?.length) return [];
-  const objects = items.filter(
-    (item): item is object =>
-      !!item &&
-      typeof item === "object" &&
-      REPLY_ITEM_TYPES.has(String((item as { type?: unknown }).type)),
-  );
+  const objects = items.filter(isReplyItem);
   return objects.length === items.length ? objects : [];
 }
 
