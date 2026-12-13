@@ -1037,6 +1037,25 @@ test("events offer the job's own, the common ones and any other event", () => {
   expect(choice.when.kind).not.toBe("event");
 });
 
+test("a Personal workspace isn't offered events from Slack channels", () => {
+  const everywhere = model.agentSetupEvents(incident as never);
+  expect(everywhere.some((event) => event.name === "When someone posts in a Slack channel")).toBe(
+    true,
+  );
+  const personal = model.agentSetupEvents(incident as never, undefined, { slackChannels: false });
+  expect(personal.some((event) => event.name === "When someone posts in a Slack channel")).toBe(
+    false,
+  );
+  expect(
+    personal.some((event) =>
+      event.suggestion?.triggers.some((trigger) => trigger.source.kind === "slack"),
+    ),
+  ).toBe(false);
+  // Its other event stays, and Another event is still there.
+  expect(personal[0]!.name).toBe("When an alert arrives");
+  expect(personal.at(-1)!.key).toBe("other");
+});
+
 test("a setup whose agent was removed after Turn on says so, and offers no second Turn on", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   const server = withSetupServer(client, WEEKLY);

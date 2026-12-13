@@ -4183,6 +4183,30 @@ test("a ready-made agent's preview says what it does, when and what it needs; on
   expect(added).not.toBeNull();
 });
 
+test("a ready-made preview's Add hands over when the host sets it up elsewhere", async () => {
+  const client = fakeAgentsClient([], { templates: [TRIAGE_TEMPLATE] });
+  let handedOver = 0;
+  let added = 0;
+  const container = await render(
+    <AgentsTestHost context={canCreate(client)}>
+      <ReadyMadeAgentPreview
+        workspaceId={WORKSPACE_ID}
+        templateKey="triage"
+        onBack={() => undefined}
+        onAdded={() => (added += 1)}
+        onAdd={() => (handedOver += 1)}
+      />
+    </AgentsTestHost>,
+  );
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>("[data-ready-made-add]")!.click(),
+  );
+  await flush();
+  expect(handedOver).toBe(1);
+  expect(added).toBe(0);
+  expect(client.calls.some((call) => call[0] === "createAgentFromTemplate")).toBe(false);
+});
+
 test("Ready-made agents aren't offered to someone who can't add agents", async () => {
   const client = fakeAgentsClient([], { templates: [REVIEWER_TEMPLATE] });
   const container = await render(
@@ -4941,6 +4965,32 @@ test("the server's readiness check shows on the list row and the agent's page", 
   expect(page.querySelector("[data-agent-readiness-item='posthog.com']")?.textContent).toContain(
     "Connect PostHog to turn this on.",
   );
+});
+
+test("Finish setup hands the host the agent and its readiness check", async () => {
+  const agent = makeAgent({ name: "Optimizer", templateKey: "optimizer" });
+  const client = fakeAgentsClient([agent], { readiness: { [agent.id]: POSTHOG_MISSING } });
+  const finished: unknown[][] = [];
+  const page = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentPage
+        workspaceId={WORKSPACE_ID}
+        agentId={agent.id}
+        onFinishSetup={(...args) => finished.push(args)}
+      />
+    </AgentsTestHost>,
+  );
+  const readiness = page.querySelector<HTMLElement>("[data-agent-readiness]")!;
+  await act(async () => button(readiness, "Finish setup").click());
+  expect(finished).toHaveLength(1);
+  expect((finished[0]![0] as { id: string }).id).toBe(agent.id);
+  expect(finished[0]![1]).toEqual(POSTHOG_MISSING);
+  // Finishing adds nothing by itself: no agent, no automation.
+  expect(
+    client.calls.some(
+      (call) => call[0] === "createAgentFromTemplate" || call[0] === "createScheduledTask",
+    ),
+  ).toBe(false);
 });
 
 test("an agent with no ready-made setup isn't checked, and is never blocked by another agent", async () => {

@@ -24,6 +24,7 @@ import { PageHeader } from "../../../ui/page-header";
 import { Section } from "../../../ui/section";
 import { agentChatOpeningMessage } from "../../lib/agents";
 import { useAppContext } from "../../app-context";
+import { isPersonalWorkspace } from "../../lib/managed-self-context";
 import { useNavigate } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
 import { SessionAvatar } from "../session/session-avatar";
@@ -48,6 +49,8 @@ import {
   type AgentSetupRecord,
 } from "./agent-setup-model";
 import { useAgentSetupTools } from "./agent-setup-tools";
+
+export { agentSetupHref, isFeaturedReadyMade } from "./agent-setup-offers";
 
 /** What starting a setup chat sends: the visible message and the setup's own parts. */
 export interface AgentSetupStart {
@@ -294,9 +297,14 @@ function AgentSetupSubject({
   const name = template?.name ?? "New agent";
   // Where events don't run, it runs on a schedule or when asked.
   const eventsEnabled = context.clientConfig?.eventTriggers?.enabled === true;
+  // Slack channel messages never start work in a Personal workspace.
+  const slackChannels = !isPersonalWorkspace(
+    context.workspaces?.find((row) => row.id === workspaceId) ?? null,
+    context.managedSelfContext,
+  );
   const events = useMemo(
-    () => (eventsEnabled ? agentSetupEvents(template) : []),
-    [eventsEnabled, template],
+    () => (eventsEnabled ? agentSetupEvents(template, undefined, { slackChannels }) : []),
+    [eventsEnabled, slackChannels, template],
   );
   const defaultCadence = useMemo(
     () => agentSetupDefaultCadence(template, timeZone),
@@ -406,6 +414,7 @@ function AgentSetupSubject({
               timeZone,
               describe,
               eventsEnabled,
+              slackChannels,
             })}
             events={events}
             tools={tools}

@@ -100,9 +100,18 @@ export type AgentSetupRecord =
 export function agentSetupEvents(
   template: Pick<AgentTemplate, "suggestedTriggers"> | null,
   agentName?: string | undefined,
+  options: {
+    /**
+     * False in a Personal workspace: Slack channel messages never start
+     * work there, so a suggestion that listens to a Slack channel isn't offered.
+     */
+    slackChannels?: boolean | undefined;
+  } = {},
 ): AgentSetupEvent[] {
   const own: AgentSetupEvent[] = (template?.suggestedTriggers ?? []).flatMap((suggestion, index) =>
-    suggestion.triggers.length > 0
+    suggestion.triggers.length > 0 &&
+    (options.slackChannels !== false ||
+      !suggestion.triggers.some((trigger) => trigger.source.kind === "slack"))
       ? [{ key: `template:${index}`, name: suggestion.name, suggestion }]
       : [],
   );
@@ -168,15 +177,20 @@ export function initialAgentSetupChoice(input: {
   now?: Date | undefined;
   /** False where this server doesn't run event triggers: it starts on its schedule, or when asked. */
   eventsEnabled?: boolean | undefined;
+  /** False in a Personal workspace (agentSetupEvents). */
+  slackChannels?: boolean | undefined;
 }): AgentSetupChoice {
   const first = input.template?.suggestedTriggers[0] ?? null;
-  const events = input.eventsEnabled === false ? [] : agentSetupEvents(input.template);
+  const events =
+    input.eventsEnabled === false
+      ? []
+      : agentSetupEvents(input.template, undefined, { slackChannels: input.slackChannels });
   const named =
     !input.template && input.describe
       ? parseCadence(input.describe, { timeZone: input.timeZone, now: input.now ?? new Date() })
       : null;
   const when: AgentSetupWhen =
-    first && first.triggers.length > 0 && events[0]?.suggestion
+    first && first.triggers.length > 0 && events[0]?.suggestion === first
       ? { kind: "event", key: events[0].key }
       : agentSetupScheduleSuggestion(input.template)
         ? { kind: "schedule", cadence: agentSetupDefaultCadence(input.template, input.timeZone) }

@@ -58,7 +58,8 @@ import type { DetailBackLink } from "@opengeni/react/ui/detail-page";
 import { logoTileHue } from "@opengeni/react/ui/logo-tile";
 import { CheckboxField } from "@opengeni/react/ui/field";
 
-import { agentForSetup, catalogConnectHref, setupTriggerTask } from "./enable-setup";
+import { agentForSetup, setupTriggerTask } from "./enable-setup";
+import { useSetupConnect as useConnect } from "./use-setup-connect";
 import {
   NOTHING_TO_CONNECT,
   enableHref,
@@ -173,48 +174,6 @@ function useCanAskAdmin(workspaceId: string): boolean {
   const { workspaces, managedSelfContext } = useAppContext();
   const workspace = (workspaces ?? []).find((row) => row.id === workspaceId) ?? null;
   return !isPersonalWorkspace(workspace, managedSelfContext);
-}
-
-function useConnect(workspaceId: string, returnPath: string, label: string, reload: () => void) {
-  const { client, connectPersonalGitHub } = useAppContext();
-  const navigate = useNavigate();
-  return useCallback(
-    async (connection: SetupConnectionState) => {
-      if (connection.provider === "github.com") {
-        // The server says how this viewer connects GitHub: their own GitHub
-        // (back to this page and step), or the workspace's GitHub App.
-        if (connection.connectVia === "github_personal") {
-          await connectPersonalGitHub(workspaceId);
-          return;
-        }
-        try {
-          const github = await client.getGitHubApp(workspaceId, { returnPath });
-          if (github.status === "bound") {
-            reload();
-            return;
-          }
-          if (!github.linkUrl) {
-            throw new Error(
-              github.configured
-                ? "Your account can't connect GitHub here."
-                : "GitHub isn't set up on this server.",
-            );
-          }
-          window.location.assign(github.linkUrl);
-        } catch (error) {
-          toast.error("Couldn't start connecting GitHub", { description: userErrorText(error) });
-        }
-        return;
-      }
-      void navigate({
-        href: catalogConnectHref(workspaceId, connection.catalogItemId, {
-          path: returnPath,
-          label,
-        }),
-      });
-    },
-    [client, connectPersonalGitHub, label, navigate, reload, returnPath, workspaceId],
-  );
 }
 
 type AgentData = {

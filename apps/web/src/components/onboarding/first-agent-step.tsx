@@ -153,7 +153,9 @@ function ExampleResult({ choice }: { choice: FirstAgentChoice }) {
     >
       <span className="flex min-w-0 items-center gap-2">
         <MetaChip variant="outline">Example</MetaChip>
-        <span className="min-w-0 truncate text-xs font-medium text-fg">{example.subject}</span>
+        <span className="min-w-0 text-xs [overflow-wrap:anywhere] font-medium text-fg">
+          {example.subject}
+        </span>
       </span>
       <StatusBadge tone={example.verdictTone} variant="outline" className="self-start">
         {example.verdict}

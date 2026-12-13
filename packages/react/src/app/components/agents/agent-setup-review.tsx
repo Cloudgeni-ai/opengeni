@@ -40,6 +40,7 @@ import { LogoTile } from "../../../ui/logo-tile";
 import { StatusBadge } from "../../../ui/status-badge";
 import { useAppContext } from "../../app-context";
 import { t } from "../../lib/console-text";
+import { isPersonalWorkspace } from "../../lib/managed-self-context";
 import { useNavigate } from "../../lib/navigation";
 import { hasWorkspacePermission } from "../../lib/permissions";
 import { invalidateSharedQueries } from "../../lib/shared-query";
@@ -273,9 +274,14 @@ function AgentSetupChatParts({
     : null;
   const tools = useAgentSetupTools(workspaceId, template);
   const eventsEnabled = context.clientConfig?.eventTriggers?.enabled === true;
+  // As the setup page: no Slack channel events in a Personal workspace.
+  const slackChannels = !isPersonalWorkspace(
+    context.workspaces?.find((row) => row.id === workspaceId) ?? null,
+    context.managedSelfContext,
+  );
   const agentEvents = useMemo(
-    () => (eventsEnabled ? agentSetupEvents(template) : []),
-    [eventsEnabled, template],
+    () => (eventsEnabled ? agentSetupEvents(template, undefined, { slackChannels }) : []),
+    [eventsEnabled, slackChannels, template],
   );
   // The server keeps the choice with the chat. Another tab or device can
   // change it or turn it on without a chat event, so it is read again when

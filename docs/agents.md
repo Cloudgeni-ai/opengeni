@@ -937,7 +937,16 @@ under the workspace's agents as **Ready-made** cards (each opening its
 [guided setup](#guided-setup-from-the-agents-page)), for someone who can add
 agents; **New agent** and New session feature the same. The others aren't
 featured but stay available: agents added from them stay, and their setup
-links (`/agents/setup?template=<key>`) and Enable links still open. A new ready-made agent
+links (`/agents/setup?template=<key>`) and Enable links still open.
+For a featured one, its Capabilities preview's **Add agent** opens the same
+guided setup instead of adding it there, and an agent already added from one
+finishes its setup in place: **Finish setup** connects the first missing
+required connection and returns to the agent's page (or opens its Settings
+when nothing is missing); it never starts a new setup or adds a trigger.
+In a Personal workspace the guided setup doesn't offer events from Slack
+channels, which never start work there; Slack updates through the person's
+own Slack connection stay.
+A new ready-made agent
 is one more content file; the only product code that names any of them is the
 featured list, onboarding's first-agent step ([Guided setups](#guided-setups))
 and the engineering sidebar preset. Suggested triggers are

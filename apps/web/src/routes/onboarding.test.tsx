@@ -1850,9 +1850,15 @@ describe("organization onboarding UI", () => {
       // No organization form: one named after the person is created right away.
       expect(container.querySelector("#organization-onboarding-name")).toBeNull();
       await flush();
+      // A step follows, so the model step says Continue, not Start chatting.
+      expect(
+        Array.from(container.querySelectorAll("button")).some((button) =>
+          button.textContent?.trim().startsWith("Start chatting"),
+        ),
+      ).toBe(false);
       await act(async () =>
         Array.from(container.querySelectorAll("button"))
-          .find((button) => button.textContent?.trim() === "Start chatting for free")!
+          .find((button) => button.textContent?.trim() === "Continue")!
           .click(),
       );
       // Last and optional: the three featured agents, each opening its guided setup.
@@ -1903,7 +1909,7 @@ describe("organization onboarding UI", () => {
       await flush();
       await act(async () =>
         Array.from(container.querySelectorAll("button"))
-          .find((button) => button.textContent?.trim() === "Start chatting for free")!
+          .find((button) => button.textContent?.trim() === "Continue")!
           .click(),
       );
       await act(async () =>
@@ -2386,7 +2392,7 @@ describe("organization onboarding UI", () => {
       expect(container.textContent).toContain("Coupon redeemed");
       expect(saveNewSessionDraft).toHaveBeenCalledTimes(1);
       const start = Array.from(container.querySelectorAll("button")).find(
-        (button) => button.textContent?.trim() === "Start chatting",
+        (button) => button.textContent?.trim() === "Continue",
       )!;
       expect(start.disabled).toBe(true);
       await act(async () => start.click());

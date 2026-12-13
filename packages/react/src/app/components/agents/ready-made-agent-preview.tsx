@@ -97,12 +97,18 @@ export function ReadyMadeAgentPreview({
   templateKey,
   onBack,
   onAdded,
+  onAdd,
 }: {
   workspaceId: string;
   templateKey: string;
   onBack: () => void;
   /** The agent was added, triggers off: open its setup. */
   onAdded: (agent: Agent) => void;
+  /**
+   * Add hands over instead of adding here, for a ready-made agent the host
+   * sets up elsewhere (the guided setup chat); nothing is created.
+   */
+  onAdd?: (() => void) | undefined;
 }) {
   const { client, githubStatus } = useAppContext();
   const { template, nameOf, error, reload } = useReadyMadeAgentTemplate(workspaceId, templateKey);
@@ -148,6 +154,10 @@ export function ReadyMadeAgentPreview({
   const now = new Date();
   const add = async () => {
     if (adding) return;
+    if (onAdd) {
+      onAdd();
+      return;
+    }
     setAdding(true);
     try {
       // Shared agents added in the app stay editable by everyone (docs/agents.md).

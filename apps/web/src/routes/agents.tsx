@@ -22,9 +22,12 @@ import { ManagedInConsoleAgents } from "@/components/agents/managed-in-console-a
 import { useMemo } from "react";
 import {
   AgentSetupPage,
+  agentSetupHref,
+  isFeaturedReadyMade,
   type AgentSetupStart,
 } from "@opengeni/react/app/components/agents/agent-setup-page";
 import { enableHref } from "@/components/enable/enable-subject";
+import { useSetupConnect } from "@/components/enable/use-setup-connect";
 import { resolveAgentBrainPromptModel } from "@/lib/agent-brain-prompt-model";
 import { useAgentBrainPromptCatalog } from "@/routes/agent-brain-prompt";
 
@@ -126,15 +129,34 @@ export function AgentSetupRoute({
 
 export function AgentRoute({ workspaceId, agentId }: { workspaceId: string; agentId: string }) {
   const navigate = useNavigate();
+  const agentPath = `/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}`;
+  const connect = useSetupConnect(workspaceId, agentPath, "Agent", () => window.location.reload());
   return (
     <ContentPage width="standard" className={PAGE_FRAME}>
       <AgentPage
         key={agentId}
         workspaceId={workspaceId}
         agentId={agentId}
-        // A ready-made agent finishes its setup on Enable.
-        onFinishSetup={(agent) => {
+        onFinishSetup={(agent, readiness) => {
           if (!agent.templateKey) return;
+          // A featured agent is already set up through its guided setup chat:
+          // Finish setup connects what it still needs and comes back here. It
+          // never opens a new setup or adds a trigger to this agent.
+          if (isFeaturedReadyMade(agent.templateKey)) {
+            const missing = readiness?.connections.find(
+              (connection) => connection.required && !connection.connected,
+            );
+            if (missing) {
+              void connect(missing);
+              return;
+            }
+            void navigate({
+              to: "/workspaces/$workspaceId/agents/$agentId/settings",
+              params: { workspaceId, agentId: agent.id },
+            });
+            return;
+          }
+          // Other ready-made agents finish their setup on Enable.
           void navigate({
             href: enableHref(workspaceId, { kind: "agent", templateKey: agent.templateKey }),
           });
@@ -200,6 +222,12 @@ export function ReadyMadeAgentRoute({
         templateKey={templateKey}
         onBack={() =>
           void navigate({ to: "/workspaces/$workspaceId/agents", params: { workspaceId } })
+        }
+        // A featured agent is added through its guided setup chat.
+        onAdd={
+          isFeaturedReadyMade(templateKey)
+            ? () => void navigate({ href: agentSetupHref(workspaceId, { template: templateKey }) })
+            : undefined
         }
         // Added with its triggers off; Enable finds it by its template and finishes setup.
         onAdded={() =>

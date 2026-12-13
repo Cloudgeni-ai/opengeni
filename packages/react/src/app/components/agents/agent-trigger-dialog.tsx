@@ -113,7 +113,7 @@ import {
   type AgentTriggerOutcome,
 } from "./agent-trigger-words";
 
-// The one-click add beside the dialog, for pages outside this package (Get started).
+// The one-click add beside the dialog, for pages outside this package (Enable).
 export { addAgentSuggestedTrigger, agentTriggerSaveError } from "./agent-trigger-model";
 export { agentTriggerRunsAs } from "./agent-trigger-words";
 

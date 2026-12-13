@@ -653,7 +653,7 @@ export function OrganizationOnboardingPanel({
         supergrokEnabled={supergrokEnabled}
         includedModel={effectiveIncludedModel}
         startingCredits={effectiveStartingCredits}
-        continueToNextStep={developerSetup}
+        continueToNextStep={developerSetup || firstAgentStep}
         footer={
           personalOrganization ? (
             <div className="mt-5 grid justify-items-start gap-1 border-t border-border pt-4">

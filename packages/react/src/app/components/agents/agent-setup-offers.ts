@@ -135,6 +135,11 @@ export function newSessionHoldsHeading(input: {
   return input.suggested.length > 0 && !input.cardsLoaded;
 }
 
+/** One of the featured ready-made agents, which set up through the guided setup chat. */
+export function isFeaturedReadyMade(templateKey: string | null | undefined): boolean {
+  return (FEATURED_READY_MADE_AGENTS as readonly string[]).includes(templateKey ?? "");
+}
+
 /** The featured ready-made agents nobody here added yet, in featured order; null while loading. */
 export function featuredReadyMade(
   offered: readonly AgentTemplate[] | null,
