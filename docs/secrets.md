@@ -1057,6 +1057,12 @@ a Personal workspace, removes it with
   rechecks this. Before the archive pass, every session listed as live is
   read again: one archived during the run has its archive scrubbed too, and
   one still being moved is reported as `session_archiving`.
+- An applied scrub releases earlier restore copies of the selected chats for
+  cleanup, even if the current chat no longer contains a match. These copies
+  are not in the current manifest. A dry run leaves them alone. Independent
+  backups need their own [recovery procedure](backups.md#archived-chats-need-object-storage).
+  During rollout, repeat any scrub handled by an older API after the recovery
+  window migration: older APIs do not release copies of a now-live chat.
 - An audit event (`session.secret_history.redacted`, or
   `session.secret_history.counted` for a dry run) records the match label,
   sessions and totals, and is written even when the run stops part way

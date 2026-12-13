@@ -469,9 +469,11 @@ root's) come back:
   the session guard checks. Either every row is back and the chat is live, or
   nothing changed and the workflow retries.
 
-The stored objects of a restored chat are queued for deletion in the same
-transaction, and a later Archive stores it again under new keys. A restored
-chat counts as active for the idle period, so the idle archiver does not take
+The restore transaction queues the old bundle and transcript for deletion
+after 35 days (840 hours). An earlier [database backup](backups.md#archived-chats-need-object-storage)
+can still name them. A later Archive uses new keys and does not reset the
+earlier deadline. A restored chat counts as active for the idle period, so
+the idle archiver does not take
 it back on its next pass. If the workflow is lost, the maintenance pass
 finishes any restore requested more than five minutes earlier.
 
@@ -538,9 +540,11 @@ session is archived.
 An archive left in `archiving` by a crashed worker for more than two hours is
 abandoned: the session returns to live, and its planned objects are queued for
 deletion in the same transaction. An `archived` session whose purge did not
-finish resumes purging on the next pass. Deleting an archived session queues
-its objects for deletion in the deleting transaction, and the maintenance
-worker removes them, so a deleted session never leaves its bundle behind.
+finish resumes purging on the next pass. Abandoned uploads have no recovery
+window. Deleting a session immediately makes both its current archive and
+any earlier restored copies eligible for maintenance, even if the session is
+live. The worker claims only due objects; its retry timeout cannot shorten
+the recovery window.
 
 ### Removing secrets from the archive
 
@@ -561,9 +565,11 @@ matched blob row a tool catalog still refers to stays, and the run reports
 it as `cell_not_rewritten`. The
 session's manifest is swapped to the new keys, sizes and SHA-256 digests only
 while it is still the manifest that was read; nothing else in it may change.
-The replaced objects are queued for deletion in the same transaction. An
-object with no match is kept as it is. A dry run only reads and counts, as
-`archive_bundle` and `archive_transcript`.
+The replaced objects are queued for immediate cleanup in the same transaction.
+An object with no match in the current archive is kept as it is. An applied
+scrub also releases all prior recovery copies of the selected chat: they may
+contain text no longer present in the current chat. A dry run only reads and
+counts, as `archive_bundle` and `archive_transcript`.
 
 Any error from the swap is treated as an unknown outcome (the connection may
 have dropped while it could still commit, or after it did), and the uploaded

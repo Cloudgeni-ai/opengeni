@@ -373,13 +373,16 @@ describe("secret history scrub of a session archive", () => {
     const bundleBytes = objects.get(after.bundle.key)!;
     expect(bundleBytes.byteLength).toBe(after.bundle.bytes);
     expect(createHash("sha256").update(bundleBytes).digest("hex")).toBe(after.bundle.sha256);
-    // The replaced objects are queued for the archive's ordinary deletion.
+    // A scrub is not an ordinary restore: no recovery hold on replaced objects.
     const queued = await shared.admin`
       select object_key from opengeni_private.session_archive_object_deletions
       where session_id = ${scope.sessionId}`;
     expect(queued.map((row) => row.object_key).sort()).toEqual(
       [before.bundle.key, before.transcript.key].sort(),
     );
+    expect((await archiver.archiveIdleSessions()).failed).toBe(0);
+    for (const key of before.objectKeys) expect(objects.has(key)).toBe(false);
+    for (const key of after.objectKeys) expect(objects.has(key)).toBe(true);
 
     const bundleText = text(bundleBytes);
     const transcriptText = text(objects.get(after.transcript.key)!);

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
+import { secretRedactionMatcherForValue } from "@opengeni/core";
 import {
   SESSION_ARCHIVE_FORMAT_VERSION,
   SESSION_ARCHIVE_PURGE_TABLES,
@@ -10,14 +11,19 @@ import {
   SESSION_ARCHIVE_TRANSCRIPT_FORMAT,
   applySessionTurnSettlement,
   bootstrapWorkspace,
+  claimSessionArchiveObjectDeletions,
   claimSessionWorkForAttempt,
+  completeSessionArchiveObjectDeletion,
   createDb,
   createSession,
+  deleteSessionTreeIfQuiescent,
   getSession,
   listSessionArchiveCandidates,
   peekSessionWork,
   persistModelContextSnapshot,
   readSessionArchiveTranscriptEvents,
+  requestSessionArchive,
+  scrubSessionSecretHistory,
   submitHumanPromptInTransaction,
   toPostgresLosslessJson,
   unarchiveSession,
@@ -816,6 +822,125 @@ describe("idle-session archive worker", () => {
 });
 
 describe("restoring an archived chat from long-term storage", () => {
+  test("ordinary restore preserves both objects for database recovery, then cleanup retries normally", async () => {
+    const objects = new Map<string, Uint8Array>();
+    const activities = inMemoryArchive(objects);
+    const scope = await idleSession();
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    const keys = (await contentState(scope.sessionId)).content_archive!.objectKeys!;
+    expect(keys).toHaveLength(2);
+    const digests = () =>
+      keys.map((key) => new Bun.CryptoHasher("sha256").update(objects.get(key)!).digest("hex"));
+    const saved = digests();
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect(digests()).toEqual(saved);
+
+    const held =
+      await shared.admin`select object_key from opengeni_private.session_archive_object_deletions
+      where session_id = ${scope.sessionId} and claimed_at is null and attempts = 0
+        and delete_after - enqueued_at = interval '840 hours'`;
+    expect(held.map((row) => row.object_key).sort()).toEqual([...keys].sort());
+    expect(await completeSessionArchiveObjectDeletion(client.db, keys[0]!)).toBe(false);
+    // Even a stale claim cannot override the recovery window. Move the
+    // deadlines rather than sleeping, then simulate a worker dying mid-batch.
+    const claim = async () =>
+      (
+        await claimSessionArchiveObjectDeletions(client.db, {
+          claimTimeoutSeconds: 600,
+          limit: 1000,
+        })
+      )
+        .filter((row) => row.sessionId === scope.sessionId)
+        .map((row) => row.objectKey)
+        .sort();
+    await shared.admin`update opengeni_private.session_archive_object_deletions
+      set claimed_at = now() - interval '1 hour' where object_key = ${keys[0]!}`;
+    expect(await claim()).toEqual([]);
+    await shared.admin`update opengeni_private.session_archive_object_deletions
+      set delete_after = now() - interval '1 second' where session_id = ${scope.sessionId}`;
+    expect(await claim()).toEqual([...keys].sort());
+    expect(await claim()).toEqual([]);
+    await shared.admin`update opengeni_private.session_archive_object_deletions
+      set claimed_at = now() - interval '1 hour' where session_id = ${scope.sessionId}`;
+    expect((await activities.archiveIdleSessions()).objectsDeleted).toBeGreaterThanOrEqual(2);
+    for (const key of keys) expect(objects.has(key)).toBe(false);
+  }, 180_000);
+
+  test("a scrub clears earlier recovery copies without queuing the new archive", async () => {
+    const objects = new Map<string, Uint8Array>();
+    const activities = inMemoryArchive(objects);
+    const scope = await idleSession();
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    const previous = (await contentState(scope.sessionId)).content_archive!.objectKeys!;
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    await requestSessionArchive(client.db, scope, new Date(Date.now() - 3_600_000));
+    await deliverWakes(scope);
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    const current = (await contentState(scope.sessionId)).content_archive!.objectKeys!;
+    expect(new Set([...previous, ...current]).size).toBe(4);
+    for (const key of [...previous, ...current]) expect(objects.has(key)).toBe(true);
+
+    // A retry cannot infer the contents of old copies from a clean live row.
+    const report = await scrubSessionSecretHistory(client.db, scope, {
+      sessionIds: [scope.sessionId],
+      dryRun: false,
+      matchers: [
+        secretRedactionMatcherForValue("absent from current chat", "secret:test/missing")!,
+      ],
+    });
+    expect(report.failures).toEqual([]);
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    for (const key of previous) expect(objects.has(key)).toBe(false);
+    for (const key of current) expect(objects.has(key)).toBe(true);
+    expect((await contentState(scope.sessionId)).content_archive!.objectKeys).toEqual(current);
+  }, 180_000);
+
+  test("deletion and an applied scrub supersede recovery for that chat only", async () => {
+    const objects = new Map<string, Uint8Array>();
+    const activities = inMemoryArchive(objects);
+    const erased = await idleSession();
+    const scrubbed = await idleSession(erased);
+    const other = await idleSession(erased);
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    const restore = async (scope: typeof erased) => {
+      const keys = (await contentState(scope.sessionId)).content_archive!.objectKeys!;
+      expect(keys).toHaveLength(2);
+      expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+      expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+      return keys;
+    };
+    const erasedKeys = await restore(erased);
+    const scrubbedKeys = await restore(scrubbed);
+    const otherKeys = await restore(other);
+    const scrub = (dryRun: boolean) =>
+      scrubSessionSecretHistory(
+        client.db,
+        {
+          workspaceId: scrubbed.workspaceId,
+          accountId: scrubbed.accountId,
+        },
+        {
+          sessionIds: [scrubbed.sessionId],
+          dryRun,
+          matchers: [secretRedactionMatcherForValue("Report written", "secret:test/report")!],
+        },
+      );
+    expect((await scrub(true)).failures).toEqual([]);
+    expect((await deleteSessionTreeIfQuiescent(client.db, erased)).status).toBe("deleted");
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    for (const key of erasedKeys) expect(objects.has(key)).toBe(false);
+    for (const key of [...scrubbedKeys, ...otherKeys]) expect(objects.has(key)).toBe(true);
+    const applied = await scrub(false);
+    expect(applied.failures).toEqual([]);
+    expect(applied.tables.session_history_items!.rowsChanged).toBeGreaterThan(0);
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    for (const key of scrubbedKeys) expect(objects.has(key)).toBe(false);
+    for (const key of otherKeys) expect(objects.has(key)).toBe(true);
+  }, 180_000);
+
   test("idle archive preserves a pending command result but leaves runnable input live", async () => {
     const activities = inMemoryArchive(new Map(), 14);
     const commandOnly = await idleSession();
@@ -998,7 +1123,7 @@ describe("restoring an archived chat from long-term storage", () => {
         count(*) filter (where type = 'agent.message.completed')::int as completed
       from session_events where session_id = ${parent.sessionId}`;
     expect(events).toEqual({ deltas: 0, completed: 1 });
-    // The stored copies are no longer the chat's content; they are deleted.
+    // The stored copies are queued, but older database snapshots still need them.
     const queued = await shared.admin<{ object_key: string }[]>`
       select object_key from opengeni_private.session_archive_object_deletions
       where session_id = ${parent.sessionId}`;
@@ -1009,6 +1134,7 @@ describe("restoring an archived chat from long-term storage", () => {
     expect(await activities.restoreArchivedSessions(parent)).toEqual({ restored: 0 });
     expect((await activities.archiveIdleSessions()).failed).toBe(0);
     expect((await contentState(parent.sessionId)).content_archive_state).toBeNull();
+    for (const key of storedKeys) expect(objects.has(key)).toBe(true);
     await withWorkspaceSessionActivityRls(client.db, parent.workspaceId, (db) =>
       db.transaction((tx) =>
         submitHumanPromptInTransaction(tx as unknown as typeof db, {
