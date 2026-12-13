@@ -645,6 +645,19 @@ export async function stopSessionWorkstreamInTransaction(
         });
       }
     }
+    // A stopped chat waits for nobody: withdraw its open connection cards,
+    // as a finished goal does, so the chat and the inbox stop asking.
+    for (const key of [...new Set(session.awaitingConnectionKeys ?? [])].sort()) {
+      values.push({
+        accountId: session.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: session.id,
+        sequence: ++sequence,
+        type: "session.notification.withdrawn",
+        payload: { key },
+        occurredAt: now,
+      });
+    }
     const inserted = await insertEvents(values);
     for (const row of inserted) {
       const request = cancelledQuestionsBySequence.get(row.sequence);

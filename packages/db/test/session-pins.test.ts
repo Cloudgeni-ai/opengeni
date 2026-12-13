@@ -1246,7 +1246,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
   });
 
   test("a sub-chat an admission block holds is Stuck, not needs-you, and paused work under Pause", async () => {
-    const workspace = await freshWorkspace();
+    const { workspace, subjectId } = await siteViewerWorkspace();
     const root = await session({ ...workspace, message: "manager" });
     const blocked = await session({
       ...workspace,
@@ -1271,9 +1271,26 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       withWorkspaceRls(db, workspace.workspaceId, (scoped) =>
         sessionTreeStatsForSessions(scoped, workspace.workspaceId, [root.id]),
       ).then((byRoot) => byRoot.get(root.id));
+    const needsYou = async () => {
+      const page = await listSessionEntriesForSubject(db, workspace.workspaceId, {
+        subjectId,
+        parentSessionId: null,
+        includeTotals: true,
+        includePinned: false,
+        needsYouOnly: true,
+        limit: 10,
+      });
+      return {
+        ids: page.sessions.map((row) => row.id),
+        count: page.totals?.needsYouCount,
+        attention: page.totals?.groups.reduce((sum, group) => sum + group.attention, 0),
+      };
+    };
 
     // The client reads it as Stuck with its own Retry (awaitsPerson).
     expect(await stats()).toMatchObject({ attentionDescendants: 0, pausedWorkDescendants: 0 });
+    // So the Needs you filter and its totals leave it out too.
+    expect(await needsYou()).toEqual({ ids: [], count: 0, attention: 0 });
 
     // Under its parent's Pause it is held work, as sessionActivity() reads it.
     await executeSessionActivity(
@@ -1286,6 +1303,15 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
       pausedDescendants: 1,
       pausedWorkDescendants: 1,
     });
+    expect(await needsYou()).toEqual({ ids: [], count: 0, attention: 0 });
+
+    // Without the block, the same open question needs the person.
+    await executeSessionActivity(
+      workspace.workspaceId,
+      sql`update sessions set admission_block = null, updated_at = now() where id = ${blocked.id}`,
+    );
+    expect(await stats()).toMatchObject({ attentionDescendants: 1, pausedWorkDescendants: 0 });
+    expect(await needsYou()).toEqual({ ids: [root.id], count: 1, attention: 1 });
   });
 
   test("bounds deep, wide, and overlapping descendant summaries with explicit lower bounds", async () => {

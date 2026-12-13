@@ -39102,12 +39102,17 @@ function sessionRelatedListScope(scope: SessionAuthorizationListScope | undefine
   return sessionAuthorizationRootScopeFilter(scope, false);
 }
 
-/** Exact target grants never imply visibility of relatives. */
+/**
+ * Exact target grants never imply visibility of relatives. A chat an
+ * admission block holds reads as Stuck with its own Retry, not as a question
+ * for the person (the client's awaitsPerson).
+ */
 function sessionNeedsYouSql(scope: SessionAuthorizationListScope | undefined): SQL {
   return sql`(
     ${schema.sessions.status} = 'failed'
     or (
       ${schema.sessions.status} = 'requires_action'
+      and ${schema.sessions.admissionBlock} is null
       and not ${sessionQuestionsWithAgentSql(sql`${schema.sessions.workspaceId}`, sql`${schema.sessions.id}`)}
     )
     or ${sessionAwaitsConnectionSql(schema.sessions.status, schema.sessions.awaitingConnectionSince)}
@@ -39115,18 +39120,21 @@ function sessionNeedsYouSql(scope: SessionAuthorizationListScope | undefined): S
       ${schema.sessions.parentSessionId} is null
       and ${sessionRelatedListScope(scope)}
       and exists (
-        with recursive attention_tree(id, status, awaiting_connection_since) as (
-          select child.id, child.status, child.awaiting_connection_since
+        with recursive attention_tree(id, status, awaiting_connection_since, admission_blocked) as (
+          select child.id, child.status, child.awaiting_connection_since,
+            child.admission_block is not null
           from ${schema.sessions} child
           where child.workspace_id = ${schema.sessions.workspaceId}
             and child.parent_session_id = ${schema.sessions.id}
           union
-          select child.id, child.status, child.awaiting_connection_since from attention_tree parent
+          select child.id, child.status, child.awaiting_connection_since,
+            child.admission_block is not null
+          from attention_tree parent
           join ${schema.sessions} child on child.parent_session_id = parent.id
           where child.workspace_id = ${schema.sessions.workspaceId}
         )
         select 1 from attention_tree
-        where (status = 'requires_action'
+        where (status = 'requires_action' and not admission_blocked
             and not ${sessionQuestionsWithAgentSql(sql`${schema.sessions.workspaceId}`, sql`attention_tree.id`)})
           or ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)}
       )
@@ -39274,6 +39282,7 @@ async function sessionListTotalsInScope(
         ${schema.sessions.inputWaitUntil} as input_wait_until,
         ${schema.sessions.inputWaitTurnId} as input_wait_turn_id,
         ${schema.sessions.awaitingConnectionSince} as awaiting_connection_since,
+        ${schema.sessions.admissionBlock} is not null as admission_blocked,
         ${schema.sessions.siteId} as site_id,
         ${schema.sessions.siteAccessRootId} is not null as site_conversation,
         ${schema.sessions.createdAt} as created_at,
@@ -39295,6 +39304,7 @@ async function sessionListTotalsInScope(
       -- multiply base-table or personal-state scans.
       select child.id, child.parent_session_id, child.account_id, child.status, child.active_turn_id,
         child.input_wait_until, child.input_wait_turn_id, child.awaiting_connection_since,
+        child.admission_block is not null as admission_blocked,
         child.subtree_run_override_revision,
         child.direct_control_state, child.direct_pause_revision,
         coalesce(personal.pinned, false) as pinned,
@@ -39308,11 +39318,11 @@ async function sessionListTotalsInScope(
       where child.workspace_id = ${workspaceId} and child.parent_session_id is not null
         and exists (select 1 from roots root where root.related and root.id = child.root_session_id)
     ), nodes(root_id, channel_id, id, parent_session_id, account_id, status, active_turn_id,
-        input_wait_until, input_wait_turn_id, awaiting_connection_since, pause_revision,
-        pinned_path, related, acknowledged_sequence, actively_working) as (
+        input_wait_until, input_wait_turn_id, awaiting_connection_since, admission_blocked,
+        pause_revision, pinned_path, related, acknowledged_sequence, actively_working) as (
       select root.id, root.channel_id, root.id, null::uuid, root.account_id, root.status,
         root.active_turn_id, root.input_wait_until, root.input_wait_turn_id,
-        root.awaiting_connection_since,
+        root.awaiting_connection_since, root.admission_blocked,
         greatest(
           case when control.workspace_state = 'paused' and
             (root.subtree_run_override_revision is null or
@@ -39327,7 +39337,7 @@ async function sessionListTotalsInScope(
       select parent.root_id, parent.channel_id, child.id, child.parent_session_id,
         child.account_id, child.status,
         child.active_turn_id, child.input_wait_until, child.input_wait_turn_id,
-        child.awaiting_connection_since,
+        child.awaiting_connection_since, child.admission_blocked,
         greatest(
           case when child.subtree_run_override_revision is null or
               child.subtree_run_override_revision <= parent.pause_revision
@@ -39341,12 +39351,13 @@ async function sessionListTotalsInScope(
       where parent.related
     ), attention_roots as (
       select root_id, bool_or(case when status = 'requires_action'
-        then not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
+        then not admission_blocked and not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
         else ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)} end) as attention
       from nodes group by root_id
     ), root_attention as materialized (
       select root.id, not root.archived and (
-        root.status in ('requires_action', 'failed')
+        root.status = 'failed'
+        or (root.status = 'requires_action' and not root.admission_blocked)
         or ${sessionAwaitsConnectionSql(sql`root.status`, sql`root.awaiting_connection_since`)}
         or coalesce(attention.attention, false)
       ) as needs_you
@@ -39373,7 +39384,7 @@ async function sessionListTotalsInScope(
         ) when ${sessionAwaitsConnectionSql(sql`nodes.status`, sql`nodes.awaiting_connection_since`)}
           then nodes.awaiting_connection_since end as attention_since,
         case when nodes.status = 'requires_action'
-          then not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
+          then not nodes.admission_blocked and not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
           else ${sessionAwaitsConnectionSql(sql`nodes.status`, sql`nodes.awaiting_connection_since`)}
           end as needs_person,
         nodes.status = 'idle' and nodes.active_turn_id is null

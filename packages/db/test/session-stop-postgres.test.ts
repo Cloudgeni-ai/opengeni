@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import {
   addSessionSystemUpdate,
   AgentCommandAuthorityError,
+  appendSessionEvents,
   applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
@@ -930,6 +931,28 @@ describe("an agent's Stop", () => {
     // Stopped work holds nothing, so its parent archives without asking.
     const archived = await archive(grant, parent.id);
     expect(archived?.sessionIds.sort()).toEqual([parent.id, child.id].sort());
+  });
+
+  test("withdraws the connection cards of a sub-chat it stops", async () => {
+    const { grant, session: parent } = await fixture();
+    const caller = await runningAgent(grant, parent.id);
+    const { session: child } = await fixture(parent.id, grant);
+    for (const key of ["connection-card:00000000000000aa", "connection-card:00000000000000bb"])
+      await appendSessionEvents(client.db, grant.workspaceId, child.id, [
+        { type: "session.notification.posted", payload: { key, title: "Connect Mail" } },
+      ]);
+    expect(
+      (await getSession(client.db, grant.workspaceId, child.id))?.awaitingConnectionSince,
+    ).toBeDefined();
+
+    await agentStop(grant, child.id, caller);
+    const after = await getSession(client.db, grant.workspaceId, child.id);
+    expect(after?.awaitingConnectionSince).toBeUndefined();
+    expect(after?.status).toBe("idle");
+    const open = await shared.admin<Array<{ status: string }>>`
+      select status from opengeni_private.inbox_items
+      where session_id = ${child.id}::uuid and kind = 'notification' and status = 'open'`;
+    expect(open.length).toBe(0);
   });
 
   test("a caller that no longer owns its turn cannot stop anything", async () => {
