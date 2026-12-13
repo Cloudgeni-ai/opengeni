@@ -24,7 +24,7 @@ import { IconButton } from "../../../ui/icon-button";
 import { CloudMark } from "../../../ui/cloud-marks";
 import { LogoTile } from "../../../ui/logo-tile";
 import { SelectMenu } from "../../../ui/select-menu";
-import { SettingRow, SettingRowSkeleton } from "../../../ui/setting-row";
+import { SettingRow, SettingRowSkeleton, useSettingRowField } from "../../../ui/setting-row";
 import { useAppContext } from "../../app-context";
 import { connectionLogoResolver } from "../../lib/composer-connectors";
 import { connectionLogos } from "../../lib/connection-logos";
@@ -418,6 +418,12 @@ function cloudsToChoose(
 /** The extra option that clears a pin on the identity that is now the default. */
 const FOLLOW_DEFAULT = "follow-default";
 
+/** The row's picker, described by the row's state line (Pinned, Paused) on focus. */
+function CloudIdentityPicker(props: Omit<Parameters<typeof SelectMenu>[0], "aria-describedby">) {
+  const field = useSettingRowField();
+  return <SelectMenu {...props} aria-describedby={field?.describedBy} />;
+}
+
 /**
  * One row per cloud with more than one identity (or with this agent's own
  * choice), like a connection's row (logo and name): the identity this agent's
@@ -472,7 +478,7 @@ function CloudIdentityRows({
         description={state.length > 0 ? state.join(" ") : undefined}
         controlWidth="select"
         control={
-          <SelectMenu
+          <CloudIdentityPicker
             aria-label={label}
             name={`cloud-identity-${cloud}`}
             size="sm"

@@ -418,6 +418,12 @@ describe("AgentCanUse", () => {
     const trigger = row.querySelector('[aria-label="Azure identity"]')!;
     expect(trigger.textContent).toContain("Azure read-only");
     expect(trigger.textContent).not.toContain("Pinned");
+    // ...and describes the focused picker.
+    const description = (trigger.getAttribute("aria-describedby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent ?? "")
+      .join(" ");
+    expect(description).toContain("Pinned");
     // Picking the pinned identity again keeps the pin.
     await pick("Azure identity", "Azure read-only");
     expect(cloudUpdates).toEqual([]);
