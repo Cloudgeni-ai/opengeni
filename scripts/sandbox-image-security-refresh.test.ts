@@ -161,7 +161,7 @@ describe("sandbox and desktop image security refresh", () => {
     expect(step).toContain('test "$(npm prefix -g)" = /usr/local;');
   });
 
-  test("let the desktop rebuild native add-ons offline for its own Node", async () => {
+  test("let the desktop compile native add-ons for its own Node", async () => {
     const { desktop } = await readDockerfiles();
     const stage = finalStage(desktop);
     // A workspace restored onto this image can hold add-ons built for an older
@@ -184,15 +184,20 @@ describe("sandbox and desktop image security refresh", () => {
     expect(stage.indexOf("toolchain_packages=")).toBeLessThan(
       stage.indexOf("COPY --from=node-runtime /out/node /usr/local/bin/node\n"),
     );
-    // node-gyp builds against the release's own headers instead of downloading them.
+    // node-gyp keeps stock behaviour: no nodedir override in the image, which
+    // would also beat a project's own --nodedir or Electron target.
     const step = stage.slice(stage.indexOf("COPY --from=node-runtime /out/node /usr/local/bin/node\n"));
+    expect(stage).not.toMatch(/npmrc|npm_config_nodedir|node_gyp_nodedir/iu);
+    // npm prints no config warnings.
+    expect(step).toContain('test -z "$(npm prefix -g 2>&1 >/dev/null)";');
+    // The build proves node-gyp compiles and loads an add-on, offline, against
+    // this release's headers mounted only for the build.
     expect(step).toContain(
-      "COPY --from=node-target /usr/local/include/node /usr/local/include/node\n",
+      "RUN --mount=type=bind,from=node-target,source=/usr/local/include/node,target=/opt/opengeni-node-headers/include/node \\\n",
     );
-    expect(step).toContain("printf '%s\\n' 'nodedir=/usr/local' > /usr/local/etc/npmrc;");
-    expect(step).toContain('test "$(npm config get nodedir)" = /usr/local;');
-    // The build proves node-gyp compiles and loads an add-on with no download.
-    expect(step).toContain('HOME="$probe/home" npm run build');
+    expect(step).toContain(
+      'HOME="$probe/home" npm run build -- --nodedir=/opt/opengeni-node-headers',
+    );
     expect(step).toContain("node -e 'require(\"./build/Release/probe.node\")'");
     expect(step).toContain('test ! -e "$probe/home/.cache/node-gyp";');
   });

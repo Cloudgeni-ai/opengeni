@@ -173,10 +173,8 @@ test("the headless sandbox leaves out only never-loaded files and keeps software
   expect(sandbox).not.toContain("libgallium");
   expect(sandbox).toContain("find /opt/az -name 'libpython*.a' -delete;");
   const desktop = await read("docker/desktop.Dockerfile");
-  // The desktop builds native add-ons, so it ships the Node release's headers.
-  expect(desktop).toContain(
-    "COPY --from=node-target /usr/local/include/node /usr/local/include/node\n",
-  );
+  // Node headers are fetched by node-gyp on demand, never shipped.
+  expect(desktop).not.toMatch(/COPY --from=node-target \/usr\/local\/include/u);
   expect(desktop).not.toContain("libVkLayer");
 });
 

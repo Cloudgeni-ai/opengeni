@@ -798,27 +798,25 @@ RUN set -eux; \
 # release's corepack, which the desktop has always shipped. They sit here so a
 # Node bump leaves the stable toolchain layers above cached. Earlier desktop
 # images had Node in /usr/bin, so those paths still lead here.
-# The release's own headers ship too, and npm's global config points node-gyp
-# at them, so `npm rebuild` compiles add-ons without downloading headers into
-# the workspace. A project's or user's own nodedir still wins.
+# node-gyp fetches this release's checksummed headers on first use, as with
+# any official Node and the earlier desktop images; the build probe compiles
+# against headers mounted only for the build, so it needs no download.
 COPY --from=node-runtime /out/node /usr/local/bin/node
-COPY --from=node-target /usr/local/include/node /usr/local/include/node
 ARG NPM_VERSION
 COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
 COPY --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack
-RUN set -eux; \
+RUN --mount=type=bind,from=node-target,source=/usr/local/include/node,target=/opt/opengeni-node-headers/include/node \
+    set -eux; \
     test "$(node --version)" = "v22.24.0"; \
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
     ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack; \
     for tool in node npm npx corepack; do ln -s "/usr/local/bin/$tool" "/usr/bin/$tool"; done; \
     ln -s /usr/local/bin/node /usr/bin/nodejs; \
-    mkdir -p /usr/local/etc; \
-    printf '%s\n' 'nodedir=/usr/local' > /usr/local/etc/npmrc; \
     test "$(npm --version)" = "${NPM_VERSION}"; \
     test "$(npm prefix -g)" = /usr/local; \
-    test "$(npm config get nodedir)" = /usr/local; \
-    grep -q '^#define NODE_MAJOR_VERSION 22$' /usr/local/include/node/node_version.h; \
+    test -z "$(npm prefix -g 2>&1 >/dev/null)"; \
+    grep -q '^#define NODE_MAJOR_VERSION 22$' /opt/opengeni-node-headers/include/node/node_version.h; \
     npx --version; \
     corepack --version; \
     probe="$(mktemp -d)"; \
@@ -827,7 +825,7 @@ RUN set -eux; \
       'static napi_value Init(napi_env env, napi_value exports) { return exports; }' \
       'NAPI_MODULE(NODE_GYP_MODULE_NAME, Init)' > "$probe/probe.c"; \
     printf '%s\n' '{"name":"probe","version":"1.0.0","private":true,"scripts":{"build":"node-gyp rebuild"}}' > "$probe/package.json"; \
-    (cd "$probe" && HOME="$probe/home" npm run build \
+    (cd "$probe" && HOME="$probe/home" npm run build -- --nodedir=/opt/opengeni-node-headers \
       && node -e 'require("./build/Release/probe.node")'); \
     test ! -e "$probe/home/.cache/node-gyp"; \
     rm -rf "$probe"
