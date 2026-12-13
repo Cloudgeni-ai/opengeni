@@ -367,7 +367,7 @@ test("Spend's day rollups hold one row per day and kind of chat, whatever the nu
       (select count(*)::int from opengeni_private.insights_usage_dims
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as kinds`;
   // The sets: no chat (absent), the chats' own, and its visibility class
-  // (1999), which leaves out the owners of shared chats.
+  // (2002), which leaves out the owners of shared chats.
   expect(stored).toEqual({ days: 1, chats: 120, kinds: 3 });
   const usage = (await withSessionRlsActorContext({ subjectId }, () =>
     readInsightsUsage(client.db, {
@@ -595,7 +595,7 @@ test("a scope whose fold is blocked backs off and the other scopes still fold", 
 }, 300_000);
 
 // Grouping and filtering by root chat read the root ranks and root rollups
-// (1999), not one row per chat: changing their sums changes the read.
+// (2002), not one row per chat: changing their sums changes the read.
 test("Spend reads root chat groups from the root ranks and filters from the large trees' root rollups", async () => {
   const grant = await workspace();
   const { accountId, workspaceId, subjectId } = grant;
@@ -1199,7 +1199,7 @@ test("a root's tree moves per attribute set in one bounded fold and reads exactl
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 
-/** A scope's day level state (1999): readiness, levels and their rows. */
+/** A scope's day level state (2002): readiness, levels and their rows. */
 async function levelState(accountId: string, workspaceId: string) {
   const [row] = await shared.admin<
     {
@@ -1231,7 +1231,7 @@ async function levelState(accountId: string, workspaceId: string) {
 
 // Most workspaces are small: their day rollups read in well under a second,
 // and the levels above them would cost more than their ledger. So a small
-// workspace keeps none (1999): Spend reads its day rollups as 1977 does,
+// workspace keeps none (2002): Spend reads its day rollups as 1977 does,
 // and by root chat per chat, exactly. One that grows large gets the levels
 // at its next fold that adds calls and stays ready: while its levels alone
 // are backfilled it reads its day rollups (and by root chat per chat), not
@@ -1377,8 +1377,8 @@ test("a small workspace keeps no levels and reads exactly; once large it gets th
   }
 }, 600_000);
 
-// 1999 empties the day rollups and every scope is backfilled again. A
-// previous release's fold that was already running when 1999 committed
+// 2002 empties the day rollups and every scope is backfilled again. A
+// previous release's fold that was already running when 2002 committed
 // carries on with 1977's bodies, which write the day rollups alone. The
 // backfill compares each level with its own rows, so the levels still end
 // exact.
@@ -1395,7 +1395,7 @@ test("a backfill makes whole the levels a previous release's fold did not write"
   }
   await maintain();
   await expectRollupsExact(accountId, [workspaceId]);
-  // As 1999 leaves a scope: not ready, backfilled again from the start.
+  // As 2002 leaves a scope: not ready, backfilled again from the start.
   await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
     set ready = false, backfilled_from = null
     where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;

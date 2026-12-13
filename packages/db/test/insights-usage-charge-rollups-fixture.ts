@@ -60,7 +60,7 @@ export function useChargeRollupsDatabase(): void {
     );
     if (!acquired) throw new Error("PostgreSQL restricted-runtime fixture unavailable");
     shared = acquired;
-    // Every workspace here keeps the levels above its day rollups (1999), as
+    // Every workspace here keeps the levels above its day rollups (2002), as
     // a large one does; one test sets a production-like threshold on its own
     // connection.
     const [database] = await shared.admin<{ name: string }[]>`select current_database() as name`;
@@ -208,7 +208,7 @@ export async function dayDifference(accountId: string, scope: string | null) {
 }
 
 /**
- * The rows by which the levels above one workspace's day rollups (1999)
+ * The rows by which the levels above one workspace's day rollups (2002)
  * differ from its chats' folded amounts under each chat's recorded root
  * and set, after a full fold: the root rollups hold exactly the large
  * trees' (every root with at least 64 recorded chats is one, and a tree
@@ -319,7 +319,7 @@ export async function levelDifference(accountId: string, workspaceId: string) {
 }
 
 /**
- * Empties one account's day rollups and the levels above them (1999); its
+ * Empties one account's day rollups and the levels above them (2002); its
  * large trees are built again at the next fold or backfill step.
  */
 export async function forgetDayRollups(accountId: string) {
@@ -521,7 +521,7 @@ export async function debit(
 }
 
 /**
- * How Spend's current reader takes a workspace's day buckets (1999): 0 per
+ * How Spend's current reader takes a workspace's day buckets (2002): 0 per
  * chat, 1 from the day rollups, 2 from the levels.
  */
 export async function dayReader(accountId: string, workspaceId: string): Promise<number> {

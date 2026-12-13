@@ -1321,7 +1321,7 @@ async function readsOf(
   );
 }
 
-// Right after 1999 empties the chat sets, every scope backfills into tables
+// Right after 2002 empties the chat sets, every scope backfills into tables
 // whose statistics predate its rows, so the planner may take the chat sets'
 // root or workspace index for a lookup by chat. A backfill step looks its
 // chats' sets up in one statement, so what it reads of the chat sets grows
@@ -1343,7 +1343,7 @@ test("a backfill step reads the chat sets once whatever their statistics", async
   const fillers = 20_000;
   await shared.admin.unsafe(`alter table ${table} set (autovacuum_enabled = false)`);
   try {
-    // As 1999 leaves a scope, with statistics taken before its chat sets.
+    // As 2002 leaves a scope, with statistics taken before its chat sets.
     await forgetDayRollups(accountId);
     await shared.admin`delete from opengeni_private.insights_usage_chat_dims
       where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
