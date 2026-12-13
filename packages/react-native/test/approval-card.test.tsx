@@ -488,4 +488,37 @@ describe("the standard approval card on React Native", () => {
     await act(async () => button("Show the values sent")!.click());
     expect(text()).toContain('"schedule"');
   });
+
+  test("added and removed lines, blank ones included, say so to a screen reader", async () => {
+    mounted = await renderComponent(
+      strip([{ ...item("a"), arguments: { instructions: "One.\n\nTwo, reworded." } }], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [
+            {
+              key: "instructions",
+              label: "Instructions",
+              format: "text",
+              before: "One.\nTwo.",
+              after: "One.\n\nTwo, reworded.",
+            },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    const labels = [...mounted!.container.querySelectorAll("[aria-label]")].map((each) =>
+      each.getAttribute("aria-label"),
+    );
+    expect(labels).toContain("Removed: Two.");
+    expect(labels).toContain("Added: Two, reworded.");
+    // A blank line that's part of what saves is a row and is counted.
+    expect(labels).toContain("Added: blank line");
+    expect(text()).toContain("+2");
+    expect(text()).toContain("−1");
+    // Unchanged lines carry no change label.
+    expect(labels.some((label) => label?.endsWith("One."))).toBe(false);
+  });
 });

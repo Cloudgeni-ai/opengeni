@@ -242,6 +242,7 @@ function LineRow({
           </span>
         ) : null}
         {SR_LABEL[line.kind] ? <span className="sr-only">{SR_LABEL[line.kind]}</span> : null}
+        {blank && line.kind !== "context" ? <span className="sr-only">blank line</span> : null}
         {words ? <Words words={stripMarker(words, format)} kind={line.kind} /> : node}
       </span>
     </div>
@@ -585,8 +586,11 @@ export function DiffView({
   const titleId = useId();
   const lines = useMemo(() => {
     const all = linesProp ?? diffLines(before, after);
-    // Blank lines only space out prose; as diff rows they'd be empty "+" rows.
-    return format === "code" ? all : all.filter((line) => !isBlank(line.text));
+    // Unchanged blank lines only space out prose, so they're dropped; an
+    // added or removed one is part of what saves, so it stays and counts.
+    return format === "code"
+      ? all
+      : all.filter((line) => line.kind !== "context" || !isBlank(line.text));
   }, [after, before, format, linesProp]);
   const rows = useMemo(() => buildDiffRows(lines, context), [context, lines]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());

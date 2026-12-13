@@ -73,10 +73,13 @@ function NativeDiff({ change }: { change: ReviewChange }) {
   const t = useOpenGeniText();
   const c = theme.colors;
   const small: TextStyle = { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 };
-  // Blank lines only space out prose; as diff rows they'd be empty "+" rows.
+  // Unchanged blank lines only space out prose, so they're dropped; an added
+  // or removed one is part of what saves, so it stays and counts.
   const lines = useMemo(
     () =>
-      diffLines(change.before ?? "", change.after ?? "").filter((line) => line.text.trim() !== ""),
+      diffLines(change.before ?? "", change.after ?? "").filter(
+        (line) => line.kind !== "context" || line.text.trim() !== "",
+      ),
     [change.before, change.after],
   );
   // A list's unchanged items stay folded; text keeps lines around each change.
@@ -89,6 +92,15 @@ function NativeDiff({ change }: { change: ReviewChange }) {
   const line = (each: DiffLine, key: string) => (
     <View
       key={key}
+      // The +/− glyph and tint are visual only; a screen reader hears the change.
+      accessible={each.kind !== "context"}
+      accessibilityLabel={
+        each.kind === "context"
+          ? undefined
+          : t(each.kind === "added" ? "reviewChanges.addedLine" : "reviewChanges.removedLine", {
+              text: each.text.trim() === "" ? t("reviewChanges.blankLine") : each.text,
+            })
+      }
       style={{
         flexDirection: "row",
         gap: 6,

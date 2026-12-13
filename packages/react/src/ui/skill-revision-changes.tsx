@@ -45,6 +45,7 @@ export function SkillUpdateChanges({
           {t("skillReview.compareUnavailable")}{" "}
           {onRetry ? (
             <Button
+              type="button"
               variant="link"
               size="xs"
               className="h-auto p-0 align-baseline text-og-sm"

@@ -140,11 +140,33 @@ describe("DiffView", () => {
 });
 
 describe("DiffView rows", () => {
-  test("plain text drops blank lines, which would read as empty + rows", () => {
+  test("plain text drops unchanged blank lines but keeps and counts changed ones", () => {
     const html = renderToStaticMarkup(
-      <DiffView before="" after={"First line.\n\nSecond line."} format="text" bare />,
+      <DiffView
+        before={"First line.\n\nSecond line."}
+        after={"First line.\n\nSecond line.\n\nThird line."}
+        format="text"
+        bare
+      />,
     );
+    // The blank line between the unchanged lines isn't a row; the added one is.
     expect(html.match(/Added: /g)?.length).toBe(2);
+    expect(html.match(/blank line/g)?.length).toBe(1);
+    expect(html).toContain("+2");
+  });
+
+  test("a change that only adds or removes blank lines is shown, not 'No changes'", () => {
+    const html = renderToStaticMarkup(
+      <DiffView before={"One.\nTwo."} after={"One.\n\nTwo."} format="markdown" bare />,
+    );
+    expect(html).not.toContain("No changes");
+    expect(html.match(/Added: /g)?.length).toBe(1);
+    expect(html).toContain("blank line");
+    const removed = renderToStaticMarkup(
+      <DiffView before={"One.\n\nTwo."} after={"One.\nTwo."} format="markdown" bare />,
+    );
+    expect(removed).not.toContain("No changes");
+    expect(removed.match(/Removed: /g)?.length).toBe(1);
   });
 
   test("code keeps its blank lines", () => {

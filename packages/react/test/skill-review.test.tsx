@@ -288,6 +288,7 @@ test("a base that isn't the expected revision is never compared with, and Retry 
   const update = { ...reference, expectedRevisionId: "live" };
   let substitute = true;
   const reads: string[] = [];
+  const submitted: SubmitHumanInputResponseRequest[] = [];
   mounted = await renderComponent(
     createElement(HumanInputForm, {
       request: { ...request, questions: [{ ...question, skillReview: update }] },
@@ -302,7 +303,9 @@ test("a base that isn't the expected revision is never compared with, and Retry 
           files: [{ path: "SKILL.md", content: "# Before" }],
         };
       },
-      onSubmit: () => {},
+      onSubmit: (response) => {
+        submitted.push(response);
+      },
     }),
   );
   const view = mounted.container;
@@ -310,14 +313,18 @@ test("a base that isn't the expected revision is never compared with, and Retry 
   // Without a comparison, the files are what saves.
   expect(view.textContent).toContain("Saving activates these exact files.");
   expect(view.querySelector("[data-skill-revision-changes]")).toBeNull();
+  // Retry only reads again; inside the form it never submits the answer.
+  expect(view.querySelector("form")?.querySelector("button[type='submit']")).not.toBeNull();
   substitute = false;
   const retry = [...view.querySelectorAll("button")].find((each) => each.textContent === "Retry");
   expect(retry).toBeDefined();
+  expect(retry!.getAttribute("type")).toBe("button");
   await act(async () => retry!.click());
   await act(async () => {});
   expect(reads).toEqual(["revision", "live", "revision", "live"]);
   expect(view.querySelector("[data-skill-revision-changes]")).not.toBeNull();
   expect(view.textContent).toContain("Saving applies these changes.");
+  expect(submitted).toEqual([]);
 });
 
 test("what a Skill saves scrolls inside the card, so Save stays in reach", async () => {

@@ -85,9 +85,15 @@ export type PageGraph = Readonly<{
  * (#8834): the visibility mark, the agent read and the composer's model mark
  * add one small shared chunk and about 6 KB raw (2.2 KB gzip) on main's
  * 5.29 MB and 5.58 MB raw then.
+ * The first load and sign-in page were measured again on 13 Dec 2026, when
+ * update approvals learned to show what changes (#8909): the changes view's
+ * strings in the shared message catalog, and the new shared diff modules
+ * shifting the entry-aware split by one small shared chunk, add about 5 KB
+ * raw (1.1 KB gzip) on main's 2.35 MB and 2.37 MB raw then. The diff and
+ * Skill review code itself still loads only with a chat.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
+  { name: "first load", routes: [], measured: { raw: 2_350_446, gzip: 626_623, files: 54 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
@@ -105,7 +111,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_349_081, gzip: 628_232, files: 60 },
+    measured: { raw: 2_374_710, gzip: 636_517, files: 61 },
   },
   {
     name: "Console opened directly",
