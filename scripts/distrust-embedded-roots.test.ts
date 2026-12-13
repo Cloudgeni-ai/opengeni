@@ -153,9 +153,11 @@ describe("image Node stages use the distrusted Node", () => {
           "RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \\\n" +
           "  bun /opt/opengeni-docker/distrust-embedded-roots.ts /opt/opengeni-docker/distrusted-roots.pem /out/node\n",
       );
-      expect(dockerfile).toContain("COPY --from=node-runtime /out/node /usr/local/bin/node");
+      expect(dockerfile).toMatch(
+        /COPY (?:--link )?--from=node-runtime \/out\/node \/usr\/local\/bin\/node/u,
+      );
       expect(dockerfile).not.toMatch(
-        /COPY --from=\S+ \/usr\/local\/bin\/node \/usr\/local\/bin\/node/u,
+        /COPY (?:--link )?--from=\S+ \/usr\/local\/bin\/node \/usr\/local\/bin\/node/u,
       );
       expect(dockerfile.match(/^FROM node:/gmu)).toHaveLength(1);
     });
