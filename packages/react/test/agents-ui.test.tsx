@@ -4136,6 +4136,10 @@ test("a ready-made agent's preview says what it does, when and what it needs; on
     </AgentsTestHost>,
   );
   expect(container.querySelector("h1")?.textContent).toBe("Triage");
+  // Its job is said once, in the header.
+  expect(
+    container.textContent!.split("Sorts new issues and hands real bugs to Bug fixer.").length - 1,
+  ).toBe(1);
   const when = container.querySelector<HTMLElement>("[data-ready-made-when]")!;
   expect(when.textContent).toContain("When a Linear issue is created");
   expect(when.textContent).not.toContain("Issue.create");
