@@ -81,8 +81,10 @@ export {
   type OrchestratorWorkspaceRouting,
 } from "./sessions/workspaces";
 export {
+  orchestratorStartFence,
   orchestratorStartWorkspaceId,
   workspaceRoutedWorkflowStart,
+  type OrchestratorStartFence,
   type OrchestratorRoutedStarter,
 } from "./sessions/workspace-starts";
 export {

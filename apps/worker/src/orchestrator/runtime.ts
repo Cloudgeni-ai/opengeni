@@ -191,6 +191,8 @@ export type OrchestratorWorkerRuntime = {
    * §3.1). Work tied to no workspace goes to the primary.
    */
   primaryFor(workspaceId: string | null | undefined): OrchestratorBackend;
+  /** Whether the workspace is listed in the routing's last view (any engine or state). */
+  listed(workspaceId: string): boolean;
   /**
    * Dormant runtimes only: run `start` once the Postgres engine starts in
    * place (the cutover marker appeared), for the parts the worker opens
@@ -687,6 +689,7 @@ async function createActiveOrchestratorWorkerRuntime(
       if (!state.ok) throw new Error(state.lastError ?? "the Postgres orchestrator is not running");
     },
     primaryFor: routing.primaryFor,
+    listed: routing.listed,
     close: async () => {
       runtimeClosed = true;
       for (const stop of background) stop();
@@ -991,6 +994,7 @@ async function createDormantOrchestratorWorkerRuntime(
       }
     },
     primaryFor: (workspaceId) => active()?.primaryFor(workspaceId) ?? engines.primary,
+    listed: (workspaceId) => active()?.listed(workspaceId) ?? false,
     ...(mode === "marker"
       ? {
           onActivated: (start: () => Promise<{ close: () => Promise<void> }>) => {

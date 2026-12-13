@@ -943,6 +943,7 @@ export async function createOpenGeniWorkerService(
         ? {
             temporalWorkflow: temporalWorkflow as unknown as OrchestratorRoutedStarter,
             primaryFor: (workspaceId: string | null) => routingOrchestrator.primaryFor(workspaceId),
+            listed: (workspaceId: string) => routingOrchestrator.listed(workspaceId),
           }
         : undefined;
     // A dormant runtime's engine (Temporal primary) opens them with it,

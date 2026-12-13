@@ -16,6 +16,7 @@ import { createWorkerWorkflowStarts } from "../../workflow-starts";
 import type { ScheduledTaskTickHandle } from "@opengeni/orchestrator/schedules";
 import type { JobActivities } from "@opengeni/orchestrator/jobs";
 import {
+  orchestratorStartFence,
   startOrchestratorStuckWorkChecker,
   workspaceRoutedWorkflowStart,
   type OrchestratorBackend,
@@ -125,6 +126,8 @@ export async function openPostgresWorkerJobs(input: {
   routing?: {
     temporalWorkflow: OrchestratorRoutedStarter;
     primaryFor(workspaceId: string | null): OrchestratorBackend;
+    /** Whether the workspace is listed (its route can change): its starts take the start fence. */
+    listed(workspaceId: string): boolean;
   };
   runtime?: Partial<
     Pick<
@@ -176,6 +179,7 @@ export async function openPostgresWorkerJobs(input: {
               primaryFor: input.routing.primaryFor,
               temporal: input.routing.temporalWorkflow,
               postgres: runtime.workflow,
+              fence: orchestratorStartFence({ db: input.db, listed: input.routing.listed }),
             }),
           } as never),
         }

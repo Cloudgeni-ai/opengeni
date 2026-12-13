@@ -697,7 +697,19 @@ routed by workspace first describes its workflow id on the other engine and
 is refused as a duplicate while a run is open there, as within one engine,
 so a run that outlives a move (a recording deletion the recovery sweep
 starts again, for one) never gets a second run beside it. Only two starts
-of one id at the same instant on both sides of a move can both run. The
+of one id on both sides of the switch would race (the one routed by the old
+view still waiting on its lookup while the other looks up, finds nothing and
+starts), so while a workspace is listed (any engine or state) its routed
+starts of one workflow id run one at a time: each holds a transaction-level
+advisory lock on the id across its route decision, its lookup and its
+start, and picks its engine under the lock, so whichever comes second finds
+the first one's run. A start waiting more than 10 s fails and is retried by
+its caller; a holder idle in its transaction for 60 s is cut off. Each holds
+one pool connection during the engine calls, at most 4 at a time per
+process; starts of unlisted workspaces take no lock, and a move takes none,
+so a hung start never holds a move. Only a start whose route decision was
+made before its process read the move (more than 10 s before the switch) and
+whose start call lands after the switch can still race. The
 per-workspace work count reads the session and dispatch tables by workspace
 and the job table through pg-boss's index of live jobs (filtered by the
 engine's queue names, never the retained history), and runs only while a

@@ -25,6 +25,7 @@ import {
   orchestratorDatabaseNowMs,
   orchestratorEngineActivation,
   orchestratorProcess,
+  orchestratorStartFence,
   readOrchestratorSessionByWorkflowId,
   recordOrchestratorCutoverMarker,
   repeatOrchestratorCheck,
@@ -500,7 +501,7 @@ async function openOrchestratedApiWorkflowClient<B extends ApiWorkflowClientBund
         ? createApiNonSessionWorkflowStarts({
             settings,
             db,
-            workflow: workspaceRoutedStarter(routing, temporalWorkflow, jobs.workflow),
+            workflow: workspaceRoutedStarter(db, routing, temporalWorkflow, jobs.workflow),
           })
         : temporalBundle;
   const openSchedules = schedules;
@@ -556,9 +557,11 @@ function routingLogger(logger: Logger): OrchestratorObservability {
 
 /**
  * Starts on the engine the workspace runs on (workspaceRoutedWorkflowStart);
- * signal-with-start and handles stay on Temporal.
+ * starts of a listed workspace's workflow id run one at a time across the
+ * switch (orchestratorStartFence). Signal-with-start and handles stay on Temporal.
  */
 function workspaceRoutedStarter(
+  db: Database,
   routing: OrchestratorWorkspaceRouting,
   temporal: ApiWorkflowStarter,
   postgres: ApiWorkflowStarter,
@@ -568,6 +571,7 @@ function workspaceRoutedStarter(
       primaryFor: routing.primaryFor,
       temporal: temporal as unknown as OrchestratorRoutedStarter,
       postgres: postgres as unknown as OrchestratorRoutedStarter,
+      fence: orchestratorStartFence({ db, listed: routing.listed }),
     }) as unknown as ApiWorkflowStarter["start"],
     signalWithStart: temporal.signalWithStart.bind(temporal),
     getHandle: temporal.getHandle.bind(temporal),

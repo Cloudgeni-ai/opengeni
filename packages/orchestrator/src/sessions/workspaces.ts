@@ -24,6 +24,8 @@ export type OrchestratorWorkspaceRouting = {
   postgresWorkspaces(): string[];
   /** The listed rows as last read, moves in progress included. */
   rows(): readonly OrchestratorWorkspaceEngineRow[];
+  /** Whether the workspace is listed (any engine or state) in the last view: its route can change. */
+  listed(workspaceId: string): boolean;
   /**
    * Whether Temporal peeks of the workspace's sessions need the ownership
    * fence: the cutover marker exists, or the workspace is listed (any engine
@@ -45,6 +47,7 @@ export function fixedOrchestratorRouting(
     primaryFor: () => primary,
     postgresWorkspaces: () => [],
     rows: () => [],
+    listed: () => false,
     fences: () => true,
     refresh: async () => undefined,
     close: () => undefined,
@@ -178,6 +181,7 @@ export async function createOrchestratorWorkspaceRouting(input: {
       workspaceId && onPostgres(byWorkspace.get(workspaceId)) ? "postgres" : "temporal",
     postgresWorkspaces: () => rows.filter((row) => onPostgres(row)).map((row) => row.workspaceId),
     rows: () => rows,
+    listed: (workspaceId) => byWorkspace.has(workspaceId),
     fences: (workspaceId) => {
       if (marker || byWorkspace.has(workspaceId)) return true;
       if (!stale()) return false;
