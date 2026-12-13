@@ -378,13 +378,13 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: 'A session has been stuck in recovery with nothing running for more than 10 minutes past its recovery due time.'
-            description: A recovery is due at its closed attempt plus the backoff its turn.recovery.requested event recorded (provider Retry-After or connectivity pacing); opengeni_session_recovery_scheduled counts sessions still legitimately inside that backoff and never fires this alert. Inspect the bounded state label. quiescence_missing (due at the attempt close) requires exact Temporal activity-loss and writer-settlement proof; projection_stale is safe to replay through the exact idempotent quiescence receipt transaction. A session paused by its own, an ancestor, or its workspace control is not counted as projection_stale until it is resumed.
-            headline: 'A session stuck in recovery with nothing running'
+            summary: 'A session has no active turn attempt more than 10 minutes past its recovery due time.'
+            description: 'opengeni_session_recovery_scheduled counts sessions still in timed backoff, not workflow wakes. A quiescence_missing attempt is due at close. For projection_stale, the attempt has quiesced and the recorded backoff has expired, but a sandbox rotation may still block the next attempt.'
+            headline: 'Session recovery overdue: {{ "{{ $labels.state }}" }}'
             value: '{{ "{{ $value | humanizeDuration }}" }} past its recovery due time'
-            user_impact: 'The affected user sees a session that stays in a recovering state and never continues; their work is saved but stalled.'
-            next_step: 'Escalate to an engineer: check the recovery state in Grafana (projection_stale can be replayed safely; quiescence_missing needs Temporal activity-loss proof first).'
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+            user_impact: 'The turn has not resumed. A workspace save may still be pending.'
+            next_step: 'For projection_stale, check the recovery reason, sandbox rotation and last checkpoint before any repair. For quiescence_missing, verify Temporal activity loss and writer settlement first.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#overdue-session-recovery
         - alert: OpenGeniSessionRecoveryMonitorStale
           expr: |
             absent(opengeni_session_recovery_monitor_fresh{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="worker-control"}) == 1

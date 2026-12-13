@@ -13,6 +13,7 @@ alert-channel links; staging is a production rehearsal, not production evidence.
 | --- | --- |
 | Synthetic failed / stale | Signup, authentication, first message or reply is broken, or the probe stopped. Read its failing stage and last success; check the live model catalog, trial balance and scheduler. A successful `/healthz` does not prove a turn works. |
 | First-turn success / turn failure ratio | New users or durable turns are failing. Split by failure class/provider and compare the first-response availability signal; distinguish expected user cancellation from infrastructure failures. |
+| Overdue recovery (`OpenGeniSessionRecoveryBacklogStale`) | Check the [recovery state and pending work](#overdue-session-recovery). A quiesced attempt does not prove the sandbox was saved. |
 | Turn retries (`OpenGeniTurnRecoveryRatioHigh`) | Many turns are retrying automatically for a reason other than the model provider. Split `opengeni_turn_recoveries_total` by `cause`: `sandbox` (home backend recovery, lease or deadline transitions, commands that never started), `tool` (MCP transport or service unavailable), `customer_tool_server` (a tool server a customer attached failed setup; excluded here), `worker` (shutdown or death), `database` (settlement could not be written), `control` (admission holds) or `other`. Provider outages, rate limits and subscription capacity count as `provider`, are excluded here and alert per model route as `OpenGeniModelCallFailureRatioHigh`. A swap or detach that moves the active sandbox mid-turn continues the turn on its new route by design; it counts as `route_change` and is excluded too. So is a turn parked because its organization already runs as many boxes as its plan allows (`organization_limit`): it waits a minute for one of its own boxes, with no retry budget. |
 | Ready prompts waiting (`OpenGeniTurnReadyPromptWaiting`, `…Critical`) / eligible backlog / slots | A prompt that nothing in its session holds back has waited too long to start: `opengeni_turns_queued_oldest_age_seconds{hold="ready"}`, refreshed every reaper period (30 s by default). Prompts queued behind a running turn in their own chat, Paused, waiting for provider capacity or for a human are excluded by design; that is normal serialization and never alerts. If ready age is old while `opengeni_turn_eligible_backlog` is 0, check control-queue pollers and retried or timed-out control activities in Temporal. If the eligible backlog is up too, check monitor freshness, memory-safe worker slots and HPA desired/current/max replicas. Reserved slots include open polls; use `opengeni_turn_slot_saturation_ratio` for capacity. The cumulative acceptance-to-start milestone (`opengeni_turn_startup_milestone_duration_seconds{milestone="queue"}`) stays on the Turn Startup dashboard but does not alert. |
 | Turn preparation / first byte (`OpenGeniTurnStartupProviderDispatchP95High`, `…Critical`, `OpenGeniTurnStartupFirstByteP95High`) / provider TTFT regression | These use `opengeni_turn_startup_since_attempt_start_seconds`: time from the start of the turn attempt that reached the milestone, so they exclude time behind an earlier turn, subscription capacity waits and recovery gaps. Slow provider dispatch is Opengeni preparation: find the slow phase in `opengeni_turn_startup_phase_duration_seconds` (claim, credentials, `sandbox_establish`, tool connects, history) and split per-request overhead with `opengeni_model_request_pre_dispatch_stage_seconds` before investigating admission, DB, credentials or transport. Slow first byte with normal dispatch is provider time to first token. `OpenGeniModelProviderTtftRegression` measures provider slowdown after dispatch against the provider's own 24h baseline. Its `signal` label says what it judged. `headers` is time to response headers, or to the first provider event on a persistent socket, for providers that report it: request shape barely moves it, so a regression there is the provider. `first_content` is time to the first streamed reasoning or answer delta, for providers without that report: it also grows with context size and reasoning length, so before steering users away check on Streaming Health whether a few long sessions with large contexts dominate the window. Absolute TTFT on reasoning models is legitimately long and does not alert. Phase durations overlap and must not be summed; histogram quantiles must not be subtracted to estimate preparation time. Failed turns with no token are availability failures, not fast latency samples. |
@@ -31,6 +32,30 @@ alert-channel links; staging is a production rehearsal, not production evidence.
 | Automations ramping (`OpenGeniAutomationRunsRamp`, `OpenGeniAutomationCostRamp`) | Warning only, never pages. The last hour exceeded the configured ratio (3x by default) times the baseline and met the absolute floor (20 runs or 5 USD an hour). The run baseline is the trailing 24h hourly average. For model cost across all payers, use the larger of that cost average and the cost in the same hour one week ago; if that sample is missing, use the daily average alone. Open the Opengeni · Automations dashboard to compare these baselines and see which trigger kind, outcome or payer ramped. Then use the organization automation inventory in Insights (runs, failures and provider cost per automation over 24 hours, 7 days and 30 days) to identify and pause or fix the automation behind it. `opengeni_automations{trigger_kind,status}` shows how many automations exist; a jump in active event automations often explains a run ramp. |
 | Credits / checkout / frontend errors | Funding, checkout or the browser journey is failing. Compare server checkout outcomes with the content-free browser beacon. Check Stripe availability, webhook processing and balance grants; do not retry a charge without its provider receipt. |
 | Alert delivery failed / logs stale / cap reached | Monitoring itself has lost coverage. Check receiver failures and notification receipts, or Container Insights ingestion/DCR and workspace cap. Restore coverage before interpreting absent errors as healthy. |
+
+## Overdue session recovery
+
+`opengeni_session_recovery_scheduled` counts sessions still in timed backoff,
+not workflow wakes. Zero scheduled and a rising overdue age are consistent.
+Match the recovering turn to its latest closed attempt and that attempt's
+`turn.recovery.requested` event. Check the wake delivery record separately.
+
+- `quiescence_missing`: the attempt still owes a receipt. Let the workflow
+  verify the exact Temporal activity is gone and its writers have settled.
+  Do not manufacture a receipt.
+- `projection_stale`: the attempt has quiesced. Before treating this as a
+  lost wake, check `peekSessionWork` and any `sandboxLifecycleWait` on the turn.
+  If the same sandbox group and lease epoch are still rotating, a delivered
+  wake cannot start the next attempt. Check the provider deadline, remaining
+  holders and last verified checkpoint on that lease. Escalate a blocked
+  save to the sandbox operator immediately. Do not force a replay or release
+  holders to clear the alert. The transition to cold wakes the waiting turn.
+  If the turn is runnable, check the [session-work reconciler](run-lifecycle.md#session-work-reconciliation-lost-wakes)
+  and wake dispatcher before intervening.
+
+Verify that the same logical turn resumed or reached a terminal state. Verify
+workspace preservation separately against the checkpoint generation and the
+result of the save. A cleared alert alone proves neither.
 
 ## Evidence and operating rules
 
