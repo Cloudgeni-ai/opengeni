@@ -3876,8 +3876,12 @@ export function sessionControlUrl(apiUrl: string, workspaceId: string, sessionId
   return new URL(sessionControlPath(workspaceId, sessionId), apiUrl).toString();
 }
 
-/** How long the Stop test command sleeps. The quiet window after Stop outlasts it. */
-export const STOP_FIXTURE_SLEEP_SECONDS = 45;
+/**
+ * How long the Stop test command sleeps: well past the time the script may
+ * take to queue the waiting message and reach Stop. The quiet window after
+ * Stop outlasts it.
+ */
+export const STOP_FIXTURE_SLEEP_SECONDS = 90;
 const STOP_QUIET_MARGIN_MS = 15_000;
 
 /** The Stop test command: prints its marker, then sleeps. It writes nothing. */
@@ -3911,10 +3915,17 @@ export function isLiveStopSubmission(
 
 /**
  * Why a Stop response does not prove the run was stopped, or null. Stop ends
- * the running turn but never pauses the workstream.
+ * the running turn but never pauses the workstream. Its cancelledTurnCount
+ * counts only parked turns: the worker settles the running turn, and the
+ * waiting message goes back to the composer.
  */
 export function liveStopReceiptProblem(result: unknown): string | null {
-  if (!isRecord(result) || !isRecord(result.receipt) || typeof result.receipt.id !== "string") {
+  if (
+    !isRecord(result) ||
+    !isRecord(result.receipt) ||
+    typeof result.receipt.id !== "string" ||
+    result.receipt.action !== "session.stop"
+  ) {
     return "live Stop returned a malformed receipt";
   }
   if (!isRecord(result.effectiveControl) || result.effectiveControl.state !== "active") {
@@ -3922,9 +3933,6 @@ export function liveStopReceiptProblem(result: unknown): string | null {
   }
   if (typeof result.interruptionCount !== "number" || result.interruptionCount < 1) {
     return "live Stop did not interrupt the running attempt";
-  }
-  if (typeof result.cancelledTurnCount !== "number" || result.cancelledTurnCount < 1) {
-    return "live Stop did not end the running turn";
   }
   return null;
 }
@@ -4003,6 +4011,21 @@ async function proveLiveComposerStop(input: {
   if (receiptProblem) throw new Error(receiptProblem);
   const operationId = stopResult.receipt.id as string;
 
+  // The Stop transaction marks the chat stopped under this operation; the
+  // worker then settles the running turn as stopped.
+  await waitForSessionEvent(
+    client,
+    workspaceId,
+    sessionId,
+    ready.sequence,
+    CONTROL_CANCELLATION_WORST_MS,
+    (event) =>
+      event.type === "session.status.changed" &&
+      isRecord(event.payload) &&
+      event.payload.reason === "stopped" &&
+      event.payload.operationId === operationId,
+    "the chat marked stopped by this Stop",
+  );
   await waitForSessionEvent(
     client,
     workspaceId,
@@ -4013,8 +4036,7 @@ async function proveLiveComposerStop(input: {
       event.type === "turn.cancelled" &&
       event.turnId === stoppedTurnId &&
       isRecord(event.payload) &&
-      event.payload.reason === "stopped" &&
-      event.payload.operationId === operationId,
+      event.payload.reason === "stopped",
     "the running turn ended as stopped",
   );
   await waitForSessionEvent(
@@ -4042,7 +4064,6 @@ async function proveLiveComposerStop(input: {
     20_000,
     "the composer to show the waiting message Stop returned",
   );
-  await stopButton.waitFor({ state: "hidden", timeout: 10_000 });
 
   // Nothing starts again, not even once the stopped command would have ended.
   await Bun.sleep(Math.max(0, commandEndsAt - performance.now()) + STOP_QUIET_MARGIN_MS);
@@ -4062,6 +4083,12 @@ async function proveLiveComposerStop(input: {
     async () => (await client.getComposerDraft(workspaceId, sessionId)).text === "",
     20_000,
     "the cleared composer draft to save",
+  );
+  // With an empty composer, Stop shows only while the chat works.
+  await waitForUi(
+    async () => (await stopButton.count()) === 0,
+    10_000,
+    "the composer to stop offering Stop on the idle chat",
   );
 }
 
@@ -4543,12 +4570,12 @@ export async function openWorkspaceIfCollapsed(page: Page): Promise<void> {
   const workspace = page.locator(WORKSPACE_SURFACE_SELECTOR);
   if (await workspace.isVisible()) return;
 
-  // The standalone SDK dock owns an "Open workspace" control. The hosted app
-  // controls the same collapsed state from its session header instead, so the
-  // dock intentionally omits that duplicate button. Acceptance must exercise
-  // whichever public affordance the mounted surface exposes.
+  // The hosted app opens the panel from its session header's "Open workspace"
+  // button; the standalone SDK dock has its own control titled the same.
+  // Acceptance must exercise whichever public affordance the mounted surface
+  // exposes.
   const open = page
-    .getByRole("button", { name: "Show session panel" })
+    .getByRole("button", { name: "Open workspace", exact: true })
     .or(page.getByTitle("Open workspace"))
     .first();
   await open.waitFor({ state: "visible", timeout: 20_000 });

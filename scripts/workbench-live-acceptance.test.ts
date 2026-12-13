@@ -192,8 +192,15 @@ describe("workbench live acceptance preflight", () => {
     expect(englishMessages["composerMessages.resumeThisWorkstream"]).toBe("Resume this workstream");
     expect(englishMessages["composerMessages.pausedHere"]).toBe("Paused here");
     expect(englishMessages["composerMessages.messageTheAgent2"]).toBe("Message the agent");
+    // The hosted header's panel button, which opens a collapsed workspace.
+    const header = await readFile(
+      resolve(import.meta.dir, "../packages/react/src/app/components/rail/session-header.tsx"),
+      "utf8",
+    );
+    expect(header).toContain('aria-label={inspectorOpen ? "Hide workspace" : "Open workspace"}');
     const script = await readFile(resolve(import.meta.dir, "workbench-live-acceptance.ts"), "utf8");
     expect(script).not.toContain("Pause this workstream");
+    expect(script).not.toContain("Show session panel");
   });
 
   test("recognises only the composer's Stop request on the session control route", () => {
@@ -226,20 +233,27 @@ describe("workbench live acceptance preflight", () => {
     ).toBe(false);
   });
 
-  test("accepts a Stop receipt only when it ended the running turn and left the chat active", () => {
+  test("accepts a Stop receipt only when it interrupted the run and left the chat active", () => {
+    // The real response for one running turn and one waiting message: the
+    // worker settles the running turn and the waiting one returns to the
+    // composer, so no parked turn is cancelled.
     const receipt = {
-      receipt: { id: "op-1" },
+      receipt: { id: "op-1", action: "session.stop" },
       effectiveControl: { state: "active" },
       interruptionCount: 1,
-      cancelledTurnCount: 1,
+      wakeCount: 0,
+      cancelledSessionCount: 0,
+      cancelledTurnCount: 0,
     };
     expect(liveStopReceiptProblem(receipt)).toBeNull();
     expect(liveStopReceiptProblem({ ...receipt, receipt: {} })).toContain("malformed");
+    expect(
+      liveStopReceiptProblem({ ...receipt, receipt: { id: "op-1", action: "session.pause" } }),
+    ).toContain("malformed");
     expect(liveStopReceiptProblem({ ...receipt, effectiveControl: { state: "paused" } })).toContain(
       "active",
     );
     expect(liveStopReceiptProblem({ ...receipt, interruptionCount: 0 })).toContain("interrupt");
-    expect(liveStopReceiptProblem({ ...receipt, cancelledTurnCount: 0 })).toContain("running turn");
     expect(liveStopReceiptProblem(null)).toContain("malformed");
   });
 
