@@ -981,10 +981,13 @@ should do" box, then the Ready-made cards). Code:
   tools it gets. The setup card says when it runs as one sentence (its first
   suggested trigger, in the viewer's time zone) with **Change**, which opens
   When asked / Schedule / Event (the template's event suggestions; the common
-  triggers for a described agent) and the schedule picker. **What it uses**
+  triggers for a described agent) and the schedule picker. A described agent
+  starts on the schedule its words name ("every Friday" is every Friday at
+  09:00), else When asked. **What it uses**
   lists its template's suggested connections (off unless already connected)
   and a searchable **Add a tool** for any other connection here, one per
-  provider. Tools are optional: with none, the chat is an ordinary chat that
+  provider, names that start with the query first. Tools are optional: with
+  none, the chat is an ordinary chat that
   works from what the person shares. When it runs on its own, **Send updates
   to Slack** (off by default) asks for a channel.
 - **Continue** starts an ordinary chat (`context.startSession`, the
@@ -1007,7 +1010,9 @@ should do" box, then the Ready-made cards). Code:
   `createAgentFromTemplate` (`editAccess: everyone`), `updateAgent` with the
   changed approvals only, then adds the one trigger: a schedule with
   `createScheduledTask`, an event with `addAgentSuggestedTrigger` (the
-  trigger dialog when a source is missing), none for When asked. Updates to
+  trigger dialog when a source is missing), none for When asked. If only the
+  trigger fails, the agent stays added and the review says its trigger isn't
+  on yet. Updates to
   Slack are a line in the trigger's prompt; no new storage or endpoint. Its
   agent is found again by template, creator and creation time after the
   chat started, so a reload or a second click never adds a second.
