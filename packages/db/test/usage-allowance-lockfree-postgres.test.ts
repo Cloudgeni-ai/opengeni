@@ -245,14 +245,30 @@ async function addMember(scope: Scope, subjectId: string) {
 async function ageRosters(scope: Scope) {
   await shared.admin`update opengeni_private.usage_allowance_rosters
     set created_at=created_at-interval '2 hours' where workspace_id=${scope.workspaceId}`;
-  // And for the next drop scheduled from them (absent before round 6, so
-  // the same file runs against the older migration).
-  const [scheduled] = await shared.admin`select count(*)::int as n from information_schema.columns
-    where table_schema='opengeni_private' and table_name='usage_allowance_fold_state'
-      and column_name='roster_prune_at'`;
-  if (scheduled!.n > 0) {
+  // And for when they were marked superseded (or, in round 6, the drop
+  // scheduled from them), so the same file runs against older migrations.
+  const columns = await shared.admin`select table_name::text as name from information_schema.columns
+    where table_schema='opengeni_private' and ((table_name='usage_allowance_fold_state'
+      and column_name='roster_prune_at') or (table_name='usage_allowance_rosters'
+      and column_name='superseded_at'))`;
+  const present = new Set(columns.map((column) => column.name as string));
+  if (present.has("usage_allowance_rosters")) {
+    await shared.admin`update opengeni_private.usage_allowance_rosters
+      set superseded_at=superseded_at-interval '2 hours' where workspace_id=${scope.workspaceId}`;
+  }
+  if (present.has("usage_allowance_fold_state")) {
     await shared.admin`update opengeni_private.usage_allowance_fold_state
       set roster_prune_at=roster_prune_at-interval '2 hours' where workspace_id=${scope.workspaceId}`;
+  }
+}
+
+/** Maintenance starts a new round over the accounts at its next pass (absent before round 7). */
+async function restartRosterSweep() {
+  const [table] =
+    await shared.admin`select to_regclass('opengeni_private.usage_allowance_roster_sweeps') is not null as present`;
+  if (table!.present) {
+    await shared.admin`update opengeni_private.usage_allowance_roster_sweeps
+      set after_account=null,next_at='-infinity'`;
   }
 }
 
@@ -1030,37 +1046,81 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     expect(await left()).toEqual({ rosters: 0, queued: 0 });
   });
 
-  test("a workspace that goes idle after a membership change drops the old roster an hour later, without another debit", async () => {
+  test("a member removed after the last debit leaves no roster an hour later, with or without a policy", async () => {
     const scope = await fixture(1_000);
+    // A second workspace of the account without an allowance policy.
+    const bare: Scope = { ...scope, workspaceId: crypto.randomUUID() };
+    await shared.admin`insert into workspaces(id,account_id,name) values(${bare.workspaceId},${scope.accountId},'No policy')`;
     const second = `user:lockfree:${crypto.randomUUID()}`;
     await addMember(scope, second);
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 1));
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
-    await shared.admin`delete from workspace_memberships
-      where workspace_id=${scope.workspaceId} and subject_id=${second}`;
-    await applyCreditLedgerEntry(app.db, debitInput(scope, 1));
-    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    await shared.admin`insert into workspace_memberships(account_id,workspace_id,subject_id)
+      values(${scope.accountId},${bare.workspaceId},${scope.subjectId}),(${scope.accountId},${bare.workspaceId},${second})`;
+    for (const target of [scope, bare]) {
+      await applyCreditLedgerEntry(app.db, debitInput(target, 1));
+      await foldUsageAllowances(shared.admin, target.workspaceId);
+    }
     const state = async () => {
-      const rosters = await shared.admin`select revision::int,members
-        from opengeni_private.usage_allowance_rosters where workspace_id=${scope.workspaceId} order by revision`;
-      return { rosters, queued: await pendingRows(scope.workspaceId) };
+      const [row] = await shared.admin`select
+          count(*)::int as rosters,
+          count(*) filter (where ${second}=any(members))::int as with_second,
+          (select count(*)::int from opengeni_private.usage_allowance_pending q
+            where q.account_id=${scope.accountId}) as queued
+        from opengeni_private.usage_allowance_rosters where account_id=${scope.accountId}`;
+      return row;
     };
-    const before = await state();
-    expect(before.queued).toBe(0);
-    expect(before.rosters).toHaveLength(2);
-    // Within the hour a debit still committing may need the old roster.
-    await shared.admin`select maintain_usage_allowances(100, 100)`;
-    expect((await state()).rosters).toHaveLength(2);
-    // The workspace stays idle; an hour on, background passes drop it.
-    await ageRosters(scope);
+    expect(await state()).toEqual({ rosters: 2, with_second: 2, queued: 0 });
+    // Removing the member is the last thing that happens in the account.
+    await shared.admin`delete from workspace_memberships
+      where account_id=${scope.accountId} and subject_id=${second}`;
+    // Within the hour a debit still committing may need the roster.
+    await restartRosterSweep();
     for (let pass = 0; pass < 3; pass += 1) {
       await shared.admin`select maintain_usage_allowances(100, 100)`;
     }
-    const after = await state();
-    expect(after.queued).toBe(0);
-    expect(after.rosters.map((row) => row.revision)).toEqual([before.rosters[1]!.revision]);
-    expect(after.rosters[0]!.members).not.toContain(second);
+    expect(await state()).toEqual({ rosters: 2, with_second: 2, queued: 0 });
+    // Nothing else happens; an hour on, background passes drop both.
+    await ageRosters(scope);
+    await ageRosters(bare);
+    for (let pass = 0; pass < 3; pass += 1) {
+      await shared.admin`select maintain_usage_allowances(100, 100)`;
+    }
+    expect(await state()).toEqual({ rosters: 0, with_second: 0, queued: 0 });
+    expect(await rawUsage(scope)).toMatchObject({ used: 1 });
+    // The next debit stores the current members again.
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 1));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    expect(await state()).toEqual({ rosters: 1, with_second: 0, queued: 0 });
     expect(await rawUsage(scope)).toMatchObject({ used: 2 });
+  });
+
+  test("cleaning up after 3,600 recent membership revisions takes one linear pass", async () => {
+    // A bulk member sync: one roster per revision within the hour, none due.
+    const scope = await fixture(1_000);
+    const rosters = 3_600;
+    await shared.admin`insert into opengeni_private.usage_allowance_rosters
+        (data_schema,workspace_id,account_id,revision,members,created_at)
+      select 'public',${scope.workspaceId},${scope.accountId},revision,
+        array(select 'user:bulk:'||member from generate_series(1,20) member),
+        now()-interval '50 minutes'+revision*interval '0.5 seconds'
+      from generate_series(1,${rosters}::int) revision`;
+    await shared.admin`update opengeni_private.usage_allowance_membership_changes
+      set revision=${rosters + 1} where account_id=${scope.accountId}`;
+    const timed = async () => {
+      const started = performance.now();
+      await shared.admin`select usage_allowance_prune_rosters(${scope.accountId}::uuid,${scope.workspaceId}::uuid)`;
+      return performance.now() - started;
+    };
+    const first = await timed();
+    const again = await timed();
+    console.info(
+      `roster cleanup over ${rosters} rosters: ${first.toFixed(0)} ms, then ${again.toFixed(0)} ms`,
+    );
+    expect(Math.max(first, again)).toBeLessThan(CHECK_BOUND_MS);
+    // Every roster is younger than an hour: a debit still committing may need it.
+    const [kept] =
+      await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_rosters
+      where workspace_id=${scope.workspaceId}`;
+    expect(kept!.n).toBe(rosters);
   });
 
   test("a read of an earlier period leaves a queue it cannot affect alone, and takes no fence", async () => {

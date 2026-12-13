@@ -75,14 +75,19 @@
 --   this migration does not alter: an old-trigger writer open across the
 --   migration holds it.
 --   A roster goes with its workspace (foreign key, on delete cascade), and
---   a superseded one is dropped once the workspace's roster of a later
---   revision is an hour old and no queued row needs it: only a debit that
---   read the older revision and is still open an hour after the change
---   could need it, and without it the snapshot keeps the members it has.
---   Every fold drops what is due and records when the next drop is due
---   (usage_allowance_fold_state.roster_prune_at); maintenance drops due
---   rosters of workspaces with nothing queued, so an idle workspace keeps
---   no old member list.
+--   one is dropped an hour after it was first seen superseded (its revision
+--   behind the account's live membership revision) if no queued row needs
+--   it: only a debit that read the older revision and is still open an hour
+--   after the change could need it, and without it the snapshot keeps the
+--   members it has. The newest roster is superseded by a membership change
+--   alone, so this needs no later debit: every fold marks its workspace's
+--   superseded rosters (usage_allowance_rosters.superseded_at), and
+--   maintenance walks the accounts 1,000 a pass, a full round at most
+--   once a minute, and marks the rosters behind each account's live
+--   revision. Every fold drops what is due, and maintenance drops it for
+--   workspaces with nothing queued, so an idle workspace keeps no former
+--   member an hour after the change. Each is one linear pass over the
+--   workspace's rosters.
 -- * Policy edits (set, clear, member, grant), video refunds and maintenance
 --   fold the workspace first, under the lock they already take, then run as
 --   before. A refund therefore always finds its debit's allocation.
@@ -172,14 +177,8 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     -- holds, as its last capture wrote it.
     roster_period_key text,
     roster_revision bigint,
-    -- When a superseded roster of the workspace may next be dropped (an hour
-    -- after the later revision's roster was written), so maintenance drops
-    -- it even if the workspace never folds again. NULL: nothing to drop.
-    roster_prune_at timestamp with time zone,
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
-CREATE INDEX usage_allowance_fold_state_roster_prune_idx
-  ON opengeni_private.usage_allowance_fold_state (roster_prune_at) WHERE roster_prune_at IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
   'Per workspace: the allowance fold watermark (2008).';
 
@@ -188,10 +187,9 @@ COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
 -- an equal copy: the members are a function of the revision). Member rules
 -- are not kept: policy edits fold first under the lock, so the rules when a
 -- row is folded are the rules it would have seen. Deleted with the
--- workspace; usage_allowance_prune_rosters drops duplicates, and a revision
--- once the roster of a later one has been there for an hour and no queued row
--- needs it, after every fold and, for a workspace that has gone idle, from
--- maintenance when usage_allowance_fold_state.roster_prune_at is due.
+-- workspace; usage_allowance_prune_rosters drops duplicates, and a roster an
+-- hour after it was marked superseded if no queued row needs it, after every
+-- fold and, for a workspace with nothing queued, from maintenance.
 CREATE TABLE opengeni_private.usage_allowance_rosters (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     data_schema text NOT NULL,
@@ -200,17 +198,42 @@ CREATE TABLE opengeni_private.usage_allowance_rosters (
     revision bigint NOT NULL,
     members text[] NOT NULL,
     created_at timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
+    -- When a fold or maintenance first saw the account's live membership
+    -- revision past this one (after the change committed). NULL: current.
+    superseded_at timestamp with time zone,
     -- As usage_allowance_fold_state: the same key, so the same locks.
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 CREATE INDEX usage_allowance_rosters_workspace_idx
   ON opengeni_private.usage_allowance_rosters (workspace_id, revision, data_schema);
+-- Maintenance: the current rosters of a batch of accounts, and the dropping
+-- order.
+CREATE INDEX usage_allowance_rosters_current_idx
+  ON opengeni_private.usage_allowance_rosters (data_schema, account_id, revision) WHERE superseded_at IS NULL;
+CREATE INDEX usage_allowance_rosters_superseded_idx
+  ON opengeni_private.usage_allowance_rosters (superseded_at) WHERE superseded_at IS NOT NULL;
 COMMENT ON TABLE opengeni_private.usage_allowance_rosters IS
   'Per workspace and membership revision: the allowance members a queued debit saw (2008).';
+
+-- Per data schema: where maintenance's walk over the accounts (marking
+-- rosters behind a membership change) resumes, and when the next round
+-- starts. A pass takes the row with SKIP LOCKED, so passes never wait for
+-- each other.
+CREATE TABLE opengeni_private.usage_allowance_roster_sweeps (
+    data_schema text PRIMARY KEY,
+    -- The last account of the previous batch; NULL: the next batch starts a round.
+    after_account uuid,
+    next_at timestamp with time zone NOT NULL DEFAULT '-infinity'
+);
+COMMENT ON TABLE opengeni_private.usage_allowance_roster_sweeps IS
+  'Per data schema: the allowance roster sweep position (2008).';
+INSERT INTO opengeni_private.usage_allowance_roster_sweeps (data_schema) VALUES (current_schema())
+  ON CONFLICT DO NOTHING;
 
 REVOKE ALL ON TABLE opengeni_private.usage_allowance_pending FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.usage_allowance_fold_state FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.usage_allowance_rosters FROM PUBLIC;
+REVOKE ALL ON TABLE opengeni_private.usage_allowance_roster_sweeps FROM PUBLIC;
 
 DO $install$
 DECLARE
@@ -374,15 +397,16 @@ CREATE OR REPLACE FUNCTION usage_allowance_fold_mark(p_account uuid, p_workspace
 $body$
 $create$, data_schema);
 
-  -- Drops the rosters of a workspace no queued row needs: copies of a newer
-  -- roster of the same revision, and a revision whose workspace has had a
-  -- later revision's roster for an hour. That roster was written after the
-  -- change committed, so only a debit that read the older revision and is
-  -- still open an hour later could need it. Then schedules the next drop
-  -- (usage_allowance_fold_state.roster_prune_at) for maintenance, so a
-  -- workspace that goes idle still loses its superseded rosters. A roster a
-  -- queued row needs is left to the fold of that row, which calls this
-  -- again. The caller holds the workspace's 'usage-allowance:' lock.
+  -- Marks the workspace's rosters behind the account's live membership
+  -- revision as superseded (the change has committed, so only a debit that
+  -- read the older revision and is still open could need one), then drops
+  -- copies of a newer roster of the same revision and the rosters marked an
+  -- hour ago or more that no queued row needs. A roster a queued row needs
+  -- is left to the fold of that row, which calls this again. One pass over
+  -- the workspace's rosters and one over its queue, whatever their number.
+  -- Rows another transaction holds (maintenance marking them) are skipped,
+  -- never waited for, and dropped by a later call. The caller holds the
+  -- workspace's 'usage-allowance:' lock.
   EXECUTE format($create$
 CREATE OR REPLACE FUNCTION usage_allowance_prune_rosters(p_account uuid, p_workspace uuid)
   RETURNS void
@@ -392,36 +416,26 @@ CREATE OR REPLACE FUNCTION usage_allowance_prune_rosters(p_account uuid, p_works
 DECLARE
   v_data_schema text := (SELECT n.nspname FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
     WHERE t.oid='workspaces'::regclass);
-  due timestamptz;
+  live bigint;
+  cutoff timestamptz := clock_timestamp()-interval '1 hour';
 BEGIN
-  DELETE FROM opengeni_private.usage_allowance_rosters r
-    WHERE r.workspace_id=p_workspace AND r.data_schema=v_data_schema
-      AND (EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters newer
-          WHERE newer.workspace_id=r.workspace_id AND newer.revision=r.revision
-            AND newer.data_schema=r.data_schema AND newer.id>r.id)
-        OR (EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters later
-            WHERE later.workspace_id=r.workspace_id AND later.data_schema=r.data_schema
-              AND later.revision>r.revision AND later.created_at<clock_timestamp()-interval '1 hour')
-          AND NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending q
-            WHERE q.workspace_id=p_workspace AND q.data_schema=v_data_schema
-              AND q.member_revision=r.revision)));
-  SELECT min(later.written)+interval '1 hour' INTO due
-    FROM opengeni_private.usage_allowance_rosters r
-    CROSS JOIN LATERAL (SELECT min(l.created_at) AS written FROM opengeni_private.usage_allowance_rosters l
-      WHERE l.workspace_id=r.workspace_id AND l.data_schema=r.data_schema AND l.revision>r.revision) later
-    WHERE r.workspace_id=p_workspace AND r.data_schema=v_data_schema AND later.written IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending q
-        WHERE q.workspace_id=p_workspace AND q.data_schema=v_data_schema AND q.member_revision=r.revision);
-  IF due IS NOT NULL THEN
-    INSERT INTO opengeni_private.usage_allowance_fold_state AS state
-      (workspace_id,account_id,watermark,roster_prune_at)
-    VALUES (p_workspace,p_account,'-infinity',due)
-    ON CONFLICT (workspace_id) DO UPDATE SET roster_prune_at=excluded.roster_prune_at
-      WHERE state.roster_prune_at IS DISTINCT FROM excluded.roster_prune_at;
-  ELSE
-    UPDATE opengeni_private.usage_allowance_fold_state SET roster_prune_at=NULL
-      WHERE workspace_id=p_workspace AND roster_prune_at IS NOT NULL;
-  END IF;
+  live := coalesce((SELECT c.revision FROM opengeni_private.usage_allowance_membership_changes c
+    WHERE c.data_schema=v_data_schema AND c.account_id=p_account),0);
+  UPDATE opengeni_private.usage_allowance_rosters SET superseded_at=clock_timestamp()
+    WHERE id IN (SELECT r.id FROM opengeni_private.usage_allowance_rosters r
+      WHERE r.workspace_id=p_workspace AND r.data_schema=v_data_schema AND r.revision<live
+        AND r.superseded_at IS NULL
+      FOR UPDATE SKIP LOCKED);
+  DELETE FROM opengeni_private.usage_allowance_rosters
+    WHERE id IN (SELECT r.id FROM opengeni_private.usage_allowance_rosters r
+      WHERE r.id IN (SELECT ranked.id FROM (SELECT x.id,x.revision,x.superseded_at,
+            row_number() OVER (PARTITION BY x.revision ORDER BY x.id DESC) AS copy
+          FROM opengeni_private.usage_allowance_rosters x
+          WHERE x.workspace_id=p_workspace AND x.data_schema=v_data_schema) ranked
+        WHERE ranked.copy>1 OR (ranked.superseded_at<=cutoff
+          AND ranked.revision NOT IN (SELECT q.member_revision FROM opengeni_private.usage_allowance_pending q
+            WHERE q.workspace_id=p_workspace AND q.data_schema=v_data_schema)))
+      FOR UPDATE SKIP LOCKED);
 END $body$
 $create$, data_schema);
 
@@ -1494,6 +1508,8 @@ DECLARE
   member_limit integer:=greatest(1,least(coalesce(p_member_limit,100),200));
   fold_limit integer:=greatest(1,least(coalesce(p_limit,20),100)); folded integer:=0;
   pruned integer:=0;
+  -- Accounts one pass checks for rosters behind a membership change.
+  sweep_batch constant integer:=1000; sweep_accounts uuid[]; roster_cutoff timestamptz;
   -- Rows one pass folds at most, so a pass after a backlog stays short and
   -- holds each workspace lock it took only briefly.
   fold_budget integer:=50000; fold_rows integer; fold_cap integer;
@@ -1558,15 +1574,48 @@ BEGIN
     PERFORM set_config('opengeni.account_id',coalesce(previous_account,''),true);
     PERFORM set_config('opengeni.workspace_id',coalesce(previous_workspace,''),true);
   END IF;
-  -- Superseded rosters that are due, also of workspaces with nothing queued
-  -- (a workspace that goes idle after a membership change never folds
-  -- again). The same fence as the fold above (row with SKIP LOCKED, then a
-  -- try-lock), so a pass never waits; a busy workspace stays due. At most
-  -- fold_limit workspaces a pass, each a few index probes.
-  FOR target IN SELECT state.account_id,state.workspace_id
-    FROM opengeni_private.usage_allowance_fold_state state
-    WHERE state.roster_prune_at<=clock_timestamp()
-    ORDER BY state.roster_prune_at LIMIT fold_limit
+  -- Rosters a membership change superseded, also in workspaces that never
+  -- debit again: the next batch of accounts (in id order, a round at most
+  -- once a minute) marks every roster behind the account's live revision.
+  -- A pass that finds the position held by another pass skips this, and a
+  -- roster another transaction holds is marked by a later round or fold.
+  PERFORM 1 FROM opengeni_private.usage_allowance_roster_sweeps
+    WHERE data_schema=v_data_schema AND next_at<=clock_timestamp() FOR UPDATE SKIP LOCKED;
+  IF FOUND THEN
+    SELECT array_agg(batch.account_id ORDER BY batch.account_id) INTO sweep_accounts
+      FROM (SELECT c.account_id FROM opengeni_private.usage_allowance_membership_changes c
+        WHERE c.data_schema=v_data_schema AND c.account_id>coalesce((SELECT s.after_account
+          FROM opengeni_private.usage_allowance_roster_sweeps s WHERE s.data_schema=v_data_schema),
+          '00000000-0000-0000-0000-000000000000'::uuid)
+        ORDER BY c.account_id LIMIT sweep_batch) batch;
+    UPDATE opengeni_private.usage_allowance_rosters SET superseded_at=clock_timestamp()
+      WHERE id IN (SELECT r.id FROM unnest(sweep_accounts) account(id)
+        JOIN opengeni_private.usage_allowance_membership_changes c
+          ON c.data_schema=v_data_schema AND c.account_id=account.id
+        JOIN opengeni_private.usage_allowance_rosters r
+          ON r.data_schema=v_data_schema AND r.account_id=account.id AND r.revision<c.revision
+            AND r.superseded_at IS NULL
+        FOR UPDATE OF r SKIP LOCKED);
+    UPDATE opengeni_private.usage_allowance_roster_sweeps SET
+      after_account=CASE WHEN coalesce(cardinality(sweep_accounts),0)<sweep_batch THEN NULL
+        ELSE sweep_accounts[sweep_batch] END,
+      next_at=CASE WHEN coalesce(cardinality(sweep_accounts),0)<sweep_batch
+        THEN clock_timestamp()+interval '1 minute' ELSE '-infinity' END
+      WHERE data_schema=v_data_schema;
+  END IF;
+  -- Superseded rosters that are due in workspaces with nothing queued (a
+  -- queued workspace drops them when it folds). The same fence as the fold
+  -- above (row with SKIP LOCKED, then a try-lock), so a pass never waits; a
+  -- busy workspace stays due. At most fold_limit workspaces a pass, each one
+  -- linear pass; the cutoff is fixed before the query, so it reads only the
+  -- due end of the index.
+  roster_cutoff:=clock_timestamp()-interval '1 hour';
+  FOR target IN SELECT DISTINCT due.account_id,due.workspace_id FROM (
+      SELECT r.account_id,r.workspace_id FROM opengeni_private.usage_allowance_rosters r
+      WHERE r.superseded_at<=roster_cutoff AND r.data_schema=v_data_schema
+        AND NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending q
+          WHERE q.workspace_id=r.workspace_id AND q.data_schema=v_data_schema)
+      ORDER BY r.superseded_at LIMIT fold_limit) due
   LOOP
     IF EXISTS (SELECT 1 FROM workspaces WHERE id=target.workspace_id AND account_id=target.account_id
         FOR KEY SHARE SKIP LOCKED)
@@ -1575,9 +1624,12 @@ BEGIN
         PERFORM usage_allowance_prune_rosters(target.account_id,target.workspace_id);
         pruned:=pruned+1;
       EXCEPTION WHEN OTHERS THEN
+        -- Backed off a minute (as a failed fold is), so it cannot hold the
+        -- others back.
         RAISE WARNING 'usage allowance roster cleanup of workspace %% failed: %%',target.workspace_id,SQLSTATE;
-        UPDATE opengeni_private.usage_allowance_fold_state SET roster_prune_at=clock_timestamp()+interval '1 minute'
-          WHERE workspace_id=target.workspace_id;
+        UPDATE opengeni_private.usage_allowance_rosters
+          SET superseded_at=clock_timestamp()-interval '59 minutes'
+          WHERE workspace_id=target.workspace_id AND data_schema=v_data_schema AND superseded_at<=roster_cutoff;
       END;
     ELSE
       busy:=busy+1;
