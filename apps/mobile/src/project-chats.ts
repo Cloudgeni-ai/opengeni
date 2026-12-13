@@ -236,6 +236,40 @@ export function readAfterShowMore(
   return cursor ? read + fetched : fetched;
 }
 
+type ReadPosition = { cursor: string | null | undefined; read: number };
+
+/**
+ * Show more's next chats of a project, from `start`, handed to `apply` as
+ * soon as they're read. A refresh that reread the project meanwhile may end
+ * its window at another chat (a new one moved the rest down): then this
+ * reads on from where the refresh ended (`latest`), so no chat between the
+ * two is skipped. The check and `apply` run together, with no wait between.
+ */
+export async function readShowMore(
+  list: (options: SessionListPageOptions) => Promise<ProjectRead>,
+  channelId: string | null,
+  listed: number,
+  start: ReadPosition,
+  latest: () => ReadPosition | undefined,
+  apply: (more: { sessions: Session[]; cursor: string | null; read: number }) => void,
+): Promise<void> {
+  let { cursor, read } = start;
+  for (;;) {
+    const page = await list(projectChatsQuery(channelId, listed, cursor));
+    const now = latest();
+    if (cursor !== undefined && now?.cursor !== undefined && now.cursor !== cursor) {
+      ({ cursor, read } = now);
+      if (cursor === null) return apply({ sessions: [], cursor, read });
+      continue;
+    }
+    return apply({
+      sessions: page.sessions,
+      cursor: page.nextCursor,
+      read: readAfterShowMore(read, cursor, page.sessions.length),
+    });
+  }
+}
+
 /**
  * Projects Show more has read further, so a refresh rereads them as far. A
  * first Show more still loading or failed has read nothing yet: its project

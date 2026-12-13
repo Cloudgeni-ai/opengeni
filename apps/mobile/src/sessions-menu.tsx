@@ -37,14 +37,13 @@ import {
   projectChannelOf,
   projectChatCounts,
   projectChatSections,
-  projectChatsQuery,
   projectKeyOf,
   projectMore,
   projectsToPreview,
   readProjectWindow,
   serialReads,
   withProjectChats,
-  readAfterShowMore,
+  readShowMore,
   withSavedPages,
   expandedProjects,
   type ProjectChatCounts,
@@ -332,23 +331,26 @@ export function SessionsMenu(props: SessionsMenuProps) {
       };
       settle({ cursor, read, loading: true, failed: false });
       try {
-        const page = await client.listSessionPage(
-          workspaceId,
-          projectChatsQuery(section.channelId, section.listed, cursor),
+        await readShowMore(
+          (options) => client.listSessionPage(workspaceId, options),
+          section.channelId,
+          section.listed,
+          { cursor, read },
+          () => projectPagesRef.current.get(section.key),
+          (more) => {
+            // A menu closed meanwhile keeps neither these rows nor their
+            // cursor, so the cached cursor still follows the cached rows.
+            if (!mounted.current || workspaceRef.current !== workspaceId) return;
+            setLists((previous) => withProjectChats(previous, more.sessions));
+            settle({ cursor: more.cursor, read: more.read, loading: false, failed: false });
+          },
         );
-        // A menu closed meanwhile keeps neither these rows nor their cursor,
-        // so the cached cursor still follows the cached rows.
-        if (!mounted.current || workspaceRef.current !== workspaceId) return;
-        setLists((previous) => withProjectChats(previous, page.sessions));
-        settle({
-          cursor: page.nextCursor,
-          read: readAfterShowMore(read, cursor, page.sessions.length),
-          loading: false,
-          failed: false,
-        });
       } catch {
-        if (mounted.current && workspaceRef.current === workspaceId)
-          settle({ cursor, read, loading: false, failed: true });
+        if (mounted.current && workspaceRef.current === workspaceId) {
+          // A refresh may have moved the project on meanwhile; keep where it is.
+          const now = projectPagesRef.current.get(section.key) ?? { cursor, read };
+          settle({ cursor: now.cursor, read: now.read, loading: false, failed: true });
+        }
       }
     },
     [client, updatePages, workspaceId],

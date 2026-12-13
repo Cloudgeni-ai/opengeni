@@ -12,6 +12,7 @@ import {
   projectsToPreview,
   readAfterShowMore,
   readProjectWindow,
+  readShowMore,
   serialReads,
   withProjectChats,
   withSavedPages,
@@ -397,4 +398,84 @@ test("a failed read still runs the read queued behind it, and only the last fail
   outcomes.push(new Error("offline"));
   await expect(load()).rejects.toThrow("offline");
   expect(reads).toBe(3);
+});
+
+test("Show more never skips a chat when a refresh moves the project's window while it reads", async () => {
+  // A 54-chat project, newest first; a cursor is the id of the last chat read.
+  let chats = Array.from({ length: 54 }, (_, index) => `c${index + 1}`);
+  const list = async (options: { cursor?: string; limit?: number }) => {
+    const from = options.cursor ? chats.indexOf(options.cursor) + 1 : 0;
+    const sessions = chats.slice(from, from + (options.limit ?? 0));
+    const last = from + sessions.length;
+    return {
+      sessions: sessions.map((id) => row(id, { channelId: "research" })),
+      nextCursor: last < chats.length ? chats[last - 1]! : null,
+    };
+  };
+  // The refresh lands first: a new chat moved c29 out of the 29-chat window,
+  // which now ends at c28. Show more reads on from there, so c29 still shows.
+  let page = { cursor: "c29" as string | null, read: 29 };
+  const applied: Array<{ ids: string[]; cursor: string | null; read: number }> = [];
+  await readShowMore(
+    async (options) => {
+      const result = await list(options);
+      if (options.cursor === "c29") {
+        chats = ["new", ...chats];
+        page = { cursor: "c28", read: 29 };
+      }
+      return result;
+    },
+    "research",
+    29,
+    { cursor: "c29", read: 29 },
+    () => page,
+    (more) =>
+      applied.push({
+        ids: more.sessions.map((session) => session.id),
+        cursor: more.cursor,
+        read: more.read,
+      }),
+  );
+  expect(applied).toEqual([{ ids: chats.slice(29, 54), cursor: "c53", read: 54 }]);
+  expect(applied[0]!.ids[0]).toBe("c29");
+
+  // Nothing moved meanwhile: it continues from its own cursor.
+  chats = Array.from({ length: 54 }, (_, index) => `c${index + 1}`);
+  page = { cursor: "c29", read: 29 };
+  applied.length = 0;
+  await readShowMore(
+    list,
+    "research",
+    29,
+    page,
+    () => page,
+    (more) =>
+      applied.push({
+        ids: more.sessions.map((session) => session.id),
+        cursor: more.cursor,
+        read: more.read,
+      }),
+  );
+  expect(applied).toEqual([{ ids: chats.slice(29, 54), cursor: null, read: 54 }]);
+
+  // The refresh read the project to its end meanwhile: nothing more to add.
+  applied.length = 0;
+  await readShowMore(
+    async (options) => {
+      const result = await list(options);
+      page = { cursor: null, read: 54 };
+      return result;
+    },
+    "research",
+    29,
+    { cursor: "c29", read: 29 },
+    () => page,
+    (more) =>
+      applied.push({
+        ids: more.sessions.map((session) => session.id),
+        cursor: more.cursor,
+        read: more.read,
+      }),
+  );
+  expect(applied).toEqual([{ ids: [], cursor: null, read: 54 }]);
 });
