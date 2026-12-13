@@ -11,11 +11,17 @@ import type { Settings } from "@opengeni/config";
 import { getSessionRootId, type Database } from "@opengeni/db";
 import {
   normalizeRunCredentialsResolution,
+  renewableRunCredentialMaterial,
   selectedSessionRemoteMcpTargets,
   type NormalizedRunCredentialMaterial,
 } from "@opengeni/runtime";
-import { workspaceAwsRoleResolver } from "./aws-role-run-credentials";
-import { workspaceCloudIdentityResolvers } from "./cloud-identity-run-credentials";
+import {
+  sessionCloudIdentityResolvers,
+  sessionCloudIdentitySelection,
+  type SessionCloudIdentityResolver,
+} from "./session-cloud-identities";
+import { CLOUD_IDENTITY_KEEP_MARGIN_MS } from "./cloud-identity-resolver";
+import { cloudIdentityFileDirectory } from "./cloud-identity-run-credentials";
 import {
   nextRunCredentialRenewalDelay,
   RUN_CREDENTIAL_MAX_RETRY_MS,
@@ -31,6 +37,15 @@ import {
 // the AWS keys' renewal or withdrawal is written in time; a slower provider
 // answer is used by the next renewal.
 const PROVIDER_RENEWAL_WAIT_MS = 20_000;
+
+/**
+ * Azure and GCP files a later attempt could not renew (its exchange failed)
+ * stay on the box for background commands while at least this long is left
+ * before they expire: the keep margin and the longest wait for the next
+ * write, which checks again.
+ */
+export const CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS =
+  (CLOUD_IDENTITY_KEEP_MARGIN_MS + RUN_CREDENTIAL_MAX_RETRY_MS) / 1_000;
 
 export type RunCredentialResolutionContext = {
   db: Database;
@@ -50,6 +65,12 @@ export type RunCredentialResolutionContext = {
   effectiveTools: readonly ToolRef[];
   /** Test seam: how long a renewal next to a cloud identity waits for the provider. */
   providerRenewalWaitMs?: number;
+  /**
+   * Told when the turn binds nothing but should still withdraw Azure and GCP
+   * files an earlier turn left for its background commands (see
+   * sessionCloudIdentitySelection's `withdrawsEarlier`).
+   */
+  onWithdrawEarlierCloudFiles?: () => void;
 };
 
 export type BoundRunCredentialResolver = {
@@ -62,7 +83,114 @@ export type BoundRunCredentialResolver = {
      */
     scheduled?: boolean;
   }): Promise<NormalizedRunCredentialMaterial | null>;
+  /**
+   * The renewable cloud identity files (Azure, GCP) of the latest
+   * resolution, which background commands keep using after the turn. Null
+   * when there are none.
+   */
+  backgroundCloudIdentities?(): BackgroundCloudIdentityMaterial | null;
+  /**
+   * Directories under `live/files` of the clouds whose latest renewal failed
+   * on the identity their files come from: writes carry them over while
+   * enough time is left (CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS).
+   */
+  keptCloudDirectories?(): string[];
 };
+
+/** Renewable cloud identity files for background commands after their turn. */
+export { sessionCloudIdentityResolvers, type SessionCloudIdentityResolver };
+
+export type BackgroundCloudIdentityMaterial = {
+  material: NormalizedRunCredentialMaterial;
+  /** The clouds whose files `material` holds. */
+  clouds: Array<"azure" | "gcp">;
+  /** The identity binding each of those clouds' files come from. */
+  identities: { azure?: string; gcp?: string };
+  /** When each of those clouds' files expire. */
+  expiresAt: { azure?: Date; gcp?: Date };
+  /** When their resolvers want to be called again. */
+  renewAt: Date | null;
+  /**
+   * Clouds whose renewal failed on the same identity: their files already on
+   * the box are carried over while enough time is left, not written from
+   * `material`.
+   */
+  kept?: KeptCloudDirectory[];
+};
+
+export type KeptCloudDirectory = {
+  cloud: "azure" | "gcp";
+  binding: string;
+  /** Under `live/files`. */
+  directory: string;
+};
+
+/**
+ * The clouds whose renewal failed (not those no longer set up) on a known
+ * binding, and that `material` carries no files for.
+ */
+export function keptCloudDirectories(
+  clouds: ReadonlyArray<{
+    cloud: SessionCloudIdentityResolver["cloud"];
+    binding?: string | null;
+    failed?: boolean;
+    material: NormalizedRunCredentialMaterial | null;
+  }>,
+): KeptCloudDirectory[] {
+  const kept: KeptCloudDirectory[] = [];
+  for (const entry of clouds) {
+    if (entry.cloud === "aws" || !entry.failed || !entry.binding) continue;
+    if (renewableRunCredentialMaterial(entry.material)) continue;
+    kept.push({
+      cloud: entry.cloud,
+      binding: entry.binding,
+      directory: cloudIdentityFileDirectory(entry.cloud, entry.binding),
+    });
+  }
+  return kept;
+}
+
+/**
+ * The part of cloud identity material that background commands keep after
+ * their turn: the renewable Azure and GCP files. AWS keys are environment
+ * values a process captures when it starts, so they are left out.
+ */
+export function backgroundCloudIdentityMaterial(
+  clouds: ReadonlyArray<{
+    cloud: SessionCloudIdentityResolver["cloud"];
+    binding?: string | null;
+    /** Its renewal failed: its files on the box may be kept. */
+    failed?: boolean;
+    material: NormalizedRunCredentialMaterial | null;
+    renewAt: number | null;
+  }>,
+): BackgroundCloudIdentityMaterial | null {
+  let merged: NormalizedRunCredentialMaterial | null = null;
+  const delivered: Array<"azure" | "gcp"> = [];
+  const identities: { azure?: string; gcp?: string } = {};
+  const expiresAt: { azure?: Date; gcp?: Date } = {};
+  const wakes: number[] = [];
+  for (const entry of clouds) {
+    if (entry.cloud === "aws") continue;
+    if (entry.renewAt !== null) wakes.push(entry.renewAt);
+    const renewable = renewableRunCredentialMaterial(entry.material);
+    if (!renewable) continue;
+    delivered.push(entry.cloud);
+    if (entry.binding) identities[entry.cloud] = entry.binding;
+    if (renewable.expiresAt) expiresAt[entry.cloud] = renewable.expiresAt;
+    merged = mergeRunCredentialMaterial(merged, renewable);
+  }
+  const kept = keptCloudDirectories(clouds);
+  if (!merged && kept.length === 0) return null;
+  return {
+    material: merged ?? emptyRunCredentialMaterial(),
+    clouds: delivered,
+    identities,
+    expiresAt,
+    renewAt: wakes.length ? new Date(Math.min(...wakes)) : null,
+    ...(kept.length ? { kept } : {}),
+  };
+}
 
 export function buildRunCredentialsRequest(
   input: Omit<
@@ -160,27 +288,24 @@ export async function bindRunCredentialResolver(
     (input.effectiveSandboxBackend === "none"
       ? undefined
       : input.connectionCredentials?.runCredentials);
-  // The workspace's cloud identities (its AWS role, Azure and GCP
-  // identities) add to whichever provider applies; they never replace it.
-  const cloudScope = { accountId: input.accountId, workspaceId: input.workspaceId };
-  const cloudResolvers =
+  // The session's cloud identities (an AWS role, Azure and GCP identity:
+  // its agent's choice or the workspace default) add to whichever provider
+  // applies; they never replace it.
+  const cloudSelection =
     input.settings && input.effectiveSandboxBackend !== "none"
-      ? await Promise.all([
-          workspaceAwsRoleResolver(input.db, input.settings, cloudScope).then((aws) =>
-            aws
-              ? [{ providerDomain: "aws.amazon.com", label: "AWS role keys", resolver: aws }]
-              : [],
-          ),
-          workspaceCloudIdentityResolvers(input.db, input.settings, cloudScope).then((found) =>
-            found.map(({ cloud, resolver: cloudResolver }) => ({
-              providerDomain: cloud === "azure" ? "azure.microsoft.com" : "cloud.google.com",
-              label: cloud === "azure" ? "Azure identity token" : "GCP identity token",
-              resolver: cloudResolver,
-            })),
-          ),
-        ]).then((groups) => groups.flat())
-      : [];
-  if (!resolver && cloudResolvers.length === 0) return null;
+      ? await sessionCloudIdentitySelection(input.db, input.settings, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.session.id,
+          session: input.session,
+        })
+      : null;
+  const cloudResolvers = cloudSelection?.resolvers ?? [];
+  if (!resolver && cloudResolvers.length === 0) {
+    // Whatever binds writes its own files, which replace earlier ones.
+    if (cloudSelection?.withdrawsEarlier) input.onWithdrawEarlierCloudFiles?.();
+    return null;
+  }
   const rootSessionId = await getSessionRootId(input.db, input.workspaceId, input.session.id);
   if (!rootSessionId) {
     throw new Error(`cannot resolve run credentials for missing session ${input.session.id}`);
@@ -297,13 +422,18 @@ export async function bindRunCredentialResolver(
     return async (
       request: RunCredentialsRequest,
       scheduled: boolean,
-    ): Promise<{ material: NormalizedRunCredentialMaterial | null; renewAt: number | null }> => {
+    ): Promise<{
+      material: NormalizedRunCredentialMaterial | null;
+      renewAt: number | null;
+      failed: boolean;
+    }> => {
       try {
         const resolution = await cloud.resolver(request, { scheduled });
         retryMs = 30_000;
         return {
           material: normalizeRunCredentialsResolution(resolution, scope),
           renewAt: resolution.renewAt ? Date.parse(resolution.renewAt) : null,
+          failed: resolution.status === "auth_needed",
         };
       } catch (error) {
         // Unusable cloud material never fails the turn or another source's renewal.
@@ -321,17 +451,28 @@ export async function bindRunCredentialResolver(
             ],
           },
           renewAt,
+          failed: true,
         };
       }
     };
   });
+  let background: BackgroundCloudIdentityMaterial | null = null;
   return {
+    backgroundCloudIdentities: () => background,
+    keptCloudDirectories: () => (background?.kept ?? []).map((kept) => kept.directory),
     resolve: async ({ purpose, forceRefresh, scheduled = false }) => {
       const request = { ...frozenRequest, purpose, forceRefresh };
       const [, ...clouds] = await Promise.all([
         resolver ? renewProvided(request, scheduled) : undefined,
         ...overlays.map((overlay) => overlay(request, scheduled)),
       ]);
+      background = backgroundCloudIdentityMaterial(
+        clouds.map((cloud, index) => ({
+          ...cloud,
+          cloud: cloudResolvers[index]!.cloud,
+          binding: cloudResolvers[index]!.binding(),
+        })),
+      );
       const at = Date.now();
       const base = liveProvided(at);
       const wakes = [

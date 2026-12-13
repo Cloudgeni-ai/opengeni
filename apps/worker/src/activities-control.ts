@@ -4,6 +4,7 @@ import { createSharedActivityServices } from "./activity-services";
 import { createCodexCapacityActivities } from "./activities/codex-capacity";
 import { createBrowserStateArtifactMaintenanceActivities } from "./activities/browser-state-artifact-reaper";
 import { createBrowserDeadlineCheckpointActivities } from "./activities/browser-deadline-checkpoint";
+import { createBackgroundCommandCredentialActivities } from "./activities/background-command-credentials";
 import { createDocumentActivities } from "./activities/documents";
 import { createFileUploadReaperActivities } from "./activities/file-upload-reaper";
 import { createRecordingActivities } from "./activities/recordings";
@@ -49,6 +50,7 @@ export function createControlActivitiesFromServices(
     ...createRigVerificationActivities(services),
     ...createBrowserStateArtifactMaintenanceActivities(services),
     ...createBrowserDeadlineCheckpointActivities(services),
+    ...createBackgroundCommandCredentialActivities(services),
     ...createFileUploadReaperActivities(services),
     ...createRecordingActivities(services),
     ...createBrowserRecordingActivities(services),

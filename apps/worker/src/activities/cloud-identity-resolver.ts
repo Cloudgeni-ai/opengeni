@@ -22,7 +22,11 @@ import {
  * `renewAt` (with material or a failure notice): when to call this resolver
  * again. It is the renewal schedule, separate from the material's real expiry.
  */
-export type CloudIdentityResolution = RunCredentialsResolution & { renewAt?: string };
+export type CloudIdentityResolution = RunCredentialsResolution & {
+  renewAt?: string;
+  /** With ok: the binding of the material served (CloudIdentityMaterial.binding). */
+  binding?: string;
+};
 
 export type CloudIdentityResolver = (
   input: RunCredentialsRequest,
@@ -35,6 +39,8 @@ export type CloudIdentityMaterial = {
   files?: RunCredentialFile[];
   fileEnvironment?: Record<string, string>;
   expiresAt: Date;
+  /** Where the files sit (an identity and its principal), carried to the result. */
+  binding?: string;
 };
 
 export type CloudIdentityAdapter<Row extends { enabled: boolean }> = {
@@ -172,6 +178,7 @@ export async function createCloudIdentityResolver<Row extends { enabled: boolean
         : {}),
       expiresAt: material.expiresAt.toISOString(),
       renewAt: new Date(renewAt).toISOString(),
+      ...(material.binding ? { binding: material.binding } : {}),
     }) satisfies CloudIdentityResolution;
   const kept = (echo: Echo, at: number): CloudIdentityResolution =>
     ok(

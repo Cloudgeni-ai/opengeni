@@ -596,6 +596,70 @@ export const WorkspaceCloudIdentityGcp = /* @__PURE__ */ defineSchema(() =>
 );
 export type WorkspaceCloudIdentityGcp = z.infer<typeof WorkspaceCloudIdentityGcp>;
 
+/** Longest cloud identity name, in characters. */
+export const WORKSPACE_CLOUD_IDENTITY_NAME_MAX = 80;
+
+/**
+ * The label an agent's Can use gives "use the workspace's default": no
+ * identity may be called that, so a pinned identity never looks like it.
+ */
+export const WORKSPACE_CLOUD_IDENTITY_DEFAULT_LABEL = "Workspace default";
+
+/** A name as it is compared: one Unicode form, without case, outer or repeated spaces. */
+export function cloudIdentityNameKey(name: string): string {
+  return name.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/** A cloud identity's name, like "Azure read-only". */
+export const WorkspaceCloudIdentityName = /* @__PURE__ */ defineSchema(() =>
+  primitives.string
+    .trim()
+    .min(1, { message: "Name the identity" })
+    .max(WORKSPACE_CLOUD_IDENTITY_NAME_MAX, {
+      message: `Use at most ${WORKSPACE_CLOUD_IDENTITY_NAME_MAX} characters`,
+    })
+    .refine(
+      (name) =>
+        cloudIdentityNameKey(name) !== cloudIdentityNameKey(WORKSPACE_CLOUD_IDENTITY_DEFAULT_LABEL),
+      {
+        message: `"${WORKSPACE_CLOUD_IDENTITY_DEFAULT_LABEL}" is taken by the default choice. Use another name.`,
+      },
+    ),
+);
+
+/**
+ * What every identity in `identities` adds: its id, cloud, name (the cloud's
+ * own name when none was given), whether a name was given, and whether it is
+ * its cloud's default, which chats and schedules without an agent choice use.
+ */
+const identityEntry = {
+  id: primitives.uuid,
+  name: primitives.string,
+  /** False when `name` is only the cloud's own name, shown for an unnamed identity. */
+  named: primitives.boolean,
+  default: primitives.boolean,
+};
+
+export const WorkspaceCloudIdentityAwsEntry = /* @__PURE__ */ defineSchema(() =>
+  WorkspaceCloudIdentityAws.extend({ ...identityEntry, cloud: z.literal("aws") }).strict(),
+);
+export const WorkspaceCloudIdentityAzureEntry = /* @__PURE__ */ defineSchema(() =>
+  WorkspaceCloudIdentityAzure.extend({ ...identityEntry, cloud: z.literal("azure") }).strict(),
+);
+export const WorkspaceCloudIdentityGcpEntry = /* @__PURE__ */ defineSchema(() =>
+  WorkspaceCloudIdentityGcp.extend({ ...identityEntry, cloud: z.literal("gcp") }).strict(),
+);
+
+/** One of a workspace's cloud identities; a workspace may have several per cloud. */
+export const WorkspaceCloudIdentity = /* @__PURE__ */ defineSchema(() =>
+  z.discriminatedUnion("cloud", [
+    WorkspaceCloudIdentityAwsEntry,
+    WorkspaceCloudIdentityAzureEntry,
+    WorkspaceCloudIdentityGcpEntry,
+  ]),
+);
+export type WorkspaceCloudIdentity = z.infer<typeof WorkspaceCloudIdentity>;
+
 export const GetWorkspaceCloudIdentitiesResponse = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -609,9 +673,12 @@ export const GetWorkspaceCloudIdentitiesResponse = /* @__PURE__ */ defineSchema(
       issuerReady: primitives.boolean,
       /** OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED: `external_id` AWS roles work here. */
       awsExternalIdEnabled: primitives.boolean,
+      /** Each cloud's default identity, as before more than one per cloud. */
       aws: WorkspaceCloudIdentityAws.nullable(),
       azure: WorkspaceCloudIdentityAzure.nullable(),
       gcp: WorkspaceCloudIdentityGcp.nullable(),
+      /** Every identity: per cloud, the default first, then oldest first. */
+      identities: z.array(WorkspaceCloudIdentity),
     })
     .strict(),
 );
@@ -623,6 +690,8 @@ export const PutWorkspaceCloudIdentityAwsRequest = /* @__PURE__ */ defineSchema(
   PutWorkspaceAwsRoleRequest.extend({
     /** Defaults to the role's current federation, `external_id` for a new role. */
     federation: z.enum(["external_id", "web_identity"]).optional(),
+    /** The default role's name; omitted keeps it (none for a new role). */
+    name: WorkspaceCloudIdentityName.optional(),
     /** Write only if the saved identity's `updatedAt` is still this, otherwise 409, never creating one; null creates it only if none is saved. */
     expectedUpdatedAt: primitives.dateTime.nullable().optional(),
   }).strict(),
@@ -659,6 +728,8 @@ export const PutWorkspaceCloudIdentityAzureRequest = /* @__PURE__ */ defineSchem
         .nullable()
         .optional(),
       enabled: primitives.optionalBoolean,
+      /** The default identity's name; omitted keeps it (none for a new identity). */
+      name: WorkspaceCloudIdentityName.optional(),
       /** Write only if the saved identity's `updatedAt` is still this, otherwise 409, never creating one; null creates it only if none is saved. */
       expectedUpdatedAt: primitives.dateTime.nullable().optional(),
     })
@@ -697,6 +768,8 @@ export const PutWorkspaceCloudIdentityGcpRequest = /* @__PURE__ */ defineSchema(
         .nullable()
         .optional(),
       enabled: primitives.optionalBoolean,
+      /** The default identity's name; omitted keeps it (none for a new identity). */
+      name: WorkspaceCloudIdentityName.optional(),
       /** Write only if the saved identity's `updatedAt` is still this, otherwise 409, never creating one; null creates it only if none is saved. */
       expectedUpdatedAt: primitives.dateTime.nullable().optional(),
     })
@@ -727,6 +800,119 @@ export const DeleteWorkspaceCloudIdentityRequest = /* @__PURE__ */ defineSchema(
 );
 export type DeleteWorkspaceCloudIdentityRequest = z.input<
   typeof DeleteWorkspaceCloudIdentityRequest
+>;
+
+/**
+ * What `POST …/cloud-identities/{cloud}` adds to the cloud's fields: the new
+ * identity's name (omitted shows the cloud's name), `default` to make it the
+ * cloud's default, and `expectedUpdatedAt: null` to add it only while the
+ * cloud has none (409 otherwise). A cloud's first identity is always its
+ * default.
+ */
+const createIdentityFields = {
+  name: WorkspaceCloudIdentityName.optional(),
+  default: primitives.optionalBoolean,
+  /** null: add it only as the cloud's first identity, otherwise 409. */
+  expectedUpdatedAt: z.null().optional(),
+};
+
+export const CreateWorkspaceCloudIdentityAwsRequest = /* @__PURE__ */ defineSchema(() =>
+  PutWorkspaceCloudIdentityAwsRequest.omit({ expectedUpdatedAt: true })
+    .extend(createIdentityFields)
+    .strict(),
+);
+export type CreateWorkspaceCloudIdentityAwsRequest = z.input<
+  typeof CreateWorkspaceCloudIdentityAwsRequest
+>;
+export const CreateWorkspaceCloudIdentityAzureRequest = /* @__PURE__ */ defineSchema(() =>
+  PutWorkspaceCloudIdentityAzureRequest.omit({ expectedUpdatedAt: true })
+    .extend(createIdentityFields)
+    .strict(),
+);
+export type CreateWorkspaceCloudIdentityAzureRequest = z.input<
+  typeof CreateWorkspaceCloudIdentityAzureRequest
+>;
+export const CreateWorkspaceCloudIdentityGcpRequest = /* @__PURE__ */ defineSchema(() =>
+  PutWorkspaceCloudIdentityGcpRequest.omit({ expectedUpdatedAt: true })
+    .extend(createIdentityFields)
+    .strict(),
+);
+export type CreateWorkspaceCloudIdentityGcpRequest = z.input<
+  typeof CreateWorkspaceCloudIdentityGcpRequest
+>;
+
+/** The body of `POST …/cloud-identities/{cloud}`: the shape for that cloud. */
+export const CreateWorkspaceCloudIdentityRequest = /* @__PURE__ */ defineSchema(() =>
+  z.union([
+    CreateWorkspaceCloudIdentityAwsRequest,
+    CreateWorkspaceCloudIdentityAzureRequest,
+    CreateWorkspaceCloudIdentityGcpRequest,
+  ]),
+);
+export type CreateWorkspaceCloudIdentityRequest = z.input<
+  typeof CreateWorkspaceCloudIdentityRequest
+>;
+
+/** The workspace's cloud identities after the create, and the new one's id. */
+export const CreateWorkspaceCloudIdentityResponse = /* @__PURE__ */ defineSchema(() =>
+  GetWorkspaceCloudIdentitiesResponse.extend({ identityId: primitives.uuid }).strict(),
+);
+export type CreateWorkspaceCloudIdentityResponse = z.infer<
+  typeof CreateWorkspaceCloudIdentityResponse
+>;
+
+/**
+ * What `PUT …/cloud-identities/{cloud}/{identityId}` adds: a new name, and
+ * `default: true` to make it the cloud's default (the previous default stays
+ * as an ordinary identity). The cloud's fields are optional; omitted ones
+ * keep what is saved.
+ */
+const updateIdentityFields = {
+  /** null clears it: the identity shows the cloud's name. */
+  name: WorkspaceCloudIdentityName.nullable().optional(),
+  default: z.literal(true).optional(),
+  /** Write only if the identity's `updatedAt` is still this; otherwise 409. */
+  expectedUpdatedAt: primitives.dateTime.optional(),
+};
+
+export const UpdateWorkspaceCloudIdentityAwsRequest = /* @__PURE__ */ defineSchema(() =>
+  PutWorkspaceCloudIdentityAwsRequest.omit({ expectedUpdatedAt: true })
+    .partial()
+    .extend(updateIdentityFields)
+    .strict(),
+);
+export type UpdateWorkspaceCloudIdentityAwsRequest = z.input<
+  typeof UpdateWorkspaceCloudIdentityAwsRequest
+>;
+export const UpdateWorkspaceCloudIdentityAzureRequest = /* @__PURE__ */ defineSchema(() =>
+  PutWorkspaceCloudIdentityAzureRequest.omit({ expectedUpdatedAt: true })
+    .partial()
+    .extend(updateIdentityFields)
+    .strict(),
+);
+export type UpdateWorkspaceCloudIdentityAzureRequest = z.input<
+  typeof UpdateWorkspaceCloudIdentityAzureRequest
+>;
+export const UpdateWorkspaceCloudIdentityGcpRequest = /* @__PURE__ */ defineSchema(() =>
+  PutWorkspaceCloudIdentityGcpRequest.omit({ expectedUpdatedAt: true })
+    .partial()
+    .extend(updateIdentityFields)
+    .strict(),
+);
+export type UpdateWorkspaceCloudIdentityGcpRequest = z.input<
+  typeof UpdateWorkspaceCloudIdentityGcpRequest
+>;
+
+/** The body of `PUT …/cloud-identities/{cloud}/{identityId}`: the shape for that cloud. */
+export const UpdateWorkspaceCloudIdentityRequest = /* @__PURE__ */ defineSchema(() =>
+  z.union([
+    UpdateWorkspaceCloudIdentityAwsRequest,
+    UpdateWorkspaceCloudIdentityAzureRequest,
+    UpdateWorkspaceCloudIdentityGcpRequest,
+  ]),
+);
+export type UpdateWorkspaceCloudIdentityRequest = z.input<
+  typeof UpdateWorkspaceCloudIdentityRequest
 >;
 
 /** One exchange with the cloud, as agent commands would make it. */

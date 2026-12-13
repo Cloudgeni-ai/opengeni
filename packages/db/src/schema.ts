@@ -4650,6 +4650,10 @@ export const workspaceAwsRoles = pgTable(
       .$type<"external_id" | "web_identity">()
       .notNull()
       .default("external_id"),
+    /** Shown name (1999); null shows "AWS". */
+    name: text("name"),
+    /** The workspace's default AWS role (1999): chats without an agent choice use it. */
+    isDefault: boolean("is_default").notNull().default(true),
     createdBySubjectId: text("created_by_subject_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -4660,7 +4664,11 @@ export const workspaceAwsRoles = pgTable(
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
+    // Dropped by a later release, once nothing upserts against it.
     workspaceUnique: uniqueIndex("workspace_aws_roles_workspace_uq").on(table.workspaceId),
+    defaultUnique: uniqueIndex("workspace_aws_roles_default_uq")
+      .on(table.workspaceId)
+      .where(sql`${table.isDefault}`),
   }),
 );
 
@@ -4677,6 +4685,10 @@ export const workspaceCloudIdentities = pgTable(
     cloud: text("cloud").$type<"azure" | "gcp">().notNull(),
     settings: jsonb("settings").$type<Record<string, unknown>>().notNull(),
     enabled: boolean("enabled").notNull().default(true),
+    /** Shown name (1999); null shows the cloud's name. */
+    name: text("name"),
+    /** Its cloud's default identity (1999): chats without an agent choice use it. */
+    isDefault: boolean("is_default").notNull().default(true),
     createdBySubjectId: text("created_by_subject_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -4687,10 +4699,14 @@ export const workspaceCloudIdentities = pgTable(
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
+    // Dropped by a later release, once nothing upserts against it.
     workspaceCloudUnique: uniqueIndex("workspace_cloud_identities_workspace_cloud_uq").on(
       table.workspaceId,
       table.cloud,
     ),
+    defaultUnique: uniqueIndex("workspace_cloud_identities_default_uq")
+      .on(table.workspaceId, table.cloud)
+      .where(sql`${table.isDefault}`),
   }),
 );
 

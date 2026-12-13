@@ -395,6 +395,52 @@ export interface AgentToolPermissionTarget {
   toolName: string;
 }
 
+/** The clouds a workspace can have identities for. */
+export const AGENT_CLOUD_IDENTITY_CLOUDS = ["aws", "azure", "gcp"] as const;
+
+/**
+ * The cloud identity every chat and run of the agent uses, per cloud, by id
+ * (Settings > Advanced > Cloud identities). A cloud it names none for uses
+ * the workspace's default identity of that cloud.
+ */
+export const AgentCloudIdentities = /* @__PURE__ */ defineSchema(() =>
+  z.object({ aws: Uuid.optional(), azure: Uuid.optional(), gcp: Uuid.optional() }).strict(),
+);
+export type AgentCloudIdentities = z.infer<typeof AgentCloudIdentities>;
+
+/**
+ * A workspace cloud identity an agent can choose (Settings > Advanced > Cloud
+ * identities): its id, cloud and name only. Any member may read these.
+ */
+export const AgentCloudIdentityChoice = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    id: Uuid,
+    cloud: z.enum(AGENT_CLOUD_IDENTITY_CLOUDS),
+    name: z.string(),
+    /** The cloud's default: chats whose agent chooses none use it. */
+    default: z.boolean(),
+    /** Paused identities give no credentials. */
+    enabled: z.boolean(),
+  }),
+);
+export type AgentCloudIdentityChoice = z.infer<typeof AgentCloudIdentityChoice>;
+
+export const ListAgentCloudIdentitiesResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ identities: z.array(AgentCloudIdentityChoice) }),
+);
+export type ListAgentCloudIdentitiesResponse = z.infer<typeof ListAgentCloudIdentitiesResponse>;
+
+/** The agent's cloud identity choices that can be read, skipping anything else. */
+export function agentCloudIdentitiesFrom(stored: unknown): AgentCloudIdentities {
+  const out: AgentCloudIdentities = {};
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return out;
+  for (const cloud of AGENT_CLOUD_IDENTITY_CLOUDS) {
+    const parsed = Uuid.safeParse((stored as Record<string, unknown>)[cloud]);
+    if (parsed.success) out[cloud] = parsed.data;
+  }
+  return out;
+}
+
 function ruleConnectorRank(
   connector: string,
   target: AgentToolPermissionTarget,
@@ -531,6 +577,8 @@ export const AgentSummary = /* @__PURE__ */ defineSchema(() =>
      * Absent from older servers.
      */
     repositories: z.array(AgentRepository).default([]),
+    /** The cloud identity its chats use per cloud; absent clouds use the workspace default. Absent from older servers. */
+    cloudIdentities: AgentCloudIdentities.default({}),
     /** The ready-made agent it was added from, if any. Absent from older servers. */
     templateKey: z.string().nullable().default(null),
     /** Slack workspaces it is available in. The app is always on. */
@@ -598,6 +646,8 @@ export const CreateAgentRequest = /* @__PURE__ */ defineSchema(() =>
       skills: AgentSkills.default([]),
       /** Repositories in the workspace's GitHub connection. */
       repositories: AgentRepositoryInputs.default([]),
+      /** Identities in Settings > Advanced > Cloud identities, per cloud; omitted clouds use the default. */
+      cloudIdentities: AgentCloudIdentities.default({}),
     })
     .strict(),
 );
@@ -629,6 +679,8 @@ export const UpdateAgentRequest = /* @__PURE__ */ defineSchema(() =>
       skills: AgentSkills.optional(),
       /** Replaces its repositories. */
       repositories: AgentRepositoryInputs.optional(),
+      /** Replaces its cloud identity choices; omitted clouds use the workspace default. */
+      cloudIdentities: AgentCloudIdentities.optional(),
     })
     .strict(),
 );
