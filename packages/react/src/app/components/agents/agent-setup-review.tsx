@@ -508,6 +508,11 @@ function AgentSetupReviewBody({
   const [busy, setBusy] = useState(false);
   // What else it looks at, as typed; saved when the field is left.
   const [scopeDraft, setScopeDraft] = useState(choice.scope ?? "");
+  // Set when its name is taken where people ask agents by name (Slack):
+  // the person picks another, and Turn on uses it.
+  const [nameIssue, setNameIssue] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState("");
+  const [addedName, setAddedName] = useState<string | null>(null);
   useEffect(() => setScopeDraft(choice.scope ?? ""), [choice.scope]);
   // What turning it on did, in this view; null when it was found already added.
   const [outcome, setOutcome] = useState<"on" | "no_trigger" | null>(null);
@@ -539,12 +544,13 @@ function AgentSetupReviewBody({
     });
 
   if (agentId && !pendingTrigger) {
+    const shown = addedName ?? name;
     const title =
       outcome === "on"
         ? choice.when.kind === "manual"
-          ? `${name} is ready.`
-          : `${name} is on.`
-        : `${name} is added.`;
+          ? `${shown} is ready.`
+          : `${shown} is on.`
+        : `${shown} is added.`;
     const detail =
       outcome === "on"
         ? `${agentSetupWhenSentence(choice.when, agentEvents)}. ${runsDetail(choice)}`
@@ -568,7 +574,7 @@ function AgentSetupReviewBody({
           className="pointer-coarse:h-11"
           onClick={() => openAgent(agentId)}
         >
-          Open {name}
+          Open {shown}
         </Button>
       </section>
     );
@@ -690,6 +696,7 @@ function AgentSetupReviewBody({
       try {
         activated = await client.activateAgentSetup(workspaceId, session.id, {
           expectedRevision: setup.revision,
+          ...(nameIssue !== null && nameDraft.trim() ? { name: nameDraft.trim() } : {}),
           trigger,
         });
       } catch (error) {
@@ -702,7 +709,13 @@ function AgentSetupReviewBody({
           });
           return;
         }
-        if (setupErrorCode(error) === "agent_setup_agent_removed") {
+        const code = setupErrorCode(error);
+        if (code === "agent_slack_name_taken" || code === "agent_slack_name_invalid") {
+          setNameIssue(userErrorText(error));
+          setNameDraft((current) => current || name);
+          return;
+        }
+        if (code === "agent_setup_agent_removed") {
           const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
           if (latest) onSetup(latest);
           throw new Error(
@@ -715,6 +728,7 @@ function AgentSetupReviewBody({
         throw error;
       }
       const agent = activated.agent;
+      if (agent) setAddedName(agent.name);
       if (activated.triggerError) {
         // The agent is added; only its trigger failed, which its page can add later.
         toast.error(`Added ${name}, but couldn't turn on its trigger`, {
@@ -890,6 +904,31 @@ function AgentSetupReviewBody({
             </ul>
           </div>
         ) : null}
+        {nameIssue !== null ? (
+          <div className="border-t border-border px-4 pt-3 pb-3" data-review-name="">
+            <label
+              htmlFor={`agent-setup-name-${session.id}`}
+              className="m-0 block text-xs font-medium text-fg-muted"
+            >
+              Its name
+            </label>
+            <Input
+              id={`agent-setup-name-${session.id}`}
+              className="mt-2"
+              value={nameDraft}
+              maxLength={120}
+              aria-invalid={true}
+              aria-describedby={`agent-setup-name-issue-${session.id}`}
+              onChange={(event) => setNameDraft(event.target.value)}
+            />
+            <p
+              id={`agent-setup-name-issue-${session.id}`}
+              className="m-0 pt-1.5 text-xs leading-[18px] text-danger"
+            >
+              {nameIssue}
+            </p>
+          </div>
+        ) : null}
         <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-4 py-3">
           {canAdd ? (
             <Button
@@ -897,7 +936,7 @@ function AgentSetupReviewBody({
               size="sm"
               className="pointer-coarse:h-11"
               data-turn-on=""
-              disabled={busy || !setup}
+              disabled={busy || !setup || (nameIssue !== null && !nameDraft.trim())}
               onClick={() => void turnOn()}
             >
               {busy ? "Turning on…" : "Turn on"}

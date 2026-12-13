@@ -530,6 +530,8 @@ function withSetupServer(
     agentAdded: false,
     triggerAdded: false,
     triggerTaskId: null as string | null,
+    /** Turn on refused (the agent route's own error); the choice stays open. */
+    refuse: null as null | ((request: { name?: string }) => Error | null),
   };
   const view = () => ({
     sessionId: SESSION_ID,
@@ -563,9 +565,15 @@ function withSetupServer(
   fake.activateAgentSetup = async (
     workspaceId: string,
     id: string,
-    request: { expectedRevision: number; trigger: Record<string, unknown> | null },
+    request: {
+      expectedRevision: number;
+      name?: string;
+      trigger: Record<string, unknown> | null;
+    },
   ) => {
     client.calls.push(["activateAgentSetup", workspaceId, id, request]);
+    const refusal = state.refuse?.(request);
+    if (refusal) throw refusal;
     if (state.active && !state.agentAdded) {
       throw setupError(409, "agent_setup_agent_removed", "Its agent was removed.");
     }
@@ -579,7 +587,12 @@ function withSetupServer(
       state.agentAdded = true;
       state.active = true;
     }
-    const agent = makeAgent({ id: state.agentId as never, templateKey });
+    const agent = makeAgent({
+      id: state.agentId as never,
+      templateKey,
+      // The ready-made name, or the one Turn on was given instead.
+      name: request.name ?? (templateKey === "optimizer" ? "Optimizer" : "Incident responder"),
+    });
     // At most one trigger per setup, whichever call brings it.
     let trigger: { id: string } | null = null;
     let triggerError: { message: string } | null = null;
@@ -1022,4 +1035,70 @@ test("a change saved after another view turned it on is refused, and shows it on
   expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain(
     "Optimizer is added.",
   );
+});
+
+test("a name taken in Slack asks for another name, and Turn on uses it", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  server.state.refuse = (request) =>
+    request.name && request.name !== "Optimizer"
+      ? null
+      : setupError(409, "agent_slack_name_taken", "Another agent is already called Optimizer.");
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  const field = panel.querySelector<HTMLElement>("[data-review-name]")!;
+  expect(field.textContent).toContain("Another agent is already called Optimizer.");
+  const input = field.querySelector<HTMLInputElement>("input")!;
+  expect(input.value).toBe("Optimizer");
+  expect(server.state.agentAdded).toBe(false);
+  await act(async () => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setValue.call(input, "Cost optimizer");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  const activations = client.calls.filter((call) => call[0] === "activateAgentSetup");
+  expect(activations).toHaveLength(2);
+  expect((activations[1]![3] as { name?: string }).name).toBe("Cost optimizer");
+  expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain(
+    "Cost optimizer is on.",
+  );
+});
+
+test("a Turn on the agent route refuses keeps the review open to change", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  server.state.refuse = () =>
+    new OpenGeniApiError(
+      422,
+      JSON.stringify({ error: { code: "invalid", message: "That repository isn't connected." } }),
+    );
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  expect(container.querySelector("[data-agent-setup-review]")).not.toBeNull();
+  expect(container.querySelector("[data-agent-setup-done]")).toBeNull();
+  expect(container.querySelector("[data-review-name]")).toBeNull();
+  expect(button(panel, "Turn on").disabled).toBe(false);
+  expect(button(panel, "Change").disabled).toBe(false);
 });

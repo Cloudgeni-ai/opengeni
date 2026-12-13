@@ -1035,7 +1035,10 @@ should do" box, then the Ready-made cards). Code:
   open again. If only the trigger fails, the agent stays added and the review
   says its trigger isn't on yet. After Turn on the choice is fixed: a later
   save gets 409 `agent_setup_already_on` and changes happen on the agent's
-  page. Every save and Turn on appends `session.agent_setup.changed`, so other
+  page. If the agent can't be added (a repository the GitHub connection
+  doesn't cover, say), the choice stays open to change; if its name is taken
+  in a linked Slack workspace, the review asks for another and Turn on sends
+  it as `name`. Every save and Turn on appends `session.agent_setup.changed`, so other
   open views read the setup again (they also do when their window comes back
   into view). If the agent is deleted later, the chat says it was removed.
 - New session shows **Suggestions**: Optimizer and Incident responder, each
