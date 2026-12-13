@@ -609,6 +609,9 @@ test("a chat that moves above Show more's cursor shows again: the end rereads th
   expect(projectMore(unknown!, restored, true)).toEqual({ reveal: undefined });
   // Once it succeeds, nothing pending: saved as it is.
   expect(pagesToSave(pages, new Set()).get("research")!.failed).toBe(false);
+  // The menu that saved its own pending mark doesn't read it back as failed.
+  const rechecking = new Set(["research"]);
+  expect(withSavedPages(pages, pagesToSave(pages, rechecking), rechecking)).toBe(pages);
   // Pages not read yet aren't saved.
   expect(
     pagesToSave(

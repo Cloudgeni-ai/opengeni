@@ -205,16 +205,24 @@ export function projectChannelOf(key: string): string | null {
  * The menu's project pages after another menu (the drawer or the chats page)
  * saved rows with its own Show more pages: those pages follow the rows.
  * A read still loading here keeps its page. The same map when nothing changed.
+ * Projects this menu is rechecking (`rechecking`) were saved as failed by it,
+ * not by another menu: in step when only that differs.
  */
 export function withSavedPages(
   pages: ReadonlyMap<string, ProjectPage>,
   saved: ReadonlyMap<string, SavedProjectPage>,
+  rechecking: ReadonlySet<string> = new Set(),
 ): ReadonlyMap<string, ProjectPage> {
   const next = new Map(pages);
   let changed = false;
   for (const [key, { cursor, read, failed }] of saved) {
     const page = pages.get(key);
-    if (page?.loading || (page?.cursor === cursor && page.read === read && page.failed === failed))
+    if (
+      page?.loading ||
+      (page?.cursor === cursor &&
+        page.read === read &&
+        (page.failed || rechecking.has(key)) === failed)
+    )
       continue;
     next.set(key, { cursor, read, loading: false, failed });
     changed = true;

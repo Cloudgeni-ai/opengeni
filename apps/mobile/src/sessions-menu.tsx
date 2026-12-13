@@ -388,7 +388,11 @@ export function SessionsMenu(props: SessionsMenuProps) {
         setLists(next.sessions);
         setLoaded(true);
         // Rows saved by another menu come with its Show more pages.
-        const pages = withSavedPages(projectPagesRef.current, cachedProjectPages(workspaceId));
+        const pages = withSavedPages(
+          projectPagesRef.current,
+          cachedProjectPages(workspaceId),
+          recheckingIn(workspaceId),
+        );
         if (pages !== projectPagesRef.current) {
           // A load already running reads again with them, so it never saves
           // these pages with rows that didn't read them.
@@ -398,7 +402,7 @@ export function SessionsMenu(props: SessionsMenuProps) {
         }
       }
     });
-  }, [workspaceId]);
+  }, [recheckingIn, workspaceId]);
 
   // Opening, a refresh, or a new workspace or client reads the lists.
   useEffect(() => {
