@@ -133,6 +133,13 @@ import { useUiEventTarget } from "../../lib/ui-events";
 
 const SharePopoverPortal = containedPortal(Popover.Portal);
 
+/**
+ * The controls beside a child chat's title sit above its breadcrumb line: on
+ * touch their 44px boxes reach up into it, and a tap there is theirs. The
+ * title stays below it, so the way back keeps its words over the title.
+ */
+const ABOVE_CRUMB = "relative z-20";
+
 const SUBSCRIPTION_RAILS: ReadonlySet<BillingClass> = new Set([
   "codex_subscription",
   "claude_subscription",
@@ -533,12 +540,15 @@ export function SessionHeader({
             />
           )}
           {accessSlot && !inMenu("access") ? (
-            <span ref={part("access")} className="flex shrink-0 items-center">
+            <span ref={part("access")} className={cn("flex shrink-0 items-center", ABOVE_CRUMB)}>
               {accessSlot}
             </span>
           ) : null}
           {adminAccess?.state.active && !inMenu("fullAccess") ? (
-            <span ref={part("fullAccess")} className="flex shrink-0 items-center">
+            <span
+              ref={part("fullAccess")}
+              className={cn("flex shrink-0 items-center", ABOVE_CRUMB)}
+            >
               <SessionAdminAccessIndicator
                 control={adminAccess}
                 onChangeTimeLimit={() => setGrantAdminOpen(true)}
@@ -546,7 +556,7 @@ export function SessionHeader({
             </span>
           ) : null}
           {sessionSiteOrigin(session) && !inMenu("site") ? (
-            <span ref={part("site")} className="flex shrink-0 items-center">
+            <span ref={part("site")} className={cn("flex shrink-0 items-center", ABOVE_CRUMB)}>
               <SiteOriginLink session={session} touchTarget />
             </span>
           ) : null}
@@ -557,6 +567,7 @@ export function SessionHeader({
               // at its least, and never below its avatar's touch target.
               className={cn(
                 "flex items-center",
+                ABOVE_CRUMB,
                 calm ? "min-w-7 shrink-[0.01] pointer-coarse:min-w-11" : "min-w-0 shrink-0",
               )}
             >
@@ -568,7 +579,7 @@ export function SessionHeader({
             <span
               data-session-agent-loading=""
               role="status"
-              className={TITLE_ITEM_CLASS}
+              className={cn(TITLE_ITEM_CLASS, ABOVE_CRUMB)}
               aria-busy="true"
               aria-label="Loading agent"
             >
@@ -584,7 +595,7 @@ export function SessionHeader({
               role="img"
               aria-label="Agent unavailable"
               title="Agent unavailable"
-              className={TITLE_ITEM_CLASS}
+              className={cn(TITLE_ITEM_CLASS, ABOVE_CRUMB)}
             >
               <BotIcon className="size-3.5 shrink-0" aria-hidden />
               <span className={TITLE_ITEM_LABEL_CLASS}>Agent unavailable</span>
@@ -597,7 +608,10 @@ export function SessionHeader({
             // truncate it).
             <span
               ref={part("automations")}
-              className="flex min-w-6 shrink-[100000] items-center pointer-coarse:min-w-11"
+              className={cn(
+                "flex min-w-6 shrink-[100000] items-center pointer-coarse:min-w-11",
+                ABOVE_CRUMB,
+              )}
             >
               <AutomationWaitChip session={session} onOpen={onOpenAutomations} />
             </span>

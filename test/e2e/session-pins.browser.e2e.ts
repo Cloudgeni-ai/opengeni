@@ -4133,7 +4133,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     const page = await context.newPage();
     await page.goto(webBaseUrl);
     const workspaceId = await workspaceFromPage(page, null);
-    const parent = await createSessionThroughApi(page, apiBaseUrl, workspaceId, "Site parent");
+    // A parent name long enough that its back link runs over the controls.
+    const parentTitle = `Site parent ${"with a long name ".repeat(4)}`.trim();
+    const parent = await createSessionThroughApi(page, apiBaseUrl, workspaceId, parentTitle);
     const child = await createTitledSession(dbClient.db, {
       accountId: parent.accountId,
       workspaceId,
@@ -4158,19 +4160,36 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       has: page.getByRole("button", { name: "More session actions" }),
     });
     // The breadcrumb line sits above the title row. The row's 44px controls
-    // reach into it, and there only the breadcrumb's own words take a tap.
+    // reach into it and take the tap there; the back link keeps its words
+    // beside them.
     // Their boxes also end 2.5px below the header (it keeps the height of a
     // chat without a breadcrumb), and the conversation takes those 2.5px.
-    await header.getByRole("navigation", { name: "Session ancestry" }).waitFor();
+    const back = header
+      .getByRole("navigation", { name: "Session ancestry" })
+      .getByRole("link", { name: /^Back to Site parent/ });
+    await back.waitFor();
     const site = header.getByRole("link", { name: /^Created through Launch tracker/ });
     await site.waitFor();
+    const overlaps = await page.evaluate(
+      ([backLink, siteLink]) =>
+        backLink!.getBoundingClientRect().right > siteLink!.getBoundingClientRect().left,
+      [await back.elementHandle(), await site.elementHandle()],
+    );
+    expect(overlaps).toBe(true);
     for (const control of [site, header.locator("[data-session-visibility]")]) {
       await expectWholeTapBox(control, { below: 18 });
     }
+    const backTakesItsWords = await back.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + 8, box.top + box.height / 2);
+      return hit !== null && element.contains(hit);
+    });
+    expect(backTakesItsWords).toBe(true);
     // Only the breadcrumb's own link is small: a 16px line can't hold a 44px
     // box without covering the title row's controls.
     const undersized = await page.evaluate(findUndersizedTouchTargets);
-    expect(undersized.map((entry) => entry.label)).toEqual(["Back to Site parent"]);
+    expect(undersized).toHaveLength(1);
+    expect(undersized[0]?.label).toStartWith("Back to Site parent");
     expect(browserPageErrors.get(context)).toEqual([]);
     await context.close();
   }, 90_000);
