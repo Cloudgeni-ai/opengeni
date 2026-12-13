@@ -33095,7 +33095,8 @@
         "$.groups[].total": "integer!",
         "$.groups[].unread": "integer!",
         "$.groups[].waiting": "integer?",
-        "$.needsYouCount": "integer!"
+        "$.needsYouCount": "integer!",
+        "$.scheduledRuns": "const?=[\"\\\"group\\\"\"]"
       }
     },
     "SessionMachineAccess": {
@@ -47197,6 +47198,8 @@
       "recentSessionsWithOpened": "value",
       "relativeTimeLabel": "value",
       "resolveRenameSubmission": "value",
+      "scheduledRunsOf": "value",
+      "scheduledTaskIdOf": "value",
       "SESSION_AUTOMATION_WAIT_LABEL": "value",
       "SESSION_GROUP_LABELS": "value",
       "SESSION_GROUP_ORDER": "value",

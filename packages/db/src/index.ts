@@ -40876,7 +40876,12 @@ async function readSessionListForSubject(
             : undefined;
         const totals =
           options.includeTotals && completeTotals
-            ? { needsYouCount: completeTotals.needsYouCount, groups: completeTotals.groups }
+            ? {
+                needsYouCount: completeTotals.needsYouCount,
+                // Says the counts fold runs as this page does.
+                ...(options.scheduledRuns === "group" ? { scheduledRuns: "group" as const } : {}),
+                groups: completeTotals.groups,
+              }
             : undefined;
         const siteGroups = siteGroupsRequested ? (completeTotals?.sites ?? []) : undefined;
         const siteGroupsTruncated = siteGroupsRequested && completeTotals?.sitesTruncated === true;

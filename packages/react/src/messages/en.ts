@@ -4370,6 +4370,7 @@ export const englishMessages = {
   "native.timeline.sessionList.runs_one": "{count} run",
   "native.timeline.sessionList.runs_other": "{count} runs",
   "native.timeline.sessionList.runsAtLeast_other": "{count}+ runs",
+  "native.timeline.sessionList.showRuns": "Show all runs",
   "native.timeline.sessionScreen.removeName": "Remove {name}",
   "native.timeline.sessionScreen.retryName": "Retry {name}",
   "native.timeline.sessionScreen.tapToRetrySuffix": " · tap to retry",

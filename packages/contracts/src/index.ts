@@ -18666,6 +18666,12 @@ export type SessionSummary = Session;
 export const SessionListTotals = /* @__PURE__ */ defineSkillContractSchema(() =>
   z.object({
     needsYouCount: primitives.nonnegativeInteger,
+    /**
+     * Receipt: `groups[].chats` counts each automation's runs once, as the
+     * `scheduledRuns: "group"` page this came with folds them. Absent when
+     * runs count one by one, and from servers whose counts never fold.
+     */
+    scheduledRuns: z.literal("group").optional(),
     groups: z.array(
       z.object({
         channelId: primitives.nullableUuid,

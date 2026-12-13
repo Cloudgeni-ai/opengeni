@@ -1,5 +1,5 @@
 import { useServerChatSearch } from "@opengeni/react/chat-search";
-import { sessionDisplayTitle } from "@opengeni/react/session-list-model";
+import { scheduledTaskIdOf, sessionDisplayTitle } from "@opengeni/react/session-list-model";
 import type {
   Channel,
   ChatSession as Session,
@@ -31,12 +31,13 @@ import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import { viewerPath } from "@/artifacts";
 import { chatParentTitle, rankChatSearch, workspacesToSearch } from "@/chat-search";
+import { ShowMoreRow } from "@/show-more-row";
 import { useChatParentTitles } from "@/use-chat-parent-titles";
 import {
   MENU_ROWS,
+  newestPageFacts,
   PROJECT_PREVIEW,
   projectChannelOf,
-  projectChatCounts,
   projectChatSections,
   projectKeyOf,
   projectMore,
@@ -247,8 +248,7 @@ export function SessionsMenu(props: SessionsMenuProps) {
         windows[index]?.sessions ?? shown.filter((session) => projectKeyOf(session, known) === key),
     );
     let next = withProjectChats({ pinned: page.pinned, sessions: page.sessions }, kept);
-    const counts = projectChatCounts(page.totals);
-    const complete = page.nextCursor === null;
+    const { counts, complete } = newestPageFacts(page);
     // Projects without their newest chats among the newest overall read them.
     const previews = projectsToPreview(
       projectChatSections({ sessions: next.sessions, projects: channels, counts, complete }),
@@ -499,6 +499,12 @@ export function SessionsMenu(props: SessionsMenuProps) {
     return where && where !== workspaceId ? workspaceNames.get(where) : undefined;
   };
   const open = (sessionId: string) => go(`/session/${sessionId}`);
+  // An automation's row lists every one of its runs on their own page.
+  const showRuns = (session: Session) => {
+    const taskId = scheduledTaskIdOf(session);
+    if (taskId)
+      go({ pathname: "/runs/[id]", params: { id: taskId, title: sessionDisplayTitle(session) } });
+  };
   const openResult = (sessionId: string) => {
     const target = hitWorkspace.get(sessionId) ?? workspaceId;
     if (!target) return open(sessionId);
@@ -704,10 +710,11 @@ export function SessionsMenu(props: SessionsMenuProps) {
                 avatarClient={client}
                 onOpen={open}
                 onTogglePin={onTogglePin}
+                onShowRuns={showRuns}
               />
               {more ? (
                 <ShowMoreRow
-                  project={section.name}
+                  what={`chats in ${section.name}`}
                   reveal={more.reveal}
                   loading={page?.loading === true}
                   failed={page?.failed === true}
@@ -833,43 +840,6 @@ function restoredPages(workspaceId: string | null | undefined): ReadonlyMap<stri
 }
 
 /** A project's next chats, as the web rail's "Show N more" under a project. */
-function ShowMoreRow(props: {
-  project: string;
-  reveal: number | undefined;
-  loading: boolean;
-  failed: boolean;
-  onPress: () => void;
-}) {
-  const theme = useNativeTimelineTheme();
-  const c = theme.colors;
-  const more = props.reveal === undefined ? "more" : `${props.reveal} more`;
-  const label = props.loading ? "Loading…" : props.failed ? "Retry" : `Show ${more}`;
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={
-        props.loading
-          ? `Loading chats in ${props.project}`
-          : props.failed
-            ? `Retry chats in ${props.project}`
-            : `Show ${more} chats in ${props.project}`
-      }
-      accessibilityState={{ busy: props.loading, disabled: props.loading }}
-      disabled={props.loading}
-      onPress={props.onPress}
-      style={({ pressed }) => ({
-        minHeight: 44,
-        alignItems: "center",
-        justifyContent: "center",
-        borderRadius: theme.radius.md,
-        backgroundColor: pressed ? c.hover : "transparent",
-      })}
-    >
-      <Text style={{ ...fontStyle(theme), fontSize: 13, color: c["fg-muted"] }}>{label}</Text>
-    </Pressable>
-  );
-}
-
 function SectionHeader(props: {
   icon: "pin" | "folder" | "message-square" | "bot";
   name: string;

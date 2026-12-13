@@ -158,6 +158,7 @@ function AppStack() {
         <Stack.Screen name="meeting/[id]" options={{ title: "" }} />
         <Stack.Screen name="automations" options={{ title: "Automations" }} />
         <Stack.Screen name="automation/[id]" options={{ title: "" }} />
+        <Stack.Screen name="runs/[id]" options={{ title: "" }} />
         <Stack.Screen
           name="automation-new"
           // A page sheet like Feedback: it opens with the keyboard up, and

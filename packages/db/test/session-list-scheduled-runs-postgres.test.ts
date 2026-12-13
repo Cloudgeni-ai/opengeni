@@ -786,6 +786,8 @@ describe("session list folds automation runs into rows (real PostgreSQL + FORCE 
           limit: 1,
         });
         const chats = totals.totals?.groups.find((group) => group.channelId === null)?.chats;
+        // The totals say when their counts fold runs, so a client can trust them.
+        expect(totals.totals?.scheduledRuns).toBe(fold ? "group" : undefined);
         // The count is exactly the rows Default's own page lists, read to its end.
         const rows = (await pages(workspace, { ...options, limit: 2 })).flat();
         expect(chats).toBe(rows.length);

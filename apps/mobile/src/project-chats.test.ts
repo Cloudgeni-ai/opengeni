@@ -4,6 +4,7 @@ import {
   PROJECT_PREVIEW,
   PROJECT_CHATS_STEP,
   expandedProjects,
+  newestPageFacts,
   pagesToSave,
   withEndRereadFailed,
   projectChatCounts,
@@ -702,4 +703,44 @@ test("Retry from the end of a project past 500 chats reads all it shows and a st
   // Two pages, so the saved count covers every chat on screen.
   expect(limits).toEqual([500, 50]);
   expect([count, read]).toEqual([526, 526]);
+});
+
+test("a folded newest page trusts counts only when they fold too, and never says it holds every chat", () => {
+  const folded = row("head", {
+    channelId: "research",
+    createdBy: { kind: "service", subjectId: "scheduler" },
+    createdByContext: { scheduledTaskId: "nightly" },
+    metadata: { scheduledTaskId: "nightly" },
+    scheduledRuns: { count: 3 },
+  } as Partial<Session>);
+  const counted = totals(group("research", 2));
+  // Counts that fold, as the page does: used.
+  expect(
+    newestPageFacts({
+      sessions: [folded],
+      nextCursor: null,
+      scheduledRuns: "group",
+      totals: { ...counted, scheduledRuns: "group" },
+    }).counts?.get("research"),
+  ).toBe(2);
+  // A server that counts each run while the page folds: unknown, and its
+  // folded row may stand for runs in another project, so the page isn't whole.
+  expect(
+    newestPageFacts({
+      sessions: [folded],
+      nextCursor: null,
+      scheduledRuns: "group",
+      totals: counted,
+    }),
+  ).toEqual({ counts: null, complete: false });
+  // A page that doesn't fold counts each run, as its rows are.
+  expect(
+    newestPageFacts({ sessions: [row("a")], nextCursor: null, totals: counted }).counts?.get(
+      "research",
+    ),
+  ).toBe(2);
+  // Without folded rows a page with no next cursor is still every chat.
+  expect(
+    newestPageFacts({ sessions: [row("a")], nextCursor: null, scheduledRuns: "group" }),
+  ).toEqual({ counts: null, complete: true });
 });

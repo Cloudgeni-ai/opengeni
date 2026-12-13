@@ -76,6 +76,26 @@ export function projectChatCounts(totals: SessionListTotals | undefined): Projec
 }
 
 /**
+ * What the menu's newest page says about each project: its counts, and
+ * whether its rows are every chat (`complete`, which matters only without
+ * counts). Counts that count runs one by one don't fit a page that folds them,
+ * so they count only with the totals' own fold receipt. A folded row can stand
+ * for runs in other projects, so without counts a page holding one is never
+ * every chat.
+ */
+export function newestPageFacts(page: {
+  sessions: readonly Session[];
+  nextCursor: string | null;
+  totals?: SessionListTotals | undefined;
+  scheduledRuns?: "group" | undefined;
+}): { counts: ProjectChatCounts | null; complete: boolean } {
+  const fits = page.scheduledRuns !== "group" || page.totals?.scheduledRuns === "group";
+  const counts = fits ? projectChatCounts(page.totals) : null;
+  const folded = page.sessions.some((row) => (scheduledRunsOf(row)?.count ?? 1) > 1);
+  return { counts, complete: page.nextCursor === null && (counts !== null || !folded) };
+}
+
+/**
  * The menu's project sections with their real counts. Default shows when it
  * has chats, even when none of them is among the newest. Without server
  * counts, a section's own rows are its count only when the newest page held

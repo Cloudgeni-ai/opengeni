@@ -139,6 +139,11 @@ export interface SessionRowProps {
    * When set, a long press offers Pin or Unpin, and so does an accessibility action.
    */
   onTogglePin?: (() => void) | undefined;
+  /**
+   * Lists every run an automation's row stands for. When set, a long press
+   * offers it, and so does an accessibility action.
+   */
+  onShowRuns?: (() => void) | undefined;
   /** The workspace the chat lives in, when it is not the one on screen (search results). */
   workspaceName?: string | undefined;
   /**
@@ -165,6 +170,7 @@ export function SessionRow({
   models,
   onPress,
   onTogglePin,
+  onShowRuns,
   workspaceName,
   parentTitle,
   attention,
@@ -203,23 +209,31 @@ export function SessionRow({
     ? t("native.timeline.sessionList.inParent", { parent: parentTitle })
     : null;
   const pinLabel = pinned ? m.unpin : m.pin;
-  const offerPin = () => {
-    if (!onTogglePin) return;
+  const showRunsLabel = t("native.timeline.sessionList.showRuns");
+  const actions = [
+    ...(onTogglePin ? [{ name: "pin", label: pinLabel, run: onTogglePin }] : []),
+    ...(onShowRuns ? [{ name: "runs", label: showRunsLabel, run: onShowRuns }] : []),
+  ];
+  const offerActions = () => {
+    if (actions.length === 0) return;
     if (Platform.OS === "ios") {
       ActionSheetIOS.showActionSheetWithOptions(
         {
           title,
-          options: [pinLabel, t("native.timeline.sessionList.cancel")],
-          cancelButtonIndex: 1,
+          options: [
+            ...actions.map((action) => action.label),
+            t("native.timeline.sessionList.cancel"),
+          ],
+          cancelButtonIndex: actions.length,
         },
         (index) => {
-          if (index === 0) onTogglePin();
+          actions[index]?.run();
         },
       );
       return;
     }
     Alert.alert(title, undefined, [
-      { text: pinLabel, onPress: onTogglePin },
+      ...actions.map((action) => ({ text: action.label, onPress: action.run })),
       { text: t("native.timeline.sessionList.cancel"), style: "cancel" },
     ]);
   };
@@ -237,12 +251,16 @@ export function SessionRow({
         .concat(attention ? [attention.word] : [])
         .filter(Boolean)
         .join(", ")}
-      accessibilityActions={onTogglePin ? [{ name: "pin", label: pinLabel }] : undefined}
+      accessibilityActions={
+        actions.length > 0
+          ? actions.map((action) => ({ name: action.name, label: action.label }))
+          : undefined
+      }
       onAccessibilityAction={(event) => {
-        if (event.nativeEvent.actionName === "pin") onTogglePin?.();
+        actions.find((action) => action.name === event.nativeEvent.actionName)?.run();
       }}
       onPress={onPress}
-      onLongPress={onTogglePin ? offerPin : undefined}
+      onLongPress={actions.length > 0 ? offerActions : undefined}
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
@@ -363,6 +381,8 @@ export function SessionRowList(props: {
   onOpen: (sessionId: string) => void;
   /** Pin or unpin a chat from its row (long press); omitted, rows offer no pin. */
   onTogglePin?: ((session: Session) => void) | undefined;
+  /** Lists every run of an automation's row (long press); only rows standing for several runs offer it. */
+  onShowRuns?: ((session: Session) => void) | undefined;
   /** Labels rows from another workspace with that workspace's name. */
   workspaceNameOf?: ((session: Session) => string | undefined) | undefined;
   /** Names the chat each sub-agent chat belongs to ("in …"). */
@@ -391,6 +411,11 @@ export function SessionRowList(props: {
             models={props.models}
             onPress={() => props.onOpen(session.id)}
             onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(session) : undefined}
+            onShowRuns={
+              props.onShowRuns && (scheduledRunsOf(session)?.count ?? 1) > 1
+                ? () => props.onShowRuns?.(session)
+                : undefined
+            }
             workspaceName={props.workspaceNameOf?.(session)}
             parentTitle={props.parentTitleOf?.(session)}
             avatarClient={props.avatarClient}

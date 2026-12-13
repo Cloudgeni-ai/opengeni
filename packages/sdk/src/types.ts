@@ -2590,6 +2590,12 @@ export type SessionListEntryResponse = Omit<SessionListResponse, "pinned" | "ses
 /** Complete metadata for authorized roots and ordinary project trees. */
 export type SessionListTotals = {
   needsYouCount: number;
+  /**
+   * Receipt: `groups[].chats` counts each automation's runs once, as the
+   * `scheduledRuns: "group"` page this came with folds them. Absent when runs
+   * count one by one, and from servers whose counts never fold.
+   */
+  scheduledRuns?: "group";
   groups: Array<{
     channelId: string | null;
     total: number;
