@@ -135,11 +135,9 @@ describe("default sandbox commands", () => {
     }
   });
 
-  test("the headless image ships npm and npx from its pinned Node release", async () => {
+  test("the headless image ships npm and npx from npm's pinned release", async () => {
     const stage = finalStage(await readFile(resolve(root, "docker/sandbox.Dockerfile"), "utf8"));
-    expect(stage).toContain(
-      "COPY --from=node-target /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm",
-    );
+    expect(stage).toContain("COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm");
     expect(stage).toContain("ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm");
     expect(stage).toContain("ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx");
   });
