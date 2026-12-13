@@ -4146,14 +4146,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     // The boxes also end 2.5px below the header (it keeps the height of a
     // chat without a breadcrumb), and the conversation takes those 2.5px.
     for (const shape of [
-      { viewport: { width: 390, height: 844 }, parent: "Site parent", title: "Site child" },
-      {
-        viewport: { width: 390, height: 844 },
-        parent: `Site parent ${"with a long name ".repeat(4)}`.trim(),
-        title: "Site child",
-      },
+      { parent: "Site parent", title: "Site child" },
+      { parent: `Site parent ${"with a long name ".repeat(4)}`.trim(), title: "Site child" },
     ]) {
-      await page.setViewportSize(shape.viewport);
       const parent = await createSessionThroughApi(page, apiBaseUrl, workspaceId, shape.parent);
       const child = await createTitledSession(dbClient.db, {
         accountId: parent.accountId,
@@ -4211,9 +4206,21 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       expect(backMisses).toEqual([]);
       // Only the breadcrumb's own link is small: a 16px line can't hold a
       // 44px box without covering the title row's controls.
-      const undersized = await page.evaluate(findUndersizedTouchTargets);
-      expect(undersized.filter((entry) => !entry.label?.startsWith("Back to Site parent"))).toEqual(
-        [],
+      const isBack = (entry: { label?: string | null }) =>
+        entry.label?.startsWith("Back to Site parent") ?? false;
+      // The composer's model pill grows to its 44px box for a moment after
+      // it appears, so the probe retries like the other phone probes here.
+      await waitFor(
+        async () => {
+          const undersized = await page.evaluate(findUndersizedTouchTargets);
+          const others = undersized.filter((entry) => !isBack(entry));
+          const backs = undersized.filter(isBack);
+          if (others.length > 0 || backs.length !== 1) {
+            throw new Error(`undersized touch targets: ${JSON.stringify(undersized)}`);
+          }
+          return true;
+        },
+        { timeoutMs: 5_000 },
       );
     }
     expect(browserPageErrors.get(context)).toEqual([]);

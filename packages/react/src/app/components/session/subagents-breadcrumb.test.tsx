@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { SessionSummary } from "../../types";
+import type { ChatSession as SessionSummary } from "@opengeni/sdk";
 
 const workspaceId = "11111111-1111-4111-8111-111111111111";
 
@@ -49,8 +49,13 @@ test("on touch the breadcrumb takes a tap only on its links and menu button", ()
   for (const word of words) {
     expect(word.className.split(" ")).toContain("pointer-events-auto");
   }
-  const takesTaps = [...nav.querySelectorAll("*")].filter((element) =>
-    (element.getAttribute("class") ?? "").split(" ").includes("pointer-events-auto"),
+  // Any class that turns taps back on, with or without a variant prefix
+  // (`*:pointer-events-auto` on the line would re-enable its separators).
+  const takesTaps = [nav, ...nav.querySelectorAll("*")].filter((element) =>
+    (element.getAttribute("class") ?? "")
+      .split(" ")
+      .some((token) => /(^|:)pointer-events-auto$/.test(token)),
   );
-  expect(takesTaps).toEqual(words);
+  const name = (element: Element) => `${element.tagName} ${element.textContent ?? ""}`;
+  expect(takesTaps.map(name)).toEqual(words.map(name));
 });
