@@ -3,6 +3,7 @@ import {
   DIFF_ROW_PAGE,
   buildDiffRows,
   countDiffRows,
+  diffContentKey,
   diffLines,
   diffStats,
   pageDiffRows,
@@ -49,7 +50,13 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
         );
         // A list's unchanged items stay folded; text keeps lines around each change.
         const context = change.format === "list" ? 0 : 2;
-        return { change, lines, context, rows: countDiffRows(lines, context) };
+        return {
+          change,
+          lines,
+          context,
+          rows: countDiffRows(lines, context),
+          content: diffContentKey(change.before ?? "", change.after ?? ""),
+        };
       });
     const starts = shareDiffRowPage(each.map((diff) => diff.rows));
     return each.map((diff, index) => ({ ...diff, initialRows: starts[index]! }));
@@ -90,10 +97,10 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
           ))}
         </View>
       ) : null}
-      {diffs.map(({ change, lines, context, initialRows }) => (
+      {diffs.map(({ change, lines, context, initialRows, content }) => (
         <NativeDiff
           // New content starts over: its own first page, with no folds open.
-          key={`${change.key}:${initialRows}:${lines.length}`}
+          key={`${change.key}:${initialRows}:${content}`}
           change={change}
           lines={lines}
           context={context}
@@ -120,7 +127,8 @@ function NativeDiff({
   const t = useOpenGeniText();
   const c = theme.colors;
   const small: TextStyle = { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 18 };
-  const rows = useMemo(() => buildDiffRows(lines, context), [lines, context]);
+  // Mobile draws no word highlights, so the pairs aren't compared word by word.
+  const rows = useMemo(() => buildDiffRows(lines, context, { words: false }), [lines, context]);
   const stats = diffStats(lines);
   // An opened fold shows a page of its lines at a time, and can close again.
   const [opened, setOpened] = useState<ReadonlyMap<string, number>>(() => new Map());

@@ -1,5 +1,10 @@
 import type { ToolActionReview } from "@opengeni/sdk";
-import { countDiffRows, diffLines, shareDiffRowPage } from "@opengeni/contracts/text-diff";
+import {
+  countDiffRows,
+  diffContentKey,
+  diffLines,
+  shareDiffRowPage,
+} from "@opengeni/contracts/text-diff";
 import { useMemo } from "react";
 import { useOpenGeniText } from "../messages/runtime";
 import { DiffView, type DiffFormat } from "./diff-view";
@@ -48,7 +53,14 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           format === "code"
             ? lines
             : lines.filter((line) => line.kind !== "context" || line.text.trim() !== "");
-        return { change, format, context, lines, rows: countDiffRows(drawn, context) };
+        return {
+          change,
+          format,
+          context,
+          lines,
+          rows: countDiffRows(drawn, context),
+          content: diffContentKey(change.before ?? "", change.after ?? ""),
+        };
       });
     const starts = shareDiffRowPage(each.map((diff) => diff.rows));
     return each.map((diff, index) => ({ ...diff, initialRows: starts[index]! }));
@@ -82,10 +94,10 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           ))}
         </dl>
       ) : null}
-      {diffs.map(({ change, format, context, lines, initialRows }) => (
+      {diffs.map(({ change, format, context, lines, initialRows, content }) => (
         <DiffView
           // New content starts over: its own first page, with no folds open.
-          key={`${change.key}:${initialRows}:${lines.length}`}
+          key={`${change.key}:${initialRows}:${content}`}
           title={change.label}
           meta={change.note}
           lines={lines}

@@ -18,7 +18,9 @@ import {
 import {
   buildDiffRows,
   countDiffRows,
+  diffContentKey,
   diffLines,
+  diffRowWords,
   diffStats,
   pageDiffRows,
   shareDiffRowPage,
@@ -74,6 +76,21 @@ test("pageDiffRows opens a fold in place without pushing changes out of view", (
     true,
   );
   expect(opened.hidden).toBe(0);
+});
+
+test("word highlights can wait until a row is drawn, and content keys tell texts apart", () => {
+  const lines = diffLines("Keep it short.\nSame.", "Keep it brief.\nSame.");
+  const eager = buildDiffRows(lines, 2);
+  const lazy = buildDiffRows(lines, 2, { words: false });
+  expect(lazy.every((row) => row.type !== "line" || row.words === undefined)).toBe(true);
+  expect(lazy.map(diffRowWords)).toEqual(
+    eager.map((row) => (row.type === "line" ? row.words : undefined)),
+  );
+  const long = "word ".repeat(500);
+  const wide = buildDiffRows(diffLines(long, `${long}more`), 2, { words: false });
+  expect(wide.map(diffRowWords).every((words) => words === undefined)).toBe(true);
+  expect(diffContentKey("", "a\nb")).not.toBe(diffContentKey("", "c\nd"));
+  expect(diffContentKey("x", "y")).toBe(diffContentKey("x", "y"));
 });
 
 test("countDiffRows matches buildDiffRows, and shareDiffRowPage splits one page in order", () => {

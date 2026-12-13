@@ -6,6 +6,7 @@ import type {
 } from "@opengeni/sdk";
 import { act, createElement } from "react";
 import { HumanInputForm } from "../src/components/human-input-form";
+import { ReviewChanges } from "../src/ui/review-changes";
 import { SkillRevisionChanges } from "../src/ui/skill-revision-changes";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 registerDom();
@@ -450,4 +451,26 @@ test("opening unchanged lines keeps the change in view, and they can be hidden a
   await act(async () => hide!.click());
   expect(container.textContent).not.toContain("row 399");
   expect(container.textContent).toContain("last, edited");
+});
+
+test("new content with the same number of lines starts over at its first page, with folds closed", async () => {
+  const rows = (prefix: string) =>
+    Array.from({ length: 450 }, (_, row) => `${prefix} ${row + 1}`).join("\n");
+  const changes = (after: string) => [
+    { key: "notes", label: "Notes", format: "text" as const, before: "", after },
+  ];
+  mounted = await renderComponent(
+    createElement(ReviewChanges, { changes: changes(rows("first")) }),
+  );
+  const container = mounted.container;
+  const more = () =>
+    [...container.querySelectorAll("button")].find((button) =>
+      /^Show more/u.test(button.textContent ?? ""),
+    );
+  await act(async () => more()!.click());
+  expect(container.textContent).toContain("first 450");
+  await mounted.rerender(createElement(ReviewChanges, { changes: changes(rows("second")) }));
+  expect(container.textContent).toContain("second 400");
+  expect(container.textContent).not.toContain("second 401");
+  expect(more()).toBeDefined();
 });

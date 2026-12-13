@@ -487,6 +487,29 @@ describe("the standard approval card on React Native", () => {
     expect(buttons().some((entry) => /^Show more/u.test(entry.textContent ?? ""))).toBe(false);
   });
 
+  test("new content with the same number of lines starts over at its first page", async () => {
+    const rows = (prefix: string) =>
+      Array.from({ length: 450 }, (_, index) => `${prefix} ${index + 1}.`).join("\n");
+    const options = (after: string) => ({
+      overrides: {
+        title: "Update agent Reviewer",
+        changes: [{ key: "notes", label: "Notes", format: "text" as const, before: "", after }],
+      },
+    });
+    mounted = await renderComponent(strip([item("a")], options(rows("first"))));
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    const more = () => buttons().find((entry) => /^Show more/u.test(entry.textContent ?? ""));
+    await act(async () => more()!.click());
+    expect(text()).toContain("first 450.");
+    await mounted.rerender(strip([item("a")], options(rows("second"))));
+    await flush();
+    expect(text()).toContain("second 400.");
+    expect(text()).not.toContain("second 401.");
+    expect(more()).toBeDefined();
+  });
+
   test("several diffs share one page, and an opened fold keeps the change in view", async () => {
     const big = Array.from({ length: 450 }, (_, index) => `row ${index + 1}.`).join("\n");
     const same = Array.from({ length: 900 }, (_, index) => `same ${index}.`);

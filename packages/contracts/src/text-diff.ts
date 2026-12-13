@@ -157,10 +157,52 @@ export function diffStats(lines: readonly DiffLine[]): { added: number; removed:
   return { added, removed };
 }
 
-/** A row the views render: a single line, a changed pair, or a run of hidden context. */
+/**
+ * A row the views render: a single line, a changed pair, or a run of hidden
+ * context. A changed line paired with one on the other side has it as `pair`.
+ */
 export type DiffRow =
-  | { type: "line"; line: DiffLine; words?: DiffSegment[] | undefined }
+  | {
+      type: "line";
+      line: DiffLine;
+      words?: DiffSegment[] | undefined;
+      pair?: DiffLine | undefined;
+    }
   | { type: "collapsed"; lines: DiffLine[]; id: string };
+
+/** Paired lines longer than this together show whole, without word highlights. */
+const WORD_DIFF_MAX_CHARS = 4_000;
+
+/**
+ * A changed row's word highlights, worked out when the row is drawn: its own
+ * words, the ones that differ from its pair marked. None for a line without
+ * a pair or a pair too long to compare word by word.
+ */
+export function diffRowWords(row: DiffRow): DiffSegment[] | undefined {
+  if (row.type !== "line") return undefined;
+  if (row.words) return row.words;
+  const pair = row.pair;
+  if (!pair || row.line.text.length + pair.text.length > WORD_DIFF_MAX_CHARS) return undefined;
+  return row.line.kind === "removed"
+    ? diffWords(row.line.text, pair.text).filter((segment) => segment.kind !== "added")
+    : diffWords(pair.text, row.line.text).filter((segment) => segment.kind !== "removed");
+}
+
+/**
+ * Stands for a before and after text, so a view can start over when the
+ * content changes. Two different texts rarely share one.
+ */
+export function diffContentKey(before: string, after: string): string {
+  const hash = (text: string) => {
+    let value = 0x811c9dc5;
+    for (let index = 0; index < text.length; index += 1) {
+      value ^= text.charCodeAt(index);
+      value = Math.imul(value, 0x01000193);
+    }
+    return (value >>> 0).toString(36);
+  };
+  return `${before.length}.${hash(before)}.${after.length}.${hash(after)}`;
+}
 
 /**
  * Rows a view draws at first, and again on each "Show more", so a large
@@ -245,8 +287,15 @@ export function shareDiffRowPage(rowCounts: readonly number[], page = DIFF_ROW_P
 /**
  * Pairs removed and added lines one to one for word highlights, and hides
  * long runs of unchanged lines, keeping `context` lines around each change.
+ * With `words: false` the pairs are kept but their highlights are left to
+ * `diffRowWords`, so a long diff only compares the rows it draws.
  */
-export function buildDiffRows(lines: readonly DiffLine[], context = 3): DiffRow[] {
+export function buildDiffRows(
+  lines: readonly DiffLine[],
+  context = 3,
+  options: { words?: boolean | undefined } = {},
+): DiffRow[] {
+  const eager = options.words !== false;
   const rows: DiffRow[] = [];
   let index = 0;
   while (index < lines.length) {
@@ -287,18 +336,22 @@ export function buildDiffRows(lines: readonly DiffLine[], context = 3): DiffRow[
       rows.push({
         type: "line",
         line: each,
-        words: paired
-          ? diffWords(each.text, added[at]!.text).filter((s) => s.kind !== "added")
-          : undefined,
+        pair: paired ? added[at] : undefined,
+        words:
+          paired && eager
+            ? diffWords(each.text, added[at]!.text).filter((s) => s.kind !== "added")
+            : undefined,
       }),
     );
     added.forEach((each, at) =>
       rows.push({
         type: "line",
         line: each,
-        words: paired
-          ? diffWords(removed[at]!.text, each.text).filter((s) => s.kind !== "removed")
-          : undefined,
+        pair: paired ? removed[at] : undefined,
+        words:
+          paired && eager
+            ? diffWords(removed[at]!.text, each.text).filter((s) => s.kind !== "removed")
+            : undefined,
       }),
     );
     index = end;

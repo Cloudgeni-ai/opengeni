@@ -26,6 +26,7 @@ import {
   DIFF_ROW_PAGE,
   buildDiffRows,
   diffLines,
+  diffRowWords,
   diffStats,
   diffWords,
   pageDiffRows,
@@ -685,7 +686,8 @@ export function DiffView({
     // added or removed one is part of what saves, so it stays and counts.
     return all.filter((line) => line.kind !== "context" || !isBlank(line.text));
   }, [after, before, format, linesProp, variant]);
-  const rows = useMemo(() => buildDiffRows(lines, context), [context, lines]);
+  // Word highlights wait until a row is drawn, so a long diff opens quickly.
+  const rows = useMemo(() => buildDiffRows(lines, context, { words: false }), [context, lines]);
   const literal = useMemo(
     () => (format === "markdown" ? literalLines(lines) : new Map<DiffLine, DiffFormat>()),
     [format, lines],
@@ -702,7 +704,13 @@ export function DiffView({
     });
   // A large change draws a page of rows at a time, so it opens quickly.
   const [limit, setLimit] = useState(initialRows);
-  const page = useMemo(() => pageDiffRows(rows, opened, limit), [opened, limit, rows]);
+  const page = useMemo(() => {
+    const paged = pageDiffRows(rows, opened, limit);
+    const drawn = paged.rows.map((row) =>
+      row.type === "line" && row.pair ? { ...row, words: diffRowWords(row) } : row,
+    );
+    return { rows: drawn, hidden: paged.hidden };
+  }, [opened, limit, rows]);
   const proseHidden = Math.max(0, lines.length - limit);
   const hidden = variant === "prose" ? proseHidden : page.hidden;
   const nothingShown = variant === "prose" ? limit <= 0 : page.rows.length === 0;
