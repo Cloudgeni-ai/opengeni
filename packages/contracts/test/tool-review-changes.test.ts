@@ -107,6 +107,18 @@ test("drawnRowWords bounds word matching across a page and skips lines that spli
   expect(drawn.every((each) => each.type !== "line" || !each.words)).toBe(true);
 });
 
+test("drawnRowWords highlights both sides of an edit or neither", () => {
+  const words = Array.from({ length: 100 }, (_, index) => `w${index}`);
+  const before = words.join(" ");
+  // 20 words replaced near the start, and a word inserted after each of the rest.
+  const after = words
+    .map((word, index) => (index < 20 ? `x${index}` : `${word} new${index}`))
+    .join(" ");
+  const drawn = drawnRowWords(buildDiffRows(diffLines(before, after), 2, { words: false }));
+  const highlighted = drawn.map((row) => row.type === "line" && row.words !== undefined);
+  expect(new Set(highlighted).size).toBe(1);
+});
+
 test("countDiffRows matches buildDiffRows, and shareDiffRowPage splits one page in order", () => {
   const before = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n");
   const after = before.replace("line 5", "line five").replace("line 30", "line thirty");

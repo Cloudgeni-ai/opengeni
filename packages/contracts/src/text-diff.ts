@@ -114,13 +114,14 @@ export function diffLines(before: string, after: string): DiffLine[] {
   return out;
 }
 
-/** Word diff of two lines. Whitespace stays attached so the text reads naturally. */
+/** A word, a run of whitespace, or one other character. */
 const WORD_TOKEN = /\s+|[\p{L}\p{N}_'-]+|[^\s\p{L}\p{N}_'-]/gu;
 
 function tokens(text: string): string[] {
   return text.match(WORD_TOKEN) ?? [];
 }
 
+/** Word diff of two lines. Whitespace stays attached so the text reads naturally. */
 export function diffWords(before: string, after: string): DiffSegment[] {
   const merged: DiffSegment[] = [];
   for (const step of diffSequence(tokens(before), tokens(after))) {
@@ -189,27 +190,36 @@ const ROW_WORD_SEGMENTS = 120;
  */
 export function drawnRowWords(rows: readonly PagedDiffRow[]): PagedDiffRow[] {
   let cells = PAGE_WORD_CELLS * Math.max(1, Math.ceil(rows.length / DIFF_ROW_PAGE));
-  const compared = new Map<DiffLine, DiffSegment[] | null>();
+  // Decided once per pair, so both sides of an edit read the same way.
+  const compared = new Map<DiffLine, { removed: DiffSegment[]; added: DiffSegment[] } | null>();
   return rows.map((row) => {
     if (row.type !== "line" || row.words || !row.pair) return row;
     const removed = row.line.kind === "removed" ? row.line : row.pair;
     const added = row.line.kind === "removed" ? row.pair : row.line;
-    let words = compared.get(removed);
-    if (words === undefined) {
-      words = null;
+    let pair = compared.get(removed);
+    if (pair === undefined) {
+      pair = null;
       if (removed.text.length + added.text.length <= WORD_DIFF_MAX_CHARS) {
         const cost = (tokens(removed.text).length + 1) * (tokens(added.text).length + 1);
         if (cost <= cells) {
           cells -= cost;
-          words = diffWords(removed.text, added.text);
+          const words = diffWords(removed.text, added.text);
+          const sides = {
+            removed: words.filter((segment) => segment.kind !== "added"),
+            added: words.filter((segment) => segment.kind !== "removed"),
+          };
+          if (
+            sides.removed.length <= ROW_WORD_SEGMENTS &&
+            sides.added.length <= ROW_WORD_SEGMENTS
+          ) {
+            pair = sides;
+          }
         }
       }
-      compared.set(removed, words);
+      compared.set(removed, pair);
     }
-    if (!words) return row;
-    const hide = row.line.kind === "removed" ? "added" : "removed";
-    const own = words.filter((segment) => segment.kind !== hide);
-    return own.length > ROW_WORD_SEGMENTS ? row : { ...row, words: own };
+    if (!pair) return row;
+    return { ...row, words: row.line.kind === "removed" ? pair.removed : pair.added };
   });
 }
 
