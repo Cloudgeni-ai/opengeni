@@ -4296,6 +4296,16 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       // A 320px phone at 200% zoom: the pinned controls alone fill the row,
       // the title runs under "…", and "…" (with the way back) stays tappable.
       { width: 160, parent: "Site parent", title: "Site child", site: true, back: "menu" },
+      // There a subscription chat's panel button moves into "…" too, so the
+      // account control and "…" both fit. (Its title may shrink below 44px
+      // there, as on a 320px subscription agent chat; the probe allows that.)
+      {
+        width: 160,
+        parent: "Subscription parent",
+        title: "Subscription child",
+        agent: "subscription",
+        back: "menu",
+      },
       // A subscription agent chat also keeps its account control.
       {
         width: 375,
@@ -4369,7 +4379,11 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await waitFor(
         async () => {
           const undersized = (await page.evaluate(findUndersizedTouchTargets)).filter(
-            (entry) => !(shape.title.length < 4 && entry.label === shape.title),
+            (entry) =>
+              !(
+                entry.label === shape.title &&
+                (shape.title.length < 4 || (shape.agent === "subscription" && shape.width < 320))
+              ),
           );
           if (undersized.length > 0) {
             throw new Error(`undersized touch targets: ${JSON.stringify(undersized)}`);
@@ -4407,12 +4421,22 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
           await page.waitForURL(`**/sessions/${parent.id}`);
         }
       } else {
-        await header.getByRole("button", { name: "More session actions" }).tap();
+        // "…" is the way back here, so all of it stays on screen.
+        const more = header.getByRole("button", { name: "More session actions" });
+        const moreBox = await more.boundingBox();
+        expect(moreBox!.x).toBeGreaterThanOrEqual(0);
+        expect(moreBox!.x + moreBox!.width, `${shape.width}px ${shape.title}`).toBeLessThanOrEqual(
+          shape.width,
+        );
+        await more.tap();
         const item = page.getByRole("menuitem", { name: label, exact: true });
         await item.waitFor();
         // The first item in the menu.
         const first = page.getByRole("menu").getByRole("menuitem").first();
         expect(await first.getAttribute("aria-label")).toBe(label);
+        if (shape.agent === "subscription" && shape.width < 208) {
+          await page.getByRole("menuitem", { name: /^Open workspace/ }).waitFor();
+        }
         await item.tap();
         await page.waitForURL(`**/sessions/${parent.id}`);
       }

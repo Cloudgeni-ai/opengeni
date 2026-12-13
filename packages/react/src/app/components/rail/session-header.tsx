@@ -441,6 +441,11 @@ export function SessionHeader({
       : overflow.collapsed.has(part);
   const part = overflow.partRef;
   const backInRow = hasBack && !inMenu("back");
+  // A subscription chat's account control, the panel button and "…" don't fit
+  // beside the navigation button below 13rem (a 320px phone at 200% zoom):
+  // there the panel button moves into "…", so "…" (with the way back) stays
+  // on screen. The account control can't go into a menu, so it stays.
+  const panelYieldsWhenTiny = calm && isSubscriptionRail;
   // "Rename" from the ⌘K menu or the desktop menu bar edits this title.
   const startRenaming = rename.startEditing;
   useEffect(() => {
@@ -871,7 +876,10 @@ export function SessionHeader({
               (inspectorOpen ? "Hide workspace" : "Open workspace") +
               (panelKeys ? ` (${panelKeys.label})` : "")
             }
-            className="relative pointer-coarse:size-11"
+            className={cn(
+              "relative pointer-coarse:size-11",
+              panelYieldsWhenTiny && "max-[13rem]:hidden",
+            )}
             data-inspector-hint={inspectorHint && !inspectorOpen ? "" : undefined}
           >
             {inspectorOpen ? (
@@ -914,8 +922,9 @@ export function SessionHeader({
                 error={lineageError}
               />
             ) : null}
-            {onToggleInspector && inMenu("panel") ? (
+            {onToggleInspector && (inMenu("panel") || panelYieldsWhenTiny) ? (
               <DropdownMenuItem
+                className={inMenu("panel") ? undefined : "hidden max-[13rem]:flex"}
                 aria-keyshortcuts={panelKeys?.ariaKeys}
                 onSelect={() => {
                   afterMenuClose.current = onToggleInspector;
