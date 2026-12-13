@@ -196,10 +196,14 @@ function ownRailStatusCounts(
  * Matches the server's `treeStats.pausedWorkDescendants`.
  */
 function hasPausedWork(session: Session): boolean {
-  return (
-    sessionActivity(session) === "paused" &&
-    (Boolean(session.activeTurnId) || session.status !== "idle")
-  );
+  const activity = sessionActivity(session);
+  // A paused idle chat that reads `waiting` waits on a connection card.
+  const paused =
+    activity === "paused" ||
+    (activity === "waiting" &&
+      session.status === "idle" &&
+      session.effectiveControl?.state === "paused");
+  return paused && (Boolean(session.activeTurnId) || session.status !== "idle");
 }
 
 function addRailStatusCounts(target: RailStatusCounts, source: RailStatusCounts): void {

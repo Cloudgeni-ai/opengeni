@@ -2576,7 +2576,7 @@ export type SessionListEntry = Pick<
   latestTurn?: SessionListLatestTurn | null | undefined;
   /**
    * What the chat is doing (`sessionActivity()` over this row's status,
-   * effectiveControl and inputWait); a paused chat reads `paused` even while
+   * effectiveControl and waits); a paused chat reads `paused` even while
    * a turn is held for Resume. Absent from older servers.
    */
   activity?: SessionActivity | undefined;

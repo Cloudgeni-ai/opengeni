@@ -787,6 +787,8 @@ export const SITE_BROWSER_RUNTIME: string = [
   "switch(session.status){",
   "case\"cancelled\":case\"failed\":return session.status;",
   "case\"requires_action\":if(!session.admissionBlock||session.effectiveControl?.state!==\"paused\")return\"waiting\";",
+  "break;",
+  "case\"idle\":if(session.awaitingConnectionSince)return\"waiting\";",
   "break}",
   "if(session.effectiveControl?.state===\"paused\")return\"paused\";",
   "if(session.status!==\"idle\")return\"working\";",

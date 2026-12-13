@@ -18869,7 +18869,7 @@ export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
     latestTurn: SessionListLatestTurn.nullable().optional(),
     /**
      * What the chat is doing, from `sessionActivity()` over this row's
-     * status, effectiveControl and inputWait: a paused chat reads `paused`
+     * status, effectiveControl and waits: a paused chat reads `paused`
      * even while a turn is held for Resume. Absent from older servers; a
      * client that patches those fields live derives it again.
      */

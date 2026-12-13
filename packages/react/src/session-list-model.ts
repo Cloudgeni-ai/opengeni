@@ -202,7 +202,10 @@ export function hasActiveEffectiveControl(session: SessionListRow): boolean {
 export function isEffectivelyRunning(session: SessionListRow): boolean {
   // Background commands have their own chat indicator, not agent working status.
   const activity = sessionActivity(session);
-  return hasActiveEffectiveControl(session) && (activity === "working" || activity === "waiting");
+  // A connection card is the person's to act on, not running work.
+  const runningWait =
+    activity === "waiting" && (session.status !== "idle" || Boolean(session.inputWait));
+  return hasActiveEffectiveControl(session) && (activity === "working" || runningWait);
 }
 
 /** Most-recent activity timestamp for a session (updatedAt, then createdAt). */

@@ -244,6 +244,15 @@ describe("session-list-model", () => {
         } as Partial<Session>),
       ).tone,
     ).toBe("waiting");
+    // A connection card waits on the person; it is not running work.
+    expect(
+      isEffectivelyRunning(
+        session("card", {
+          status: "idle",
+          awaitingConnectionSince: "2026-12-13T12:00:00.000Z",
+        } as Partial<Session>),
+      ),
+    ).toBe(false);
   });
 
   test("row metadata: catalog label, codex fallback and repo", () => {

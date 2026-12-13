@@ -73,4 +73,25 @@ describe("sessionActivity", () => {
       expect(SessionListEntry.shape.activity.safeParse(activity).success).toBe(true);
     }
   });
+
+  test("a connection card waits on a person, paused or not", () => {
+    const since = new Date().toISOString();
+    for (const effectiveControl of [active, paused]) {
+      expect(
+        sessionActivity({ status: "idle", effectiveControl, awaitingConnectionSince: since }),
+      ).toBe("waiting");
+    }
+    const entry = sessionListEntry({
+      id: crypto.randomUUID(),
+      status: "idle",
+      effectiveControl: active,
+      inputWait: null,
+      awaitingConnectionSince: since,
+      metadata: {},
+      initialMessage: "",
+      title: "Needs a connection",
+      titleSource: "agent",
+    } as unknown as Parameters<typeof sessionListEntry>[0]);
+    expect(entry.activity).toBe("waiting");
+  });
 });
