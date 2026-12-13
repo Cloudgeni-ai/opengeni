@@ -186,11 +186,12 @@ export function ReadyMadeCard({
         ) : null}
         {suggested ? (
           <span
-            className="mt-auto flex min-w-0 items-center gap-1.5 text-xs text-fg-label"
+            className="mt-auto flex min-w-0 items-start gap-1.5 text-xs leading-[18px] text-fg-label"
             data-ready-made-suggested=""
           >
-            <When aria-hidden="true" className="size-3.5 shrink-0 text-fg-subtle" />
-            <span className="truncate">Suggested: {lowerFirst(suggested)}</span>
+            <When aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" />
+            {/* Wraps rather than cutting off the time when three cards share a row. */}
+            <span className="min-w-0">Suggested: {lowerFirst(suggested)}</span>
           </span>
         ) : null}
       </a>
