@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from "react";
+import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 
 const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
@@ -29,4 +29,27 @@ export function useWindowLayerOpen(open: boolean): void {
       if (left === 0) root.removeAttribute("data-window-layer-open");
     };
   }, [open]);
+}
+
+const LAYER_OPEN_ATTRIBUTE = "data-window-layer-open";
+
+function subscribeToWindowLayers(onChange: () => void): () => void {
+  if (typeof MutationObserver === "undefined") return () => {};
+  // The mark, not a module-local count: a layer from another copy of this
+  // package counts too.
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributeFilter: [LAYER_OPEN_ATTRIBUTE] });
+  return () => observer.disconnect();
+}
+
+const windowLayerIsOpen = () => document.documentElement.hasAttribute(LAYER_OPEN_ATTRIBUTE);
+const noWindowLayerOnServer = () => false;
+
+/**
+ * Whether a layer that fills the window's content is open (see
+ * `useWindowLayerOpen`). Page chrome it covers, such as the chat's header,
+ * goes inert while it is: drawn underneath, it takes no tap, click or focus.
+ */
+export function useWindowLayerIsOpen(): boolean {
+  return useSyncExternalStore(subscribeToWindowLayers, windowLayerIsOpen, noWindowLayerOnServer);
 }
