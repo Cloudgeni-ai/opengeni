@@ -54,4 +54,45 @@ describe("workspace-routed starts", () => {
     await start("videoGenerationWorkflow", { workflowId: "video:v2", args: args(null) });
     expect(temporal.started).toEqual(["video:v2"]);
   });
+
+  test("a start's id reuse policy holds across engines after a move", async () => {
+    const onPostgres = "22222222-2222-4222-8222-222222222222";
+    // Runs that ended on Temporal before the workspace moved to Postgres.
+    const temporal = engine({
+      "rig-refresh:v1:day": "FAILED",
+      "renewal:done": "COMPLETED",
+      "renewal:failed": "FAILED",
+    });
+    const postgres = engine({});
+    const start = workspaceRoutedWorkflowStart({
+      primaryFor: (workspaceId) => (workspaceId === onPostgres ? "postgres" : "temporal"),
+      temporal: temporal.starter,
+      postgres: postgres.starter,
+    });
+    const args = [{ workspaceId: onPostgres }];
+    // Once a day: the day's automatic rebuild already ran on Temporal.
+    await expect(
+      start("rigVerificationWorkflow", {
+        workflowId: "rig-refresh:v1:day",
+        workflowIdReusePolicy: "REJECT_DUPLICATE",
+        args,
+      }),
+    ).rejects.toBeInstanceOf(WorkflowExecutionAlreadyStartedError);
+    // Failed-only reuse: a completed run refuses, a failed one allows a retry.
+    await expect(
+      start("backgroundCommandCredentialsWorkflow", {
+        workflowId: "renewal:done",
+        workflowIdReusePolicy: "WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY",
+        args,
+      }),
+    ).rejects.toBeInstanceOf(WorkflowExecutionAlreadyStartedError);
+    await start("backgroundCommandCredentialsWorkflow", {
+      workflowId: "renewal:failed",
+      workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
+      args,
+    });
+    // The default reuses any closed run.
+    await start("rigVerificationWorkflow", { workflowId: "rig-refresh:v1:day", args });
+    expect(postgres.started).toEqual(["renewal:failed", "rig-refresh:v1:day"]);
+  });
 });
