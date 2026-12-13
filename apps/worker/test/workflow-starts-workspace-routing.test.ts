@@ -1,0 +1,109 @@
+import { describe, expect, test } from "bun:test";
+import { WorkflowNotFoundError } from "@temporalio/client";
+import {
+  workspaceRoutedWorkflowStart,
+  type OrchestratorRoutedStarter,
+} from "@opengeni/orchestrator";
+import type { BackgroundCommandCredentialsState } from "../src/background-command-credentials-contract";
+import {
+  createWorkerWorkflowStarts,
+  WORKSPACE_SCOPED_WORKER_STARTS,
+  workspaceRoutedWorkerStarts,
+} from "../src/workflow-starts";
+
+// With a Temporal primary, the worker's non-session starts go to the engine
+// their workspace runs on (docs/postgres-orchestrator.md §3.1), as the worker
+// entry wires them. A background-command credential renewal names its
+// workspace in its target.
+
+function engine() {
+  const started: Array<{ type: string; workflowId: string }> = [];
+  const starter: OrchestratorRoutedStarter = {
+    start: async (type, options) => {
+      started.push({ type, workflowId: options.workflowId });
+      return {};
+    },
+    getHandle: (workflowId) => ({
+      describe: async () => {
+        throw new WorkflowNotFoundError("not found", workflowId, undefined);
+      },
+    }),
+  };
+  return { starter, started };
+}
+
+const renewal = (workspaceId: string) =>
+  ({
+    target: {
+      accountId: crypto.randomUUID(),
+      workspaceId,
+      sessionId: crypto.randomUUID(),
+      turnId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+      sandboxGroupId: crypto.randomUUID(),
+      leaseEpoch: 1,
+      providerInstanceId: "box-1",
+      providerBackend: "compute",
+    },
+    renewAt: new Date().toISOString(),
+    usableUntil: null,
+    clouds: ["gcp"],
+  }) as unknown as BackgroundCommandCredentialsState;
+
+describe("worker starts routed by workspace", () => {
+  test("a workspace moved to Postgres renews background-command credentials and refreshes rig images there", async () => {
+    const temporal = engine();
+    const postgres = engine();
+    const moved = crypto.randomUUID();
+    const stayed = crypto.randomUUID();
+    const settings = { temporalTaskQueue: "opengeni" };
+    let engineRunning = true;
+    // The worker entry's wiring: Temporal's starts, routed by workspace while
+    // the Postgres engine runs.
+    const starts = workspaceRoutedWorkerStarts(
+      createWorkerWorkflowStarts(settings, temporal.starter as never),
+      () =>
+        engineRunning
+          ? createWorkerWorkflowStarts(settings, {
+              start: workspaceRoutedWorkflowStart({
+                primaryFor: (workspaceId) => (workspaceId === moved ? "postgres" : "temporal"),
+                temporal: temporal.starter,
+                postgres: postgres.starter,
+              }),
+            } as never)
+          : undefined,
+    );
+
+    expect(await starts.startBackgroundCommandCredentialRenewal!(renewal(moved))).toBe("started");
+    expect(await starts.startBackgroundCommandCredentialRenewal!(renewal(stayed))).toBe("started");
+    await starts.startRigProviderImageRefresh!({
+      workspaceId: moved,
+      versionId: crypto.randomUUID(),
+      contentHash: "hash",
+    });
+
+    expect(postgres.started.map((start) => start.type)).toEqual([
+      "backgroundCommandCredentialsWorkflow",
+      "rigVerificationWorkflow",
+    ]);
+    expect(temporal.started.map((start) => start.type)).toEqual([
+      "backgroundCommandCredentialsWorkflow",
+    ]);
+
+    // Without the Postgres engine running, everything starts on Temporal.
+    engineRunning = false;
+    await starts.startBackgroundCommandCredentialRenewal!(renewal(moved));
+    expect(temporal.started).toHaveLength(2);
+    expect(postgres.started).toHaveLength(2);
+  });
+
+  test("every start but the box-wide sandbox reaper is routed by workspace", () => {
+    const all = Object.keys(
+      createWorkerWorkflowStarts({ temporalTaskQueue: "opengeni" }, engine().starter as never),
+    );
+    expect([...WORKSPACE_SCOPED_WORKER_STARTS].sort()).toEqual(
+      all.filter((name) => name !== "startSandboxReaperWorkflow").sort(),
+    );
+  });
+});

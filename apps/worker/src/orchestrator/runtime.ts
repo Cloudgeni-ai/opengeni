@@ -127,8 +127,10 @@ export type WorkerWorkflowSignaler = {
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
   /**
-   * Temporal-only for now: without Temporal, run credentials end with their
-   * turn, as before background renewal existed.
+   * Temporal's start, absent without Temporal. A Postgres primary starts
+   * renewals as jobs, and with a Temporal primary the worker routes them by
+   * the renewal's `target.workspaceId`, so a workspace listed on Postgres
+   * renews there.
    */
   startBackgroundCommandCredentialRenewal?: StartBackgroundCommandCredentialRenewal;
   /** Temporal's `client.workflow`, for starts routed by workspace (absent without Temporal). */

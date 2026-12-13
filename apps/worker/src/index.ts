@@ -72,7 +72,7 @@ import type {
   WakeSessionWorkflowSignal,
 } from "./activities/types";
 import { turnTaskQueue } from "./workflows/activities";
-import { createWorkerWorkflowStarts } from "./workflow-starts";
+import { createWorkerWorkflowStarts, workspaceRoutedWorkerStarts } from "./workflow-starts";
 import { createTurnTaskQueueStatsClient } from "./turn-task-queue-reader";
 import { installTemporalRuntimeLogging } from "./temporal-runtime-logger";
 // ---- Postgres orchestrator (docs/postgres-orchestrator.md) ----
@@ -969,14 +969,11 @@ export async function createOpenGeniWorkerService(
     // routed starts never start an id that runs on the other engine.
     let workspaceJobStarts = postgresJobs?.workspaceStarts;
     const routedOrchestrator = jobStarts ? undefined : orchestrator;
-    const byWorkspace = <I extends { workspaceId: string }, R>(
-      pick: (starts: NonNullable<typeof workspaceJobStarts>) => (input: I) => Promise<R>,
-      temporalStart: ((input: I) => Promise<R>) | undefined,
-    ): ((input: I) => Promise<R>) | undefined =>
-      routedOrchestrator && temporalStart
-        ? async (input) =>
-            workspaceJobStarts ? await pick(workspaceJobStarts)(input) : await temporalStart(input)
-        : temporalStart;
+    // Every workspace-scoped start, routed by its workspace (or Temporal's own).
+    const workspaceStarts =
+      routedOrchestrator && signaler
+        ? workspaceRoutedWorkerStarts(signaler, () => workspaceJobStarts)
+        : signaler;
     // ---- end Postgres orchestrator jobs ----
     const wakeSessionWorkflow =
       options.activityDependencies.wakeSessionWorkflow ?? signaler?.wakeSessionWorkflow;
@@ -996,32 +993,26 @@ export async function createOpenGeniWorkerService(
     const startVideoGenerationWorkflow =
       options.activityDependencies.startVideoGenerationWorkflow ??
       jobStarts?.startVideoGenerationWorkflow ??
-      byWorkspace(
-        (starts) => starts.startVideoGenerationWorkflow,
-        signaler?.startVideoGenerationWorkflow,
-      );
+      workspaceStarts?.startVideoGenerationWorkflow;
     const startSessionTitleWorkflow =
       options.activityDependencies.startSessionTitleWorkflow ??
       jobStarts?.startSessionTitleWorkflow ??
-      byWorkspace(
-        (starts) => starts.startSessionTitleWorkflow,
-        signaler?.startSessionTitleWorkflow,
-      );
+      workspaceStarts?.startSessionTitleWorkflow;
     const startRecordingWorkflow =
       options.activityDependencies.startRecordingWorkflow ??
       jobStarts?.startRecordingWorkflow ??
-      byWorkspace((starts) => starts.startRecordingWorkflow, signaler?.startRecordingWorkflow);
+      workspaceStarts?.startRecordingWorkflow;
     // Optional: without it, run credentials end with their turn, as before.
     const startBackgroundCommandCredentialRenewal =
       options.activityDependencies.startBackgroundCommandCredentialRenewal ??
       jobStarts?.startBackgroundCommandCredentialRenewal ??
-      signaler?.startBackgroundCommandCredentialRenewal ??
+      workspaceStarts?.startBackgroundCommandCredentialRenewal ??
       null;
     // Optional: hosts without a Temporal client simply skip automatic rebuilds.
     const startRigProviderImageRefresh =
       options.activityDependencies.startRigProviderImageRefresh ??
       jobStarts?.startRigProviderImageRefresh ??
-      signaler?.startRigProviderImageRefresh ??
+      workspaceStarts?.startRigProviderImageRefresh ??
       null;
     if (
       !wakeSessionWorkflow ||

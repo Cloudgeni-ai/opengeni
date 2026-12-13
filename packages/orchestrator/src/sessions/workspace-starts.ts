@@ -8,9 +8,26 @@ export type OrchestratorRoutedStarter = {
 };
 
 /**
+ * The workspace a non-session workflow belongs to, from its start input: its
+ * `workspaceId`, or its `target.workspaceId` (a background-command credential
+ * renewal). The job queue counts a workspace's jobs by the same rule
+ * (orchestratorWorkspaceLiveJobs). Null for work tied to no workspace.
+ */
+export function orchestratorStartWorkspaceId(input: unknown): string | null {
+  if (!input || typeof input !== "object") return null;
+  const { workspaceId, target } = input as { workspaceId?: unknown; target?: unknown };
+  if (typeof workspaceId === "string") return workspaceId;
+  const nested =
+    target && typeof target === "object"
+      ? (target as { workspaceId?: unknown }).workspaceId
+      : undefined;
+  return typeof nested === "string" ? nested : null;
+}
+
+/**
  * Starts a non-session workflow on the engine its workspace runs on (the
- * first argument's `workspaceId`; work tied to no workspace goes to the
- * primary), with a Temporal primary and workspaces listed to run on Postgres
+ * first argument's workspace, orchestratorStartWorkspaceId; work tied to no
+ * workspace goes to the primary), with a Temporal primary and workspaces listed to run on Postgres
  * (docs/postgres-orchestrator.md §3.1). One workflow id runs on one engine at
  * a time, as within one engine: a start first looks the id up on the other
  * engine and, while a run is open there, is refused as a duplicate
@@ -25,8 +42,7 @@ export function workspaceRoutedWorkflowStart(input: {
   postgres: OrchestratorRoutedStarter;
 }): OrchestratorRoutedStarter["start"] {
   return async (workflowType, options) => {
-    const first = options.args?.[0] as { workspaceId?: unknown } | undefined;
-    const workspaceId = typeof first?.workspaceId === "string" ? first.workspaceId : null;
+    const workspaceId = orchestratorStartWorkspaceId(options.args?.[0]);
     const onPostgres = input.primaryFor(workspaceId) === "postgres";
     const [engine, other] = onPostgres
       ? [input.postgres, input.temporal]

@@ -26,6 +26,50 @@ import {
 /** The `client.workflow` methods the worker's non-session starts use. */
 export type WorkerWorkflowStarter = Pick<WorkflowClient, "start">;
 
+export type WorkerWorkflowStarts = ReturnType<typeof createWorkerWorkflowStarts>;
+
+/**
+ * The worker's starts of work that belongs to one workspace. Every start but
+ * the box-wide sandbox reaper; its input names the workspace
+ * (orchestratorStartWorkspaceId).
+ */
+export const WORKSPACE_SCOPED_WORKER_STARTS = [
+  "startVideoGenerationWorkflow",
+  "startSessionTitleWorkflow",
+  "startRecordingWorkflow",
+  "startRigProviderImageRefresh",
+  "startBackgroundCommandCredentialRenewal",
+] as const satisfies ReadonlyArray<keyof WorkerWorkflowStarts>;
+
+type WorkspaceScopedWorkerStarts = Pick<
+  WorkerWorkflowStarts,
+  (typeof WORKSPACE_SCOPED_WORKER_STARTS)[number]
+>;
+
+/**
+ * With a Temporal primary (docs/postgres-orchestrator.md §3.1): each
+ * workspace-scoped start goes through `workspaceStarts()` (the starts routed
+ * by workspace) while the Postgres engine runs, else through `temporal`. A
+ * start Temporal lacks stays absent.
+ */
+export function workspaceRoutedWorkerStarts(
+  temporal: Partial<WorkspaceScopedWorkerStarts>,
+  workspaceStarts: () => WorkspaceScopedWorkerStarts | undefined,
+): Partial<WorkspaceScopedWorkerStarts> {
+  const routed: Partial<Record<keyof WorkspaceScopedWorkerStarts, unknown>> = {};
+  for (const name of WORKSPACE_SCOPED_WORKER_STARTS) {
+    const temporalStart = temporal[name] as ((input: unknown) => Promise<unknown>) | undefined;
+    if (!temporalStart) continue;
+    routed[name] = async (input: unknown) => {
+      const starts = workspaceStarts();
+      return starts
+        ? await (starts[name] as (input: unknown) => Promise<unknown>)(input)
+        : await temporalStart(input);
+    };
+  }
+  return routed as Partial<WorkspaceScopedWorkerStarts>;
+}
+
 /**
  * The worker's non-session workflow starts. `workflow` is the Temporal
  * client's `workflow` or the Postgres orchestrator's Temporal-shaped job

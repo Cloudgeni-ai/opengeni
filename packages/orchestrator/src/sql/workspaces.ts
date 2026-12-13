@@ -585,7 +585,9 @@ const HANDOVER_ATTEMPTS = sql.raw("'handoverAttempts'");
 /**
  * Live jobs (pg-boss's job_i14: name, state, blocked, start_after) of the
  * workspace on the engine's queues, so the read never touches retained
- * history. `states` must be live states.
+ * history. `states` must be live states. A job belongs to the workspace its
+ * start input names, by the rule of orchestratorStartWorkspaceId: `workspaceId`,
+ * else `target.workspaceId`.
  */
 export const orchestratorWorkspaceLiveJobs = (
   workspaceId: string,
@@ -597,7 +599,7 @@ export const orchestratorWorkspaceLiveJobs = (
   )}) and state in (${sql.join(
     states.map((state) => sql`${state}`),
     sql`, `,
-  )}) and data->'input'->>'workspaceId' = ${workspaceId}`;
+  )}) and coalesce(data->'input'->>'workspaceId', data->'input'->'target'->>'workspaceId') = ${workspaceId}`;
 
 /**
  * On a move back to Temporal (§3.1), hand the workspace's delayed workflow

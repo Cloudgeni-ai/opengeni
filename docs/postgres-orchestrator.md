@@ -593,7 +593,9 @@ fence rows. New work of a workspace whose row has engine
 `postgres` and `effective_at` in the past, or engine `temporal` and
 `effective_at` still ahead (a move back not in effect yet), goes to
 Postgres: session starts
-and wakes, turns, background jobs (by the job input's `workspaceId`) and
+and wakes, turns, background jobs (by the job input's `workspaceId`, or
+`target.workspaceId` for a background-command credential renewal; a move
+counts a workspace's jobs by the same rule) and
 user schedules. Everything else goes to Temporal, including deployment-wide
 work tied to no workspace: reapers, crons, the wake dispatcher, account
 deletion and workspace-less starts such as the agent publish move. Work
