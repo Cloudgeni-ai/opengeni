@@ -46,10 +46,13 @@ function Runs({ workspaceId }: { workspaceId: string }) {
   const runsRef = useRef<Session[] | null>(null);
   // Unpinned runs read so far: what a refresh reads again. Pins come on top.
   const readRef = useRef(0);
+  // Show more reached the end but couldn't check it: Retry checks it again.
+  const endUnchecked = useRef(false);
   const show = useCallback((next: Session[], nextCursor: string | null, read: number) => {
     runsRef.current = next;
     cursorRef.current = nextCursor;
     readRef.current = read;
+    endUnchecked.current = false;
     setRuns(next);
     setCursor(nextCursor);
   }, []);
@@ -78,6 +81,12 @@ function Runs({ workspaceId }: { workspaceId: string }) {
         show(withRunsPage([], page, id), page.nextCursor, page.sessions.length);
         return;
       }
+      if (endUnchecked.current) {
+        const window = await readRunsWindow(list, id, readRef.current);
+        if (gone.current) return;
+        show(withRunsPage([], window, id), window.nextCursor, window.sessions.length);
+        return;
+      }
       const more = await readMoreRuns(list, id, after, readRef.current);
       if (gone.current) return;
       if (more.kind === "window") {
@@ -87,6 +96,7 @@ function Runs({ workspaceId }: { workspaceId: string }) {
       } else {
         // The end couldn't be checked: Retry reads it again.
         show(withRunsPage(runsRef.current ?? [], more.page, id), after, more.read);
+        endUnchecked.current = true;
         setFailed(true);
       }
     } catch {

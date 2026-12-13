@@ -84,7 +84,7 @@ export async function readRunsWindow(
  * So when one ends, the newest runs are read again, as many as were read,
  * which brings that run in and leaves Show more for any older one it pushed
  * out. If that reread fails, `recheckFailed`: the page applies, its cursor
- * stays, and Retry reads the end again.
+ * stays, and Retry repeats only that reread of the newest runs.
  */
 export async function readMoreRuns(
   list: (options: SessionListPageOptions) => Promise<RunsRead>,
