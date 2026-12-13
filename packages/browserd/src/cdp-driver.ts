@@ -1716,7 +1716,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
       this.closeStartupNewTabPages(connection, initialTargets, page.targetId);
     }
     this.selectedTargetId = target.targetId;
-    if (deferNavigation) {
+    // A managed browser starts on its own startup page (the new-tab page),
+    // which is not the blank page the caller asked for.
+    if (deferNavigation || (url === "about:blank" && target.url !== url)) {
       this.startLoadError = await this.navigate(await this.ensureTargetState(target), url, options);
     }
     this.windowParking?.arm();
