@@ -1,16 +1,22 @@
 import type { AccessGrant } from "@opengeni/contracts";
 
 /** The chat whose route reaches a browser or Desktop on Connected Machine
- * `machineId`: the chat that opened it while that chat works there, or else
- * the agent chat now using it from that machine (a child given its parent's
- * browser or Desktop, say). Null when neither works there. */
+ * `machineId`: the agent chat now using it while that chat works there (a
+ * child given its parent's browser or Desktop, say), or else the chat that
+ * opened it while that chat works there. Null when neither works there.
+ *
+ * The caller comes first because an agent reaches a personal machine only
+ * with its own running attempt's per-chat permission, which belongs to its
+ * own chat: routing its request through the opener's chat pairs its attempt
+ * with another chat, and the machine refuses it even while both chats work
+ * there. */
 export function connectedInteractionRouteSession<S extends { activeSandboxId?: string | null }>(
   machineId: string,
   source: S | null,
   caller: S | null,
 ): S | null {
-  if (source?.activeSandboxId === machineId) return source;
   if (caller?.activeSandboxId === machineId) return caller;
+  if (source?.activeSandboxId === machineId) return source;
   return null;
 }
 
