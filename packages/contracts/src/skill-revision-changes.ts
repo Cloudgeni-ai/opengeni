@@ -153,7 +153,15 @@ function lineEndingsChange(old: string, next: string): string | undefined {
   if (old === next) return undefined;
   const was = lineEndingsOf(old);
   const now = lineEndingsOf(next);
-  return was !== null && now !== null && was !== now ? now : undefined;
+  if (now === null || was === now) return undefined;
+  // A one-line file that gains lines ending in CR has a change no line shows.
+  if (was === null) return next.includes("\r") ? now : undefined;
+  return now;
+}
+
+/** The line breaks of a text in order, each as written. */
+function breaksOf(text: string): string {
+  return (text.match(/\r\n|\r|\n/gu) ?? []).join("");
 }
 
 /**
@@ -185,14 +193,22 @@ export function skillRevisionChanges(
     const next = now.get(path);
     if (old === next) continue;
     // In a file that mixes kinds of line ending, each line shows its own.
-    const marked =
+    const mixed =
       old !== undefined && next !== undefined && (mixedLineEndings(old) || mixedLineEndings(next));
+    // A file that already has ␍ in it can't be marked unambiguously: it says
+    // what its endings become whenever they're arranged differently instead.
+    const marked = mixed && !old.includes(CRLF_MARK) && !next.includes(CRLF_MARK);
     const read = (content: string) =>
       skillReviewText(path, marked ? markCarriageReturns(content) : content);
     const shownOld = old === undefined ? null : read(old);
     const shownNext = next === undefined ? null : read(next);
     const lineEndings =
-      old === undefined || next === undefined ? undefined : lineEndingsChange(old, next);
+      old === undefined || next === undefined
+        ? undefined
+        : (lineEndingsChange(old, next) ??
+          (mixed && !marked && breaksOf(old) !== breaksOf(next)
+            ? (lineEndingsOf(next) ?? undefined)
+            : undefined));
     // Only the name or description changed in it: their own rows say so.
     if (shownOld === shownNext && lineEndings === undefined) continue;
     changes.push({

@@ -266,6 +266,22 @@ describe("DiffView rows", () => {
     expect(html).not.toMatch(/font-mono text-xs leading-5[^"]*"><span class="sr-only">Removed: /u);
   });
 
+  test("a fence marked with ␍ (a CRLF line in a mixed file) still closes its block", () => {
+    const lines = (last: string) =>
+      ["Intro\u240d", "```bash\u240d", "ls\u240d", "```\u240d", "# After\u240d", last].join("\n");
+    const html = renderToStaticMarkup(
+      <DiffView
+        before={lines("Old")}
+        after={lines("New")}
+        format="markdown"
+        context={Infinity}
+        bare
+      />,
+    );
+    expect(html).not.toContain("# After");
+    expect(html).toMatch(/font-semibold[^"]*">After/u);
+  });
+
   test("code keeps its blank lines", () => {
     const html = renderToStaticMarkup(
       <DiffView before="" after={"a = 1\n\nb = 2"} format="code" bare />,

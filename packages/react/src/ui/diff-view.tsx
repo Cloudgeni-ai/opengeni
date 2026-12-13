@@ -165,10 +165,12 @@ function literalLines(lines: readonly DiffLine[]): Map<DiffLine, DiffFormat> {
   // Each side has its own fences: a removed line is on the old text, an added one on the new.
   const open = { before: null as string | null, after: null as string | null };
   for (const line of lines) {
-    const fence = /^\s*(`{3,}|~{3,})/u.exec(line.text)?.[1];
+    // A Skill file that mixes line endings marks a CR line end with ␍.
+    const text = line.text.replace(/\u240d$/u, "");
+    const fence = /^\s*(`{3,}|~{3,})/u.exec(text)?.[1];
     // A closing fence has nothing after it; "```bash" inside a block is content.
     // Like an opener, it may be indented, as in a list item.
-    const closer = /^\s*(`{3,}|~{3,})\s*$/u.exec(line.text)?.[1];
+    const closer = /^\s*(`{3,}|~{3,})\s*$/u.exec(text)?.[1];
     const sides =
       line.kind === "removed"
         ? (["before"] as const)

@@ -215,6 +215,30 @@ describe("skillReviewText", () => {
     }
   });
 
+  test("a one-line file that gains CRLF lines says so", () => {
+    const files = (content: string) => [...live.files, { path: "scripts/run.sh", content }];
+    const [change] = skillRevisionChanges(
+      { ...live, files: files("echo ok") },
+      { ...live, files: files("echo ok\r\nrm -rf build\r\n") },
+    );
+    expect(change!.lineEndings).toBe("CRLF");
+    const [plain] = skillRevisionChanges(
+      { ...live, files: files("echo ok") },
+      { ...live, files: files("echo ok\nrm -rf build\n") },
+    );
+    expect(plain!.lineEndings).toBeUndefined();
+  });
+
+  test("a mixed file that already contains ␍ isn't marked, and says when its endings move", () => {
+    const files = (content: string) => [...live.files, { path: "scripts/run.sh", content }];
+    const [change] = skillRevisionChanges(
+      { ...live, files: files("echo \u240d\nb\r\n") },
+      { ...live, files: files("echo \u240d\r\nb\n") },
+    );
+    expect(change!.markedLineEndings).toBeUndefined();
+    expect(change!.lineEndings).toBe("CRLF and LF");
+  });
+
   test("drops name and description, folded values included, and keeps other keys", () => {
     expect(
       skillReviewText(
