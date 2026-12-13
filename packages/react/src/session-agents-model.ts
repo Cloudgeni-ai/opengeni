@@ -68,7 +68,12 @@ export function sessionAgentsSignal(
   if (agents.length === 0) return undefined;
   const activities = agents.map((node) => sessionActivity(node.session));
   const running = activities.filter((activity) => activity === "working").length;
-  const paused = activities.filter((activity) => activity === "paused").length;
+  // A paused chat with an open question reads `waiting`, and is paused too.
+  const paused = agents.filter(
+    (node, index) =>
+      activities[index] === "paused" ||
+      (activities[index] === "waiting" && node.session.effectiveControl?.state === "paused"),
+  ).length;
   return {
     count: agents.length,
     detail:

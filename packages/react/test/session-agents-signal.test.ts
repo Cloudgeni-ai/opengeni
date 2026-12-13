@@ -26,4 +26,11 @@ describe("sessionAgentsSignal", () => {
       tone: "neutral",
     });
   });
+
+  test("a paused worker with an open question still counts as paused", () => {
+    expect(sessionAgentsSignal(t, [agent("requires_action", "paused")])).toMatchObject({
+      detail: t("sessionAgentsModel.pausedCount", { count: 1 }),
+      tone: "waiting",
+    });
+  });
 });

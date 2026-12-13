@@ -901,15 +901,16 @@ export const ARCHIVED_CHAT_SANDBOX_KEPT_SECONDS = 24 * 60 * 60;
 export const SESSION_ARCHIVE_SUB_CHAT_IN_USE_DAYS = 14;
 
 /** Why a sub-chat counts as in use (see {@link SessionArchiveBlocker}). */
-export type SessionArchiveActiveReason = "running" | "waiting" | "goal" | "messaged";
+export type SessionArchiveActiveReason = "running" | "waiting" | "goal" | "messaged" | "paused";
 
 /**
  * What keeps a chat live, so Archive refuses. Keep-live, a repeating
  * automation, a site sign-in and an import are on purpose and must be
  * removed first. `active_sub_chat` is a sub-chat still in use (running,
- * waiting for input, working on an active goal, or messaged by a person in
- * the last {@link SESSION_ARCHIVE_SUB_CHAT_IN_USE_DAYS} days): Archive would
- * stop it, so the caller must confirm each one by id.
+ * waiting for input, working on an active goal, holding work a person or the
+ * workspace paused, or messaged by a person in the last
+ * {@link SESSION_ARCHIVE_SUB_CHAT_IN_USE_DAYS} days): Archive would stop it,
+ * so the caller must confirm each one by id.
  */
 export type SessionArchiveBlocker =
   | {
@@ -936,6 +937,7 @@ const ACTIVE_REASON_TEXT: Record<SessionArchiveActiveReason, string> = {
   waiting: "waiting for input",
   goal: "working on a goal",
   messaged: "messaged by a person recently",
+  paused: "paused",
 };
 
 /** How many active sub-chats the refusal names one by one. */
@@ -1052,8 +1054,10 @@ async function lockSessionTree(
  * working on an active goal, or messaged directly by a person recently.
  * A failed sub-chat is not working on its goal: an active goal there reads as
  * paused until a message revives the chat (projectGoalStoppedBySessionFailure).
- * A paused sub-chat (its `sessionActivity` is `paused`) is held, not in use,
- * even with a turn parked for Resume: only a person's recent message counts.
+ * A paused sub-chat (its `sessionActivity` is `paused`) is not running, even
+ * with a turn parked for Resume. Its held work still counts when a person or
+ * the workspace paused it, since Archive would drop it; work an agent paused
+ * (it abandoned the sub-chat) does not. A person's recent message counts too.
  */
 async function readActiveSubChats(
   tx: Database,
@@ -1114,10 +1118,19 @@ async function readActiveSubChats(
       inputWait: row.input_wait_until,
     });
     const messaged = row.messaged ? ("messaged" as const) : null;
+    const control = controls.get(row.session_id);
+    // `reason` is `running` here only for a held turn or live work.
+    const heldByPerson =
+      row.reason === "running" &&
+      (control?.blockers ?? []).some(
+        (blocker) => blocker.kind === "workspace" || !blocker.actor?.startsWith("attempt:"),
+      );
     // A question or approval reads as waiting, as everywhere else.
     const reason: SessionArchiveActiveReason | null =
       activity === "paused"
-        ? messaged
+        ? heldByPerson
+          ? "paused"
+          : messaged
         : activity === "waiting" && row.status === "requires_action"
           ? "waiting"
           : (row.reason ?? messaged);

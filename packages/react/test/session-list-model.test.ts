@@ -234,6 +234,16 @@ describe("session-list-model", () => {
         }),
       ),
     ).toEqual({ tone: "idle", pulse: false });
+    // A paused chat that still needs a person keeps its waiting tone.
+    expect(
+      recentSessionStatus(
+        session("card", {
+          status: "idle",
+          awaitingConnectionSince: "2026-12-13T12:00:00.000Z",
+          effectiveControl: { state: "paused" } as Session["effectiveControl"],
+        } as Partial<Session>),
+      ).tone,
+    ).toBe("waiting");
   });
 
   test("row metadata: catalog label, codex fallback and repo", () => {

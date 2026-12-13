@@ -93,6 +93,7 @@ const ACTIVE_REASON: Record<string, string> = {
   waiting: "waiting for input",
   goal: "working on a goal",
   messaged: "in use",
+  paused: "paused",
 };
 
 /** How many sub-chats in use the notice names; the rest are counted. */

@@ -408,12 +408,16 @@ export function recentSessionStatus(
 ): { tone: SessionStatusTone; pulse: boolean } {
   const hasBackgroundCommand = session.backgroundCommandActivity !== undefined;
   const paused = sessionActivity(session) === "paused";
+  const display = sessionDisplayStatus(session);
+  // Paused work held for Resume is not running; a card or a failure still shows.
+  const held =
+    paused &&
+    (display === "queued" ||
+      display === "running" ||
+      display === "recovering" ||
+      display === "waiting_capacity");
   return {
-    tone: hasBackgroundCommand
-      ? "running"
-      : paused && sessionDisplayStatus(session) !== "archived"
-        ? "idle"
-        : SESSION_STATUS_TONE[sessionDisplayStatus(session)],
+    tone: hasBackgroundCommand ? "running" : held ? "idle" : SESSION_STATUS_TONE[display],
     pulse: hasBackgroundCommand || (!paused && session.status === "running"),
   };
 }

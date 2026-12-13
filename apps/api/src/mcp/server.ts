@@ -7789,7 +7789,7 @@ function registerWorkspaceOrchestrationTools(
       "session_pause",
       {
         description:
-          "Pause the selected session workstream, including descendants. From an agent, pausing an ancestor also stops this caller; it cannot then issue its own Resume. Do not use ancestor Pause merely to prevent concurrent edits. Waiting prompts stay saved and inert until Resume. To abandon or replace a sub-chat instead, set stop: its work is cancelled and its goal paused, and nothing waits for Resume.",
+          "Pause the selected session workstream, including descendants. From an agent, pausing an ancestor also pauses this caller; it cannot then issue its own Resume. Do not use ancestor Pause merely to prevent concurrent edits. Waiting prompts stay saved and inert until Resume. To abandon or replace a sub-chat instead, set stop: its work is cancelled and its goal paused, and nothing waits for Resume.",
         inputSchema: {
           sessionId: z4.string().uuid(),
           idempotencyKey: z4.guid(),
