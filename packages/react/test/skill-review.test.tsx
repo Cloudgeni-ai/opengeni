@@ -261,7 +261,7 @@ test("an update shows only what changes against the revision it replaces", async
   expect(view.textContent).toContain("New description.");
   expect(view.textContent).toContain("Rule 12, reworded.");
   expect(view.textContent).not.toContain("Rule 3.");
-  expect(view.textContent).toMatch(/Show \d+ unchanged lines/);
+  expect(view.textContent).toMatch(/Show\s\d+\sunchanged\slines/u);
   expect(view.textContent).toContain("references/new.md");
   expect(view.textContent).toContain("New file");
   expect(view.textContent).toContain("references/old.md");
@@ -282,4 +282,61 @@ test("an update whose current version can't be read shows its files and says so"
   );
   expect(mounted.container.textContent).toContain("Couldn't load the current version to compare");
   expect(mounted.container.querySelectorAll("pre").length).toBe(2);
+});
+
+test("a base that isn't the expected revision is never compared with, and Retry reads it again", async () => {
+  const update = { ...reference, expectedRevisionId: "live" };
+  let substitute = true;
+  const reads: string[] = [];
+  mounted = await renderComponent(
+    createElement(HumanInputForm, {
+      request: { ...request, questions: [{ ...question, skillReview: update }] },
+      loadSkillReview: async (ref) => {
+        reads.push(ref.revisionId);
+        if (ref.revisionId !== "live") return { ...skill, activeRevisionId: "live" };
+        // First a different revision than asked for, then the right one.
+        return {
+          ...skill,
+          revisionId: substitute ? "newer" : "live",
+          status: "active",
+          files: [{ path: "SKILL.md", content: "# Before" }],
+        };
+      },
+      onSubmit: () => {},
+    }),
+  );
+  const view = mounted.container;
+  expect(view.textContent).toContain("Couldn't load the current version to compare");
+  expect(view.querySelector("[data-skill-revision-changes]")).toBeNull();
+  substitute = false;
+  const retry = [...view.querySelectorAll("button")].find((each) => each.textContent === "Retry");
+  expect(retry).toBeDefined();
+  await act(async () => retry!.click());
+  await act(async () => {});
+  expect(reads).toEqual(["revision", "live", "revision", "live"]);
+  expect(view.querySelector("[data-skill-revision-changes]")).not.toBeNull();
+  expect(view.textContent).toContain("Saving applies these changes.");
+});
+
+test("what a Skill saves scrolls inside the card, so Save stays in reach", async () => {
+  const update = { ...reference, expectedRevisionId: "live" };
+  const long = Array.from({ length: 150 }, (_, index) => `Line ${index + 1}`).join("\n");
+  mounted = await renderComponent(
+    createElement(HumanInputForm, {
+      request: { ...request, questions: [{ ...question, skillReview: update }] },
+      loadSkillReview: async (ref) =>
+        ref.revisionId === "live"
+          ? { ...skill, revisionId: "live", status: "active" }
+          : {
+              ...skill,
+              activeRevisionId: "live",
+              files: [...skill.files, { path: "references/long.md", content: long }],
+            },
+      onSubmit: () => {},
+    }),
+  );
+  const body = mounted.container.querySelector("[data-skill-review-body]");
+  expect(body?.className).toContain("overflow-y-auto");
+  expect(body?.className).toContain("max-h-");
+  expect(body?.textContent).toContain("Line 150");
 });

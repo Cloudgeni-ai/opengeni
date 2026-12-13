@@ -8,8 +8,11 @@ import { Button } from "../../../ui/button";
 import { DecisionButton, DecisionMark, decisionCardClass } from "../../../components/decision-card";
 import { cn } from "../../../lib/cn";
 import { userErrorText } from "../../../ui/api-error";
-import { SkillRevisionChanges, SkillRevisionFiles } from "../../../ui/skill-revision-changes";
-import { useOpenGeniText } from "../../../messages/runtime";
+import {
+  readSkillBase,
+  SkillRevisionFiles,
+  SkillUpdateChanges,
+} from "../../../ui/skill-revision-changes";
 import { hasWorkspacePermission } from "../../lib/permissions";
 import { canAdministerOrganization } from "../../lib/workspaces";
 import { sessionSkillReviews } from "../../lib/session-skill-reviews";
@@ -243,7 +246,6 @@ function SkillReview({
   reference: ReviewReference;
   onDecided: (name: string, removal: boolean, decision: Decision) => void;
 }) {
-  const t = useOpenGeniText();
   const [record, setRecord] = useState<SkillRecord | null>(null);
   // The live revision an update replaces, read when the card opens. A
   // proposal is always made against it: the server stops offering one for
@@ -315,24 +317,19 @@ function SkillReview({
 
   const removal = Boolean(reference.removalOperationId);
   const update = Boolean(reference.expectedRevisionId);
-  const baseRevisionId = record?.activeRevisionId ?? null;
+  // The revision this was proposed against.
+  const baseRevisionId = reference.expectedRevisionId ?? null;
   const needsBase = open && update && !removal && record !== null && base === null;
   useEffect(() => {
     if (!needsBase || !record) return;
-    if (!baseRevisionId) {
-      setBase("failed");
-      return;
-    }
     let live = true;
-    void client
-      .readWorkspaceSkill(workspaceId, record.id, baseRevisionId)
-      .then((value) => {
-        if (!live) return;
-        setBase(value.id === record.id && value.revisionId === baseRevisionId ? value : "failed");
-      })
-      .catch(() => {
-        if (live) setBase("failed");
-      });
+    void readSkillBase(
+      (revisionId) => client.readWorkspaceSkill(workspaceId, record.id, revisionId),
+      record.id,
+      baseRevisionId,
+    ).then((value) => {
+      if (live) setBase(value);
+    });
     return () => {
       live = false;
     };
@@ -509,18 +506,11 @@ function SkillReview({
                 </p>
               )}
               {removal ? null : update ? (
-                base === null ? (
-                  <p role="status" className="m-0 text-og-fg-muted">
-                    {t("skillReview.loadingChanges")}
-                  </p>
-                ) : base === "failed" ? (
-                  <>
-                    <p className="m-0 text-og-fg-muted">{t("skillReview.compareUnavailable")}</p>
-                    <SkillRevisionFiles files={record.files} />
-                  </>
-                ) : (
-                  <SkillRevisionChanges proposal={record} base={base} />
-                )
+                <SkillUpdateChanges
+                  proposal={record}
+                  base={base ?? "loading"}
+                  onRetry={() => setBase(null)}
+                />
               ) : (
                 <>
                   {record.description ? (

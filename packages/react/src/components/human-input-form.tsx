@@ -21,7 +21,11 @@ import {
   type ReactNode,
 } from "react";
 import { cn } from "../lib/cn";
-import { SkillRevisionChanges, SkillRevisionFiles } from "../ui/skill-revision-changes";
+import {
+  readSkillBase,
+  SkillRevisionFiles,
+  SkillUpdateChanges,
+} from "../ui/skill-revision-changes";
 import { ChoiceIndicator, choiceRowClass } from "./choice-row";
 import { useErrorMessage } from "../lib/error-message";
 import {
@@ -65,7 +69,13 @@ export {
 class SkillReviewVerificationError extends Error {}
 
 export type HumanInputFormProps = {
-  /** Scoped immutable revision reader. Saving a Skill fails closed without its full preview. */
+  /**
+   * Scoped immutable revision reader. Saving a Skill fails closed without its
+   * full preview. For an update it is also called with `revisionId` set to
+   * the reference's `expectedRevisionId` (the live revision it was proposed
+   * against) to show what changes; when that read fails or returns another
+   * revision, the preview says it can't compare and shows the proposed files.
+   */
   loadSkillReview?:
     | ((reference: NonNullable<HumanInputQuestion["skillReview"]>) => Promise<SkillRecord>)
     | undefined;
@@ -327,7 +337,7 @@ function HumanInputRequestForm({
     identity: string;
     records: Record<string, SkillRecord>;
     /** The revision each update was proposed against; null when it couldn't be read. */
-    bases: Record<string, SkillRecord | null>;
+    bases: Record<string, SkillRecord | "failed">;
     error: string | null;
   } | null>(null);
   useEffect(() => {
@@ -354,17 +364,15 @@ function HumanInputRequestForm({
           );
         }
         // An update shows what it changes against the revision it was
-        // proposed against; without it, the files as they would be saved.
-        const baseRevisionId = reference.removalOperationId ? null : reference.expectedRevisionId;
-        const base = baseRevisionId
-          ? await loadSkillReview({ ...reference, revisionId: baseRevisionId })
-              .then((value) =>
-                value.id === reference.skillId && value.revisionId === baseRevisionId
-                  ? value
-                  : null,
-              )
-              .catch(() => null)
-          : undefined;
+        // proposed against; a new Skill, its files as they would be saved.
+        const base =
+          reference.removalOperationId || !reference.expectedRevisionId
+            ? undefined
+            : await readSkillBase(
+                (revisionId) => loadSkillReview({ ...reference, revisionId }),
+                reference.skillId,
+                reference.expectedRevisionId,
+              );
         return [question.id, record, base] as const;
       }),
     )
@@ -407,6 +415,7 @@ function HumanInputRequestForm({
     if (!question.skillReview) return null;
     const record = visibleReviews?.records[question.id];
     const base = visibleReviews?.bases[question.id];
+    const removal = Boolean(question.skillReview.removalOperationId);
     return (
       <div className="mb-3 min-w-0 space-y-2" data-skill-review="">
         {record ? (
@@ -419,22 +428,27 @@ function HumanInputRequestForm({
               })}
             </p>
             <p className="text-og-xs text-og-fg-muted">
-              {question.skillReview.removalOperationId
+              {removal
                 ? t("humanInputForm.permanentlyDeletesThisSkillAnd")
-                : t("humanInputForm.savingActivatesTheseExactFiles")}
+                : base
+                  ? t("humanInputForm.savingAppliesTheseChanges")
+                  : t("humanInputForm.savingActivatesTheseExactFiles")}
             </p>
-            {base ? (
-              <SkillRevisionChanges proposal={record} base={base} />
-            ) : (
-              <>
-                {base === null ? (
-                  <p className="text-og-xs text-og-fg-muted">
-                    {t("skillReview.compareUnavailable")}
-                  </p>
-                ) : null}
+            {/* In-chat cards stay compact: what changes scrolls in place. */}
+            <div
+              className="max-h-[min(28rem,60vh)] min-w-0 overflow-y-auto"
+              data-skill-review-body=""
+            >
+              {base ? (
+                <SkillUpdateChanges
+                  proposal={record}
+                  base={base}
+                  onRetry={() => setReviewReload((value) => value + 1)}
+                />
+              ) : (
                 <SkillRevisionFiles files={record.files} />
-              </>
-            )}
+              )}
+            </div>
           </>
         ) : visibleReviews?.error ? (
           <>

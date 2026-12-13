@@ -11,6 +11,7 @@ import type {
   HumanInputQuestion,
   HumanInputSecretSpec,
   SessionHumanInputRequest,
+  SkillRecord,
   SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
 import { registerDom, renderComponent } from "../../react/test/render-hook";
@@ -502,6 +503,99 @@ describe("native ask card: secret question", () => {
         secretAnswers: [{ questionId: "pw", value: "pw", saveTo: "user" }],
       },
     ]);
+    await view.unmount();
+  });
+});
+
+describe('"Save this Skill?" on React Native', () => {
+  const reference = {
+    sourceOperationId: "operation",
+    skillId: "skill",
+    revisionId: "revision",
+    expectedRevisionId: "live",
+    expectedScopeVersion: 1,
+  };
+  const rules = (last: string) =>
+    `# Skill\n\n${Array.from({ length: 11 }, (_, index) => `Rule ${index + 1}.`).join("\n")}\n${last}`;
+  const skill = (revisionId: string, last: string, description: string): SkillRecord => ({
+    id: "skill",
+    stableKey: "ui-rules",
+    scope: "workspace",
+    scopeVersion: 1,
+    status: revisionId === "live" ? "active" : "proposed",
+    activeRevisionId: "live",
+    revisionId,
+    title: "ui-rules",
+    description,
+    contentHash: null,
+    source: null,
+    activationMode: "workspace_managed",
+    pendingRevisionIds: revisionId === "live" ? [] : [revisionId],
+    files: [
+      {
+        path: "SKILL.md",
+        content: `---\nname: ui-rules\ndescription: ${description}\n---\n\n${rules(last)}`,
+      },
+    ],
+  });
+  const SkillCard = HumanInputCard as unknown as ComponentType<{
+    requests: SessionHumanInputRequest[];
+    onSubmit: (requestId: string, response: SubmitHumanInputResponseRequest) => Promise<void>;
+    loadSkillReview: (ref: typeof reference) => Promise<SkillRecord>;
+  }>;
+  const question: HumanInputQuestion = {
+    id: "skill:revision",
+    kind: "single_select",
+    label: "Save this Skill?",
+    prompt: "Save the exact files below?",
+    options: [
+      { id: "save", label: "Save" },
+      { id: "skip", label: "Don't save" },
+    ],
+    required: true,
+    allowOther: false,
+    skillReview: reference,
+  };
+
+  test("an update shows what changes against the revision it was proposed against", async () => {
+    const reads: string[] = [];
+    const view = await renderComponent(
+      <SkillCard
+        requests={[request([question])]}
+        onSubmit={async () => {}}
+        loadSkillReview={async (ref) => {
+          reads.push(ref.revisionId);
+          return ref.revisionId === "live"
+            ? skill("live", "Rule 12.", "Old description.")
+            : skill("revision", "Rule 12, reworded.", "New description.");
+        }}
+      />,
+    );
+    await act(async () => {});
+    await act(async () => {});
+    const text = view.container.textContent ?? "";
+    expect(reads).toEqual(["revision", "live"]);
+    expect(text).toContain("Old description.");
+    expect(text).toContain("New description.");
+    expect(text).toContain("Rule 12, reworded.");
+    expect(text).not.toContain("Rule 3.");
+    expect(text).toMatch(/Show\s\d+\sunchanged\slines/u);
+    await view.unmount();
+  });
+
+  test("a revision other than the one asked for is never shown", async () => {
+    const view = await renderComponent(
+      <SkillCard
+        requests={[request([question])]}
+        onSubmit={async () => {}}
+        loadSkillReview={async () => skill("newer", "Rule 12.", "Old description.")}
+      />,
+    );
+    await act(async () => {});
+    await act(async () => {});
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("The requested Skill revision could not be verified.");
+    expect(text).not.toContain("Rule 12.");
     await view.unmount();
   });
 });

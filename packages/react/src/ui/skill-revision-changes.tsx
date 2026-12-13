@@ -6,9 +6,59 @@ import {
 } from "@opengeni/contracts/skill-revision-changes";
 import { cn } from "../lib/cn";
 import { useOpenGeniText } from "../messages/runtime";
+import { Button } from "./button";
 import { ReviewChanges } from "./review-changes";
 
+export { readSkillBase } from "@opengeni/contracts/skill-revision-changes";
 export type { SkillRevisionContent };
+
+/** The revision an update is compared with, while it loads or once it couldn't. */
+export type SkillBaseState = SkillRevisionContent | "loading" | "failed";
+
+/**
+ * What a Skill update changes, wherever it is approved: the changes against
+ * its base once loaded; when the base can't be read, a quiet note with Retry
+ * and the proposed files, so the person still sees exactly what saves.
+ */
+export function SkillUpdateChanges({
+  proposal,
+  base,
+  onRetry,
+  className,
+}: {
+  proposal: SkillRevisionContent;
+  base: SkillBaseState;
+  onRetry?: (() => void) | undefined;
+  className?: string | undefined;
+}) {
+  const t = useOpenGeniText();
+  if (base === "loading")
+    return (
+      <p role="status" className={cn("m-0 text-og-sm text-og-fg-muted", className)}>
+        {t("skillReview.loadingChanges")}
+      </p>
+    );
+  if (base === "failed")
+    return (
+      <div className={cn("min-w-0 space-y-2", className)} data-skill-compare-unavailable="">
+        <p className="m-0 text-og-sm text-og-fg-muted">
+          {t("skillReview.compareUnavailable")}{" "}
+          {onRetry ? (
+            <Button
+              variant="link"
+              size="xs"
+              className="h-auto p-0 align-baseline text-og-sm"
+              onClick={onRetry}
+            >
+              {t("skillReview.retry")}
+            </Button>
+          ) : null}
+        </p>
+        <SkillRevisionFiles files={proposal.files} />
+      </div>
+    );
+  return <SkillRevisionChanges proposal={proposal} base={base} className={className} />;
+}
 
 /**
  * What a proposed Skill revision changes against the one it replaces: the

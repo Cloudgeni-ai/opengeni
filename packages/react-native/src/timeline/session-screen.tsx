@@ -354,6 +354,15 @@ function SessionScreenBody({
       ? async (approval) => (await loadReview(approval)) ?? (await saved(approval))
       : saved;
   }, [loadReview, client, reviewWorkspaceId, reviewSessionId]);
+  // With the full client, a "Save this Skill?" question shows what it saves.
+  const skillReviews = useMemo<HumanInputCardProps["loadSkillReview"]>(
+    () =>
+      client
+        ? (reference) =>
+            client.readWorkspaceSkill(reviewWorkspaceId, reference.skillId, reference.revisionId)
+        : undefined,
+    [client, reviewWorkspaceId],
+  );
   const composerInput = useRef<ComponentRef<typeof TextInput>>(null);
   const annotationReveal = useRef<AnnotationReveal | null>(null);
   const draftAnnotations = composer.annotations ?? [];
@@ -590,6 +599,7 @@ function SessionScreenBody({
                   error={humanInput.mutationError?.message}
                   messages={humanInputMessages}
                   renderMarkdown={timelineProps.renderMarkdown}
+                  loadSkillReview={skillReviews}
                   onSubmit={(requestId, response) =>
                     humanInput.respond(requestId, response).then(() => undefined)
                   }

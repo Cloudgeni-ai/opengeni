@@ -154,17 +154,17 @@ describe("DiffView rows", () => {
     expect(html.match(/Added: /g)?.length).toBe(3);
   });
 
-  test("markdown bold reads as text, without its ** markers, in changed and unchanged lines", () => {
+  test("markdown keeps ** as written, in prose, inline code and fenced code", () => {
     const html = renderToStaticMarkup(
       <DiffView
-        before={"- **Keep it short.** One line.\n- **Old rule.** Gone."}
-        after={"- **Keep it short.** One line.\n- **New rule.** Here."}
+        before={"Keep it short."}
+        after={"Keep **it** short.\nUse `f(**kwargs)`.\n```\nrm -rf build/**\n```"}
         bare
       />,
     );
-    expect(html).not.toContain("**");
-    expect(html).toContain("Keep it short.");
-    expect(html).toContain("New");
+    expect(html).toContain("**it**");
+    expect(html).toContain("f(**kwargs)");
+    expect(html).toContain("build/**");
   });
 
   test("code keeps its ** as written", () => {

@@ -6,7 +6,12 @@ import { Pressable, Text, View, type TextStyle } from "react-native";
 import { Icon } from "./icon";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 
-type ReviewChange = NonNullable<ToolActionReview["changes"]>[number];
+/** One change; `note` is a quiet line by its title ("New file"), `code` reads it in the mono face. */
+export type NativeReviewChange = NonNullable<ToolActionReview["changes"]>[number] & {
+  note?: string | undefined;
+  code?: boolean | undefined;
+};
+type ReviewChange = NativeReviewChange;
 
 /**
  * What an update changes, as the web card shows it: short values on one row
@@ -119,6 +124,7 @@ function NativeDiff({ change }: { change: ReviewChange }) {
         selectable
         style={{
           ...small,
+          ...(change.code ? fontStyle(theme, 400, "mono") : null),
           flex: 1,
           minWidth: 0,
           color: each.kind === "context" ? c["fg-muted"] : c.fg,
@@ -152,6 +158,11 @@ function NativeDiff({ change }: { change: ReviewChange }) {
         <Text style={{ ...small, ...fontStyle(theme, 500), color: c.fg, flexShrink: 1 }}>
           {change.label}
         </Text>
+        {change.note ? (
+          <Text style={{ ...small, fontSize: theme.size.xs, color: c["fg-muted"] }}>
+            {change.note}
+          </Text>
+        ) : null}
         {stats.added > 0 ? (
           <Text style={{ ...small, fontSize: theme.size.xs, color: c["status-idle"] }}>
             +{stats.added}

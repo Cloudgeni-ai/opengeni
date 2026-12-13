@@ -461,4 +461,31 @@ describe("the standard approval card on React Native", () => {
     await act(async () => fold!.click());
     expect(text()).toContain("Rule 3.");
   });
+
+  test("an update that also sets other fields says so, warns when stale, and keeps the values sent one tap away", async () => {
+    mounted = await renderComponent(
+      strip([{ ...item("a"), arguments: { memory: false, schedule: "daily" } }], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changedSinceRequested: true,
+          otherFields: ["Schedule"],
+          changes: [
+            { key: "memory", label: "Memory", format: "value", before: "On", after: "Off" },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    expect(text()).toContain("Changed since this was requested");
+    expect(text()).toContain("Also sets Schedule");
+    // Open while some fields show only as sent.
+    expect(text()).toContain('"schedule"');
+    await act(async () => button("Hide the values sent")!.click());
+    expect(text()).not.toContain('"schedule"');
+    expect(text()).toContain("On → Off");
+    await act(async () => button("Show the values sent")!.click());
+    expect(text()).toContain('"schedule"');
+  });
 });

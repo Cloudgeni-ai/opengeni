@@ -809,7 +809,7 @@ test("an update card shows what changes against the live revision, not the whole
     expect(text).toContain("New description.");
     expect(text).toContain("Rule 12, reworded.");
     expect(text).not.toContain("Rule 3.");
-    expect(text).toMatch(/Show \d+ unchanged lines/);
+    expect(text).toMatch(/Show\s\d+\sunchanged\slines/u);
     expect(text).toContain("New file");
     expect(text).toContain("Removed");
     await act(async () => button(view.container, "Approve")!.click());
@@ -818,6 +818,53 @@ test("an update card shows what changes against the live revision, not the whole
       skillId,
       { revisionId, expectedRevisionId: liveRevisionId },
     ]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("an update card whose live revision can't be read says so, shows its files and retries", async () => {
+  const liveRevisionId = "44444444-4444-4444-8444-444444444444";
+  const proposal: SkillRecord = {
+    ...record,
+    activeRevisionId: liveRevisionId,
+    status: "active",
+    files: [{ path: "SKILL.md", content: "# Skill\n\nRule 1, reworded." }],
+  };
+  const live: SkillRecord = {
+    ...proposal,
+    revisionId: liveRevisionId,
+    pendingRevisionIds: [],
+    files: [{ path: "SKILL.md", content: "# Skill\n\nRule 1." }],
+  };
+  let failing = true;
+  const f = fixture(proposal);
+  f.read.mockImplementation(async (_workspaceId: string, _skillId: string, id: string) => {
+    if (id !== liveRevisionId) return proposal;
+    if (failing) throw new Error("unavailable");
+    return live;
+  });
+  f.context.client.listWorkspaceSkills = async () => ({ skills: [proposal], nextCursor: null });
+  const view = await renderComponent(
+    <SessionSkillReviews
+      context={f.context}
+      workspaceId="workspace"
+      sessionId="session"
+      events={events}
+    />,
+  );
+  try {
+    await flush();
+    await act(async () => details(view.container)!.click());
+    await flush();
+    expect(view.container.textContent).toContain("Couldn't load the current version to compare");
+    expect(view.container.textContent).toContain("Rule 1, reworded.");
+    expect(view.container.querySelector("[data-skill-revision-changes]")).toBeNull();
+    failing = false;
+    await act(async () => button(view.container, "Retry")!.click());
+    await flush();
+    expect(view.container.querySelector("[data-skill-revision-changes]")).not.toBeNull();
+    expect(view.container.textContent).not.toContain("Couldn't load the current version");
   } finally {
     await view.unmount();
   }

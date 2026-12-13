@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  readSkillBase,
   skillFilesInReviewOrder,
   skillReviewText,
   skillRevisionChanges,
@@ -92,6 +93,23 @@ describe("skillRevisionChanges", () => {
 });
 
 describe("skillReviewText", () => {
+  test("reads CRLF files, a ... closing line, block values and a blank line before the next key", () => {
+    expect(
+      skillReviewText(
+        "SKILL.md",
+        "---\r\nname: a\r\ndescription: |\r\n  Line one.\r\n\r\n  Line two.\r\nlicense: MIT\r\n...\r\n\r\n# Body",
+      ),
+    ).toBe("---\nlicense: MIT\n...\n# Body");
+    expect(skillReviewText("SKILL.md", "---\nname: a\ndescription: b\n...\n\n# Body")).toBe(
+      "# Body",
+    );
+  });
+
+  test("leaves other files and a SKILL.md without frontmatter as they are", () => {
+    expect(skillReviewText("notes.md", "---\nname: a\n---\nx")).toBe("---\nname: a\n---\nx");
+    expect(skillReviewText("SKILL.md", "# Body\nname: a")).toBe("# Body\nname: a");
+  });
+
   test("drops name and description, folded values included, and keeps other keys", () => {
     expect(
       skillReviewText(
@@ -110,5 +128,36 @@ describe("skillReviewText", () => {
         (file) => file.path,
       ),
     ).toEqual(["SKILL.md", "a.md", "b.md"]);
+  });
+});
+
+describe("readSkillBase", () => {
+  const revision = (id: string, revisionId: string) => ({ id, revisionId });
+
+  test("returns exactly the revision asked for", async () => {
+    expect(await readSkillBase(async (id) => revision("skill", id), "skill", "live")).toEqual(
+      revision("skill", "live"),
+    );
+  });
+
+  test("never substitutes another revision or Skill, and a failed read fails", async () => {
+    expect(await readSkillBase(async () => revision("skill", "newer"), "skill", "live")).toBe(
+      "failed",
+    );
+    expect(await readSkillBase(async () => revision("other", "live"), "skill", "live")).toBe(
+      "failed",
+    );
+    expect(
+      await readSkillBase(
+        async () => {
+          throw new Error("unavailable");
+        },
+        "skill",
+        "live",
+      ),
+    ).toBe("failed");
+    expect(await readSkillBase(async () => revision("skill", "live"), "skill", null)).toBe(
+      "failed",
+    );
   });
 });

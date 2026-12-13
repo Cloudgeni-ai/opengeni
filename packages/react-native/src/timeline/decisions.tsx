@@ -72,6 +72,7 @@ import {
 } from "./decision-card";
 import { Icon, type NativeIconName } from "./icon";
 import { NativeReviewChanges } from "./review-changes";
+import { NativeSkillReview, type NativeSkillReviewLoader } from "./skill-review";
 import type { NativeMarkdownRenderer } from "./message-timeline";
 import { withAlpha } from "./primitives";
 import { SecretQuestionField } from "./secret-field";
@@ -125,6 +126,13 @@ export interface HumanInputCardProps {
   secretMessages?: Partial<SecretFieldMessages> | undefined;
   /** The conversation's Markdown renderer, so questions read as the web form does. */
   renderMarkdown?: NativeMarkdownRenderer | undefined;
+  /**
+   * Reads one exact Skill revision, so a "Save this Skill?" question shows
+   * what it saves: an update's changes against the revision it was proposed
+   * against, a new Skill's files. Called with the proposal's reference, and
+   * for an update with `revisionId` set to its `expectedRevisionId`.
+   */
+  loadSkillReview?: NativeSkillReviewLoader | undefined;
 }
 
 const HumanInputMessagesContext = createContext<HumanInputFormMessages>(
@@ -134,6 +142,7 @@ const SecretFieldMessagesContext = createContext<SecretFieldMessages>(
   defaultSecretFieldMessages(createOpenGeniText()),
 );
 const QuestionMarkdownContext = createContext<NativeMarkdownRenderer | undefined>(undefined);
+const SkillReviewLoaderContext = createContext<NativeSkillReviewLoader | undefined>(undefined);
 
 /** Emphasis, code, links, lists or line breaks: text a plain label would show raw. */
 const MARKDOWN_SYNTAX = /[*_`#[\]]|https?:\/\/|\n/;
@@ -188,6 +197,7 @@ export function HumanInputCard({
   messages,
   secretMessages,
   renderMarkdown,
+  loadSkillReview,
 }: HumanInputCardProps) {
   const t = useOpenGeniText();
   const merged = useMemo(
@@ -220,21 +230,23 @@ export function HumanInputCard({
     <HumanInputMessagesContext.Provider value={merged}>
       <SecretFieldMessagesContext.Provider value={mergedSecret}>
         <QuestionMarkdownContext.Provider value={renderMarkdown}>
-          <HumanInputForm
-            key={active.id}
-            request={active}
-            progressLabel={
-              batchTotal.current > 1
-                ? t("native.timeline.decisions.positionOfCurrent", {
-                    position,
-                    current: batchTotal.current,
-                  })
-                : null
-            }
-            submitting={respondingRequestId !== null}
-            error={error ?? null}
-            onSubmit={(response) => onSubmit(active.id, response)}
-          />
+          <SkillReviewLoaderContext.Provider value={loadSkillReview}>
+            <HumanInputForm
+              key={active.id}
+              request={active}
+              progressLabel={
+                batchTotal.current > 1
+                  ? t("native.timeline.decisions.positionOfCurrent", {
+                      position,
+                      current: batchTotal.current,
+                    })
+                  : null
+              }
+              submitting={respondingRequestId !== null}
+              error={error ?? null}
+              onSubmit={(response) => onSubmit(active.id, response)}
+            />
+          </SkillReviewLoaderContext.Provider>
         </QuestionMarkdownContext.Provider>
       </SecretFieldMessagesContext.Provider>
     </HumanInputMessagesContext.Provider>
@@ -655,6 +667,7 @@ function QuestionControls({
   const c = theme.colors;
   const messages = useContext(HumanInputMessagesContext);
   const m = useNativeTimelineMessages();
+  const loadSkillReview = useContext(SkillReviewLoaderContext);
   const otherInput = useRef<ComponentRef<typeof TextInput>>(null);
   const multi = question.kind === "multi_select";
   const toggle = (value: string) =>
@@ -701,6 +714,9 @@ function QuestionControls({
   return (
     <View style={{ gap: 10 }}>
       {help ? <QuestionText text={help} tone="muted" style={secondary} /> : null}
+      {question.skillReview && loadSkillReview ? (
+        <NativeSkillReview reference={question.skillReview} load={loadSkillReview} />
+      ) : null}
       {hint ? (
         <Text
           style={{
@@ -1379,6 +1395,8 @@ export function ApprovalStrip({
   const [pending, setPending] = useState<Record<string, "approve" | "reject">>({});
   const [settled, setSettled] = useState<Record<string, "approve" | "reject">>({});
   const [details, setDetails] = useState<Record<string, boolean>>({});
+  // Per approval: whether its Details show the values sent, once toggled.
+  const [sentToggled, setSentToggled] = useState<Record<string, boolean>>({});
   // A decision that did not go through (such as an action only its account's
   // owner can approve): its card says why and can send the same decision
   // again.
@@ -1573,7 +1591,10 @@ export function ApprovalStrip({
     : fallback.availableActions.includes("approve") || approval.arguments === undefined || loading;
   const showDetails = details[approval.id] === true;
   const changes = review.changes ?? [];
-  const payload = showDetails ? approvalArgumentsText(approval) : "";
+  const otherFields = changes.length > 0 ? (review.otherFields ?? []) : [];
+  // As on the web: open while some fields it sets show only as sent.
+  const showSent = changes.length === 0 || (sentToggled[approval.id] ?? otherFields.length > 0);
+  const payload = showDetails && showSent ? approvalArgumentsText(approval) : "";
   const approveLabel = loaded ? review.approveLabel : (answer?.approve ?? messages.approve);
   const rejectLabel = answer?.reject ?? messages.reject;
   const failure = failures[key];
@@ -1886,9 +1907,38 @@ export function ApprovalStrip({
             </Text>
           ) : null}
           {/* An update's details lead with what it changes, as on the web;
-              the values sent show too when some aren't part of that. */}
-          {showDetails && changes.length > 0 ? <NativeReviewChanges changes={changes} /> : null}
-          {showDetails && (changes.length === 0 || (review.otherFields ?? []).length > 0) ? (
+              the values sent stay one tap away. */}
+          {showDetails && changes.length > 0 ? (
+            <View style={{ gap: 12 }}>
+              {review.status === "pending" && review.changedSinceRequested ? (
+                <View accessibilityRole="alert" style={{ gap: 2 }}>
+                  <Text style={{ ...body, ...fontStyle(theme, 500), color: c.fg }}>
+                    {t("toolActionReview.changedSinceRequested")}
+                  </Text>
+                  <Text style={{ ...small, color: c["fg-muted"] }}>
+                    {t("toolActionReview.changedSinceRequestedDetail")}
+                  </Text>
+                </View>
+              ) : null}
+              <NativeReviewChanges changes={changes} />
+              {otherFields.length > 0 ? (
+                <Text style={{ ...small, color: c["fg-muted"] }}>
+                  {t("toolActionReview.alsoSets", { fields: otherFields.join(", ") })}
+                </Text>
+              ) : null}
+              <View style={{ flexDirection: "row" }}>
+                <DecisionLink
+                  label={
+                    showSent
+                      ? t("toolActionReview.hideSentValues")
+                      : t("toolActionReview.showSentValues")
+                  }
+                  onPress={() => setSentToggled((all) => ({ ...all, [approval.id]: !showSent }))}
+                />
+              </View>
+            </View>
+          ) : null}
+          {showDetails && showSent ? (
             <View
               style={{
                 padding: 12,

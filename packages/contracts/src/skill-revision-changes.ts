@@ -39,6 +39,27 @@ export function skillFilesInReviewOrder<File extends { path: string }>(
 }
 
 /**
+ * The revision a Skill update replaces, read through `read` and used only
+ * when it is exactly `revisionId` of `skillId`; "failed" otherwise, so a
+ * review never compares against a substitute. A proposal is always made
+ * against the live revision, and the server stops offering it for review
+ * once a newer one exists, so this is the proposal's base.
+ */
+export async function readSkillBase<Revision extends { id: string; revisionId: string | null }>(
+  read: (revisionId: string) => Promise<Revision>,
+  skillId: string,
+  revisionId: string | null | undefined,
+): Promise<Revision | "failed"> {
+  if (!revisionId) return "failed";
+  try {
+    const value = await read(revisionId);
+    return value.id === skillId && value.revisionId === revisionId ? value : "failed";
+  } catch {
+    return "failed";
+  }
+}
+
+/**
  * A file's text as a review reads it. SKILL.md's frontmatter `name` and
  * `description` are left out: the review shows them as their own rows (the
  * server keeps them equal to the frontmatter), so a changed description

@@ -4,4 +4,8 @@
 "@opengeni/react-native": patch
 ---
 
-Approving an update to a Skill now shows what changes instead of the whole new file: the Skill card in a chat, the Save this Skill? question and Knowledge > Review list the name and description as old → new, then each added, removed or changed file with its added and removed lines and unchanged lines folded behind "Show N unchanged lines". A new Skill still shows its files. These use the same changes view as agent, setting, app and connection update approvals. On the mobile app, an update approval's Details now show that view too, instead of the raw values sent. Bold markers no longer show as `**` in markdown diffs.
+Approving an update to a Skill now shows what changes instead of the whole new file. The Skill card in a chat, the "Save this Skill?" question and Knowledge > Review show the name and description as old → new. Each added, removed or changed file follows with its added and removed lines, and unchanged lines fold behind "Show N unchanged lines". It scrolls inside the card, so Save stays in reach. If the current version can't be read, the review says so, shows the proposed files and offers Retry. A new Skill still shows its files. These views share one changes view with agent, setting, app and connection update approvals.
+
+`HumanInputForm`'s `loadSkillReview` is also called for an update, with `revisionId` set to the reference's `expectedRevisionId`. That read is used only when it returns exactly that revision.
+
+On React Native, the "Save this Skill?" question shows the same preview through the new `HumanInputCard` `loadSkillReview` prop, which `NativeSessionScreen` provides from its client. An update approval's Details also show what changes. The details include the "Changed since this was requested" notice and "Also sets …". The values sent stay one tap away.

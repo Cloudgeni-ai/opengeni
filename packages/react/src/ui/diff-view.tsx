@@ -17,6 +17,7 @@ import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
 import { ChevronsUpDownIcon } from "lucide-react";
 
 import { cn } from "../lib/cn";
+import { useOpenGeniText } from "../messages/runtime";
 import { Button } from "./button";
 import { ErrorMessage, type ErrorDetail } from "./error-message";
 import { Skeleton } from "./skeleton";
@@ -134,30 +135,25 @@ function isBlank(text: string) {
   return text.trim() === "";
 }
 
-/** Bold markers, which read as clutter in a line of a diff. */
-const EMPHASIS = /\*\*/g;
-
-/** Headings, bullets and bold read as text, not as markdown syntax. */
+/** Headings and bullets read as text, not as markdown syntax. */
 function renderText(
   text: string,
   format: DiffFormat,
 ): { node: ReactNode; heading: boolean; bullet: boolean } {
   if (format !== "markdown") return { node: text, heading: false, bullet: false };
   const heading = /^(#{1,6})\s+(.*)$/.exec(text);
-  if (heading) return { node: heading[2]!.replace(EMPHASIS, ""), heading: true, bullet: false };
+  if (heading) return { node: heading[2], heading: true, bullet: false };
   const bullet = /^\s*[-*+]\s+(.*)$/.exec(text);
-  if (bullet) return { node: bullet[1]!.replace(EMPHASIS, ""), heading: false, bullet: true };
-  return { node: text.replace(EMPHASIS, ""), heading: false, bullet: false };
+  if (bullet) return { node: bullet[1], heading: false, bullet: true };
+  return { node: text, heading: false, bullet: false };
 }
 
-/** Strip the markdown markers from the segments so word highlights line up. */
+/** Strip the markdown marker from the first segment so word highlights line up. */
 function stripMarker(words: DiffSegment[], format: DiffFormat): DiffSegment[] {
   if (format !== "markdown" || words.length === 0) return words;
   const [first, ...rest] = words;
   const stripped = first!.text.replace(/^(#{1,6}\s+|\s*[-*+]\s+)/, "");
-  return [{ ...first!, text: stripped }, ...rest]
-    .map((segment) => ({ ...segment, text: segment.text.replace(EMPHASIS, "") }))
-    .filter((segment) => segment.text !== "");
+  return stripped === "" ? rest : [{ ...first!, text: stripped }, ...rest];
 }
 
 function Words({ words, kind }: { words: DiffSegment[]; kind: DiffLineKind }) {
@@ -261,6 +257,7 @@ function CollapsedRow({
   onExpand: () => void;
   size: "sm" | "md";
 }) {
+  const t = useOpenGeniText();
   return (
     <button
       type="button"
@@ -271,7 +268,9 @@ function CollapsedRow({
       )}
     >
       <ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0" />
-      Show {count} unchanged {count === 1 ? "line" : "lines"}
+      {count === 1
+        ? t("reviewChanges.showOneUnchangedLine")
+        : t("reviewChanges.showUnchangedLines", { count })}
     </button>
   );
 }

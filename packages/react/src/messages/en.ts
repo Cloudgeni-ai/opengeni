@@ -2079,6 +2079,8 @@ export const englishMessages = {
   "humanInputForm.retryPreview": "Retry preview",
   "humanInputForm.savingActivatesTheseExactFiles":
     "Saving activates these exact files. No additional review is required.",
+  "humanInputForm.savingAppliesTheseChanges":
+    "Saving applies these changes. No additional review is required.",
   "humanInputForm.scopeLengthFiles": "· {scope} · {length} files",
   "humanInputForm.skill": "Skill",
   "humanInputForm.somethingElse": "Something else…",
@@ -5614,6 +5616,7 @@ export const englishMessages = {
   "skillReview.newFile": "New file",
   "skillReview.noChanges": "Nothing in its files changes.",
   "skillReview.removedFile": "Removed",
+  "skillReview.retry": "Retry",
   "thisComputer.title": "Use this computer",
   "thisComputer.offer": "Let agents work on {machineName}.",
   "thisComputer.offerAction": "Use this computer",

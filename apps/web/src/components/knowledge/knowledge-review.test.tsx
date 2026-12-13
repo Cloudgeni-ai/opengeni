@@ -286,13 +286,71 @@ test("a skill update shows only what changes, file by file, against the live rev
     expect(text).toContain("New description.");
     expect(text).toContain("Rule 12, reworded.");
     expect(text).not.toContain("Rule 3.");
-    expect(text).toMatch(/Show \d+ unchanged lines/);
+    expect(text).toMatch(/Show\s\d+\sunchanged\slines/u);
     // Files are their own groups, not headings inside one long text.
     expect(text).not.toContain("## SKILL.md");
     expect(text).toContain("references/new.md");
     expect(text).toContain("New file");
     expect(text).toContain("references/old.md");
     expect(text).toContain("Removed");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    skills = [];
+    skillRevisions = {};
+    instructions = true;
+  }
+});
+
+test("a skill update whose live revision can't be read says so, never passing as new", async () => {
+  instructions = false;
+  const liveRevisionId = "00000000-0000-4000-8000-000000000031";
+  const proposal: SkillRecord = {
+    ...removal,
+    id: "00000000-0000-4000-8000-000000000030",
+    stableKey: "ui-rules",
+    title: "ui-rules",
+    description: "Use when designing UI.",
+    removalOperationId: null,
+    status: "proposed",
+    activeRevisionId: liveRevisionId,
+    revisionId,
+    pendingRevisionIds: [revisionId],
+    files: [{ path: "SKILL.md", content: "# Skill\n\nRule 1, reworded." }],
+  };
+  skills = [proposal];
+  // The live read answers with another Skill's revision: never compared with.
+  skillRevisions = { [revisionId]: proposal };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<Harness />));
+    await settle();
+    await openFirstRow(container);
+    const text = container.textContent ?? "";
+    expect(text).toContain("What changes");
+    expect(text).not.toContain("What the skill says");
+    expect(text).toContain("Couldn't load the current version to compare");
+    expect(text).toContain("Rule 1, reworded.");
+    skillRevisions = {
+      [revisionId]: proposal,
+      [liveRevisionId]: {
+        ...proposal,
+        status: "active",
+        revisionId: liveRevisionId,
+        pendingRevisionIds: [],
+        files: [{ path: "SKILL.md", content: "# Skill\n\nRule 1." }],
+      },
+    };
+    const retry = [...container.querySelectorAll("button")].find(
+      (each) => each.textContent === "Retry",
+    );
+    expect(retry).toBeDefined();
+    await act(async () => retry!.click());
+    await settle();
+    expect(container.querySelector("[data-skill-revision-changes]")).not.toBeNull();
+    expect(container.textContent).not.toContain("Couldn't load the current version");
   } finally {
     await act(async () => root.unmount());
     container.remove();
