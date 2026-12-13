@@ -83,6 +83,12 @@ export type PostgresJobsRuntimeOptions = {
   ) => Promise<void> | void;
   /** Idle poll interval; a local start or a busy lane polls sooner. */
   idlePollMs?: number;
+  /**
+   * The first idle poll after work, doubling up to idlePollMs (default 1 s,
+   * or idlePollMs if shorter). Tests that need a lane only a wake can reach
+   * set it to idlePollMs instead of waiting for the backoff to grow.
+   */
+  idlePollStartMs?: number;
   /** The process's LISTEN connection: a job hint for one of this process's queues wakes its lane. */
   notifications?: OrchestratorNotificationSource;
   /** Time in-flight steps get to finish on close before they are cancelled with WORKER_SHUTDOWN. */
@@ -183,6 +189,7 @@ export async function openPostgresJobsRuntime(
   });
   const nowMs = options.nowMs ?? Date.now;
   const idlePollMs = options.idlePollMs ?? 2_000;
+  const idlePollStartMs = Math.min(options.idlePollStartMs ?? 1_000, idlePollMs);
   const inFlight = new Map<
     string,
     { promise: Promise<void>; cancel: (reason: OrchestratorCancelReason) => void }
@@ -222,7 +229,7 @@ export async function openPostgresJobsRuntime(
           resolve();
         };
       });
-    let idleMs = Math.min(1_000, idlePollMs);
+    let idleMs = idlePollStartMs;
     const stopped = () => draining;
     while (!stopped()) {
       const free = capacity - running;
@@ -255,7 +262,7 @@ export async function openPostgresJobsRuntime(
         });
       }
       if (fetched.length > 0) {
-        idleMs = Math.min(1_000, idlePollMs);
+        idleMs = idlePollStartMs;
         if (fetched.length < free) await pause(idleMs);
       } else {
         await pause(idleMs);

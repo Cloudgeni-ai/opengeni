@@ -434,7 +434,11 @@ describe("stuck user schedules", () => {
 
 describe("stuck pg-boss jobs", () => {
   const runtimes: PostgresJobsRuntime[] = [];
-  const open = async (activities: Record<string, unknown>, idlePollMs: number) => {
+  const open = async (
+    activities: Record<string, unknown>,
+    idlePollMs: number,
+    idlePollStartMs?: number,
+  ) => {
     const opened = await openPostgresJobsRuntime({
       workflows: ORCHESTRATOR_WORKFLOWS,
       settings: { dbSchema: SCHEMA },
@@ -443,6 +447,7 @@ describe("stuck pg-boss jobs", () => {
       definitions: jobStepDefinition,
       log: quiet,
       idlePollMs,
+      ...(idlePollStartMs ? { idlePollStartMs } : {}),
       shutdownGraceMs: 1_000,
     });
     opened.runLanes(activities as never);
@@ -472,12 +477,13 @@ describe("stuck pg-boss jobs", () => {
       },
     };
     // A live control process whose lanes idle for an hour: only a local wake
-    // makes them fetch (the API's sends cannot wake them). Idle polls back
-    // off 1 s, 2 s, 4 s, 8 s...; after 7.5 s the next poll is at 15 s.
-    const lanes = await open(activities, 3_600_000);
+    // makes them fetch (the API's sends cannot wake them). Their first idle
+    // poll is already an hour away (no 1 s, 2 s, 4 s... backoff to wait out).
+    const lanes = await open(activities, 3_600_000, 3_600_000);
     const { checker, recorder } = checkerFor({ jobs: jobsOf(lanes) });
     try {
-      await sleep(7_500);
+      // The lanes' first fetch is done and they sleep.
+      await sleep(500);
       const workflowId = `document-index-${crypto.randomUUID()}`;
       await apiJobs!.startWorkflow({
         workflowType: "documentIndexWorkflow",

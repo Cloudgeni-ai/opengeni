@@ -233,8 +233,9 @@ async function idleScenario(kind: Kind): Promise<Summary> {
   const fires: Array<{ taskId: string; nominalMs: number }> = [];
   for (let index = 0; index < IDLE_SAMPLES; index += 1) {
     // A random lead puts the nominal time at a random point of the tick's
-    // and the job lanes' polling cycles.
-    const nominalMs = await nextWholeSecondAfter(1_500 + Math.random() * 1_500);
+    // and the job lanes' polling cycles; a second is ample to create and
+    // apply one task before it.
+    const nominalMs = await nextWholeSecondAfter(1_000 + Math.random() * 1_500);
     const task = await createTask(scheduleAt(kind, nominalMs));
     await ownByPostgres(task);
     fires.push({ taskId: task.id, nominalMs });
@@ -251,8 +252,9 @@ async function idleScenario(kind: Kind): Promise<Summary> {
  */
 async function loadedScenario(kind: Kind, otherWorkers = 0): Promise<Summary> {
   const label = `${LOADED_TASKS} due ${kind}${otherWorkers > 0 ? ` on ${otherWorkers + 1} control worker processes` : ""}`;
-  // All tasks are due at the same nominal time.
-  const leadMs = 5_000 + LOADED_TASKS * 40;
+  // All tasks are due at the same nominal time, after they are all created
+  // (the check below fails a run whose creation took longer).
+  const leadMs = 3_000 + LOADED_TASKS * 30;
   const nominalMs = await nextWholeSecondAfter(leadMs);
   const tasks: ScheduledTask[] = [];
   const pending = Array.from({ length: LOADED_TASKS }, (_, index) => index);

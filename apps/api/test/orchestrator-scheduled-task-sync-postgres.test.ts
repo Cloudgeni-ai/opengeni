@@ -205,7 +205,8 @@ async function rewind(of: ScheduledTask, ms: number) {
 }
 
 /** One tick of the task's row (claim aside), as the worker's tick advances it. */
-async function tick(of: ScheduledTask) {
+/** The engine's fire pass on the task's row, at the database's time or at `atMs`. */
+async function tick(of: ScheduledTask, atMs?: number) {
   await withScheduledTaskScope(client!.db, of, async (tx) => {
     const locked = await lockScheduledTaskOrchestration(tx, of.id);
     if (!locked || locked.backend !== "postgres") return;
@@ -213,7 +214,7 @@ async function tick(of: ScheduledTask) {
       tx,
       jobs: jobs!,
       row: locked,
-      nowMs: await databaseClockMs(tx),
+      nowMs: atMs ?? (await databaseClockMs(tx)),
     });
     await saveScheduledTaskOrchestration(tx, advanced.row);
   });
@@ -441,8 +442,8 @@ describe("Postgres schedule synchronizer", () => {
     const runAt = new Date((await databaseClockMs(client.db)) + 1_500).toISOString();
     const once = await task({ type: "once", runAt }, "skip");
     await sync!.sync(once);
-    await Bun.sleep(2_500);
-    await tick(once);
+    // The pass a second after its time, without waiting for it.
+    await tick(once, Date.parse(runAt) + 1_000);
     expect((await row(once))!).toMatchObject({ remainingActions: 0, nextFireAtMs: null });
     expect(await fired(once)).toHaveLength(1);
 
