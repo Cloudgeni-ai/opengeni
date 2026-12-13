@@ -668,4 +668,24 @@ describe("the standard approval card on React Native", () => {
     expect(text()).toContain("old 0.");
     expect(text()).toContain("+2001−2001");
   });
+
+  test("a large deleted text shows its counts and builds its lines only when opened", async () => {
+    const before = Array.from({ length: 100_001 }, (_, row) => `row ${row}.`).join("\n");
+    mounted = await renderComponent(
+      strip([item("a")], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [{ key: "notes", label: "Notes", format: "text", before, after: "" }],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    expect(text()).toContain("−100001");
+    expect(text()).not.toContain("Too large");
+    expect(text()).not.toContain("row 0.");
+    await act(async () => button("Show changes")!.click());
+    expect(text()).toContain("row 0.");
+  });
 });

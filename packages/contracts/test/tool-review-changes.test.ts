@@ -124,7 +124,7 @@ test("drawnRowWords highlights both sides of an edit or neither", () => {
 test("diffs share one alignment budget; past it, a diff waits until it's opened", () => {
   // The shared first line needs no alignment; the middle b, c, d against x, c, y does.
   const middle = "a\nb\nc\nd";
-  const spend = { cells: 1_000 };
+  const spend = { cells: 1_000, lines: 1_000 };
   const exact = planDiffLines(middle, "a\nx\nc\ny", spend);
   expect(exact.kind).toBe("exact");
   expect(exact.kind === "exact" ? diffStats(exact.lines) : undefined).toEqual({
@@ -132,14 +132,15 @@ test("diffs share one alignment budget; past it, a diff waits until it's opened"
     removed: 2,
   });
   expect(spend.cells).toBe(1_000 - 16);
+  expect(spend.lines).toBe(1_000 - 7);
   // What's left doesn't fit: no rough guess, and nothing spent.
-  const left = { cells: 15 };
+  const left = { cells: 15, lines: 1_000 };
   expect(planDiffLines(middle, "a\nx\nc\ny", left)).toEqual({ kind: "later" });
   expect(left.cells).toBe(15);
   // Too large to align on its own: its middle reads as removed and added lines.
   const many = (tag: string) =>
     Array.from({ length: 2_001 }, (_, index) => `${tag}${index}`).join("\n");
-  const huge = { cells: 1 };
+  const huge = { cells: 1, lines: 1 };
   // It builds no lines up front; its counts match the lines it reads as once opened.
   expect(planDiffLines(many("a"), many("b"), huge)).toEqual({
     kind: "rough",
@@ -147,6 +148,27 @@ test("diffs share one alignment budget; past it, a diff waits until it's opened"
   });
   expect(diffStats(diffLines(many("a"), many("b")))).toEqual({ added: 2_001, removed: 2_001 });
   expect(huge.cells).toBe(1);
+});
+
+test("past the line budget, a diff is built when opened, with its counts when they're cheap", () => {
+  const rows = (count: number, tag = "row") =>
+    Array.from({ length: count }, (_, index) => `${tag} ${index}`).join("\n");
+  // A deleted file: counted as it is, aligning nothing, building nothing.
+  const deleted = { cells: 10, lines: 100 };
+  expect(planDiffLines(rows(500), "", deleted)).toEqual({
+    kind: "later",
+    stats: { added: 0, removed: 500 },
+  });
+  expect(deleted).toEqual({ cells: 10, lines: 100 });
+  // An edit that aligns but has too many lines to build: aligned, counted, built when opened.
+  const before = rows(500);
+  const after = rows(500).replace("row 0\n", "row 0, edited\n").replace("row 250\n", "");
+  const edited = { cells: 100_000, lines: 100 };
+  expect(planDiffLines(before, after, edited)).toEqual({
+    kind: "later",
+    stats: diffStats(diffLines(before, after)),
+  });
+  expect(edited.lines).toBe(100);
 });
 
 test("shareDiffWordCells splits one page of word work by the rows each diff draws", () => {

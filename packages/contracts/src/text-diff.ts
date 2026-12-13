@@ -42,13 +42,23 @@ function lcsMatrix<T>(a: readonly T[], b: readonly T[]): Uint32Array[] {
 /** Line-alignment work (table cells) the diffs of one approval share up front. */
 export const DIFF_ALIGN_CELLS = 8_000_000;
 
-/** Work left for aligning lines, shared by several diffs and spent as they align. */
+/** Diff lines the diffs of one approval build up front; past them, a diff is built when opened. */
+export const DIFF_PLAN_LINES = 100_000;
+
+/**
+ * Work left for the diffs of one approval, spent as they're planned: table
+ * cells for aligning lines, and diff lines built.
+ */
 export interface DiffAlignBudget {
   cells: number;
+  lines: number;
 }
 
-/** How many items each side changes between the shared start and end. */
-function changedMiddle<T>(a: readonly T[], b: readonly T[]): { removed: number; added: number } {
+/** The changed middle between the shared start and end, and the lines its diff would build at most. */
+function changedMiddle<T>(
+  a: readonly T[],
+  b: readonly T[],
+): { start: number; endA: number; endB: number; removed: number; added: number; lines: number } {
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
   let endA = a.length;
@@ -57,7 +67,14 @@ function changedMiddle<T>(a: readonly T[], b: readonly T[]): { removed: number; 
     endA -= 1;
     endB -= 1;
   }
-  return { removed: endA - start, added: endB - start };
+  return {
+    start,
+    endA,
+    endB,
+    removed: endA - start,
+    added: endB - start,
+    lines: a.length + endB - start,
+  };
 }
 
 function diffSequence<T>(
@@ -119,10 +136,11 @@ export function diffLines(before: string, after: string): DiffLine[] {
 
 /**
  * A line diff that shares `budget` with the other diffs of one approval.
- * "exact" spent its alignment from the budget and has its lines; "later"
- * didn't fit what's left; "rough" is too large to align line by line at
- * all, so its changed middle reads as removed and added lines, counted in
- * `stats`. Neither of those builds lines: they wait until they're opened.
+ * "exact" fit the budget and has its lines. "later" didn't: it's built
+ * when opened, with its `stats` when they could be counted without
+ * building it. "rough" is too large to align line by line at all, so its
+ * changed middle reads as removed and added lines, counted in `stats`, and
+ * it too is built when opened.
  */
 export function planDiffLines(
   before: string,
@@ -130,15 +148,31 @@ export function planDiffLines(
   budget: DiffAlignBudget,
 ):
   | { kind: "exact"; lines: DiffLine[] }
-  | { kind: "rough"; stats: { added: number; removed: number } }
-  | { kind: "later" } {
+  | { kind: "rough"; stats: DiffStats }
+  | { kind: "later"; stats?: DiffStats | undefined } {
   const a = splitLines(before);
   const b = splitLines(after);
   const middle = changedMiddle(a, b);
   const cells = (middle.removed + 1) * (middle.added + 1);
-  if (cells > MAX_TABLE_CELLS) return { kind: "rough", stats: middle };
-  if (cells > budget.cells) return { kind: "later" };
-  budget.cells -= cells;
+  const counted = { added: middle.added, removed: middle.removed };
+  if (cells > MAX_TABLE_CELLS) return { kind: "rough", stats: counted };
+  // Only added or only removed lines: counted as they are, nothing to align.
+  const oneSided = middle.added === 0 || middle.removed === 0;
+  if (!oneSided && cells > budget.cells) return { kind: "later" };
+  if (!oneSided) budget.cells -= cells;
+  if (middle.lines > budget.lines) {
+    if (oneSided) return { kind: "later", stats: counted };
+    // Aligned, but only counted: the lines are built when it's opened.
+    const same = lcsMatrix(
+      a.slice(middle.start, middle.endA),
+      b.slice(middle.start, middle.endB),
+    )[0]![0]!;
+    return {
+      kind: "later",
+      stats: { added: middle.added - same, removed: middle.removed - same },
+    };
+  }
+  budget.lines -= middle.lines;
   return { kind: "exact", lines: linesOf(diffSequence(a, b)) };
 }
 
@@ -202,7 +236,13 @@ export function diffWords(before: string, after: string): DiffSegment[] {
   return folded;
 }
 
-export function diffStats(lines: readonly DiffLine[]): { added: number; removed: number } {
+/** Added and removed line counts. */
+export interface DiffStats {
+  added: number;
+  removed: number;
+}
+
+export function diffStats(lines: readonly DiffLine[]): DiffStats {
   let added = 0;
   let removed = 0;
   for (const line of lines) {

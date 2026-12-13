@@ -1,6 +1,7 @@
 import type { ToolActionReview } from "@opengeni/sdk";
 import {
   DIFF_ALIGN_CELLS,
+  DIFF_PLAN_LINES,
   countDiffRows,
   diffContentKey,
   planDiffLines,
@@ -40,7 +41,7 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
   // The diffs share one page of rows, so many changed files still open quickly.
   const diffs = useMemo(() => {
     // Aligning lines is shared work too: a diff past it is compared when opened.
-    const align = { cells: DIFF_ALIGN_CELLS };
+    const align = { cells: DIFF_ALIGN_CELLS, lines: DIFF_PLAN_LINES };
     const each = changes
       .filter((change) => change.format !== "value")
       .map((change) => {
@@ -63,7 +64,8 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           format,
           context,
           lines,
-          stats: plan.kind === "rough" ? plan.stats : undefined,
+          stats: plan.kind === "exact" ? undefined : plan.stats,
+          rough: plan.kind === "rough",
           rows: drawn ? countDiffRows(drawn, context) : 0,
           content: diffContentKey(change.before ?? "", change.after ?? ""),
         };
@@ -107,28 +109,30 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           ))}
         </dl>
       ) : null}
-      {diffs.map(({ change, format, context, lines, stats, initialRows, wordCells, content }) => (
-        <DiffView
-          // New content starts over: its own first page, with no folds open.
-          key={`${change.key}:${initialRows}:${content}`}
-          title={change.label}
-          meta={
-            [change.note, stats ? t("reviewChanges.tooLargeToCompare") : undefined]
-              .filter(Boolean)
-              .join(" · ") || undefined
-          }
-          lines={lines}
-          stats={stats}
-          before={change.before ?? ""}
-          after={change.after ?? ""}
-          format={format}
-          size="sm"
-          emptyMessage={change.empty}
-          context={context}
-          initialRows={initialRows}
-          wordCells={wordCells}
-        />
-      ))}
+      {diffs.map(
+        ({ change, format, context, lines, stats, rough, initialRows, wordCells, content }) => (
+          <DiffView
+            // New content starts over: its own first page, with no folds open.
+            key={`${change.key}:${initialRows}:${content}`}
+            title={change.label}
+            meta={
+              [change.note, rough ? t("reviewChanges.tooLargeToCompare") : undefined]
+                .filter(Boolean)
+                .join(" · ") || undefined
+            }
+            lines={lines}
+            stats={stats}
+            before={change.before ?? ""}
+            after={change.after ?? ""}
+            format={format}
+            size="sm"
+            emptyMessage={change.empty}
+            context={context}
+            initialRows={initialRows}
+            wordCells={wordCells}
+          />
+        ),
+      )}
     </div>
   );
 }

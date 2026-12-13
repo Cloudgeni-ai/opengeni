@@ -1,6 +1,7 @@
 import type { ToolActionReview } from "@opengeni/sdk";
 import {
   DIFF_ALIGN_CELLS,
+  DIFF_PLAN_LINES,
   DIFF_ROW_PAGE,
   buildDiffRows,
   countDiffRows,
@@ -43,7 +44,7 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
   // The diffs share one page of rows, so many changed files still open quickly.
   const diffs = useMemo(() => {
     // Aligning lines is shared work too: a diff past it is compared when opened.
-    const align = { cells: DIFF_ALIGN_CELLS };
+    const align = { cells: DIFF_ALIGN_CELLS, lines: DIFF_PLAN_LINES };
     const each = changes
       .filter((change) => change.format !== "value")
       .map((change) => {
@@ -54,7 +55,8 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
         return {
           change,
           lines,
-          stats: plan.kind === "rough" ? plan.stats : undefined,
+          stats: plan.kind === "exact" ? undefined : plan.stats,
+          rough: plan.kind === "rough",
           context,
           rows: lines ? countDiffRows(lines, context) : 0,
           content: diffContentKey(change.before ?? "", change.after ?? ""),
@@ -103,13 +105,14 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
           ))}
         </View>
       ) : null}
-      {diffs.map(({ change, lines, stats, context, initialRows, content }) => (
+      {diffs.map(({ change, lines, stats, rough, context, initialRows, content }) => (
         <NativeDiff
           // New content starts over: its own first page, with no folds open.
           key={`${change.key}:${initialRows}:${content}`}
           change={change}
           lines={lines}
           stats={stats}
+          rough={rough}
           context={context}
           initialRows={initialRows}
         />
@@ -126,18 +129,18 @@ function drawnLines(lines: readonly DiffLine[]): DiffLine[] {
 function NativeDiff({
   change,
   lines: linesProp,
-  stats: roughStats,
+  stats: plannedStats,
+  rough = false,
   context,
   initialRows,
 }: {
   change: ReviewChange;
   /** The compared lines; without them the diff is compared when opened. */
   lines: readonly DiffLine[] | undefined;
-  /**
-   * Too large to compare line by line: its changed middle reads as removed
-   * and added lines, these many, built when it's opened.
-   */
+  /** Counts to show until a diff given no lines is opened and compared. */
   stats?: { added: number; removed: number } | undefined;
+  /** Too large to compare line by line: its changed middle reads as removed and added lines. */
+  rough?: boolean;
   context: number;
   /** Rows drawn at first; with 0 the diff shows its title and counts, and its rows a tap away. */
   initialRows: number;
@@ -161,7 +164,7 @@ function NativeDiff({
     () => (deferred ? [] : buildDiffRows(lines, context, { words: false })),
     [context, deferred, lines],
   );
-  const stats = pending && roughStats ? roughStats : diffStats(lines);
+  const stats = pending && plannedStats ? plannedStats : diffStats(lines);
   // An opened fold shows a page of its lines at a time, and can close again.
   const [opened, setOpened] = useState<ReadonlyMap<string, number>>(() => new Map());
   const page = useMemo(() => pageDiffRows(rows, opened, limit), [opened, limit, rows]);
@@ -263,9 +266,9 @@ function NativeDiff({
         <Text style={{ ...small, ...fontStyle(theme, 500), color: c.fg, flexShrink: 1 }}>
           {change.label}
         </Text>
-        {change.note || roughStats ? (
+        {change.note || rough ? (
           <Text style={{ ...small, fontSize: theme.size.xs, color: c["fg-muted"] }}>
-            {[change.note, roughStats ? t("reviewChanges.tooLargeToCompare") : undefined]
+            {[change.note, rough ? t("reviewChanges.tooLargeToCompare") : undefined]
               .filter(Boolean)
               .join(" · ")}
           </Text>

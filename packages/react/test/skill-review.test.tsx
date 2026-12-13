@@ -531,3 +531,22 @@ test("a file too large to compare line by line says so by its counts", async () 
   expect(figure.textContent).toContain("+2001 added−2001 removed");
   expect(figure.textContent).toContain("Too large to compare line by line");
 });
+
+test("a large deleted file shows its counts and builds its lines only when opened", async () => {
+  const rows = Array.from({ length: 100_001 }, (_, row) => `row ${row}`).join("\n");
+  mounted = await renderComponent(
+    createElement(ReviewChanges, {
+      changes: [{ key: "data", label: "data.csv", format: "text", before: rows, after: "" }],
+    }),
+  );
+  const figure = mounted.container.querySelector("figure")!;
+  expect(figure.textContent).toContain("−100001 removed");
+  expect(figure.textContent).not.toContain("Too large");
+  expect(figure.textContent).not.toContain("row 0");
+  const show = [...figure.querySelectorAll("button")].find(
+    (button) => button.textContent === "Show changes",
+  );
+  await act(async () => show!.click());
+  expect(figure.textContent).toContain("row 0");
+  expect(figure.textContent).toContain("−100001 removed");
+});
