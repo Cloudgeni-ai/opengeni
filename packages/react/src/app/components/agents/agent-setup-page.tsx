@@ -23,6 +23,7 @@ import { Notice } from "../../../ui/notice";
 import { PageHeader } from "../../../ui/page-header";
 import { Section } from "../../../ui/section";
 import { agentChatOpeningMessage } from "../../lib/agents";
+import { useAppContext } from "../../app-context";
 import { useNavigate } from "../../lib/navigation";
 import { cn } from "../../lib/utils";
 import { SessionAvatar } from "../session/session-avatar";
@@ -280,11 +281,17 @@ function AgentSetupSubject({
   startUnavailable?: string | null | undefined;
 }) {
   const navigate = useNavigate();
+  const context = useAppContext();
   const tools = useAgentSetupTools(workspaceId, template);
   const [busy, setBusy] = useState(false);
   const timeZone = viewerTimeZone();
   const name = template?.name ?? "New agent";
-  const events = useMemo(() => agentSetupEvents(template), [template]);
+  // Where events don't run, it runs on a schedule or when asked.
+  const eventsEnabled = context.clientConfig?.eventTriggers?.enabled === true;
+  const events = useMemo(
+    () => (eventsEnabled ? agentSetupEvents(template) : []),
+    [eventsEnabled, template],
+  );
   const defaultCadence = useMemo(
     () => agentSetupDefaultCadence(template, timeZone),
     [template, timeZone],
@@ -392,6 +399,7 @@ function AgentSetupSubject({
               tools,
               timeZone,
               describe,
+              eventsEnabled,
             })}
             events={events}
             tools={tools}

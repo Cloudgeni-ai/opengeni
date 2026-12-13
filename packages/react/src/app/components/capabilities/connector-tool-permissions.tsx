@@ -62,12 +62,15 @@ export function PermissionSelect({
   disabled,
   onChange,
   resetLabel = "Use default",
+  allowReset = true,
 }: {
   label: string;
   value: ConnectorToolPermission | "mixed" | "default";
   disabled?: boolean | undefined;
   onChange: (value: ConnectorToolPermission | null) => void;
   resetLabel?: string | undefined;
+  /** False where there's no default to go back to: only Allow, Ask first and Block. */
+  allowReset?: boolean | undefined;
 }) {
   return (
     <SelectMenu
@@ -86,7 +89,7 @@ export function PermissionSelect({
         { value: "allow", label: "Allow", description: "Run without asking." },
         { value: "ask", label: "Ask first", description: "Review each action before it runs." },
         { value: "block", label: "Block", description: "Do not run this action." },
-        { value: "default", label: resetLabel },
+        ...(allowReset ? [{ value: "default" as const, label: resetLabel }] : []),
       ]}
     />
   );

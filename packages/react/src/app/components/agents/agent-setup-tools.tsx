@@ -12,13 +12,35 @@ import { connectionLogos } from "../../lib/connection-logos";
 import { githubConnectedOf } from "../../lib/github-connect";
 import type { CapabilityCatalogItem } from "../../types";
 import { FIRST_PARTY_CAPABILITY_LOGOS } from "../capabilities/capability-logo-source";
+import { agentConnectorKey } from "./agent-can-use";
 import type { AgentSetupTool } from "./agent-setup-model";
 
 const GITHUB = "github.com";
+/** The catalog entry that connects GitHub through Opengeni's own connection. */
+const GITHUB_CAPABILITY = "api:github-app";
 
 function domainOf(item: CapabilityCatalogItem): string | null {
   const domain = item.connectionRef?.providerDomain ?? item.providerDomain ?? null;
   return domain ? domain.trim().toLowerCase() : null;
+}
+
+/**
+ * The connections here that it doesn't use (every enabled one whose provider
+ * isn't kept), by their Can use key: turning it on blocks them. GitHub goes
+ * through Opengeni's own connection.
+ */
+export function agentSetupUnusedConnections(
+  catalog: readonly CapabilityCatalogItem[],
+  kept: readonly string[],
+): string[] {
+  const connectors = new Set<string>();
+  for (const item of catalog) {
+    if (item.kind !== "mcp" || item.stale || !item.enabled || item.source === "built_in") continue;
+    const domain = domainOf(item);
+    if (domain === GITHUB || (domain && kept.includes(domain))) continue;
+    connectors.add(agentConnectorKey(item));
+  }
+  return [...connectors];
 }
 
 /**
@@ -47,6 +69,7 @@ export function agentSetupToolOptions(input: {
       logo: logos.forItem(item, key) ?? known?.logo ?? null,
       why: null,
       connected: item.enabled,
+      capabilityId: item.id,
     });
   }
   byKey.set(GITHUB, {
@@ -55,6 +78,7 @@ export function agentSetupToolOptions(input: {
     logo: FIRST_PARTY_CAPABILITY_LOGOS["api:github-app"] ?? logos.forDomain(GITHUB),
     why: null,
     connected: input.githubConnected === true,
+    capabilityId: GITHUB_CAPABILITY,
   });
   const suggested = input.template?.setup?.connections ?? [];
   for (const connection of suggested) {
@@ -67,6 +91,7 @@ export function agentSetupToolOptions(input: {
       logo: known?.logo ?? logos.forDomain(key),
       why: connection.why || null,
       connected: state ? state.connected : (known?.connected ?? false),
+      capabilityId: known?.capabilityId ?? null,
     });
   }
   // Its own suggestions first, in its order; then the rest by name.

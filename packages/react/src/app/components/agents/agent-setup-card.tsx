@@ -7,6 +7,7 @@
  */
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { CalendarClockIcon, HandIcon, ZapIcon } from "lucide-react";
+import type { AgentRepository } from "@opengeni/contracts";
 
 import { Button } from "../../../ui/button";
 import type { CadenceValue } from "../../../ui/cadence-model";
@@ -19,6 +20,7 @@ import { SelectMenu, filterSelectOptions } from "../../../ui/select-menu";
 import { StatusBadge } from "../../../ui/status-badge";
 import { Switch } from "../../../ui/switch";
 import {
+  AGENT_SETUP_GITHUB,
   AGENT_SETUP_SLACK,
   agentSetupChannel,
   agentSetupWhenSentence,
@@ -26,8 +28,10 @@ import {
   type AgentSetupChoice,
   type AgentSetupEvent,
   type AgentSetupTool,
+  type AgentSetupUpdates,
   type AgentSetupWhen,
 } from "./agent-setup-model";
+import { AgentRepositoryPicker } from "./agent-repositories";
 
 type Kind = AgentSetupWhen["kind"];
 
@@ -47,7 +51,7 @@ const SOURCE_TOOL: Record<string, string> = {
 function eventTools(event: AgentSetupEvent | undefined): string[] {
   return [
     ...new Set(
-      (event?.suggestion.triggers ?? []).flatMap((trigger) => {
+      (event?.suggestion?.triggers ?? []).flatMap((trigger) => {
         const tool = SOURCE_TOOL[trigger.source.kind];
         return tool ? [tool] : [];
       }),
@@ -103,7 +107,8 @@ export function AgentSetupCard({
     ...new Set([...suggested, ...initial.tools]),
   ]);
   const [updatesOn, setUpdatesOn] = useState(initial.updates !== null);
-  const [channel, setChannel] = useState(initial.updates ?? "");
+  const [channel, setChannel] = useState(initial.updates?.channel ?? "");
+  const [repositories, setRepositories] = useState<AgentRepository[]>(initial.repositories);
 
   const byKey = useMemo(() => new Map(tools.map((tool) => [tool.key, tool])), [tools]);
   const toolOf = (key: string): AgentSetupTool =>
@@ -162,9 +167,15 @@ export function AgentSetupCard({
     toolQuery,
   );
   const runsOnItsOwn = when.kind !== "manual";
-  const updates = runsOnItsOwn && updatesOn ? agentSetupChannel(channel) : null;
+  const updatesChannel = runsOnItsOwn && updatesOn ? agentSetupChannel(channel) : "";
+  // The same channel keeps its stored Slack bot details; another one starts fresh.
+  const updates: AgentSetupUpdates | null = !updatesChannel
+    ? null
+    : initial.updates?.channel === updatesChannel
+      ? initial.updates
+      : { channel: updatesChannel };
   const blocked =
-    runsOnItsOwn && updatesOn && !updates ? "Name the Slack channel for updates." : null;
+    runsOnItsOwn && updatesOn && !updatesChannel ? "Name the Slack channel for updates." : null;
   const slack = toolOf(AGENT_SETUP_SLACK);
 
   return (
@@ -203,7 +214,7 @@ export function AgentSetupCard({
                 frequencies={["daily", "weekdays", "weekly", "monthly"]}
                 previewCount={1}
               />
-            ) : events.length > 1 ? (
+            ) : (
               <SelectMenu
                 aria-label="Event"
                 size="sm"
@@ -211,13 +222,16 @@ export function AgentSetupCard({
                 value={event?.key ?? null}
                 options={events.map((entry) => ({
                   value: entry.key,
-                  label: entry.suggestion.name,
+                  label: entry.name,
                 }))}
                 onValueChange={pickEvent}
               />
-            ) : (
-              <p className="m-0 text-sm text-fg">{event?.suggestion.name}</p>
             )}
+            {kind === "event" && event && !event.suggestion ? (
+              <p className="m-0 text-xs leading-[18px] text-fg-muted">
+                You pick its source, event and filters when you turn it on.
+              </p>
+            ) : null}
             <div className="flex justify-end">
               <Button
                 type="button"
@@ -288,6 +302,18 @@ export function AgentSetupCard({
             No tools: it works from what you share in its chat.
           </p>
         ) : null}
+        {chosen.includes(AGENT_SETUP_GITHUB) ? (
+          <div className="flex flex-col gap-1.5 py-2" data-setup-repositories="">
+            <h4 className="m-0 text-xs font-medium text-fg-muted">Repositories</h4>
+            {toolOf(AGENT_SETUP_GITHUB).connected ? (
+              <AgentRepositoryPicker value={repositories} onChange={setRepositories} />
+            ) : (
+              <p className="m-0 text-xs leading-[18px] text-fg-muted">
+                Once GitHub is connected, pick them here or in the review.
+              </p>
+            )}
+          </div>
+        ) : null}
         {searchable.length > 0 ? (
           <SelectMenu<string>
             variant="combobox"
@@ -357,7 +383,16 @@ export function AgentSetupCard({
           data-setup-continue=""
           className="pointer-coarse:h-11"
           disabled={busy || disabled || Boolean(blocked)}
-          onClick={() => onContinue({ when, tools: ordered, updates })}
+          onClick={() =>
+            onContinue({
+              when,
+              tools: ordered,
+              updates,
+              repositories: ordered.includes(AGENT_SETUP_GITHUB) ? repositories : [],
+              scope: initial.scope,
+              approvals: initial.approvals,
+            })
+          }
         >
           {busy ? "Starting…" : "Continue"}
         </Button>

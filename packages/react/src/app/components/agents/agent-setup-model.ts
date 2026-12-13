@@ -9,8 +9,10 @@
  */
 import {
   commonAgentTriggers,
+  type AgentRepository,
   type AgentTemplate,
   type AgentTemplateTrigger,
+  type AgentToolPermissionRule,
 } from "@opengeni/contracts";
 import type { ScheduledTaskScheduleSpec } from "@opengeni/sdk";
 
@@ -32,19 +34,44 @@ export type AgentSetupWhen =
   | { kind: "schedule"; cadence: CadenceValue }
   | { kind: "event"; key: string };
 
-/** What the person chose before (or while) the setup chat runs. */
+/** Where it posts a short update after each run: a Slack channel. */
+export interface AgentSetupUpdates {
+  /** "#incidents". */
+  channel: string;
+  /** The Opengeni Slack bot connection and channel, when it posts through the bot. */
+  slackBotConnectionId?: string | undefined;
+  slackBotChannelId?: string | undefined;
+}
+
+/**
+ * What the person chose before (or while) the setup chat runs, as the chat
+ * keeps it on the server (`/sessions/:id/agent-setup`).
+ */
 export interface AgentSetupChoice {
   when: AgentSetupWhen;
   /** Provider domains of the tools it uses, in the order picked. Empty: an ordinary chat. */
   tools: string[];
-  /** The Slack channel it posts updates to; null (the default) posts none. */
-  updates: string | null;
+  /** Where it posts updates; null (the default) posts none. */
+  updates: AgentSetupUpdates | null;
+  /** The GitHub repositories it looks at, when it uses GitHub; every run opens them. */
+  repositories: AgentRepository[];
+  /** What else it looks at, in words ("the Payments project"); null for nothing more. */
+  scope: string | null;
+  /** Approvals changed in the review, per connection and tool. */
+  approvals: AgentToolPermissionRule[];
 }
 
-/** One event that can start it: a suggestion of its template, or a common trigger. */
+/** The event key for "another event", chosen in the trigger dialog once it is added. */
+export const AGENT_SETUP_OTHER_EVENT = "other";
+
+/**
+ * One event that can start it: a suggestion of its template, a common
+ * trigger, or another event (no suggestion) picked in the trigger dialog.
+ */
 export interface AgentSetupEvent {
   key: string;
-  suggestion: AgentTemplateTrigger;
+  name: string;
+  suggestion: AgentTemplateTrigger | null;
 }
 
 /** A tool it can use, as the setup card lists it. */
@@ -56,6 +83,8 @@ export interface AgentSetupTool {
   /** What it does with it, when its template says. */
   why: string | null;
   connected: boolean;
+  /** The catalog entry its Connect card connects; null when this server can't connect it. */
+  capabilityId?: string | null | undefined;
 }
 
 /** What a setup chat records about itself, in its metadata. */
@@ -64,23 +93,30 @@ export type AgentSetupRecord =
   | { v: 1; describe: string; choice: AgentSetupChoice };
 
 /**
- * The events that can start it. A ready-made agent offers its template's
- * event suggestions; an agent described in a chat offers the common ones.
+ * The events that can start it: a ready-made agent's own event suggestions
+ * first, then the common ones, then another event (any source, type, filter
+ * or webhook, picked in the trigger dialog when it is turned on).
  */
 export function agentSetupEvents(
   template: Pick<AgentTemplate, "suggestedTriggers"> | null,
   agentName?: string | undefined,
 ): AgentSetupEvent[] {
-  if (template) {
-    return template.suggestedTriggers.flatMap((suggestion, index) =>
-      suggestion.triggers.length > 0 ? [{ key: `template:${index}`, suggestion }] : [],
-    );
-  }
-  return commonAgentTriggers({ agentName }).flatMap((common) =>
-    common.trigger.triggers.length > 0
-      ? [{ key: `common:${common.key}`, suggestion: common.trigger }]
+  const own: AgentSetupEvent[] = (template?.suggestedTriggers ?? []).flatMap((suggestion, index) =>
+    suggestion.triggers.length > 0
+      ? [{ key: `template:${index}`, name: suggestion.name, suggestion }]
       : [],
   );
+  const names = new Set(own.map((event) => event.name.toLowerCase()));
+  const common: AgentSetupEvent[] = commonAgentTriggers({ agentName }).flatMap((entry) =>
+    entry.trigger.triggers.length > 0 && !names.has(entry.trigger.name.toLowerCase())
+      ? [{ key: `common:${entry.key}`, name: entry.trigger.name, suggestion: entry.trigger }]
+      : [],
+  );
+  return [
+    ...own,
+    ...common,
+    { key: AGENT_SETUP_OTHER_EVENT, name: "Another event", suggestion: null },
+  ];
 }
 
 /** Its template's schedule suggestion, if it has one. */
@@ -130,17 +166,19 @@ export function initialAgentSetupChoice(input: {
   /** For a described agent: the text, to find the tools it names. */
   describe?: string | undefined;
   now?: Date | undefined;
+  /** False where this server doesn't run event triggers: it starts on its schedule, or when asked. */
+  eventsEnabled?: boolean | undefined;
 }): AgentSetupChoice {
   const first = input.template?.suggestedTriggers[0] ?? null;
-  const events = agentSetupEvents(input.template);
+  const events = input.eventsEnabled === false ? [] : agentSetupEvents(input.template);
   const named =
     !input.template && input.describe
       ? parseCadence(input.describe, { timeZone: input.timeZone, now: input.now ?? new Date() })
       : null;
   const when: AgentSetupWhen =
-    first && first.triggers.length > 0 && events[0]
+    first && first.triggers.length > 0 && events[0]?.suggestion
       ? { kind: "event", key: events[0].key }
-      : first?.schedule
+      : agentSetupScheduleSuggestion(input.template)
         ? { kind: "schedule", cadence: agentSetupDefaultCadence(input.template, input.timeZone) }
         : named?.ok
           ? { kind: "schedule", cadence: { rule: named.rule, timeZone: input.timeZone } }
@@ -151,7 +189,7 @@ export function initialAgentSetupChoice(input: {
   const tools = input.template
     ? suggested.filter((key) => input.tools.some((tool) => tool.key === key && tool.connected))
     : agentSetupNamedTools(input.describe ?? "", input.tools);
-  return { when, tools, updates: null };
+  return { when, tools, updates: null, repositories: [], scope: null, approvals: [] };
 }
 
 /** The tools a description names ("post to Slack", "Linear issues"), in list order. */
@@ -184,7 +222,8 @@ export function agentSetupWhenSentence(
   if (when.kind === "schedule")
     return upperFirst(cadencePhrase(when.cadence.rule, when.cadence.timeZone));
   const event = events.find((entry) => entry.key === when.key);
-  return event ? upperFirst(event.suggestion.name) : "When something happens";
+  if (!event || !event.suggestion) return "On an event you choose";
+  return upperFirst(event.name);
 }
 
 /** A ready-made agent's suggested start, for its card: "every Monday at 09:00". */
@@ -215,6 +254,22 @@ function toolNames(keys: readonly string[], tools: readonly AgentSetupTool[]): s
   return keys.map((key) => tools.find((tool) => tool.key === key)?.name ?? key);
 }
 
+/** GitHub's provider domain: choosing it is what asks which repositories. */
+export const AGENT_SETUP_GITHUB = "github.com";
+
+/** The repositories it looks at, when it uses GitHub; none otherwise. */
+export function agentSetupRepositories(choice: AgentSetupChoice): AgentRepository[] {
+  return choice.tools.includes(AGENT_SETUP_GITHUB) ? choice.repositories : [];
+}
+
+/** The connections the agent keeps: its tools, and Slack when it posts updates there. */
+export function agentSetupKeptConnections(choice: AgentSetupChoice): string[] {
+  return [
+    ...choice.tools,
+    ...(choice.updates && !choice.tools.includes(AGENT_SETUP_SLACK) ? [AGENT_SETUP_SLACK] : []),
+  ];
+}
+
 /**
  * What to connect for a choice: the tools it uses that aren't connected,
  * and Slack once when it posts updates there.
@@ -223,11 +278,7 @@ export function agentSetupToConnect(
   choice: AgentSetupChoice,
   tools: readonly AgentSetupTool[],
 ): AgentSetupTool[] {
-  const keys = [
-    ...choice.tools,
-    ...(choice.updates && !choice.tools.includes(AGENT_SETUP_SLACK) ? [AGENT_SETUP_SLACK] : []),
-  ];
-  return keys.flatMap((key) => {
+  return agentSetupKeptConnections(choice).flatMap((key) => {
     const tool = tools.find((entry) => entry.key === key) ?? {
       key,
       name: key === AGENT_SETUP_SLACK ? "Slack" : key,
@@ -239,19 +290,23 @@ export function agentSetupToConnect(
   });
 }
 
-/** The person's choices as the message they send: "Every Monday at 09:00. Use GitHub." */
+/** The person's choices as the message they send: "Every Monday at 09:00. Use GitHub on acme/web." */
 export function agentSetupChoiceMessage(
   choice: AgentSetupChoice,
   events: readonly AgentSetupEvent[],
   tools: readonly AgentSetupTool[],
 ): string {
   const when = agentSetupWhenSentence(choice.when, events);
+  const repositories = agentSetupRepositories(choice).map((repository) => repository.fullName);
   const uses =
     choice.tools.length > 0
-      ? `Use ${namesList(toolNames(choice.tools, tools))}.`
+      ? `Use ${namesList(toolNames(choice.tools, tools))}.${
+          repositories.length > 0 ? ` Look at ${namesList(repositories)}.` : ""
+        }`
       : "No tools: I'll share what to look at here.";
-  const updates = choice.updates ? ` Send updates to ${choice.updates} in Slack.` : "";
-  return `${when}. ${uses}${updates}`;
+  const scope = choice.tools.length > 0 && choice.scope ? ` Also look at ${choice.scope}.` : "";
+  const updates = choice.updates ? ` Send updates to ${choice.updates.channel} in Slack.` : "";
+  return `${when}. ${uses}${scope}${updates}`;
 }
 
 function whenForModel(choice: AgentSetupChoice, events: readonly AgentSetupEvent[]): string {
@@ -260,13 +315,15 @@ function whenForModel(choice: AgentSetupChoice, events: readonly AgentSetupEvent
   if (when.kind === "schedule")
     return `on a schedule: ${cadencePhrase(when.cadence.rule, when.cadence.timeZone)} (${when.cadence.timeZone})`;
   const event = events.find((entry) => entry.key === when.key);
-  return event ? `on an event: ${lowerFirst(event.suggestion.name)}` : "on an event";
+  return event?.suggestion
+    ? `on an event: ${lowerFirst(event.name)}`
+    : "on an event they pick when it is turned on";
 }
 
 function connectLines(missing: readonly AgentSetupTool[]): string[] {
   return missing.length > 0
     ? [
-        `- Not connected yet: ${namesList(missing.map((tool) => tool.name))}. Before anything else, call capability_authorization_request once for each of these and for nothing else, then wait until they are connected. If the person can't connect one, carry on without it.`,
+        `- Not connected yet: ${namesList(missing.map((tool) => tool.name))}. The app shows a Connect card for each in this chat, so don't ask to connect anything yourself. Say in one short sentence that they can connect them above, then end your turn; carry on when they say they're done, without whatever they didn't connect.`,
       ]
     : ["- Everything it uses is already connected: don't ask to connect anything."];
 }
@@ -284,6 +341,7 @@ export function agentSetupTemplateInstructions(input: {
 }): string {
   const { template, choice } = input;
   const names = toolNames(choice.tools, input.tools);
+  const repositories = agentSetupRepositories(choice).map((repository) => repository.fullName);
   return [
     `This chat sets up the ready-made agent "${template.name}" with the person. Its job, in its own instructions:`,
     "",
@@ -295,18 +353,25 @@ export function agentSetupTemplateInstructions(input: {
       ? `- They chose the tools it uses: ${namesList(names)}. Use only these.`
       : "- They chose no tools: this is an ordinary chat. Ask them to paste or attach what to look at, and work from that.",
     ...(choice.updates
-      ? [`- After each run it posts a short update to ${choice.updates} in Slack.`]
+      ? [`- After each run it posts a short update to ${choice.updates.channel} in Slack.`]
       : []),
     ...connectLines(agentSetupToConnect(choice, input.tools)),
     ...(names.length > 0
       ? [
-          "- When it isn't clear what to look at (which repositories, projects, services or channels), ask once with request_human_input, in one short question.",
-          "- Then take a first look as this agent: read only, change nothing, and report what you found in a short message.",
+          repositories.length > 0
+            ? `- It looks at these repositories: ${namesList(repositories)}.`
+            : "",
+          choice.scope
+            ? `- It also looks at: ${choice.scope}.`
+            : "- When it isn't clear what to look at (which projects, services or channels), ask once with request_human_input, in one short question.",
+          "- Then take a first look as this agent and report what you found in a short message. Read only: open no pull requests or issues, post no messages and change nothing, even where its job says it does; it does that once it's turned on.",
         ]
       : []),
     "- Don't create agents, automations, schedules or triggers, and don't turn anything on: the app shows the person a review with Turn on when you finish.",
     "- If they change their choices later in this chat, connect only what is newly missing, and take a new look only when the tools changed.",
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 /**
@@ -320,6 +385,7 @@ export function agentSetupDescribedInstructions(input: {
 }): string {
   const { choice } = input;
   const names = toolNames(choice.tools, input.tools);
+  const repositories = agentSetupRepositories(choice).map((repository) => repository.fullName);
   const event =
     choice.when.kind === "event"
       ? input.events.find((entry) => entry.key === (choice.when as { key: string }).key)
@@ -329,16 +395,20 @@ export function agentSetupDescribedInstructions(input: {
     `- When it starts: ${whenForModel(choice, input.events)}.${
       choice.when.kind === "manual"
         ? " Add no trigger."
-        : event
-          ? ` Add exactly this trigger: the common trigger "${event.suggestion.name}".`
-          : " Add exactly this schedule as its one trigger."
+        : choice.when.kind === "schedule"
+          ? " Add exactly this schedule as its one trigger."
+          : event?.suggestion
+            ? ` Add exactly this trigger: the common trigger "${event.name}".`
+            : " Ask which event should start it, and add that as its one trigger."
     }`,
     names.length > 0
-      ? `- Tools it uses: ${namesList(names)}.`
+      ? `- Tools it uses: ${namesList(names)}.${
+          repositories.length > 0 ? ` Its repositories: ${namesList(repositories)}.` : ""
+        }`
       : "- No tools: it works from what people share in its chats.",
     ...(choice.updates
       ? [
-          `- It posts a short update to ${choice.updates} in Slack after each run: say so in its Instructions.`,
+          `- It posts a short update to ${choice.updates.channel} in Slack after each run: say so in its Instructions.`,
         ]
       : []),
     ...connectLines(agentSetupToConnect(choice, input.tools)),
@@ -352,10 +422,59 @@ function isCadence(value: unknown): value is CadenceValue {
   return typeof cadence.timeZone === "string" && typeof cadence.rule?.frequency === "string";
 }
 
+function isRepository(value: unknown): value is AgentRepository {
+  if (typeof value !== "object" || value === null) return false;
+  const repository = value as Partial<Record<keyof AgentRepository, unknown>>;
+  return (
+    typeof repository.fullName === "string" &&
+    typeof repository.githubRepositoryId === "number" &&
+    typeof repository.githubInstallationId === "number" &&
+    typeof repository.defaultBranch === "string"
+  );
+}
+
+/** Updates as stored: an object with a channel, or (older) the channel alone. */
+function parseUpdates(value: unknown): AgentSetupUpdates | null {
+  if (typeof value === "string") return value ? { channel: value } : null;
+  if (typeof value !== "object" || value === null) return null;
+  const raw = value as {
+    channel?: unknown;
+    slackBotConnectionId?: unknown;
+    slackBotChannelId?: unknown;
+  };
+  if (typeof raw.channel !== "string" || !raw.channel) return null;
+  return {
+    channel: raw.channel,
+    ...(typeof raw.slackBotConnectionId === "string"
+      ? { slackBotConnectionId: raw.slackBotConnectionId }
+      : {}),
+    ...(typeof raw.slackBotChannelId === "string"
+      ? { slackBotChannelId: raw.slackBotChannelId }
+      : {}),
+  };
+}
+
+function isApprovalRule(value: unknown): value is AgentToolPermissionRule {
+  if (typeof value !== "object" || value === null) return false;
+  const rule = value as { connector?: unknown; tool?: unknown; permission?: unknown };
+  return (
+    typeof rule.connector === "string" &&
+    typeof rule.tool === "string" &&
+    (rule.permission === "allow" || rule.permission === "ask" || rule.permission === "block")
+  );
+}
+
 /** A stored choice, or null when it isn't one this release can read. */
 export function parseAgentSetupChoice(value: unknown): AgentSetupChoice | null {
   if (typeof value !== "object" || value === null) return null;
-  const raw = value as { when?: unknown; tools?: unknown; updates?: unknown };
+  const raw = value as {
+    when?: unknown;
+    tools?: unknown;
+    updates?: unknown;
+    repositories?: unknown;
+    scope?: unknown;
+    approvals?: unknown;
+  };
   const when = raw.when as { kind?: unknown; cadence?: unknown; key?: unknown } | undefined;
   const parsedWhen: AgentSetupWhen | null =
     when?.kind === "manual"
@@ -369,7 +488,10 @@ export function parseAgentSetupChoice(value: unknown): AgentSetupChoice | null {
   return {
     when: parsedWhen,
     tools: raw.tools.filter((tool): tool is string => typeof tool === "string"),
-    updates: typeof raw.updates === "string" && raw.updates ? raw.updates : null,
+    updates: parseUpdates(raw.updates),
+    repositories: Array.isArray(raw.repositories) ? raw.repositories.filter(isRepository) : [],
+    scope: typeof raw.scope === "string" && raw.scope.trim() ? raw.scope.trim() : null,
+    approvals: Array.isArray(raw.approvals) ? raw.approvals.filter(isApprovalRule) : [],
   };
 }
 
@@ -393,32 +515,6 @@ export function agentSetupOf(
   if (typeof record.describe === "string" && record.describe)
     return { v: 1, describe: record.describe, choice };
   return null;
-}
-
-/** Where a changed choice is kept for one setup chat on this device. */
-export function agentSetupChoiceStorageKey(sessionId: string): string {
-  return `og.agent-setup.choice.${sessionId}`;
-}
-
-/** The choice changed in the chat on this device, else the one it started with. */
-export function readAgentSetupChoice(
-  sessionId: string,
-  started: AgentSetupChoice,
-): AgentSetupChoice {
-  try {
-    const stored = window.localStorage.getItem(agentSetupChoiceStorageKey(sessionId));
-    return (stored ? parseAgentSetupChoice(JSON.parse(stored)) : null) ?? started;
-  } catch {
-    return started;
-  }
-}
-
-export function writeAgentSetupChoice(sessionId: string, choice: AgentSetupChoice): void {
-  try {
-    window.localStorage.setItem(agentSetupChoiceStorageKey(sessionId), JSON.stringify(choice));
-  } catch {
-    // Kept for this view only; the chat already has the change in words.
-  }
 }
 
 /**

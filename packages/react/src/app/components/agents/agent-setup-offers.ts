@@ -90,6 +90,43 @@ export function useReadyMadeOffers(workspaceId: string, enabled = true): ReadyMa
 /** The ready-made agents New session suggests, in order. */
 export const NEW_SESSION_AGENT_SUGGESTIONS = ["optimizer", "incident-responder"] as const;
 
+/**
+ * Whether New session suggests ready-made agents: in Opengeni's own app
+ * only, for whoever can add one. A host that embeds Opengeni decides its
+ * suggestions (an empty list shows none), and its chat pages don't open
+ * Agents.
+ */
+export function newSessionSuggestsAgents(input: {
+  starters: boolean;
+  hostStarters: readonly unknown[] | undefined;
+  embedded: boolean;
+  simplifiedInterface: boolean;
+  canCreate: boolean;
+}): boolean {
+  return (
+    input.starters &&
+    input.hostStarters === undefined &&
+    !input.embedded &&
+    !input.simplifiedInterface &&
+    input.canCreate
+  );
+}
+
+/**
+ * Whether New session's heading holds its place, unseen, so it never jumps:
+ * while it isn't known yet whether suggestions show, and while their cards
+ * load.
+ */
+export function newSessionHoldsHeading(input: {
+  wanted: boolean;
+  suggested: readonly unknown[] | null;
+  cardsLoaded: boolean;
+}): boolean {
+  if (!input.wanted) return false;
+  if (input.suggested === null) return true;
+  return input.suggested.length > 0 && !input.cardsLoaded;
+}
+
 /** The suggestions still to show: those offered here, in suggestion order; null while loading. */
 export function newSessionAgentSuggestions(
   offered: readonly AgentTemplate[] | null,

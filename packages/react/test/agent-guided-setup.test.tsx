@@ -9,26 +9,39 @@ GlobalRegistrator.register();
 // The Radix menu rendered in place, so its items can be read and clicked in happy-dom.
 mock.module("../src/ui/dropdown-menu", () => {
   const Pass = ({ children }: { children?: ReactNode }) => <>{children}</>;
+  const Item = ({ children, onSelect }: { children?: ReactNode; onSelect?: () => void }) => (
+    <button type="button" role="menuitem" onClick={() => onSelect?.()}>
+      {children}
+    </button>
+  );
   return {
     DropdownMenu: Pass,
     DropdownMenuTrigger: Pass,
+    DropdownMenuPortal: Pass,
+    DropdownMenuGroup: Pass,
+    DropdownMenuRadioGroup: Pass,
+    DropdownMenuSub: Pass,
+    DropdownMenuSubTrigger: Pass,
+    DropdownMenuSubContent: Pass,
+    DropdownMenuMeta: Pass,
+    DropdownMenuNote: Pass,
+    DropdownMenuShortcut: Pass,
+    DropdownMenuCheckboxItem: Item,
+    DropdownMenuRadioItem: Item,
     DropdownMenuContent: ({ children }: { children?: ReactNode }) => (
       <div role="menu">{children}</div>
     ),
     DropdownMenuLabel: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
     DropdownMenuSeparator: () => <hr />,
     DropdownMenuCheck: ({ checked }: { checked: boolean }) => (checked ? <span>✓</span> : null),
-    DropdownMenuItem: ({ children, onSelect }: { children?: ReactNode; onSelect?: () => void }) => (
-      <button type="button" role="menuitem" onClick={() => onSelect?.()}>
-        {children}
-      </button>
-    ),
+    DropdownMenuItem: Item,
   };
 });
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const kit = await import("./agents-test-kit");
+const { OpenGeniApiError } = await import("@opengeni/sdk");
 const model = await import("../src/app/components/agents/agent-setup-model");
 const { AgentSetupPage } = await import("../src/app/components/agents/agent-setup-page");
 const { newSessionAgentSuggestions } =
@@ -60,7 +73,6 @@ async function unmount() {
 }
 afterEach(async () => {
   await unmount();
-  window.localStorage.clear();
 });
 
 async function flush() {
@@ -86,6 +98,23 @@ function button(container: HTMLElement, name: string): HTMLButtonElement {
   );
   if (!found) throw new Error(`No button named ${name}`);
   return found;
+}
+
+/** Opens the menu showing `current` and picks `option`; returns what it offered. */
+async function choose(container: HTMLElement, current: string, option: string) {
+  const trigger = [...container.querySelectorAll<HTMLElement>("[role='combobox']")].find((entry) =>
+    entry.textContent?.includes(current),
+  );
+  if (!trigger) throw new Error(`No menu showing ${current}`);
+  await act(async () => trigger.click());
+  await flush();
+  const items = [...document.querySelectorAll<HTMLElement>("[role='option']")];
+  const offered = items.map((entry) => entry.textContent ?? "");
+  const item = items.find((entry) => entry.textContent?.startsWith(option));
+  if (!item) throw new Error(`No option ${option}`);
+  await act(async () => item.click());
+  await flush();
+  return offered;
 }
 
 function setupContext(client: object, patch: Record<string, unknown> = {}) {
@@ -147,7 +176,14 @@ test("a ready-made agent starts on its job's own suggestion, with its connected 
     timeZone: "UTC",
     describe: "Flag Linear issues with no owner",
   });
-  expect(described).toEqual({ when: { kind: "manual" }, tools: ["linear.app"], updates: null });
+  expect(described).toEqual({
+    when: { kind: "manual" },
+    tools: ["linear.app"],
+    updates: null,
+    repositories: [],
+    scope: null,
+    approvals: [],
+  });
   // ...and starts on the schedule its words name.
   const friday = model.initialAgentSetupChoice({
     template: null,
@@ -166,7 +202,10 @@ test("only missing connections are asked for, and Slack once for tools and updat
   const choice = {
     when: { kind: "manual" as const },
     tools: ["github.com", "linear.app", "slack.com"],
-    updates: "#ops",
+    updates: { channel: "#ops" },
+    repositories: [],
+    scope: null,
+    approvals: [],
   };
   expect(model.agentSetupToConnect(choice, TOOLS).map((tool) => tool.key)).toEqual([
     "github.com",
@@ -179,10 +218,17 @@ test("only missing connections are asked for, and Slack once for tools and updat
   expect(model.agentSetupChoiceMessage({ ...choice, tools: [] }, [], TOOLS)).toBe(
     "Only when you ask. No tools: I'll share what to look at here. Send updates to #ops in Slack.",
   );
+  expect(
+    model.agentSetupChoiceMessage(
+      { ...choice, tools: ["linear.app"], scope: "Payments" },
+      [],
+      TOOLS,
+    ),
+  ).toBe("Only when you ask. Use Linear. Also look at Payments. Send updates to #ops in Slack.");
   expect(model.agentSetupChannel("  ##ops ")).toBe("#ops");
 });
 
-test("a choice survives the session's metadata and a change kept on this device", () => {
+test("a choice survives the session's metadata, older stored updates included", () => {
   const choice = model.initialAgentSetupChoice({
     template: optimizer as never,
     tools: TOOLS,
@@ -196,10 +242,28 @@ test("a choice survives the session's metadata and a change kept on this device"
   expect(model.agentSetupOf(session)).toEqual({ v: 1, templateKey: "optimizer", choice });
   expect(model.agentSetupOf({ metadata: { agentSetup: { v: 2 } } })).toBeNull();
   expect(model.agentSetupOf({ metadata: {} })).toBeNull();
-  const changed = { ...choice, when: { kind: "manual" as const } };
-  model.writeAgentSetupChoice("s1", changed);
-  expect(model.readAgentSetupChoice("s1", choice)).toEqual(changed);
-  expect(model.readAgentSetupChoice("s2", choice)).toEqual(choice);
+  // Updates once stored as the channel alone read as the channel.
+  expect(
+    model.parseAgentSetupChoice({ when: { kind: "manual" }, tools: [], updates: "#eng" }),
+  ).toEqual({
+    when: { kind: "manual" },
+    tools: [],
+    updates: { channel: "#eng" },
+    repositories: [],
+    scope: null,
+    approvals: [],
+  });
+  // Approvals keep only well-formed rules.
+  expect(
+    model.parseAgentSetupChoice({
+      when: { kind: "manual" },
+      tools: [],
+      approvals: [
+        { connector: "github.com", tool: "create_pull_request", permission: "allow" },
+        { connector: "github.com", tool: "x", permission: "maybe" },
+      ],
+    })?.approvals,
+  ).toEqual([{ connector: "github.com", tool: "create_pull_request", permission: "allow" }]);
 });
 
 test("a new chat carries a setup's metadata and profile, and an agent's avatar still wins", () => {
@@ -367,11 +431,48 @@ test("New session suggests Optimizer and Incident responder until each is added:
   expect(container.querySelector("[data-new-session-agent-suggestions]")).toBeNull();
 });
 
+// --- New session's gate ------------------------------------------------------------
+
+test("New session suggests agents only in Opengeni's own app, and its heading never jumps", async () => {
+  const offers = await import("../src/app/components/agents/agent-setup-offers");
+  const own = {
+    starters: true,
+    hostStarters: undefined,
+    embedded: false,
+    simplifiedInterface: false,
+    canCreate: true,
+  };
+  expect(offers.newSessionSuggestsAgents(own)).toBe(true);
+  // A host decides its suggestions: an empty list shows none.
+  expect(offers.newSessionSuggestsAgents({ ...own, hostStarters: [] })).toBe(false);
+  expect(offers.newSessionSuggestsAgents({ ...own, hostStarters: [{}] })).toBe(false);
+  expect(offers.newSessionSuggestsAgents({ ...own, embedded: true })).toBe(false);
+  expect(offers.newSessionSuggestsAgents({ ...own, canCreate: false })).toBe(false);
+  // Held while unknown and while the cards load; never when none show.
+  const hold = offers.newSessionHoldsHeading;
+  expect(hold({ wanted: true, suggested: null, cardsLoaded: false })).toBe(true);
+  expect(hold({ wanted: true, suggested: [{}], cardsLoaded: false })).toBe(true);
+  expect(hold({ wanted: true, suggested: [{}], cardsLoaded: true })).toBe(false);
+  expect(hold({ wanted: true, suggested: [], cardsLoaded: false })).toBe(false);
+  expect(hold({ wanted: false, suggested: null, cardsLoaded: false })).toBe(false);
+  // The held heading keeps its place, unseen.
+  const { NewChatLayout } = await import("../src/app/components/new-chat-layout");
+  const container = await render(
+    <NewChatLayout holdHeading heading={<h1>What should we do?</h1>} composer={<textarea />} />,
+  );
+  const held = container.querySelector<HTMLElement>("[data-heading-held]")!;
+  expect(held.className).toContain("invisible");
+  expect(held.textContent).toContain("What should we do?");
+  expect(container.querySelector("textarea")).not.toBeNull();
+});
+
 // --- The review in the setup chat ------------------------------------------------
+
+const SESSION_ID = "55555555-5555-4555-8555-000000000001";
 
 function setupSession(choice: unknown, patch: Record<string, unknown> = {}) {
   return {
-    id: "55555555-5555-4555-8555-000000000001",
+    id: SESSION_ID,
     workspaceId: WORKSPACE_ID,
     status: "idle",
     metadata: { agentSetup: { v: 1, templateKey: "optimizer", choice } },
@@ -390,18 +491,140 @@ const WEEKLY = {
     },
   },
   tools: ["github.com"],
-  updates: "#eng",
+  updates: { channel: "#eng" },
+  repositories: [],
+  scope: null,
+  approvals: [],
+};
+
+function revisionConflict() {
+  return new OpenGeniApiError(
+    409,
+    JSON.stringify({
+      error: {
+        code: "conflict",
+        message: "The setup changed.",
+        details: { code: "agent_setup_revision_conflict" },
+      },
+    }),
+  );
+}
+
+/**
+ * The server's agent setup for one chat, as the API keeps it: a revision
+ * that each save checks, one agent per chat (activating again returns it),
+ * and its trigger, whose failure doesn't fail activation.
+ */
+function withSetupServer(client: ReturnType<typeof fakeAgentsClient>, choice: unknown) {
+  const state = {
+    choice,
+    revision: 1,
+    agentId: "agent-of-setup",
+    agentAdded: false,
+    triggerTaskId: null as string | null,
+  };
+  const view = () => ({
+    sessionId: SESSION_ID,
+    templateKey: "optimizer",
+    describe: null,
+    choice: state.choice,
+    revision: state.revision,
+    agentId: state.agentId,
+    agentAdded: state.agentAdded,
+    triggerTaskId: state.triggerTaskId,
+  });
+  const fake = client as typeof client & Record<string, unknown>;
+  fake.getAgentSetup = async (workspaceId: string, id: string) => {
+    client.calls.push(["getAgentSetup", workspaceId, id]);
+    return { setup: view() };
+  };
+  fake.updateAgentSetup = async (
+    workspaceId: string,
+    id: string,
+    request: { expectedRevision: number; choice: unknown },
+  ) => {
+    client.calls.push(["updateAgentSetup", workspaceId, id, request]);
+    if (request.expectedRevision !== state.revision) throw revisionConflict();
+    state.choice = request.choice;
+    state.revision += 1;
+    return { setup: view() };
+  };
+  fake.activateAgentSetup = async (
+    workspaceId: string,
+    id: string,
+    request: { expectedRevision: number; trigger: Record<string, unknown> | null },
+  ) => {
+    client.calls.push(["activateAgentSetup", workspaceId, id, request]);
+    if (state.agentAdded) {
+      return {
+        setup: view(),
+        agent: makeAgent({ id: state.agentId as never, templateKey: "optimizer" }),
+        agentCreated: false,
+        trigger: null,
+        triggerCreated: false,
+        triggerError: null,
+      };
+    }
+    if (request.expectedRevision !== state.revision) throw revisionConflict();
+    const agent = (await client.createAgentFromTemplate(workspaceId, "optimizer")) as {
+      id: string;
+    };
+    state.agentId = agent.id;
+    state.agentAdded = true;
+    let trigger: { id: string } | null = null;
+    let triggerError: string | null = null;
+    if (request.trigger) {
+      try {
+        trigger = (await client.createScheduledTask(workspaceId, request.trigger)) as {
+          id: string;
+        };
+        state.triggerTaskId = trigger.id;
+      } catch (error) {
+        triggerError = (error as Error).message;
+      }
+    }
+    return {
+      setup: view(),
+      agent,
+      agentCreated: true,
+      trigger,
+      triggerCreated: trigger !== null,
+      triggerError,
+    };
+  };
+  return { state, view };
+}
+
+function slackItem(enabled: boolean) {
+  return {
+    id: "cap-slack",
+    name: "Slack",
+    kind: "mcp",
+    source: "integration",
+    enabled,
+    providerDomain: "slack.com",
+    connectionRef: { providerDomain: "slack.com" },
+    tools: [{ kind: "mcp", id: "slack" }],
+    metadata: {},
+  };
+}
+
+// GitHub and Slack (for its updates) connected.
+const GITHUB_ON = {
+  githubStatus: { status: "bound" },
+  workspaceCapabilityCatalog: [slackItem(true)],
 };
 
 test("the review waits for the chat's turn, then Turn on adds the agent and its one schedule", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
   const sent: string[] = [];
   const onSend = async (text: string) => {
     sent.push(text);
     return null;
   };
   const running = await render(
-    <AgentsTestHost context={setupContext(client)}>
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
       <AgentSetupReview
         session={setupSession(WEEKLY, { status: "running" })}
         events={[]}
@@ -412,7 +635,7 @@ test("the review waits for the chat's turn, then Turn on adds the agent and its 
   expect(running.querySelector("[data-agent-setup-review]")).toBeNull();
   await unmount();
   const container = await render(
-    <AgentsTestHost context={setupContext(client)}>
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
       <AgentSetupReview
         session={setupSession(WEEKLY)}
         events={[{ type: "turn.completed" } as never]}
@@ -426,30 +649,37 @@ test("the review waits for the chat's turn, then Turn on adds the agent and its 
   expect(panel.querySelector("[data-review-when]")?.textContent).toBe("Every Monday at 09:00");
   expect(panel.textContent).toContain("posts to #eng in Slack");
   expect(panel.querySelector("[data-review-tool='github.com']")?.textContent).toContain(
-    "Not connected",
+    "Connected",
   );
+  // Slack updates show as their own row, with Slack's status.
+  expect(panel.querySelector("[data-review-updates]")?.textContent).toContain("Updates to #eng");
+  expect(panel.querySelector("[data-review-updates]")?.textContent).toContain("Connected");
   // Its guardrail on GitHub shows as an approval.
   expect(panel.querySelector("[data-review-rule]")?.textContent).toContain("Merge a pull request");
-  expect(client.calls.some((call) => call[0] === "createAgentFromTemplate")).toBe(false);
+  expect(client.calls.some((call) => call[0] === "activateAgentSetup")).toBe(false);
   await act(async () => button(panel, "Turn on").click());
   await flush();
-  expect(client.calls.filter((call) => call[0] === "createAgentFromTemplate")).toHaveLength(1);
-  const created = client.calls.find((call) => call[0] === "createScheduledTask")?.[2] as {
-    agentConfig: { agentId: string };
-    instructions?: string;
-    schedule: { type: string };
+  const activations = client.calls.filter((call) => call[0] === "activateAgentSetup");
+  expect(activations).toHaveLength(1);
+  const request = activations[0]![3] as {
+    expectedRevision: number;
+    trigger: { agentConfig: { agentId: string }; schedule: { type: string } };
   };
-  expect(created.agentConfig.agentId).toBeTruthy();
-  expect(created.schedule.type).toBe("calendar");
-  expect(JSON.stringify(created)).toContain("post a short update to #eng in Slack");
+  expect(request.expectedRevision).toBe(1);
+  // The schedule names the chat's agent; the server adds the Slack line.
+  expect(request.trigger.agentConfig.agentId).toBe("agent-of-setup");
+  expect(request.trigger.schedule.type).toBe("calendar");
+  expect(JSON.stringify(request.trigger)).not.toContain("in Slack");
+  expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(1);
   expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain(
     "Optimizer is on.",
   );
   expect(sent).toEqual([]);
-  // Opened again, the chat finds the agent it added and never adds a second.
+  expect(server.state.agentAdded).toBe(true);
+  // Opened again (another tab or device), it shows the agent this chat added.
   await unmount();
   const again = await render(
-    <AgentsTestHost context={setupContext(client)}>
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
       <AgentSetupReview
         session={setupSession(WEEKLY)}
         events={[{ type: "turn.completed" } as never]}
@@ -462,17 +692,17 @@ test("the review waits for the chat's turn, then Turn on adds the agent and its 
     "Optimizer is added.",
   );
   expect(client.calls.filter((call) => call[0] === "createAgentFromTemplate")).toHaveLength(1);
+  expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(1);
 });
 
 test("a trigger that fails to save leaves the added agent, and says its trigger isn't on", async () => {
-  const client = fakeAgentsClient([], { templates: [optimizer] }) as ReturnType<
-    typeof fakeAgentsClient
-  > & { createScheduledTask: () => Promise<never> };
-  client.createScheduledTask = async () => {
-    throw new Error("Event triggers are not enabled on this deployment");
-  };
+  const client = fakeAgentsClient([], {
+    templates: [optimizer],
+    createTaskError: new Error("Event triggers are not enabled on this deployment"),
+  });
+  withSetupServer(client, WEEKLY);
   const container = await render(
-    <AgentsTestHost context={setupContext(client)}>
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
       <AgentSetupReview
         session={setupSession(WEEKLY)}
         events={[{ type: "turn.completed" } as never]}
@@ -489,11 +719,70 @@ test("a trigger that fails to save leaves the added agent, and says its trigger 
   expect(done).toContain("Its trigger isn't on yet.");
 });
 
-test("Change reopens setup with the choices kept and tells the chat what changed", async () => {
+test("an approval is kept on its own guardrail, on the server, with no reset to nothing", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const rule = container.querySelector<HTMLElement>(
+    "[data-review-rule='github.com:merge_pull_request,pull_request_merge']",
+  )!;
+  expect(rule).not.toBeNull();
+  // Only Allow, Ask first and Block: there's no default to go back to.
+  const offered = await choose(rule, "Block", "Ask first");
+  expect(offered).toHaveLength(3);
+  expect(offered.join(" ")).not.toContain("Use default");
+  expect(offered.join(" ")).not.toContain("Connection's approvals");
+  const saved = client.calls.find((call) => call[0] === "updateAgentSetup")?.[3] as {
+    expectedRevision: number;
+    choice: { approvals: unknown[] };
+  };
+  expect(saved.expectedRevision).toBe(1);
+  expect(saved.choice.approvals).toEqual([
+    { connector: "github.com", tool: "merge_pull_request", permission: "ask" },
+    { connector: "github.com", tool: "pull_request_merge", permission: "ask" },
+  ]);
+  expect(server.state.revision).toBe(2);
+  // Back to its own approval, the rules go.
+  const after = container.querySelector<HTMLElement>("[data-review-rule]")!;
+  await choose(after, "Ask first", "Block");
+  expect((server.state.choice as { approvals: unknown[] }).approvals).toEqual([]);
+});
+
+test("a change from another view wins: a stale save shows the latest instead", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  // Another device makes it manual meanwhile.
+  server.state.choice = { ...WEEKLY, when: { kind: "manual" } };
+  server.state.revision = 5;
+  const rule = container.querySelector<HTMLElement>("[data-review-rule]")!;
+  await choose(rule, "Block", "Allow");
+  expect(container.querySelector("[data-review-when]")?.textContent).toBe("Only when you ask");
+  expect(server.state.revision).toBe(5);
+});
+
+test("Change reopens setup with the choices kept, saves them, then tells the chat", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
   const sent: string[] = [];
   const container = await render(
-    <AgentsTestHost context={setupContext(client)}>
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
       <AgentSetupReview
         session={setupSession(WEEKLY)}
         events={[{ type: "turn.completed" } as never]}
@@ -516,17 +805,54 @@ test("Change reopens setup with the choices kept and tells the chat what changed
   await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='github.com']")!.click());
   await act(async () => button(card, "Continue").click());
   await flush();
+  expect((server.state.choice as { tools: string[] }).tools).toEqual([]);
+  expect((server.state.choice as { updates: unknown }).updates).toEqual({ channel: "#eng" });
   expect(sent).toEqual([
     "Changed: Every Monday at 09:00. No tools: I'll share what to look at here. Send updates to #eng in Slack.",
   ]);
   const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
-  expect(panel.querySelector("[data-review-no-tools]")).not.toBeNull();
+  expect(panel.querySelector("[data-review-no-tools]")).toBeNull();
   // Without GitHub, its GitHub guardrail doesn't apply.
   expect(panel.querySelector("[data-review-rule]")).toBeNull();
 });
 
+test("a missing connection shows its Connect card; Continue without drops it from the choice", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  const sent: string[] = [];
+  const container = await render(
+    <AgentsTestHost
+      context={setupContext(client, {
+        githubStatus: { status: "bound" },
+        workspaceCapabilityCatalog: [slackItem(false)],
+      })}
+    >
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async (text) => {
+          sent.push(text);
+          return null;
+        }}
+      />
+    </AgentsTestHost>,
+  );
+  // GitHub is connected; Slack, for its updates, isn't: only Slack is asked for.
+  const connect = container.querySelector<HTMLElement>("[data-agent-setup-connect]")!;
+  expect(connect.dataset.agentSetupConnect).toBe("1");
+  expect(container.querySelector("[data-agent-setup-review]")).toBeNull();
+  await act(async () => button(connect, "Continue without Slack").click());
+  await flush();
+  expect(sent).toEqual(["Continue without Slack."]);
+  expect((server.state.choice as { updates: unknown }).updates).toBeNull();
+  // With nothing missing, the review shows, without Slack updates.
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  expect(panel.querySelector("[data-review-updates]")).toBeNull();
+});
+
 test("someone else's setup chat shows no review", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
+  withSetupServer(client, WEEKLY);
   const container = await render(
     <AgentsTestHost context={setupContext(client)}>
       <AgentSetupReview
@@ -537,26 +863,24 @@ test("someone else's setup chat shows no review", async () => {
     </AgentsTestHost>,
   );
   expect(container.textContent).toBe("");
+  expect(client.calls.some((call) => call[0] === "getAgentSetup")).toBe(false);
 });
 
-test("the setup chat's agent is the one its person added from its template since it started", () => {
-  const agents = [
-    makeAgent({ templateKey: "optimizer", createdAt: "2026-08-01T00:00:00.000Z" }),
-    makeAgent({ templateKey: "optimizer", createdBySubjectId: "user-other" }),
-    makeAgent({ templateKey: "optimizer", id: "match" as never }),
-  ];
-  expect(
-    review.agentFromSetup(agents, {
-      templateKey: "optimizer",
-      subjectId: "user-me",
-      since: "2026-09-01T00:00:00.000Z",
-    }),
-  ).toBe("match");
-  expect(
-    review.agentFromSetup(agents, {
-      templateKey: "incident-responder",
-      subjectId: "user-me",
-      since: "2026-09-01T00:00:00.000Z",
-    }),
-  ).toBeNull();
+test("events offer the job's own, the common ones and any other event", () => {
+  const events = model.agentSetupEvents(incident as never);
+  expect(events[0]!.key).toBe("template:0");
+  expect(events.at(-1)).toEqual({ key: "other", name: "Another event", suggestion: null });
+  expect(events.some((event) => event.key.startsWith("common:"))).toBe(true);
+  expect(new Set(events.map((event) => event.name.toLowerCase())).size).toBe(events.length);
+  expect(model.agentSetupWhenSentence({ kind: "event", key: "other" }, events)).toBe(
+    "On an event you choose",
+  );
+  // Where events don't run, a job that starts on one starts when asked.
+  const choice = model.initialAgentSetupChoice({
+    template: incident as never,
+    tools: TOOLS,
+    timeZone: "UTC",
+    eventsEnabled: false,
+  });
+  expect(choice.when.kind).not.toBe("event");
 });

@@ -993,34 +993,52 @@ should do" box, then the Ready-made cards). Code:
 - **Continue** starts an ordinary chat (`context.startSession`, the
   workspace's model, shown with its payment source) whose first message is the
   choices in words, with session `instructions` that say what to do with them
-  and `metadata.agentSetup` (`{v: 1, templateKey | describe, choice}`, display
-  and review only). The chat asks with `capability_authorization_request`
-  only for chosen tools that aren't connected (Slack once, whether chosen as
-  a tool or for updates), asks once what to look at with
-  `request_human_input`, and takes a read-only first look with only the chosen
-  tools. A described agent follows the bundled `agents` Skill with exactly the
-  chosen trigger; it is saved when the person confirms there, as before.
-- A ready-made agent's chat never creates anything. When its turn ends, the
-  person who started it sees a review under the chat: **How <agent> runs**,
-  when it runs, what it uses (Connected or Not connected), its template's
-  **Approvals** for the tools it uses (Allow / Ask first / Block, from
-  `setup.wontDoWithoutAsking`), and **Turn on**. **Change** reopens the card
-  with the choices kept and sends "Changed: …" to the chat; the changed
-  choice is kept per chat on this device. **Turn on** calls
-  `createAgentFromTemplate` (`editAccess: everyone`), `updateAgent` with the
-  changed approvals only, then adds the one trigger: a schedule with
-  `createScheduledTask`, an event with `addAgentSuggestedTrigger` (the
-  trigger dialog when a source is missing), none for When asked. If only the
-  trigger fails, the agent stays added and the review says its trigger isn't
-  on yet. Updates to
-  Slack are a line in the trigger's prompt; no new storage or endpoint. Its
-  agent is found again by template, creator and creation time after the
-  chat started, so a reload or a second click never adds a second.
+  and `metadata.agentSetup` (`{v: 1, templateKey | describe, choice}`). The
+  server keeps that choice with the chat: `GET`/`PUT
+  /v1/workspaces/<id>/sessions/<id>/agent-setup` (`getAgentSetup`,
+  `updateAgentSetup`; each save names the revision it read and a stale one
+  gets 409 `agent_setup_revision_conflict`, after which the app shows the
+  latest), so every tab and device shows the same choice. A choice is when it
+  runs, its tools, Slack updates (`{channel}`), its GitHub repositories, what
+  else it looks at (`scope`) and its approvals.
+- Under the chat, the person who started it sees a **Connect** card for each
+  chosen tool that isn't connected (Slack once, whether chosen as a tool or
+  for updates), the same card a chat shows when it asks to connect one;
+  Linear and other connections connect from there, GitHub through Opengeni's
+  GitHub app. When the last one connects in that view the chat is told
+  "Connected …"; **Continue without …** saves the choice without them and
+  tells the chat. The chat itself never asks to connect anything. Until it is
+  turned on, the server keeps the setup chat to a read-only first look
+  (connections not chosen are blocked, GitHub reads only, other chosen tools
+  ask first), whatever its instructions say. A described agent follows the
+  bundled `agents` Skill with exactly the chosen trigger; it is saved when the
+  person confirms there, as before.
+- A ready-made agent's chat never creates anything. When its turn ends, its
+  creator sees a review under the chat: **How <agent> runs**, when it runs,
+  what it uses (Connected or Not connected, Slack updates as their own row),
+  **Repositories it looks at** when it uses GitHub, **What else it looks at**
+  for its other tools, its template's **Approvals** for the tools it uses
+  (Allow / Ask first / Block, from `setup.wontDoWithoutAsking`, kept per
+  guardrail), and **Turn on**. Each change there is saved on the server.
+  **Change** reopens the card with the choices kept, saves them, then sends
+  "Changed: …" to the chat. **Turn on** calls `activateAgentSetup`: the server
+  adds the agent once for the chat (`editAccess: everyone`,
+  `sourceSessionId` the chat) with exactly the stored choice (its
+  repositories, scope and approvals; every connection it doesn't use
+  blocked) and, for a schedule, its one trigger with a fixed id (the Slack
+  update line is added by the server). Activating again, from any view,
+  returns the same agent and adds nothing. An event opens the trigger dialog
+  (every source, event type, filter and webhook, starting from the chosen
+  suggestion; **Another event** starts empty) unless the agent already has a
+  trigger. If only the trigger fails, the agent stays added and the review
+  says its trigger isn't on yet.
 - New session shows **Suggestions**: Optimizer and Incident responder, each
   only while no agent here was added from it, in the same card, for people
-  who can add agents, when the host has no starters of its own and the
-  simplified interface is off. Nothing paints until the templates and agents
-  are read, so two become one, then none, without a flash.
+  who can add agents, in Opengeni's own app only (not when embedded, and not
+  when the host passes starters, even an empty list) with the simplified
+  interface off. Nothing paints until the templates and agents are read and
+  the cards are loaded, and the heading holds its place meanwhile, so two
+  become one, then none, without a flash or a jump.
 
 ### Guided setups
 

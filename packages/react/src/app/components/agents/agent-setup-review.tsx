@@ -1,54 +1,80 @@
 /**
- * The review at the end of a ready-made agent's setup chat (docs/agents.md,
- * "Guided setup"): when it runs, what it uses and what it won't do without
- * asking, with one Turn on. Turning it on adds the agent from its template,
- * saves any approval changed here and adds its one trigger, with the
- * ordinary agent and automation requests. Change reopens the setup card with
- * the choices kept, and tells the chat what changed.
+ * What a guided setup chat shows under its messages (docs/agents.md,
+ * "Guided setup"). First, a Connect card for each tool it uses that isn't
+ * connected yet, the same card a chat shows when an agent asks to connect
+ * one; once they're all connected the chat carries on, and "Continue
+ * without" drops the rest from the choice. Then, for a ready-made agent, a
+ * review: when it runs, what it uses and what it looks at, the approvals of
+ * its template, and one Turn on. The choice lives on the server with the
+ * chat (`/sessions/:id/agent-setup`), so every view and device shows the
+ * same one. Turning it on asks the server to add the agent once for this
+ * chat with exactly that choice (its tools, repositories, scope and
+ * approvals; every other connection blocked) and its schedule; an event is
+ * then added in the trigger dialog with every source, event and filter.
+ * Change reopens the setup card with the choices kept, saves them and tells
+ * the chat what changed.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClockIcon, HandIcon, ZapIcon } from "lucide-react";
-import type { AgentTemplate, AgentTemplateTrigger, SetupGuardrail } from "@opengeni/contracts";
-import type { Agent, AgentSummary, Session, SessionEvent } from "@opengeni/sdk";
+import type {
+  AgentRepository,
+  AgentTemplate,
+  AgentTemplateTrigger,
+  AgentToolPermission,
+  SetupGuardrail,
+} from "@opengeni/contracts";
+import {
+  OpenGeniApiError,
+  type Agent,
+  type AgentSetup,
+  type Session,
+  type SessionEvent,
+} from "@opengeni/sdk";
 
 import { newAutomationDraft } from "../../../components/automations/automation-model";
+import type { AuthNeededItem } from "../../../timeline";
 import { userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
+import { Input } from "../../../ui/input";
 import { LogoTile } from "../../../ui/logo-tile";
 import { StatusBadge } from "../../../ui/status-badge";
 import { useAppContext } from "../../app-context";
 import { t } from "../../lib/console-text";
-import { githubConnectedOf } from "../../lib/github-connect";
 import { useNavigate } from "../../lib/navigation";
 import { hasWorkspacePermission } from "../../lib/permissions";
 import { invalidateSharedQueries } from "../../lib/shared-query";
 import { toast } from "../../lib/toast";
 import { PermissionSelect } from "../capabilities/connector-tool-permissions";
+import { SessionCapabilityCard } from "../capabilities/session-capability-card";
 import { withAgentRule } from "./agent-can-use";
+import { AgentRepositoryPicker } from "./agent-repositories";
+import { agentTriggers } from "./agent-setup-sections";
 import { AgentSetupCard } from "./agent-setup-card";
 import {
+  AGENT_SETUP_GITHUB,
+  AGENT_SETUP_METADATA_KEY,
+  AGENT_SETUP_SLACK,
   agentSetupChoiceMessage,
   agentSetupDefaultCadence,
   agentSetupEvents,
+  agentSetupKeptConnections,
   agentSetupOf,
+  agentSetupRepositories,
   agentSetupScheduleSuggestion,
+  agentSetupToConnect,
   agentSetupWhenSentence,
-  readAgentSetupChoice,
-  writeAgentSetupChoice,
+  namesList,
+  parseAgentSetupChoice,
   type AgentSetupChoice,
   type AgentSetupEvent,
+  type AgentSetupRecord,
   type AgentSetupTool,
+  type AgentSetupUpdates,
 } from "./agent-setup-model";
 import { AGENT_SETUP_QUERY, useReadyMadeOffers, viewerTimeZone } from "./agent-setup-offers";
-import { useAgentSetupTools } from "./agent-setup-tools";
+import { agentSetupUnusedConnections, useAgentSetupTools } from "./agent-setup-tools";
 import { AgentTriggerDialog, agentTriggerFullFormState } from "./agent-trigger-dialog";
-import {
-  addAgentSuggestedTrigger,
-  agentTriggerCreateRequest,
-  agentTriggerSaveError,
-} from "./agent-trigger-model";
-
-type Permission = "allow" | "ask" | "block";
+import { agentTriggerCreateRequest } from "./agent-trigger-model";
 
 const WHEN_ICON = {
   manual: HandIcon,
@@ -56,11 +82,22 @@ const WHEN_ICON = {
   event: ZapIcon,
 } as const;
 
+/** The server's code when the setup changed since it was read. */
+const REVISION_CONFLICT = "agent_setup_revision_conflict";
+
+function isRevisionConflict(error: unknown): boolean {
+  return (
+    error instanceof OpenGeniApiError &&
+    error.status === 409 &&
+    error.details?.code === REVISION_CONFLICT
+  );
+}
+
 /** The run's own words, plus where it posts its update when it does. */
-export function agentSetupRunInstructions(base: string, updates: string | null): string {
+export function agentSetupRunInstructions(base: string, updates: AgentSetupUpdates | null): string {
   const text = base.trim() || "Do your job, and report what you found.";
   return updates
-    ? `${text}\n\nWhen you're done, post a short update to ${updates} in Slack.`
+    ? `${text}\n\nWhen you're done, post a short update to ${updates.channel} in Slack.`
     : text;
 }
 
@@ -74,54 +111,343 @@ export function agentSetupGuardrails(
   );
 }
 
-/** The agent this setup chat turned on: same template, by its person, since the chat started. */
-export function agentFromSetup(
-  agents: readonly Pick<AgentSummary, "id" | "templateKey" | "createdBySubjectId" | "createdAt">[],
-  input: {
-    templateKey: string;
-    subjectId: string | null | undefined;
-    since: string;
-  },
-): string | null {
-  const since = Date.parse(input.since);
-  const match = agents.find(
-    (agent) =>
-      agent.templateKey === input.templateKey &&
-      input.subjectId &&
-      agent.createdBySubjectId === input.subjectId &&
-      Date.parse(agent.createdAt) >= since,
-  );
-  return match?.id ?? null;
+/** A guardrail's own key, so a choice made on it stays on it when the list changes. */
+export function agentSetupGuardrailKey(guardrail: Pick<SetupGuardrail, "connector" | "tools">) {
+  return `${guardrail.connector.trim().toLowerCase()}:${[...guardrail.tools].sort().join(",")}`;
 }
 
-function whenDetail(choice: AgentSetupChoice): string {
+/** What a guardrail is set to in the choice: its own approval unless the review changed it. */
+export function agentSetupApproval(
+  choice: Pick<AgentSetupChoice, "approvals">,
+  guardrail: Pick<SetupGuardrail, "connector" | "tools" | "permission">,
+): AgentToolPermission {
+  const connector = guardrail.connector.trim().toLowerCase();
+  const tool = guardrail.tools[0];
+  return (
+    choice.approvals.find((rule) => rule.connector === connector && rule.tool === tool)
+      ?.permission ?? guardrail.permission
+  );
+}
+
+/** The choice with a guardrail set: a rule on each of its tools, none when it's back to its own. */
+export function agentSetupWithApproval(
+  choice: AgentSetupChoice,
+  guardrail: Pick<SetupGuardrail, "connector" | "tools" | "permission">,
+  permission: AgentToolPermission,
+): AgentSetupChoice {
+  const connector = guardrail.connector.trim().toLowerCase();
+  let approvals = choice.approvals;
+  for (const tool of guardrail.tools)
+    approvals = withAgentRule(
+      approvals,
+      connector,
+      tool,
+      permission === guardrail.permission ? null : permission,
+    );
+  return { ...choice, approvals };
+}
+
+/** The Connect card a chat shows for one tool, as if its agent had asked for it. */
+export function agentSetupConnectItem(input: {
+  tool: AgentSetupTool;
+  capabilityId: string;
+  kind: NonNullable<AuthNeededItem["capability"]>["kind"];
+  source: NonNullable<AuthNeededItem["capability"]>["source"];
+  rationale: string;
+  occurredAt: string;
+}): AuthNeededItem {
+  return {
+    kind: "auth-needed",
+    id: `agent-setup:${input.tool.key}`,
+    turnId: null,
+    serverId: null,
+    source: "capability",
+    providerDomain: input.tool.key,
+    connectionId: null,
+    reason: null,
+    scopes: [],
+    resource: null,
+    toolName: null,
+    authorizationUrl: null,
+    capability: {
+      id: input.capabilityId,
+      name: input.tool.name,
+      kind: input.kind,
+      source: input.source,
+      action: "connect",
+      rationale: input.rationale,
+      requiredVariables: [],
+    },
+    occurredAt: input.occurredAt,
+  };
+}
+
+/** The choice without the tools it goes on without; Slack updates stop when Slack is dropped. */
+export function agentSetupWithout(choice: AgentSetupChoice, dropped: readonly string[]) {
+  return {
+    ...choice,
+    tools: choice.tools.filter((key) => !dropped.includes(key)),
+    updates: dropped.includes(AGENT_SETUP_SLACK) ? null : choice.updates,
+    repositories: dropped.includes(AGENT_SETUP_GITHUB) ? [] : choice.repositories,
+  } satisfies AgentSetupChoice;
+}
+
+function runsDetail(choice: AgentSetupChoice): string {
   if (choice.when.kind === "manual") return "Ask in its chat, or mention it in any chat.";
   return choice.updates
-    ? `Each run reports in its chat and posts to ${choice.updates} in Slack.`
+    ? `Each run reports in its chat and posts to ${choice.updates.channel} in Slack.`
     : "Each run reports in its chat.";
 }
+
+function whenDetail(choice: AgentSetupChoice, events: readonly AgentSetupEvent[]): string {
+  const reports = runsDetail(choice);
+  if (choice.when.kind === "event") {
+    const key = choice.when.key;
+    const event = events.find((entry) => entry.key === key);
+    return event?.suggestion
+      ? `${reports} You confirm the event's details when you turn it on.`
+      : `${reports} You pick its source, event and filters when you turn it on.`;
+  }
+  return reports;
+}
+
+type SetupSession = Pick<
+  Session,
+  "id" | "workspaceId" | "status" | "metadata" | "createdBy" | "createdAt"
+>;
 
 export default function AgentSetupReview({
   session,
   events,
   onSend,
 }: {
-  session: Pick<Session, "id" | "workspaceId" | "status" | "metadata" | "createdBy" | "createdAt">;
+  session: SetupSession;
   events: readonly Pick<SessionEvent, "type">[];
   /** Sends a message in this chat; resolves an error to show, or null. */
   onSend: (text: string) => Promise<string | null>;
 }) {
+  const { accessContext } = useAppContext();
   const record = agentSetupOf(session);
-  const templateKey = record && "templateKey" in record ? record.templateKey : null;
-  if (!record || !templateKey) return null;
+  const subjectId = accessContext?.subjectId ?? null;
+  // Only the person who started the setup finishes it.
+  if (!record || subjectId === null || session.createdBy.subjectId !== subjectId) return null;
+  return <AgentSetupChatParts session={session} events={events} onSend={onSend} record={record} />;
+}
+
+function AgentSetupChatParts({
+  session,
+  events,
+  onSend,
+  record,
+}: {
+  session: SetupSession;
+  events: readonly Pick<SessionEvent, "type">[];
+  onSend: (text: string) => Promise<string | null>;
+  record: AgentSetupRecord;
+}) {
+  const context = useAppContext();
+  const { client } = context;
+  const workspaceId = session.workspaceId;
+  const templateKey = "templateKey" in record ? record.templateKey : null;
+  const offers = useReadyMadeOffers(workspaceId, templateKey !== null);
+  const template = templateKey
+    ? (offers.templates?.find((entry) => entry.key === templateKey) ?? null)
+    : null;
+  const tools = useAgentSetupTools(workspaceId, template);
+  const eventsEnabled = context.clientConfig?.eventTriggers?.enabled === true;
+  const agentEvents = useMemo(
+    () => (eventsEnabled ? agentSetupEvents(template) : []),
+    [eventsEnabled, template],
+  );
+  // The server keeps the choice with the chat. It is read again whenever the
+  // chat's setup changes (here, in another tab or on another device).
+  const setupKey = JSON.stringify(session.metadata?.[AGENT_SETUP_METADATA_KEY] ?? null);
+  const [setup, setSetup] = useState<AgentSetup | null | undefined>(undefined);
+  const keep = useCallback(
+    (next: AgentSetup) =>
+      setSetup((current) => (current && current.revision > next.revision ? current : next)),
+    [],
+  );
+  const refetch = useCallback(
+    () => client.getAgentSetup(workspaceId, session.id).then((response) => keep(response.setup)),
+    [client, keep, session.id, workspaceId],
+  );
+  useEffect(() => {
+    let live = true;
+    client.getAgentSetup(workspaceId, session.id).then(
+      (response) => live && keep(response.setup),
+      () => live && setSetup((current) => current ?? null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, keep, session.id, setupKey, workspaceId]);
+  // A change made here shows at once, until the server's answer replaces it.
+  const [pending, setPending] = useState<AgentSetupChoice | null>(null);
+  const choice = pending ?? (setup ? parseAgentSetupChoice(setup.choice) : null) ?? record.choice;
+  const saveChoice = useCallback(
+    async (next: AgentSetupChoice) => {
+      if (!setup) throw new Error("This setup isn't ready yet. Try again in a moment.");
+      setPending(next);
+      try {
+        const response = await client.updateAgentSetup(workspaceId, session.id, {
+          expectedRevision: setup.revision,
+          choice: next,
+        });
+        keep(response.setup);
+      } catch (error) {
+        if (isRevisionConflict(error)) {
+          await refetch().catch(() => undefined);
+          throw new Error("It changed in another view. This shows the latest now.", {
+            cause: error,
+          });
+        }
+        throw error;
+      } finally {
+        setPending(null);
+      }
+    },
+    [client, keep, refetch, session.id, setup, workspaceId],
+  );
+
+  // Connecting the last missing tool in this view tells the chat to carry on,
+  // as a Connect card the chat asked for does. Going on without them doesn't.
+  const missing = tools ? agentSetupToConnect(choice, tools) : null;
+  const missingKey = missing?.map((tool) => tool.key).join(",") ?? null;
+  const waiting = useRef<Map<string, string>>(new Map());
+  const skipping = useRef(false);
+  useEffect(() => {
+    if (missing === null) return;
+    if (missing.length > 0) {
+      for (const tool of missing) waiting.current.set(tool.key, tool.name);
+      return;
+    }
+    const names = [...waiting.current.values()];
+    waiting.current = new Map();
+    if (names.length > 0 && !skipping.current) void onSend(`Connected ${namesList(names)}.`);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- react when what's missing changes
+  }, [missingKey]);
+
+  if (setup === undefined || !tools || !missing || (templateKey && !template)) return null;
+  if (missing.length > 0) {
+    return (
+      <AgentSetupConnect
+        session={session}
+        missing={missing}
+        agentName={template?.name ?? "the agent"}
+        onSkip={async (dropped) => {
+          const error = await onSend(
+            `Continue without ${namesList(dropped.map((tool) => tool.name))}.`,
+          );
+          if (error) {
+            toast.error("Couldn't continue", { description: error });
+            return;
+          }
+          skipping.current = true;
+          await saveChoice(
+            agentSetupWithout(
+              choice,
+              dropped.map((tool) => tool.key),
+            ),
+          )
+            .catch((failure) =>
+              toast.error("Couldn't save the change", { description: userErrorText(failure) }),
+            )
+            .finally(() => {
+              skipping.current = false;
+            });
+        }}
+      />
+    );
+  }
+  // A described agent is confirmed in the chat itself (the agents Skill).
+  if (!template) return null;
   return (
     <AgentSetupReviewBody
       session={session}
       events={events}
       onSend={onSend}
-      templateKey={templateKey}
-      started={record.choice}
+      template={template}
+      tools={tools}
+      agentEvents={agentEvents}
+      choice={choice}
+      setup={setup}
+      onSetup={keep}
+      saveChoice={saveChoice}
     />
+  );
+}
+
+/**
+ * A Connect card for each tool it uses that isn't connected. When the last
+ * one connects here, the chat carries on; Continue without goes on without
+ * the rest.
+ */
+function AgentSetupConnect({
+  session,
+  missing,
+  agentName,
+  onSkip,
+}: {
+  session: SetupSession;
+  missing: readonly AgentSetupTool[];
+  agentName: string;
+  onSkip: (dropped: AgentSetupTool[]) => Promise<void>;
+}) {
+  const context = useAppContext();
+  const [busy, setBusy] = useState(false);
+  const catalog = context.workspaceCapabilityCatalog;
+  const cards = missing.flatMap((tool) => {
+    if (!tool.capabilityId) return [];
+    const item = catalog.find((entry) => entry.id === tool.capabilityId);
+    return [
+      agentSetupConnectItem({
+        tool,
+        capabilityId: tool.capabilityId,
+        kind: item?.kind ?? "api",
+        source: item?.source ?? "built_in",
+        rationale: tool.why ?? `${agentName} uses ${tool.name}.`,
+        occurredAt: session.createdAt,
+      }),
+    ];
+  });
+  const unavailable = missing.filter((tool) => !tool.capabilityId);
+  return (
+    <section
+      aria-label="Connect what it uses"
+      data-agent-setup-connect={missing.length}
+      className="mb-1 flex flex-col gap-2"
+    >
+      {cards.map((item) => (
+        <SessionCapabilityCard
+          key={item.id}
+          item={item}
+          workspaceId={session.workspaceId}
+          sessionId={session.id}
+        />
+      ))}
+      {unavailable.length > 0 ? (
+        <p className="m-0 text-xs leading-[18px] text-fg-muted">
+          {namesList(unavailable.map((tool) => tool.name))} can't be connected here.
+        </p>
+      ) : null}
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="pointer-coarse:h-11"
+          data-agent-setup-skip=""
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void onSkip([...missing]).finally(() => setBusy(false));
+          }}
+        >
+          Continue without {namesList(missing.map((tool) => tool.name))}
+        </Button>
+      </div>
+    </section>
   );
 }
 
@@ -129,79 +455,61 @@ function AgentSetupReviewBody({
   session,
   events,
   onSend,
-  templateKey,
-  started,
+  template,
+  tools,
+  agentEvents,
+  choice,
+  setup,
+  onSetup,
+  saveChoice,
 }: {
-  session: Pick<Session, "id" | "workspaceId" | "status" | "createdBy" | "createdAt">;
+  session: SetupSession;
   events: readonly Pick<SessionEvent, "type">[];
   onSend: (text: string) => Promise<string | null>;
-  templateKey: string;
-  started: AgentSetupChoice;
+  template: AgentTemplate;
+  tools: readonly AgentSetupTool[];
+  agentEvents: readonly AgentSetupEvent[];
+  choice: AgentSetupChoice;
+  /** The server's setup for this chat; null when it couldn't be read. */
+  setup: AgentSetup | null;
+  onSetup: (next: AgentSetup) => void;
+  saveChoice: (next: AgentSetupChoice) => Promise<void>;
 }) {
   const context = useAppContext();
   const { client, accessContext } = context;
   const navigate = useNavigate();
   const workspaceId = session.workspaceId;
-  const subjectId = accessContext?.subjectId ?? null;
-  const mine = subjectId !== null && session.createdBy.subjectId === subjectId;
-  const offers = useReadyMadeOffers(workspaceId, mine);
-  const template = offers.templates?.find((entry) => entry.key === templateKey) ?? null;
-  const tools = useAgentSetupTools(workspaceId, mine ? template : null);
-  const [choice, setChoice] = useState<AgentSetupChoice>(() =>
-    readAgentSetupChoice(session.id, started),
-  );
   const [editing, setEditing] = useState(false);
   const [sending, setSending] = useState(false);
-  const [permissions, setPermissions] = useState<Record<string, Permission>>({});
   const [busy, setBusy] = useState(false);
-  // The agent this chat turned on; undefined until it is read.
-  const [agentId, setAgentId] = useState<string | null | undefined>(undefined);
+  // What else it looks at, as typed; saved when the field is left.
+  const [scopeDraft, setScopeDraft] = useState(choice.scope ?? "");
+  useEffect(() => setScopeDraft(choice.scope ?? ""), [choice.scope]);
   // What turning it on did, in this view; null when it was found already added.
   const [outcome, setOutcome] = useState<"on" | "no_trigger" | null>(null);
   const [pendingTrigger, setPendingTrigger] = useState<{
     agent: Agent;
-    suggestion: AgentTemplateTrigger;
+    suggestion: AgentTemplateTrigger | null;
   } | null>(null);
   // The dialog also closes after it saves; that close isn't a cancel.
   const triggerSaved = useRef(false);
   const canAdd = hasWorkspacePermission(accessContext, workspaceId, "sessions:create");
-
-  const findAgent = useCallback(async () => {
-    const agents = await client.listAgents(workspaceId);
-    return agentFromSetup(agents, {
-      templateKey,
-      subjectId,
-      since: session.createdAt,
-    });
-  }, [client, session.createdAt, subjectId, templateKey, workspaceId]);
-  useEffect(() => {
-    if (!mine) return;
-    let live = true;
-    findAgent().then(
-      (id) => live && setAgentId(id),
-      () => live && setAgentId(null),
-    );
-    return () => {
-      live = false;
-    };
-  }, [findAgent, mine]);
-
   const timeZone = viewerTimeZone();
-  const agentEvents = useMemo(() => agentSetupEvents(template), [template]);
   const defaultCadence = useMemo(
     () => agentSetupDefaultCadence(template, timeZone),
     [template, timeZone],
   );
-  const finishedTurn = events.some((event) => event.type === "turn.completed");
-  if (!mine || !template || !tools || agentId === undefined) return null;
   const name = template.name;
+
+  const finishedTurn = events.some((event) => event.type === "turn.completed");
+  const agentId = setup?.agentAdded ? setup.agentId : null;
   const openAgent = (id: string) =>
     void navigate({
       to: "/workspaces/$workspaceId/agents/$agentId",
       params: { workspaceId, agentId: id },
     });
 
-  if (agentId) {
+  if (agentId && !pendingTrigger) {
     const title =
       outcome === "on"
         ? choice.when.kind === "manual"
@@ -210,7 +518,7 @@ function AgentSetupReviewBody({
         : `${name} is added.`;
     const detail =
       outcome === "on"
-        ? `${agentSetupWhenSentence(choice.when, agentEvents)}. ${whenDetail(choice)}`
+        ? `${agentSetupWhenSentence(choice.when, agentEvents)}. ${runsDetail(choice)}`
         : outcome === "no_trigger"
           ? "Its trigger isn't on yet. Add it on its page."
           : "Its page shows when it runs and what it can use.";
@@ -264,142 +572,148 @@ function AgentSetupReviewBody({
           onContinue={(next) => {
             if (sending) return;
             setSending(true);
-            void onSend(`Changed: ${agentSetupChoiceMessage(next, agentEvents, tools)}`).then(
-              (error) => {
-                setSending(false);
-                if (error) {
-                  toast.error("Couldn't send the change", { description: error });
-                  return;
-                }
-                writeAgentSetupChoice(session.id, next);
-                setChoice(next);
-                setEditing(false);
-              },
-            );
+            void changeChoice(next).finally(() => setSending(false));
           }}
         />
       </div>
     );
   }
 
+  const kept = agentSetupKeptConnections(choice);
+  const unused = agentSetupUnusedConnections(context.workspaceCapabilityCatalog, kept);
   const guardrails = agentSetupGuardrails(template, choice);
+  const repositories = agentSetupRepositories(choice);
   const toolOf = (key: string): AgentSetupTool =>
     tools.find((tool) => tool.key === key) ?? {
       key,
-      name: key,
+      name: key === AGENT_SETUP_SLACK ? "Slack" : key,
       logo: null,
       why: null,
       connected: false,
     };
   const WhenIcon = WHEN_ICON[choice.when.kind];
 
-  const addTrigger = async (agent: Agent) => {
-    const when = choice.when;
-    if (when.kind === "manual") return true;
-    if (when.kind === "schedule") {
-      const suggestion = agentSetupScheduleSuggestion(template);
-      await client.createScheduledTask(
-        workspaceId,
-        agentTriggerCreateRequest(t, {
-          agent,
-          suggestion: { name: agentSetupWhenSentence(when, agentEvents) },
-          draft: {
-            ...newAutomationDraft({ cadence: when.cadence }),
-            instructions: agentSetupRunInstructions(suggestion?.instructions ?? "", choice.updates),
-          },
-          sources: [],
-          now: new Date(),
-        }),
-      );
-      return true;
+  async function changeChoice(next: AgentSetupChoice) {
+    try {
+      await saveChoice(next);
+    } catch (failure) {
+      toast.error("Couldn't save the change", { description: userErrorText(failure) });
+      return;
     }
-    const event = agentEvents.find((entry: AgentSetupEvent) => entry.key === when.key);
-    if (!event) return true;
-    const suggestion: AgentTemplateTrigger = {
-      ...event.suggestion,
-      instructions: agentSetupRunInstructions(event.suggestion.instructions, choice.updates),
-    };
-    const added = await addAgentSuggestedTrigger(t, {
-      client,
-      workspaceId,
-      agent,
-      suggestion,
-      githubConnected: githubConnectedOf(context.githubStatus?.status),
-      timeZone,
-      now: new Date(),
-    });
-    if (added.kind === "needs_setup") {
-      // A source it needs (a webhook, GitHub) is set up in the trigger dialog.
-      triggerSaved.current = false;
-      setPendingTrigger({ agent, suggestion });
-      return false;
-    }
-    return true;
-  };
+    setEditing(false);
+    const error = await onSend(`Changed: ${agentSetupChoiceMessage(next, agentEvents, tools)}`);
+    if (error) toast.error("Saved, but couldn't tell the chat", { description: error });
+  }
 
-  const finish = async (id: string, result: "on" | "no_trigger") => {
+  const save = (next: AgentSetupChoice, what: string) =>
+    void saveChoice(next).catch((failure) =>
+      toast.error(`Couldn't save ${what}`, { description: userErrorText(failure) }),
+    );
+  const saveRepositories = (next: AgentRepository[]) =>
+    save({ ...choice, repositories: next }, "the repositories");
+
+  const finish = async (result: "on" | "no_trigger") => {
     setOutcome(result);
-    setAgentId(id);
     await invalidateSharedQueries(client, [AGENT_SETUP_QUERY]);
   };
 
   const turnOn = async () => {
-    if (busy) return;
+    if (busy || !setup) return;
     setBusy(true);
-    let agent: Agent | null = null;
     try {
-      // A second click, or another tab, finds the agent it already added.
-      const existing = await findAgent();
-      agent = existing
-        ? await client.getAgent(workspaceId, existing)
-        : await client.createAgentFromTemplate(workspaceId, template.key, {
-            // Shared agents added in the app stay editable by everyone (docs/agents.md).
-            editAccess: "everyone",
-          });
-      const changed = guardrails.filter(
-        (guardrail, index) =>
-          permissions[`${index}`] !== undefined && permissions[`${index}`] !== guardrail.permission,
-      );
-      if (changed.length > 0) {
-        let rules = agent.toolPermissions;
-        guardrails.forEach((guardrail, index) => {
-          const permission = permissions[`${index}`];
-          if (permission === undefined) return;
-          for (const tool of guardrail.tools)
-            rules = withAgentRule(rules, guardrail.connector, tool, permission);
-        });
-        agent = await client.updateAgent(workspaceId, agent.id, {
-          expectedVersion: agent.version,
-          toolPermissions: rules,
-        });
-      }
-      const added = agent;
-      let triggerOn: boolean;
+      const when = choice.when;
+      // The server adds the agent once for this chat, with exactly the
+      // choice it keeps, and its schedule (the Slack update line is the
+      // server's to add). A second click, tab or device gets the same agent
+      // back and adds nothing again.
+      const trigger =
+        when.kind === "schedule"
+          ? agentTriggerCreateRequest(t, {
+              agent: { id: setup.agentId, name, visibility: "workspace" },
+              suggestion: { name: agentSetupWhenSentence(when, agentEvents) },
+              draft: {
+                ...newAutomationDraft({ cadence: when.cadence }),
+                instructions: agentSetupRunInstructions(
+                  agentSetupScheduleSuggestion(template)?.instructions ?? "",
+                  null,
+                ),
+              },
+              sources: [],
+              now: new Date(),
+            })
+          : null;
+      let activated;
       try {
-        triggerOn = await addTrigger(added);
+        activated = await client.activateAgentSetup(workspaceId, session.id, {
+          expectedRevision: setup.revision,
+          trigger,
+        });
       } catch (error) {
+        if (isRevisionConflict(error)) {
+          // Changed in another view: show that before turning anything on.
+          const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
+          if (latest) onSetup(latest.setup);
+          toast.error(`${name} changed in another view`, {
+            description: "Check the review, then turn it on.",
+          });
+          return;
+        }
+        throw error;
+      }
+      const agent = activated.agent;
+      if (activated.triggerError) {
         // The agent is added; only its trigger failed, which its page can add later.
         toast.error(`Added ${name}, but couldn't turn on its trigger`, {
-          description: agentTriggerSaveError(
-            error,
-            added.visibility === "private" ? "private" : "workspace",
-          ),
+          description: activated.triggerError,
         });
-        await finish(added.id, "no_trigger");
+        onSetup(activated.setup);
+        await finish("no_trigger");
         return;
       }
-      if (triggerOn) await finish(added.id, "on");
+      if (when.kind === "event") {
+        // An event is confirmed in the trigger dialog: its source, event
+        // type, filters and webhook, from the chosen suggestion if any.
+        // Turned on before (another tab): only when it has no trigger yet.
+        if (!activated.agentCreated) {
+          const existing = await client.listScheduledTasks(workspaceId, {
+            agentId: agent.id,
+            limit: 200,
+          });
+          if (agentTriggers(existing, agent.id).length > 0) {
+            onSetup(activated.setup);
+            await finish("on");
+            return;
+          }
+        }
+        const event = agentEvents.find((entry) => entry.key === when.key);
+        triggerSaved.current = false;
+        setPendingTrigger({
+          agent,
+          suggestion: event?.suggestion
+            ? {
+                ...event.suggestion,
+                instructions: agentSetupRunInstructions(
+                  event.suggestion.instructions,
+                  choice.updates,
+                ),
+              }
+            : null,
+        });
+        onSetup(activated.setup);
+        return;
+      }
+      onSetup(activated.setup);
+      await finish("on");
     } catch (error) {
-      toast.error(`Couldn't turn on ${name}`, {
-        description: agent
-          ? agentTriggerSaveError(error, agent.visibility === "private" ? "private" : "workspace")
-          : userErrorText(error),
-      });
+      toast.error(`Couldn't turn on ${name}`, { description: userErrorText(error) });
     } finally {
       setBusy(false);
     }
   };
 
+  const usesGitHub = choice.tools.includes(AGENT_SETUP_GITHUB);
+  const looksBeyondGitHub = choice.tools.some((key) => key !== AGENT_SETUP_GITHUB);
+  const slack = toolOf(AGENT_SETUP_SLACK);
   return (
     <>
       <section
@@ -433,13 +747,15 @@ function AgentSetupReviewBody({
               <p className="m-0 text-sm text-fg" data-review-when="">
                 {agentSetupWhenSentence(choice.when, agentEvents)}
               </p>
-              <p className="m-0 text-xs leading-[18px] text-fg-muted">{whenDetail(choice)}</p>
+              <p className="m-0 text-xs leading-[18px] text-fg-muted">
+                {whenDetail(choice, agentEvents)}
+              </p>
             </div>
           </div>
         </div>
         <div className="border-t border-border px-4 pt-3 pb-2">
           <h3 className="m-0 text-xs font-medium text-fg-muted">What it uses</h3>
-          {choice.tools.length === 0 ? (
+          {choice.tools.length === 0 && !choice.updates ? (
             <p className="m-0 py-2 text-xs leading-[18px] text-fg-muted" data-review-no-tools="">
               No tools: it works from what you share in its chat.
             </p>
@@ -448,52 +764,83 @@ function AgentSetupReviewBody({
               {choice.tools.map((key) => {
                 const tool = toolOf(key);
                 return (
-                  <li
-                    key={key}
-                    className="flex min-w-0 items-center gap-3 py-1.5"
-                    data-review-tool={key}
-                  >
-                    <LogoTile size="sm" src={tool.logo ?? undefined} name={tool.name} />
-                    <p className="m-0 min-w-0 flex-1 truncate text-sm text-fg">{tool.name}</p>
-                    {tool.connected ? (
-                      <StatusBadge variant="dot" tone="success">
-                        Connected
-                      </StatusBadge>
-                    ) : (
-                      <StatusBadge variant="dot" tone="neutral">
-                        Not connected
-                      </StatusBadge>
-                    )}
-                  </li>
+                  <ReviewToolRow key={key} tool={tool} label={tool.name} data-review-tool={key} />
                 );
               })}
+              {choice.updates ? (
+                <ReviewToolRow
+                  tool={{ ...slack, name: "Slack" }}
+                  label={`Updates to ${choice.updates.channel}`}
+                  data-review-updates=""
+                />
+              ) : null}
             </ul>
           )}
+          {unused.length > 0 ? (
+            <p className="m-0 pb-1 text-xs leading-[18px] text-fg-muted" data-review-unused="">
+              It can't use your other connections here.
+            </p>
+          ) : null}
         </div>
+        {looksBeyondGitHub ? (
+          <div className="border-t border-border px-4 pt-3 pb-3" data-review-scope="">
+            <label
+              htmlFor={`agent-setup-scope-${session.id}`}
+              className="m-0 block text-xs font-medium text-fg-muted"
+            >
+              What else it looks at
+            </label>
+            <Input
+              id={`agent-setup-scope-${session.id}`}
+              className="mt-2"
+              value={scopeDraft}
+              placeholder="Projects, services or channels"
+              maxLength={500}
+              onChange={(event) => setScopeDraft(event.target.value)}
+              onBlur={() => {
+                const next = scopeDraft.trim() || null;
+                if (next !== choice.scope) save({ ...choice, scope: next }, "what it looks at");
+              }}
+            />
+          </div>
+        ) : null}
+        {usesGitHub ? (
+          <div className="border-t border-border px-4 pt-3 pb-3" data-review-repositories="">
+            <h3 className="m-0 text-xs font-medium text-fg-muted">Repositories it looks at</h3>
+            <div className="mt-2">
+              {toolOf(AGENT_SETUP_GITHUB).connected ? (
+                <AgentRepositoryPicker value={repositories} onChange={saveRepositories} />
+              ) : (
+                <p className="m-0 text-xs leading-[18px] text-fg-muted">
+                  Connect GitHub to pick them.
+                </p>
+              )}
+            </div>
+          </div>
+        ) : null}
         {guardrails.length > 0 ? (
           <div className="border-t border-border px-4 pt-3 pb-2">
             <h3 className="m-0 text-xs font-medium text-fg-muted">Approvals</h3>
             <ul className="m-0 list-none p-0 pt-1">
-              {guardrails.map((guardrail, index) => {
+              {guardrails.map((guardrail) => {
+                const key = agentSetupGuardrailKey(guardrail);
                 const tool = toolOf(guardrail.connector.trim().toLowerCase());
                 return (
                   <li
-                    key={`${guardrail.connector}:${guardrail.text}`}
+                    key={key}
                     className="flex min-w-0 items-center gap-3 py-1.5"
-                    data-review-rule={index}
+                    data-review-rule={key}
                   >
                     <LogoTile size="sm" src={tool.logo ?? undefined} name={tool.name} />
                     <p className="m-0 min-w-0 flex-1 text-sm leading-5 text-fg">{guardrail.text}</p>
                     <PermissionSelect
                       label={guardrail.text}
-                      value={permissions[`${index}`] ?? guardrail.permission}
-                      resetLabel="Connection's approvals"
-                      onChange={(next) =>
-                        setPermissions((current) => ({
-                          ...current,
-                          [`${index}`]: next ?? guardrail.permission,
-                        }))
-                      }
+                      value={agentSetupApproval(choice, guardrail)}
+                      allowReset={false}
+                      onChange={(next) => {
+                        if (next)
+                          save(agentSetupWithApproval(choice, guardrail, next), "the approval");
+                      }}
                     />
                   </li>
                 );
@@ -508,7 +855,7 @@ function AgentSetupReviewBody({
               size="sm"
               className="pointer-coarse:h-11"
               data-turn-on=""
-              disabled={busy}
+              disabled={busy || !setup}
               onClick={() => void turnOn()}
             >
               {busy ? "Turning on…" : "Turn on"}
@@ -524,20 +871,36 @@ function AgentSetupReviewBody({
         <AgentTriggerDialog
           agent={pendingTrigger.agent}
           workspaceId={workspaceId}
-          suggestion={pendingTrigger.suggestion}
+          suggestion={pendingTrigger.suggestion ?? undefined}
+          repositories={repositories.map((repository) => repository.fullName)}
           open
           onOpenChange={(open) => {
             if (open || triggerSaved.current) return;
             // The agent is added either way; its trigger can be added on its page.
-            const added = pendingTrigger.agent.id;
             setPendingTrigger(null);
-            void finish(added, "no_trigger");
+            void finish("no_trigger");
           }}
-          onCreated={() => {
+          onCreated={(task) => {
             triggerSaved.current = true;
-            const added = pendingTrigger.agent.id;
+            const withUpdates = !pendingTrigger.suggestion && choice.updates;
             setPendingTrigger(null);
-            void finish(added, "on");
+            void (async () => {
+              // Another event has no suggestion to carry the Slack update: add it to its words.
+              if (withUpdates)
+                await client
+                  .updateScheduledTask(workspaceId, task.id, {
+                    prompt: agentSetupRunInstructions(
+                      task.agentConfig.prompt ?? "",
+                      choice.updates,
+                    ),
+                  })
+                  .catch(() =>
+                    toast.error("Couldn't add the Slack update to its trigger", {
+                      description: "Add it to the trigger's note on its page.",
+                    }),
+                  );
+              await finish("on");
+            })();
           }}
           onOpenFullForm={(start) =>
             void navigate({
@@ -561,5 +924,31 @@ function AgentSetupReviewBody({
         />
       ) : null}
     </>
+  );
+}
+
+function ReviewToolRow({
+  tool,
+  label,
+  ...data
+}: {
+  tool: AgentSetupTool;
+  label: string;
+  [key: `data-${string}`]: string;
+}) {
+  return (
+    <li className="flex min-w-0 items-center gap-3 py-1.5" {...data}>
+      <LogoTile size="sm" src={tool.logo ?? undefined} name={tool.name} />
+      <p className="m-0 min-w-0 flex-1 truncate text-sm text-fg">{label}</p>
+      {tool.connected ? (
+        <StatusBadge variant="dot" tone="success">
+          Connected
+        </StatusBadge>
+      ) : (
+        <StatusBadge variant="dot" tone="neutral">
+          Not connected
+        </StatusBadge>
+      )}
+    </li>
   );
 }
