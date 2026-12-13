@@ -148,7 +148,7 @@ describe("workspace Azure identity", () => {
   });
 
   test("delivers a federated token file and the variables Azure tools read", async () => {
-    await upsertWorkspaceCloudIdentity(client.db, {
+    const identity = await upsertWorkspaceCloudIdentity(client.db, {
       ...workspaceA,
       cloud: "azure",
       settings: { tenantId: TENANT, clientId: "app-a", subscriptionId: "sub-a" },
@@ -169,8 +169,8 @@ describe("workspace Azure identity", () => {
       AZURE_SUBSCRIPTION_ID: "sub-a",
     });
     expect(result.fileEnvironment).toEqual({
-      AZURE_FEDERATED_TOKEN_FILE: "azure/federated-token.jwt",
-      ARM_OIDC_TOKEN_FILE_PATH: "azure/federated-token.jwt",
+      AZURE_FEDERATED_TOKEN_FILE: `azure/${identity.id}/federated-token.jwt`,
+      ARM_OIDC_TOKEN_FILE_PATH: `azure/${identity.id}/federated-token.jwt`,
     });
     const token = claims(result.files![0]!.content);
     expect(token).toMatchObject({

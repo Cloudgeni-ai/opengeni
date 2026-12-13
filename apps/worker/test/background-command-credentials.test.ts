@@ -696,6 +696,68 @@ linuxDescribe("background command credentials end to end — real local box", ()
     }
   });
 
+  test("a later turn with another identity never hands an older command its files; the same identity keeps them fresh", async () => {
+    const box = await makeBox();
+    const identity = target();
+    const { sessionId, executionGeneration } = identity;
+    const root = runCredentialRoot(sessionId);
+    const scratch = `/tmp/opengeni-background-switch-${sessionId}`;
+    const scope = { accountId: identity.accountId, workspaceId: identity.workspaceId, sessionId };
+    const request = { ...scope } as RunCredentialsRequest;
+    const azureOf = (identityId: string, token: string) => {
+      const path = `azure/${identityId}/federated-token.jwt`;
+      return normalizeRunCredentialsResolution(
+        {
+          ...azureResolution(request, token),
+          files: [{ path, content: token, mode: "0400", renewable: true }],
+          fileEnvironment: { AZURE_FEDERATED_TOKEN_FILE: path },
+        },
+        scope,
+      );
+    };
+    const turn = (attemptId: string, material: NormalizedRunCredentialMaterial) =>
+      materializeRunCredentials(box as never, material, {
+        sessionId,
+        attemptId,
+        executionGeneration,
+        pruneOtherAttempts: true,
+      });
+    await turn(crypto.randomUUID(), azureOf("identity-a", "a-token"));
+    const wrapped = withRunCredentialsSession(box, sessionId);
+    await wrapped.exec({
+      cmd: [
+        `mkdir -p ${scratch}`,
+        `setsid sh -c 'while :; do cat "$AZURE_FEDERATED_TOKEN_FILE" > ${scratch}/seen.next 2>/dev/null || printf missing > ${scratch}/seen.next; mv -f ${scratch}/seen.next ${scratch}/seen; sleep 0.1; done' >/dev/null 2>&1 < /dev/null &`,
+        `echo $! > ${scratch}/pid`,
+      ].join("\n"),
+    });
+    const seen = async (expected: string) => {
+      const deadline = Date.now() + 10_000;
+      let last = "";
+      while (Date.now() < deadline) {
+        last = (await box.exec({ cmd: `cat ${scratch}/seen 2>/dev/null || :` })).stdout;
+        if (last === expected) return last;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return last;
+    };
+    try {
+      expect(await seen("a-token")).toBe("a-token");
+      // The next turn with the same identity keeps the older command's file fresh.
+      await turn(crypto.randomUUID(), azureOf("identity-a", "a-renewed"));
+      expect(await seen("a-renewed")).toBe("a-renewed");
+      // A turn with another identity withdraws it from the older command,
+      // never handing it the other identity's file.
+      await turn(crypto.randomUUID(), azureOf("identity-b", "b-token"));
+      expect(await seen("missing")).toBe("missing");
+      const files = await box.exec({ cmd: `find ${root} -type f -path '*/files/*' | sort` });
+      expect(files.stdout).toContain("azure/identity-b/federated-token.jwt");
+      expect(files.stdout).not.toContain("identity-a");
+    } finally {
+      await box.exec({ cmd: `kill $(cat ${scratch}/pid) 2>/dev/null; rm -rf ${scratch} ${root}` });
+    }
+  });
+
   test("without a running background command the turn removes its credentials, as before", async () => {
     const box = await makeBox();
     const identity = target();

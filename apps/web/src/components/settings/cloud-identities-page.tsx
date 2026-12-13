@@ -577,13 +577,24 @@ function CloudIdentityPage({
       </DetailPage>
     );
   }
+  const adding = identity === NEW_CLOUD_IDENTITY;
+  const initialEntry = entryFor(state.value, cloud, identity);
+  // A link to an identity someone removed opens nothing to edit or add.
+  if (identity && !adding && !initialEntry) {
+    return (
+      <DetailPage back={back} className={FLUSH_DETAIL_PAGE_CLASS}>
+        <Notice tone="info" title="This identity was removed" />
+      </DetailPage>
+    );
+  }
   return (
     <CloudIdentityForm
       // Kept across its own save, so the verify result stays on screen.
       key={`${cloud}:${identity ?? ""}`}
       api={api}
       cloud={cloud}
-      initialEntry={entryFor(state.value, cloud, identity)}
+      adding={adding}
+      initialEntry={initialEntry}
       identities={state.value}
       back={back}
       onSaved={onSaved}
@@ -594,6 +605,7 @@ function CloudIdentityPage({
 function CloudIdentityForm({
   api,
   cloud,
+  adding,
   initialEntry,
   identities,
   back,
@@ -601,6 +613,8 @@ function CloudIdentityForm({
 }: {
   api: CloudApi;
   cloud: WorkspaceCloud;
+  /** Opened with Add another: saving adds an identity. */
+  adding: boolean;
   initialEntry: Entry | null;
   identities: Identities;
   back: { label: string; onClick: () => void };
@@ -683,7 +697,7 @@ function CloudIdentityForm({
           saved,
           { values, name, makeDefault },
           perIdentity,
-          !saved && others.length > 0,
+          adding && !saved,
         );
         if (!saved && next.identityId) setOwnId(next.identityId);
         showSaved(next.identities, next.identityId ?? saved?.id ?? null);

@@ -695,6 +695,28 @@ describe("Settings > Cloud identities", () => {
     expect(page.textContent).toContain("meanwhile");
   });
 
+  test("a link to a removed identity opens nothing to save", async () => {
+    const azure = (current as { azure: Record<string, unknown> }).azure;
+    current = {
+      ...identities(),
+      identities: [
+        { ...azure, cloud: "azure", id: crypto.randomUUID(), name: "Azure", default: true },
+      ],
+    } as typeof current;
+    const page = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        identity={crypto.randomUUID()}
+        onOpen={() => undefined}
+      />,
+    );
+    expect(page.textContent).toContain("This identity was removed");
+    expect(page.querySelector('button[type="submit"]')).toBeNull();
+    expect(page.querySelectorAll("input")).toHaveLength(0);
+  });
+
   test("someone who isn't a workspace admin is told who can", async () => {
     denied = true;
     const view = await render(

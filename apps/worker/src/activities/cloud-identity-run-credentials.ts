@@ -25,13 +25,12 @@ import {
   type CloudIdentityResolverOptions,
 } from "./cloud-identity-resolver";
 
-const AZURE_TOKEN_FILE = "azure/federated-token.jwt";
 const GCP_ATTEMPT_TIMEOUT_MS = 30_000;
-// GCP's files name the identity (its provider and service account), so each
-// identity has its own: a later turn with another identity never replaces the
-// files a command started earlier still reads. Azure's token file holds the
-// same workspace token for every identity; a process's identity comes from
-// the environment it started with.
+// Each identity has its own files. A later turn with another identity never
+// writes the files a command started earlier reads, and stops renewing them
+// (a session holds one identity per cloud at a time), so pausing, removing or
+// replacing an identity always withdraws it from every command.
+const azureTokenFile = (identityId: string) => `azure/${identityId}/federated-token.jwt`;
 const gcpTokenFile = (identityId: string) => `gcp/${identityId}/subject-token.jwt`;
 const gcpCredentialsFile = (identityId: string) => `gcp/${identityId}/credentials.json`;
 const READ_TIMEOUT_MS = 10_000;
@@ -102,11 +101,16 @@ function azureAdapter(
           ...subscription,
         },
         files: [
-          { path: AZURE_TOKEN_FILE, content: assertion.token, mode: "0400", renewable: true },
+          {
+            path: azureTokenFile(row.id),
+            content: assertion.token,
+            mode: "0400",
+            renewable: true,
+          },
         ],
         fileEnvironment: {
-          AZURE_FEDERATED_TOKEN_FILE: AZURE_TOKEN_FILE,
-          ARM_OIDC_TOKEN_FILE_PATH: AZURE_TOKEN_FILE,
+          AZURE_FEDERATED_TOKEN_FILE: azureTokenFile(row.id),
+          ARM_OIDC_TOKEN_FILE_PATH: azureTokenFile(row.id),
         },
         expiresAt: assertion.expiresAt,
       };
