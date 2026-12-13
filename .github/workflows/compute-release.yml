@@ -128,7 +128,7 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
             org.opencontainers.image.description=Opengeni compute control service
           cache-from: type=gha,scope=compute-control
-          cache-to: type=gha,mode=min,scope=compute-control,ignore-error=true
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=compute-control,ignore-error=true' || '' }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
@@ -190,7 +190,7 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
             org.opencontainers.image.description=Opengeni compute GitHub Actions runner
           cache-from: type=gha,scope=compute-github-runner
-          cache-to: type=gha,mode=min,scope=compute-github-runner,ignore-error=true
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=compute-github-runner,ignore-error=true' || '' }}
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.RUNNER_IMAGE }}

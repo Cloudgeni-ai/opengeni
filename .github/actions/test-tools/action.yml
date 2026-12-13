@@ -12,7 +12,8 @@ runs:
   using: composite
   steps:
     - name: Restore pinned test tools
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/opengeni-test-tools
         key: opengeni-test-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/helm/opengeni/test/test-tools.json') }}-${{ inputs.tools }}
@@ -24,3 +25,11 @@ runs:
         set -euo pipefail
         read -r -a tools <<< "$TOOLS"
         bun scripts/ci/prepare-test-tools.ts --root "$HOME/.cache/opengeni-test-tools" "${tools[@]}"
+    # Merge batcher candidates and hotfix builds don't save: only that
+    # short-lived ref could read the entry, and they restore main's.
+    - name: Save pinned test tools
+      if: ${{ steps.restore.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/batch/') && !startsWith(github.ref, 'refs/heads/hotfix-build/') }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/opengeni-test-tools
+        key: ${{ steps.restore.outputs.cache-primary-key }}

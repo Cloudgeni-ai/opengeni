@@ -2,6 +2,8 @@ import { dbSearchPath, getSettings } from "@opengeni/config";
 import {
   authorizeHistoricalSandboxCheckpointRecovery,
   createDb,
+  decidePortableWorkspaceRecovery,
+  previewPortableWorkspaceRecovery,
   readSandboxLeaseReaperHoldTarget,
   readSandboxWorkspaceRecoveryAsOperator,
   recoverSandboxWorkspaceAsOperator,
@@ -35,9 +37,16 @@ const workspaceScopeSchema = z.object({
 
 export async function main(): Promise<void> {
   const [mode, path] = process.argv.slice(2);
-  if ((mode !== "preview" && mode !== "authorize" && mode !== "apply") || !path) {
+  if (
+    (mode !== "preview" &&
+      mode !== "authorize" &&
+      mode !== "apply" &&
+      mode !== "preview-copy" &&
+      mode !== "decide-copy") ||
+    !path
+  ) {
     throw new Error(
-      "Usage: bun scripts/operator/sandbox-recovery.ts preview|apply|authorize <private-input.json>",
+      "Usage: bun scripts/operator/sandbox-recovery.ts preview|apply|authorize|preview-copy|decide-copy <private-input.json>",
     );
   }
   const raw: unknown = await Bun.file(path).json();
@@ -50,6 +59,20 @@ export async function main(): Promise<void> {
     max: 1,
   });
   try {
+    if (mode === "preview-copy" || mode === "decide-copy") {
+      try {
+        const result =
+          mode === "preview-copy"
+            ? await previewPortableWorkspaceRecovery(client.db, raw)
+            : await decidePortableWorkspaceRecovery(client.db, raw);
+        console.log(JSON.stringify(result));
+      } catch {
+        throw new Error(
+          "Portable recovery refused or outcome unknown. Preview the private scope and check the audit before retrying.",
+        );
+      }
+      return;
+    }
     if (workspaceScope.success) {
       if (mode === "preview") {
         console.log(

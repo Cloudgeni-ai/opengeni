@@ -104,6 +104,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: compute
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo fmt --check
         run: cargo fmt --all --check
       - name: cargo clippy (pedantic, warnings are errors)
@@ -147,6 +148,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: compute
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: An XFS directory for the checkpoint tests
         run: |
           sudo apt-get install -y -qq xfsprogs >/dev/null
@@ -286,6 +288,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: compute
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Room on the runner
         working-directory: .
         run: |

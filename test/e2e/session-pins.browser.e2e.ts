@@ -23,6 +23,7 @@ import { freePort } from "@opengeni/testing/compose";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { runCommand, startProcess, waitFor, type StartedProcess } from "@opengeni/testing/process";
 import { testSettings } from "@opengeni/testing/settings";
+import { findUndersizedTouchTargets } from "../../scripts/workbench-live-acceptance";
 import {
   chromium,
   type Browser,
@@ -3937,6 +3938,192 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     await context.close();
   }, 90_000);
 
+  test("a phone chat header passes the workbench touch-target probe with the panel open or closed", async () => {
+    const context = await configuredContext(browser, {
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      extraHTTPHeaders: ownerHeaders,
+    });
+    const page = await context.newPage();
+    await page.goto(webBaseUrl);
+    const workspaceId = await workspaceFromPage(page, null);
+    const agent = await page.evaluate(
+      async ({ apiUrl, ws }) => {
+        const response = await fetch(`${apiUrl}/v1/workspaces/${ws}/agents`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "Probe agent" }),
+        });
+        if (!response.ok) throw new Error(`agent create failed: ${response.status}`);
+        return (await response.json()) as { id?: string; agent?: { id: string } };
+      },
+      { apiUrl: apiBaseUrl, ws: workspaceId },
+    );
+    const target = await createSessionThroughApi(
+      page,
+      apiBaseUrl,
+      workspaceId,
+      "Phone header probe",
+      { agentId: agent.id ?? agent.agent!.id },
+    );
+    // An automation posting into the chat puts its chip beside the title too.
+    await page.evaluate(
+      async ({ apiUrl, ws, sessionId }) => {
+        const response = await fetch(`${apiUrl}/v1/workspaces/${ws}/scheduled-tasks`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            name: "Probe automation",
+            schedule: { type: "interval", everySeconds: 3600 },
+            runMode: "existing_session",
+            targetSessionId: sessionId,
+            agentConfig: { prompt: "Check in" },
+          }),
+        });
+        if (!response.ok) {
+          throw new Error(`schedule create failed: ${response.status} ${await response.text()}`);
+        }
+      },
+      { apiUrl: apiBaseUrl, ws: workspaceId, sessionId: target.id },
+    );
+    await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/sessions/${target.id}`);
+    // Found by its structure: covered, its controls leave the accessibility tree.
+    const header = page.locator("header[data-titlebar]:has([data-session-title-row])");
+    const covered = () => header.evaluate((element) => element.closest("[inert]") !== null);
+    // The production workbench acceptance's own probe (its phone is 390 wide).
+    const expectWholeTouchTargets = async () =>
+      await waitFor(
+        async () => {
+          const undersized = await page.evaluate(findUndersizedTouchTargets);
+          if (undersized.length > 0) {
+            throw new Error(`undersized touch targets: ${JSON.stringify(undersized)}`);
+          }
+          return true;
+        },
+        { timeoutMs: 5_000 },
+      );
+    // A phone keeps who can see it and the agent beside the title; a touch
+    // tablet has room for the automation too. Both get the panel as an
+    // overlay over the whole chat.
+    for (const viewport of [
+      { width: 390, height: 844 },
+      { width: 768, height: 1024 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await header.locator("[data-session-visibility]").waitFor();
+      await header.getByRole("link", { name: "Open Probe agent" }).waitFor();
+      if (viewport.width >= 768) await header.locator("[data-automation-wait]").waitFor();
+      await expectWholeTouchTargets();
+      expect(await covered()).toBe(false);
+
+      // Nothing under the open panel takes a tap or focus, header included.
+      await header.getByRole("button", { name: "Open workspace" }).click();
+      const surface = page.locator("[data-workspace-surface]");
+      await surface.waitFor();
+      await expectWholeTouchTargets();
+      expect(await covered()).toBe(true);
+
+      // Closing it gives the header back, focus on the button that opened it.
+      await surface.locator("[data-dock-close]").click();
+      await surface.waitFor({ state: "hidden" });
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute("aria-label") === "Open workspace",
+      );
+      expect(await covered()).toBe(false);
+      await expectWholeTouchTargets();
+    }
+    expect(browserPageErrors.get(context)).toEqual([]);
+    await context.close();
+  }, 90_000);
+
+  test("a subscription agent chat keeps every header control tappable at 320px", async () => {
+    const context = await configuredContext(browser, {
+      viewport: { width: 320, height: 740 },
+      hasTouch: true,
+      isMobile: true,
+      extraHTTPHeaders: ownerHeaders,
+    });
+    // An account list that can't be read still offers the account picker,
+    // so the top right holds a real 44px control, as it does for a person
+    // with subscription accounts.
+    await context.route(/\/codex-accounts(\?.*)?$/, (route) =>
+      route.fulfill({ status: 503, json: { message: "unavailable" } }),
+    );
+    const page = await context.newPage();
+    await page.goto(webBaseUrl);
+    const workspaceId = await workspaceFromPage(page, null);
+    const agent = await page.evaluate(
+      async ({ apiUrl, ws }) => {
+        const response = await fetch(`${apiUrl}/v1/workspaces/${ws}/agents`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "Release manager" }),
+        });
+        if (!response.ok) throw new Error(`agent create failed: ${response.status}`);
+        return (await response.json()) as { id?: string; agent?: { id: string } };
+      },
+      { apiUrl: apiBaseUrl, ws: workspaceId },
+    );
+    const agentId = agent.id ?? agent.agent!.id;
+    const target = await createSessionThroughApi(
+      page,
+      apiBaseUrl,
+      workspaceId,
+      `Subscription agent chat ${"long title ".repeat(8)}`.slice(0, 120),
+      { agentId },
+    );
+    // The harness catalog lists no subscription models: move the chat to a
+    // ChatGPT subscription model in place.
+    await shared.admin`update sessions set model = 'codex/gpt-5.6-sol' where id = ${target.id}`;
+    await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/sessions/${target.id}`);
+    const header = page.locator("header", {
+      has: page.getByRole("button", { name: "More session actions" }),
+    });
+    const account = header.locator("[data-session-header-account] button");
+    await account.waitFor();
+    const expectWholeTargets = async (agentControl: ReturnType<Page["getByRole"]>) => {
+      for (const width of [320, 375]) {
+        await page.setViewportSize({ width, height: 740 });
+        await expectNoPageOverflow(page);
+        for (const control of [
+          header.locator("[data-session-visibility]"),
+          agentControl,
+          account,
+          header.getByRole("button", { name: /^(Open|Hide) workspace$/ }),
+          header.getByRole("button", { name: "More session actions" }),
+        ]) {
+          // Its whole 44px target is its own: nothing beside it covers any side.
+          const box = await control.boundingBox();
+          expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+          await expectTouchTarget(control as ReturnType<Page["getByRole"]>);
+          const own = await control.evaluate((element) => {
+            const rect = element.getBoundingClientRect();
+            const y = rect.top + rect.height / 2;
+            return [rect.left + 2, rect.left + rect.width / 2, rect.right - 2].every((x) => {
+              const hit = document.elementFromPoint(x, y);
+              return hit !== null && element.contains(hit);
+            });
+          });
+          expect(own).toBe(true);
+        }
+      }
+    };
+    await expectWholeTargets(header.getByRole("link", { name: "Open Release manager" }));
+    // An agent that can't be read keeps its place, and its target, too.
+    await context.route(new RegExp(`/agents/${agentId}(\\?.*)?$`), (route) =>
+      route.fulfill({ status: 404, json: { message: "not found" } }),
+    );
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.reload();
+    await account.waitFor();
+    const unavailable = header.locator("[data-session-agent-unavailable]");
+    await unavailable.waitFor();
+    await expectWholeTargets(unavailable as unknown as ReturnType<Page["getByRole"]>);
+    expect(browserPageErrors.get(context)).toEqual([]);
+    await context.close();
+  }, 90_000);
+
   test("keeps token-carried listing alive when removal wins, with personal state cleaned", async () => {
     const context = await configuredContext(browser, {
       viewport: { width: 1280, height: 800 },
@@ -4619,6 +4806,7 @@ async function createSessionThroughApi(
   initialMessage: string,
   options: {
     channelId?: string;
+    agentId?: string;
     goal?: {
       text: string;
       successCriteria?: string;

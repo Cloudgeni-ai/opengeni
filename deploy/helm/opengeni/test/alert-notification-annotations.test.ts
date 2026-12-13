@@ -107,6 +107,25 @@ describe("alert notification annotations", () => {
     expect(alerts.has("OpenGeniSandboxDrainSnapshotFailing")).toBe(true);
   });
 
+  test("overdue recovery names the state without promising a save or unconditional replay", async () => {
+    const alerts = await canonicalAlerts();
+    const annotations = alerts.get("OpenGeniSessionRecoveryBacklogStale")!.annotations!;
+    for (const state of ["projection_stale", "quiescence_missing"]) {
+      const headline = expandAlertTemplate(annotations.headline!, {
+        value: 900,
+        labels: { state },
+      });
+      expect(headline).toContain(state);
+    }
+    expect(annotations.user_impact).not.toContain("work is saved");
+    expect(annotations.next_step).toContain("sandbox rotation");
+    expect(annotations.next_step).toContain("checkpoint");
+    expect(annotations.next_step).toContain("Temporal");
+    expect(annotations.next_step).toContain("writer settlement");
+    expect(annotations.next_step).not.toContain("can be replayed safely");
+    expect(annotations.runbook_url).toEndWith("#overdue-session-recovery");
+  });
+
   test("critical alerts link a runbook", async () => {
     for (const [name, rule] of await canonicalAlerts()) {
       if (rule.labels?.severity !== "critical") continue;

@@ -16,6 +16,14 @@ normal publication checks without changing the immutable revision or either
 recovery slot. This is never a fresh object for candidate cleanup. On a miss,
 stream and store a fresh archive. Both paths check the tree again after reading.
 
+An [operator-selected independent copy](run-lifecycle.md#operator-recovery-from-an-independent-portable-copy)
+also binds the first HEAD to the SHA-256 of the version token recorded during
+independent readback. The worker then uses the same pinned ranges, length,
+digest and final HEAD checks before provider creation. Its private download
+spool needs space for the full tar; the new box needs space for the extracted
+tree. A streaming destination is required. Keep this object independently:
+neither its selection nor verification puts it in a managed retention slot.
+
 The canonical codec is `packages/runtime/src/sandbox/host-archive-spool.ts`;
 bounded object transport is `packages/storage/src/workspace-archive-spool.ts`.
 Warm capture, lease drain, worker cold restore, and API rematerialization share

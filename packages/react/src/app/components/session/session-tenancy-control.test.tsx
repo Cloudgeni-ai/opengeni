@@ -256,7 +256,7 @@ describe("SessionTenancyControl", () => {
     container.remove();
   });
 
-  test("shows who can see it as a small quiet item that is still a 44px-tall touch target", async () => {
+  test("shows who can see it as a small quiet icon, named Workspace, that is still a 44px touch target", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -282,14 +282,18 @@ describe("SessionTenancyControl", () => {
     expect(trigger).not.toBeNull();
     const face = trigger!.querySelector<HTMLElement>("[data-session-visibility]");
     expect(face?.getAttribute("data-session-visibility")).toBe("workspace");
-    expect(face?.textContent).toBe("Workspace");
+    // Just the icon at every width; the button names it and its tooltip says it.
+    expect(face?.textContent).toBe("");
     expect(face?.querySelector("svg.lucide-users")).not.toBeNull();
+    expect(trigger!.getAttribute("aria-label")).toBe(
+      "Who can see it: Workspace. Manage session access",
+    );
+    expect(trigger!.getAttribute("title")).toBe("Workspace");
     // Small to the eye (no border or fill), 44px tall to a finger.
     expect(face!.className).toContain("h-6");
     expect(face!.className).not.toContain("border");
     expect(face!.className).toContain("pointer-coarse:after:-inset-y-2.5");
-    // A narrow title bar (a phone, a pane beside another) keeps just the icon.
-    expect(face!.querySelector("span")!.className).toContain("@max-[34rem]/titlebar:hidden!");
+    expect(face!.className).toContain("pointer-coarse:min-w-11");
 
     await act(async () => root.unmount());
     container.remove();

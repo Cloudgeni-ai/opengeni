@@ -1,5 +1,13 @@
 # @opengeni/sdk
 
+## 6.53.1
+
+### Patch Changes
+
+- 0ff0917: Send the full context for an outgoing voice call before prompting the voice to speak once. Ask it to introduce itself by name or role, explain the purpose and check conflicting verification details before asking the person to act.
+  - @opengeni/connect@6.53.1
+  - @opengeni/contracts@6.53.1
+
 ## 6.53.0
 
 ### Minor Changes

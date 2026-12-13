@@ -153,8 +153,8 @@ pub(crate) struct LocalDisk {
     /// `disk` until [`crate::Input::DiskGrowth`] measures it, and again
     /// from the end of each pause that trimmed it or fetch that replaced it.
     pub growth: u64,
-    /// Whether a wake from object storage may still be writing its local
-    /// copy: from that wake's start until [`crate::Input::Hydrating`]
+    /// Whether a wake from object storage may still be writing its memory
+    /// image: from that wake's start until [`crate::Input::Hydrating`]
     /// says it is whole, or nothing local is left.
     pub hydrating: bool,
     /// What it booked on local disk as of its last reconcile, so what it

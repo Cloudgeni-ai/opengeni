@@ -28,10 +28,11 @@ afterEach(async () => {
   container.remove();
 });
 
-test("the header mark says Only me and explains who can and can't see the chat", async () => {
+test("the header mark is a lock named Only me that explains who can and can't see the chat", async () => {
   await act(async () => root.render(<PrivateSessionIndicator />));
   const mark = container.querySelector("[aria-label]")!;
-  expect(mark.textContent).toBe("Only me");
+  // Just the icon; its name carries the words.
+  expect(mark.textContent).toBe("");
   expect(mark.getAttribute("aria-label")).toBe(`Only me. ${PRIVATE_SESSION_EXPLANATION}`);
   // ARIA prohibits aria-label on a role-less span; the mark needs a role to be named.
   expect(mark.getAttribute("role")).toBe("img");
@@ -41,7 +42,7 @@ test("the header mark says Only me and explains who can and can't see the chat",
   expect(PRIVATE_SESSION_EXPLANATION).toContain("usage amounts");
 });
 
-test("the face says who can see a chat in the words the rest of the app uses", async () => {
+test("the face is just an icon: a lock for Only me, people for Workspace", async () => {
   await act(async () =>
     root.render(
       <>
@@ -52,10 +53,11 @@ test("the face says who can see a chat in the words the rest of the app uses", a
   );
   const [onlyMe, workspace] = [...container.querySelectorAll("[data-session-visibility]")];
   expect(onlyMe!.getAttribute("data-session-visibility")).toBe("private");
-  expect(onlyMe!.textContent).toBe("Only me");
+  expect(onlyMe!.textContent).toBe("");
   expect(onlyMe!.querySelector("svg.lucide-lock")).not.toBeNull();
-  expect(workspace!.textContent).toBe("Workspace");
+  expect(workspace!.textContent).toBe("");
   expect(workspace!.querySelector("svg.lucide-users")).not.toBeNull();
+  // What names it, in the words the rest of the app uses.
   expect(sessionVisibilityLabel("private")).toBe("Only me");
   expect(sessionVisibilityLabel("workspace")).toBe("Workspace");
 });
