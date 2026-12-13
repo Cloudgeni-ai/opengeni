@@ -26,6 +26,32 @@ export { foldForSearch, LOOSE_MATCH_BELOW, rankLabel } from "./app/lib/actions/r
 export type SessionListRow = Session | SessionListEntry;
 
 /**
+ * The scheduled task a session is a run of, or null: by the server's rule,
+ * only a chat the scheduler started is a run. Anyone can write the metadata
+ * key, so it alone never groups a chat. List entries carry the automation id
+ * (from older servers and unfolded reads, the metadata value); a full Session
+ * must also name the automation in the scheduler's own creation context.
+ */
+export function scheduledTaskIdOf(session: SessionListRow): string | null {
+  const { createdBy, createdByContext } = session as Partial<
+    Pick<Session, "createdBy" | "createdByContext">
+  >;
+  if (createdBy?.kind !== "service" || createdBy.subjectId !== "scheduler") return null;
+  if ("scheduledTaskId" in session) return session.scheduledTaskId;
+  const value = (session.metadata as Record<string, unknown> | undefined)?.scheduledTaskId;
+  if (typeof value !== "string" || value.length === 0) return null;
+  const startedBy = (createdByContext as Record<string, unknown> | undefined)?.scheduledTaskId;
+  return startedBy === value ? value : null;
+}
+
+/** How many runs a row of a folded list read stands for, itself included. */
+export function scheduledRunsOf(
+  session: SessionListRow,
+): { count: number; truncated?: true | undefined } | null {
+  return "scheduledRuns" in session && session.scheduledRuns ? session.scheduledRuns : null;
+}
+
+/**
  * The title shown for a session: durable agent/user metadata once available,
  * otherwise a bounded opening-prompt preview while automatic naming is still
  * pending. Every list, header and row reads identically.

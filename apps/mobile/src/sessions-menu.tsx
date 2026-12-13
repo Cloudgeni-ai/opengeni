@@ -33,6 +33,7 @@ import { viewerPath } from "@/artifacts";
 import { chatParentTitle, rankChatSearch, workspacesToSearch } from "@/chat-search";
 import { useChatParentTitles } from "@/use-chat-parent-titles";
 import {
+  MENU_ROWS,
   PROJECT_PREVIEW,
   projectChannelOf,
   projectChatCounts,
@@ -219,11 +220,11 @@ export function SessionsMenu(props: SessionsMenuProps) {
     const shownIn = (key: string) => projectPagesRef.current.get(key)?.read ?? 0;
     const [page, read, windows] = await Promise.all([
       // Top-level conversations, as web's rail: sub-agents open from their
-      // parent. The page also carries every pin, wherever it is, and how
-      // many chats each project holds.
+      // parent, and an automation's runs are one row. The page also carries
+      // every pin, wherever it is, and how many rows each project holds.
       client
-        .listSessionPage(workspaceId, { limit: 100, parentSessionId: null, includeTotals: true })
-        .catch(() => client.listSessionPage(workspaceId, { limit: 100, parentSessionId: null })),
+        .listSessionPage(workspaceId, { ...MENU_ROWS, limit: 100, includeTotals: true })
+        .catch(() => client.listSessionPage(workspaceId, { ...MENU_ROWS, limit: 100 })),
       client.listChannels(workspaceId).catch(() => null),
       Promise.all(
         expanded.map((key) =>

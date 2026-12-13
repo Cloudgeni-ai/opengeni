@@ -8,9 +8,13 @@
  * refreshes: its rows are read again, not dropped.
  * A project whose newest chats aren't among the newest overall reads a few
  * of them first, so it never sits empty above its "Show more".
+ * As on the web rail, an automation's runs are one row (its newest run),
+ * and the server counts them as one.
  */
 import {
   groupSessionsByProject,
+  scheduledRunsOf,
+  scheduledTaskIdOf,
   type PinnedSessionLists,
   type SessionProjectSection,
 } from "@opengeni/react/session-list-model";
@@ -26,6 +30,14 @@ export const PROJECT_CHATS_STEP = 25;
 export const PROJECT_PREVIEW = 4;
 /** The largest page the server reads. */
 const MAX_PAGE = 500;
+
+/**
+ * The rows every read of the menu lists: top-level chats, sub-agents opening
+ * from their parent, with each automation's runs folded into one row.
+ */
+export const MENU_ROWS = { parentSessionId: null, scheduledRuns: "group" } as const;
+/** A project's own rows: the menu's, less pins, which have their own section. */
+const PROJECT_ROWS = { ...MENU_ROWS, includePinned: false } as const;
 
 /** Top-level chats in each project (`null` is Default), from the server's complete totals. */
 export type ProjectChatCounts = ReadonlyMap<string | null, number>;
@@ -154,8 +166,7 @@ export function projectChatsQuery(
 ): SessionListPageOptions {
   return {
     channelId,
-    parentSessionId: null,
-    includePinned: false,
+    ...PROJECT_ROWS,
     ...(cursor
       ? { cursor, limit: PROJECT_CHATS_STEP }
       : { limit: Math.min(MAX_PAGE, shown + PROJECT_CHATS_STEP) }),
@@ -180,8 +191,7 @@ export async function readProjectWindow(
   do {
     const page: ProjectRead = await list({
       channelId,
-      parentSessionId: null,
-      includePinned: false,
+      ...PROJECT_ROWS,
       limit: Math.min(MAX_PAGE, wanted - sessions.length),
       ...(cursor ? { cursor } : {}),
     });
@@ -393,5 +403,35 @@ export function withProjectChats(
     incoming.delete(row.id);
     return Date.parse(read.updatedAt) >= Date.parse(row.updatedAt) ? read : row;
   });
-  return { ...lists, sessions: [...sessions, ...incoming.values()] };
+  return { ...lists, sessions: oneRowPerAutomation([...sessions, ...incoming.values()]) };
+}
+
+/**
+ * An automation is one row in each project. Reads made a moment apart can
+ * each return a different newest run as its row (a run started in between);
+ * the newer one stays, where the older one was listed.
+ */
+function oneRowPerAutomation(rows: readonly Session[]): Session[] {
+  const keyOf = (row: Session) => {
+    const task = scheduledRunsOf(row) ? scheduledTaskIdOf(row) : null;
+    return task ? `${row.channelId ?? ""}:${task}` : null;
+  };
+  const newest = new Map<string, Session>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (!key) continue;
+    const kept = newest.get(key);
+    if (!kept || Date.parse(row.updatedAt) > Date.parse(kept.updatedAt)) newest.set(key, row);
+  }
+  const placed = new Set<string>();
+  const result: Session[] = [];
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (!key) result.push(row);
+    else if (!placed.has(key)) {
+      placed.add(key);
+      result.push(newest.get(key)!);
+    }
+  }
+  return result;
 }

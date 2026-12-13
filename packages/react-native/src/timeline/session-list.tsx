@@ -10,6 +10,7 @@ import {
   recentSessionModelPresentation,
   recentSessionStatus,
   relativeTimeLabel,
+  scheduledRunsOf,
   sessionDisplayTitle,
   sessionRepoLabel,
   type SessionStatusTone,
@@ -180,7 +181,15 @@ export function SessionRow({
   const status = attention ? { tone: attention.tone, pulse: false } : recent;
   const model = recentSessionModelPresentation(session.model, rows);
   const repo = sessionRepoLabel(session);
-  const meta = [model.label, repo].filter(Boolean).join(" · ");
+  // An automation's row (a folded list read) stands for its runs, this one included.
+  const runs = scheduledRunsOf(session);
+  const runsLabel =
+    runs && runs.count > 1
+      ? runs.truncated
+        ? t("native.timeline.sessionList.runsAtLeast", { count: runs.count })
+        : t("native.timeline.sessionList.runs", { count: runs.count })
+      : null;
+  const meta = [model.label, runsLabel, repo].filter(Boolean).join(" · ");
   const metaStyle = {
     ...fontStyle(theme, 400),
     fontSize: 11,
@@ -219,6 +228,7 @@ export function SessionRow({
       accessibilityRole="button"
       accessibilityLabel={[
         title,
+        runsLabel,
         parentLabel,
         pinned ? m.pinned : null,
         archived ? t("native.timeline.sessionList.archived") : null,

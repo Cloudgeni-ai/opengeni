@@ -165,16 +165,18 @@ test("a row just added never shows a count below the rows", () => {
   expect(sections[0]!.count).toBe(2);
 });
 
-test("a project's reads stay inside that project's top-level, unpinned chats", () => {
+test("a project's reads stay inside that project's top-level, unpinned chats, runs folded", () => {
   expect(projectChatsQuery("research", 1, undefined)).toEqual({
     channelId: "research",
     parentSessionId: null,
+    scheduledRuns: "group",
     includePinned: false,
     limit: 1 + PROJECT_CHATS_STEP,
   });
   expect(projectChatsQuery(null, 40, "next")).toEqual({
     channelId: null,
     parentSessionId: null,
+    scheduledRuns: "group",
     includePinned: false,
     cursor: "next",
     limit: PROJECT_CHATS_STEP,
@@ -205,6 +207,7 @@ test("a refresh rereads every chat a long project shows, past one 500-row page",
     expect(read).toMatchObject({
       channelId: "research",
       parentSessionId: null,
+      scheduledRuns: "group",
       includePinned: false,
     });
   // A short project ends with no cursor; nothing shown still reads one.
@@ -248,6 +251,43 @@ test("chats read from a project join the lists once, newest row kept, pins left 
     ["b", "b"],
   ]);
   expect(withProjectChats(lists, [])).toBe(lists);
+});
+
+test("an automation stays one row: the newer run read for it replaces the older", () => {
+  const run = (id: string, task: string, updatedAt: string, patch: Partial<Session> = {}) =>
+    row(id, {
+      channelId: "research",
+      updatedAt,
+      createdBy: { kind: "service", subjectId: "scheduler" },
+      createdByContext: { scheduledTaskId: task },
+      metadata: { scheduledTaskId: task },
+      scheduledRuns: { count: 3 },
+      ...patch,
+    } as Partial<Session>);
+  const lists = {
+    pinned: [],
+    sessions: [
+      run("old-run", "nightly", "2026-12-09T00:00:00.000Z"),
+      row("chat", { channelId: "research" }),
+      run("other-project", "nightly", "2026-12-08T00:00:00.000Z", { channelId: "ui" }),
+    ],
+  };
+  const next = withProjectChats(lists, [
+    // A run started between the reads is the automation's row now.
+    run("new-run", "nightly", "2026-12-10T00:00:00.000Z", { scheduledRuns: { count: 4 } }),
+    // Naming an automation in metadata alone doesn't make a chat its run.
+    row("forged", {
+      channelId: "research",
+      metadata: { scheduledTaskId: "nightly" },
+      scheduledRuns: { count: 2 },
+    } as Partial<Session>),
+  ]);
+  expect(next.sessions.map((session) => session.id)).toEqual([
+    "new-run",
+    "chat",
+    "other-project",
+    "forged",
+  ]);
 });
 
 test("a chat in an unknown project belongs to Default, as the sections group it", () => {
