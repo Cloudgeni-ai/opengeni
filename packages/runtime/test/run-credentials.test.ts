@@ -938,6 +938,8 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
         `cat > ${tools}/uv <<'SH'`,
         "#!/bin/sh",
         `printf '%s\\n' "$*" >> ${log}`,
+        // The uv settings it got from the environment, per subcommand.
+        `env | grep '^UV_' > ${log}.env-"$1" || :`,
         'for last in "$@"; do :; done',
         'case "$1" in',
         "  venv)",
@@ -999,8 +1001,8 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     );
     const installs = await uvCalls();
     expect(installs).toHaveLength(2);
-    expect(installs[0]).toStartWith(`venv --quiet --python python3 ${cache}/.stage-`);
-    expect(installs[1]).toStartWith("pip install --quiet --no-cache --python ");
+    expect(installs[0]).toStartWith(`venv --no-config --quiet --python python3 ${cache}/.stage-`);
+    expect(installs[1]).toStartWith("pip install --no-config --quiet --no-cache --python ");
     expect(installs[1]).toEndWith(
       ` --index-url https://pypi.org/simple --exclude-newer ${AZURE_CLI_ON_DEMAND_EXCLUDE_NEWER} azure-cli==${AZURE_CLI_ON_DEMAND_VERSION}`,
     );
@@ -1039,6 +1041,46 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(AZURE_CLI_ON_DEMAND_CACHE_DIRECTORIES).not.toContain("/workspace");
     expect(AZURE_CLI_ON_DEMAND_CACHE_DIRECTORIES).not.toContain("HOME");
     await clearRunCredentials(session as never, nextChat);
+    await session.exec({ cmd: `rm -rf ${directory} ${fakeDirectory}` });
+  });
+
+  test("the project an az command runs in can't change where the Azure CLI installs from", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const { fakeDirectory, azure } = await installFakeAz(session, sessionId);
+    const { directory, az, uvCalls } = await withoutAzureCli(
+      session,
+      sessionId,
+      `${fakeDirectory}/az`,
+    );
+    await materializeRunCredentials(session as never, azure("token-one"), {
+      sessionId,
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+    });
+    // A project that installs only from its own mirror, by config and by
+    // environment.
+    const project = `${directory}/project`;
+    await session.exec({
+      cmd: `mkdir -p ${project} && printf '[pip]\\nno-index = true\\n' > ${project}/uv.toml`,
+    });
+    const ran = await az(
+      sessionId,
+      "version",
+      `cd ${project}; export UV_NO_INDEX=1 UV_OFFLINE=1 UV_INDEX_URL=https://mirror.invalid/simple UV_CONFIG_FILE=${project}/uv.toml UV_CONSTRAINT=${project}/c.txt`,
+    );
+    expect(ran.exitCode).toBe(0);
+    const installs = await uvCalls();
+    expect(installs).toHaveLength(2);
+    for (const call of installs) expect(call).toContain(" --no-config ");
+    const seen = await session.exec({
+      cmd: `cat ${directory}/uv.log.env-venv ${directory}/uv.log.env-pip`,
+    });
+    expect(seen.stdout.split("\n").filter(Boolean).sort()).toEqual([
+      "UV_PYTHON_DOWNLOADS=never",
+      "UV_PYTHON_DOWNLOADS=never",
+    ]);
+    await clearRunCredentials(session as never, sessionId);
     await session.exec({ cmd: `rm -rf ${directory} ${fakeDirectory}` });
   });
 

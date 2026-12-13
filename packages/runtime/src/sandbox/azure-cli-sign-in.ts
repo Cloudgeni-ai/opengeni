@@ -55,6 +55,34 @@ export const AZURE_CLI_ON_DEMAND_EXCLUDE_NEWER = "2026-12-12T00:00:00Z";
 export const AZURE_CLI_ON_DEMAND_CACHE_DIRECTORIES =
   '/var/cache/opengeni/azure-cli "/var/tmp/opengeni-azure-cli-$(id -u)"';
 
+/**
+ * uv's settings from the environment that change where or what it resolves;
+ * the Azure CLI install drops them (`env -u ...`).
+ */
+const UV_AMBIENT_SETTINGS = [
+  "UV_CONFIG_FILE",
+  "UV_INDEX",
+  "UV_INDEX_URL",
+  "UV_DEFAULT_INDEX",
+  "UV_EXTRA_INDEX_URL",
+  "UV_FIND_LINKS",
+  "UV_NO_INDEX",
+  "UV_OFFLINE",
+  "UV_INDEX_STRATEGY",
+  "UV_KEYRING_PROVIDER",
+  "UV_CONSTRAINT",
+  "UV_OVERRIDE",
+  "UV_BUILD_CONSTRAINT",
+  "UV_EXCLUDE_NEWER",
+  "UV_PRERELEASE",
+  "UV_RESOLUTION",
+  "UV_NO_BINARY",
+  "UV_NO_BUILD",
+  "UV_REQUIRE_HASHES",
+  "UV_TORCH_BACKEND",
+];
+const UV_AMBIENT_SETTINGS_UNSET = UV_AMBIENT_SETTINGS.map((name) => `-u ${name}`).join(" ");
+
 export function azureCliConfigDirectory(root: string): string {
   return `${root}/azure-cli`;
 }
@@ -208,12 +236,14 @@ export function azureCliSignInWrapper(root: string): string {
     "  return 1",
     "}",
     "",
-    // From PyPI only (uv's extra indexes from the environment are dropped),
-    // into a virtual environment of the box's own Python.
+    // From PyPI only, into a virtual environment of the box's own Python:
+    // uv reads no project or user config, and the resolver settings from the
+    // environment are dropped, so the project the command runs in can't
+    // change where it installs from.
     "opengeni_az_venv() {",
     "  if command -v uv >/dev/null 2>&1; then",
-    '    opengeni_az_bounded env UV_PYTHON_DOWNLOADS=never uv venv --quiet --python python3 "$opengeni_az_stage/venv" &&',
-    `      opengeni_az_bounded env -u UV_INDEX -u UV_EXTRA_INDEX_URL -u UV_FIND_LINKS UV_PYTHON_DOWNLOADS=never uv pip install --quiet --no-cache --python "$opengeni_az_stage/venv/bin/python" --index-url https://pypi.org/simple --exclude-newer ${shellQuote(AZURE_CLI_ON_DEMAND_EXCLUDE_NEWER)} "azure-cli==$opengeni_az_version"`,
+    `    opengeni_az_bounded env ${UV_AMBIENT_SETTINGS_UNSET} UV_PYTHON_DOWNLOADS=never uv venv --no-config --quiet --python python3 "$opengeni_az_stage/venv" &&`,
+    `      opengeni_az_bounded env ${UV_AMBIENT_SETTINGS_UNSET} UV_PYTHON_DOWNLOADS=never uv pip install --no-config --quiet --no-cache --python "$opengeni_az_stage/venv/bin/python" --index-url https://pypi.org/simple --exclude-newer ${shellQuote(AZURE_CLI_ON_DEMAND_EXCLUDE_NEWER)} "azure-cli==$opengeni_az_version"`,
     "  else",
     '    opengeni_az_bounded python3 -m venv "$opengeni_az_stage/venv" &&',
     '      opengeni_az_bounded "$opengeni_az_stage/venv/bin/python" -m pip --isolated install --quiet --no-cache-dir --disable-pip-version-check --no-compile --index-url https://pypi.org/simple "azure-cli==$opengeni_az_version"',
