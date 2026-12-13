@@ -10387,6 +10387,11 @@
       height: calc(var(--spacing) * 11);
     }
   }
+:where(.og-root).max-sm\:h-auto,:where(.og-root) .max-sm\:h-auto {
+    @media (width < 40rem) {
+      height: auto;
+    }
+  }
 :where(.og-root).max-sm\:w-9,:where(.og-root) .max-sm\:w-9 {
     @media (width < 40rem) {
       width: calc(var(--spacing) * 9);

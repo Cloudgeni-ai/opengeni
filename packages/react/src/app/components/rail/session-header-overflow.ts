@@ -8,8 +8,15 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
  * no part needs its own breakpoint. A part that can shrink (flex-shrink above
  * 1, like the automation chip's words) gives way first, down to its minimum
  * width, before anything leaves.
+ *
+ * "back" is a child chat's back icon on phones. It is not ranked with the
+ * others: it leaves the row last, and only when the title would otherwise
+ * fall below TITLE_FLOOR_PX (a phone at 200% zoom, say). The header then
+ * shows the small breadcrumb line above the title instead. While the icon is
+ * in the row, the title's own minimum is at most that floor.
  */
 export const SESSION_HEADER_PARTS = [
+  "back",
   "panel",
   "status",
   "access",
@@ -30,6 +37,8 @@ const TITLE_HEADER_SHARE = 0.4;
 const TITLE_MAX_REM = 20;
 /** A part comes back only with this much to spare, so a part on the edge never flickers. */
 const RETURN_SLACK_PX = 8;
+/** The narrowest the title may get before the back icon leaves the row. */
+const TITLE_FLOOR_PX = 40;
 
 const NONE: ReadonlySet<SessionHeaderPart> = new Set();
 
@@ -110,7 +119,7 @@ export function useSessionHeaderOverflow({
     if (room < need) {
       for (let index = SESSION_HEADER_PARTS.length - 1; index >= 0 && room < need; index -= 1) {
         const part = SESSION_HEADER_PARTS[index]!;
-        if (!available.has(part) || next.has(part)) continue;
+        if (part === "back" || !available.has(part) || next.has(part)) continue;
         const width = partWidth(elements.current.get(part));
         // Hidden at this size anyway (desktop-only parts on a phone).
         if (width <= 0) continue;
@@ -120,11 +129,28 @@ export function useSessionHeaderOverflow({
       }
     } else if (grow) {
       for (const part of SESSION_HEADER_PARTS) {
-        if (!next.has(part)) continue;
+        if (part === "back" || !next.has(part)) continue;
         const width = widths.current.get(part);
         if (width === undefined || room - width < need + RETURN_SLACK_PX) continue;
         next.delete(part);
         room -= width;
+      }
+    }
+    if (available.has("back")) {
+      const floor = TITLE_FLOOR_PX;
+      if (!next.has("back") && room < floor) {
+        const width = partWidth(elements.current.get("back"));
+        if (width > 0) {
+          widths.current.set("back", width);
+          next.add("back");
+          room += width;
+        }
+      } else if (next.has("back") && grow) {
+        const width = widths.current.get("back");
+        if (width !== undefined && room - width >= floor + RETURN_SLACK_PX) {
+          next.delete("back");
+          room -= width;
+        }
       }
     }
     if (sameParts(next, current.current)) return;

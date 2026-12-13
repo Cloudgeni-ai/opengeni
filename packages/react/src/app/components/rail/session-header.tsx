@@ -72,7 +72,7 @@ import {
   SessionAdminAccessMenuItems,
   type SessionAdminAccessControl,
 } from "../session/session-admin-access";
-import { SessionAncestryBreadcrumb } from "../session/subagents";
+import { SessionAncestryBreadcrumb, SessionBackButton } from "../session/subagents";
 import { ShareChatDialog } from "../session/share-chat-dialog";
 import { useSessionUiFeature } from "../../lib/session-ui-features";
 import {
@@ -374,6 +374,9 @@ export function SessionHeader({
   const panelKeys = useActionShortcut("view.workspacePanel");
   const hasCrumb =
     Boolean(session.parentSessionId) || ancestors.length > 0 || Boolean(lineageError);
+  // On phones the breadcrumb line gives way to a back icon in the title row;
+  // only "ancestry unavailable", which has nowhere to go back to, keeps it.
+  const hasBack = hasCrumb && !(lineageError && !session.parentSessionId);
   // A chat with an agent names it beside the title; the agent's icon is on the chip.
   const agentRef = sessionAgentRef(session);
   const { info: agent, loading: agentLoading } = useSessionAgentState(
@@ -393,6 +396,8 @@ export function SessionHeader({
         return false;
       }
       switch (part) {
+        case "back":
+          return hasBack;
         case "panel":
           return Boolean(onToggleInspector);
         case "access":
@@ -424,6 +429,9 @@ export function SessionHeader({
         (!CALM_HEADER_PINNED_PARTS.has(part) && overflow.collapsed.has(part))
       : overflow.collapsed.has(part);
   const part = overflow.partRef;
+  // The back icon left the row (an extremely narrow phone header): the
+  // breadcrumb line above the title takes its place.
+  const backInLine = overflow.collapsed.has("back");
   // "Rename" from the ⌘K menu or the desktop menu bar edits this title.
   const startRenaming = rename.startEditing;
   useEffect(() => {
@@ -461,9 +469,12 @@ export function SessionHeader({
     >
       {leading}
       {/* Every chat's header is one row of the same height. A child chat's
-          way back is a small line above its title, never beside it. The title
-          keeps a readable width: when the row is too narrow, the least
-          important parts move into the "…" menu (SESSION_HEADER_PARTS). */}
+          way back is a small line above its title; on phones, where that
+          line is too small to tap, it is one back icon that opens the title
+          row. The title keeps a readable width: when the row is too narrow,
+          the least important parts move into the "…" menu, and the back icon
+          returns to the line only when even the title's minimum doesn't fit
+          (SESSION_HEADER_PARTS). */}
       <div className="flex min-w-0 flex-1 flex-col justify-center">
         <SessionAncestryBreadcrumb
           workspaceId={session.workspaceId}
@@ -471,12 +482,29 @@ export function SessionHeader({
           ancestors={ancestors}
           loading={lineageLoading}
           error={lineageError}
+          onPhones={backInLine}
         />
         <div
           ref={overflow.rowRef}
           data-session-title-row=""
-          className={cn("flex min-w-0 items-center gap-1", (hasCrumb || hasSubline) && "h-7")}
+          className={cn(
+            "flex min-w-0 items-center gap-1",
+            (hasCrumb || hasSubline) && "h-7",
+            // Phones show the back icon instead of the breadcrumb line.
+            hasBack && !backInLine && "max-sm:h-auto",
+          )}
         >
+          {hasBack && !backInLine ? (
+            <span ref={part("back")} className="flex shrink-0 sm:hidden">
+              <SessionBackButton
+                workspaceId={session.workspaceId}
+                parentSessionId={session.parentSessionId}
+                ancestors={ancestors}
+                loading={lineageLoading}
+                error={lineageError}
+              />
+            </span>
+          ) : null}
           <div
             ref={overflow.titleRef}
             className={cn(
@@ -488,10 +516,14 @@ export function SessionHeader({
               // top right, so on a phone its title may give way further:
               // every control keeps its whole touch target, whether the
               // agent's place shows the agent, its loading or "unavailable".
+              // A child chat's back icon on a phone takes 44px of the row, so
+              // its title may go down to the back icon's floor (40px).
               calm &&
                 ((agent || agentRef) && isSubscriptionRail
                   ? "min-w-4 shrink-[100] sm:min-w-20"
-                  : "min-w-16 shrink-[100] sm:min-w-20"),
+                  : hasBack && !backInLine
+                    ? "min-w-10 shrink-[100] sm:min-w-20"
+                    : "min-w-16 shrink-[100] sm:min-w-20"),
               rename.editing && "flex-1",
             )}
           >
