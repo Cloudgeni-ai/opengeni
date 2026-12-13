@@ -94,23 +94,34 @@ export function googleCloudCliWrapper(): string {
     "opengeni_gc_bounded() {",
     "  opengeni_gc_left || return 124",
     "  if command -v timeout >/dev/null 2>&1; then",
-    '    timeout "$opengeni_gc_left" "$@"',
+    '    timeout "$opengeni_gc_left" "$@" 9>&-',
     "    return",
     "  fi",
-    // Without timeout: a watcher ends the command at the deadline. The
-    // command writes to a file, so a caller reading its output does not wait
-    // on anything the command left running.
+    // Without timeout: a watcher ends the command at the deadline (TERM,
+    // then KILL), and is itself ended and reaped when the command finishes
+    // first. Neither holds the install lock (fd 9), and the command writes
+    // to a file, so a caller reading its output does not wait on anything
+    // the command left running.
     '  opengeni_gc_log="$(mktemp 2>/dev/null)" || opengeni_gc_log=/dev/null',
-    '  "$@" >"$opengeni_gc_log" 2>&1 &',
+    '  "$@" >"$opengeni_gc_log" 2>&1 9>&- &',
     "  opengeni_gc_pid=$!",
-    '  (sleep "$opengeni_gc_left"; kill "$opengeni_gc_pid") >/dev/null 2>&1 &',
+    "  (",
+    "    trap 'kill \"$opengeni_gc_timer\" 2>/dev/null; exit 0' TERM",
+    '    sleep "$opengeni_gc_left" & opengeni_gc_timer=$!',
+    '    wait "$opengeni_gc_timer" || exit 0',
+    '    kill "$opengeni_gc_pid"',
+    "    sleep 2 & opengeni_gc_timer=$!",
+    '    wait "$opengeni_gc_timer" || exit 0',
+    '    kill -9 "$opengeni_gc_pid"',
+    "  ) >/dev/null 2>&1 9>&- &",
     "  opengeni_gc_watch=$!",
     '  wait "$opengeni_gc_pid"',
     "  opengeni_gc_ran=$?",
     '  kill "$opengeni_gc_watch" 2>/dev/null || :',
+    '  wait "$opengeni_gc_watch" 2>/dev/null || :',
     '  [ "$opengeni_gc_log" = /dev/null ] || { cat "$opengeni_gc_log"; rm -f -- "$opengeni_gc_log"; }',
-    // A command that failed once the deadline passed was ended by it.
-    '  [ "$opengeni_gc_ran" -eq 0 ] || opengeni_gc_left || return 124',
+    // Past the deadline it timed out, as with timeout, whatever it returned.
+    "  opengeni_gc_left || return 124",
     '  return "$opengeni_gc_ran"',
     "}",
     "",

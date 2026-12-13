@@ -1185,6 +1185,38 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await session.exec({ cmd: `rm -rf ${directory} ${fakeDirectory}` });
   });
 
+  test("without timeout, a second first az command proceeds as soon as the install finishes", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const { fakeDirectory, azure } = await installFakeAz(session, sessionId);
+    const { directory, command, uvCalls } = await withoutAzureCli(
+      session,
+      sessionId,
+      `${fakeDirectory}/az`,
+    );
+    await session.exec({ cmd: `rm -f ${directory}/bin/timeout` });
+    await materializeRunCredentials(session as never, azure("token-one"), {
+      sessionId,
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+    });
+    const slow = "export FAKE_UV_SECONDS=1 OPENGENI_AZURE_CLI_INSTALL_SECONDS=30";
+    const started = Date.now();
+    const both = await withRunCredentialsSession(session, sessionId).exec({
+      cmd: [
+        `(${command("version", slow)}) >/dev/null 2>&1 & first=$!`,
+        `sleep 0.3; (${command("account show", slow)}) 2>/dev/null & second=$!`,
+        'wait "$first"; first=$?',
+        'wait "$second"; printf "|%s|%s" "$first" "$?"',
+      ].join("\n"),
+    });
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(both.stdout).toBe("signed-in:token-one|0|0");
+    expect((await uvCalls()).filter((line) => line.startsWith("pip "))).toHaveLength(1);
+    await clearRunCredentials(session as never, sessionId);
+    await session.exec({ cmd: `rm -rf ${directory} ${fakeDirectory}` });
+  });
+
   test("two first az commands at once install the Azure CLI once", async () => {
     const session = await makeBox();
     const sessionId = crypto.randomUUID();
@@ -1878,6 +1910,42 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       "gcloud: Opengeni could not install the Google Cloud CLI: it did not finish within 2 seconds.",
     );
     await session.exec({ cmd: `sleep 3; rm -rf ${directory}` });
+  });
+
+  test("without timeout, gcloud's install deadline ends a python3 that ignores TERM", async () => {
+    const session = await makeBox();
+    const directory = `/tmp/opengeni-gcloud-term-python-${crypto.randomUUID()}`;
+    const run = await withLocalGcloudArchive(
+      session,
+      directory,
+      `${directory}/python/python3`,
+      'trap "" TERM; sleep 8',
+    );
+    await session.exec({ cmd: `rm -f ${directory}/bin/timeout` });
+    const started = Date.now();
+    const result = await run("export OPENGENI_GOOGLE_CLOUD_CLI_INSTALL_SECONDS=2");
+    expect(Date.now() - started).toBeLessThan(6_000);
+    expect(result.exitCode).toBe(127);
+    expect(result.stderr).toContain(
+      "gcloud: Opengeni could not install the Google Cloud CLI: it did not finish within 2 seconds.",
+    );
+    await session.exec({ cmd: `sleep 5; rm -rf ${directory}` });
+  });
+
+  test("without timeout, a second first gcloud command proceeds as soon as the install finishes", async () => {
+    const session = await makeBox();
+    const directory = `/tmp/opengeni-gcloud-lock-${crypto.randomUUID()}`;
+    const python = `${directory}/python/python3`;
+    const run = await withLocalGcloudArchive(session, directory, python, "sleep 1");
+    await session.exec({ cmd: `rm -f ${directory}/bin/timeout` });
+    const budget = "export OPENGENI_GOOGLE_CLOUD_CLI_INSTALL_SECONDS=30";
+    const started = Date.now();
+    const [first, second] = await Promise.all([run(budget), run(`sleep 0.3; ${budget}`)]);
+    expect(Date.now() - started).toBeLessThan(12_000);
+    expect([first.exitCode, second.exitCode]).toEqual([0, 0]);
+    expect(first.stdout).toBe(`python:${python}`);
+    expect(second.stdout).toBe(`python:${python}`);
+    await session.exec({ cmd: `rm -rf ${directory}` });
   });
 });
 
