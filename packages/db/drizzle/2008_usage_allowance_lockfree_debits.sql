@@ -31,16 +31,22 @@
 --   watermark advances past every fold, policy edit, refund and maintenance.
 --   So a row the fold applies after an edit behaves as a debit settled after
 --   that edit, as it would have under the lock.
--- * Readers stay exact without the lock. usage and check
---   (usage_allowance_read) add the unfolded rows in the same snapshot: the
---   amount to used and to its member, and the included/grant split in closed
---   form (included = least(tail, included credits - (used - grants used)),
---   grants = least(the rest, grants valid now)), which is what folding the
---   rows would give when they all fall in the current period and no grant
---   with credit left expires between the oldest row and now. Otherwise the
---   read folds under the lock in a subtransaction, reads, and rolls the fold
---   back, so reads still write nothing. The pool (included credits + grants
---   used + grants remaining) is unchanged by unfolded rows.
+-- * Readers stay exact against committed debits without the lock. usage and
+--   check (usage_allowance_read) add the unfolded rows in the same snapshot:
+--   the amount to used and to its member, and the included/grant split in
+--   closed form (included = least(tail, included credits - (used - grants
+--   used)), grants = least(the rest, grants valid now)), which is what
+--   folding the rows would give when they all fall in the current period and
+--   no grant with credit left expires between the oldest row and now.
+--   Otherwise the read takes the lock, folds the queue for real and reads,
+--   and holds the lock until its transaction ends, as every read did before.
+--   (A fold the read rolled back would leave the queue to the background
+--   pass, whose try-lock concurrent reads keep failing, so the queue would
+--   grow and every read would refold it.) The pool (included credits +
+--   grants used + grants remaining) is unchanged by unfolded rows.
+--   A read no longer waits for a debit that is still committing, so
+--   admission can overshoot by the debits committing at that moment; before,
+--   it already could by debits in separate transactions admitted together.
 -- * Policy edits (set, clear, member, grant), video refunds and maintenance
 --   fold the workspace first, under the lock they already take, then run as
 --   before. A refund therefore always finds its debit's allocation.
@@ -48,9 +54,11 @@
 --   queued rows (try-lock, skipping a busy workspace), then maintains as
 --   before, so notifications follow the folded counters. The worker calls it
 --   every second (usage-allowance-fold); the API pump keeps calling it too.
---   Every workspace lock a pass takes is a try-lock, so overlapping passes
---   (worker and API replicas) never wait for or deadlock with each other; a
---   busy workspace stays due for the next pass. A pass folds at most 50,000
+--   Every workspace lock a pass takes is a try-lock, and it takes the
+--   workspace row with SKIP LOCKED before the key (1990), so overlapping
+--   passes (worker and API replicas) never wait for or deadlock with each
+--   other or with an edit or a workspace delete; a busy workspace stays due
+--   for the next pass. A pass folds at most 50,000
 --   rows, picks one oldest row per queued workspace (so a busy or failing
 --   workspace cannot hide the others) and counts folded workspaces as work.
 --   A failed background fold is kept on the workspace
@@ -72,6 +80,10 @@
 -- counted a debit with the old trigger still holds the old lock until it
 -- commits, and every fold takes that lock first, so its counters are never
 -- read half-written.
+-- While only the previous release runs (the rolling window, or after a
+-- rollback), nothing runs the worker's usage-allowance-fold job: the queue
+-- folds on the API pump's next pass, at most 60 s apart when idle, so
+-- allowance notifications can lag by up to that. Reads stay exact meanwhile.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
@@ -99,7 +111,7 @@ CREATE TABLE opengeni_private.usage_allowance_pending (
 CREATE INDEX usage_allowance_pending_workspace_idx
   ON opengeni_private.usage_allowance_pending (workspace_id, id);
 COMMENT ON TABLE opengeni_private.usage_allowance_pending IS
-  'Allowance debits and unbilled usage not folded into the allowance counters yet (2005).';
+  'Allowance debits and unbilled usage not folded into the allowance counters yet (2008).';
 
 CREATE TABLE opengeni_private.usage_allowance_fold_state (
     workspace_id uuid PRIMARY KEY,
@@ -115,7 +127,7 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
-  'Per workspace: the allowance fold watermark (2005).';
+  'Per workspace: the allowance fold watermark (2008).';
 
 REVOKE ALL ON TABLE opengeni_private.usage_allowance_pending FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.usage_allowance_fold_state FROM PUBLIC;
@@ -232,7 +244,7 @@ $body$
 $create$, data_schema);
 
   -- Applies up to p_limit (null: all) queued rows of one workspace, in id
-  -- order, exactly as the triggers applied each before 2005. The caller holds
+  -- order, exactly as the triggers applied each before 2008. The caller holds
   -- the workspace's 'usage-allowance:' lock. Returns the rows taken.
   EXECUTE format($create$
 CREATE OR REPLACE FUNCTION fold_usage_allowance_pending(p_account uuid, p_workspace uuid, p_limit integer)
@@ -912,19 +924,18 @@ BEGIN
   ELSIF action IN ('usage','check') THEN
     result := usage_allowance_read(p_input,a,w,false);
     IF result IS NULL THEN
-      -- The queue reaches into another period or past a grant's expiry:
-      -- fold under the lock, read, and roll the fold back, so a read still
-      -- writes nothing. The lock goes with the subtransaction.
-      BEGIN
-        PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:' || w::text, 0));
-        FOR attempt IN 1..5 LOOP
-          PERFORM fold_usage_allowance_pending(a,w,NULL);
-          result := usage_allowance_read(p_input,a,w,attempt=5);
-          EXIT WHEN result IS NOT NULL;
-        END LOOP;
-        RAISE EXCEPTION 'allowance read fold undone' USING ERRCODE='OGAR1';
-      EXCEPTION WHEN SQLSTATE 'OGAR1' THEN NULL;
-      END;
+      -- The queue reaches into another period or past a grant's expiry: fold
+      -- it for real under the lock, then read. The lock is held until the
+      -- caller's transaction ends, as every read held it before 2008, after
+      -- the workspace row as above. Rolling the fold back would leave the
+      -- queue to the background pass, whose try-lock concurrent reads keep
+      -- failing, so it would never drain.
+      PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:' || w::text, 0));
+      FOR attempt IN 1..5 LOOP
+        PERFORM fold_usage_allowance_pending(a,w,NULL);
+        result := usage_allowance_read(p_input,a,w,attempt=5);
+        EXIT WHEN result IS NOT NULL;
+      END LOOP;
     END IF;
   ELSE
     RAISE EXCEPTION 'invalid allowance action' USING ERRCODE = '22023';
@@ -1100,9 +1111,10 @@ BEGIN
   -- lock this routine takes is a try-lock, so two passes never wait for each
   -- other: a workspace whose lock is busy (an edit, refund, read or another
   -- pass) is folded by that holder or the next pass, and a busy or failing
-  -- workspace never keeps the others from folding. Folded workspaces count
-  -- as work done, so a caller that backs off when idle (the API pump of
-  -- this or the previous release) keeps folding while a backlog lasts.
+  -- workspace never keeps the others from folding. Folded and busy
+  -- workspaces count as work done, so a caller that backs off when idle (the
+  -- API pump of this or the previous release) keeps folding while a backlog
+  -- lasts.
   IF EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending WHERE data_schema=v_data_schema) THEN
     -- One index probe per queued workspace (a skip scan), oldest row first.
     FOR target IN WITH RECURSIVE queued(workspace_id) AS (
@@ -1123,8 +1135,14 @@ BEGIN
       ORDER BY oldest.id LIMIT 1000
     LOOP
       EXIT WHEN folded>=fold_limit OR fold_budget<=0;
-      -- Also for a deleted workspace, whose queue the fold drops.
-      IF pg_try_advisory_xact_lock(hashtextextended('usage-allowance:'||target.workspace_id::text,0)) THEN
+      -- Never wait while holding earlier workspaces' keys (1990): take the
+      -- workspace row with SKIP LOCKED before the key, as maintenance below
+      -- and every edit do, so the fold's own row lock never waits. A
+      -- workspace whose row or key someone holds stays due for a later pass.
+      -- A deleted workspace has no row; the fold drops its queue.
+      IF (EXISTS (SELECT 1 FROM workspaces WHERE id=target.workspace_id FOR KEY SHARE SKIP LOCKED)
+          OR NOT EXISTS (SELECT 1 FROM workspaces WHERE id=target.workspace_id))
+        AND pg_try_advisory_xact_lock(hashtextextended('usage-allowance:'||target.workspace_id::text,0)) THEN
         PERFORM set_config('opengeni.account_id',target.account_id::text,true);
         PERFORM set_config('opengeni.workspace_id',target.workspace_id::text,true);
         BEGIN
@@ -1142,6 +1160,8 @@ BEGIN
             ON CONFLICT (workspace_id) DO UPDATE SET fold_error=excluded.fold_error,
               fold_failed_at=excluded.fold_failed_at;
         END;
+      ELSE
+        busy:=busy+1;
       END IF;
     END LOOP;
     PERFORM set_config('opengeni.account_id',coalesce(previous_account,''),true);
@@ -1154,7 +1174,7 @@ BEGIN
         ON changes.data_schema=projection.data_schema AND changes.account_id=projection.account_id
       WHERE projection.data_schema=v_data_schema AND projection.kind='allowance'
         AND projection.membership_ready AND changes.revision>projection.seen_membership_revision) THEN
-    RETURN folded;
+    RETURN folded+busy;
   END IF;
   INSERT INTO opengeni_private.usage_allowance_capabilities VALUES(pg_backend_pid(),pg_current_xact_id(),
     v_data_schema,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000')
