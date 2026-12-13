@@ -120,9 +120,15 @@ twice that, by time and never by count, and carries those ids across an
 in-place update. A late or duplicate start of a released operation is answered
 as released.
 
-The only timers that message an agent are the op stream's credit acks and
-silence probes, and they run only while a call is attached to a running
-command; they stop when the call returns or yields. Screen-control renewal
+The API renews a working or waiting session's browser hold through the same
+no-wake transport. A warm lease can belong to a sleeping sandbox. The hold
+uses the current agent connection only; if the agent or controller is absent,
+asleep or lacks native browser HTTP, the hold lapses normally. It never starts
+a controller or falls back to a command. An actual browser action can still
+wake the sandbox.
+
+The op stream's credit acks and silence probes run only while a call is
+attached to a running command; they stop when the call returns or yields. Screen-control renewal
 needs `credential_renew` (false for compute agents), the automatic updater
 skips sandbox enrollments, and machine routes list machines only.
 
