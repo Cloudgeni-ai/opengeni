@@ -1,5 +1,5 @@
 import type { ToolReviewChange } from "./tool-review-changes";
-import { diffLines, diffStats } from "./text-diff";
+import { diffLines } from "./text-diff";
 
 /**
  * What a Skill revision changes against another: its name and description
@@ -124,15 +124,41 @@ function lineEndingsOf(text: string): string | null {
   return kinds.length > 0 ? kinds.join(" and ") : null;
 }
 
-/** How many lines a diff adds and removes. */
-function changedLineCount(before: string, after: string): number {
-  const { added, removed } = diffStats(diffLines(before, after));
-  return added + removed;
+/** Each line's ending, in the order the line diff reads the lines ("" for the last one without). */
+function endingsByLine(text: string): string[] {
+  return (text.match(/[^\r\n]*(?:\r\n|\r|\n|$)/gu) ?? []).map((line) =>
+    line.endsWith("\r\n") ? "\r\n" : line.endsWith("\r") ? "\r" : line.endsWith("\n") ? "\n" : "",
+  );
 }
 
-/** Each line break spelled out on its line, so a diff that reads past line endings sees them. */
-function withVisibleBreaks(text: string): string {
-  return text.replace(/\r\n/gu, "\u0000CRLF\n").replace(/\r/gu, "\u0000CR\n");
+/**
+ * Whether a line keeps its text but not its ending, or a changed line's
+ * ending differs from the line it replaces: walks the line diff once,
+ * comparing endings on unchanged lines and on removed and added lines
+ * paired in order within each change.
+ */
+function endingMoved(old: string, next: string): boolean {
+  const was = endingsByLine(old);
+  const now = endingsByLine(next);
+  let at = 0;
+  let to = 0;
+  let removed: string[] = [];
+  let added: string[] = [];
+  const pairedDiffer = () => {
+    const differ = removed.some((ending, index) => index < added.length && ending !== added[index]);
+    removed = [];
+    added = [];
+    return differ;
+  };
+  for (const line of diffLines(old, next)) {
+    if (line.kind === "removed") removed.push(was[at++] ?? "");
+    else if (line.kind === "added") added.push(now[to++] ?? "");
+    else {
+      if (pairedDiffer()) return true;
+      if ((was[at++] ?? "") !== (now[to++] ?? "")) return true;
+    }
+  }
+  return pairedDiffer();
 }
 
 /** What a file's line endings become, when that's a change the line diff can't show. */
@@ -145,12 +171,8 @@ function lineEndingsChange(old: string, next: string): string | undefined {
     return undefined;
   }
   // The same kinds in both, moved between lines (a shebang turned to CRLF
-  // in a mixed file): the diff with each break spelled out changes more
-  // lines than the one that reads past them.
-  return changedLineCount(withVisibleBreaks(old), withVisibleBreaks(next)) >
-    changedLineCount(old, next)
-    ? now
-    : undefined;
+  // in a mixed file), which the line diff reads past.
+  return endingMoved(old, next) ? now : undefined;
 }
 
 /**

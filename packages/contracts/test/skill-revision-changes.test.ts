@@ -167,6 +167,12 @@ describe("skillReviewText", () => {
     );
     expect(edited).toHaveLength(1);
     expect(edited[0]!.lineEndings).toBeUndefined();
+    // An ending that flips on a line whose text changes too.
+    const flipped = skillRevisionChanges(
+      { ...live, files: files("a\r\nb\n") },
+      { ...live, files: files("a2\nb2\r\n") },
+    );
+    expect(flipped[0]!.lineEndings).toBe("CRLF and LF");
   });
 
   test("drops name and description, folded values included, and keeps other keys", () => {
