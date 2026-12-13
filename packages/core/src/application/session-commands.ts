@@ -590,7 +590,7 @@ export async function controlAgentSessionWorkstream(
   context: AgentSessionCommandContext,
   input: {
     targetSessionId: string;
-    action: "pause" | "resume";
+    action: "pause" | "resume" | "stop";
     idempotencyKey: string;
     reason?: string | null;
   },
@@ -601,37 +601,61 @@ export async function controlAgentSessionWorkstream(
     input.targetSessionId,
     "session.control",
   );
-  const result = await runSessionCommandPersistenceTransaction(
-    deps,
-    { workspaceId: context.workspaceId },
-    {
-      stage: "session_commands.agent_control",
-      eventTypes: [input.action === "pause" ? "session.control.paused" : "session.control.resumed"],
-      transaction: async (tx) =>
-        await mutateSessionControlInTransaction(tx, {
-          accountId: context.accountId,
-          workspaceId: context.workspaceId,
-          sessionId: input.targetSessionId,
-          actor: agentActor(context),
-          operationKey: input.idempotencyKey,
-          action: input.action,
-          reason: input.reason ?? null,
-          controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
-        }),
-    },
-  );
-  scheduleSessionCommandPostCommit(deps, "agent_control", [
-    ...(result.sessionControlEventId
-      ? [
+  const action = input.action;
+  const result =
+    action === "stop"
+      ? await runSessionCommandPersistenceTransaction(
+          deps,
+          { workspaceId: context.workspaceId },
           {
-            kind: "session_event_fanout" as const,
-            run: async () =>
-              await publishSessionEventIds(deps, context.workspaceId, input.targetSessionId, [
-                result.sessionControlEventId!,
-              ]),
+            stage: "session_commands.agent_stop",
+            eventTypes: ["session.status.changed", "turn.cancelled", "session.queue.changed"],
+            transaction: async (tx) =>
+              await stopSessionWorkstreamInTransaction(tx, {
+                accountId: context.accountId,
+                workspaceId: context.workspaceId,
+                sessionId: input.targetSessionId,
+                actor: agentActor(context),
+                operationKey: input.idempotencyKey,
+                reason: input.reason ?? null,
+                controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
+              }),
           },
-        ]
-      : []),
+        )
+      : await runSessionCommandPersistenceTransaction(
+          deps,
+          { workspaceId: context.workspaceId },
+          {
+            stage: "session_commands.agent_control",
+            eventTypes: [action === "pause" ? "session.control.paused" : "session.control.resumed"],
+            transaction: async (tx) =>
+              await mutateSessionControlInTransaction(tx, {
+                accountId: context.accountId,
+                workspaceId: context.workspaceId,
+                sessionId: input.targetSessionId,
+                actor: agentActor(context),
+                operationKey: input.idempotencyKey,
+                action,
+                reason: input.reason ?? null,
+                controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
+              }),
+          },
+        );
+  scheduleSessionCommandPostCommit(deps, "agent_control", [
+    // Stop writes events in every chat of the subtree; Pause writes one.
+    ...(action === "stop"
+      ? sessionEventFanout(deps, context.workspaceId, result.affectedSessionEvents)
+      : result.sessionControlEventId
+        ? [
+            {
+              kind: "session_event_fanout" as const,
+              run: async () =>
+                await publishSessionEventIds(deps, context.workspaceId, input.targetSessionId, [
+                  result.sessionControlEventId!,
+                ]),
+            },
+          ]
+        : []),
     ...(result.workspaceControlEventId
       ? [
           {
@@ -665,7 +689,7 @@ export async function controlAgentSessionWorkstream(
           wakeRevision: result.workflowWake.wakeRevision,
           shouldSignal: true,
           interruptionCount: result.interruptionCount,
-          controlRequested: input.action === "pause",
+          controlRequested: action === "pause" || action === "stop",
         });
       },
     },

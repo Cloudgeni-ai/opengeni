@@ -17,6 +17,7 @@ import {
   createScheduledTask,
   deleteScheduledTask,
   getActiveSessionHistoryItems,
+  getSession,
   initializeSessionStartAtomically,
   listSessionEvents,
   applySessionTurnSettlement,
@@ -1447,6 +1448,30 @@ describe("embedding host session authorization routes", () => {
         sessionId: target.id,
       },
     ]);
+
+    // Stop: the same tool, authorized as session control exactly once.
+    const stopped = await callMcpTool<McpMutationReceiptType>(server, "session_pause", {
+      sessionId: target.id,
+      idempotencyKey: crypto.randomUUID(),
+      stop: true,
+    });
+    expect(stopped).toMatchObject({
+      operation: "session_pause",
+      outcome: "updated",
+      changed: true,
+      summary: expect.stringContaining("Stopped"),
+      facts: { stopped: true },
+    });
+    expect(decisions.at(-1)).toEqual({
+      operation: "session.control",
+      surface: "first_party_mcp",
+      sessionId: target.id,
+    });
+    expect(decisions).toHaveLength(8);
+    expect(await getSession(client.db, value.grant.workspaceId, target.id)).toMatchObject({
+      status: "idle",
+      activeTurnId: null,
+    });
   });
 
   /** A live root attempt plus a child frozen on one structured question. */
