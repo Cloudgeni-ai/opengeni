@@ -1442,6 +1442,49 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
   });
 
+  test("a background generation that recovers Azure puts az back where the turn installed it", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const { fakeDirectory, azure } = await installFakeAz(session, sessionId);
+    const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    await materializeRunCredentials(session as never, azure("token-one"), options);
+    // A background command started in the turn keeps the turn's environment.
+    const savedEnvironment = `${fakeDirectory}/turn-env`;
+    await session.exec({
+      cmd: `cp ${root}/versions/$(cat ${root}/current)/env ${savedEnvironment}`,
+    });
+    const retained = async (args: string) =>
+      await session.exec({
+        cmd: `. ${savedEnvironment}; PATH="$PATH:${fakeDirectory}"; timeout 20 az ${args}`,
+      });
+    expect((await retained("account show")).stdout).toBe("signed-in:token-one");
+    const wrapper = async () =>
+      (await session.exec({ cmd: `test -x ${root}/bin/az; echo $?` })).stdout.trim();
+    // A renewal that failed past its cutoff: Azure's files and az go.
+    const empty = normalizeRunCredentialsResolution(resolution(), expected);
+    expect(await materializeBackgroundRunCredentials(session as never, empty, options)).toBe(
+      "written",
+    );
+    expect(await wrapper()).toBe("1");
+    // It recovers without a new turn: az is back at the same path, so the
+    // command signs in with the new token.
+    expect(
+      await materializeBackgroundRunCredentials(
+        session as never,
+        renewableRunCredentialMaterial(azure("token-two"))!,
+        options,
+      ),
+    ).toBe("written");
+    expect(await wrapper()).toBe("0");
+    expect((await retained("account show")).stdout).toBe("signed-in:token-two");
+    expect((await session.exec({ cmd: `ls -A ${root}/versions/*/` })).stdout).not.toContain(
+      "az-wrapper",
+    );
+    await clearRunCredentials(session as never, sessionId);
+    await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
+  });
+
   test("kept Azure files keep the Azure CLI's wrapper and sign-in while another cloud's files go", async () => {
     const session = await makeBox();
     const sessionId = crypto.randomUUID();

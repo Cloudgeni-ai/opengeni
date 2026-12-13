@@ -635,6 +635,45 @@ describe("Settings > Cloud identities", () => {
     expect(put?.body).toMatchObject({ name: "Azure admin (prod)", expectedUpdatedAt: timestamp });
   });
 
+  test("the unnamed identity from before still verifies as it is once another is added", async () => {
+    const DEFAULT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const ADMIN = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const azure = (current as { azure: Record<string, unknown> }).azure;
+    current = {
+      ...identities(),
+      identities: [
+        // Unnamed: the API shows it as the cloud's name.
+        { ...azure, cloud: "azure", id: DEFAULT, name: "Azure", default: true },
+        { ...azure, cloud: "azure", id: ADMIN, name: "Azure admin", default: false },
+      ],
+    } as typeof current;
+    const page = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        identity={DEFAULT}
+        onOpen={() => undefined}
+      />,
+    );
+    const name = page.querySelector('input[placeholder="Azure read-only"]') as HTMLInputElement;
+    expect(name.value).toBe("");
+    expect(submitButton(page).textContent).toBe("Verify");
+    expect(submitButton(page).disabled).toBe(false);
+    // A named one keeps a name.
+    const named = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        identity={ADMIN}
+        onOpen={() => undefined}
+      />,
+    );
+    await type(named.querySelector('input[placeholder="Azure read-only"]') as HTMLInputElement, "");
+    expect(submitButton(named).disabled).toBe(true);
+  });
+
   test("a Save another admin's change refused shows what is saved, the default switch too", async () => {
     const READ_ONLY = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const ADMIN = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";

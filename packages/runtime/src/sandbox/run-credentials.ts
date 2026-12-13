@@ -883,29 +883,54 @@ async function materializeRunCredentialsUnscoped(
     ),
     `chmod -- 0600 ${shellQuote(`${stage}/env`)}`,
   );
-  // The turn installed the wrapper; a background generation only keeps it.
+  // Moves the written wrapper (`.az-<nonce>` in the command directory, or
+  // `source` first) to where `az` runs from: the command directory, or HOME
+  // when the box mounts /tmp noexec, like the box's other CLI wrappers.
+  const wrapperName = `.az-${nonce}`;
+  const installAzureCliWrapper = (source?: string): string[] => [
+    ...(source
+      ? [
+          `mkdir -p -- ${shellQuote(commandDirectory)}`,
+          `chmod -- 0700 ${shellQuote(commandDirectory)}`,
+          `mv -f -- ${source} ${shellQuote(`${commandDirectory}/${wrapperName}`)}`,
+        ]
+      : []),
+    `chmod -- 0700 ${shellQuote(`${commandDirectory}/${wrapperName}`)}`,
+    `if ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${AZURE_CLI_WRAPPER_PROBE} 2>/dev/null; then`,
+    `  mv -f -- ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${shellQuote(`${commandDirectory}/az`)}`,
+    `  rm -rf -- ${homeCommandDirectory}`,
+    "else",
+    `  mkdir -p -- ${homeCommandDirectory}`,
+    `  chmod -- 0700 ${homeCommandDirectory}`,
+    `  mv -f -- ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${homeCommandDirectory}/${wrapperName}`,
+    `  mv -f -- ${homeCommandDirectory}/${wrapperName} ${homeCommandDirectory}/az`,
+    `  rm -f -- ${shellQuote(`${commandDirectory}/az`)}`,
+    "fi",
+  ];
+  // The turn installs the wrapper. A background generation keeps it, and puts
+  // it back at the same path when an earlier generation without Azure removed
+  // it (a renewal that failed past its cutoff, then recovered): it stages one
+  // and moves it in only once it owns `live` (see below).
+  const stagedWrapper = `${stage}/az-wrapper`;
   if (azureCliSignIn && !background) {
-    const wrapperName = `.az-${nonce}`;
     steps.push(
       `mkdir -p -- ${shellQuote(commandDirectory)}\nchmod -- 0700 ${shellQuote(commandDirectory)}`,
       ...credentialFileWriteSteps(commandDirectory, wrapperName, azureCliSignInWrapper(root)),
-      [
-        `chmod -- 0700 ${shellQuote(`${commandDirectory}/${wrapperName}`)}`,
-        // A box may mount /tmp noexec: then the secret-free wrapper goes
-        // under HOME, like the box's other CLI wrappers.
-        `if ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${AZURE_CLI_WRAPPER_PROBE} 2>/dev/null; then`,
-        `  mv -f -- ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${shellQuote(`${commandDirectory}/az`)}`,
-        `  rm -rf -- ${homeCommandDirectory}`,
-        "else",
-        `  mkdir -p -- ${homeCommandDirectory}`,
-        `  chmod -- 0700 ${homeCommandDirectory}`,
-        `  mv -f -- ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${homeCommandDirectory}/${wrapperName}`,
-        `  mv -f -- ${homeCommandDirectory}/${wrapperName} ${homeCommandDirectory}/az`,
-        `  rm -f -- ${shellQuote(`${commandDirectory}/az`)}`,
-        "fi",
-      ].join("\n"),
+      installAzureCliWrapper().join("\n"),
     );
   }
+  if (azureCliSignIn && background) {
+    steps.push(...credentialFileWriteSteps(stage, "az-wrapper", azureCliSignInWrapper(root)));
+  }
+  const restoreAzureCliWrapper =
+    azureCliSignIn && background
+      ? [
+          `if [ ! -f ${shellQuote(`${commandDirectory}/az`)} ] && [ ! -f ${homeCommandDirectory}/az ]; then`,
+          ...installAzureCliWrapper(shellQuote(stagedWrapper)).map((line) => `  ${line}`),
+          "fi",
+          `rm -f -- ${shellQuote(stagedWrapper)}`,
+        ]
+      : [];
 
   for (const file of material.files) {
     const directory = `${stage}/files`;
@@ -959,6 +984,7 @@ async function materializeRunCredentialsUnscoped(
         "else",
         // Carried over from the generation `live` names, which is this attempt's.
         ...keep.map((line) => `  ${line}`),
+        ...restoreAzureCliWrapper.map((line) => `  ${line}`),
         '  mv -- "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name" "$_opengeni_credential_root/versions/$_opengeni_credential_version_name"',
         '  rm -f -- "$_opengeni_credential_root/.live-next"',
         '  ln -s -- "versions/$_opengeni_credential_version_name" "$_opengeni_credential_root/.live-next"',

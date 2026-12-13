@@ -656,7 +656,11 @@ function CloudIdentityForm({
     name.trim() !== initialName ||
     (makeDefault && !saved.default);
   const missing = spec.fields.find((field) => !field.optional && !values[field.key]?.trim());
-  const nameMissing = several && !name.trim();
+  // A new identity beside others needs a name, and a named one keeps one. An
+  // existing unnamed one (the single identity from before) shows as the
+  // cloud's name and verifies as it is.
+  const nameRequired = several && (!saved || initialName !== "");
+  const nameMissing = nameRequired && !name.trim();
   const title = saved?.name ?? (several ? `New ${spec.name} identity` : spec.name);
 
   /** The form shows exactly what `entry` saves. */
@@ -829,7 +833,7 @@ function CloudIdentityForm({
           </Notice>
         ) : null}
         {perIdentity ? (
-          <Field label="Name" id={`cloud-identity-${cloud}-name`} optional={!several}>
+          <Field label="Name" id={`cloud-identity-${cloud}-name`} optional={!nameRequired}>
             <TextInput
               value={name}
               placeholder={`${spec.name} read-only`}
