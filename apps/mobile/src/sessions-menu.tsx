@@ -45,6 +45,7 @@ import {
   withProjectChats,
   readShowMore,
   withSavedPages,
+  withEndRereadFailed,
   expandedProjects,
   type ProjectChatCounts,
   type ProjectChatSection,
@@ -264,22 +265,19 @@ export function SessionsMenu(props: SessionsMenuProps) {
     );
     // Cursors first: a menu that hears of the rows takes the cursors with them.
     updatePages(workspaceId, (pages) => {
-      const updated = new Map(pages);
+      let updated: ReadonlyMap<string, ProjectPage> = new Map(pages);
       expanded.forEach((key, index) => {
         const reread = windows[index];
         const current = updated.get(key);
         if (!current) return;
         if (reread)
-          updated.set(key, {
+          updated = new Map(updated).set(key, {
             ...current,
             cursor: reread.nextCursor,
             read: reread.sessions.length,
             failed: false,
           });
-        // A project read to its end that fails to reread may be missing a
-        // chat that moved (Show more's recheck): it offers Retry.
-        else if (current.cursor === null && !current.loading)
-          updated.set(key, { ...current, failed: true });
+        else updated = withEndRereadFailed(updated, key);
       });
       return updated;
     });
@@ -348,7 +346,11 @@ export function SessionsMenu(props: SessionsMenuProps) {
             if (!mounted.current || workspaceRef.current !== workspaceId) return;
             setLists((previous) => withProjectChats(previous, more.sessions));
             settle({ cursor: more.cursor, read: more.read, loading: false, failed: false });
-            if (more.recheck) void load();
+            if (more.recheck)
+              void load().catch(() => {
+                if (mounted.current)
+                  updatePages(workspaceId, (pages) => withEndRereadFailed(pages, section.key));
+              });
           },
         );
       } catch {

@@ -4,6 +4,7 @@ import {
   PROJECT_PREVIEW,
   PROJECT_CHATS_STEP,
   expandedProjects,
+  withEndRereadFailed,
   projectChatCounts,
   projectChatSections,
   projectChatsQuery,
@@ -556,6 +557,17 @@ test("a chat that moves above Show more's cursor shows again: the end rereads th
   );
   expect(more!.ids).toContain("c30");
   expect(more).toMatchObject({ cursor: null, read: 54, recheck: false });
+  // A recheck that fails, alone or with the whole refresh (offline), marks
+  // only a finished project failed, so it offers Retry; other pages stay.
+  const pages = new Map([
+    ["research", { cursor: null, read: 53, loading: false, failed: false }],
+    ["ui", { cursor: "c10", read: 10, loading: false, failed: false }],
+    ["bugs", { cursor: null, read: 5, loading: true, failed: false }],
+  ]);
+  expect(withEndRereadFailed(pages, "research").get("research")!.failed).toBe(true);
+  expect(withEndRereadFailed(pages, "ui")).toBe(pages);
+  expect(withEndRereadFailed(pages, "bugs")).toBe(pages);
+  expect(withEndRereadFailed(pages, "gone")).toBe(pages);
   // A read from the newest that reaches the end needs no recheck.
   await readShowMore(
     list,

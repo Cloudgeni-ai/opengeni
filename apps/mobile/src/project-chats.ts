@@ -291,6 +291,20 @@ export function expandedProjects(pages: ReadonlyMap<string, ProjectPage>): strin
 }
 
 /**
+ * The pages after rereading a project read to its end failed, alone or with
+ * the whole refresh: it may be missing a chat that moved (Show more's
+ * recheck), so it offers Retry. Other pages, and reads still loading, stay.
+ */
+export function withEndRereadFailed(
+  pages: ReadonlyMap<string, ProjectPage>,
+  key: string,
+): ReadonlyMap<string, ProjectPage> {
+  const page = pages.get(key);
+  if (page?.cursor !== null || page.loading || page.failed) return pages;
+  return new Map(pages).set(key, { ...page, failed: true });
+}
+
+/**
  * Runs `read` one at a time. A call while it runs reads once more after it,
  * however many calls came, and a read that returns false (what it read was
  * changed meanwhile) reads again. A failed read doesn't drop the one queued
