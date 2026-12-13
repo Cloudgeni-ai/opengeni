@@ -4170,7 +4170,8 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await shared.admin`
         update sessions set metadata = metadata || ${shared.admin.json(origin)} where id = ${child.id}`;
       await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/sessions/${child.id}`);
-      const back = crumb.locator("a:visible").last();
+      // The resolved parent link, not the placeholder shown while ancestry loads.
+      const back = crumb.getByRole("link", { name: `Back to ${shape.parent}`, exact: true });
       await back.waitFor();
       const site = header.getByRole("link", { name: /^Created through Launch tracker/ });
       await site.waitFor();
