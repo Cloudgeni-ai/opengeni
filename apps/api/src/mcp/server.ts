@@ -7824,7 +7824,7 @@ function registerWorkspaceOrchestrationTools(
               timestamp: controlled.receipt.createdAt.toISOString(),
               outcome: controlled.outcome,
               interruptionCount: controlled.interruptionCount,
-              ...(stop ? { stopped: { cancelledTurnCount: controlled.cancelledTurnCount } } : {}),
+              ...(stop ? { stopped: true } : {}),
             }),
           );
         }
@@ -7852,9 +7852,7 @@ function registerWorkspaceOrchestrationTools(
             timestamp: controlled.response.receipt.createdAt,
             outcome: controlled.outcome,
             interruptionCount: controlled.response.interruptionCount,
-            ...(stop
-              ? { stopped: { cancelledTurnCount: controlled.response.cancelledTurnCount } }
-              : {}),
+            ...(stop ? { stopped: true } : {}),
           }),
         );
       }),

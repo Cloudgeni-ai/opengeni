@@ -160,7 +160,7 @@ export function sessionControlMutationReceipt(input: {
   outcome: "changed" | "unchanged" | "replayed";
   interruptionCount: number;
   /** Set when session_pause ran as Stop. */
-  stopped?: { cancelledTurnCount: number };
+  stopped?: boolean;
 }): McpMutationReceiptType {
   return mcpMutationReceipt({
     operation: input.operation,
@@ -187,9 +187,7 @@ export function sessionControlMutationReceipt(input: {
     },
     facts: {
       interruptionCount: input.interruptionCount,
-      ...(input.stopped
-        ? { stopped: true, cancelledTurnCount: input.stopped.cancelledTurnCount }
-        : {}),
+      ...(input.stopped ? { stopped: true } : {}),
     },
     nextAction: { tool: "session_get", arguments: { sessionId: input.sessionId } },
   });
