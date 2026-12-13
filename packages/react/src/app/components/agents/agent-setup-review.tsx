@@ -48,7 +48,6 @@ import { PermissionSelect } from "../capabilities/connector-tool-permissions";
 import { SessionCapabilityCard } from "../capabilities/session-capability-card";
 import { withAgentRule } from "./agent-can-use";
 import { AgentRepositoryPicker } from "./agent-repositories";
-import { agentTriggers } from "./agent-setup-sections";
 import { AgentSetupCard } from "./agent-setup-card";
 import {
   AGENT_SETUP_GITHUB,
@@ -69,7 +68,6 @@ import {
   type AgentSetupEvent,
   type AgentSetupRecord,
   type AgentSetupTool,
-  type AgentSetupUpdates,
 } from "./agent-setup-model";
 import { AGENT_SETUP_QUERY, useReadyMadeOffers, viewerTimeZone } from "./agent-setup-offers";
 import { agentSetupUnusedConnections, useAgentSetupTools } from "./agent-setup-tools";
@@ -93,12 +91,9 @@ function isRevisionConflict(error: unknown): boolean {
   );
 }
 
-/** The run's own words, plus where it posts its update when it does. */
-export function agentSetupRunInstructions(base: string, updates: AgentSetupUpdates | null): string {
-  const text = base.trim() || "Do your job, and report what you found.";
-  return updates
-    ? `${text}\n\nWhen you're done, post a short update to ${updates.channel} in Slack.`
-    : text;
+/** A scheduled run's own words; the server adds where it posts its Slack update. */
+export function agentSetupRunPrompt(base: string): string {
+  return base.trim() || "Do your job, and report what you found.";
 }
 
 /** The guardrails that apply to what it uses: those on its chosen tools. */
@@ -493,6 +488,11 @@ function AgentSetupReviewBody({
   } | null>(null);
   // The dialog also closes after it saves; that close isn't a cancel.
   const triggerSaved = useRef(false);
+  // The setup as last read, for a save the trigger dialog makes later.
+  const setupRef = useRef(setup);
+  useEffect(() => {
+    setupRef.current = setup;
+  }, [setup]);
   const canAdd = hasWorkspacePermission(accessContext, workspaceId, "sessions:create");
   const timeZone = viewerTimeZone();
   const defaultCadence = useMemo(
@@ -633,9 +633,8 @@ function AgentSetupReviewBody({
               suggestion: { name: agentSetupWhenSentence(when, agentEvents) },
               draft: {
                 ...newAutomationDraft({ cadence: when.cadence }),
-                instructions: agentSetupRunInstructions(
+                instructions: agentSetupRunPrompt(
                   agentSetupScheduleSuggestion(template)?.instructions ?? "",
-                  null,
                 ),
               },
               sources: [],
@@ -664,7 +663,7 @@ function AgentSetupReviewBody({
       if (activated.triggerError) {
         // The agent is added; only its trigger failed, which its page can add later.
         toast.error(`Added ${name}, but couldn't turn on its trigger`, {
-          description: activated.triggerError,
+          description: activated.triggerError.message,
         });
         onSetup(activated.setup);
         await finish("no_trigger");
@@ -673,33 +672,16 @@ function AgentSetupReviewBody({
       if (when.kind === "event") {
         // An event is confirmed in the trigger dialog: its source, event
         // type, filters and webhook, from the chosen suggestion if any.
-        // Turned on before (another tab): only when it has no trigger yet.
-        if (!activated.agentCreated) {
-          const existing = await client.listScheduledTasks(workspaceId, {
-            agentId: agent.id,
-            limit: 200,
-          });
-          if (agentTriggers(existing, agent.id).length > 0) {
-            onSetup(activated.setup);
-            await finish("on");
-            return;
-          }
+        // It saves through activate too, so the setup adds at most one;
+        // turned on before (another tab), it opens only with none yet.
+        onSetup(activated.setup);
+        if (activated.setup.triggerTaskId) {
+          await finish("on");
+          return;
         }
         const event = agentEvents.find((entry) => entry.key === when.key);
         triggerSaved.current = false;
-        setPendingTrigger({
-          agent,
-          suggestion: event?.suggestion
-            ? {
-                ...event.suggestion,
-                instructions: agentSetupRunInstructions(
-                  event.suggestion.instructions,
-                  choice.updates,
-                ),
-              }
-            : null,
-        });
-        onSetup(activated.setup);
+        setPendingTrigger({ agent, suggestion: event?.suggestion ?? null });
         return;
       }
       onSetup(activated.setup);
@@ -880,27 +862,24 @@ function AgentSetupReviewBody({
             setPendingTrigger(null);
             void finish("no_trigger");
           }}
-          onCreated={(task) => {
+          createTask={async (request) => {
+            // The setup's one trigger, with the Slack update line the server adds.
+            const current = setupRef.current;
+            if (!current) throw new Error("This setup isn't ready yet. Try again in a moment.");
+            const activated = await client.activateAgentSetup(workspaceId, session.id, {
+              expectedRevision: current.revision,
+              trigger: request,
+            });
+            onSetup(activated.setup);
+            if (activated.triggerError) throw new Error(activated.triggerError.message);
+            if (!activated.trigger)
+              throw new Error("Its trigger couldn't be read. Check its page.");
+            return activated.trigger;
+          }}
+          onCreated={() => {
             triggerSaved.current = true;
-            const withUpdates = !pendingTrigger.suggestion && choice.updates;
             setPendingTrigger(null);
-            void (async () => {
-              // Another event has no suggestion to carry the Slack update: add it to its words.
-              if (withUpdates)
-                await client
-                  .updateScheduledTask(workspaceId, task.id, {
-                    prompt: agentSetupRunInstructions(
-                      task.agentConfig.prompt ?? "",
-                      choice.updates,
-                    ),
-                  })
-                  .catch(() =>
-                    toast.error("Couldn't add the Slack update to its trigger", {
-                      description: "Add it to the trigger's note on its page.",
-                    }),
-                  );
-              await finish("on");
-            })();
+            void finish("on");
           }}
           onOpenFullForm={(start) =>
             void navigate({

@@ -1025,13 +1025,15 @@ should do" box, then the Ready-made cards). Code:
   adds the agent once for the chat (`editAccess: everyone`,
   `sourceSessionId` the chat) with exactly the stored choice (its
   repositories, scope and approvals; every connection it doesn't use
-  blocked) and, for a schedule, its one trigger with a fixed id (the Slack
-  update line is added by the server). Activating again, from any view,
-  returns the same agent and adds nothing. An event opens the trigger dialog
-  (every source, event type, filter and webhook, starting from the chosen
-  suggestion; **Another event** starts empty) unless the agent already has a
-  trigger. If only the trigger fails, the agent stays added and the review
-  says its trigger isn't on yet.
+  blocked) and, for a schedule, its one trigger with a fixed id. The server
+  adds the Slack update line to the trigger's prompt. Activating again, from
+  any view, returns the same agent and adds nothing. An event first adds the
+  agent, then opens the trigger dialog (every source, event type, filter and
+  webhook, starting from the chosen suggestion; **Another event** starts
+  empty), which saves through activate too, so a setup adds at most one
+  trigger; once it has one, the dialog doesn't open again. If only the
+  trigger fails, the agent stays added and the review says its trigger isn't
+  on yet.
 - New session shows **Suggestions**: Optimizer and Incident responder, each
   only while no agent here was added from it, in the same card, for people
   who can add agents, in Opengeni's own app only (not when embedded, and not

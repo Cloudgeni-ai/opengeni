@@ -470,12 +470,16 @@ test("New session suggests agents only in Opengeni's own app, and its heading ne
 
 const SESSION_ID = "55555555-5555-4555-8555-000000000001";
 
-function setupSession(choice: unknown, patch: Record<string, unknown> = {}) {
+function setupSession(
+  choice: unknown,
+  patch: Record<string, unknown> = {},
+  templateKey = "optimizer",
+) {
   return {
     id: SESSION_ID,
     workspaceId: WORKSPACE_ID,
     status: "idle",
-    metadata: { agentSetup: { v: 1, templateKey: "optimizer", choice } },
+    metadata: { agentSetup: { v: 1, templateKey, choice } },
     createdBy: { kind: "subject", subjectId: "user-me" },
     createdAt: "2026-09-01T09:00:00.000Z",
     ...patch,
@@ -515,7 +519,11 @@ function revisionConflict() {
  * that each save checks, one agent per chat (activating again returns it),
  * and its trigger, whose failure doesn't fail activation.
  */
-function withSetupServer(client: ReturnType<typeof fakeAgentsClient>, choice: unknown) {
+function withSetupServer(
+  client: ReturnType<typeof fakeAgentsClient>,
+  choice: unknown,
+  templateKey = "optimizer",
+) {
   const state = {
     choice,
     revision: 1,
@@ -525,7 +533,7 @@ function withSetupServer(client: ReturnType<typeof fakeAgentsClient>, choice: un
   };
   const view = () => ({
     sessionId: SESSION_ID,
-    templateKey: "optimizer",
+    templateKey,
     describe: null,
     choice: state.choice,
     revision: state.revision,
@@ -555,38 +563,33 @@ function withSetupServer(client: ReturnType<typeof fakeAgentsClient>, choice: un
     request: { expectedRevision: number; trigger: Record<string, unknown> | null },
   ) => {
     client.calls.push(["activateAgentSetup", workspaceId, id, request]);
-    if (state.agentAdded) {
-      return {
-        setup: view(),
-        agent: makeAgent({ id: state.agentId as never, templateKey: "optimizer" }),
-        agentCreated: false,
-        trigger: null,
-        triggerCreated: false,
-        triggerError: null,
+    const agentCreated = !state.agentAdded;
+    if (agentCreated) {
+      if (request.expectedRevision !== state.revision) throw revisionConflict();
+      const added = (await client.createAgentFromTemplate(workspaceId, templateKey)) as {
+        id: string;
       };
+      state.agentId = added.id;
+      state.agentAdded = true;
     }
-    if (request.expectedRevision !== state.revision) throw revisionConflict();
-    const agent = (await client.createAgentFromTemplate(workspaceId, "optimizer")) as {
-      id: string;
-    };
-    state.agentId = agent.id;
-    state.agentAdded = true;
+    const agent = makeAgent({ id: state.agentId as never, templateKey });
+    // At most one trigger per setup, whichever call brings it.
     let trigger: { id: string } | null = null;
-    let triggerError: string | null = null;
-    if (request.trigger) {
+    let triggerError: { message: string } | null = null;
+    if (request.trigger && !state.triggerTaskId) {
       try {
         trigger = (await client.createScheduledTask(workspaceId, request.trigger)) as {
           id: string;
         };
         state.triggerTaskId = trigger.id;
       } catch (error) {
-        triggerError = (error as Error).message;
+        triggerError = { message: (error as Error).message };
       }
     }
     return {
       setup: view(),
       agent,
-      agentCreated: true,
+      agentCreated,
       trigger,
       triggerCreated: trigger !== null,
       triggerError,
@@ -848,6 +851,59 @@ test("a missing connection shows its Connect card; Continue without drops it fro
   // With nothing missing, the review shows, without Slack updates.
   const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
   expect(panel.querySelector("[data-review-updates]")).toBeNull();
+});
+
+const ANOTHER_EVENT = {
+  when: { kind: "event", key: "other" },
+  tools: [],
+  updates: null,
+  repositories: [],
+  scope: null,
+  approvals: [],
+};
+
+test("an event opens the trigger dialog after the agent is added, once per setup", async () => {
+  const client = fakeAgentsClient([], { templates: [incident] });
+  const server = withSetupServer(client, ANOTHER_EVENT, "incident-responder");
+  const context = setupContext(client, { clientConfig: { eventTriggers: { enabled: true } } });
+  const container = await render(
+    <AgentsTestHost context={context}>
+      <AgentSetupReview
+        session={setupSession(ANOTHER_EVENT, {}, "incident-responder")}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  expect(panel.querySelector("[data-review-when]")?.textContent).toBe("On an event you choose");
+  expect(panel.textContent).toContain(
+    "You pick its source, event and filters when you turn it on.",
+  );
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  const first = client.calls.find((call) => call[0] === "activateAgentSetup")?.[3] as {
+    trigger: unknown;
+  };
+  // The agent is added first, without a trigger; the dialog picks the event.
+  expect(first.trigger).toBeNull();
+  expect(server.state.agentAdded).toBe(true);
+  expect(document.querySelector("[role='dialog']")).not.toBeNull();
+  expect(client.calls.some((call) => call[0] === "createScheduledTask")).toBe(false);
+  await unmount();
+  // Its trigger added (from any view), opening it again adds no second one.
+  server.state.triggerTaskId = "task-of-setup";
+  const again = await render(
+    <AgentsTestHost context={context}>
+      <AgentSetupReview
+        session={setupSession(ANOTHER_EVENT, {}, "incident-responder")}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  expect(again.querySelector("[data-agent-setup-review]")).toBeNull();
+  expect(again.querySelector("[data-agent-setup-done]")).not.toBeNull();
 });
 
 test("someone else's setup chat shows no review", async () => {

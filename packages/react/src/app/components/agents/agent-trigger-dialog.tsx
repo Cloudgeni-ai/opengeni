@@ -28,6 +28,7 @@ import type {
   Agent,
   AgentTemplateTrigger,
   AutomationTemplateEventSource,
+  CreateScheduledTaskRequest,
   EventSource,
   ReadyEventSource,
   ScheduledTask,
@@ -136,6 +137,11 @@ export interface AgentTriggerDialogProps {
   /** `unconfirmed`: it was saved, but whether it's on couldn't be read. */
   onCreated: (task: ScheduledTask, options?: { unconfirmed?: boolean }) => void;
   /**
+   * Saves the automation in place of `createScheduledTask`, for a caller
+   * that keeps it elsewhere (a guided setup, which adds it at most once).
+   */
+  createTask?: ((request: CreateScheduledTaskRequest) => Promise<ScheduledTask>) | undefined;
+  /**
    * The full New automation form, for settings this dialog doesn't show,
    * starting at the source picked here when there is one, with the note,
    * chat choice and chosen repositories.
@@ -181,6 +187,19 @@ export function AgentTriggerDialog(props: AgentTriggerDialogProps) {
 /** Where events don't run: no sources, the same array every render. */
 const NO_SOURCES: EventSource[] = [];
 
+type TaskClient = Parameters<typeof createScheduledTaskRunningAs>[0];
+
+/** The automation calls a save makes, bound to the client. */
+function pickTaskClient(client: TaskClient): TaskClient {
+  return {
+    createScheduledTask: client.createScheduledTask.bind(client),
+    deleteScheduledTask: client.deleteScheduledTask.bind(client),
+    getScheduledTask: client.getScheduledTask.bind(client),
+    pauseScheduledTask: client.pauseScheduledTask.bind(client),
+    resumeScheduledTask: client.resumeScheduledTask.bind(client),
+  };
+}
+
 function AgentTriggerDialogBody({
   agent,
   workspaceId,
@@ -189,6 +208,7 @@ function AgentTriggerDialogBody({
   open,
   onOpenChange,
   onCreated,
+  createTask,
   onOpenFullForm,
   onAddSource,
 }: AgentTriggerDialogProps) {
@@ -531,7 +551,12 @@ function AgentTriggerDialogBody({
       };
       let unconfirmed = false;
       const created = await createScheduledTaskRunningAs(
-        client,
+        createTask
+          ? {
+              ...pickTaskClient(client),
+              createScheduledTask: async (_workspaceId, request) => await createTask(request),
+            }
+          : client,
         workspaceId,
         agentTriggerCreateRequest(t, {
           agent,
