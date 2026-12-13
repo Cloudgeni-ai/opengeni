@@ -33,6 +33,7 @@ import {
   isHarnessFile,
   isWorkspaceTestSupport,
   manifestReachRoots,
+  medianUnitMilliseconds,
   prSelectionSignals,
   reactCleanUnitFiles,
   reactTestReachesChange,
@@ -247,6 +248,42 @@ test("a measured unit time replaces the source estimate, at the fast job's pool 
       (path) => sources.get(path) ?? null,
     )("packages/a/test/slow-postgres.test.ts"),
   ).toBe(PR_UNIT_SECONDS.postgres);
+});
+test("a PR's new unit file counts as its kind's measured median, not the fixed guess", () => {
+  const sources = new Map([
+    ["packages/a/test/old-a-postgres.test.ts", "test('x', f);"],
+    ["packages/a/test/old-b-postgres.test.ts", "test('x', f);"],
+    ["packages/a/test/old-c-postgres.test.ts", "test('x', f);"],
+    ["packages/a/test/old-alone.test.ts", "// opengeni:test-saturates-cpu\ntest('x', f);"],
+    ["packages/a/test/new-postgres.test.ts", "const db = await acquireSharedTestDatabase();"],
+    ["packages/a/test/new-alone.test.ts", "// opengeni:test-saturates-cpu\ntest('x', f);"],
+    ["packages/a/test/new-plain.test.ts", "test('x', () => {});"],
+    ["packages/a/test/other-postgres.test.ts", "test('x', f);"],
+  ]);
+  const read = (path: string) => sources.get(path) ?? null;
+  const profile = new Map([
+    ["packages/a/test/old-a-postgres.test.ts", 12_000],
+    ["packages/a/test/old-b-postgres.test.ts", 30_000],
+    ["packages/a/test/old-c-postgres.test.ts", 20_000],
+    ["packages/a/test/old-alone.test.ts", 16_000],
+  ]);
+  const medians = medianUnitMilliseconds(profile, read);
+  expect(medians).toEqual({ postgres: 20_000, alone: 16_000 });
+  const seconds = unitSecondsWithProfile(new Map(), read, {
+    paths: new Set([
+      "packages/a/test/new-postgres.test.ts",
+      "packages/a/test/new-alone.test.ts",
+      "packages/a/test/new-plain.test.ts",
+    ]),
+    medians,
+  });
+  // Ten seconds of a two-process pool, not the five-second guess.
+  expect(seconds("packages/a/test/new-postgres.test.ts")).toBe(20 / PR_UNIT_PROCESS_POOL);
+  expect(seconds("packages/a/test/new-alone.test.ts")).toBe(16);
+  // A kind the profile has no file of keeps its guess.
+  expect(seconds("packages/a/test/new-plain.test.ts")).toBe(PR_UNIT_SECONDS.ordinary);
+  // A file the PR did not write keeps its source estimate.
+  expect(seconds("packages/a/test/other-postgres.test.ts")).toBe(PR_UNIT_SECONDS.postgres);
 });
 test("the sample spends an estimated-seconds budget: equal ties go to a touched workspace, then the cheapest", () => {
   // A central module's change reaches tests in many workspaces equally.

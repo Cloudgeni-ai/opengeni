@@ -36,8 +36,9 @@ the PR instead of failing a batch of PRs:
   checks, cheapest first, up to 120 files and 150 estimated seconds, and the
   rest in the **PR shared-module tests** shards (any that fit neither get a
   warning and run in Batch). A file's estimate is its measured time when
-  `scripts/ci/unit-time-profile.json` lists it, otherwise a guess from how
-  it runs. Closure suites that lock an aggregate (the composed system prompt)
+  `scripts/ci/unit-time-profile.json` lists it; a new PostgreSQL or run-alone
+  file counts as the profile's median for its kind, and any other file as a
+  guess from how it runs. Closure suites that lock an aggregate (the composed system prompt)
   always run for a prompt edit (any module the prompt composition imports),
   and otherwise when the change is near them in the dependency graph. A
   changed file that at most 5 other unit test files import or name directly

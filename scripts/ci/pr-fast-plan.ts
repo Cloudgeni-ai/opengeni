@@ -105,6 +105,24 @@ export const PR_UNIT_PROCESS_POOL = 2;
  */
 export const PR_UNIT_SAMPLE_SECONDS = { focused: 60, full: 30 } as const;
 
+/** How run-unit-shard.ts runs a unit file, which sets its estimate. */
+export type UnitKind = keyof typeof PR_UNIT_SECONDS;
+
+/** A unit file's kind from its source; null when the source is unreadable. */
+export function unitKind(path: string, source: string | null): UnitKind | null {
+  if (source === null) return null;
+  if (
+    sourceUsesExplicitTestConcurrency(source) ||
+    sourceSaturatesCpu(source) ||
+    sourceUsesWallClockPerformanceAssertion(source) ||
+    sourceRequiresExclusiveSharedPostgres(source) ||
+    sourceMutatesSharedPostgresRole(source)
+  )
+    return "alone";
+  if (/postgres/i.test(path) || /\bacquire\w*TestDatabase\s*\(/.test(source)) return "postgres";
+  return "ordinary";
+}
+
 /**
  * A unit file's estimated seconds in the fast job: from its measured time
  * (milliseconds of its own Bun process, unitTimeWeights) when the profile
@@ -115,28 +133,59 @@ export function estimatedUnitSeconds(
   source: string | null,
   measuredMilliseconds?: number,
 ) {
-  const alone =
-    source !== null &&
-    (sourceUsesExplicitTestConcurrency(source) ||
-      sourceSaturatesCpu(source) ||
-      sourceUsesWallClockPerformanceAssertion(source) ||
-      sourceRequiresExclusiveSharedPostgres(source) ||
-      sourceMutatesSharedPostgresRole(source));
+  const kind = unitKind(path, source);
   if (measuredMilliseconds !== undefined && measuredMilliseconds > 0)
-    return measuredMilliseconds / 1000 / (alone ? 1 : PR_UNIT_PROCESS_POOL);
-  if (source === null) return PR_UNIT_SECONDS.ordinary;
-  if (alone) return PR_UNIT_SECONDS.alone;
-  if (/postgres/i.test(path) || /\bacquire\w*TestDatabase\s*\(/.test(source))
-    return PR_UNIT_SECONDS.postgres;
-  return PR_UNIT_SECONDS.ordinary;
+    return measuredMilliseconds / 1000 / (kind === "alone" ? 1 : PR_UNIT_PROCESS_POOL);
+  return PR_UNIT_SECONDS[kind ?? "ordinary"];
 }
 
-/** estimatedUnitSeconds with the measured times of a unit profile, if any. */
+/**
+ * The median measured milliseconds of each kind of unit file in a profile.
+ * The profile lists only files that took at least
+ * UNIT_TIME_PROFILE_MINIMUM_MILLISECONDS, so this is the typical time of a
+ * slow file of that kind.
+ */
+export function medianUnitMilliseconds(
+  measured: ReadonlyMap<string, number>,
+  read: (path: string) => string | null = readSource,
+): Partial<Record<UnitKind, number>> {
+  const byKind = new Map<UnitKind, number[]>();
+  for (const [path, milliseconds] of measured) {
+    const kind = unitKind(path, read(path));
+    if (kind && milliseconds > 0) byKind.set(kind, [...(byKind.get(kind) ?? []), milliseconds]);
+  }
+  const medians: Partial<Record<UnitKind, number>> = {};
+  for (const [kind, times] of byKind) {
+    times.sort((left, right) => left - right);
+    medians[kind] = times[Math.floor((times.length - 1) / 2)]!;
+  }
+  return medians;
+}
+
+/**
+ * estimatedUnitSeconds with the measured times of a unit profile, if any.
+ * A file in `unmeasured.paths` that the profile lacks (a PR's new test file)
+ * counts as its kind's measured median instead of the source estimate: new
+ * files written with a change run like the slow files already measured,
+ * well above the fixed guesses.
+ */
 export function unitSecondsWithProfile(
   measured: ReadonlyMap<string, number> | null,
   read: (path: string) => string | null = readSource,
+  unmeasured?: {
+    paths: ReadonlySet<string>;
+    medians: Partial<Record<UnitKind, number>>;
+  },
 ): (path: string) => number {
-  return (path) => estimatedUnitSeconds(path, read(path), measured?.get(path));
+  return (path) => {
+    const source = read(path);
+    const kind = unmeasured?.paths.has(path) ? unitKind(path, source) : null;
+    return estimatedUnitSeconds(
+      path,
+      source,
+      measured?.get(path) ?? (kind ? unmeasured?.medians[kind] : undefined),
+    );
+  };
 }
 
 function readSource(path: string) {
@@ -1132,14 +1181,28 @@ if (import.meta.main) {
   );
   if (signalWarning) console.log(signalWarning);
   // The PR's own unit files count for their measured time where the profile
-  // has one; every other file keeps its source estimate, which the direct,
-  // sample and shared-module budgets are tuned to (escape replays in
-  // pr-ci-escapes.test.ts).
+  // has one, and a new one for its kind's measured median; every other file
+  // keeps its source estimate, which the direct, sample and shared-module
+  // budgets are tuned to (escape replays in pr-ci-escapes.test.ts).
   const unitProfile = unitTimeWeights();
   console.log(`Unit time profile: ${unitProfile.mode} (${unitProfile.reason})`);
   const changed = new Set(plan.changedFiles);
+  // Only for the heavy kinds: the profile holds about a third of the
+  // PostgreSQL and run-alone files but about 1% of ordinary ones, whose
+  // median there is not a typical ordinary file's time.
+  const { postgres, alone } = unitProfile.weights
+    ? medianUnitMilliseconds(unitProfile.weights)
+    : {};
+  const unitMedians = {
+    ...(postgres ? { postgres } : {}),
+    ...(alone ? { alone } : {}),
+  };
+  if (unitProfile.weights)
+    console.log(`Unit time medians for new PR files (ms): ${JSON.stringify(unitMedians)}`);
   const unitSeconds = unitSecondsWithProfile(
     unitProfile.weights && new Map([...unitProfile.weights].filter(([path]) => changed.has(path))),
+    readSource,
+    { paths: changed, medians: unitMedians },
   );
   const selected = selectPrFastPlan(
     plan,

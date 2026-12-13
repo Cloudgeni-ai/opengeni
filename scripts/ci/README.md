@@ -51,7 +51,9 @@ then by dependency distance, then the touched packages' tests, with ties to a
 touched workspace's tests and then the cheapest. `estimatedUnitSeconds` costs
 the PR's own changed unit files by their measured time in
 `unit-time-profile.json` when listed (half of it for a file the fast job's
-pool of two runs beside another), and every other file by how
+pool of two runs beside another), a new one that the profile lacks by the
+profile's median for its kind when that kind is PostgreSQL or alone, and
+every other file by how
 `run-unit-shard.ts` runs it (ordinary, real PostgreSQL, or
 alone), from Batch CI's per-file times. The graph scans for named paths with
 comments removed. The distance weighs a
