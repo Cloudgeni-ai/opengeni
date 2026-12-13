@@ -211,15 +211,17 @@ export function azureCliSignInWrapper(root: string): string {
     // From PyPI only, into a virtual environment of the box's own Python. uv
     // reads no project or user config and none of its settings from the
     // environment (UV_*), so the project the command runs in can't change
-    // where it installs from or which Python it uses. The body is a subshell:
-    // the settings stay for the az command itself.
+    // where it installs from or which Python it uses. The download trusts the
+    // box's own certificate store, as the images' uv config does (older uv
+    // reads UV_NATIVE_TLS). The body is a subshell: the settings stay for the
+    // az command itself.
     "opengeni_az_venv() (",
     "  if command -v uv >/dev/null 2>&1; then",
     "    for opengeni_az_uv_setting in $(env | grep '^UV_[A-Za-z0-9_]*=' | cut -d= -f1); do",
     '      unset "$opengeni_az_uv_setting"',
     "    done",
     '    opengeni_az_bounded env UV_PYTHON_DOWNLOADS=never uv venv --no-config --no-managed-python --quiet --python python3 "$opengeni_az_stage/venv" &&',
-    `      opengeni_az_bounded env UV_PYTHON_DOWNLOADS=never uv pip install --no-config --quiet --no-cache --python "$opengeni_az_stage/venv/bin/python" --index-url https://pypi.org/simple --exclude-newer ${shellQuote(AZURE_CLI_ON_DEMAND_EXCLUDE_NEWER)} "azure-cli==$opengeni_az_version"`,
+    `      opengeni_az_bounded env UV_PYTHON_DOWNLOADS=never UV_SYSTEM_CERTS=true UV_NATIVE_TLS=true uv pip install --no-config --quiet --no-cache --python "$opengeni_az_stage/venv/bin/python" --index-url https://pypi.org/simple --exclude-newer ${shellQuote(AZURE_CLI_ON_DEMAND_EXCLUDE_NEWER)} "azure-cli==$opengeni_az_version"`,
     "  else",
     '    opengeni_az_bounded python3 -m venv "$opengeni_az_stage/venv" &&',
     '      opengeni_az_bounded "$opengeni_az_stage/venv/bin/python" -m pip --isolated install --quiet --no-cache-dir --disable-pip-version-check --no-compile --index-url https://pypi.org/simple "azure-cli==$opengeni_az_version"',

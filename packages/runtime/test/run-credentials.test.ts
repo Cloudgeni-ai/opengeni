@@ -1076,12 +1076,15 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(installs).toHaveLength(2);
     for (const call of installs) expect(call).toContain(" --no-config ");
     expect(installs[0]).toContain(" --no-managed-python --quiet --python python3 ");
-    const seen = await session.exec({
-      cmd: `cat ${directory}/uv.log.env-venv ${directory}/uv.log.env-pip`,
-    });
-    expect(seen.stdout.split("\n").filter(Boolean).sort()).toEqual([
+    // Only what the install sets: no Python downloads, and the download
+    // trusts the box's own certificate store.
+    const venvSeen = await session.exec({ cmd: `cat ${directory}/uv.log.env-venv` });
+    expect(venvSeen.stdout.split("\n").filter(Boolean)).toEqual(["UV_PYTHON_DOWNLOADS=never"]);
+    const pipSeen = await session.exec({ cmd: `cat ${directory}/uv.log.env-pip` });
+    expect(pipSeen.stdout.split("\n").filter(Boolean).sort()).toEqual([
+      "UV_NATIVE_TLS=true",
       "UV_PYTHON_DOWNLOADS=never",
-      "UV_PYTHON_DOWNLOADS=never",
+      "UV_SYSTEM_CERTS=true",
     ]);
     await clearRunCredentials(session as never, sessionId);
     await session.exec({ cmd: `rm -rf ${directory} ${fakeDirectory}` });
