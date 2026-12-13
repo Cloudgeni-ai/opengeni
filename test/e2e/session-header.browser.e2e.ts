@@ -485,9 +485,11 @@ describe("responsive production session header", () => {
         isMobile: true,
         hasTouch: true,
         theme: "dark" as const,
-        // Everything optional is in the "…" menu here; the title keeps what is left.
+        // Everything optional is in the "…" menu here, the way back to the
+        // parent included; the title keeps what is left.
         minIdentity: 40,
         minTitle: 32,
+        backInMenu: true,
       },
       {
         name: "tablet-768-light",
@@ -525,8 +527,13 @@ describe("responsive production session header", () => {
         await setTheme(page, matrixCase.theme);
         const header = page.locator("header");
         await header.waitFor();
+        const backInMenu = "backInMenu" in matrixCase && matrixCase.backInMenu;
         await header
-          .locator("nav[aria-label='Session ancestry'] a:visible, [data-session-back]:visible")
+          .locator(
+            backInMenu
+              ? "[aria-label='Session title'], button[title$='click to rename']"
+              : "nav[aria-label='Session ancestry'] a:visible, [data-session-back]:visible",
+          )
           .first()
           .waitFor();
 
@@ -547,40 +554,52 @@ describe("responsive production session header", () => {
           minIdentity?: number;
           minTitle?: number;
           phoneBack?: boolean;
+          backInMenu?: boolean;
         };
         expect(metrics.identityWidth).toBeGreaterThanOrEqual(minimums.minIdentity ?? 72);
         expect(metrics.titleWidth).toBeGreaterThanOrEqual(minimums.minTitle ?? 40);
-        expect(metrics.backWidth).toBeGreaterThanOrEqual(44);
+        if (minimums.backInMenu) expect(metrics.backWidth).toBeNull();
+        else expect(metrics.backWidth).toBeGreaterThanOrEqual(44);
         expect(metrics.offscreenControls).toEqual([]);
         // One row at every width: nothing wraps. The parent link is a small
         // line above the title rather than a row of its own; on phones,
         // where that line is too small to tap, it is a back icon before the
         // title, on the title's line. When even the icon would crowd the
-        // title out (160px), the line comes back.
+        // title out (160px), it is the first item in "…".
         expect(metrics.headerFlexWrap).toBe("nowrap");
         expect(metrics.headerHeight).toBeLessThanOrEqual(60);
-        if (!minimums.phoneBack) {
-          expect(metrics.backCenter).toBeLessThan(metrics.titleCenter);
-        } else {
-          expect(Math.abs(metrics.backCenter - metrics.titleCenter)).toBeLessThan(2);
+        if (minimums.phoneBack) {
+          expect(Math.abs(metrics.backCenter! - metrics.titleCenter)).toBeLessThan(2);
           expect(metrics.backHeight).toBeGreaterThanOrEqual(44);
+        } else if (!minimums.backInMenu) {
+          expect(metrics.backCenter).toBeLessThan(metrics.titleCenter);
         }
 
         const ancestry = page.getByRole("navigation", { name: "Session ancestry" });
-        if (!minimums.phoneBack) {
+        if (minimums.phoneBack || minimums.backInMenu) {
+          expect(await ancestry.isVisible()).toBe(false);
+          expect(await header.locator("[data-session-back]:visible").count()).toBe(
+            minimums.phoneBack ? 1 : 0,
+          );
+        } else {
           // The 32 ancestors before the parent share one menu; the parent is
           // the one link, leading into the title.
           if (matrixCase.viewport.width >= 640) {
             await ancestry.getByRole("button", { name: "32 earlier sessions" }).waitFor();
           }
           expect(await ancestry.getByRole("link").count()).toBe(1);
-          expect(await header.locator("[data-session-back]").count()).toBe(0);
-        } else {
-          expect(await ancestry.isVisible()).toBe(false);
-          expect(await header.locator("[data-session-back]").count()).toBe(1);
+          expect(await header.locator("[data-session-back]").isVisible()).toBe(false);
         }
         await assertHeaderKeyboardOrder(page);
         await expectNoAxeViolations(page, ["header"]);
+        if (minimums.backInMenu) {
+          await header.getByRole("button", { name: "More session actions" }).focus();
+          await page.keyboard.press("Enter");
+          const first = page.getByRole("menu").getByRole("menuitem").first();
+          await first.waitFor();
+          expect(await first.getAttribute("aria-label")).toMatch(/^Back to /);
+          await page.keyboard.press("Escape");
+        }
         expect(pageErrors.get(context)).toEqual([]);
       } finally {
         await context.close();
@@ -933,9 +952,10 @@ type SessionHeaderMetrics = {
   identityWidth: number;
   titleWidth: number;
   titleCenter: number;
-  backWidth: number;
-  backHeight: number;
-  backCenter: number;
+  /** null when the way back is in the "…" menu. */
+  backWidth: number | null;
+  backHeight: number | null;
+  backCenter: number | null;
   paddingTop: number;
   paddingLeft: number;
   paddingRight: number;
@@ -960,7 +980,7 @@ async function sessionHeaderMetrics(page: Page): Promise<SessionHeaderMetrics> {
         "nav[aria-label='Session ancestry'] a[href], header [data-session-back]",
       ),
     ].find((element) => element.getBoundingClientRect().width > 0);
-    if (!back) throw new Error("missing visible session ancestry control");
+    const backRect = back?.getBoundingClientRect();
     const headerRect = header.getBoundingClientRect();
     const viewportLeft = window.visualViewport?.offsetLeft ?? 0;
     const viewportWidth = window.visualViewport?.width ?? window.innerWidth;
@@ -983,9 +1003,9 @@ async function sessionHeaderMetrics(page: Page): Promise<SessionHeaderMetrics> {
       identityWidth: identity.getBoundingClientRect().width,
       titleWidth: title.getBoundingClientRect().width,
       titleCenter: title.getBoundingClientRect().top + title.getBoundingClientRect().height / 2,
-      backWidth: back.getBoundingClientRect().width,
-      backHeight: back.getBoundingClientRect().height,
-      backCenter: back.getBoundingClientRect().top + back.getBoundingClientRect().height / 2,
+      backWidth: backRect?.width ?? null,
+      backHeight: backRect?.height ?? null,
+      backCenter: backRect ? backRect.top + backRect.height / 2 : null,
       paddingTop: Number.parseFloat(style.paddingTop),
       paddingLeft: Number.parseFloat(style.paddingLeft),
       paddingRight: Number.parseFloat(style.paddingRight),

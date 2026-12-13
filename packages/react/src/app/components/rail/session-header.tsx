@@ -72,7 +72,12 @@ import {
   SessionAdminAccessMenuItems,
   type SessionAdminAccessControl,
 } from "../session/session-admin-access";
-import { SessionAncestryBreadcrumb, SessionBackButton } from "../session/subagents";
+import {
+  SessionAncestryBreadcrumb,
+  SessionBackButton,
+  SessionBackMenuItem,
+  sessionBackTarget,
+} from "../session/subagents";
 import { ShareChatDialog } from "../session/share-chat-dialog";
 import { useSessionUiFeature } from "../../lib/session-ui-features";
 import {
@@ -374,9 +379,15 @@ export function SessionHeader({
   const panelKeys = useActionShortcut("view.workspacePanel");
   const hasCrumb =
     Boolean(session.parentSessionId) || ancestors.length > 0 || Boolean(lineageError);
-  // On phones the breadcrumb line gives way to a back icon in the title row;
-  // only "ancestry unavailable", which has nowhere to go back to, keeps it.
-  const hasBack = hasCrumb && !(lineageError && !session.parentSessionId);
+  // On phones the breadcrumb line gives way to a back icon in the title row,
+  // whenever there is somewhere to go back to.
+  const hasBack =
+    sessionBackTarget({
+      parentSessionId: session.parentSessionId,
+      ancestors,
+      loading: lineageLoading,
+      error: lineageError,
+    }) !== null;
   // A chat with an agent names it beside the title; the agent's icon is on the chip.
   const agentRef = sessionAgentRef(session);
   const { info: agent, loading: agentLoading } = useSessionAgentState(
@@ -429,9 +440,7 @@ export function SessionHeader({
         (!CALM_HEADER_PINNED_PARTS.has(part) && overflow.collapsed.has(part))
       : overflow.collapsed.has(part);
   const part = overflow.partRef;
-  // The back icon left the row (an extremely narrow phone header): the
-  // breadcrumb line above the title takes its place.
-  const backInLine = overflow.collapsed.has("back");
+  const backInRow = hasBack && !inMenu("back");
   // "Rename" from the ⌘K menu or the desktop menu bar edits this title.
   const startRenaming = rename.startEditing;
   useEffect(() => {
@@ -473,7 +482,7 @@ export function SessionHeader({
           line is too small to tap, it is one back icon that opens the title
           row. The title keeps a readable width: when the row is too narrow,
           the least important parts move into the "…" menu, and the back icon
-          returns to the line only when even the title's minimum doesn't fit
+          follows them only when even the title's minimum doesn't fit
           (SESSION_HEADER_PARTS). */}
       <div className="flex min-w-0 flex-1 flex-col justify-center">
         <SessionAncestryBreadcrumb
@@ -482,7 +491,7 @@ export function SessionHeader({
           ancestors={ancestors}
           loading={lineageLoading}
           error={lineageError}
-          onPhones={backInLine}
+          hideOnPhones
         />
         <div
           ref={overflow.rowRef}
@@ -490,11 +499,11 @@ export function SessionHeader({
           className={cn(
             "flex min-w-0 items-center gap-1",
             (hasCrumb || hasSubline) && "h-7",
-            // Phones show the back icon instead of the breadcrumb line.
-            hasBack && !backInLine && "max-sm:h-auto",
+            // Phones have no breadcrumb line: the way back is in the row or "…".
+            hasBack && "max-sm:h-auto",
           )}
         >
-          {hasBack && !backInLine ? (
+          {backInRow ? (
             <span ref={part("back")} className="flex shrink-0 sm:hidden">
               <SessionBackButton
                 workspaceId={session.workspaceId}
@@ -521,7 +530,7 @@ export function SessionHeader({
               calm &&
                 ((agent || agentRef) && isSubscriptionRail
                   ? "min-w-4 shrink-[100] sm:min-w-20"
-                  : hasBack && !backInLine
+                  : backInRow
                     ? "min-w-10 shrink-[100] sm:min-w-20"
                     : "min-w-16 shrink-[100] sm:min-w-20"),
               rename.editing && "flex-1",
@@ -889,6 +898,15 @@ export function SessionHeader({
             className={calm ? "w-64" : "w-56"}
             onCloseAutoFocus={runAfterMenuClose}
           >
+            {hasBack && inMenu("back") ? (
+              <SessionBackMenuItem
+                workspaceId={session.workspaceId}
+                parentSessionId={session.parentSessionId}
+                ancestors={ancestors}
+                loading={lineageLoading}
+                error={lineageError}
+              />
+            ) : null}
             {onToggleInspector && inMenu("panel") ? (
               <DropdownMenuItem
                 aria-keyshortcuts={panelKeys?.ariaKeys}

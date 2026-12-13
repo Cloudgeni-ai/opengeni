@@ -234,15 +234,16 @@ export function SubagentsLabel({ count }: { count: number }) {
  * A small line above the child chat's title, so the header keeps one height
  * with or without it and the title keeps its row. Narrow headers show
  * "‹ Parent"; wider ones show the parent with earlier sessions in a menu
- * before it. Phones have no line: a 16px line can't hold a 44px touch target,
- * so their way back is SessionBackButton at the start of the title row. The
- * title row's 44px touch boxes reach up into this line, so only its links and
- * menu button take a tap there; the rest, separators included, passes to the
- * row below.
+ * before it. The chat header hides it on phones (`hideOnPhones`): a 16px line
+ * can't hold a 44px touch target, so their way back is SessionBackButton at
+ * the start of the title row, or SessionBackMenuItem when the row has no
+ * room. The title row's 44px touch boxes reach up into this line, so only its
+ * links and menu button take a tap there; the rest, separators included,
+ * passes to the row below.
  */
 const CRUMB_NAV =
   "pointer-events-none relative z-10 flex h-4 min-w-0 items-center gap-0.5 text-2xs leading-4 text-fg-muted";
-/** Phones show SessionBackButton instead, unless the header has no room for it. */
+/** Phones show SessionBackButton or SessionBackMenuItem instead. */
 const CRUMB_OFF_PHONES = "max-sm:hidden";
 const WIDE_CRUMB = "hidden min-w-0 items-center gap-0.5 sm:flex @max-[34rem]/titlebar:hidden!";
 const NARROW_CRUMB = "sm:hidden @max-[34rem]/titlebar:inline-flex!";
@@ -253,8 +254,11 @@ function CrumbSeparator() {
   return <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-fg-subtle" />;
 }
 
-/** Where a child chat's way back leads, and what it says, once known or while loading. */
-function backTarget({
+/**
+ * Where a child chat's way back leads, and what it says, once known or while
+ * loading; null when there is nowhere to go back to.
+ */
+export function sessionBackTarget({
   parentSessionId,
   ancestors,
   loading,
@@ -292,10 +296,15 @@ export function SessionBackButton({
   loading?: boolean | undefined;
   error?: Error | null | undefined;
 }): ReactNode {
-  const target = backTarget(lineage);
+  const target = sessionBackTarget(lineage);
   if (!target) return null;
   return (
-    <Button asChild variant="ghost" size="icon-sm" className="size-11 sm:hidden">
+    <Button
+      asChild
+      variant="ghost"
+      size="icon-sm"
+      className={cn("size-11 sm:hidden", lineage.error && "text-status-failed")}
+    >
       <Link
         to="/workspaces/$workspaceId/sessions/$sessionId"
         params={{ workspaceId, sessionId: target.sessionId }}
@@ -310,9 +319,42 @@ export function SessionBackButton({
 }
 
 /**
+ * A child chat's way back on a phone whose header row has no room for the
+ * back icon: the first item in the header's "…" menu.
+ */
+export function SessionBackMenuItem({
+  workspaceId,
+  ...lineage
+}: {
+  workspaceId: string;
+  parentSessionId: string | null;
+  ancestors: SessionSummary[];
+  loading?: boolean | undefined;
+  error?: Error | null | undefined;
+}): ReactNode {
+  const target = sessionBackTarget(lineage);
+  if (!target) return null;
+  return (
+    <DropdownMenuItem asChild className="sm:hidden">
+      <Link
+        to="/workspaces/$workspaceId/sessions/$sessionId"
+        params={{ workspaceId, sessionId: target.sessionId }}
+        aria-label={target.label}
+        data-session-back-menu=""
+      >
+        <ChevronLeftIcon aria-hidden />
+        <bdi dir="auto" className="min-w-0 truncate">
+          {target.title ? `Back to ${target.title}` : "Back to parent session"}
+        </bdi>
+      </Link>
+    </DropdownMenuItem>
+  );
+}
+
+/**
  * Where a child chat came from, on a small line above its title: "‹ Release
  * manager" in a narrow header, "… › Release manager" with the earlier sessions
- * in a menu in a wider one. Phones use SessionBackButton instead.
+ * in a menu in a wider one.
  */
 export function SessionAncestryBreadcrumb({
   workspaceId,
@@ -320,7 +362,7 @@ export function SessionAncestryBreadcrumb({
   ancestors,
   loading,
   error,
-  onPhones = false,
+  hideOnPhones = false,
 }: {
   workspaceId: string;
   /** Known from the current session even before the lineage request settles. */
@@ -329,10 +371,10 @@ export function SessionAncestryBreadcrumb({
   ancestors: SessionSummary[];
   loading?: boolean | undefined;
   error?: Error | null | undefined;
-  /** Show the line on phones too: the header had no room for the back icon. */
-  onPhones?: boolean | undefined;
+  /** Phones show the chat header's back icon (or its menu item) instead. */
+  hideOnPhones?: boolean | undefined;
 }): ReactNode {
-  const navClass = cn(CRUMB_NAV, !onPhones && CRUMB_OFF_PHONES);
+  const navClass = cn(CRUMB_NAV, hideOnPhones && CRUMB_OFF_PHONES);
   if (parentSessionId && (loading || error)) {
     const state = error ? "unavailable" : "loading";
     return (
