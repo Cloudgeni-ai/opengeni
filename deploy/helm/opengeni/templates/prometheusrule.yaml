@@ -2586,18 +2586,19 @@ spec:
           # max through its scale-down stabilization while load is already gone.
           # Fire only while a scaling metric is at or above its target, i.e. the
           # autoscaler would add pods if maxReplicas allowed it.
+          # Compare each exporter's own samples before collapsing replicas.
+          # An exporter handover must not create two alerts or reset the hold.
           expr: |
-            (
-              kube_horizontalpodautoscaler_status_current_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
-              >= kube_horizontalpodautoscaler_spec_max_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
-            )
-            and on (namespace, horizontalpodautoscaler)
-            (
-              max by (namespace, horizontalpodautoscaler) (
+            max by (cluster, namespace, horizontalpodautoscaler) (
+              (
+                kube_horizontalpodautoscaler_status_current_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+                >= kube_horizontalpodautoscaler_spec_max_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+              )
+              and ignoring (metric_name, metric_target_type, container, exported_container)
+              (
                 kube_horizontalpodautoscaler_status_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
-                / on (namespace, horizontalpodautoscaler, metric_name, metric_target_type)
-                (kube_horizontalpodautoscaler_spec_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}} > 0)
-              ) >= 1
+                >= (kube_horizontalpodautoscaler_spec_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}} > 0)
+              )
             )
           for: 15m
           labels:

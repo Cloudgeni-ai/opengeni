@@ -11,9 +11,17 @@ function hpaSeries(input: {
   hpa: string;
   current: string;
   max?: number;
-  metrics: Array<{ name: string; type: string; target: number; status: string }>;
+  exporter?: string;
+  metrics: Array<{
+    name: string;
+    type: string;
+    target: number;
+    status: string;
+    container?: string;
+  }>;
 }) {
-  const labels = `namespace="fixture",horizontalpodautoscaler="${input.hpa}"`;
+  const scrape = input.exporter ? `,instance="${input.exporter}:8080",pod="${input.exporter}"` : "";
+  const labels = `namespace="fixture",horizontalpodautoscaler="${input.hpa}"${scrape}`;
   return [
     {
       series: `kube_horizontalpodautoscaler_status_current_replicas{${labels}}`,
@@ -24,7 +32,8 @@ function hpaSeries(input: {
       values: `${input.max ?? 4}+0x40`,
     },
     ...input.metrics.flatMap((metric) => {
-      const metricLabels = `${labels},metric_name="${metric.name}",metric_target_type="${metric.type}"`;
+      const container = metric.container ? `,container="${metric.container}"` : "";
+      const metricLabels = `${labels},metric_name="${metric.name}",metric_target_type="${metric.type}"${container}`;
       return [
         {
           series: `kube_horizontalpodautoscaler_spec_target_metric{${metricLabels}}`,
@@ -102,6 +111,51 @@ test("at-max autoscaler alerts only while load is at or above its scaling target
   const tests = [
     firing("sustained saturation at max alerts", control, [
       ...hpaSeries({ hpa: control, current: "1 4+0x40", metrics: [cpu("400 150+0x40")] }),
+    ]),
+    firing("two saturated exporters give one alert", control, [
+      ...hpaSeries({ hpa: control, exporter: "a", current: "4+0x40", metrics: [cpu("70+0x40")] }),
+      ...hpaSeries({ hpa: control, exporter: "b", current: "4+0x40", metrics: [cpu("80+0x40")] }),
+    ]),
+    firing("one complete saturated observation suffices", control, [
+      ...hpaSeries({ hpa: control, exporter: "a", current: "4+0x40", metrics: [cpu("70+0x40")] }),
+      ...hpaSeries({ hpa: control, exporter: "b", current: "4+0x40", metrics: [cpu("6+0x40")] }),
+    ]),
+    // At minute 30 the old readings are stale and the new exporter has reported
+    // for less than the hold. The autoscaler has been saturated throughout.
+    firing("exporter handover keeps the 15-minute clock", control, [
+      ...hpaSeries({
+        hpa: control,
+        exporter: "old",
+        current: "4+0x20 stale",
+        metrics: [cpu("80+0x20 stale")],
+      }),
+      ...hpaSeries({
+        hpa: control,
+        exporter: "new",
+        current: "_x18 4+0x22",
+        metrics: [cpu("_x18 80+0x22")],
+      }),
+    ]),
+    noAlert("replica ceiling and excess load from different exporters do not combine", [
+      ...hpaSeries({ hpa: control, exporter: "a", current: "4+0x40", metrics: [cpu("5+0x40")] }),
+      ...hpaSeries({ hpa: control, exporter: "b", current: "3+0x40", metrics: [cpu("90+0x40")] }),
+    ]),
+    firing("each container uses its own target", turns, [
+      ...hpaSeries({
+        hpa: turns,
+        current: "4+0x40",
+        metrics: [
+          { ...cpu("60+0x40"), container: "worker", target: 50 },
+          { ...cpu("30+0x40"), container: "sidecar" },
+        ],
+      }),
+    ]),
+    noAlert("non-positive targets are not evidence of saturation", [
+      ...hpaSeries({
+        hpa: control,
+        current: "4+0x40",
+        metrics: [{ ...cpu("90+0x40"), target: 0 }],
+      }),
     ]),
     // A burst saturates for 8 minutes, then the autoscaler holds max through
     // scale-down stabilization with load already gone: nothing to act on.
