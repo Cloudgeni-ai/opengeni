@@ -1636,15 +1636,26 @@ export type RecordingEventType = (typeof RECORDING_EVENT_TYPES)[number];
  * The `data` of a recording webhook event. Events carry ids, states and
  * numbers only, never a title, audio or transcript text, so a receiver reads
  * the recording through the API with its own authority.
+ *
+ * It names every key a recording event's data can carry: the database
+ * writes events only through this type, and "This workspace" event triggers
+ * refuse a condition on any other `data` field, since it could never match.
  */
 export type RecordingEventData = {
   recordingId: string;
   ownerSubjectId: string;
   visibility: RecordingVisibility;
   externalRef: string | null;
-  state: RecordingState;
+  purpose: RecordingPurpose;
+  /** `deleting` on `recording.deleted`. */
+  state: RecordingState | "deleting";
+  /** `recording.started`: when it started and how many tracks it records. */
+  startedAt?: string;
+  trackCount?: number;
   durationMilliseconds?: number;
-  versionId?: string;
+  /** `recording.finished`: null, with `interrupted`, when no audio reached the server. */
+  versionId?: string | null;
+  interrupted?: boolean;
   versionNumber?: number;
   providerId?: string;
   model?: string;

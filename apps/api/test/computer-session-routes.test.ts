@@ -184,13 +184,25 @@ describe("ComputerSession route discipline", () => {
     expect(source).toContain("retryable: false");
   });
 
-  test("another agent chat on the Desktop's machine uses it after the chat that opened it moved away", async () => {
+  test("another agent chat on the Desktop's machine uses it by its own route", async () => {
     const mac = "machine-mac";
     const opener = { id: "opener", activeSandboxId: "elsewhere" };
     const child = { id: "child", activeSandboxId: mac };
-    // The chat that opened it keeps it while it works there.
+    // Both work there: the agent using it goes by its own route, since its
+    // per-chat permission for a personal machine belongs to its own chat.
     expect(
       connectedInteractionRouteSession(mac, { ...opener, activeSandboxId: mac }, child)?.id,
+    ).toBe("child");
+    // The agent works elsewhere: the chat that opened it keeps it.
+    expect(
+      connectedInteractionRouteSession(
+        mac,
+        { ...opener, activeSandboxId: mac },
+        { ...child, activeSandboxId: "other" },
+      )?.id,
+    ).toBe("opener");
+    expect(
+      connectedInteractionRouteSession(mac, { ...opener, activeSandboxId: mac }, null)?.id,
     ).toBe("opener");
     // It moved away: a chat working on that machine now reaches it.
     expect(connectedInteractionRouteSession(mac, opener, child)?.id).toBe("child");
@@ -206,6 +218,9 @@ describe("ComputerSession route discipline", () => {
     );
     // The routed chat is authorized for the request and carries it.
     expect(active).toContain("connectedInteractionRouteSession(machineId, sourceSession, caller)");
+    // The calling agent chat is read even while the opener works there.
+    expect(active).toContain("callerId !== null && callerId !== record.sourceSessionId");
+    expect(active).not.toContain("sourceSession?.activeSandboxId !== machineId &&");
     expect(active).toContain(
       "authorizeSourceSession(deps, grant, routed.id, authorizationOperation)",
     );

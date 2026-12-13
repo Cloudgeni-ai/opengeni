@@ -1,61 +1,42 @@
-/**
- * Separate cache block for the session-independent system-prompt prefix.
- *
- * Instruction composition records the leading part of the system prompt that
- * holds no workspace-, session- or turn-specific text. The Anthropic Messages
- * transport ends a separate system block (and a cache breakpoint) after it, so
- * a cold session reuses that prefix written by any other session instead of
- * only the tools block.
- *
- * The record is content-addressed: a prefix is used only where the sent
- * instructions contain it byte for byte, and splitting one text block into two
- * adjacent blocks preserves the text. A stale or unrelated entry can therefore
- * cost at most a cache miss; it never changes what the model reads. Nothing is
- * recorded while the experiment is off.
- */
-// Distinct prefixes vary only by agent configuration, identity and directive
-// presence. A used entry is refreshed, so an active session's prefix is not
-// evicted mid-turn (which would move its block boundary and miss the cache).
-const MAX_RECORDED_PREFIXES = 256;
+import type { ModelRequest } from "@openai/agents";
+
 /** Shorter prefixes are not worth a breakpoint (Anthropic's minimum is 1,024+ tokens). */
 const MIN_PREFIX_CHARS = 2_048;
 
-const recorded = new Map<string, true>();
-
-export function recordStableSystemPromptPrefix(prefix: string | undefined): void {
-  if (!prefix || prefix.length < MIN_PREFIX_CHARS) return;
-  recorded.delete(prefix);
-  recorded.set(prefix, true);
-  while (recorded.size > MAX_RECORDED_PREFIXES) {
-    recorded.delete(recorded.keys().next().value!);
-  }
-}
+/**
+ * Request-local metadata: object spread carries it through preemption and the
+ * prepared checkpoint, but it is never a provider setting or a JSON field.
+ * Zero is a deliberate one-block projection, not an unknown boundary.
+ */
+export const ANTHROPIC_SYSTEM_SPLIT = Symbol("anthropicSystemSplit");
+export type SystemSplit = { [ANTHROPIC_SYSTEM_SPLIT]?: number };
 
 /**
- * Splits `instructions` after the furthest-ending recorded stable prefix it
- * contains. The prefix may follow a deterministic SDK preamble (the sandbox
- * agent wraps our instructions under "# Agent instructions"). Returns
- * undefined when nothing matches or nothing would follow the prefix.
+ * Locate this agent's shared prefix in the final SDK instructions (which may
+ * include a sandbox preamble). Never learn a boundary from another agent.
+ * The epoch freezes this UTF-16 offset together with the exact string.
  */
-export function splitStableSystemPromptPrefix(
-  instructions: string,
-): [stable: string, tail: string] | undefined {
-  let end = 0;
-  let matched: string | undefined;
-  for (const prefix of recorded.keys()) {
-    const at = instructions.indexOf(prefix);
-    if (at >= 0 && at + prefix.length > end) {
-      end = at + prefix.length;
-      matched = prefix;
-    }
+export function prepareAnthropicSystemSplit(
+  request: ModelRequest,
+  stablePrefix: string | undefined,
+): ModelRequest & SystemSplit {
+  const text = request.systemInstructions;
+  let split = 0;
+  if (text && stablePrefix && stablePrefix.length >= MIN_PREFIX_CHARS) {
+    const start = text.indexOf(stablePrefix);
+    const end = start + stablePrefix.length;
+    if (start >= 0 && text.slice(end).trim()) split = end;
   }
-  if (!matched || !instructions.slice(end).trim()) return undefined;
-  recorded.delete(matched);
-  recorded.set(matched, true);
-  return [instructions.slice(0, end), instructions.slice(end)];
+  return { ...request, [ANTHROPIC_SYSTEM_SPLIT]: split };
 }
 
-/** Test isolation only. */
-export function clearStableSystemPromptPrefixes(): void {
-  recorded.clear();
+export function splitStableSystemPromptPrefix(
+  request: ModelRequest & SystemSplit,
+): [stable: string, tail: string] | undefined {
+  const text = request.systemInstructions;
+  const end = request[ANTHROPIC_SYSTEM_SPLIT];
+  if (!text || !end || !Number.isInteger(end) || end < 0 || end >= text.length) return undefined;
+  // A corrupt offset must not split a surrogate pair and change the encoded text.
+  if (text.codePointAt(end - 1)! > 0xffff || !text.slice(end).trim()) return undefined;
+  return [text.slice(0, end), text.slice(end)];
 }

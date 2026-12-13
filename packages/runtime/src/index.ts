@@ -75,7 +75,7 @@ export {
 import { DRIVE_MCP_BRIDGE_ADAPTER, type DriveMcpBridgeContext } from "./drive-mcp";
 import { KNOWLEDGE_GUIDANCE } from "./agent-instructions/modules/knowledge";
 import { connectedMachineGuidance } from "./agent-instructions/modules/machines";
-import { measureMcpPhase } from "@opengeni/observability";
+import { measureMcpPhase, recordToolCatalogLimit } from "@opengeni/observability";
 import { interactionToolErrorOutput, type InteractionToolErrorResult } from "./interaction-tools";
 import { createMcpTransportLogger } from "./mcp-transport-logger";
 import { withCallingWorkspaceProof } from "./calling-workspace";
@@ -617,7 +617,6 @@ import { gzipSync } from "node:zlib";
 import { z } from "zod";
 
 import { sanitizeHistoryItemsForModel } from "./history-sanitizer";
-import { recordStableSystemPromptPrefix } from "./system-prompt-cache-prefix";
 import { sandboxBaseInstructions } from "./sandbox-base-instructions";
 import {
   OPENGENI_OPERATIONAL_INSTRUCTIONS,
@@ -3731,8 +3730,7 @@ function inspectModularAgentInstructions(
     workspaceMemory: options.workspaceMemory,
     sessionInstructions: options.sessionInstructions,
   });
-  recordStableSystemPromptPrefix(composed.stablePrefix);
-  return { layers: composed.layers, composed: composed.composed };
+  return composed;
 }
 
 export function inspectPersistentAgentInstructions(
@@ -3868,8 +3866,7 @@ export function inspectPersistentAgentInstructions(
     )
       stable = joinPersistentAgentInstructionLayers(layers.slice(0, through + 1));
   }
-  recordStableSystemPromptPrefix(stable);
-  return { layers, composed: joinPersistentAgentInstructionLayers(layers) };
+  return { layers, composed: joinPersistentAgentInstructionLayers(layers), stablePrefix: stable };
 }
 
 /**
@@ -7260,6 +7257,7 @@ function fitMcpServerSelection(
   const ordered = [0, 1, 2].flatMap((group) => tools.filter((tool) => rank(tool) === group));
   const kept = new Set(ordered.slice(0, MCP_MAX_SELECTED_SERVERS));
   const left = tools.filter((tool) => !kept.has(tool));
+  recordToolCatalogLimit("server_selection_limit", "trimmed");
   console.warn("[mcp] more servers selected than one turn can connect; skipping the rest", {
     event: "tool_catalog_degraded",
     code: "server_selection_limit",
@@ -12262,6 +12260,7 @@ export class PrefixedMcpServer implements MCPServer {
       // tools here; it was reached, and the model is told why its tools are
       // missing. Any other required-server failure still fails loudly.
       const tooLarge = isMcpPayloadTooLargeError(error) || this.listSizeRefusal?.refused === true;
+      if (tooLarge) recordToolCatalogLimit("response_byte_limit", "rejected");
       await this.reportDestinationPolicyFailure();
       // A REQUIRED server's tools/list failure is fatal (fail-loud default): the
       // caller explicitly requested it, so its absence must fail the turn.
@@ -13401,6 +13400,7 @@ export async function runAgentStream(
           return overrides.onModelResponse?.(event) ?? Promise.resolve();
         },
         ...(overrides.modelPreemption ? { modelPreemption: overrides.modelPreemption } : {}),
+        stableSystemPrefix: agentInstructionInspection.get(agent)?.stablePrefix,
         ...(overrides.promptEpoch ? { promptEpoch: overrides.promptEpoch } : {}),
       },
       () =>

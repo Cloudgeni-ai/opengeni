@@ -433,7 +433,8 @@ Each live history and model of a session sends one stored system prompt and
 tool text set, its [prompt epoch](prompt-epochs.md) (`session_prompt_epochs`,
 applied in `packages/runtime/src/prompt-epoch.ts`); changes in between arrive
 as appended history items, and compaction or a model switch starts the next
-epoch.
+epoch. Claude Messages epochs also keep the instruction block boundary, so
+the shared cache breakpoint survives worker restarts and renderer changes.
 At a worker compaction boundary, the SDK finishes through model-step handover
 so queued tool events drain before the original compaction signal is raised.
 Tool outputs and receipts are published before compaction can retire their history.
