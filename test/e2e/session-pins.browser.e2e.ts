@@ -3794,12 +3794,14 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       });
       const mobilePage = await mobile.newPage();
       await mobilePage.goto(deepChildUrl);
-      const mobileAncestry = mobilePage.getByRole("navigation", {
-        name: "Session ancestry",
-      });
-      await mobileAncestry.waitFor();
-      expect(await mobileAncestry.getByRole("link").count()).toBe(1);
-      await expectContainedInViewport(mobileAncestry, 390);
+      // A phone's way back is one 44px back icon in the title row.
+      const mobileBack = mobilePage.locator("header [data-session-back]");
+      await mobileBack.waitFor();
+      expect(await mobileBack.getAttribute("aria-label")).toMatch(/^Back to /);
+      expect(
+        await mobilePage.getByRole("navigation", { name: "Session ancestry" }).isVisible(),
+      ).toBe(false);
+      await expectContainedInViewport(mobileBack, 390);
       await expectNoPageOverflow(mobilePage);
       await mobilePage.goto(managerUrl);
       await mobilePage.getByTestId("session-chrome").waitFor();

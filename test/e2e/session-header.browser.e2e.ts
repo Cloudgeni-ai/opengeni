@@ -593,8 +593,8 @@ describe("responsive production session header", () => {
         await assertHeaderKeyboardOrder(page);
         await expectNoAxeViolations(page, ["header"]);
         if (minimums.backInMenu) {
-          await header.getByRole("button", { name: "More session actions" }).focus();
-          await page.keyboard.press("Enter");
+          // A real tap: "…" is the only way back here, so nothing may cover it.
+          await header.getByRole("button", { name: "More session actions" }).tap();
           const first = page.getByRole("menu").getByRole("menuitem").first();
           await first.waitFor();
           expect(await first.getAttribute("aria-label")).toMatch(/^Back to /);

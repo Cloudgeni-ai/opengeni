@@ -9,9 +9,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
  * 1, like the automation chip's words) gives way first, down to its minimum
  * width, before anything leaves.
  *
- * "back" is a child chat's back icon on phones. It is not ranked with the
- * others: it leaves the row last, and only when the title would otherwise
- * fall below TITLE_FLOOR_PX with every other part gone (a phone at 200% zoom,
+ * "back" is a child chat's back icon on phones. It outranks the others: it
+ * comes back first and leaves last, only when the title would otherwise fall
+ * below TITLE_FLOOR_PX with every other movable part gone (a phone at 200% zoom,
  * or pinned controls on a narrow phone). It then lives in the "…" menu like
  * the rest. While the icon is in the row, the title's own minimum is at most
  * that floor.
