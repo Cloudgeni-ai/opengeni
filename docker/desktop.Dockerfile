@@ -503,9 +503,10 @@ RUN set -eux; \
 # canvas, the common add-on with system dependencies, builds against with the
 # same features as its prebuilt binaries. The desktop stack above already
 # installs most of their runtime libraries.
-# node-gyp links shared libraries only, so the -dev packages' static archives
-# (a third of the layer, mostly ICU's) are left out. glibc's stay: -lpthread,
-# -ldl and -lrt resolve to its stub archives.
+# node-gyp links shared libraries, so static archives that have a shared
+# library beside them (about 85 MB, mostly ICU's) are left out. glibc's stay:
+# -lpthread, -ldl and -lrt resolve to its stub archives. Static-only libraries
+# such as sysprof-capture stay, so every pkg-config module still links.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
     toolchain_packages=" \
@@ -520,11 +521,17 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*; \
     multiarch="$(gcc -print-multiarch)"; \
     find "/usr/lib/${multiarch}" -maxdepth 1 -name 'lib*.a' -type f | while read -r archive; do \
-        case "$(dpkg -S "$archive" | cut -d: -f1)" in libc6-dev) ;; *) rm -f "$archive" ;; esac; \
+        case "$(dpkg -S "$archive" | cut -d: -f1)" in \
+            libc6-dev) ;; \
+            *) if [ -e "${archive%.a}.so" ]; then rm -f "$archive"; fi ;; \
+        esac; \
     done; \
+    find "/usr/lib/${multiarch}" -maxdepth 1 -name 'lib*.a' -xtype l -delete; \
     test -e "/usr/lib/${multiarch}/libc_nonshared.a"; \
     test -e "/usr/lib/${multiarch}/libpthread.a"; \
+    test -e "/usr/lib/${multiarch}/libsysprof-capture-4.a"; \
     test ! -e "/usr/lib/${multiarch}/libicudata.a"; \
+    test ! -e "/usr/lib/${multiarch}/libpng.a"; \
     cc --version; \
     c++ --version; \
     make --version; \

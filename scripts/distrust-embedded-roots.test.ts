@@ -157,7 +157,7 @@ describe("image Node stages use the distrusted Node", () => {
         /COPY (?:--link )?--from=node-runtime \/out\/node \/usr\/local\/bin\/node/u,
       );
       expect(dockerfile).not.toMatch(
-        /COPY --from=\S+ \/usr\/local\/bin\/node \/usr\/local\/bin\/node/u,
+        /COPY (?:--link )?--from=\S+ \/usr\/local\/bin\/node \/usr\/local\/bin\/node/u,
       );
       expect(dockerfile.match(/^FROM node:/gmu)).toHaveLength(1);
     });

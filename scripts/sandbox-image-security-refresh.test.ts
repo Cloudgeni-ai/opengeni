@@ -193,9 +193,13 @@ describe("sandbox and desktop image security refresh", () => {
       "cc /tmp/link-probe.c $(pkg-config --cflags --libs pangocairo librsvg-2.0 libjpeg) -lgif -lpthread -ldl -o /tmp/link-probe;",
     );
     expect(toolchain).toContain(
-      'case "$(dpkg -S "$archive" | cut -d: -f1)" in libc6-dev) ;; *) rm -f "$archive" ;; esac;',
+      'case "$(dpkg -S "$archive" | cut -d: -f1)" in \\\n            libc6-dev) ;; \\\n            *) if [ -e "${archive%.a}.so" ]; then rm -f "$archive"; fi ;; \\\n        esac;',
     );
+    expect(toolchain).toContain('test -e "/usr/lib/${multiarch}/libsysprof-capture-4.a";');
     expect(toolchain).toContain('test -e "/usr/lib/${multiarch}/libpthread.a";');
+    expect(toolchain).toContain(
+      "find \"/usr/lib/${multiarch}\" -maxdepth 1 -name 'lib*.a' -xtype l -delete;",
+    );
     expect(toolchain).toContain('test ! -e "/usr/lib/${multiarch}/libicudata.a";');
     // Before the late Node layer, so a Node bump keeps the toolchain cached.
     expect(stage.indexOf("toolchain_packages=")).toBeLessThan(stage.indexOf(desktopNodeCopy));
