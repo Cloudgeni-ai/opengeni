@@ -33,7 +33,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
+import { requireOptionalNativeModule } from "expo";
 import { router, usePathname } from "expo-router";
 import {
   forgetAccountToken,
@@ -148,6 +149,22 @@ function unauthorized(caught: unknown): boolean {
 
 const ORG_WORKSPACE_KEY = "opengeni:native:org-workspaces:";
 
+/** Keep the normal keychain protection. Retry a failed background read once
+ * after iOS makes protected data available, even if the app stays backgrounded. */
+async function readSignIn<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (Platform.OS !== "ios") throw error;
+    const native = requireOptionalNativeModule<{ waitForProtectedData?(): Promise<void> }>(
+      "OpenGeniCall",
+    );
+    if (!native?.waitForProtectedData) throw error;
+    await native.waitForProtectedData();
+    return read();
+  }
+}
+
 export function AccountProvider({ children }: { children: ReactNode }) {
   const t = useOpenGeniText();
   const [snapshot, setSnapshot] = useState<AccountsSnapshot | null>(null);
@@ -161,7 +178,29 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    void loadAccounts().then(setSnapshot);
+    let live = true;
+    let retry: ReturnType<typeof AppState.addEventListener> | undefined;
+    const restore = () => {
+      void readSignIn(loadAccounts).then(
+        (loaded) => {
+          if (live && !snapshotRef.current) setSnapshot(loaded);
+        },
+        () => {
+          // Never replace unreadable accounts with an empty list.
+          if (!live) return;
+          retry = AppState.addEventListener("change", (state) => {
+            if (state !== "active") return;
+            retry?.remove();
+            restore();
+          });
+        },
+      );
+    };
+    restore();
+    return () => {
+      live = false;
+      retry?.remove();
+    };
   }, []);
 
   const account = snapshot?.accounts.find((each) => each.id === snapshot.activeId) ?? null;
@@ -263,7 +302,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       });
       const reads = await Promise.all(
         ids.map((id) =>
-          readAccountToken(id).then(
+          readSignIn(() => readAccountToken(id)).then(
             (credential) => ({ credential, failed: false }),
             () => ({ credential: null, failed: true }),
           ),

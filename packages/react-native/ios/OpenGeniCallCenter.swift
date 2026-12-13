@@ -267,10 +267,12 @@ final class OpenGeniCallCenter: NSObject, CXProviderDelegate {
         self.incoming[id] = call
         self.deliver(id, "incoming")
         DispatchQueue.main.asyncAfter(deadline: .now() + remaining + 1) { [weak self] in
-          guard let self, self.incoming[id]?.state == "ringing" else { return }
-          self.incoming.removeValue(forKey: id)
-          self.provider?.reportCall(with: id, endedAt: Date(), reason: .unanswered)
-          self.refreshAudioGate()
+          // A locked launch may still be waiting for protected data. End an
+          // answer JS never received, never a call it already took over.
+          guard let self, let current = self.incoming[id],
+            current.state == "ringing" || (current.state == "answered" && !current.delivered)
+          else { return }
+          self.endIncoming(id: id, reason: "unanswered")
           self.send(["type": "incomingEnded", "callId": id.uuidString.lowercased(), "reason": "unanswered"])
         }
       }
