@@ -266,6 +266,7 @@ export * from "./automation-templates";
 export * from "./bots";
 export * from "./slack-agents";
 export * from "./agents";
+export * from "./agent-setups";
 export * from "./organization-agents";
 export * from "./slack-agent-updates";
 export * from "./mcp-elicitation";
@@ -19112,6 +19113,8 @@ export const SessionEventType = /* @__PURE__ */ defineSchema(() =>
     "session.waiting_on.changed",
     // The chat's Linked items changed; the payload carries the whole list.
     "session.links.changed",
+    // A guided agent setup on the chat changed (./agent-setups.ts); read it again.
+    "session.agent_setup.changed",
     "session.model_settings.updated",
     // An authorized person or host changed the task root's usage limit.
     "session.usage_limit.updated",

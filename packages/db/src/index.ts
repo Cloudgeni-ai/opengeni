@@ -147,6 +147,7 @@ export * from "./organization-slack-bots";
 export * from "./slack-bot-direct-messages";
 export * from "./slack-agents";
 export * from "./agents";
+import { setSessionAgentSetupFields } from "./agents";
 export * from "./organization-agent-runtime";
 import {
   inheritedSessionOrgAgentInTransaction,
@@ -83254,6 +83255,37 @@ export async function updateSessionCoordinationWithEvent(
         };
       }),
   );
+}
+
+/**
+ * Sets keys of a guided setup chat's record under the chat's event lock (see
+ * `setSessionAgentSetupFields` for `expect`) and appends
+ * `session.agent_setup.changed`, so open views read it again. Null, with
+ * nothing written, when `expect` no longer holds.
+ */
+export async function updateSessionAgentSetupWithEvent(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    set: Record<string, unknown>;
+    expect?: Record<string, number | boolean | null> | undefined;
+  },
+): Promise<SessionEvent[] | null> {
+  let saved = false;
+  const events = await appendSessionEvents(
+    db,
+    input.workspaceId,
+    input.sessionId,
+    [{ type: "session.agent_setup.changed", payload: {} }],
+    {
+      onlyIf: async (tx) => {
+        saved = await setSessionAgentSetupFields(tx, input);
+        return saved;
+      },
+    },
+  );
+  return saved ? events : null;
 }
 
 /** Read-only admission at a locked paused-to-active transition. */
