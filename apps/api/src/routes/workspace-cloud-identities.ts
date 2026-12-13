@@ -588,6 +588,7 @@ export function registerWorkspaceCloudIdentityRoutes(
         enabled: request.enabled,
         federation,
         makeDefault: request.default,
+        onlyIfFirst: request.expectedUpdatedAt === null,
         createdBySubjectId: grant.subjectId,
       }).catch((error: unknown) => {
         throw cloudIdentityWriteError(error, cloud);
@@ -599,7 +600,13 @@ export function registerWorkspaceCloudIdentityRoutes(
           : cloudBody(CreateWorkspaceCloudIdentityGcpRequest, body);
       await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, cloud);
       await requireIssuer(c, grant.accountId);
-      const { enabled, name, default: makeDefault, ...settings } = request;
+      const {
+        enabled,
+        name,
+        default: makeDefault,
+        expectedUpdatedAt: firstOnly,
+        ...settings
+      } = request;
       created = await createWorkspaceCloudIdentity(deps.db, {
         ...scope,
         cloud,
@@ -609,6 +616,7 @@ export function registerWorkspaceCloudIdentityRoutes(
         ),
         enabled,
         makeDefault,
+        onlyIfFirst: firstOnly === null,
         createdBySubjectId: grant.subjectId,
       }).catch((error: unknown) => {
         throw cloudIdentityWriteError(error, cloud);

@@ -317,24 +317,9 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
         );
         return { identities, identityId: null };
       }
-      if (!shown?.id && !adding) {
-        const identities =
-          cloud === "aws"
-            ? await putWorkspaceCloudIdentity(client, workspaceId, "aws", {
-                ...(body as { roleArn: string; region: string | null }),
-                federation: "web_identity",
-                ...(name ? { name } : {}),
-                expectedUpdatedAt: null,
-              })
-            : await putWorkspaceCloudIdentity(client, workspaceId, cloud as "azure", {
-                ...(body as { tenantId: string; clientId: string }),
-                ...(name ? { name } : {}),
-                expectedUpdatedAt: null,
-              });
-        const first = entriesOf(identities, cloud).find((entry) => entry.default);
-        return { identities, identityId: first?.id ?? null };
-      }
       if (!shown?.id) {
+        // The cloud's first identity only while it still has none; either way
+        // the page goes on with the id the write returns.
         const created = await createWorkspaceCloudIdentity(
           client,
           workspaceId,
@@ -342,7 +327,7 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
           {
             ...(body as object),
             ...(name ? { name } : {}),
-            ...(form.makeDefault ? { default: true } : {}),
+            ...(adding ? (form.makeDefault ? { default: true } : {}) : { expectedUpdatedAt: null }),
           } as never,
         );
         return { identities: created, identityId: created.identityId };

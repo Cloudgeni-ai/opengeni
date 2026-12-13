@@ -218,9 +218,10 @@ takes an optional `name`, so a first setup with `expectedUpdatedAt: null` can
 name the identity it creates. Per identity:
 
 - `POST …/cloud-identities/<cloud>` adds one (`name`, the cloud's fields, and
-  `default: true` to make it the default). A cloud's first identity is its
-  default. AWS roles added this way use the workspace token unless the body
-  says `"federation": "external_id"`.
+  `default: true` to make it the default) and returns its `identityId`. A
+  cloud's first identity is its default; `expectedUpdatedAt: null` adds it
+  only while the cloud has none (409 otherwise). AWS roles added this way use
+  the workspace token unless the body says `"federation": "external_id"`.
 - `PUT …/cloud-identities/<cloud>/<identityId>` changes what the body names
   (`name`, any of the cloud's fields, `enabled`, `default: true`), with
   `expectedUpdatedAt` as above.

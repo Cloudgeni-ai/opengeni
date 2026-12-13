@@ -276,6 +276,8 @@ export async function createWorkspaceCloudIdentity(
     settings: Record<string, unknown>;
     enabled?: boolean | undefined;
     makeDefault?: boolean | undefined;
+    /** Add it only as the cloud's first identity; otherwise throw `WorkspaceCloudIdentityChangedError`. */
+    onlyIfFirst?: boolean | undefined;
     createdBySubjectId: string | null;
   },
 ): Promise<WorkspaceCloudIdentityRow> {
@@ -286,14 +288,12 @@ export async function createWorkspaceCloudIdentity(
       eq(workspaceCloudIdentities.workspaceId, input.workspaceId),
       eq(workspaceCloudIdentities.cloud, input.cloud),
     );
-    requireCloudIdentityNameFree(
-      input.cloud,
-      input.name,
-      await scopedDb
-        .select({ name: workspaceCloudIdentities.name })
-        .from(workspaceCloudIdentities)
-        .where(sameCloud),
-    );
+    const others = await scopedDb
+      .select({ name: workspaceCloudIdentities.name })
+      .from(workspaceCloudIdentities)
+      .where(sameCloud);
+    if (input.onlyIfFirst && others.length > 0) throw new WorkspaceCloudIdentityChangedError();
+    requireCloudIdentityNameFree(input.cloud, input.name, others);
     let isDefault = true;
     if (input.makeDefault) {
       await scopedDb

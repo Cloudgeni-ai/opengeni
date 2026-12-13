@@ -775,6 +775,29 @@ describe("workspace integration routes", () => {
       clientId: ADMIN_CLIENT,
     });
     expect(sameName.status).toBe(409);
+    // A first setup adds the identity only while the cloud has none.
+    const notFirst = await call("POST", "/cloud-identities/azure", {
+      name: "Azure other",
+      tenantId,
+      clientId: ADMIN_CLIENT,
+      expectedUpdatedAt: null,
+    });
+    expect(notFirst.status).toBe(409);
+    expect(
+      ((await notFirst.json()) as { error: { details?: { code?: string } } }).error.details?.code,
+    ).toBe("cloud_identity_changed");
+    await call("DELETE", "/cloud-identities/gcp");
+    const firstGcp = await call("POST", "/cloud-identities/gcp", {
+      workloadIdentityProvider:
+        "projects/123456789012/locations/global/workloadIdentityPools/opengeni/providers/opengeni",
+      expectedUpdatedAt: null,
+    });
+    expect(firstGcp.status).toBe(201);
+    const firstGcpBody = (await firstGcp.json()) as Record<string, any>;
+    expect(
+      firstGcpBody.identities.find((identity: any) => identity.id === firstGcpBody.identityId),
+    ).toMatchObject({ cloud: "gcp", default: true });
+    expect((await call("DELETE", "/cloud-identities/gcp")).status).toBe(204);
     // No identity takes the label of Can use's default choice.
     const reserved = await call("POST", "/cloud-identities/azure", {
       name: "Workspace  default",

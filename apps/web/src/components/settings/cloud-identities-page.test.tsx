@@ -39,6 +39,8 @@ let denied = false;
 // A refusal the next write gets, such as the issuer key only an
 // organization admin may create.
 let refusal: Error | null = null;
+// What a POST that adds an identity returns, when a test sets it.
+let created: unknown = null;
 
 const client = {
   requestJson: mock(async (method: string, path: string, body?: unknown): Promise<unknown> => {
@@ -54,6 +56,14 @@ const client = {
       | "gcp"
       | undefined;
     const saved = (current[cloud!] as { updatedAt?: string } | null)?.updatedAt ?? null;
+    // The write a test set up commits; later reads see what `current` says.
+    if (method === "POST" && cloud && created) return created;
+    const listed = (current as { identities?: { cloud: string }[] }).identities ?? [];
+    if (method === "POST" && cloud && expected === null && listed.some((i) => i.cloud === cloud)) {
+      throw apiError(409, "The workspace's Azure identity changed meanwhile. Read it again.", {
+        code: "cloud_identity_changed",
+      });
+    }
     if ((method === "PUT" || method === "DELETE") && expected !== undefined && saved !== expected) {
       throw apiError(409, "The workspace's AWS role changed meanwhile. Read it again.", {
         code: "cloud_identity_changed",
@@ -166,6 +176,7 @@ afterEach(async () => {
   verify = { ok: true, message: null };
   denied = false;
   refusal = null;
+  created = null;
 });
 
 async function render(node: ReactNode) {
@@ -832,13 +843,60 @@ describe("Settings > Cloud identities", () => {
     const writes = calls.filter((call) => call.method !== "GET");
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({
-      method: "PUT",
+      method: "POST",
       path: `/v1/workspaces/${workspaceId}/cloud-identities/azure`,
       body: { expectedUpdatedAt: null },
     });
     const values = Array.from(page.querySelectorAll("input")).map((input) => input.value);
     expect(values).toContain("55555555-5555-4555-8555-555555555555");
     expect(page.textContent).toContain("meanwhile");
+  });
+
+  test("a first setup verifies and keeps the identity it added, even once it is no longer the default", async () => {
+    const azure = (current as { azure: Record<string, unknown> }).azure;
+    const OURS = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const THEIRS = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    current = { ...identities({ azure: null }), identities: [] } as typeof current;
+    const page = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        onOpen={() => undefined}
+      />,
+    );
+    // Another admin adds B and makes it the default before the response.
+    const theirs = { ...azure, clientId: "55555555-5555-4555-8555-555555555555" };
+    const after = {
+      ...identities({ azure: theirs }),
+      identities: [
+        { ...theirs, cloud: "azure", id: THEIRS, name: "Azure B", named: true, default: true },
+        {
+          ...azure,
+          clientId: "44444444-4444-4444-8444-444444444444",
+          cloud: "azure",
+          id: OURS,
+          name: "Azure",
+          named: false,
+          default: false,
+        },
+      ],
+    };
+    created = { ...after, identityId: OURS };
+    const inputs = Array.from(page.querySelectorAll("input"));
+    await type(inputs[1]!, "11111111-1111-4111-8111-111111111111");
+    await type(inputs[2]!, "44444444-4444-4444-8444-444444444444");
+    current = after as typeof current;
+    await act(async () => submitButton(page).click());
+    await flush();
+    await flush();
+    const verified = calls.find((call) => call.path.endsWith("/verify"));
+    expect(verified?.path).toBe(
+      `/v1/workspaces/${workspaceId}/cloud-identities/azure/${OURS}/verify`,
+    );
+    const values = Array.from(page.querySelectorAll("input")).map((input) => input.value);
+    expect(values).toContain("44444444-4444-4444-8444-444444444444");
+    expect(values).not.toContain("55555555-5555-4555-8555-555555555555");
   });
 
   test("a link to a removed identity opens nothing to save", async () => {

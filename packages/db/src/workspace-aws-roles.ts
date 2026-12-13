@@ -279,6 +279,8 @@ export async function createWorkspaceAwsRole(
     enabled?: boolean | undefined;
     federation: "external_id" | "web_identity";
     makeDefault?: boolean | undefined;
+    /** Add it only as the workspace's first role; otherwise throw `WorkspaceCloudIdentityChangedError`. */
+    onlyIfFirst?: boolean | undefined;
     createdBySubjectId: string | null;
   },
 ): Promise<WorkspaceAwsRoleRow> {
@@ -288,14 +290,12 @@ export async function createWorkspaceAwsRole(
       eq(workspaceAwsRoles.accountId, input.accountId),
       eq(workspaceAwsRoles.workspaceId, input.workspaceId),
     );
-    requireCloudIdentityNameFree(
-      "aws",
-      input.name,
-      await scopedDb
-        .select({ name: workspaceAwsRoles.name })
-        .from(workspaceAwsRoles)
-        .where(workspace),
-    );
+    const others = await scopedDb
+      .select({ name: workspaceAwsRoles.name })
+      .from(workspaceAwsRoles)
+      .where(workspace);
+    if (input.onlyIfFirst && others.length > 0) throw new WorkspaceCloudIdentityChangedError();
+    requireCloudIdentityNameFree("aws", input.name, others);
     let isDefault = true;
     if (input.makeDefault) {
       await scopedDb

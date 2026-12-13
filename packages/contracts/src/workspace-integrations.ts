@@ -804,12 +804,16 @@ export type DeleteWorkspaceCloudIdentityRequest = z.input<
 
 /**
  * What `POST …/cloud-identities/{cloud}` adds to the cloud's fields: the new
- * identity's name (omitted shows the cloud's name), and `default` to make it
- * the cloud's default. A cloud's first identity is always its default.
+ * identity's name (omitted shows the cloud's name), `default` to make it the
+ * cloud's default, and `expectedUpdatedAt: null` to add it only while the
+ * cloud has none (409 otherwise). A cloud's first identity is always its
+ * default.
  */
 const createIdentityFields = {
   name: WorkspaceCloudIdentityName.optional(),
   default: primitives.optionalBoolean,
+  /** null: add it only as the cloud's first identity, otherwise 409. */
+  expectedUpdatedAt: z.null().optional(),
 };
 
 export const CreateWorkspaceCloudIdentityAwsRequest = /* @__PURE__ */ defineSchema(() =>
