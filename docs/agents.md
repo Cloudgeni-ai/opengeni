@@ -1065,6 +1065,64 @@ required (Triage alone works from GitHub, Linear or Slack, so none is
 required; the Linear setup requires Linear). Onboarding's **Software
 engineer** choice ends on this page.
 
+### Agent setup kept on its chat
+
+A guided agent setup's chat carries its record in `metadata.agentSetup`
+(`{v: 1, templateKey | describe, choice, revision}`), written by its creator
+when the chat starts. Code: `packages/core/src/domain/agent-setups.ts`,
+routes in `apps/api/src/routes/agents.ts`.
+
+- `GET /v1/workspaces/:id/sessions/:sessionId/agent-setup` (SDK
+  `getAgentSetup`) returns the `choice` (`when`, `tools`, `updates`,
+  `repositories`, `scope`, `approvals`), its `revision`, `active` (turned
+  on), the `agentId` the chat fixes (null for a described setup),
+  `agentAdded`, `triggerAdded` and `triggerTaskId` (while the trigger
+  exists); 404 `agent_setup_not_found` for any other chat. A stored choice
+  is read leniently: what can't be read is left out.
+- `PUT` (SDK `updateAgentSetup`) with `{expectedRevision, choice}` saves a
+  change for every view; a stale revision is 409
+  `agent_setup_revision_conflict`, a setup already on 409
+  `agent_setup_already_on`, and choices making more Can use rules than an
+  agent keeps 422 `agent_setup_too_many_rules`. Only the person who started
+  the chat may change it or turn it on; an agent's own credentials never
+  may. Every saved change appends `session.agent_setup.changed` to the chat,
+  so open views read the setup again.
+- `POST .../agent-setup/activate` (SDK `activateAgentSetup`) with
+  `{expectedRevision, name?, trigger?}` turns a ready-made agent's setup on (422
+  `agent_setup_not_ready_made` for one described in words). The first call
+  fixes the choice at that revision; the agent and its trigger are made
+  from it, and later changes happen on the agent's page. It adds the agent
+  once, under the id the chat fixes and the ready-made name unless `name`
+  gives another: `editAccess: everyone`, the chosen
+  repositories, the scope as "What to look at: …" in its Instructions, and
+  Can use made of the template's rules with the person's approvals, every
+  unchosen connection blocked and the chosen ones allowed (Slack too when
+  updates post through the person's Slack); a rule for any connection
+  applies to each chosen one. `trigger` is an ordinary automation request
+  built from the choice; the server adds it once, under the id the chat
+  fixes, as a new chat with the agent each run, its prompt ending with the
+  Slack update line and its Opengeni bot destination set from `updates`.
+  Calling again, from any view, returns the same agent and adds nothing; an
+  agent or trigger removed later isn't added back (409
+  `agent_setup_agent_removed` for the agent); without `trigger` it adds the
+  agent only. If only the trigger fails, the agent stays, `triggerError`
+  says why, and calling again retries it (under a new id when a schedule
+  that couldn't be saved spent the first). If the agent can't be added (for
+  example a repository the person can't use, or a shared agent with the
+  same name in Slack), the error says why and the choice stays open to
+  change and turn on again.
+- Every setup chat, and every chat it starts, works under a Can use floor
+  derived from the stored choice, in the worker and the `gh`/Git gateway:
+  connections it didn't choose are blocked, GitHub's built-in reads run and
+  its writes (and ordinary Git pushes) are blocked, reads that Opengeni's own
+  connections classify as only reading (for example Gmail, Calendar, Slack
+  and Nango integrations) run, and every other chosen tool asks first.
+  Read-only hints from other MCP servers don't count, including Google
+  Drive's own tools when Drive isn't connected through Nango. An agent's own
+  Ask first still applies to reads. A record the release can't read blocks every
+  connection. A Block or Ask first it decides names "<agent> setup" ("New
+  agent setup" for a described one).
+
 ### Enable
 
 One guided page turns on a ready-made agent (`/workspaces/<id>/enable?agent=<key>`),

@@ -365,6 +365,7 @@ import {
 } from "./personal-connection-delegations";
 import { reportOmittedConnectionAccounts } from "./connections-needing-reconnect";
 import { hasReservedOpenGeniSlackBotSessionMetadata } from "./slack-bot";
+import { agentSetupChatPermissions } from "./agent-setups";
 import { requirePersonalWorkspaceOpenToNewWork } from "../application/organization-privacy";
 import {
   requireVerifiedOwningUser,
@@ -4159,6 +4160,18 @@ async function createSessionForRequestInFileScope(
             hasPermission(grant.permissions, permission),
           )
         : null);
+  if (!parentSession) {
+    // A ready-made agent's setup chat adds no automations itself (see
+    // agentSetupChatPermissions); its children inherit the narrower set.
+    firstPartyMcpPermissions =
+      agentSetupChatPermissions(
+        creationMetadata,
+        firstPartyMcpPermissions ??
+          DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
+            hasPermission(grant.permissions, permission),
+          ),
+      ) ?? firstPartyMcpPermissions;
+  }
   if (firstPartyMcpPermissions && firstPartyMcpPermissions.length === 0) {
     // An empty set would sign an unusable zero-permission token; the default
     // worker set is expressed by omitting the field.
