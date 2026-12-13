@@ -522,6 +522,51 @@ test("a writer that queued a hint while the last pump left is notified when it c
   }
 });
 
+test("a writer that commits after the last pump stopped waiting for it sends its own hint", async () => {
+  const fixture = await listFixture("Late commit");
+  const source = createSessionListChangeSource(shared.appUrl, {
+    reconnectDelayMs: 5,
+    hintPump: { intervalMs: 60_000, retireFenceMs: 100 },
+  });
+  const release = source.subscribe(() => undefined);
+  const writer = await shared.admin.reserve();
+  let closed = false;
+  let open = false;
+  try {
+    await waitFor(async () => {
+      const [pumps] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from session_list_hint_pumps
+        where alive_until > clock_timestamp()`;
+      return pumps!.count === 1;
+    });
+    changes.length = 0;
+    await writer`begin`;
+    open = true;
+    await writer`update sessions set title='Late',title_source='user' where id=${fixture.sessionId}`;
+    await writer`update sessions set updated_at=clock_timestamp() where id=${fixture.sessionId}`;
+    // The last pump leaves, gives up waiting for the open writer and drains.
+    release();
+    await source.close();
+    closed = true;
+    await writer`commit`;
+    open = false;
+    // No other write follows: the commit itself sends the hint.
+    await drain();
+    expect(changes).toEqual([fixture.hint]);
+    const [left] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_list_hint_outbox`;
+    expect(left!.count).toBe(0);
+  } finally {
+    if (open) await writer`rollback`;
+    writer.release();
+    if (!closed) {
+      release();
+      await source.close();
+    }
+    await shared.admin`delete from session_list_hint_outbox`;
+  }
+}, 30_000);
+
 test("without a live pump, writes notify as before and send what an expired pump left", async () => {
   const fixture = await listFixture("Expired pump");
   const left = { ...fixture.hint, sessionId: crypto.randomUUID() };
