@@ -15,13 +15,14 @@ import { Input } from "../../../ui/input";
 import { ListRow, RowList } from "../../../ui/list-row";
 import { LogoTile } from "../../../ui/logo-tile";
 import { SegmentedControl } from "../../../ui/segmented-control";
-import { SelectMenu } from "../../../ui/select-menu";
+import { SelectMenu, filterSelectOptions } from "../../../ui/select-menu";
 import { StatusBadge } from "../../../ui/status-badge";
 import { Switch } from "../../../ui/switch";
 import {
   AGENT_SETUP_SLACK,
   agentSetupChannel,
   agentSetupWhenSentence,
+  rankToolMatches,
   type AgentSetupChoice,
   type AgentSetupEvent,
   type AgentSetupTool,
@@ -146,6 +147,20 @@ export function AgentSetupCard({
   const WhenIcon = WHEN_ICON[when.kind];
   const ordered = shown.filter((key) => chosen.includes(key));
   const searchable = tools.filter((tool) => !shown.includes(tool.key));
+  const [toolQuery, setToolQuery] = useState("");
+  const toolOptions = rankToolMatches(
+    filterSelectOptions(
+      searchable.map((tool) => ({
+        value: tool.key,
+        label: tool.name,
+        meta: tool.connected ? "Connected" : undefined,
+        keywords: [tool.key],
+        leading: <ToolLogo tool={tool} />,
+      })),
+      toolQuery,
+    ),
+    toolQuery,
+  );
   const runsOnItsOwn = when.kind !== "manual";
   const updates = runsOnItsOwn && updatesOn ? agentSetupChannel(channel) : null;
   const blocked =
@@ -282,13 +297,10 @@ export function AgentSetupCard({
             size="sm"
             className="mt-1 w-full sm:w-64"
             value={null}
-            options={searchable.map((tool) => ({
-              value: tool.key,
-              label: tool.name,
-              meta: tool.connected ? "Connected" : undefined,
-              keywords: [tool.key],
-              leading: <ToolLogo tool={tool} />,
-            }))}
+            // Filtered here so names that start with the search come first.
+            filterLocally={false}
+            onSearchChange={setToolQuery}
+            options={toolOptions}
             onValueChange={add}
           />
         ) : null}

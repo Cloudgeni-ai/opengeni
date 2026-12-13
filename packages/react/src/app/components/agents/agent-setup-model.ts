@@ -413,3 +413,22 @@ export function writeAgentSetupChoice(sessionId: string, choice: AgentSetupChoic
     // Kept for this view only; the chat already has the change in words.
   }
 }
+
+/**
+ * Search matches with the names that start with the query first, then those
+ * with a word that does ("Google Cloud Billing" for "cloud"), then the rest,
+ * each in their original order. Pure.
+ */
+export function rankToolMatches<T extends { label: string }>(matches: T[], query: string): T[] {
+  const search = query.trim().toLowerCase();
+  if (!search) return matches;
+  const rank = (label: string) => {
+    const lower = label.toLowerCase();
+    if (lower.startsWith(search)) return 0;
+    return lower.split(/[^\p{L}\p{N}]+/u).some((word) => word.startsWith(search)) ? 1 : 2;
+  };
+  return matches
+    .map((match, index) => ({ match, index, rank: rank(match.label) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((entry) => entry.match);
+}

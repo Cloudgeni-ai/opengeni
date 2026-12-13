@@ -275,6 +275,20 @@ test("setup shows one sentence for when it runs, details only on Change, and opt
   expect(start.instructions).toContain("don't turn anything on");
 });
 
+test("tool search puts names that start with the search first", () => {
+  const names = ["Berlin Group", "Inline", "Linear", "Linkly", "Google Cloud Billing"];
+  const options = names.map((label) => ({ label }));
+  expect(model.rankToolMatches(options, "lin").map((option) => option.label)).toEqual([
+    "Linear",
+    "Linkly",
+    "Berlin Group",
+    "Inline",
+    "Google Cloud Billing",
+  ]);
+  expect(model.rankToolMatches(options, "cloud")[0]!.label).toBe("Google Cloud Billing");
+  expect(model.rankToolMatches(options, "")).toBe(options);
+});
+
 test("Slack updates need a channel before Continue", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   const container = await render(
@@ -436,6 +450,31 @@ test("the review waits for the chat's turn, then Turn on adds the agent and its 
     "Optimizer is added.",
   );
   expect(client.calls.filter((call) => call[0] === "createAgentFromTemplate")).toHaveLength(1);
+});
+
+test("a trigger that fails to save leaves the added agent, and says its trigger isn't on", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] }) as ReturnType<
+    typeof fakeAgentsClient
+  > & { createScheduledTask: () => Promise<never> };
+  client.createScheduledTask = async () => {
+    throw new Error("Event triggers are not enabled on this deployment");
+  };
+  const container = await render(
+    <AgentsTestHost context={setupContext(client)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  expect(client.calls.filter((call) => call[0] === "createAgentFromTemplate")).toHaveLength(1);
+  const done = container.querySelector("[data-agent-setup-done]")?.textContent ?? "";
+  expect(done).toContain("Optimizer is added.");
+  expect(done).toContain("Its trigger isn't on yet.");
 });
 
 test("Change reopens setup with the choices kept and tells the chat what changed", async () => {

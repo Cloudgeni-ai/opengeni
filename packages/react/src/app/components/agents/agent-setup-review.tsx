@@ -373,7 +373,22 @@ function AgentSetupReviewBody({
           toolPermissions: rules,
         });
       }
-      if (await addTrigger(agent)) await finish(agent.id, "on");
+      const added = agent;
+      let triggerOn: boolean;
+      try {
+        triggerOn = await addTrigger(added);
+      } catch (error) {
+        // The agent is added; only its trigger failed, which its page can add later.
+        toast.error(`Added ${name}, but couldn't turn on its trigger`, {
+          description: agentTriggerSaveError(
+            error,
+            added.visibility === "private" ? "private" : "workspace",
+          ),
+        });
+        await finish(added.id, "no_trigger");
+        return;
+      }
+      if (triggerOn) await finish(added.id, "on");
     } catch (error) {
       toast.error(`Couldn't turn on ${name}`, {
         description: agent
