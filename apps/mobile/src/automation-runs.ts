@@ -9,6 +9,8 @@ import type { ChatSession as Session, SessionListPageOptions } from "@opengeni/s
 
 /** Runs one page reads. */
 export const RUNS_STEP = 25;
+/** The largest page the server reads. */
+const MAX_PAGE = 500;
 
 /** One page of an automation's runs: top-level chats, pins in among them. */
 export function runsQuery(taskId: string, cursor: string | undefined): SessionListPageOptions {
@@ -38,4 +40,39 @@ export function withRunsPage(
   return [...byId.values()].sort(
     (left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
   );
+}
+
+type RunsRead = {
+  sessions: readonly Session[];
+  pinned?: readonly Session[] | undefined;
+  nextCursor: string | null;
+};
+
+/**
+ * The newest `shown` runs again (at least a page), in pages of up to 500,
+ * with the first page's pins: a refresh that keeps what the page lists, its
+ * cursor after the last run read.
+ */
+export async function readRunsWindow(
+  list: (options: SessionListPageOptions) => Promise<RunsRead>,
+  taskId: string,
+  shown: number,
+): Promise<RunsRead & { pinned: readonly Session[] }> {
+  const wanted = Math.max(RUNS_STEP, shown);
+  const sessions: Session[] = [];
+  let pinned: readonly Session[] = [];
+  let cursor: string | undefined;
+  let nextCursor: string | null = null;
+  let page: RunsRead;
+  do {
+    page = await list({
+      ...runsQuery(taskId, cursor),
+      limit: Math.min(MAX_PAGE, wanted - sessions.length),
+    });
+    if (!cursor) pinned = page.pinned ?? [];
+    sessions.push(...page.sessions);
+    nextCursor = page.nextCursor;
+    cursor = nextCursor ?? undefined;
+  } while (nextCursor && sessions.length < wanted && page.sessions.length > 0);
+  return { sessions, pinned, nextCursor };
 }

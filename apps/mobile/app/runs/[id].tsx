@@ -1,11 +1,11 @@
 import { SessionRowList, fontStyle, useNativeTimelineTheme } from "@opengeni/react-native/timeline";
-import type { ChatSession as Session } from "@opengeni/sdk";
+import type { ChatSession as Session, SessionListPageOptions } from "@opengeni/sdk";
 import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, Text } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
-import { runsQuery, withRunsPage } from "@/automation-runs";
+import { readRunsWindow, runsQuery, withRunsPage } from "@/automation-runs";
 import { WorkspaceGate } from "@/meetings";
 import { ShowMoreRow } from "@/show-more-row";
 import { AppThemeProvider } from "@/theme";
@@ -43,37 +43,62 @@ function Runs({ workspaceId }: { workspaceId: string }) {
     [],
   );
 
-  const read = useCallback(
-    async (after: string | undefined) => {
-      if (!id) return;
-      setLoading(true);
-      setFailed(false);
-      try {
-        const page = await client.listSessionPage(workspaceId, runsQuery(id, after));
-        if (gone.current) return;
-        setRuns((shown) => withRunsPage(after ? (shown ?? []) : [], page, id));
-        cursorRef.current = page.nextCursor;
-        setCursor(page.nextCursor);
-      } catch {
-        if (!gone.current) setFailed(true);
-      } finally {
-        if (!gone.current) setLoading(false);
-      }
-    },
-    [client, workspaceId, id],
+  const runsRef = useRef<Session[] | null>(null);
+  const show = useCallback((next: Session[], nextCursor: string | null) => {
+    runsRef.current = next;
+    cursorRef.current = nextCursor;
+    setRuns(next);
+    setCursor(nextCursor);
+  }, []);
+  // Reads run one at a time, so a refresh and Show more never undo each other.
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const serially = useCallback((read: () => Promise<void>) => {
+    const next = queue.current.then(read);
+    queue.current = next.catch(() => {});
+    return next;
+  }, []);
+  const list = useCallback(
+    (options: SessionListPageOptions) => client.listSessionPage(workspaceId, options),
+    [client, workspaceId],
   );
-  // Each time the page comes to the front, as the automation pages do: the
-  // newest runs join what it lists, which keeps its place for Show more.
-  const refresh = useCallback(async () => {
-    if (!id) return;
-    if (cursorRef.current === undefined) return read(undefined);
-    try {
-      const page = await client.listSessionPage(workspaceId, runsQuery(id, undefined));
-      if (!gone.current) setRuns((shown) => withRunsPage(shown ?? [], page, id));
-    } catch {
-      // The runs listed stay; the next visit or pull reads again.
-    }
-  }, [client, workspaceId, id, read]);
+
+  /** The next runs, or the first ones before anything was read. */
+  const showMore = useCallback(
+    () =>
+      serially(async () => {
+        const after = cursorRef.current;
+        if (!id || after === null) return;
+        setLoading(true);
+        setFailed(false);
+        try {
+          const page = await list(runsQuery(id, after));
+          if (gone.current) return;
+          show(withRunsPage(after ? (runsRef.current ?? []) : [], page, id), page.nextCursor);
+        } catch {
+          if (!gone.current) setFailed(true);
+        } finally {
+          if (!gone.current) setLoading(false);
+        }
+      }),
+    [id, list, serially, show],
+  );
+  // Each time the page comes to the front, as the automation pages do, it
+  // reads again as many runs as it shows: new runs join, gone ones leave, and
+  // Show more continues after the last one read.
+  const refresh = useCallback(() => {
+    if (cursorRef.current === undefined) return showMore();
+    return serially(async () => {
+      if (!id) return;
+      try {
+        const read = await readRunsWindow(list, id, runsRef.current?.length ?? 0);
+        if (gone.current) return;
+        show(withRunsPage([], read, id), read.nextCursor);
+        setFailed(false);
+      } catch {
+        // The runs listed stay; the next visit or pull reads again.
+      }
+    });
+  }, [id, list, serially, show, showMore]);
   useFocusEffect(
     useCallback(() => {
       void refresh();
@@ -134,7 +159,7 @@ function Runs({ workspaceId }: { workspaceId: string }) {
             reveal={undefined}
             loading={loading}
             failed={failed}
-            onPress={() => void read(cursor)}
+            onPress={() => void showMore()}
           />
         ) : null}
       </ScrollView>

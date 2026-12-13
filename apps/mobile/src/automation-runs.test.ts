@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ChatSession as Session } from "@opengeni/sdk";
-import { RUNS_STEP, runsQuery, withRunsPage } from "./automation-runs";
+import { RUNS_STEP, readRunsWindow, runsQuery, withRunsPage } from "./automation-runs";
 
 const run = (id: string, updatedAt: string, task = "nightly", patch: Partial<Session> = {}) =>
   ({
@@ -51,4 +51,37 @@ test("runs list newest first, each once, with the automation's own pins among th
     ["pinned-run", "2026-12-09T12:00:00Z"],
     ["r1", "2026-12-08T00:00:00Z"],
   ]);
+});
+
+test("a refresh rereads every run the page shows, past one 500-run page, then continues after them", async () => {
+  const all = Array.from({ length: 600 }, (_, index) =>
+    run(`r${index}`, new Date(Date.UTC(2026, 11, 13) - index * 60_000).toISOString()),
+  );
+  const reads: Array<Record<string, unknown>> = [];
+  const list = async (options: Record<string, unknown>) => {
+    reads.push(options);
+    const from = options.cursor ? Number(options.cursor) : 0;
+    const to = from + (options.limit as number);
+    return {
+      sessions: all.slice(from, to),
+      pinned: options.cursor ? [] : [run("pin", "2026-12-01T00:00:00Z")],
+      nextCursor: to < all.length ? String(to) : null,
+    };
+  };
+  const window = await readRunsWindow(list, "nightly", 530);
+  expect(window.sessions).toHaveLength(530);
+  expect(window.pinned.map((pin) => pin.id)).toEqual(["pin"]);
+  expect(window.nextCursor).toBe("530");
+  expect(reads.map((read) => [read.limit, read.cursor, read.includePinned])).toEqual([
+    [500, undefined, undefined],
+    [30, "500", false],
+  ]);
+  // Nothing shown yet still reads a page; a short automation ends with no cursor.
+  expect((await readRunsWindow(list, "nightly", 0)).sessions).toHaveLength(RUNS_STEP);
+  const short = await readRunsWindow(
+    async () => ({ sessions: all.slice(0, 3), nextCursor: null }),
+    "nightly",
+    40,
+  );
+  expect([short.sessions.length, short.nextCursor]).toEqual([3, null]);
 });
