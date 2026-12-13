@@ -93,6 +93,8 @@ function isSessionDetailEvent(event: Pick<SessionEvent, "type" | "payload">): bo
     event.type === "session.status.changed" ||
     // Who can see the chat changed (shared or Only me).
     event.type === "session.visibility.changed" ||
+    // A guided agent setup's choice changed or it was turned on (any view).
+    event.type === "session.agent_setup.changed" ||
     event.type === "system.update.pending"
   );
 }

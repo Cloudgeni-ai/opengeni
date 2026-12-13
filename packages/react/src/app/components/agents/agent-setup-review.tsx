@@ -80,15 +80,15 @@ const WHEN_ICON = {
   event: ZapIcon,
 } as const;
 
-/** The server's code when the setup changed since it was read. */
-const REVISION_CONFLICT = "agent_setup_revision_conflict";
+function setupErrorCode(error: unknown): string | null {
+  if (!(error instanceof OpenGeniApiError)) return null;
+  const code = error.details?.code;
+  return typeof code === "string" ? code : null;
+}
 
+/** The setup changed in another view since this one read it. */
 function isRevisionConflict(error: unknown): boolean {
-  return (
-    error instanceof OpenGeniApiError &&
-    error.status === 409 &&
-    error.details?.code === REVISION_CONFLICT
-  );
+  return setupErrorCode(error) === "agent_setup_revision_conflict";
 }
 
 /** A scheduled run's own words; the server adds where it posts its Slack update. */
@@ -321,6 +321,10 @@ function AgentSetupChatParts({
             cause: error,
           });
         }
+        if (setupErrorCode(error) === "agent_setup_already_on") {
+          await refetch().catch(() => undefined);
+          throw new Error("It's on now. Change it on its page.", { cause: error });
+        }
         throw error;
       } finally {
         setPending(null);
@@ -348,7 +352,8 @@ function AgentSetupChatParts({
   }, [missingKey]);
 
   if (setup === undefined || !tools || !missing || (templateKey && !template)) return null;
-  if (missing.length > 0) {
+  // Turned on already (here or in another view): the agent's page takes over.
+  if (missing.length > 0 && !setup?.active) {
     return (
       <AgentSetupConnect
         session={session}
@@ -568,6 +573,21 @@ function AgentSetupReviewBody({
       </section>
     );
   }
+  if (setup?.active && !setup.agentAdded && !pendingTrigger) {
+    // Turned on, then its agent was deleted: nothing here can bring it back.
+    return (
+      <section
+        aria-label={`${name} was removed`}
+        data-agent-setup-removed=""
+        className="mb-1 rounded-[14px] border border-border bg-surface px-4 py-3"
+      >
+        <h2 className="m-0 text-sm font-medium text-fg">{name} was removed.</h2>
+        <p className="m-0 text-xs leading-[18px] text-fg-muted">
+          To use it again, set it up from Agents.
+        </p>
+      </section>
+    );
+  }
   // The review waits for the chat to finish its turn, so it never sits over a question.
   if (session.status !== "idle" || !finishedTurn) return null;
 
@@ -642,7 +662,8 @@ function AgentSetupReviewBody({
   };
 
   const turnOn = async () => {
-    if (busy || !setup) return;
+    const setupAgentId = setup?.agentId;
+    if (busy || !setup || !setupAgentId) return;
     setBusy(true);
     try {
       const when = choice.when;
@@ -653,7 +674,7 @@ function AgentSetupReviewBody({
       const trigger =
         when.kind === "schedule"
           ? agentTriggerCreateRequest(t, {
-              agent: { id: setup.agentId, name, visibility: "workspace" },
+              agent: { id: setupAgentId, name, visibility: "workspace" },
               suggestion: { name: agentSetupWhenSentence(when, agentEvents) },
               draft: {
                 ...newAutomationDraft({ cadence: when.cadence }),
@@ -681,6 +702,16 @@ function AgentSetupReviewBody({
           });
           return;
         }
+        if (setupErrorCode(error) === "agent_setup_agent_removed") {
+          const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
+          if (latest) onSetup(latest);
+          throw new Error(
+            `${name} was removed after it was turned on. Set it up again from Agents.`,
+            {
+              cause: error,
+            },
+          );
+        }
         throw error;
       }
       const agent = activated.agent;
@@ -697,9 +728,9 @@ function AgentSetupReviewBody({
         // An event is confirmed in the trigger dialog: its source, event
         // type, filters and webhook, from the chosen suggestion if any.
         // It saves through activate too, so the setup adds at most one;
-        // turned on before (another tab), it opens only with none yet.
+        // turned on before (another tab), it opens only if none was added.
         onSetup(activated.setup);
-        if (activated.setup.triggerTaskId) {
+        if (activated.setup.triggerAdded) {
           await finish("on");
           return;
         }

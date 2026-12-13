@@ -501,17 +501,15 @@ const WEEKLY = {
   approvals: [],
 };
 
-function revisionConflict() {
+function setupError(status: number, code: string, message: string) {
   return new OpenGeniApiError(
-    409,
-    JSON.stringify({
-      error: {
-        code: "conflict",
-        message: "The setup changed.",
-        details: { code: "agent_setup_revision_conflict" },
-      },
-    }),
+    status,
+    JSON.stringify({ error: { code: "conflict", message, details: { code } } }),
   );
+}
+
+function revisionConflict() {
+  return setupError(409, "agent_setup_revision_conflict", "The setup changed.");
 }
 
 /**
@@ -528,7 +526,9 @@ function withSetupServer(
     choice,
     revision: 1,
     agentId: "agent-of-setup",
+    active: false,
     agentAdded: false,
+    triggerAdded: false,
     triggerTaskId: null as string | null,
   };
   const view = () => ({
@@ -538,7 +538,9 @@ function withSetupServer(
     choice: state.choice,
     revision: state.revision,
     agentId: state.agentId,
+    active: state.active,
     agentAdded: state.agentAdded,
+    triggerAdded: state.triggerAdded,
     triggerTaskId: state.triggerTaskId,
   });
   const fake = client as typeof client & Record<string, unknown>;
@@ -552,6 +554,7 @@ function withSetupServer(
     request: { expectedRevision: number; choice: unknown },
   ) => {
     client.calls.push(["updateAgentSetup", workspaceId, id, request]);
+    if (state.active) throw setupError(409, "agent_setup_already_on", "It is on.");
     if (request.expectedRevision !== state.revision) throw revisionConflict();
     state.choice = request.choice;
     state.revision += 1;
@@ -563,6 +566,9 @@ function withSetupServer(
     request: { expectedRevision: number; trigger: Record<string, unknown> | null },
   ) => {
     client.calls.push(["activateAgentSetup", workspaceId, id, request]);
+    if (state.active && !state.agentAdded) {
+      throw setupError(409, "agent_setup_agent_removed", "Its agent was removed.");
+    }
     const agentCreated = !state.agentAdded;
     if (agentCreated) {
       if (request.expectedRevision !== state.revision) throw revisionConflict();
@@ -571,17 +577,19 @@ function withSetupServer(
       };
       state.agentId = added.id;
       state.agentAdded = true;
+      state.active = true;
     }
     const agent = makeAgent({ id: state.agentId as never, templateKey });
     // At most one trigger per setup, whichever call brings it.
     let trigger: { id: string } | null = null;
     let triggerError: { message: string } | null = null;
-    if (request.trigger && !state.triggerTaskId) {
+    if (request.trigger && !state.triggerAdded) {
       try {
         trigger = (await client.createScheduledTask(workspaceId, request.trigger)) as {
           id: string;
         };
         state.triggerTaskId = trigger.id;
+        state.triggerAdded = true;
       } catch (error) {
         triggerError = { message: (error as Error).message };
       }
@@ -713,6 +721,8 @@ test("turned on in another view while this one is open: coming back shows it add
   expect(container.querySelector("[data-agent-setup-review]")).not.toBeNull();
   // The other view turns it on; no chat event says so.
   server.state.agentAdded = true;
+  server.state.active = true;
+  server.state.triggerAdded = true;
   server.state.triggerTaskId = "task-from-other-view";
   await act(async () => {
     window.dispatchEvent(new Event("focus"));
@@ -918,8 +928,9 @@ test("an event opens the trigger dialog after the agent is added, once per setup
   expect(document.querySelector("[role='dialog']")).not.toBeNull();
   expect(client.calls.some((call) => call[0] === "createScheduledTask")).toBe(false);
   await unmount();
-  // Its trigger added (from any view), opening it again adds no second one.
-  server.state.triggerTaskId = "task-of-setup";
+  // Its trigger added (from any view), then removed: opening it again adds no second one.
+  server.state.triggerAdded = true;
+  server.state.triggerTaskId = null;
   const again = await render(
     <AgentsTestHost context={context}>
       <AgentSetupReview
@@ -966,4 +977,49 @@ test("events offer the job's own, the common ones and any other event", () => {
     eventsEnabled: false,
   });
   expect(choice.when.kind).not.toBe("event");
+});
+
+test("a setup whose agent was removed after Turn on says so, and offers no second Turn on", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  server.state.active = true;
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  expect(container.querySelector("[data-agent-setup-review]")).toBeNull();
+  expect(container.querySelector("[data-agent-setup-removed]")?.textContent).toContain(
+    "Optimizer was removed.",
+  );
+  expect(client.calls.some((call) => call[0] === "activateAgentSetup")).toBe(false);
+});
+
+test("a change saved after another view turned it on is refused, and shows it on", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const rule = container.querySelector<HTMLElement>("[data-review-rule]")!;
+  // Another view turns it on; this one hasn't heard yet.
+  server.state.agentAdded = true;
+  server.state.active = true;
+  await choose(rule, "Block", "Allow");
+  await flush();
+  expect(server.state.revision).toBe(1);
+  expect(container.querySelector("[data-agent-setup-review]")).toBeNull();
+  expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain(
+    "Optimizer is added.",
+  );
 });

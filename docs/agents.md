@@ -1031,9 +1031,13 @@ should do" box, then the Ready-made cards). Code:
   agent, then opens the trigger dialog (every source, event type, filter and
   webhook, starting from the chosen suggestion; **Another event** starts
   empty), which saves through activate too, so a setup adds at most one
-  trigger; once it has one, the dialog doesn't open again. If only the
-  trigger fails, the agent stays added and the review says its trigger isn't
-  on yet.
+  trigger; once it has added one (even if removed since), the dialog doesn't
+  open again. If only the trigger fails, the agent stays added and the review
+  says its trigger isn't on yet. After Turn on the choice is fixed: a later
+  save gets 409 `agent_setup_already_on` and changes happen on the agent's
+  page. Every save and Turn on appends `session.agent_setup.changed`, so other
+  open views read the setup again (they also do when their window comes back
+  into view). If the agent is deleted later, the chat says it was removed.
 - New session shows **Suggestions**: Optimizer and Incident responder, each
   only while no agent here was added from it, in the same card, for people
   who can add agents, in Opengeni's own app only (not when embedded, and not
