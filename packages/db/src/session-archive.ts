@@ -907,8 +907,8 @@ export type SessionArchiveActiveReason = "running" | "waiting" | "goal" | "messa
  * What keeps a chat live, so Archive refuses. Keep-live, a repeating
  * automation, a site sign-in and an import are on purpose and must be
  * removed first. `active_sub_chat` is a sub-chat still in use (running,
- * waiting for input, working on an active goal, holding work a person or the
- * workspace paused, or messaged by a person in the last
+ * waiting for input, working on an active goal, holding paused work for
+ * Resume, or messaged by a person in the last
  * {@link SESSION_ARCHIVE_SUB_CHAT_IN_USE_DAYS} days): Archive would stop it,
  * so the caller must confirm each one by id.
  */
@@ -1055,9 +1055,9 @@ async function lockSessionTree(
  * A failed sub-chat is not working on its goal: an active goal there reads as
  * paused until a message revives the chat (projectGoalStoppedBySessionFailure).
  * A paused sub-chat (its `sessionActivity` is `paused`) is not running, even
- * with a turn parked for Resume. Its held work still counts when a person or
- * the workspace paused it, since Archive would drop it; work an agent paused
- * (it abandoned the sub-chat) does not. A person's recent message counts too.
+ * with a turn parked for Resume. Its held work (a parked turn, an active goal
+ * or a timer wait) still counts, as `paused`, since Archive would drop it;
+ * work that was Stopped holds nothing. A person's recent message counts too.
  */
 async function readActiveSubChats(
   tx: Database,
@@ -1118,17 +1118,10 @@ async function readActiveSubChats(
       inputWait: row.input_wait_until,
     });
     const messaged = row.messaged ? ("messaged" as const) : null;
-    const control = controls.get(row.session_id);
-    // Held work: a parked or live turn, an active goal or a timer wait.
-    const heldByPerson =
-      row.reason !== null &&
-      (control?.blockers ?? []).some(
-        (blocker) => blocker.kind === "workspace" || !blocker.actor?.startsWith("attempt:"),
-      );
     // A question or approval reads as waiting, as everywhere else.
     const reason: SessionArchiveActiveReason | null =
       activity === "paused"
-        ? heldByPerson
+        ? row.reason !== null
           ? "paused"
           : messaged
         : activity === "waiting" && row.status === "requires_action"

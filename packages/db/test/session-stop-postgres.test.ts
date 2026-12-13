@@ -927,6 +927,9 @@ describe("an agent's Stop", () => {
       cancelReason: SESSION_STOPPED_REASON,
     });
     expect((await getSessionGoal(client.db, grant.workspaceId, child.id))?.status).toBe("paused");
+    // Stopped work holds nothing, so its parent archives without asking.
+    const archived = await archive(grant, parent.id);
+    expect(archived?.sessionIds.sort()).toEqual([parent.id, child.id].sort());
   });
 
   test("a caller that no longer owns its turn cannot stop anything", async () => {
@@ -946,13 +949,23 @@ describe("an agent's Stop", () => {
 });
 
 describe("archiving with a paused sub-chat", () => {
-  test("a sub-chat its agent paused, turn held, is not in use", async () => {
+  test("a sub-chat its agent paused, turn held, asks as paused, not running", async () => {
     const { grant, session: parent } = await fixture();
     const caller = await runningAgent(grant, parent.id);
     const { child, run } = await agentStartedChild(grant, parent.id);
     await pauseAndHold(grant, child.id, run, caller);
 
-    const archived = await archive(grant, parent.id);
+    const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
+    expect((error as SessionArchiveBlockedError).blockers).toEqual([
+      expect.objectContaining({ sessionId: child.id, reason: "paused" }),
+    ]);
+    const archived = await requestSessionArchive(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: parent.id,
+      subjectId: grant.subjectId,
+      confirmActiveSubChats: [child.id],
+    });
     expect(archived?.sessionIds.sort()).toEqual([parent.id, child.id].sort());
   });
 
@@ -994,12 +1007,14 @@ describe("archiving with a paused sub-chat", () => {
     ]);
   });
 
-  test("a paused sub-chat a person messaged recently still asks", async () => {
+  test("a paused sub-chat holding nothing still asks if a person messaged it", async () => {
     const { grant, session: parent } = await fixture();
     const caller = await runningAgent(grant, parent.id);
     const { session: child } = await fixture(parent.id, grant);
     const run = await startRun(grant, child.id, "Check the build");
-    await pauseAndHold(grant, child.id, run, caller);
+    await stop(grant, child.id);
+    await finish(grant, child.id, run);
+    await agentPause(grant, child.id, caller);
     const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
     expect((error as SessionArchiveBlockedError).blockers).toEqual([
       expect.objectContaining({ sessionId: child.id, reason: "messaged" }),
