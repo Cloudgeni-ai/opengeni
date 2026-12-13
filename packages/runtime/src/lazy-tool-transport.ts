@@ -3555,7 +3555,10 @@ class LazyToolModel implements Model {
     const opening = await this.openingToolLoad(request);
     if (opening) return opening;
     await beforeModelRequest("model_entry");
-    const prepared = await applyPromptEpoch(prepareLazyToolRequest(request, this.runtime));
+    const prepared = await applyPromptEpoch(
+      prepareLazyToolRequest(request, this.runtime),
+      this.inner,
+    );
     rememberPreparedModelRequest(prepared);
     void notifyModelRequestCapture(prepared);
     const response = await this.inner.getResponse(prepared);
@@ -3585,7 +3588,10 @@ class LazyToolModel implements Model {
       return;
     }
     await beforeModelRequest("model_entry");
-    const prepared = await applyPromptEpoch(prepareLazyToolRequest(request, this.runtime));
+    const prepared = await applyPromptEpoch(
+      prepareLazyToolRequest(request, this.runtime),
+      this.inner,
+    );
     rememberPreparedModelRequest(prepared);
     void notifyModelRequestCapture(prepared);
     let responseStartedPreparation = false;

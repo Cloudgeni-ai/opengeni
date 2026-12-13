@@ -1,5 +1,6 @@
 import type { ModelRequest } from "@openai/agents";
 import { executableToolSchema } from "@opengeni/contracts";
+import { ANTHROPIC_SYSTEM_SPLIT, type SystemSplit } from "./system-prompt-cache-prefix";
 
 /**
  * Prompt epochs (see `docs/prompt-epochs.md`).
@@ -31,6 +32,8 @@ export type PromptEpochTool = {
 /** What an epoch freezes: the system instructions (null: none) and the tool list. */
 export type PromptEpochPrefix = {
   instructions: string | null;
+  /** UTF-16 offset in instructions; zero means one block, absent on other wires and old epochs. */
+  anthropicSystemSplit?: number;
   tools: PromptEpochTool[];
 };
 
@@ -53,11 +56,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** The prefix a request would freeze if it started an epoch. */
 export function promptEpochPrefix(
-  request: Pick<ModelRequest, "systemInstructions" | "tools">,
+  request: Pick<ModelRequest, "systemInstructions" | "tools"> & SystemSplit,
 ): PromptEpochPrefix {
   return {
     instructions:
       typeof request.systemInstructions === "string" ? request.systemInstructions : null,
+    ...(request[ANTHROPIC_SYSTEM_SPLIT] !== undefined
+      ? { anthropicSystemSplit: request[ANTHROPIC_SYSTEM_SPLIT] }
+      : {}),
     tools: (request.tools ?? []).flatMap((tool): PromptEpochTool[] => {
       const record = tool as unknown as Record<string, unknown>;
       if (typeof record.type !== "string" || typeof record.name !== "string") return [];
@@ -169,7 +175,7 @@ export function extendPromptEpochTools(
  * and does is always the current tool's.
  */
 export function applyPromptEpochPrefix(
-  request: ModelRequest,
+  request: ModelRequest & SystemSplit,
   epoch: PromptEpochPrefix,
 ): ModelRequest {
   const fresh = new Map<string, ModelRequest["tools"][number]>();
@@ -210,6 +216,10 @@ export function applyPromptEpochPrefix(
     ...request,
     ...(typeof request.systemInstructions === "string" && epoch.instructions !== null
       ? { systemInstructions: epoch.instructions }
+      : {}),
+    // A fresh offset never belongs to a different, legacy instruction string.
+    ...(epoch.anthropicSystemSplit !== undefined || request[ANTHROPIC_SYSTEM_SPLIT] !== undefined
+      ? { [ANTHROPIC_SYSTEM_SPLIT]: epoch.anthropicSystemSplit ?? 0 }
       : {}),
     tools,
   };

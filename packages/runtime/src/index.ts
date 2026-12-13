@@ -617,7 +617,6 @@ import { gzipSync } from "node:zlib";
 import { z } from "zod";
 
 import { sanitizeHistoryItemsForModel } from "./history-sanitizer";
-import { recordStableSystemPromptPrefix } from "./system-prompt-cache-prefix";
 import { sandboxBaseInstructions } from "./sandbox-base-instructions";
 import {
   OPENGENI_OPERATIONAL_INSTRUCTIONS,
@@ -3731,8 +3730,7 @@ function inspectModularAgentInstructions(
     workspaceMemory: options.workspaceMemory,
     sessionInstructions: options.sessionInstructions,
   });
-  recordStableSystemPromptPrefix(composed.stablePrefix);
-  return { layers: composed.layers, composed: composed.composed };
+  return composed;
 }
 
 export function inspectPersistentAgentInstructions(
@@ -3868,8 +3866,7 @@ export function inspectPersistentAgentInstructions(
     )
       stable = joinPersistentAgentInstructionLayers(layers.slice(0, through + 1));
   }
-  recordStableSystemPromptPrefix(stable);
-  return { layers, composed: joinPersistentAgentInstructionLayers(layers) };
+  return { layers, composed: joinPersistentAgentInstructionLayers(layers), stablePrefix: stable };
 }
 
 /**
@@ -13401,6 +13398,7 @@ export async function runAgentStream(
           return overrides.onModelResponse?.(event) ?? Promise.resolve();
         },
         ...(overrides.modelPreemption ? { modelPreemption: overrides.modelPreemption } : {}),
+        stableSystemPrefix: agentInstructionInspection.get(agent)?.stablePrefix,
         ...(overrides.promptEpoch ? { promptEpoch: overrides.promptEpoch } : {}),
       },
       () =>

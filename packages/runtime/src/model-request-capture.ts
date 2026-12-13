@@ -1,4 +1,6 @@
 import { rememberPreparedModelRequest } from "./prepared-compaction-request";
+import { AnthropicMessagesModel } from "./anthropic-messages";
+import { prepareAnthropicSystemSplit } from "./system-prompt-cache-prefix";
 import { streamWithPreemption } from "./model-preemption";
 import { resolvePromptEpoch, type PromptEpochResolver } from "./prompt-epoch";
 import { cloneRequestValue } from "./request-clone";
@@ -41,6 +43,8 @@ export type ModelCallLifecycle = {
    * render.
    */
   promptEpoch?: PromptEpochResolver;
+  /** Shared prefix of this agent's own render, before SDK preparation. */
+  stableSystemPrefix?: string | undefined;
 };
 const modelCallLifecycle = new AsyncLocalStorage<ModelCallLifecycle>();
 
@@ -64,8 +68,15 @@ export function modelResponseSettlement(event: StreamEvent): Promise<void> | und
  * request filter and before `rememberPreparedModelRequest`, so compaction
  * checkpoints extend exactly the prefix ordinary requests sent.
  */
-export async function applyPromptEpoch(request: ModelRequest): Promise<ModelRequest> {
-  return await resolvePromptEpoch(request, modelCallLifecycle.getStore()?.promptEpoch);
+export async function applyPromptEpoch(request: ModelRequest, model: Model): Promise<ModelRequest> {
+  const lifecycle = modelCallLifecycle.getStore();
+  if (model instanceof AnthropicMessagesModel) {
+    request = prepareAnthropicSystemSplit(
+      request,
+      model.provider.anthropic?.cacheTtl === "off" ? undefined : lifecycle?.stableSystemPrefix,
+    );
+  }
+  return await resolvePromptEpoch(request, lifecycle?.promptEpoch);
 }
 
 /** Stream one model request so that a Steer can preempt it (see streamWithPreemption). */
@@ -196,7 +207,7 @@ export class ModelRequestCaptureModel implements Model {
 
   async getResponse(request: ModelRequest) {
     await beforeModelRequest("model_entry");
-    const prepared = await applyPromptEpoch(request);
+    const prepared = await applyPromptEpoch(request, this.inner);
     rememberPreparedModelRequest(prepared);
     void notifyModelRequestCapture(prepared);
     return this.inner.getResponse(prepared);
@@ -204,7 +215,7 @@ export class ModelRequestCaptureModel implements Model {
 
   async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
     await beforeModelRequest("model_entry");
-    const prepared = await applyPromptEpoch(request);
+    const prepared = await applyPromptEpoch(request, this.inner);
     rememberPreparedModelRequest(prepared);
     void notifyModelRequestCapture(prepared);
     for await (const event of streamPreemptibleModelRequest(prepared, (preemptible) =>
