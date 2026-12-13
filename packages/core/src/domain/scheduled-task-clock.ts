@@ -92,56 +92,58 @@ export function scheduledTaskLocalMinute(instant: Date, timeZone: string): strin
 /**
  * Which occurrence of a calendar schedule a fire belongs to, as that
  * occurrence's local wall time to the minute (like `scheduledTaskLocalMinute`):
- * normally the fire's own local minute.
+ * the fire's own local minute, except for the extra fires Temporal makes at a
+ * clock change.
  *
- * Temporal also fires around a clock change at instants that are not the
- * schedule's local time: 01:30 in Europe/Oslo fires again at 02:30 summer
- * time on the night clocks go back, and a skipped time can fire both at the
- * first minute after the skip and later. Such a fire belongs to the
- * schedule's nearest occurrence (its local time at its first instant, or for
- * a time the clocks skip, the first minute after the skip), so the fire claim
- * merges it into the run that already happened. Only a fire within a day of
- * a clock change, and no further from an instant the occurrence's local time
- * is shown (or from the first minute after its skip) than the clocks moved,
- * is such a fire. Any other fire keeps its own local minute: a fire of the
- * schedule's earlier time, processed after an edit moved it (09:00 to
- * 15:00), is not the edited schedule's run.
+ * Temporal fires at exactly these instants that show another local time
+ * (packages/orchestrator/src/schedules/calculator.ts, from the server's
+ * spec.go; the recorded oracle has them):
+ *
+ * - the night the clocks go back by S, an instant of an occurrence plus S,
+ *   when that occurrence or the fire falls in the repeated hour: 01:30 in
+ *   Europe/Oslo again at 02:30 summer time, or 02:30 at 03:30 winter time
+ *   when Temporal's search starts inside the repeated hour;
+ * - the night they go forward, a skipped local time read at the offset
+ *   before the skip: Lord Howe's 02:15 at 02:45.
+ *
+ * Such a fire belongs to that occurrence (its local time at its first
+ * instant, or for a time the clocks skip, the first minute after the skip),
+ * so the fire claim merges it into the run that already happened. Every
+ * other fire keeps its own local minute, also near a clock change: a fire of
+ * the schedule's earlier time, processed after an edit moved it (09:01 to
+ * 09:02), is not the edited schedule's run.
  */
 export function scheduledTaskCalendarOccurrence(
   schedule: { timeZone: string; hour: number; minute: number },
   firedAt: Date,
 ): string {
-  const own = scheduledTaskLocalMinute(firedAt, schedule.timeZone);
+  const timeZone = schedule.timeZone;
   const firedMs = firedAt.getTime();
-  const shiftMs = clockShiftNearMinutes(firedMs, schedule.timeZone) * MINUTE_MS;
-  if (shiftMs === 0) return own;
-  const scheduledMs = (schedule.hour * 60 + schedule.minute) * MINUTE_MS;
-  const firedDayMs = Math.floor(wallClockMs(firedMs, schedule.timeZone) / DAY_MS) * DAY_MS;
-  let occurrenceMs = firedMs;
-  let nearestDistance = Number.POSITIVE_INFINITY;
-  for (const day of [-1, 0, 1]) {
-    const instants = wallTimeInstantsMs(firedDayMs + day * DAY_MS + scheduledMs, schedule.timeZone);
-    for (const instantMs of instants) {
-      const distance = Math.abs(instantMs - firedMs);
-      if (distance < nearestDistance) {
-        occurrenceMs = instants[0]!;
-        nearestDistance = distance;
+  const changes = clockChanges(timeZone, firedMs - DAY_MS, firedMs + DAY_MS);
+  if (changes.length > 0) {
+    const scheduledMs = (schedule.hour * 60 + schedule.minute) * MINUTE_MS;
+    const firedDayMs = Math.floor(wallClockMs(firedMs, timeZone) / DAY_MS) * DAY_MS;
+    for (const day of [-1, 0, 1]) {
+      const wallMs = firedDayMs + day * DAY_MS + scheduledMs;
+      const instants = wallTimeInstantsMs(wallMs, timeZone);
+      for (const change of changes) {
+        const shiftMs = Math.abs(change.afterOffset - change.beforeOffset) * MINUTE_MS;
+        const extra =
+          change.afterOffset < change.beforeOffset
+            ? // Clocks went back: an instant of the occurrence plus the shift,
+              // the occurrence or the fire in the repeated hour.
+              firedMs >= change.atMs - shiftMs &&
+              firedMs < change.atMs + 2 * shiftMs &&
+              instants.some((instantMs) => instantMs + shiftMs === firedMs)
+            : // Clocks went forward: a skipped time at the offset before.
+              wallMs >= change.atMs + change.beforeOffset * MINUTE_MS &&
+              wallMs < change.atMs + change.afterOffset * MINUTE_MS &&
+              wallMs - change.beforeOffset * MINUTE_MS === firedMs;
+        if (extra) return scheduledTaskLocalMinute(new Date(instants[0]!), timeZone);
       }
     }
   }
-  if (nearestDistance > shiftMs) return own;
-  return scheduledTaskLocalMinute(new Date(occurrenceMs), schedule.timeZone);
-}
-
-/**
- * How far, in minutes, a zone's clocks move within a day either side of an
- * instant: 0 away from a clock change, 60 around most daylight saving changes.
- */
-function clockShiftNearMinutes(instantMs: number, timeZone: string): number {
-  const offsets = [instantMs - DAY_MS, instantMs, instantMs + DAY_MS].map((atMs) =>
-    offsetMinutes(atMs, timeZone),
-  );
-  return Math.max(...offsets) - Math.min(...offsets);
+  return scheduledTaskLocalMinute(firedAt, timeZone);
 }
 
 /**
@@ -206,7 +208,20 @@ type ClockGap = { startWallMs: number; endWallMs: number };
 
 /** Every gap the clocks of a zone skip between two instants. */
 function clockGaps(timeZone: string, fromMs: number, untilMs: number): ClockGap[] {
-  const gaps: ClockGap[] = [];
+  return clockChanges(timeZone, fromMs, untilMs)
+    .filter((change) => change.afterOffset > change.beforeOffset)
+    .map((change) => ({
+      startWallMs: change.atMs + change.beforeOffset * MINUTE_MS,
+      endWallMs: change.atMs + change.afterOffset * MINUTE_MS,
+    }));
+}
+
+/** A change of a zone's UTC offset: the first minute with the new offset. */
+type ClockChange = { atMs: number; beforeOffset: number; afterOffset: number };
+
+/** Every change of a zone's UTC offset between two instants. */
+function clockChanges(timeZone: string, fromMs: number, untilMs: number): ClockChange[] {
+  const changes: ClockChange[] = [];
   // Whole minutes throughout, so the search below always halves its range.
   let before = Math.floor(fromMs / MINUTE_MS) * MINUTE_MS;
   const until = Math.ceil(untilMs / MINUTE_MS) * MINUTE_MS;
@@ -214,8 +229,8 @@ function clockGaps(timeZone: string, fromMs: number, untilMs: number): ClockGap[
   while (before < until) {
     const after = Math.min(before + DAY_MS, until);
     const afterOffset = offsetMinutes(after, timeZone);
-    if (afterOffset > beforeOffset) {
-      // The first minute with the later offset: clocks moved forward then.
+    if (afterOffset !== beforeOffset) {
+      // The first minute with the later offset: clocks moved then.
       let low = before;
       let high = after;
       while (high - low > MINUTE_MS) {
@@ -225,17 +240,14 @@ function clockGaps(timeZone: string, fromMs: number, untilMs: number): ClockGap[
       }
       const oldOffset = offsetMinutes(low, timeZone);
       const newOffset = offsetMinutes(high, timeZone);
-      if (newOffset > oldOffset) {
-        gaps.push({
-          startWallMs: high + oldOffset * MINUTE_MS,
-          endWallMs: high + newOffset * MINUTE_MS,
-        });
+      if (newOffset !== oldOffset) {
+        changes.push({ atMs: high, beforeOffset: oldOffset, afterOffset: newOffset });
       }
     }
     before = after;
     beforeOffset = afterOffset;
   }
-  return gaps;
+  return changes;
 }
 
 export type ScheduledTaskSpringForwardFire = {

@@ -152,4 +152,39 @@ describe("calendar fire occurrences against real Temporal fire times", () => {
       ),
     ).toBe("2027-10-31T01:30");
   });
+
+  test("near a clock change, only Temporal's extra fires take another occurrence", () => {
+    // 31 October 2027 in Oslo, hours after the clocks went back: 09:01
+    // moved to 09:02, and the queued 09:01 fire is not 09:02's run.
+    expect(
+      scheduledTaskCalendarOccurrence(
+        { timeZone: "Europe/Oslo", hour: 9, minute: 2 },
+        new Date("2027-10-31T08:01:00Z"),
+      ),
+    ).toBe("2027-10-31T09:01");
+    // In the repeated hour too: 01:30 moved to 02:00, a fire at 02:30
+    // summer time is 01:30's extra fire, not 02:00's run.
+    expect(
+      scheduledTaskCalendarOccurrence(
+        { timeZone: "Europe/Oslo", hour: 2, minute: 0 },
+        new Date("2027-10-31T00:30:00Z"),
+      ),
+    ).toBe("2027-10-31T02:30");
+    // On the night the clocks go forward, 02:15 moved to 02:30 on Lord Howe:
+    // the fire at 02:45 is 02:15's, not 02:30's.
+    expect(
+      scheduledTaskCalendarOccurrence(
+        { timeZone: "Australia/Lord_Howe", hour: 2, minute: 30 },
+        new Date("2027-10-02T15:45:00Z"),
+      ),
+    ).toBe("2027-10-03T02:45");
+    // Temporal's extra fire when its search starts inside the repeated hour:
+    // Oslo 02:30 at 03:30 winter time is still 02:30's run.
+    expect(
+      scheduledTaskCalendarOccurrence(
+        { timeZone: "Europe/Oslo", hour: 2, minute: 30 },
+        new Date("2027-10-31T02:30:00Z"),
+      ),
+    ).toBe("2027-10-31T02:30");
+  });
 });

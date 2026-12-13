@@ -486,26 +486,35 @@ describe("clock changes", () => {
 });
 
 describe("schedule edits", () => {
-  test("a fire of the earlier time processed after an edit leaves the new time's run", async () => {
-    // Daily 09:00 in Oslo (summer time, UTC+2) moved to 15:00 on Tuesday
-    // 15 June 2027, after the engine started Tuesday's 09:00 fire and before
-    // that fire ran.
-    const task = await syncTask(daily("Europe/Oslo", 9, 0));
+  /**
+   * A daily schedule in Oslo moved from `before` to `after` local time, after
+   * the engine started the fire at `queuedIso` and before that fire ran; the
+   * edit lands at `editIso`. The fire the day before ran as usual.
+   */
+  async function editRace(input: {
+    before: [number, number];
+    after: [number, number];
+    previousIso: string;
+    queuedIso: string;
+    editIso: string;
+    nextIso: string;
+  }) {
+    const task = await syncTask(daily("Europe/Oslo", ...input.before));
     const { jobs, started } = recordingJobs();
-    const sinceMs = Date.parse("2027-06-14T06:50:00Z");
+    const sinceMs = Date.parse(input.previousIso) - 10 * 60_000;
     await tick(task, jobs, sinceMs, ownedRow(task, sinceMs, "buffer_one"));
-    await tick(task, jobs, Date.parse("2027-06-14T07:10:00Z"));
+    await tick(task, jobs, Date.parse(input.previousIso) + 30_000);
     expect(await fire(task, started[0]!)).toMatchObject({ action: "handed_off" });
-    await tick(task, jobs, Date.parse("2027-06-15T07:10:00Z"));
+    await tick(task, jobs, Date.parse(input.queuedIso) + 30_000);
     expect(started.map(nominalOf).map((at) => new Date(at).toISOString())).toEqual([
-      "2027-06-14T07:00:00.000Z",
-      "2027-06-15T07:00:00.000Z",
+      new Date(input.previousIso).toISOString(),
+      new Date(input.queuedIso).toISOString(),
     ]);
 
     const edited = await updateScheduledTask(client.db, task.workspaceId, task.id, {
-      schedule: daily("Europe/Oslo", 15, 0),
+      schedule: daily("Europe/Oslo", ...input.after),
     });
-    // The edit as the API's synchronizer applies it, at 10:00 local.
+    // The edit as the API's synchronizer applies it.
     await withScheduledTaskScope(client.db, task, async (tx) => {
       const row = await lockScheduledTaskOrchestration(tx, task.id);
       const applied = await applyScheduledTaskSchedule({
@@ -519,23 +528,48 @@ describe("schedule edits", () => {
         },
         row,
         applied: appliedScheduleOf(edited),
-        nowMs: Date.parse("2027-06-15T08:00:00Z"),
+        nowMs: Date.parse(input.editIso),
       });
       await saveScheduledTaskOrchestration(tx, applied.row);
     });
-    // The queued 09:00 fire runs now, against the edited schedule.
+    // The queued fire runs now, against the edited schedule.
     expect(await fire(task, started[1]!)).toMatchObject({ action: "handed_off" });
 
-    await tick(task, jobs, Date.parse("2027-06-15T13:10:00Z"));
+    await tick(task, jobs, Date.parse(input.nextIso) + 30_000);
     expect(
       started
         .slice(2)
         .map(nominalOf)
         .map((at) => new Date(at).toISOString()),
-    ).toEqual(["2027-06-15T13:00:00.000Z"]);
-    // 15:00 is a run of its own, not the queued 09:00 fire's.
+    ).toEqual([new Date(input.nextIso).toISOString()]);
+    // The new time is a run of its own, not the queued fire's.
     expect(await fire(task, started[2]!)).toMatchObject({ action: "handed_off" });
     expect(await runCount(task)).toBe(3);
+  }
+
+  test("a fire of the earlier time processed after an edit leaves the new time's run", async () => {
+    // Daily 09:00 (summer time, UTC+2) moved to 15:00 on Tuesday 15 June 2027.
+    await editRace({
+      before: [9, 0],
+      after: [15, 0],
+      previousIso: "2027-06-14T07:00:00Z",
+      queuedIso: "2027-06-15T07:00:00Z",
+      editIso: "2027-06-15T08:00:00Z",
+      nextIso: "2027-06-15T13:00:00Z",
+    });
+  }, 180_000);
+
+  test("on the day the clocks go back, a fire of the earlier time leaves the new time's run", async () => {
+    // Daily 09:01 moved to 09:02 on 31 October 2027, hours after the clocks
+    // went back (winter time, UTC+1): neither is an extra clock-change fire.
+    await editRace({
+      before: [9, 1],
+      after: [9, 2],
+      previousIso: "2027-10-30T07:01:00Z",
+      queuedIso: "2027-10-31T08:01:00Z",
+      editIso: "2027-10-31T08:01:40Z",
+      nextIso: "2027-10-31T08:02:00Z",
+    });
   }, 180_000);
 });
 

@@ -680,14 +680,18 @@ go forward. Clock schedules (interval and calendar) handle both:
   whatever order Temporal starts the missed fires; the next fire on time runs
   as usual. A retry of the fire that ran runs again.
 - **Once when the clocks go back.** A calendar fire records the local time,
-  to the minute, of the occurrence it belongs to: its own local minute, or,
-  within a day of a clock change and no further from the schedule's nearest
-  occurrence than the clocks moved, that occurrence's. A second fire of the
-  same occurrence is merged into the first, both when 02:30 occurs twice and
-  when Temporal fires a schedule again at another time that night (01:30 in
-  Europe/Oslo fires again at 02:30 summer time). A fire of a schedule's
-  earlier time processed after an edit moved it (09:00 to 15:00) keeps its
-  own minute, so the edited time still runs.
+  to the minute, of the occurrence it belongs to: its own local minute, or
+  for one of the extra fires Temporal makes at a clock change, the
+  occurrence's. Those are exact instants: the night the clocks go back by an
+  hour, an occurrence an hour later (01:30 in Europe/Oslo again at 02:30
+  summer time, or 02:30 at 03:30 when Temporal's search starts inside the
+  repeated hour), and the night they go forward, a skipped time read at the
+  offset before the skip (02:15 on Lord Howe Island at 02:45). A second fire
+  of the same occurrence is merged into the first, both when 02:30 occurs
+  twice and for those extra fires. Every other fire keeps its own minute,
+  also on a clock-change day: a fire of a schedule's earlier time processed
+  after an edit moved it (09:01 to 09:02) does not take the edited time's
+  run.
 - **At the next valid minute when the clocks go forward.** The API writes each
   calendar schedule's Temporal spec with an extra fire for each coming day its
   local time is skipped, at the first minute after the skip (02:30 in

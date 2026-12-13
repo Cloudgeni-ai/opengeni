@@ -284,6 +284,28 @@ test("a fire of the earlier time processed after an edit leaves the new time's r
   expect(await runCount(task)).toBe(3);
 }, 180_000);
 
+test("on the day the clocks go back, a fire of the earlier time leaves the new time's run", async () => {
+  // Daily 09:01 in Oslo moved to 09:02 on 31 October 2027, hours after the
+  // clocks went back (winter time, UTC+1), while Temporal's 09:01 fire waited
+  // to be processed: neither is an extra clock-change fire.
+  const task = await syncTask({ type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 1 });
+  expect(await fire(task, new Date("2027-10-30T07:01:00Z"))).toMatchObject({
+    action: "handed_off",
+  });
+  await updateScheduledTask(client.db, task.workspaceId, task.id, {
+    schedule: { type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 2 },
+  });
+  // The queued 09:01 fire runs now, against the edited schedule.
+  expect(await fire(task, new Date("2027-10-31T08:01:00Z"))).toMatchObject({
+    action: "handed_off",
+  });
+  // 09:02 is a run of its own, not the queued 09:01 fire's.
+  expect(await fire(task, new Date("2027-10-31T08:02:00Z"))).toMatchObject({
+    action: "handed_off",
+  });
+  expect(await runCount(task)).toBe(3);
+}, 180_000);
+
 test("a calendar fire asks for its Temporal spec to be written again until it is", async () => {
   const task = await syncTask({ type: "calendar", timeZone: "Europe/Oslo", hour: 2, minute: 30 });
   const outbox = async () =>
