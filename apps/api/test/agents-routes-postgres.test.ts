@@ -494,7 +494,6 @@ describe("agents through the API (real PostgreSQL)", () => {
       insert into workspace_cloud_identities (account_id, workspace_id, cloud, settings, is_default)
       values (${workspace.accountId}, ${workspace.workspaceId}, 'azure', '{}'::jsonb, true)
       returning id`;
-    await shared.admin`drop index if exists workspace_cloud_identities_workspace_cloud_uq`;
     const [admin] = await shared.admin<{ id: string }[]>`
       insert into workspace_cloud_identities
         (account_id, workspace_id, cloud, name, settings, is_default)

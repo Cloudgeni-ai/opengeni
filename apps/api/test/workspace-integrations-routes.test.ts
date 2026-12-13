@@ -728,17 +728,6 @@ describe("workspace integration routes", () => {
       ).status,
     ).toBe(409);
 
-    // While the one-identity-per-cloud index remains (until the next
-    // release), a second identity is refused with a clear reason.
-    const early = await call("POST", "/cloud-identities/azure", {
-      name: "Azure admin",
-      tenantId,
-      clientId: ADMIN_CLIENT,
-    });
-    expect(early.status).toBe(409);
-    expect(await early.text()).toContain("after the next Opengeni update");
-    await shared!.admin`drop index if exists workspace_cloud_identities_workspace_cloud_uq`;
-
     expect(
       (
         await call(
