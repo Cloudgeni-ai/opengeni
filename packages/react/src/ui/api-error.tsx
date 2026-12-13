@@ -108,7 +108,7 @@ export function apiErrorAdvice(error: unknown): string {
     return "You don't have permission to do this. Ask an admin for access.";
   }
   if (isOutcomeUnknown(error)) {
-    return "The change may have been saved. Reload the page and check before trying again.";
+    return "It may have gone through. Reload the page and check before trying again.";
   }
   if (status === undefined) {
     if (isNetworkFailure(error) || !(error instanceof Error)) {

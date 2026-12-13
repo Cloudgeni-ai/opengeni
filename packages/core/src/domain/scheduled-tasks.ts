@@ -3248,9 +3248,13 @@ export async function syncUpdatedScheduledTask(input: {
           schedule = "pending";
           return null;
         }
-        // The retry could not be queued: the pause still stands, unreconciled.
-        if (pauses && keptOnScheduleFailure(error, true))
-          return new ScheduledTaskSyncError(error, false);
+        // The retry could not be queued, but the saved pause already stops
+        // runs: answer the pause as done, with the scheduler still behind it,
+        // rather than as a failure the caller would show as not paused.
+        if (pauses && keptOnScheduleFailure(error, true)) {
+          schedule = "pending";
+          return null;
+        }
         let persistenceRestored = true;
         try {
           await db.transaction(async (tx) => {

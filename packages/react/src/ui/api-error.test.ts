@@ -203,7 +203,7 @@ describe("api errors in product words", () => {
       "Opengeni couldn't finish the request. Try again in a moment.",
     );
     const checkFirst =
-      "The change may have been saved. Reload the page and check before trying again.";
+      "It may have gone through. Reload the page and check before trying again.";
     for (const status of [500, 503])
       expect(apiErrorAdvice(failure(status, "The schedule could not be registered.", true))).toBe(
         checkFirst,

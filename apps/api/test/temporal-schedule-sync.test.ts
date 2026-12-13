@@ -577,6 +577,48 @@ test("a pause Temporal refuses for a limit stays paused and is reconciled, never
   );
 });
 
+test("a refused pause whose retry cannot be queued still answers paused", async () => {
+  if (!available) return;
+  const original = await task();
+  const paused = await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+    status: "paused",
+  });
+  const refusing = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw temporalRpcFailure("update", 8);
+    },
+    remove: async () => {},
+  });
+  let savepoints = 0;
+  const result = await syncUpdatedScheduledTask({
+    db: client.db,
+    previous: { task: original },
+    task: paused,
+    workflowClient: {
+      syncScheduledTask: async ({ task: saved, onFailure }) =>
+        refusing.sync(saved, async (tx, cause) =>
+          onFailure!(
+            {
+              // The first savepoint is the outbox enqueue; fail only that one.
+              transaction: async (work: (savepoint: Database) => Promise<unknown>) =>
+                tx.transaction(async (savepoint) => {
+                  const outcome = await work(savepoint);
+                  if (savepoints++ === 0) throw new Error("Synthetic outbox failure");
+                  return outcome;
+                }),
+            } as Database,
+            cause,
+          ),
+        ),
+    } as SessionWorkflowClient,
+  });
+  // The saved pause stops runs, so the caller is told it is paused, not that it failed.
+  expect(result).toEqual({ schedule: "pending" });
+  expect(await getScheduledTask(client.db, workspace.workspaceId, original.id)).toEqual(paused);
+});
+
 test("a created task whose schedule the request never registered is registered by the pump", async () => {
   if (!available) return;
   const created = await createdThroughTheApi();

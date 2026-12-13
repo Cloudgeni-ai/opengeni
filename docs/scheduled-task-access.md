@@ -118,7 +118,8 @@ a limit could refuse every later retry, so it is never kept as a silent
 pending schedule. A pause is the exception: undoing it would set the task
 active again while its schedule keeps firing, so a refused pause is kept and
 reconciled like an unreachable scheduler (fires check the saved status, so the
-saved pause already stops runs). Other scheduler errors keep their `500`
+saved pause already stops runs); it succeeds even when its reconciliation
+cannot be queued, and the next sync of the task brings the scheduler in line. Other scheduler errors keep their `500`
 (`scheduled_task_scheduler_error`, not retryable); either error says whether
 the change was saved, with `outcomeUnknown` when it could not be undone. A new task's schedule
 registration commits with its row (`scheduled_task_schedule_outbox`, due after
