@@ -503,6 +503,9 @@ RUN set -eux; \
 # canvas, the common add-on with system dependencies, builds against with the
 # same features as its prebuilt binaries. The desktop stack above already
 # installs most of their runtime libraries.
+# node-gyp links shared libraries only, so the -dev packages' static archives
+# (a third of the layer, mostly ICU's) are left out. glibc's stay: -lpthread,
+# -ldl and -lrt resolve to its stub archives.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
     toolchain_packages=" \
@@ -515,10 +518,21 @@ RUN set -eux; \
         if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
     done; \
     rm -rf /var/lib/apt/lists/*; \
+    multiarch="$(gcc -print-multiarch)"; \
+    find "/usr/lib/${multiarch}" -maxdepth 1 -name 'lib*.a' -type f | while read -r archive; do \
+        case "$(dpkg -S "$archive" | cut -d: -f1)" in libc6-dev) ;; *) rm -f "$archive" ;; esac; \
+    done; \
+    test -e "/usr/lib/${multiarch}/libc_nonshared.a"; \
+    test -e "/usr/lib/${multiarch}/libpthread.a"; \
+    test ! -e "/usr/lib/${multiarch}/libicudata.a"; \
     cc --version; \
     c++ --version; \
     make --version; \
-    pkg-config --exists cairo pangocairo libjpeg librsvg-2.0
+    pkg-config --exists cairo pangocairo libjpeg librsvg-2.0; \
+    printf '%s\n' 'int main(void) { return 0; }' > /tmp/link-probe.c; \
+    cc /tmp/link-probe.c $(pkg-config --cflags --libs pangocairo librsvg-2.0 libjpeg) -lgif -lpthread -ldl -o /tmp/link-probe; \
+    /tmp/link-probe; \
+    rm -f /tmp/link-probe /tmp/link-probe.c
 
 # ---- Layer 3: noVNC + websockify (pinned, git-cloned) ----
 RUN set -eux; \
@@ -806,10 +820,10 @@ RUN set -eux; \
 # Build steps keep Node's compile cache out of the image (a build-only ARG,
 # not the image's environment).
 ARG NODE_DISABLE_COMPILE_CACHE=1
-COPY --from=node-runtime /out/node /usr/local/bin/node
+COPY --link --from=node-runtime /out/node /usr/local/bin/node
 ARG NPM_VERSION
-COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
-COPY --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack
+COPY --link --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
+COPY --link --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack
 RUN --network=none \
     --mount=type=bind,from=node-target,source=/usr/local/include/node,target=/opt/opengeni-node-headers/include/node \
     set -eux; \
@@ -841,6 +855,7 @@ RUN --network=none \
       && node -e 'if (require("./build/Release/probe.node").abi !== Number(process.versions.modules)) process.exit(1)'); \
     test ! -e "$probe/home/.cache/node-gyp"; \
     rm -rf "$probe" /root/.npm; \
+    find /usr/local/lib/node_modules/npm -name __pycache__ -prune -exec rm -rf {} +; \
     test ! -e /tmp/node-compile-cache; \
     test ! -e /usr/local/include/node
 COPY --from=artifact-runtime-builder /opt/opengeni/artifact-runtime /opt/opengeni/artifact-runtime

@@ -31,6 +31,9 @@ function argDefault(dockerfile: string, name: string): string[] {
   );
 }
 
+// The desktop copies Node in its own layers, so a rebuild below them reuses it.
+const desktopNodeCopy = "COPY --link --from=node-runtime /out/node /usr/local/bin/node\n";
+
 describe("sandbox and desktop image security refresh", () => {
   test("upgrade the base image's own Debian packages in their first apt step", async () => {
     const { sandbox, desktop } = await readDockerfiles();
@@ -113,8 +116,8 @@ describe("sandbox and desktop image security refresh", () => {
           "ADD --checksum=sha256:ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514 https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz /tmp/npm.tgz\n",
       );
       const stage = finalStage(dockerfile);
-      expect(stage).toContain(
-        "ARG NPM_VERSION\nCOPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm\n",
+      expect(stage).toMatch(
+        /ARG NPM_VERSION\nCOPY (?:--link )?--from=npm-runtime \/out\/npm \/usr\/local\/lib\/node_modules\/npm\n/u,
       );
       expect(stage).toContain('test "$(npm --version)" = "${NPM_VERSION}";');
       // npm's own node_modules are never edited or taken from the Node release.
@@ -138,7 +141,7 @@ describe("sandbox and desktop image security refresh", () => {
         "  bun /opt/opengeni-docker/distrust-embedded-roots.ts /opt/opengeni-docker/distrusted-roots.pem /out/node\n",
     );
     expect(stage).not.toContain("COPY --from=node-target /usr/local/bin/node");
-    const copy = stage.indexOf("COPY --from=node-runtime /out/node /usr/local/bin/node\n");
+    const copy = stage.indexOf(desktopNodeCopy);
     expect(copy).toBeGreaterThan(-1);
     // Late in the image, so a Node bump leaves the stable layers cached.
     expect(copy).toBeGreaterThan(stage.indexOf("uv pip install --system"));
@@ -147,7 +150,7 @@ describe("sandbox and desktop image security refresh", () => {
     );
     const step = stage.slice(copy);
     expect(step).toContain(
-      "COPY --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack\n",
+      "COPY --link --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack\n",
     );
     expect(step).toContain('test "$(node --version)" = "v22.24.0";');
     for (const tool of ["npm", "npx", "corepack"]) {
@@ -184,15 +187,21 @@ describe("sandbox and desktop image security refresh", () => {
       );
     }
     expect(toolchain).toContain("pkg-config --exists cairo pangocairo libjpeg librsvg-2.0");
-    // Before the late Node layer, so a Node bump keeps the toolchain cached.
-    expect(stage.indexOf("toolchain_packages=")).toBeLessThan(
-      stage.indexOf("COPY --from=node-runtime /out/node /usr/local/bin/node\n"),
+    // The libraries link, and only glibc's static archives (which -lpthread
+    // and -ldl resolve to) ship; node-gyp links shared libraries.
+    expect(toolchain).toContain(
+      "cc /tmp/link-probe.c $(pkg-config --cflags --libs pangocairo librsvg-2.0 libjpeg) -lgif -lpthread -ldl -o /tmp/link-probe;",
     );
+    expect(toolchain).toContain(
+      'case "$(dpkg -S "$archive" | cut -d: -f1)" in libc6-dev) ;; *) rm -f "$archive" ;; esac;',
+    );
+    expect(toolchain).toContain('test -e "/usr/lib/${multiarch}/libpthread.a";');
+    expect(toolchain).toContain('test ! -e "/usr/lib/${multiarch}/libicudata.a";');
+    // Before the late Node layer, so a Node bump keeps the toolchain cached.
+    expect(stage.indexOf("toolchain_packages=")).toBeLessThan(stage.indexOf(desktopNodeCopy));
     // node-gyp keeps stock behaviour: no nodedir override in the image, which
     // would also beat a project's own --nodedir or Electron target.
-    const step = stage.slice(
-      stage.indexOf("COPY --from=node-runtime /out/node /usr/local/bin/node\n"),
-    );
+    const step = stage.slice(stage.indexOf(desktopNodeCopy));
     expect(stage).not.toMatch(/npmrc|npm_config_nodedir|node_gyp_nodedir/iu);
     // npm prints no config warnings.
     expect(step).toContain('test -z "$(npm prefix -g 2>&1 >/dev/null)";');
@@ -217,7 +226,7 @@ describe("sandbox and desktop image security refresh", () => {
     );
     expect(step).toContain('test ! -e "$probe/home/.cache/node-gyp";');
     // No build leftovers or Node headers ship.
-    expect(stage).toContain("ARG NODE_DISABLE_COMPILE_CACHE=1\nCOPY --from=node-runtime /out/node");
+    expect(stage).toContain(`ARG NODE_DISABLE_COMPILE_CACHE=1\n${desktopNodeCopy}`);
     expect(stage).not.toMatch(/^ENV NODE_DISABLE_COMPILE_CACHE/mu);
     expect(step).toContain('rm -rf "$probe" /root/.npm;');
     expect(step).toContain("test ! -e /tmp/node-compile-cache;");
