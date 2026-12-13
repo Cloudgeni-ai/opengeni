@@ -1,5 +1,13 @@
 # @opengeni/storage
 
+## 6.53.1
+
+### Patch Changes
+
+- @opengeni/config@6.53.1
+- @opengeni/contracts@6.53.1
+- @opengeni/network@6.53.1
+
 ## 6.53.0
 
 ### Patch Changes

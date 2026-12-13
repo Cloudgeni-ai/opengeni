@@ -1,5 +1,30 @@
 # @opengeni/core
 
+## 6.53.1
+
+### Patch Changes
+
+- 17a3720: Keep archived chat bundles and transcripts for 35 days after an ordinary restore so earlier database backups can still reference them. Explicit deletion and applied secret scrubs take precedence.
+- Updated dependencies [17a3720]
+- Updated dependencies [4f0231a]
+- Updated dependencies [01fc90c]
+- Updated dependencies [0ff0917]
+  - @opengeni/db@6.53.1
+  - @opengeni/runtime@6.53.1
+  - @opengeni/documents@6.53.1
+  - @opengeni/events@6.53.1
+  - @opengeni/capabilities@6.53.1
+  - @opengeni/codex@6.53.1
+  - @opengeni/config@6.53.1
+  - @opengeni/contracts@6.53.1
+  - @opengeni/github@6.53.1
+  - @opengeni/network@6.53.1
+  - @opengeni/observability@6.53.1
+  - @opengeni/storage@6.53.1
+  - @opengeni/tool-gateway@6.53.1
+  - @opengeni/vaults@6.53.1
+  - @opengeni/xai-subscription@6.53.1
+
 ## 6.53.0
 
 ### Minor Changes

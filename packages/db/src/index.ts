@@ -1177,6 +1177,7 @@ import {
   OPENGENI_SANDBOX_PROVIDER_INSTANCE_ID_FIELD,
   SANDBOX_PROVIDER_INSTANCE_ID_FIELDS_BY_BACKEND,
   parseWorkspaceArchiveDescriptor,
+  parseWorkspaceArchiveObjectKey,
   parseWorkspaceArchiveObjectRef,
   validateWorkspaceArchiveObjectRef,
   workspaceArchivePayloadPresent,
@@ -55927,6 +55928,21 @@ async function acquireLeaseOnce(
         }
 
         const liveness = row.liveness;
+        // Only the selected chat's turn creator owns a renewable warming
+        // lease and the durable Modal create intent. In particular, a viewer
+        // must not win this election or join an unpublished replacement.
+        if (portableSelectionId(row) !== null) {
+          const copy =
+            liveness === "cold" && kind === "turn" && backend === "modal"
+              ? await portableSelection(tx, row)
+              : null;
+          if (!copy || copy.sessionId !== subjectId)
+            return {
+              role: "blocked" as const,
+              code: "restore_degraded" as const,
+              lease: mapLeaseRow(row),
+            };
+        }
         // Existing browser control and suspension must remain possible after a
         // deployment changes the image for new boxes. Check under the lease lock
         // before any holder, re-arm, billing admission or cold-spawner election.
@@ -56680,6 +56696,7 @@ async function acquireLeaseOnce(
             // Missing/unverified archives and generation gaps need an explicit
             // recovery decision; never silently substitute an older archive.
             !canRevalidateCurrentWorkspaceArchive(row) &&
+            portableSelectionId(row) === null &&
             ((recovery.restore.status === "degraded" && recovery.restore.retryable !== true) ||
               recovery.restore.status === "unrecoverable") &&
             (await authorizedHistoricalArchiveGeneration(tx, row)) === null
@@ -56765,7 +56782,8 @@ async function acquireLeaseOnce(
               ...mapLeaseRow(updated),
               historicalRecoveryAuthorized:
                 freshWorkspaceRecoveryId === null &&
-                (await authorizedHistoricalArchiveGeneration(tx, updated)) !== null,
+                (portableSelectionId(updated) !== null ||
+                  (await authorizedHistoricalArchiveGeneration(tx, updated)) !== null),
               ...(freshWorkspaceRecoveryId ? { freshWorkspaceRecoveryId } : {}),
             },
           };
@@ -57165,6 +57183,8 @@ export type BeginSandboxRematerializationResult =
   | {
       status: "started";
       lease: LeaseSnapshot;
+      /** Hydration input only. Never serialize this as the lease's managed archive. */
+      portableCopy?: PortableHydration;
       /** Null is the explicit compatibility path for a verified legacy archive
        * that predates the checkpoint ledger. Newly published native snapshots
        * always carry this exact provider-ownership receipt. */
@@ -57276,6 +57296,8 @@ export async function sessionEffectiveSandboxRecoveryBlocked(
   if (!row) return false;
   if ((row.public_recovery as Record<string, unknown> | null)?.status === "accepted") return true;
   if (row.liveness !== "cold") return false;
+  if (portableSelectionId(row) !== null)
+    return (await portableSelection(tx, row))?.sessionId !== session.id;
   // A failed turn may be explicitly retried into a system recovery lane: the
   // latest verified checkpoint, or a new empty workspace when none survived a
   // definitive loss. Retry itself restores and replays nothing; the next
@@ -57387,6 +57409,7 @@ async function currentWorkspaceRecoveryProjection(
   });
   if (row.liveness !== "cold" || row.instance_id !== null || Number(row.refcount) !== 0)
     return blocked("lease_not_quiescent");
+  if (portableSelectionId(row) !== null) return blocked("automatic_recovery_pending");
   if (row.archive_capture_id !== null || row.provider_create_attempt?.instanceId === null)
     return blocked("execution_unresolved");
   if (
@@ -57399,21 +57422,7 @@ async function currentWorkspaceRecoveryProjection(
     workspaceId: input.workspaceId,
     sandboxGroupId: row.sandbox_group_id,
   });
-  const blockers = await sandboxGroupRecoveryBlockersTx(tx, {
-    row,
-    sessionId: session.id,
-    attemptId: null,
-  });
-  const [queued] = await withCompleteSandboxGroupScope(tx, () =>
-    rawRows<{ present: boolean }>(
-      tx,
-      sql`select exists(select 1 from session_turns turn join sessions member on member.id = turn.session_id
-      where member.workspace_id = ${input.workspaceId} and member.sandbox_group_id = ${row.sandbox_group_id}
-        and turn.status in ('queued','running','recovering','requires_action','waiting_capacity')) as present`,
-    ),
-  );
-  if (blockers.lease || blockers.current || blockers.others || queued?.present)
-    return blocked("execution_unresolved");
+  if (!(await recoveryGroupIdle(tx, row, session.id))) return blocked("execution_unresolved");
   let controlsGroup = operator;
   if (!controlsGroup && input.canControlMember && members.length > 0) {
     controlsGroup = true;
@@ -57547,6 +57556,19 @@ async function withCompleteSandboxGroupScope<T>(tx: Database, fn: () => Promise<
   }
   await restore();
   return result;
+}
+
+async function recoveryGroupIdle(tx: Database, row: LeaseRow, sessionId: string) {
+  const blockers = await sandboxGroupRecoveryBlockersTx(tx, { row, sessionId, attemptId: null });
+  const [queued] = await withCompleteSandboxGroupScope(tx, () =>
+    rawRows<{ present: boolean }>(
+      tx,
+      sql`select exists(select 1 from session_turns turn join sessions member on member.id = turn.session_id
+      where member.workspace_id = ${row.workspace_id} and member.sandbox_group_id = ${row.sandbox_group_id}
+        and turn.status in ('queued','running','recovering','requires_action','waiting_capacity')) as present`,
+    ),
+  );
+  return !blockers.lease && !blockers.current && !blockers.others && queued?.present === false;
 }
 
 type SandboxGroupMember = { id: string; activeEpoch: number; authorityEpoch: number };
@@ -57840,6 +57862,8 @@ async function automaticRecoveryLaneTx(
   row: LeaseRow,
   session: typeof schema.sessions.$inferSelect,
 ): Promise<AutomaticRecoveryLane> {
+  if (portableSelectionId(row) !== null)
+    return { kind: "unavailable", reason: "authorization_pending" };
   if (
     session.sandboxGroupId !== row.sandbox_group_id ||
     (session.activeSandboxId !== null && session.activeSandboxId !== row.sandbox_group_id) ||
@@ -59196,6 +59220,411 @@ export async function getSandboxRecoveryDiscontinuity(
   });
 }
 
+// A copy made concurrently is evidence, not a managed save. The existing
+// historical pointer survives every cold reset (including the SQL reaper).
+// Tag it so neither a historical UUID nor an automatic decision can consume
+// it, even after a failed creation has advanced the epoch.
+const PORTABLE_SELECTION = "sandbox.portable_copy.selected";
+const PORTABLE_PREFIX = "portable:";
+function portableSelectionId(row: LeaseRow): string | null {
+  const value = row.resume_state?.opengeniHistoricalArchiveRecoveryId;
+  return typeof value === "string" && value.startsWith(PORTABLE_PREFIX)
+    ? value.slice(PORTABLE_PREFIX.length)
+    : null;
+}
+
+const portableDigest = z.string().regex(/^[a-f0-9]{64}$/u);
+const portableScope = z.strictObject({
+  accountId: z.uuid(),
+  workspaceId: z.uuid(),
+  sessionId: z.uuid(),
+  subjectId: z.string().trim().min(1).max(512),
+});
+const portableDecision = portableScope.extend({
+  operationId: z.uuid(),
+  reason: z.string().trim().min(1).max(2000),
+  target: SandboxRecoveryTarget,
+  members: z
+    .array(
+      z.strictObject({
+        id: z.uuid(),
+        activeEpoch: z.int().nonnegative(),
+        authorityEpoch: z.int().positive(),
+      }),
+    )
+    .nonempty(),
+});
+const portableRequest = portableDecision.extend({
+  action: z.literal("select"),
+  acceptConcurrentGap: z.literal(true),
+  verifiedReadback: z.literal(true),
+  compatibleReaders: z.literal(true),
+  source: z.strictObject({
+    leaseId: z.uuid(),
+    leaseEpoch: z.int().nonnegative(),
+    instanceId: z.string().min(1),
+    workspaceGeneration: z.int().nonnegative(),
+  }),
+  versionTokenSha256: portableDigest,
+  ref: z.strictObject({
+    schema: z.literal("sandbox_archive_object_v1"),
+    key: z.string(),
+    backend: z.enum(["azure-blob", "aws-s3", "s3-compatible", "gcs"]),
+    bytes: z.int().positive(),
+    sha256: portableDigest,
+  }),
+  descriptor: z.strictObject({
+    version: z.literal(1),
+    revision: z.string(),
+    capturedAt: z.iso.datetime(),
+    archiveSha256: portableDigest,
+    archiveBytes: z.int().positive(),
+    workspace: z.strictObject({
+      algorithm: z.literal("sha256"),
+      sha256: portableDigest,
+      entryCount: z.int().nonnegative(),
+      fileCount: z.int().nonnegative(),
+      totalFileBytes: z.int().nonnegative(),
+    }),
+  }),
+});
+const portableCommand = z.discriminatedUnion("action", [
+  portableRequest,
+  portableDecision.extend({
+    action: z.literal("withdraw"),
+    selectedOperationId: z.uuid(),
+    acceptResumeNormalRecovery: z.literal(true),
+  }),
+]);
+type PortableRequest = z.infer<typeof portableRequest>;
+type PortableHydration = Pick<
+  PortableRequest,
+  "operationId" | "ref" | "descriptor" | "versionTokenSha256"
+> & { lostInstanceId: string };
+
+function requirePortable(value: unknown): asserts value {
+  if (!value)
+    throw new SandboxRecoveryConflictError(
+      "Portable recovery evidence or target changed; preview again",
+    );
+}
+
+function matchesPortableSource(row: LeaseRow, request: PortableRequest): boolean {
+  const { source, target, descriptor, ref } = request;
+  const recovery = recoveryStateFromLeaseRow(row);
+  const loss = providerLossRecord(row.resume_state);
+  const prior = recovery.archive.current;
+  return (
+    row.account_id === request.accountId &&
+    row.workspace_id === request.workspaceId &&
+    row.backend === "modal" &&
+    (row.resume_backend_id ?? row.backend) === "modal" &&
+    row.id === target.leaseId &&
+    row.sandbox_group_id === target.sandboxGroupId &&
+    Number(row.lease_epoch) === target.leaseEpoch &&
+    Number(row.workspace_generation) === target.workspaceGeneration &&
+    target.archiveGeneration !== null &&
+    row.archive_generation !== null &&
+    Number(row.archive_generation) === target.archiveGeneration &&
+    target.archiveGeneration < target.workspaceGeneration &&
+    recovery.archive.status === "available" &&
+    prior?.version === 1 &&
+    prior.revision === target.revision &&
+    !currentWorkspaceArchiveWasAbandoned(row) &&
+    !row.current_checkpoint_artifact_id &&
+    !row.public_recovery &&
+    !recovery.continuity &&
+    !row.archive_capture_id &&
+    !row.archive_capture_concurrent_capture_id &&
+    !row.archive_tar_reader_id &&
+    !row.reaper_hold_id &&
+    !pendingFreshWorkspaceRecovery(row.resume_state) &&
+    !row.resume_state?.opengeniWorkspaceRecoveryRequest &&
+    automaticCheckpointMarker(row.resume_state)?.status !== "accepted" &&
+    loss?.leaseId === row.id &&
+    source.leaseId === row.id &&
+    source.instanceId === loss.instanceId &&
+    (recovery.provider.status !== "missing" ||
+      !recovery.provider.instanceId ||
+      recovery.provider.instanceId === source.instanceId) &&
+    source.leaseEpoch === loss.lostEpoch &&
+    loss.lostEpoch < target.leaseEpoch &&
+    source.workspaceGeneration === loss.workspaceGeneration &&
+    loss.workspaceGeneration === target.workspaceGeneration &&
+    Date.parse(descriptor.capturedAt) > Date.parse(prior.capturedAt) &&
+    Date.parse(descriptor.capturedAt) <= Date.parse(loss.observedAt) &&
+    !!parseWorkspaceArchiveObjectKey(ref.key)?.uploadId &&
+    !!validateWorkspaceArchiveObjectRef(ref, { ...request, sandboxGroupId: row.sandbox_group_id })
+  );
+}
+
+// A resolved creation may name the lost box or an unpublished replacement
+// whose termination was already recorded. Never adopt a different successor.
+function portableCreateSettled(row: LeaseRow, request: PortableRequest) {
+  const prior = row.provider_create_attempt;
+  const { provider } = recoveryStateFromLeaseRow(row);
+  return (
+    !prior ||
+    (!!prior.instanceId &&
+      ((prior.instanceId === request.source.instanceId &&
+        prior.leaseEpoch < request.source.leaseEpoch) ||
+        (prior.leaseEpoch > request.source.leaseEpoch &&
+          prior.leaseEpoch < request.target.leaseEpoch &&
+          prior.instanceId === provider.instanceId &&
+          provider.diagnostic === REPLACEMENT_FAILED_DIAGNOSTIC)))
+  );
+}
+
+async function portableSelection(tx: Database, row: LeaseRow): Promise<PortableRequest | null> {
+  const id = portableSelectionId(row);
+  if (!id || !z.uuid().safeParse(id).success) return null;
+  const [audit] = await tx
+    .select()
+    .from(schema.auditEvents)
+    .where(
+      and(
+        eq(schema.auditEvents.id, id),
+        eq(schema.auditEvents.accountId, row.account_id),
+        eq(schema.auditEvents.workspaceId, row.workspace_id),
+        eq(schema.auditEvents.action, PORTABLE_SELECTION),
+        eq(schema.auditEvents.targetType, "sandbox_group"),
+        eq(schema.auditEvents.targetId, row.sandbox_group_id),
+      ),
+    );
+  const parsed = portableRequest.safeParse(audit?.metadata.request);
+  if (!audit || !parsed.success) return null;
+  const request = parsed.data;
+  const recovery = recoveryStateFromLeaseRow(row);
+  if (
+    request.operationId !== id ||
+    request.subjectId !== audit.subjectId ||
+    audit.metadata.requestHash !== canonicalSessionCommandHash(request) ||
+    !matchesPortableSource(row, request) ||
+    (row.resume_state?.opengeniRecovery as Record<string, unknown> | undefined)
+      ?.lateArchiveCapture != null ||
+    canonicalSessionCommandHash(audit.metadata.loss ?? null) !==
+      canonicalSessionCommandHash(providerLossRecord(row.resume_state)) ||
+    canonicalSessionCommandHash(audit.metadata.prior ?? null) !==
+      canonicalSessionCommandHash(recovery.archive.current)
+  )
+    return null;
+  const members = await sandboxGroupMembersTx(tx, {
+    ...request,
+    sandboxGroupId: row.sandbox_group_id,
+  });
+  const session = members.find((m) => m.id === request.sessionId);
+  if (
+    !session ||
+    canonicalSessionCommandHash(members) !== canonicalSessionCommandHash(request.members)
+  )
+    return null;
+  if (row.liveness === "cold") {
+    if (
+      row.instance_id !== null ||
+      Number(row.refcount) !== 0 ||
+      !portableCreateSettled(row, request) ||
+      !(await providerLossEvidenceTx(tx, row, recovery)) ||
+      canonicalSessionCommandHash(request.target) !==
+        canonicalSessionCommandHash(recoveryTargetForSession(row, session))
+    )
+      return null;
+  } else {
+    if (row.liveness !== "warming" || Number(row.turn_holders) !== 1 || Number(row.refcount) !== 1)
+      return null;
+    const [holder] = await tx.execute<{ subject_id: string }>(
+      sql`select holder.subject_id from sandbox_lease_holders holder
+        where holder.lease_id=${row.id} and holder.kind='turn'
+          and holder.holder_id like 'turn-attempt:%' and ${LIVE_CANONICAL_TURN_HOLDER_PREDICATE}`,
+    );
+    if (holder?.subject_id !== session.id) return null;
+  }
+  return request;
+}
+
+/** Operator-only preview. No storage or provider access. */
+export async function previewPortableWorkspaceRecovery(db: Database, raw: unknown) {
+  const input = portableScope.parse(raw);
+  return withRlsContext(db, input, async (tx) => {
+    const [session] = await tx
+      .select()
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.accountId, input.accountId),
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.id, input.sessionId),
+        ),
+      );
+    if (!session) return null;
+    const [row] = await tx.execute<LeaseRow>(
+      sql`select * from sandbox_leases where workspace_id=${input.workspaceId} and sandbox_group_id=${session.sandboxGroupId}`,
+    );
+    if (!row) return null;
+    return {
+      target: recoveryTargetForSession(row, session),
+      members: await sandboxGroupMembersTx(tx, session),
+      loss: providerLossRecord(row.resume_state),
+      selectedOperationId: portableSelectionId(row),
+      liveness: row.liveness,
+    };
+  });
+}
+
+async function lockPortableGroup(
+  tx: Database,
+  input: { accountId: string; workspaceId: string; sandboxGroupId: string },
+) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${input.accountId}`},0))`,
+  );
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`session-tenancy:${input.workspaceId}`},0))`,
+  );
+  await lockWorkspaceInferenceControl(tx, input.workspaceId, "update");
+  const members = await sandboxGroupMembersTx(tx, input);
+  const locks = await withCompleteSandboxGroupScope(tx, () =>
+    lockSessionEventWriteRows(tx, {
+      workspaceId: input.workspaceId,
+      controlLock: "none",
+      sessionIds: members.map((m) => m.id),
+    }),
+  );
+  requirePortable(
+    members.length > 0 &&
+      locks.sessions.length === members.length &&
+      locks.sessions.every(
+        (s) => s.accountId === input.accountId && s.sandboxGroupId === input.sandboxGroupId,
+      ),
+  );
+  await lockSandboxLeaseAdmission(tx, input.workspaceId, input.sandboxGroupId);
+  return locks.sessions;
+}
+
+/** Direct database access is the operator boundary, not the subject string.
+ * Neither action schedules work or changes a managed archive generation. */
+export async function decidePortableWorkspaceRecovery(db: Database, raw: unknown) {
+  const request = portableCommand.parse(raw);
+  const scope = {
+    accountId: request.accountId,
+    workspaceId: request.workspaceId,
+    sandboxGroupId: request.target.sandboxGroupId,
+  };
+  const requestHash = canonicalSessionCommandHash(request);
+  const action =
+    request.action === "select" ? PORTABLE_SELECTION : "sandbox.portable_copy.withdrawn";
+  return withRlsContext(
+    db,
+    scope,
+    async (tx) => {
+      const sessions = await lockPortableGroup(tx, scope);
+      const [existing] = await tx
+        .select()
+        .from(schema.auditEvents)
+        .where(eq(schema.auditEvents.id, request.operationId));
+      if (existing) {
+        requirePortable(
+          existing.action === action &&
+            existing.subjectId === request.subjectId &&
+            existing.metadata.requestHash === requestHash &&
+            existing.targetId === scope.sandboxGroupId,
+        );
+        return { operationId: request.operationId, outcome: "replayed" };
+      }
+      const session = sessions.find((s) => s.id === request.sessionId);
+      const [row] = await tx.execute<LeaseRow>(
+        sql`select * from sandbox_leases where workspace_id=${scope.workspaceId} and sandbox_group_id=${scope.sandboxGroupId} for update`,
+      );
+      requirePortable(
+        session &&
+          row &&
+          row.liveness === "cold" &&
+          !row.instance_id &&
+          Number(row.refcount) === 0 &&
+          row.provider_create_attempt?.instanceId !== null &&
+          !row.archive_capture_id &&
+          !row.reaper_hold_id &&
+          canonicalSessionCommandHash(request.target) ===
+            canonicalSessionCommandHash(recoveryTargetForSession(row, session)) &&
+          canonicalSessionCommandHash(request.members) ===
+            canonicalSessionCommandHash(await sandboxGroupMembersTx(tx, scope)) &&
+          sessions.every((s) => !s.activeTurnId) &&
+          (await recoveryGroupIdle(tx, row, session.id)) &&
+          !(await hasSandboxGroupAttemptActivityTx(tx, { ...scope, idleGraceMs: 0 })),
+      );
+      const recovery = recoveryStateFromLeaseRow(row);
+      const late = recovery.lateArchiveCapture;
+      if (request.action === "select") {
+        requirePortable(
+          !row.resume_state?.opengeniHistoricalArchiveRecoveryId &&
+            matchesPortableSource(row, request) &&
+            sessions.every(
+              (s) =>
+                s.sandboxBackend === "modal" &&
+                (!s.activeSandboxId || s.activeSandboxId === scope.sandboxGroupId),
+            ) &&
+            (recovery.restore.status === "degraded" ||
+              recovery.restore.status === "unrecoverable" ||
+              recovery.restore.status === "pending") &&
+            (await providerLossEvidenceTx(tx, row, recovery)) &&
+            portableCreateSettled(row, request),
+        );
+        const rawRecovery = row.resume_state?.opengeniRecovery as
+          | Record<string, unknown>
+          | undefined;
+        requirePortable(rawRecovery?.lateArchiveCapture == null || late);
+        if (late)
+          requirePortable(
+            z.iso.datetime().safeParse(late.recordedAt).success &&
+              z.uuid().safeParse(late.captureId).success &&
+              z.uuid().safeParse(late.providerRequestId).success &&
+              late.sourceLeaseId === request.source.leaseId &&
+              late.sourceLeaseEpoch === request.source.leaseEpoch &&
+              late.sourceInstanceId === request.source.instanceId &&
+              late.sourceWorkspaceGeneration === request.source.workspaceGeneration &&
+              (await transactionNow(tx)).getTime() >=
+                Date.parse(late.recordedAt) + LATE_CAPTURE_DECISION_DELAY_MS,
+          );
+      } else requirePortable(portableSelectionId(row) === request.selectedOperationId);
+      await tx.insert(schema.auditEvents).values(
+        withLosslessContentWriteVersion(
+          {
+            id: request.operationId,
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            subjectId: request.subjectId,
+            action,
+            targetType: "sandbox_group",
+            targetId: scope.sandboxGroupId,
+            metadata: {
+              version: 1,
+              requestHash,
+              request,
+              loss: providerLossRecord(row.resume_state),
+              prior: recovery.archive.current,
+              ...(late && request.action === "select" ? { retiredLate: late } : {}),
+            },
+          },
+          "metadata",
+          "metadataCodecVersion",
+        ),
+      );
+      const next =
+        request.action === "select"
+          ? sql`jsonb_set(resume_state #- '{opengeniRecovery,lateArchiveCapture}','{opengeniHistoricalArchiveRecoveryId}',to_jsonb(${PORTABLE_PREFIX + request.operationId}::text))`
+          : sql`resume_state - 'opengeniHistoricalArchiveRecoveryId'`;
+      await tx.execute(
+        sql`update sandbox_leases set resume_state=${next},updated_at=now() where id=${row.id}`,
+      );
+      return {
+        operationId: request.operationId,
+        outcome: request.action === "select" ? "selected" : "withdrawn",
+      };
+    },
+    undefined,
+    "none",
+  );
+}
+
 /** Operator-only authorization for an exact historical checkpoint. Direct
  * database access is the authority boundary; subjectId records attribution.
  * This never resumes a turn or changes the archive/workspace generations. */
@@ -59233,6 +59662,7 @@ export async function authorizeHistoricalSandboxCheckpointRecovery(
       !row ||
       row.backend !== "modal" ||
       row.liveness !== "cold" ||
+      portableSelectionId(row) !== null ||
       row.instance_id !== null ||
       Number(row.lease_epoch) !== input.expectedEpoch ||
       Number(row.refcount) !== 0 ||
@@ -59552,9 +59982,33 @@ export async function beginSandboxRematerialization(
             importedArchiveGeneration = true;
           }
         }
+        const selection = await portableSelection(tx, workingRow);
+        if (
+          portableSelectionId(row) !== null &&
+          (!selection ||
+            legacyNativeArchive ||
+            row.instance_id ||
+            row.provider_create_attempt?.instanceId === null)
+        )
+          return {
+            status: "blocked" as const,
+            code: "attempt_conflict" as const,
+            lease: mapLeaseRow(row),
+          };
+        const portableCopy = selection
+          ? {
+              operationId: selection.operationId,
+              ref: selection.ref,
+              descriptor: selection.descriptor,
+              versionTokenSha256: selection.versionTokenSha256,
+              lostInstanceId: selection.source.instanceId,
+            }
+          : undefined;
         const historicalGeneration = await authorizedHistoricalArchiveGeneration(tx, workingRow);
         const archiveComplete =
-          hasCompleteWorkspaceArchive(workingRow) || historicalGeneration !== null;
+          hasCompleteWorkspaceArchive(workingRow) ||
+          historicalGeneration !== null ||
+          !!portableCopy;
         if (
           current.archive.status !== "available" ||
           !current.archive.current ||
@@ -59757,6 +60211,7 @@ export async function beginSandboxRematerialization(
           return {
             status: "started" as const,
             lease: mapLeaseRow(row),
+            ...(portableCopy ? { portableCopy } : {}),
             checkpointArtifact,
           };
         }
@@ -59771,7 +60226,7 @@ export async function beginSandboxRematerialization(
           restore: {
             status: "restoring",
             rematerializationId: input.rematerializationId,
-            selectedRevision: current.archive.current.revision,
+            selectedRevision: portableCopy?.descriptor.revision ?? current.archive.current.revision,
             startedAt,
             completedAt: null,
           },
@@ -59799,6 +60254,7 @@ export async function beginSandboxRematerialization(
           ? {
               status: "started" as const,
               lease: mapLeaseRow(updated[0]),
+              ...(portableCopy ? { portableCopy } : {}),
               checkpointArtifact,
             }
           : {
@@ -60074,6 +60530,7 @@ export async function commitWarmingToWarm(
     rematerialization?: {
       id: string;
       verifiedRevision: string;
+      portableOperationId?: string;
     };
     /** Exact durable same-workspace receipt returned by the elected provider
      * continuity recovery. Mutually exclusive with archive hydration. */
@@ -60102,12 +60559,14 @@ export async function commitWarmingToWarm(
     | "fresh_workspace_required"
     | "fresh_workspace_mismatch";
 }> {
+  const portableId = input.rematerialization?.portableOperationId;
   const result = await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) =>
       await scopedDb.transaction(async (txRaw) => {
         const tx = txRaw as unknown as Database;
+        const members = portableId ? await lockPortableGroup(tx, input) : null;
         const rows = await tx.execute<LeaseRow>(sql`
           select * from sandbox_leases
           where workspace_id = ${input.workspaceId}
@@ -60204,9 +60663,36 @@ export async function commitWarmingToWarm(
             reason: "rematerialization_mismatch" as const,
           };
         }
+        const copy = portableId ? await portableSelection(tx, row) : null;
+        if (portableId || portableSelectionId(row) !== null) {
+          const intent = row.provider_create_attempt;
+          if (
+            !copy ||
+            copy.operationId !== portableId ||
+            !rematerialization ||
+            !members?.every(
+              (s) =>
+                s.sandboxBackend === "modal" &&
+                (!s.activeSandboxId || s.activeSandboxId === row.sandbox_group_id),
+            ) ||
+            row.instance_id !== input.instanceId ||
+            input.instanceId === copy.source.instanceId ||
+            input.resumeBackendId !== "modal" ||
+            intent?.instanceId !== input.instanceId ||
+            intent.leaseEpoch !== input.expectedEpoch ||
+            intent.rematerializationId !== rematerialization.id ||
+            intent.selectedRevision !== copy.descriptor.revision
+          )
+            return {
+              committed: false,
+              lease: mapLeaseRow(row),
+              reason: "rematerialization_mismatch" as const,
+            };
+        }
         if (
           rematerialization &&
-          current.archive.current?.revision !== rematerialization.verifiedRevision
+          (copy?.descriptor.revision ?? current.archive.current?.revision) !==
+            rematerialization.verifiedRevision
         ) {
           return {
             committed: false,
@@ -60216,6 +60702,7 @@ export async function commitWarmingToWarm(
         }
         if (
           rematerialization &&
+          !copy &&
           !hasCompleteWorkspaceArchive(row) &&
           (await authorizedHistoricalArchiveGeneration(tx, row)) === null
         ) {
@@ -60337,6 +60824,33 @@ export async function commitWarmingToWarm(
           recovery,
         );
         if (automaticVerified) delete completedResumeState.opengeniHistoricalArchiveRecoveryId;
+        if (copy) {
+          delete completedResumeState.opengeniHistoricalArchiveRecoveryId;
+          await tx.insert(schema.auditEvents).values(
+            withLosslessContentWriteVersion(
+              {
+                id: crypto.randomUUID(),
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                subjectId: copy.subjectId,
+                action: "sandbox.portable_copy.verified",
+                targetType: "sandbox_group",
+                targetId: input.sandboxGroupId,
+                metadata: {
+                  version: 1,
+                  operationId: copy.operationId,
+                  rematerializationId: rematerialization!.id,
+                  instanceId: input.instanceId,
+                  revision: copy.descriptor.revision,
+                  workspaceGeneration: copy.target.workspaceGeneration + 1,
+                  concurrent: true,
+                },
+              },
+              "metadata",
+              "metadataCodecVersion",
+            ),
+          );
+        }
         // A verified warm box ends the lost lineage; its loss evidence cannot
         // describe any later loss of this new provider object.
         delete completedResumeState[PROVIDER_LOSS_KEY];
@@ -60367,10 +60881,10 @@ export async function commitWarmingToWarm(
             controller_data_plane_url = null,
             resume_backend_id = ${input.resumeBackendId ?? null},
             resume_state      = ${resumeStateJson}::jsonb,
-            -- Publishing an explicitly empty filesystem is a new generation,
+            -- An imported or explicitly empty filesystem is a new generation,
             -- even before its first command. Its retained old archive must not
             -- become a current recovery source if this replacement is lost.
-            workspace_generation = workspace_generation + ${freshWorkspace && pendingFresh?.source === "explicit" ? 1 : 0},
+            workspace_generation = workspace_generation + ${copy || (freshWorkspace && pendingFresh?.source === "explicit") ? 1 : 0},
             lease_epoch       = lease_epoch + 1,
             reaper_hold_id    = null,
             reaper_hold_until = null,
@@ -60391,6 +60905,8 @@ export async function commitWarmingToWarm(
         }
         return { committed: true, lease: mapLeaseRow(updated[0]), restoredNotice };
       }),
+    undefined,
+    portableId ? "none" : "shared",
   );
   const { restoredNotice, ...outcome } = result as typeof result & {
     restoredNotice?: Record<string, unknown> | null;
@@ -60835,6 +61351,21 @@ export async function recordWarmingSandboxCreated(
         }
         if (current.restore.rematerializationId !== (input.rematerializationId ?? null)) {
           return { recorded: false, lease: mapLeaseRow(row) };
+        }
+        if (portableSelectionId(row) !== null) {
+          const selection = await portableSelection(tx, row);
+          if (
+            !selection ||
+            !createAttempt ||
+            !input.rematerializationId ||
+            row.instance_id !== null ||
+            createAttempt.instanceId !== null ||
+            input.instanceId === selection.source.instanceId ||
+            input.resumeBackendId !== "modal" ||
+            createAttempt.rematerializationId !== input.rematerializationId ||
+            createAttempt.selectedRevision !== selection.descriptor.revision
+          )
+            return { recorded: false, lease: mapLeaseRow(row) };
         }
         if (input.continuityRecovery) {
           const candidateRow: LeaseRow = {

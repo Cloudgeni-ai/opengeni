@@ -179,6 +179,8 @@ const plainTemporaryDirectory: WorkspaceArchiveTemporaryDirectory = {
 
 export type DownloadWorkspaceArchiveSpoolOptions = {
   temporaryDirectory?: WorkspaceArchiveTemporaryDirectory;
+  /** Optional pre-approved version of an independently retained object. */
+  versionTokenSha256?: string;
 };
 
 /** Caller owns the returned private spool and must dispose it after use. */
@@ -198,19 +200,25 @@ export async function downloadWorkspaceArchiveSpool(
   try {
     await chmod(directory, 0o700);
     handle = await open(path, "wx", 0o600);
-    await verifyRanges(storage, key, expected, async (chunk) => {
-      let offset = 0;
-      while (offset < chunk.byteLength) {
-        const { bytesWritten } = await handle!.write(chunk, offset, chunk.byteLength - offset);
-        if (bytesWritten <= 0)
-          throw new WorkspaceArchiveStorageError(
-            "archive_hydration_failed",
-            "Workspace archive spool write made no progress",
-            true,
-          );
-        offset += bytesWritten;
-      }
-    });
+    await verifyRanges(
+      storage,
+      key,
+      expected,
+      async (chunk) => {
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+          const { bytesWritten } = await handle!.write(chunk, offset, chunk.byteLength - offset);
+          if (bytesWritten <= 0)
+            throw new WorkspaceArchiveStorageError(
+              "archive_hydration_failed",
+              "Workspace archive spool write made no progress",
+              true,
+            );
+          offset += bytesWritten;
+        }
+      },
+      options.versionTokenSha256,
+    );
     await handle.close();
     handle = undefined;
     let disposed = false;
@@ -274,6 +282,7 @@ async function verifyRanges(
   key: string,
   expected: ExpectedArchive,
   consume?: (bytes: Uint8Array) => Promise<void>,
+  versionTokenSha256?: string,
 ): Promise<void> {
   const head = await storage.headObject!(key);
   if (!head)
@@ -296,6 +305,15 @@ async function verifyRanges(
       false,
     );
   }
+  if (
+    versionTokenSha256 !== undefined &&
+    createHash("sha256").update(version).digest("hex") !== versionTokenSha256
+  )
+    throw new WorkspaceArchiveStorageError(
+      "archive_hash_mismatch",
+      "Workspace archive object version differs from the approved version",
+      false,
+    );
   const digest = createHash("sha256");
   let bytes = 0;
   while (bytes < expected.bytes) {
