@@ -25,6 +25,22 @@ export const ORCHESTRATOR_CANCEL_CHANNEL = "opengeni_orchestrator_cancel";
 export const ORCHESTRATOR_WAKE_OUTBOX_CHANNEL = "opengeni_orchestrator_wake_outbox";
 /** A pg-boss job is due on the queue in `taskQueue` (a start from a process without that lane). */
 export const ORCHESTRATOR_JOB_CHANNEL = "opengeni_orchestrator_job";
+/**
+ * The key in a pg-boss job's output holding when a worker without the job's
+ * step first put it back (OrchestratorJobs.postpone). Here, not in the
+ * pg-boss module, so the stuck-work checker can read it without loading
+ * pg-boss.
+ */
+export const ORCHESTRATOR_JOB_PUT_BACK_SINCE = "putBackSince";
+
+/** When a waiting job was first put back by a worker without its step, from its output. */
+export function orchestratorJobPutBackSince(output: unknown): Date | undefined {
+  if (output === null || typeof output !== "object" || Array.isArray(output)) return undefined;
+  const value = (output as Record<string, unknown>)[ORCHESTRATOR_JOB_PUT_BACK_SINCE];
+  if (typeof value !== "string") return undefined;
+  const since = new Date(value);
+  return Number.isNaN(since.getTime()) ? undefined : since;
+}
 export const ORCHESTRATOR_CHANNELS = [
   ORCHESTRATOR_WAKE_CHANNEL,
   ORCHESTRATOR_DISPATCH_CHANNEL,

@@ -1,7 +1,11 @@
 import type { Settings } from "@opengeni/config";
 import type { Database } from "@opengeni/db";
 import { orchestratorLogMessage } from "../metrics";
-import { describeOrchestratorError, ORCHESTRATOR_JOB_CHANNEL } from "../sql/sessions";
+import {
+  describeOrchestratorError,
+  ORCHESTRATOR_JOB_CHANNEL,
+  orchestratorJobPutBackSince,
+} from "../sql/sessions";
 import type { OrchestratorNotificationSource } from "../wake/notifications";
 import {
   createOrchestratorPgBoss,
@@ -95,6 +99,12 @@ export type PostgresJobsRuntimeOptions = {
    * release takes it during a rolling deploy.
    */
   unknownStepRetryMs?: number;
+  /**
+   * How long after its first put-back a job no worker has a step for is
+   * failed instead (default 24 h, longer than any rollout). The stuck-work
+   * checker reports it as `job_unknown_step` well before that.
+   */
+  unknownStepGiveUpMs?: number;
   /** The process's LISTEN connection: a job hint for one of this process's queues wakes its lane. */
   notifications?: OrchestratorNotificationSource;
   /** Time in-flight steps get to finish on close before they are cancelled with WORKER_SHUTDOWN. */
@@ -197,6 +207,7 @@ export async function openPostgresJobsRuntime(
   const idlePollMs = options.idlePollMs ?? 2_000;
   const idlePollStartMs = Math.min(options.idlePollStartMs ?? 1_000, idlePollMs);
   const unknownStepRetryMs = options.unknownStepRetryMs ?? 60_000;
+  const unknownStepGiveUpMs = options.unknownStepGiveUpMs ?? 24 * 60 * 60_000;
   const inFlight = new Map<
     string,
     { promise: Promise<void>; cancel: (reason: OrchestratorCancelReason) => void }
@@ -288,7 +299,25 @@ export async function openPostgresJobsRuntime(
       if (!definition) {
         // All job types share the lane queues, so during a rolling deploy an
         // older worker can fetch a step only newer workers have: put it back
-        // for them instead of failing the workflow.
+        // for them instead of failing the workflow. A job still unknown long
+        // after any rollout would have ended belongs to no running release:
+        // fail it with a clear error.
+        const putBackSince = orchestratorJobPutBackSince(job.output);
+        if (putBackSince && nowMs() - putBackSince.getTime() >= unknownStepGiveUpMs) {
+          const error =
+            `No running worker has step ${data.step} of workflow type ${data.workflowType}; ` +
+            `put back since ${putBackSince.toISOString()}`;
+          options.log.warn(
+            orchestratorLogMessage("Postgres orchestrator job has no step definition; failed", {
+              workflowType: data.workflowType,
+              workflowId: data.workflowId,
+              step: data.step,
+              putBackSince: putBackSince.toISOString(),
+            }),
+          );
+          await settle(job, lane, data, failed(error));
+          return;
+        }
         options.log.warn(
           orchestratorLogMessage(
             "Postgres orchestrator job has no step definition here; put back",

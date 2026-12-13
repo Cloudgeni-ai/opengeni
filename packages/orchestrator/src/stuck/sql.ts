@@ -1,7 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import { type Database } from "@opengeni/db";
 import { rawRows } from "@opengeni/db/raw-rows";
-import { orchestratorJobRows } from "../sql/sessions";
+import { ORCHESTRATOR_JOB_PUT_BACK_SINCE, orchestratorJobRows } from "../sql/sessions";
 
 /**
  * Detection and repair statements of the stuck-work checker
@@ -487,6 +487,32 @@ export async function findStuckOverdueJobs(
             and (a.heartbeat_seconds is null
               or a.heartbeat_on + a.heartbeat_seconds * interval '1 second' > now()))
       order by j.start_after
+      limit ${input.limit}`,
+  );
+}
+
+/**
+ * Waiting jobs that workers without their step have kept putting back for
+ * more than `graceMs` (OrchestratorJobs.postpone records the first put-back
+ * in the job's output). Each put-back moves start_after forward, so
+ * findStuckOverdueJobs never sees them. Reads `job_i14`.
+ */
+export async function findStuckUnknownStepJobs(
+  db: Database,
+  input: { queues: readonly string[]; graceMs: number; limit: number },
+): Promise<StuckJobRow[]> {
+  // Only OrchestratorJobs.postpone writes this key, always as now()'s text.
+  const since = `(j.output ->> '${ORCHESTRATOR_JOB_PUT_BACK_SINCE}')::timestamptz`;
+  return await jobRows(
+    db,
+    (table) => sql`select j.id::text as id, j.name, j.state::text as state,
+        j.data->>'workflowType' as workflow_type, j.data->>'workflowId' as workflow_id,
+        ${ageMs(since)} as overdue_ms
+      from ${table} j
+      where j.name = any(${queueNames(input.queues)}) and j.state in ('created', 'retry')
+        and jsonb_typeof(j.output) = 'object'
+        and ${sql.raw(since)} < now() - ${ms(input.graceMs)}
+      order by ${sql.raw(since)}
       limit ${input.limit}`,
   );
 }

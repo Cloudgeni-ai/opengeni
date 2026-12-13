@@ -98,6 +98,7 @@ async function runtime(
     notifications?: OrchestratorNotificationSource;
     definitions?: Parameters<typeof openPostgresJobsRuntime>[0]["definitions"];
     unknownStepRetryMs?: number;
+    unknownStepGiveUpMs?: number;
     log?: typeof log;
   } = {},
 ) {
@@ -111,6 +112,7 @@ async function runtime(
     idlePollMs: options.idlePollMs ?? 100,
     ...(options.idlePollStartMs ? { idlePollStartMs: options.idlePollStartMs } : {}),
     ...(options.unknownStepRetryMs ? { unknownStepRetryMs: options.unknownStepRetryMs } : {}),
+    ...(options.unknownStepGiveUpMs ? { unknownStepGiveUpMs: options.unknownStepGiveUpMs } : {}),
     shutdownGraceMs: 2_000,
     ...(options.onWorkflowDone ? { onWorkflowDone: options.onWorkflowDone } : {}),
     ...(options.notifications ? { notifications: options.notifications } : {}),
@@ -282,6 +284,86 @@ describe("job engine on PostgreSQL", () => {
     );
     expect(status).toBe("COMPLETED");
     expect(calls).toEqual([{ name: "indexDocument", args: [{ documentId: "d1" }], attempt: 1 }]);
+  }, 60_000);
+
+  test("a worker that puts a job back leaves it to a newer worker beside it, after one put-back", async () => {
+    if (skip()) return;
+    const calls: Calls = [];
+    const warnings: string[] = [];
+    const putBacks = () => warnings.filter((message) => message.includes("no step definition"));
+    // An older release without the step, whose own polls are far apart: only
+    // a wake of its own lane would make it fetch the job again.
+    const older = await runtime(
+      {},
+      {
+        definitions: (data) =>
+          data.workflowType === "documentIndexWorkflow" ? undefined : jobStepDefinition(data),
+        unknownStepRetryMs: 300,
+        idlePollMs: 30_000,
+        idlePollStartMs: 30_000,
+        log: { info: () => undefined, warn: (message) => void warnings.push(message) },
+      },
+    );
+    const workflowId = unique("document-index");
+    await older.workflow.start("documentIndexWorkflow", {
+      workflowId,
+      args: [{ documentId: "d2" }],
+    });
+    await until(
+      async () => putBacks().length,
+      (count) => count >= 1,
+      15_000,
+    );
+    // A newer release beside it, polling every 2 s like production lanes.
+    const newer = await runtime(
+      { indexDocument: recorder(calls, "indexDocument", () => ({ indexed: true })) },
+      { idlePollMs: 2_000, idlePollStartMs: 2_000 },
+    );
+    const status = await until(
+      async () => (await newer.workflow.getHandle(workflowId).describe()).status.name,
+      (name) => name !== "RUNNING",
+      15_000,
+    );
+    expect(status).toBe("COMPLETED");
+    expect(calls).toEqual([{ name: "indexDocument", args: [{ documentId: "d2" }], attempt: 1 }]);
+    expect(putBacks()).toHaveLength(1);
+  }, 60_000);
+
+  test("a job no running worker has a step for is failed with a clear error after the give-up time", async () => {
+    if (skip()) return;
+    const warnings: string[] = [];
+    const older = await runtime(
+      {},
+      {
+        definitions: (data) =>
+          data.workflowType === "documentIndexWorkflow" ? undefined : jobStepDefinition(data),
+        unknownStepRetryMs: 200,
+        unknownStepGiveUpMs: 1_000,
+        log: { info: () => undefined, warn: (message) => void warnings.push(message) },
+      },
+    );
+    const workflowId = unique("document-index");
+    await older.workflow.start("documentIndexWorkflow", {
+      workflowId,
+      args: [{ documentId: "d3" }],
+    });
+    const status = await until(
+      async () => (await older.workflow.getHandle(workflowId).describe()).status.name,
+      (name) => name !== "RUNNING",
+      15_000,
+    );
+    expect(status).toBe("FAILED");
+    const [row] = await shared!.admin.unsafe(
+      `select output from ${orchestratorJobsSchema(shared!.schema)}.job
+        where singleton_key = $1 order by created_on desc limit 1`,
+      [workflowId],
+    );
+    const output = row!.output as { workflowStatus?: string; error?: string };
+    expect(output.workflowStatus).toBe("failed");
+    expect(output.error).toContain(
+      "No running worker has step index of workflow type documentIndexWorkflow; put back since",
+    );
+    expect(warnings.some((message) => message.includes("no step definition; failed"))).toBe(true);
   }, 60_000);
 
   test("a step whose attempts are exhausted fails the workflow; a non-retryable failure is final at once", async () => {

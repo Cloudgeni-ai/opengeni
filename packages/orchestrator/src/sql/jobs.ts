@@ -5,7 +5,7 @@ import { fromDrizzle, PgBoss, type ConstructorOptions, type Db as PgBossDb } fro
 import { orchestratorJobsSchema, type Database } from "@opengeni/db";
 import { rawRows } from "@opengeni/db/raw-rows";
 import { sendOrchestratorHint } from "../wake/hints";
-import { ORCHESTRATOR_JOB_CHANNEL } from "./sessions";
+import { ORCHESTRATOR_JOB_CHANNEL, ORCHESTRATOR_JOB_PUT_BACK_SINCE } from "./sessions";
 
 /**
  * The Postgres orchestrator's background jobs (docs/postgres-orchestrator.md
@@ -363,6 +363,12 @@ export class OrchestratorJobs {
    * `startAfter`: a worker that has no step for it (an older release during a
    * rolling deploy) leaves it for one that has. False when the job is no
    * longer this fetch's active attempt.
+   *
+   * The job's output keeps the time of its first put-back (`putBackSince`,
+   * read by the stuck-work checker and the runtime's give-up), merged into
+   * whatever output a lost earlier attempt left. Nothing is woken: the
+   * worker that put it back has no step for it, so it waits for the other
+   * workers' polls instead of this one fetching it again first.
    */
   async postpone(
     job: { id: string; retryCount: number },
@@ -373,14 +379,17 @@ export class OrchestratorJobs {
       this.db,
       sql`update ${sql.identifier(this.schema)}.job
         set state = 'created', start_after = ${startAfter.toISOString()}::timestamptz,
-          started_on = null, heartbeat_on = null
+          started_on = null, heartbeat_on = null,
+          output = (case when output is null or jsonb_typeof(output) = 'object'
+              then coalesce(output, '{}'::jsonb)
+              else jsonb_build_object('previousOutput', output) end)
+            || jsonb_build_object(${ORCHESTRATOR_JOB_PUT_BACK_SINCE}::text,
+              coalesce(output -> ${ORCHESTRATOR_JOB_PUT_BACK_SINCE}::text, to_jsonb(now())))
         where name = ${ORCHESTRATOR_JOB_QUEUES[lane]} and id = ${job.id}::uuid
           and state = 'active' and retry_count = ${job.retryCount}
         returning id::text as id`,
     );
-    if (rows.length === 0) return false;
-    this.started(lane, startAfter);
-    return true;
+    return rows.length > 0;
   }
 
   /**

@@ -527,6 +527,54 @@ describe("stuck pg-boss jobs", () => {
     }
   }, 60_000);
 
+  test("job_unknown_step: a job only workers without its step keep putting back is reported, not repaired", async () => {
+    if (skip()) return;
+    await clean();
+    // Only an older release runs: it has no step for document indexing, so
+    // it puts the job back again and again (start_after keeps moving, so
+    // job_overdue never sees it).
+    const older = await openPostgresJobsRuntime({
+      workflows: ORCHESTRATOR_WORKFLOWS,
+      settings: { dbSchema: SCHEMA },
+      db: first!.db,
+      role: "control",
+      definitions: (data) =>
+        data.workflowType === "documentIndexWorkflow" ? undefined : jobStepDefinition(data),
+      log: quiet,
+      idlePollMs: 100,
+      unknownStepRetryMs: 100,
+      shutdownGraceMs: 1_000,
+    });
+    older.runLanes({} as never);
+    runtimes.push(older);
+    const { checker, recorder } = checkerFor({ jobs: jobsOf(older) });
+    try {
+      const workflowId = `document-index-${crypto.randomUUID()}`;
+      await apiJobs!.startWorkflow({
+        workflowType: "documentIndexWorkflow",
+        workflowId,
+        input: { documentId: workflowId },
+      });
+      await sleep(GRACE_MS * 3);
+      const report = await checker.runNow();
+      const cases = casesFor(report, workflowId);
+      expect(cases).toMatchObject([
+        {
+          kind: "job_unknown_step",
+          action: "none",
+          reason: "no_local_repair",
+          ids: { queue: QUEUE, workflow: workflowId, workflow_type: "documentIndexWorkflow" },
+        },
+      ]);
+      expect(cases[0]!.overdueMs).toBeGreaterThanOrEqual(GRACE_MS);
+      expect(recorder.repairs("job_unknown_step", "none")).toBe(1);
+      expect(recorder.logged("job_unknown_step", workflowId).length).toBe(1);
+    } finally {
+      await checker.close();
+      await clean();
+    }
+  }, 60_000);
+
   test("job_active_expired: a job left active by a dead worker is expired through pg-boss and retried once", async () => {
     if (skip()) return;
     await clean();
@@ -680,9 +728,9 @@ describe("stuck pg-boss jobs", () => {
       console.info(
         `stuck-work jobs check cost: ${statements} statements, median ${durations[2]!.toFixed(1)} ms, max ${durations[4]!.toFixed(1)} ms`,
       );
-      // Two detection queries on pg-boss's job_i14 index, each after a
+      // Three detection queries on pg-boss's job_i14 index, each after a
       // catalog lookup of the job table; nothing else when healthy.
-      expect(statements).toBeLessThanOrEqual(4);
+      expect(statements).toBeLessThanOrEqual(6);
     } finally {
       finish();
       await checker.close();

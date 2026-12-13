@@ -18,6 +18,7 @@ import {
   findStuckExpiredSessionLeases,
   findStuckExpiredTurnLeases,
   findStuckOverdueJobs,
+  findStuckUnknownStepJobs,
   findStuckQueuedTurns,
   findStuckScheduleFires,
   findStuckUnwokenOutcomes,
@@ -56,6 +57,7 @@ export const ORCHESTRATOR_STUCK_WORK_KINDS = [
   "schedule_fire_overdue",
   "job_overdue",
   "job_active_expired",
+  "job_unknown_step",
 ] as const;
 export type OrchestratorStuckWorkKind = (typeof ORCHESTRATOR_STUCK_WORK_KINDS)[number];
 
@@ -89,7 +91,11 @@ const SESSION_KINDS: readonly OrchestratorStuckWorkKind[] = [
   "turn_cancel_unacknowledged",
 ];
 const SCHEDULE_KINDS: readonly OrchestratorStuckWorkKind[] = ["schedule_fire_overdue"];
-const JOB_KINDS: readonly OrchestratorStuckWorkKind[] = ["job_overdue", "job_active_expired"];
+const JOB_KINDS: readonly OrchestratorStuckWorkKind[] = [
+  "job_overdue",
+  "job_active_expired",
+  "job_unknown_step",
+];
 
 /**
  * Conservative defaults. Every grace is several times the normal path's own
@@ -128,6 +134,9 @@ const STUCK_WORK_DEFAULTS = {
     // monitorIntervalSeconds (30 s, orchestratorPgBossOptions); allow several
     // passes.
     job_active_expired: 2 * 60_000,
+    // A job whose step no running worker has is put back every minute; a
+    // rolling deploy normally ends well within this.
+    job_unknown_step: 10 * 60_000,
   } satisfies Record<OrchestratorStuckWorkKind, number>,
 } as const;
 
@@ -796,6 +805,20 @@ async function checkJobs(
         local ? "wake" : "none",
         local ? undefined : "no_local_repair",
       ),
+    );
+  }
+
+  // Jobs only workers without their step have fetched since the grace: no
+  // running release knows them (the runtime fails them after a day). There
+  // is nothing to repair locally; the persistent alert is the signal.
+  const unknown = await findStuckUnknownStepJobs(db, {
+    queues: jobs.queues,
+    graceMs: config.grace.job_unknown_step,
+    limit: STUCK_WORK_DEFAULTS.limit,
+  });
+  for (const row of unknown) {
+    cases.push(
+      stuckCase(config, "job_unknown_step", row.overdueMs, jobIds(row), "none", "no_local_repair"),
     );
   }
 

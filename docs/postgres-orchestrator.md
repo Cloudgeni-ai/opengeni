@@ -322,6 +322,14 @@ turn must never run twice and pg-boss has no fencing token (§6).
   lanes poll every 1–2 s. Measured on PostgreSQL 17, an API-started job with
   a separate control worker went from start to handler in p50/p95 13/34 ms
   (1,265/1,959 ms when only the idle poll found it).
+- **Unknown steps.** All job types share the lane queues, so during a rolling
+  deploy an older worker can fetch a step only newer workers have. It puts
+  the job back unchanged, attempts intact, to start 60 s later, records the
+  first put-back in the job's output (`putBackSince`) and logs it. It does
+  not wake its own lane, so the other workers' polls find the job first.
+  The stuck-work checker reports a job still put back after 10 min as
+  `job_unknown_step`, and a lane fails it 24 h after the first put-back
+  ("No running worker has step …").
 - **Crons.** The internal Temporal Schedules (file-upload reaper, session
   storage maintenance) become pg-boss crons with the same ids and periods
   when Postgres is primary, and the Temporal Schedules are deleted; they are
@@ -965,6 +973,7 @@ with reason `awaiting_health`.
 | `schedule_fire_overdue` | a Postgres-owned schedule's next fire is past with no live tick claim, or with a claim further ahead than any tick takes (600 s) | 2 min | drop the impossible claim and wake the local tick (`nudge`) | the tick locks the row, re-checks it, and starts each nominal time under a deterministic workflow id |
 | `job_overdue` | a pg-boss job waits past its start time on a queue with no live active job (no lane takes it) | 5 min | wake this process's lanes for their queues (`wake`) | the lanes fetch through pg-boss as always |
 | `job_active_expired` | an active pg-boss job is past its expiry or heartbeat deadline and the supervisor did not expire it | 2 min (pg-boss expires a queue every 30 s) | run pg-boss's own supervise pass for the queue (`supervise`) | pg-boss fails or retries it; settling is fenced to the fetched attempt, so the dead worker cannot complete it |
+| `job_unknown_step` | a waiting pg-boss job has been put back by workers without its step since longer than the grace (its output's `putBackSince`; each put-back moves `start_after`, so `job_overdue` never sees it) | 10 min | none (`no_local_repair`): no running release has the step; the job lane fails it 24 h after the first put-back | only reported |
 
 `none` means nothing changed, with a reason in the log line: `resolved`
 (the normal path got there first), `awaiting_health`, `no_local_repair` (a
@@ -1014,6 +1023,7 @@ find the log lines and root-cause it.
 | `schedule_fire_overdue` | the tick's errors, a worker with job lanes running; `reason=no_local_repair` means no process with a tick checked it |
 | `job_overdue` | lanes for that queue; with `reason=no_local_repair`, the turn workers |
 | `job_active_expired` | the worker that held the job; pg-boss supervise errors |
+| `job_unknown_step` | the log line "has no step definition here; put back" for the workflow type and step; whether a release with that step still runs, or a rollout stalled or was rolled back |
 
 If the persistent alert stays with `awaiting_health`, the checker's own
 database access keeps failing (see the stale alert and readiness). With
@@ -1026,9 +1036,11 @@ makes no progress) is outside the checker; the turn alerts cover it.
 statements (median 26 to 35 ms, max 33 to 41 ms across test runs on a shared host), each on
 a partial index: `orchestrator_sessions_due_idx` (2 buffers),
 `orchestrator_sessions_leased_idx` (visits the live loops, 501 buffers) and
-`orchestrator_turn_dispatches_running_idx` (30 buffers). The job check is 4
-statements (2 on pg-boss's `job_i14`, each after a catalog lookup of the job
-table; median 4 ms), the schedule check 1 on
+`orchestrator_turn_dispatches_running_idx` (30 buffers). The job check is 6
+statements (3 on pg-boss's `job_i14`, each after a catalog lookup of the job
+table; median 4 ms with the first two; on a loaded shared 4-CPU host the
+third, `job_unknown_step`, took the healthy-jobs test's median from 7–18 ms
+to 19–55 ms), the schedule check 1 on
 `scheduled_task_orchestration_claims_due_idx` (1 ms); repairs add one
 statement per kind that has items. Once a minute per scope, fleet-wide.
 
