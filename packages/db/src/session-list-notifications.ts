@@ -276,8 +276,8 @@ export const SESSION_LIST_HINT_PUMP_TTL_MS = 10_000;
 export const SESSION_LIST_HINT_PUMP_BATCH = 10_000;
 /**
  * How long a leaving pump waits for the writers that saw it to finish before
- * its last drain. A writer still open after this sends its hint with the next
- * drain anywhere, or the first write after every pump left.
+ * its last drain. A writer still open after this finds no live pump as it
+ * commits and sends its hints itself (migration 2013's commit check).
  */
 export const SESSION_LIST_HINT_PUMP_RETIRE_FENCE_MS = 5_000;
 const SESSION_LIST_HINT_PUMP_RETIRE_POLL_MS = 20;
@@ -381,7 +381,9 @@ export function createSessionListChangeSource(
     reconnectDelayMs?: number;
     /** File-backed password for the same login (see `createDb`'s `passwordFiles`). */
     credential?: RotatingDatabasePassword;
-    hintPump?: false | { intervalMs?: number; ttlMs?: number; batch?: number };
+    hintPump?:
+      | false
+      | { intervalMs?: number; ttlMs?: number; batch?: number; retireFenceMs?: number };
   } = {},
 ): SessionListChangeSource {
   const credential = options.credential;
@@ -403,6 +405,10 @@ export function createSessionListChangeSource(
   const pumpIntervalMs = Math.max(10, pump?.intervalMs ?? SESSION_LIST_HINT_PUMP_INTERVAL_MS);
   const pumpTtlMs = Math.max(pumpIntervalMs * 3, pump?.ttlMs ?? SESSION_LIST_HINT_PUMP_TTL_MS);
   const pumpBatch = Math.max(1, Math.floor(pump?.batch ?? SESSION_LIST_HINT_PUMP_BATCH));
+  const pumpRetireFenceMs = Math.max(
+    0,
+    pump?.retireFenceMs ?? SESSION_LIST_HINT_PUMP_RETIRE_FENCE_MS,
+  );
   let pumpTimer: ReturnType<typeof setTimeout> | undefined;
   let pumpDraining: Promise<void> | undefined;
   let pumpUnavailableUntil = 0;
@@ -453,6 +459,9 @@ export function createSessionListChangeSource(
    * Leave the pumps, wait for the writers that saw this pump to finish, then
    * send what is queued, so a hint queued just before this pump left and
    * committed after is not left behind when it was the last pump.
+   * A writer that commits after the delete finds no live pump as it commits
+   * and sends its hints itself; this wait covers the writers whose commit
+   * check still saw this pump, from that check to their commit.
    */
   const retirePump = async () => {
     pumpRetiring = true;
@@ -472,7 +481,7 @@ export function createSessionListChangeSource(
       const [fence] = await driver.unsafe<{ next: string }[]>(
         `select pg_snapshot_xmax(pg_current_snapshot())::text as next`,
       );
-      const deadline = Date.now() + SESSION_LIST_HINT_PUMP_RETIRE_FENCE_MS;
+      const deadline = Date.now() + pumpRetireFenceMs;
       for (;;) {
         const [row] = await driver.unsafe<{ passed: boolean }[]>(
           `select pg_snapshot_xmin(pg_current_snapshot()) >= $1::xid8 as passed`,

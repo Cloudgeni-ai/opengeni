@@ -32,6 +32,15 @@
 -- also sends whatever an expired pump left queued, so no hint is lost.
 -- A role without access to the two tables also notifies as before.
 --
+-- A writer can queue while a pump is live and commit after the last pump has
+-- left and drained (an API process stopping in a rollback, with older
+-- binaries' listeners still connected). So a transaction that queued a hint
+-- asks again as it commits, once (a deferred constraint trigger on the
+-- outbox, armed by its first queued hint): with no live pump left, it sends
+-- what is queued, its own hints included, itself. A leaving pump unregisters
+-- before it waits for the writers that saw it, so a commit either sees no
+-- pump or comes from a writer that pump waits for before its last drain.
+--
 -- Both tables are UNLOGGED: they write no WAL, and a crash or failover that
 -- empties them also disconnects every listener, whose reconnect makes every
 -- stream reconcile its whole list. They hold only hint payloads (schema,
@@ -115,6 +124,27 @@ BEGIN
       hint text;
       flushed integer;
     BEGIN
+      -- The commit check (trigger session_list_hint_outbox_commit_check): this
+      -- transaction queued hints and is committing. A live pump sends them;
+      -- with none left, send what is queued, its own hints included, now.
+      IF TG_TABLE_NAME = 'session_list_hint_outbox' THEN
+        IF has_table_privilege(%2$L, 'SELECT') THEN
+          IF NOT EXISTS (SELECT 1 FROM %1$I.session_list_hint_pumps WHERE alive_until > clock_timestamp())
+              AND has_table_privilege(%3$L, 'SELECT') AND has_table_privilege(%3$L, 'UPDATE')
+              AND has_table_privilege(%3$L, 'DELETE') THEN
+            WITH queued AS (
+              DELETE FROM %1$I.session_list_hint_outbox
+              WHERE ctid = ANY (ARRAY(
+                SELECT ctid FROM %1$I.session_list_hint_outbox LIMIT 10000 FOR UPDATE SKIP LOCKED))
+              RETURNING payload
+            )
+            SELECT count(pg_notify('opengeni_session_lists', distinct_queued.payload))::integer
+            INTO flushed
+            FROM (SELECT DISTINCT payload FROM queued) distinct_queued;
+          END IF;
+        END IF;
+        RETURN NULL;
+      END IF;
       IF TG_TABLE_NAME = 'sessions' THEN
         IF TG_OP = 'DELETE' THEN
           workspace := OLD.workspace_id;
@@ -162,6 +192,10 @@ BEGIN
         IF EXISTS (SELECT 1 FROM %1$I.session_list_hint_pumps WHERE alive_until > clock_timestamp()) THEN
           IF has_table_privilege(%3$L, 'INSERT') THEN
             INSERT INTO %1$I.session_list_hint_outbox (payload) VALUES (hint);
+            -- The first queued hint arms the commit check; later ones skip it.
+            IF current_setting('opengeni.session_list_hint_queued', true) IS DISTINCT FROM 'on' THEN
+              PERFORM set_config('opengeni.session_list_hint_queued', 'on', true);
+            END IF;
             RETURN NULL;
           END IF;
         -- No live pump: send what an expired one left queued, skipping rows
@@ -191,3 +225,14 @@ BEGIN
     pg_catalog.format('%I.session_list_hint_outbox', data_schema));
 END
 $session_list_hint_trigger$;
+
+-- Once per transaction that queued a hint, as it commits. The condition is
+-- evaluated as each hint is queued, before that hint arms the flag, so only
+-- the first one queues the deferred check; a rolled-back savepoint takes
+-- both its check and its flag with it.
+CREATE CONSTRAINT TRIGGER session_list_hint_outbox_commit_check
+  AFTER INSERT ON session_list_hint_outbox
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  WHEN (pg_catalog.current_setting('opengeni.session_list_hint_queued', true) IS DISTINCT FROM 'on')
+  EXECUTE FUNCTION notify_session_list_change();
