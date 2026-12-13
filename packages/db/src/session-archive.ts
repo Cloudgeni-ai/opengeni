@@ -1119,9 +1119,9 @@ async function readActiveSubChats(
     });
     const messaged = row.messaged ? ("messaged" as const) : null;
     const control = controls.get(row.session_id);
-    // `reason` is `running` here only for a held turn or live work.
+    // Held work: a parked or live turn, an active goal or a timer wait.
     const heldByPerson =
-      row.reason === "running" &&
+      row.reason !== null &&
       (control?.blockers ?? []).some(
         (blocker) => blocker.kind === "workspace" || !blocker.actor?.startsWith("attempt:"),
       );

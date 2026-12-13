@@ -967,6 +967,23 @@ describe("archiving with a paused sub-chat", () => {
     ]);
   });
 
+  test("a goal a person paused between turns asks first, as paused", async () => {
+    const { grant, session: parent } = await fixture();
+    const { session: child } = await fixture(parent.id, grant);
+    await createSessionGoal(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.id,
+      text: "Keep the build green",
+      createdBy: "api",
+    });
+    await pause(grant, child.id);
+    const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
+    expect((error as SessionArchiveBlockedError).blockers).toEqual([
+      expect.objectContaining({ sessionId: child.id, reason: "paused" }),
+    ]);
+  });
+
   test("a running sub-chat still asks for confirmation", async () => {
     const { grant, session: parent } = await fixture();
     const { child } = await agentStartedChild(grant, parent.id);
