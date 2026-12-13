@@ -1,5 +1,40 @@
 # @opengeni/api-router
 
+## 6.53.1
+
+### Patch Changes
+
+- 0ff0917: Send the full context for an outgoing voice call before prompting the voice to speak once. Ask it to introduce itself by name or role, explain the purpose and check conflicting verification details before asking the person to act.
+- Updated dependencies [17a3720]
+- Updated dependencies [4f0231a]
+- Updated dependencies [01fc90c]
+- Updated dependencies [0ff0917]
+  - @opengeni/db@6.53.1
+  - @opengeni/core@6.53.1
+  - @opengeni/runtime@6.53.1
+  - @opengeni/documents@6.53.1
+  - @opengeni/events@6.53.1
+  - @opengeni/codemode@6.53.1
+  - @opengeni/agent-proto@6.53.1
+  - @opengeni/artifact-tool@6.53.1
+  - @opengeni/capabilities@6.53.1
+  - @opengeni/codex@6.53.1
+  - @opengeni/config@6.53.1
+  - @opengeni/contracts@6.53.1
+  - @opengeni/decisions@6.53.1
+  - @opengeni/github@6.53.1
+  - @opengeni/interaction@6.53.1
+  - @opengeni/network@6.53.1
+  - @opengeni/observability@6.53.1
+  - @opengeni/storage@6.53.1
+  - @opengeni/tool-gateway@6.53.1
+  - @opengeni/vaults@6.53.1
+  - @opengeni/vaults-bitwarden@6.53.1
+  - @opengeni/vaults-keeper@6.53.1
+  - @opengeni/vaults-onepassword@6.53.1
+  - @opengeni/vaults-protonpass@6.53.1
+  - @opengeni/xai-subscription@6.53.1
+
 ## 6.53.0
 
 ### Patch Changes

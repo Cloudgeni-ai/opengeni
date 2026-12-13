@@ -1,5 +1,22 @@
 # @opengeni/db
 
+## 6.53.1
+
+### Patch Changes
+
+- 17a3720: Keep archived chat bundles and transcripts for 35 days after an ordinary restore so earlier database backups can still reference them. Explicit deletion and applied secret scrubs take precedence.
+- 01fc90c: Keep archived chats with retained goals from blocking manual or timed workspace resume and parent chat resume.
+- 0ff0917: Send the full context for an outgoing voice call before prompting the voice to speak once. Ask it to introduce itself by name or role, explain the purpose and check conflicting verification details before asking the person to act.
+  - @opengeni/codemode@6.53.1
+  - @opengeni/codex@6.53.1
+  - @opengeni/config@6.53.1
+  - @opengeni/contracts@6.53.1
+  - @opengeni/network@6.53.1
+  - @opengeni/observability@6.53.1
+  - @opengeni/subscriptions@6.53.1
+  - @opengeni/vaults@6.53.1
+  - @opengeni/xai-subscription@6.53.1
+
 ## 6.53.0
 
 ### Patch Changes
