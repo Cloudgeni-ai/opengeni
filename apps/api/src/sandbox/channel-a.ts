@@ -39,6 +39,7 @@ import {
   acquireLease,
   failWarmingToCold,
   signalBackgroundCommandWakes,
+  getLiveEnrollmentConnection,
   getSandboxSessionEnvelope,
   touchLeaseHolder,
   markWarmLeaseInstanceLost,
@@ -128,6 +129,7 @@ import {
   type RunOnMachine,
 } from "@opengeni/core";
 import { establishApiSandboxSpawner } from "./rematerialize";
+import { otherChatRouteRefusal } from "../routes/interaction-placement-message";
 
 export type ChannelAServices = {
   db: Database;
@@ -1183,6 +1185,21 @@ async function withChannelAOperation<T>(
           requestMachineAuthority,
         );
         if (!enrollment?.connectionInstanceId) {
+          // An agent whose request reaches this machine through another chat's
+          // route is refused there, not offline.
+          const enrollmentId = sandbox.enrollmentId;
+          const refusal = await otherChatRouteRefusal({
+            callerSessionId: ctx.grant?.metadata?.["sessionId"],
+            routeSessionId: session.id,
+            agentAttempt: requestMachineAuthority.personalMachineAttempt !== null,
+            machineSandboxId: activeSandboxId,
+            machineConnected: async () =>
+              Boolean(
+                (await getLiveEnrollmentConnection(db, originWorkspaceId, enrollmentId))
+                  ?.connectionInstanceId,
+              ),
+          });
+          if (refusal) throw refusal;
           // Preserve causal machine liveness through Channel-A. Generic callers
           // retain the established 409 mapping below; Browser/Computer callers can
           // project the same bounded `agent_offline` contract as control RPC.

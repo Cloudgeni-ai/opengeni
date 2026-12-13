@@ -58,6 +58,20 @@ const source = () => ({
 });
 
 describe("workspace archive spool storage", () => {
+  test("an approved version must match before the first byte, even for identical contents", async () => {
+    const { storage, ranges } = fixture();
+    await expect(
+      downloadWorkspaceArchiveSpool(storage, key, expected, {
+        versionTokenSha256: hash(Buffer.from("other")),
+      }),
+    ).rejects.toThrow("approved version");
+    expect(ranges).toHaveLength(0);
+    const spool = await downloadWorkspaceArchiveSpool(storage, key, expected, {
+      versionTokenSha256: hash(Buffer.from("v1")),
+    });
+    await spool.dispose();
+    expect(ranges).toHaveLength(3);
+  });
   test("downloads exact bounded pinned ranges to a private reopenable disposable file", async () => {
     const { storage, ranges } = fixture();
     const spool = await downloadWorkspaceArchiveSpool(storage, key, expected);

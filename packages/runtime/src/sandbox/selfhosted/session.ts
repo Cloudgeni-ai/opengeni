@@ -434,7 +434,9 @@ export interface SelfhostedSessionDeps {
    * connection identity, effective workspace root, policy revision,
    * capabilities, op-stream state, and any caller-owned live authority from one
    * authoritative snapshot. */
-  resolveOperationAdmission?: () => Promise<SelfhostedOperationAdmission | null>;
+  resolveOperationAdmission?: (options?: {
+    noWake?: boolean;
+  }) => Promise<SelfhostedOperationAdmission | null>;
   /** The connection instance the agent is live on now, or null when that is
    * unknown (no live connection). Asked only after a request fails, to tell
    * an agent connection that was replaced (a new instance) from one briefly
@@ -740,9 +742,7 @@ export class SelfhostedSession {
   private readonly githubGatewayRequired: boolean;
   private readonly defaultOpStream: SelfhostedOpStreamDeps | undefined;
   private readonly connectionInstanceId: string;
-  private readonly resolveOperationAdmission:
-    | (() => Promise<SelfhostedOperationAdmission | null>)
-    | undefined;
+  private readonly resolveOperationAdmission: SelfhostedSessionDeps["resolveOperationAdmission"];
   private readonly liveConnectionInstance: (() => Promise<string | null>) | undefined;
   private readonly adoptBackgroundCommand:
     | SelfhostedSessionDeps["adoptBackgroundCommand"]
@@ -916,7 +916,11 @@ export class SelfhostedSession {
     }
   }
 
-  private async admitOperation(commandPolicy: boolean): Promise<{
+  private async admitOperation(
+    commandPolicy: boolean,
+    noWake = false,
+  ): Promise<{
+    noWake?: boolean;
     transactionalFsWriteSupported: boolean;
     transactionalFsWriteMachineSupported: boolean;
     browserControlHttpSupported: boolean;
@@ -937,6 +941,7 @@ export class SelfhostedSession {
         );
       }
       return {
+        noWake,
         controlWorkspaceId: this.controlWorkspaceId,
         connectionInstanceId: this.connectionInstanceId,
         subject: this.subject,
@@ -950,7 +955,7 @@ export class SelfhostedSession {
       };
     }
 
-    const resolved = await this.resolveOperationAdmission();
+    const resolved = await this.resolveOperationAdmission(noWake ? { noWake } : undefined);
     if (!resolved) {
       throw new SelfhostedControlError({
         message: "The Connected Machine has no authoritative live runner connection.",
@@ -972,6 +977,7 @@ export class SelfhostedSession {
       );
     }
     return {
+      noWake,
       controlWorkspaceId: resolved.workspaceId ?? this.controlWorkspaceId,
       connectionInstanceId: resolved.connectionInstanceId,
       subject: subjectFor(
@@ -1161,6 +1167,7 @@ export class SelfhostedSession {
       const connectionCurrent = this.connectionCurrentFor(operationAdmission);
       const res = await this.controlRpc.request(operationAdmission.subject, req, {
         timeoutMs,
+        ...(operationAdmission.noWake ? { noWake: true } : {}),
         ...(connectionCurrent ? { connectionCurrent } : {}),
       });
       if (!res.error && res.result) {
@@ -1205,7 +1212,7 @@ export class SelfhostedSession {
         neverSentRetries,
         jitter: this.retryClock.jitter(),
       });
-      if (decision.action === "fail") {
+      if (operationAdmission.noWake || decision.action === "fail") {
         const retries = drainingRetries + timeoutRetries + neverSentRetries;
         const encoded = Number(error.detail.encoded_bytes);
         this.emitOp({
@@ -2653,7 +2660,7 @@ export class SelfhostedSession {
    * ensure the controller and send again. A body too large for one reply is
    * drained from the runner's spool; the request is never repeated. */
   async browserControlHttp(request: BrowserControlHttpCall): Promise<BrowserControlHttpOutcome> {
-    const admission = await this.admitOperation(false);
+    const admission = await this.admitOperation(false, request.noWake);
     if (!admission.browserControlHttpSupported) return { kind: "unsupported" };
     // The runner bounds the request by timeoutMs; allow the reply to arrive.
     const rpcTimeoutMs = request.timeoutMs + BROWSER_CONTROL_HTTP_REPLY_GRACE_MS;

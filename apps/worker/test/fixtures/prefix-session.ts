@@ -504,7 +504,10 @@ export type CapturedRequest = {
  * system prompt and tools the epoch's first request rendered. With
  * `promptEpochs: false` every request goes as rendered, as before epochs.
  */
-export function prefixChat(wire: Wire, chatOptions: { promptEpochs?: boolean } = {}) {
+export function prefixChat(
+  wire: Wire,
+  chatOptions: { promptEpochs?: boolean; epochs?: Map<string, db.SessionPromptEpoch> } = {},
+) {
   const promptEpochs = chatOptions.promptEpochs ?? true;
   const requests: CapturedRequest[] = [];
   let history: AgentInputItem[] = [];
@@ -514,7 +517,7 @@ export function prefixChat(wire: Wire, chatOptions: { promptEpochs?: boolean } =
   let builtAgentInstructions: string | undefined;
   /** The live history's generation; compaction moves it on. */
   let generation = 0;
-  const epochs = new Map<string, db.SessionPromptEpoch>();
+  const epochs = chatOptions.epochs ?? new Map<string, db.SessionPromptEpoch>();
   const epochKey = (modelKey: string) => JSON.stringify([generation, modelKey]);
   /** The history and channels as the latest turn found them, for an attempt restart. */
   let turnStart = { history: [] as AgentInputItem[], channels: new Map<string, string>() };

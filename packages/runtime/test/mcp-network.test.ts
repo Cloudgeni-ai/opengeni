@@ -10,9 +10,11 @@ import {
 } from "@opengeni/observability";
 import {
   MCP_DEFAULT_OUTER_CONNECT_TIMEOUT_MS,
+  MCP_MAX_AGGREGATE_TOOL_LIST_BYTES,
   MCP_MAX_AGGREGATE_TOOL_LIST_ENTRIES,
   MCP_MAX_INBOUND_REQUEST_BYTES,
   MCP_MAX_SELECTED_SERVERS,
+  MCP_MAX_TOOL_LIST_BYTES,
   MCP_MAX_TOOL_RESULT_BYTES,
   MCP_MAX_TOOL_DEFINITION_BYTES,
   McpAggregateToolListBudget,
@@ -39,6 +41,68 @@ const testSettings = {
 };
 
 describe("MCP network and payload boundary", () => {
+  test("one observation per exceeded catalog limit, never on an exact fit or a tool result", async () => {
+    const observer = createObservability(
+      {
+        serviceName: "test",
+        environment: "test",
+        observabilityStructuredLogs: true,
+        observabilityMetricsEnabled: true,
+        observabilityOtlpHeaders: "",
+      },
+      { component: "worker" },
+    );
+    await withMcpTelemetry(observer, "private", async () => {
+      const n = MCP_MAX_TOOL_LIST_BYTES / (MCP_MAX_TOOL_DEFINITION_BYTES / 2);
+      // JSON strings contribute two quotes and one delimiter each, plus the opening bracket.
+      const tools = Array<string>(n).fill("x".repeat(MCP_MAX_TOOL_DEFINITION_BYTES / 2 - 3));
+      tools[0] = tools[0]!.slice(1);
+      expect(assertMcpToolListWithinBounds(tools)).toBe(tools);
+      expect(fitMcpToolListWithinBounds(tools).bytes).toBe(MCP_MAX_TOOL_LIST_BYTES);
+      expect(() => assertMcpPayloadWithinBytes("x", 1, "MCP tool result")).toThrow();
+      expect(await observer.prometheusMetrics()).not.toContain("opengeni_tool_catalog_limit");
+      const overflow = [...tools, "a", "b"];
+      expect(() => assertMcpToolListWithinBounds(overflow)).toThrow(McpPayloadTooLargeError);
+      expect(fitMcpToolListWithinBounds(overflow).dropped).toHaveLength(2);
+      const many = Array(MCP_MAX_AGGREGATE_TOOL_LIST_ENTRIES + 2).fill("x");
+      expect(() => assertMcpToolListWithinBounds(many)).toThrow(McpPayloadTooLargeError);
+      expect(fitMcpToolListWithinBounds(many).dropped).toHaveLength(2);
+      const huge = ["x".repeat(MCP_MAX_TOOL_DEFINITION_BYTES)];
+      expect(() => assertMcpToolListWithinBounds(huge)).toThrow(McpPayloadTooLargeError);
+      expect(fitMcpToolListWithinBounds(huge).dropped).toHaveLength(1);
+      for (const budget of [
+        new McpAggregateToolListBudget("fixture", 1),
+        new McpAggregateToolListBudget("fixture", 3, 5),
+      ]) {
+        budget.admit("first", ["a"]);
+        expect(budget.admit("second", ["b", "c"]).dropped).toHaveLength(2);
+        expect(() => budget.replace("second", ["b"])).toThrow(McpPayloadTooLargeError);
+      }
+    });
+    const hits = (await observer.prometheusMetrics())
+      .split("\n")
+      .filter((line) => line.startsWith("opengeni_tool_catalog_limits_total{"));
+    expect(hits).toHaveLength(10);
+    for (const reason of [
+      "list_byte_limit",
+      "list_entry_limit",
+      "definition_too_large",
+      "aggregate_entry_limit",
+      "aggregate_byte_limit",
+    ]) {
+      for (const outcome of ["trimmed", "rejected"]) {
+        expect(
+          hits.filter(
+            (line) =>
+              line.includes(`reason="${reason}"`) &&
+              line.includes(`outcome="${outcome}"`) &&
+              line.endsWith(" 1"),
+          ),
+        ).toHaveLength(1);
+      }
+    }
+  });
+
   test("tool-call transport checks the actual host against the operator private allowlist", async () => {
     const calls: string[] = [];
     const guarded = guardedMcpFetch(
@@ -554,7 +618,8 @@ describe("MCP network and payload boundary", () => {
       assertMcpToolListWithinBounds(
         Array.from({ length: 50 }, (_, index) => ({
           name: `large_${index}`,
-          description: "x".repeat(100_000),
+          // 20 MB: over the byte allowance one provider may use.
+          description: "x".repeat(400_000),
         })),
       ),
     ).toThrow(McpPayloadTooLargeError);
@@ -710,6 +775,43 @@ describe("tool lists over a limit are trimmed, never fatal", () => {
     expect(budget.admit("two", tools(4, "two")).tools).toHaveLength(2);
     budget.remove("one");
     expect(budget.admit("two", tools(4, "two")).tools).toHaveLength(4);
+  });
+
+  test("one server's list over 4 MiB is kept whole while the shared budget holds it", () => {
+    // About 1,850 tools and 4.3 MB serialized, like a large first-party server.
+    const large = Array.from({ length: 1_850 }, (_, index) => ({
+      name: `large_${String(index).padStart(4, "0")}`,
+      description: "d".repeat(2_200),
+      inputSchema: { type: "object", additionalProperties: true },
+    }));
+    const bytes = Buffer.byteLength(JSON.stringify(large));
+    expect(bytes).toBeGreaterThan(4 * 1024 * 1024);
+    expect(bytes).toBeLessThan(MCP_MAX_AGGREGATE_TOOL_LIST_BYTES);
+
+    expect(fitMcpToolListWithinBounds(large).dropped).toEqual([]);
+    expect(assertMcpToolListWithinBounds(large)).toBe(large);
+    const budget = new McpAggregateToolListBudget();
+    budget.admit("small", tools(10, "small"));
+    const admitted = budget.admit("large", large);
+    expect(admitted.dropped).toEqual([]);
+    expect(admitted.tools).toHaveLength(large.length);
+
+    // The shared budget still bounds every server together: a later server
+    // that fits alone gets what is left, and the model is told why.
+    const later = Array.from({ length: 40 }, (_, index) => ({
+      name: `later_${String(index).padStart(4, "0")}`,
+      description: "d".repeat(400 * 1024),
+    }));
+    expect(fitMcpToolListWithinBounds(later).dropped).toEqual([]);
+    const after = budget.admit("later", later);
+    expect(after.tools.length).toBeGreaterThan(0);
+    expect(after.dropped.length).toBeGreaterThan(0);
+    expect(new Set(after.dropped.map((drop) => drop.reason))).toEqual(
+      new Set(["aggregate_byte_limit"]),
+    );
+    expect(describeMcpToolListDrops(after.dropped)).toContain(
+      `(${after.dropped.length} because the connected integrations together list more tools than one turn can hold)`,
+    );
   });
 
   test("a model name another server already lists is left out; first listing wins", () => {

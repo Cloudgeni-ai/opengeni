@@ -2106,6 +2106,66 @@ describe("Meeting page", () => {
   });
 });
 
+describe("Live recorder on the Meetings list", () => {
+  test("offers adding a picture at this moment once the meeting exists on the server", async () => {
+    const fixture = createMeetingsFixture();
+    const recorder = {
+      state: "recording",
+      recordingId: "recording-live",
+      supported: true,
+      title: null,
+      tracks: [],
+      elapsedMilliseconds: 61_000,
+      systemAudioKind: null,
+      upload: { created: false },
+      recovered: [],
+      uploads: {},
+      retryUpload: () => false,
+      live: null,
+      error: null,
+      stop: async () => {},
+      pause: () => {},
+      resume: () => {},
+    } as unknown as NonNullable<ReturnType<typeof useMeetingRecorder>["recorder"]>;
+    const view = await render(
+      <MeetingsListPage
+        workspaceId={fixture.workspaceId}
+        recordings={fixture.client}
+        meetingHref={(id) => `/meetings/${id}`}
+        onOpen={() => {}}
+      />,
+    );
+    const addImage = () =>
+      [...view.container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Add image",
+      ) ?? null;
+    try {
+      await act(async () => view.store.set(recorder, fixture.workspaceId));
+      await settle(50);
+      expect(view.container.textContent).toContain("Stop");
+      // Nowhere to put a picture until the server has the meeting.
+      expect(addImage()).toBeNull();
+      await act(async () =>
+        view.store.set(
+          { ...recorder, upload: { ...recorder.upload!, created: true } },
+          fixture.workspaceId,
+        ),
+      );
+      await waitFor(() => addImage() !== null);
+      expect(addImage()?.getAttribute("title")).toBe(
+        "Add an image to this moment. You can also paste a screenshot.",
+      );
+      // It sits with the controls, before Pause and Stop.
+      const labels = [...view.container.querySelectorAll("button")].map(
+        (button) => button.getAttribute("aria-label") ?? button.textContent?.trim(),
+      );
+      expect(labels.indexOf("Add image")).toBeLessThan(labels.indexOf("Stop"));
+    } finally {
+      await view.unmount();
+    }
+  });
+});
+
 describe("Share targets", () => {
   const personal = { id: "p", name: "Personal", personal: true };
   const sales = { id: "s", name: "Sales" };

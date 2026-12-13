@@ -43,8 +43,8 @@ import {
  * An archive object is rewritten line by line into a new object under a fresh
  * archive id (published keys are never overwritten), and the session's
  * manifest is swapped to it with its new size and digest only while it is
- * still the manifest that was read. The replaced objects are queued for the
- * archive's ordinary object deletion. Errors are reported by table and code.
+ * still the manifest that was read. The replaced objects are eligible for
+ * immediate cleanup. Errors are reported by table and code.
  */
 
 export const ARCHIVE_BUNDLE_TABLE = "archive_bundle";
@@ -436,7 +436,11 @@ async function scrubSessionArchive(
   progress: { tables?: Record<string, SecretRedactionCounts> } = {},
 ): Promise<{ tables: Record<string, SecretRedactionCounts>; keptMatchedBlobs: number }> {
   const found = await readSessionArchiveManifestForRedaction(db, scope, sessionId);
-  if (!found) return { tables: {}, keptMatchedBlobs: 0 };
+  // This chat was archived during the live pass. A restore can have brought
+  // back rows that pass never saw. Report the same retry as a lost swap.
+  if (!found) {
+    throw Object.assign(new Error("manifest changed"), { code: "archive_manifest_changed" });
+  }
   const bundle = archiveObject(found.manifest.bundle);
   const transcript = archiveObject(found.manifest.transcript);
   if (!bundle || !transcript)
@@ -519,15 +523,10 @@ async function scrubSessionArchive(
         manifest,
       });
     } catch (error) {
-      // The swap may still commit, or have committed with its
-      // acknowledgement lost, so an unchanged manifest proves nothing. Keep
-      // the uploaded (already redacted) objects: an orphaned object only
-      // costs storage, a manifest naming deleted ones loses the archive.
-      // Only a session that is no longer archived cannot come to name them.
-      const stored = await readSessionArchiveManifestForRedaction(db, scope, sessionId).catch(
-        () => undefined,
-      );
-      if (stored !== null) uploaded.length = 0;
+      // A swap can still commit or have lost its acknowledgement. Even a
+      // missing manifest can mean a restore has already queued the new keys
+      // for database recovery. Never delete them on an ambiguous outcome.
+      uploaded.length = 0;
       throw error;
     }
     if (!swapped) {

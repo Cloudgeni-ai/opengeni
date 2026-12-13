@@ -1,5 +1,27 @@
 # @opengeni/runtime
 
+## 6.53.1
+
+### Patch Changes
+
+- 4f0231a: Ask agents to explain in the final answer when incomplete work, missing verification, or a substitute affects what the user can rely on, without recapping harmless retries.
+- Updated dependencies [0ff0917]
+  - @opengeni/sdk@6.53.1
+  - @opengeni/codemode@6.53.1
+  - @opengeni/agent-proto@6.53.1
+  - @opengeni/capabilities@6.53.1
+  - @opengeni/codex@6.53.1
+  - @opengeni/config@6.53.1
+  - @opengeni/contracts@6.53.1
+  - @opengeni/decisions@6.53.1
+  - @opengeni/interaction@6.53.1
+  - @opengeni/jev@6.53.1
+  - @opengeni/network@6.53.1
+  - @opengeni/observability@6.53.1
+  - @opengeni/tool-gateway@6.53.1
+  - @opengeni/vaults@6.53.1
+  - @opengeni/xai-subscription@6.53.1
+
 ## 6.53.0
 
 ### Minor Changes

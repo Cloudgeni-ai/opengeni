@@ -1219,12 +1219,9 @@ export function buildAnthropicRequest(
     messageOptions,
   );
   if (!messages.length) throw new AnthropicProtocolError("Claude requires at least one message");
-  // A recorded session-independent prefix becomes its own block so it can
-  // carry a cache breakpoint.
-  const split =
-    request.systemInstructions && provider.anthropic?.cacheTtl !== "off"
-      ? splitStableSystemPromptPrefix(request.systemInstructions)
-      : undefined;
+  // The prepared request owns its block layout, including an explicit one-block
+  // choice. Cache settings below only control which breakpoints are attached.
+  const split = splitStableSystemPromptPrefix(request);
   const system = split
     ? ([
         { type: "text", text: split[0] },

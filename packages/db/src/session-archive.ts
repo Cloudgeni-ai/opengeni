@@ -1666,8 +1666,8 @@ export type RestoreArchivedSessionContentResult =
  * again, in one transaction: either every purged row is back and the chat is
  * live, or nothing changed. `rows(table)` yields the bundle's exact row JSON
  * for one table; rows still in the database are kept as they are. The chat's
- * stored objects are queued for deletion once it is live (migration 1261),
- * and a later Archive stores it again under new keys.
+ * stored objects are queued with a database recovery window, and a later
+ * Archive stores it again under new keys.
  */
 export async function restoreArchivedSessionContent(
   db: Database,

@@ -99,7 +99,32 @@ describe("sandbox and desktop image security refresh", () => {
     }
   });
 
-  test("give the desktop's Node 20 the npm of the pinned Node 22 release", async () => {
+  test("ship npm 11.21.3 from its checksum-pinned registry release in both images", async () => {
+    const { sandbox, desktop } = await readDockerfiles();
+    for (const [dockerfile, npmPath] of [
+      [sandbox, "/usr/local/lib/node_modules/npm"],
+      [desktop, "/usr/lib/node_modules/npm"],
+    ] as const) {
+      // npm 11.21.3 bundles the 2026-12-11 fixes (sigstore 4.1.1,
+      // @sigstore/core 3.2.1, pacote 21.5.2, picomatch 4.0.4,
+      // brace-expansion 5.0.12, ip-address 10.7.5, postcss-selector-parser
+      // 7.1.6); the npm bundled with Node 22.24.0 (10.9.9) does not.
+      expect(argDefault(dockerfile, "NPM_VERSION")).toEqual(["11.21.3"]);
+      expect(dockerfile).toContain(
+        "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS npm-runtime\n" +
+          "ARG NPM_VERSION\n" +
+          "ADD --checksum=sha256:ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514 https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz /tmp/npm.tgz\n",
+      );
+      const stage = finalStage(dockerfile);
+      expect(stage).toContain(`ARG NPM_VERSION\nCOPY --from=npm-runtime /out/npm ${npmPath}\n`);
+      expect(stage).toContain('test "$(npm --version)" = "${NPM_VERSION}";');
+      // npm's own node_modules are never edited or taken from the Node release.
+      expect(dockerfile).not.toMatch(/node_modules\/npm\/node_modules/u);
+      expect(dockerfile).not.toContain("COPY --from=node-target /usr/local/lib/node_modules/npm");
+    }
+  });
+
+  test("give the desktop's Node 20 npm's pinned release", async () => {
     const { desktop } = await readDockerfiles();
     const stage = finalStage(desktop);
     // The exclude is removed in the same step: NodeSource's nodejs package
@@ -113,16 +138,14 @@ describe("sandbox and desktop image security refresh", () => {
     );
     expect(nodeStep).toContain("rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-npm;");
     expect(stage).toContain("test ! -e /usr/lib/node_modules/npm/package.json;");
-    const copy = stage.indexOf(
-      "COPY --from=node-target /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm\n",
-    );
+    const copy = stage.indexOf("COPY --from=npm-runtime /out/npm /usr/lib/node_modules/npm\n");
     expect(copy).toBeGreaterThan(
       stage.indexOf("apt-get install -y --no-install-recommends nodejs"),
     );
-    // Late in the image, so a Node bump leaves the stable layers cached.
+    // Late in the image, so a Node or npm bump leaves the stable layers cached.
     expect(copy).toBeGreaterThan(stage.indexOf("uv pip install --system"));
     expect(stage.slice(copy)).toMatch(
-      /^COPY [^\n]+\nRUN set -eux; \\\n {4}npm --version; \\\n {4}npx --version\n/u,
+      /^COPY [^\n]+\nRUN set -eux; \\\n {4}test "\$\(npm --version\)" = "\$\{NPM_VERSION\}"; \\\n {4}npx --version\n/u,
     );
   });
 

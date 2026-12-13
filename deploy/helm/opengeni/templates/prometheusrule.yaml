@@ -378,13 +378,13 @@ spec:
           labels:
             severity: critical
           annotations:
-            summary: 'A session has been stuck in recovery with nothing running for more than 10 minutes past its recovery due time.'
-            description: A recovery is due at its closed attempt plus the backoff its turn.recovery.requested event recorded (provider Retry-After or connectivity pacing); opengeni_session_recovery_scheduled counts sessions still legitimately inside that backoff and never fires this alert. Inspect the bounded state label. quiescence_missing (due at the attempt close) requires exact Temporal activity-loss and writer-settlement proof; projection_stale is safe to replay through the exact idempotent quiescence receipt transaction. A session paused by its own, an ancestor, or its workspace control is not counted as projection_stale until it is resumed.
-            headline: 'A session stuck in recovery with nothing running'
+            summary: 'A session has no active turn attempt more than 10 minutes past its recovery due time.'
+            description: 'opengeni_session_recovery_scheduled counts sessions still in timed backoff, not workflow wakes. A quiescence_missing attempt is due at close. For projection_stale, the attempt has quiesced and the recorded backoff has expired, but a sandbox rotation may still block the next attempt.'
+            headline: 'Session recovery overdue: {{ "{{ $labels.state }}" }}'
             value: '{{ "{{ $value | humanizeDuration }}" }} past its recovery due time'
-            user_impact: 'The affected user sees a session that stays in a recovering state and never continues; their work is saved but stalled.'
-            next_step: 'Escalate to an engineer: check the recovery state in Grafana (projection_stale can be replayed safely; quiescence_missing needs Temporal activity-loss proof first).'
-            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+            user_impact: 'The turn has not resumed. A workspace save may still be pending.'
+            next_step: 'For projection_stale, check the recovery reason, sandbox rotation and last checkpoint before any repair. For quiescence_missing, verify Temporal activity loss and writer settlement first.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#overdue-session-recovery
         - alert: OpenGeniSessionRecoveryMonitorStale
           expr: |
             absent(opengeni_session_recovery_monitor_fresh{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="worker-control"}) == 1
@@ -835,6 +835,24 @@ spec:
             user_impact: 'Users on this model see slow or failed replies; turns retry automatically, but some will end in an error.'
             next_step: 'Check the provider''s status page; usually self-heals when the provider recovers; if it lasts over 30 min, switch the default model or contact the provider.'
             description: The provider request boundary is failing independently of sandbox and tool preparation. Correlate provider terminal phases and first-byte availability before retrying or rerouting work.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        # The first scrape may already contain the only hit. Keep that sample
+        # across pod replacement, and expire it by event time, not scrape time.
+        - alert: OpenGeniToolCatalogLimitReached
+          expr: |
+            time() - max by (reason, outcome) (
+              max_over_time(opengeni_tool_catalog_limit_last_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])
+            ) < 600
+          for: 0s
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A tool catalog was {{ "{{ $labels.outcome }}" }} because it exceeded a limit.'
+            headline: 'Tool catalog {{ "{{ $labels.outcome }}" }}: {{ "{{ $labels.reason }}" }}'
+            value: 'Last hit {{ "{{ $value | humanizeDuration }}" }} ago'
+            user_impact: 'Agents may lack tools even when the integration is connected. A permissions screen may be unable to load the list.'
+            next_step: 'Check the API and worker metrics by reason and the tool_catalog_degraded logs. Compare response pages, schema sizes and counts across integrations.'
+            description: A single trim or refusal in the last ten minutes is enough. Reduce redundant definitions or page oversized responses. Confirm the expected tools are present in a fresh catalog.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniMcpStrictConnectFailed
           expr: |
@@ -2708,18 +2726,19 @@ spec:
           # max through its scale-down stabilization while load is already gone.
           # Fire only while a scaling metric is at or above its target, i.e. the
           # autoscaler would add pods if maxReplicas allowed it.
+          # Compare each exporter's own samples before collapsing replicas.
+          # An exporter handover must not create two alerts or reset the hold.
           expr: |
-            (
-              kube_horizontalpodautoscaler_status_current_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
-              >= kube_horizontalpodautoscaler_spec_max_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
-            )
-            and on (namespace, horizontalpodautoscaler)
-            (
-              max by (namespace, horizontalpodautoscaler) (
+            max by (cluster, namespace, horizontalpodautoscaler) (
+              (
+                kube_horizontalpodautoscaler_status_current_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+                >= kube_horizontalpodautoscaler_spec_max_replicas{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
+              )
+              and ignoring (metric_name, metric_target_type, container, exported_container)
+              (
                 kube_horizontalpodautoscaler_status_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}}
-                / on (namespace, horizontalpodautoscaler, metric_name, metric_target_type)
-                (kube_horizontalpodautoscaler_spec_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}} > 0)
-              ) >= 1
+                >= (kube_horizontalpodautoscaler_spec_target_metric{namespace={{ .Release.Namespace | quote }},horizontalpodautoscaler=~{{ printf "%s-worker-(control|turns)" (regexQuoteMeta $fullName) | quote }}} > 0)
+              )
             )
           for: 15m
           labels:

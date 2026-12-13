@@ -454,7 +454,8 @@ Each live history and model of a session sends one stored system prompt and
 tool text set, its [prompt epoch](prompt-epochs.md) (`session_prompt_epochs`,
 applied in `packages/runtime/src/prompt-epoch.ts`); changes in between arrive
 as appended history items, and compaction or a model switch starts the next
-epoch.
+epoch. Claude Messages epochs also keep the instruction block boundary, so
+the shared cache breakpoint survives worker restarts and renderer changes.
 At a worker compaction boundary, the SDK finishes through model-step handover
 so queued tool events drain before the original compaction signal is raised.
 Tool outputs and receipts are published before compaction can retire their history.
@@ -1088,6 +1089,11 @@ every quiescent member (or operator authority), retains archives and records a
 permanent notice/warning for every member. The supported operator entry point is
 `scripts/operator/sandbox-recovery.ts`; see
 [current workspace recovery](run-lifecycle.md#current-workspace-retry-and-deliberate-empty-continuation).
+For [an independent concurrent tar](run-lifecycle.md#operator-recovery-from-an-independent-portable-copy),
+an operator may bind an audited one-use hydration source to a specific lost
+Modal lineage. Only the selected session's normal worker can restore it to a
+new box. The copy never becomes a managed checkpoint; verified publication
+starts a new unsaved generation without replacing either archive slot.
 
 Opengeni compute (`compute`) is a managed sandbox whose provider session is the
 machine agent: leases, groups, setup and usage follow the managed path, while
@@ -3389,7 +3395,7 @@ Turn-end review capture yields to queued turns and fences late commits. Its canc
 | Temporal | Long-lived orchestration and activity dispatch | Reconstructs behavior from workflow history plus Postgres activities |
 | Postgres orchestrator (`OPENGENI_ORCHESTRATOR=postgres`, default off) | Replaces Temporal for the same orchestration: session leases, turn dispatch, timers, pg-boss jobs and user schedules, in Postgres tables; Temporal can then be absent | Coordination state only; recovers from leases, dispatch rows and Postgres obligations. See [`postgres-orchestrator.md`](postgres-orchestrator.md) |
 | NATS Core | Live fanout, invalidation, request/reply, and Connected Machine transport | Reconnect and rebuild from durable truth |
-| Object storage | Files, generated media, recordings, exports, retained evidence, and portable sandbox archives | Provider durability plus Postgres ownership receipts |
+| Object storage | Files, generated media, recordings, exports, retained evidence, archived chats and portable sandbox archives | Provider durability, Postgres ownership receipts and [independent object backups](backups.md#archived-chats-need-object-storage) |
 | Sandbox/provider storage | Live workspace and optional native checkpoints | Must be fenced and represented by durable lease/checkpoint evidence |
 | Search indexes | Canonical Knowledge retrieval projections | Rebuildable from authorized source records |
 

@@ -3800,6 +3800,65 @@ the exact receipt; unrelated revisions or newer writes invalidate it. Only a
 subsequent fresh checkpoint makes the archive current. This operation does not
 resume a turn, modify session history, or claim recovery of unavailable writes.
 
+### Operator recovery from an independent portable copy
+
+Use this only for a lost Modal workspace with a **newer independent full tar**
+and an older, still retained managed tar. A concurrent copy is not an exclusive
+save: writes during or after capture may be missing. Browser state is separate.
+Tell the people relying on it what may be missing. This path adds no message,
+model instructions, tool, public consent or automatic recovery policy.
+
+First verify the source lease, lost epoch, instance, generation, capture time,
+matching tree observations and the full version-pinned storage readback.
+Keep the independent object and receipt separately protected. Check worker
+scratch space, destination space and streaming support. **All API, worker and
+reaper processes must understand this selection before use. Do not roll back
+with a pending selection.** Older readers cannot interpret the tagged historical
+pointer and may make a different recovery decision. If a successor has been
+used, preserve both histories and reconcile separately; never extract over it.
+
+```sh
+bun scripts/operator/sandbox-recovery.ts preview-copy /private/scope.json
+bun scripts/operator/sandbox-recovery.ts decide-copy /private/decision.json
+```
+
+Use the four private scope fields above (`accountId`, `workspaceId`, `sessionId`,
+`subjectId`). Preview returns `target`, ordered `members` including route and
+authority epochs, `loss`, `liveness` and `selectedOperationId`. It is a snapshot,
+not permission to proceed. The flat decision JSON contains the scope, exact
+preview `target` and `members`, a new `operationId` UUID, a nonempty `reason`
+without secrets, and one of:
+
+- `action: "select"`, `acceptConcurrentGap: true`, `verifiedReadback: true`,
+  `compatibleReaders: true`, `source: { leaseId, leaseEpoch, instanceId,
+  workspaceGeneration }` from the original lost instance, the complete v1
+  `descriptor` and `ref` from the independent upload, and `versionTokenSha256`
+  (lowercase SHA-256 of the exact opaque storage version token in UTF-8, quotes
+  included if present). Use a unique upload UUID scoped to the same group.
+  No reduced save, host projection, raw version token or credentials.
+- `action: "withdraw"`, the exact `selectedOperationId` and
+  `acceptResumeNormalRecovery: true`. Use a **new preview** after a failure.
+  Withdrawal makes ordinary recovery choices possible again, including empty
+  continuation if eligible. It is not a rollback of a published workspace.
+
+The transaction checks the cold, idle group and original loss, rejects unresolved
+creates and competing decisions, and waits for any matching late publication
+window plus the decision delay to pass (retry the preview afterwards). Decisions
+are audited and idempotent by exact request and operation UUID. On an unknown
+result, reconcile preview and audit; a replay confirms the original decision,
+not that it is still pending. Neither command starts work or contacts a provider.
+
+Only an independently authorized turn of the selected session can perform the
+normal cold restore. It must use a freshly attributed streaming destination,
+verify the pinned bytes and tree, pass readiness and recheck the group and lease
+before publication. Check `sandbox.portable_copy.verified` for that operation,
+not just `sandbox.portable_copy.selected`. Publication consumes the selection,
+advances the workspace generation and leaves CURRENT, PREVIOUS and archive
+generation unchanged. Confirm a subsequent normal managed save. A failed or
+stale selection blocks fallback; reconcile the create outcome, then withdraw
+while quiescent and make a new decision if appropriate. Do not bypass a pause,
+replay work or edit lease state to force a restore.
+
 ### Explicit same-session historical checkpoint consent
 
 The managed browser exposes a separate public contract at

@@ -24,6 +24,50 @@ export type McpPhaseOutcome = "completed" | "rejected" | "failed" | "cancelled";
 type Context = { observer: Observability; scope: string; callKey?: string; nextRequest: number };
 const storage = new AsyncLocalStorage<Context | undefined>();
 
+const catalogLimits = [
+  "server_selection_limit",
+  "response_byte_limit",
+  "definition_too_large",
+  "list_entry_limit",
+  "list_byte_limit",
+  "aggregate_entry_limit",
+  "aggregate_byte_limit",
+  "catalog_entry_limit",
+  "catalog_byte_limit",
+] as const;
+
+/** Once per limit per admission, not per tool. No server, tool or request identifiers. */
+export function recordToolCatalogLimit(
+  reason: (typeof catalogLimits)[number],
+  outcome: "trimmed" | "rejected",
+): void {
+  const observer = storage.getStore()?.observer;
+  if (
+    !observer ||
+    !catalogLimits.includes(reason) ||
+    (outcome !== "trimmed" && outcome !== "rejected")
+  )
+    return;
+  try {
+    const labels = { reason, outcome };
+    // A counter's first scrape can already be 1. Keep the event time as well
+    // so a single early loss is visible without a preceding zero sample.
+    observer.setGauge({
+      name: "opengeni_tool_catalog_limit_last_timestamp_seconds",
+      help: "Unix time of the last tool catalog trim or refusal due to a limit.",
+      labels,
+      value: Date.now() / 1_000,
+    });
+    observer.incrementCounter({
+      name: "opengeni_tool_catalog_limits_total",
+      help: "Tool catalog admissions that exceeded a limit, once per affected limit.",
+      labels,
+    });
+  } catch {
+    // Observability must never change catalog admission or its error.
+  }
+}
+
 const approvalOutcomes = [
   "allow",
   "ask",

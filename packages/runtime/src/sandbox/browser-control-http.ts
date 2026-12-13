@@ -1,6 +1,8 @@
 /** One request to an agent-owned browser/computer controller, addressed by its
  * exact authority scope rather than a local port. */
 export type BrowserControlHttpCall = {
+  /** Advisory request: never wake or recover a compute sandbox for it. */
+  noWake?: boolean;
   scopeId: string;
   scopeGeneration: string;
   method: "GET" | "POST" | "PUT" | "DELETE";

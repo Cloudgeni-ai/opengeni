@@ -153,6 +153,7 @@ async function fixture() {
     turn: Turn,
     fresh: {
       instructions: string;
+      anthropicSystemSplit?: number;
       sessionInstructions?: string;
       skillVersions?: Record<string, string>;
       modelKey?: string;
@@ -163,6 +164,9 @@ async function fixture() {
       modelKey: fresh.modelKey ?? MODEL,
       fresh: {
         instructions: fresh.instructions,
+        ...(fresh.anthropicSystemSplit !== undefined
+          ? { anthropicSystemSplit: fresh.anthropicSystemSplit }
+          : {}),
         tools: JSON.stringify([{ type: "function", name: "a", description: fresh.instructions }]),
         sessionInstructions: fresh.sessionInstructions ?? "",
         historyProjectionRevision: 1,
@@ -225,6 +229,62 @@ test("an epoch keeps its first prompt until compaction; each model has its own",
   expect((await f.epoch(second, { instructions: "Prompt v2" }))?.instructions).toBe("Prompt v2");
   // Epochs of the earlier live history are gone, for every model.
   expect(await f.read(OTHER_MODEL)).toBeNull();
+  await f.settle(second);
+});
+
+const CLAUDE = JSON.stringify(["provider", "claude", "anthropic-messages"]);
+
+test("Claude keeps split and explicitly unsplit epochs across reads, tool growth and attempts", async () => {
+  const f = await fixture();
+  const first = await f.claim();
+  const prefix = "Shared 🧭";
+  const original = {
+    modelKey: CLAUDE,
+    instructions: `${prefix} tail`,
+    anthropicSystemSplit: prefix.length,
+  };
+  const oneBlock = { ...original, anthropicSystemSplit: 0 };
+  const started = await f.epoch(first, original);
+  expect(started?.anthropicSystemSplit).toBe(prefix.length);
+  const extended = await f.extend(first, {
+    modelKey: CLAUDE,
+    generation: started!.generation,
+    expectedTools: started!.tools,
+    tools: "[]",
+  });
+  expect(extended?.anthropicSystemSplit).toBe(prefix.length);
+  expect((await f.read(CLAUDE))?.anthropicSystemSplit).toBe(prefix.length);
+  await f.settle(first);
+  const second = await f.claim();
+  expect((await f.epoch(second, oneBlock))?.anthropicSystemSplit).toBe(prefix.length);
+  expect((await f.compact(second)).applied).toBe(true);
+  expect((await f.epoch(second, oneBlock))?.anthropicSystemSplit).toBe(0);
+  expect((await f.epoch(second, original))?.anthropicSystemSplit).toBe(0);
+  expect((await f.read(CLAUDE))?.anthropicSystemSplit).toBe(0);
+  await f.settle(second);
+});
+
+test("only a live attempt can adopt a legacy epoch's layout, and only an exact shared block matches", async () => {
+  const f = await fixture();
+  const first = await f.claim();
+  const legacy = { modelKey: CLAUDE, instructions: "Shared original tail" };
+  const fresh = { modelKey: CLAUDE, instructions: "Shared new tail", anthropicSystemSplit: 6 };
+  const old = await f.epoch(first, legacy);
+  if (!old) throw new Error("The first attempt did not create a legacy epoch");
+  expect(old.anthropicSystemSplit).toBeUndefined();
+  await f.settle(first);
+  const second = await f.claim();
+  expect(await f.epoch(first, fresh)).toEqual(old);
+  expect(await f.read(CLAUDE)).toEqual(old);
+  expect(await f.epoch(second, fresh)).toEqual({ ...old, anthropicSystemSplit: 6 });
+  expect((await f.epoch(second, legacy))?.anthropicSystemSplit).toBe(6);
+  expect((await f.read(CLAUDE))?.anthropicSystemSplit).toBe(6);
+  expect((await f.compact(second)).applied).toBe(true);
+  const earlier = await f.epoch(second, legacy);
+  if (!earlier) throw new Error("Compaction did not start a new legacy epoch");
+  const changed = { ...fresh, instructions: "Edited new tail" };
+  expect(await f.epoch(second, changed)).toEqual({ ...earlier, anthropicSystemSplit: 0 });
+  expect((await f.epoch(second, fresh))?.anthropicSystemSplit).toBe(0);
   await f.settle(second);
 });
 

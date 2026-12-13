@@ -10337,6 +10337,11 @@
       height: calc(var(--spacing) * 11);
     }
   }
+:where(.og-root).max-sm\:w-9,:where(.og-root) .max-sm\:w-9 {
+    @media (width < 40rem) {
+      width: calc(var(--spacing) * 9);
+    }
+  }
 :where(.og-root).max-sm\:w-auto,:where(.og-root) .max-sm\:w-auto {
     @media (width < 40rem) {
       width: auto;
@@ -12770,6 +12775,13 @@
         overflow: visible;
         clip-path: none;
         white-space: normal;
+      }
+    }
+  }
+:where(.og-root).max-sm\:pointer-coarse\:w-11,:where(.og-root) .max-sm\:pointer-coarse\:w-11 {
+    @media (width < 40rem) {
+      @media (pointer: coarse) {
+        width: calc(var(--spacing) * 11);
       }
     }
   }
