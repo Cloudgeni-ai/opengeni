@@ -89,6 +89,12 @@ export type PostgresJobsRuntimeOptions = {
    * set it to idlePollMs instead of waiting for the backoff to grow.
    */
   idlePollStartMs?: number;
+  /**
+   * How long a job this worker has no step for waits before it is offered
+   * again (default 60 s). It keeps its attempts, so a worker of a newer
+   * release takes it during a rolling deploy.
+   */
+  unknownStepRetryMs?: number;
   /** The process's LISTEN connection: a job hint for one of this process's queues wakes its lane. */
   notifications?: OrchestratorNotificationSource;
   /** Time in-flight steps get to finish on close before they are cancelled with WORKER_SHUTDOWN. */
@@ -190,6 +196,7 @@ export async function openPostgresJobsRuntime(
   const nowMs = options.nowMs ?? Date.now;
   const idlePollMs = options.idlePollMs ?? 2_000;
   const idlePollStartMs = Math.min(options.idlePollStartMs ?? 1_000, idlePollMs);
+  const unknownStepRetryMs = options.unknownStepRetryMs ?? 60_000;
   const inFlight = new Map<
     string,
     { promise: Promise<void>; cancel: (reason: OrchestratorCancelReason) => void }
@@ -279,18 +286,31 @@ export async function openPostgresJobsRuntime(
     let cancel: (reason: OrchestratorCancelReason) => void = () => undefined;
     const promise = (async () => {
       if (!definition) {
+        // All job types share the lane queues, so during a rolling deploy an
+        // older worker can fetch a step only newer workers have: put it back
+        // for them instead of failing the workflow.
         options.log.warn(
-          orchestratorLogMessage("Postgres orchestrator job has no step definition", {
-            workflowType: data.workflowType,
-            step: data.step,
-          }),
+          orchestratorLogMessage(
+            "Postgres orchestrator job has no step definition here; put back",
+            {
+              workflowType: data.workflowType,
+              workflowId: data.workflowId,
+              step: data.step,
+              retryInMs: unknownStepRetryMs,
+            },
+          ),
         );
-        await settle(
-          job,
-          lane,
-          data,
-          failed(`No step ${data.step} for workflow type ${data.workflowType}`),
-        );
+        try {
+          await jobs.postpone(job, lane, new Date(nowMs() + unknownStepRetryMs));
+        } catch (error) {
+          // Left active, the job expires and is offered again.
+          options.log.warn(
+            orchestratorLogMessage("Postgres orchestrator job could not be put back", {
+              workflowId: data.workflowId,
+              error: describeOrchestratorError(error),
+            }),
+          );
+        }
         return;
       }
       const effective =

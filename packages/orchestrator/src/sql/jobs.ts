@@ -359,6 +359,31 @@ export class OrchestratorJobs {
   }
 
   /**
+   * Put a fetched job back unchanged, with its attempts intact, to start at
+   * `startAfter`: a worker that has no step for it (an older release during a
+   * rolling deploy) leaves it for one that has. False when the job is no
+   * longer this fetch's active attempt.
+   */
+  async postpone(
+    job: { id: string; retryCount: number },
+    lane: OrchestratorJobLane,
+    startAfter: Date,
+  ): Promise<boolean> {
+    const rows = await rawRows<{ id: string }>(
+      this.db,
+      sql`update ${sql.identifier(this.schema)}.job
+        set state = 'created', start_after = ${startAfter.toISOString()}::timestamptz,
+          started_on = null, heartbeat_on = null
+        where name = ${ORCHESTRATOR_JOB_QUEUES[lane]} and id = ${job.id}::uuid
+          and state = 'active' and retry_count = ${job.retryCount}
+        returning id::text as id`,
+    );
+    if (rows.length === 0) return false;
+    this.started(lane, startAfter);
+    return true;
+  }
+
+  /**
    * Start a workflow's first step. Id reuse matches Temporal's: a workflow id
    * with a waiting or running job is "already started" for every policy;
    * REJECT_DUPLICATE also rejects an id whose first job is still retained

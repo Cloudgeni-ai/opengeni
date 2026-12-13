@@ -96,6 +96,9 @@ async function runtime(
     idlePollMs?: number;
     idlePollStartMs?: number;
     notifications?: OrchestratorNotificationSource;
+    definitions?: Parameters<typeof openPostgresJobsRuntime>[0]["definitions"];
+    unknownStepRetryMs?: number;
+    log?: typeof log;
   } = {},
 ) {
   const opened = await openPostgresJobsRuntime({
@@ -103,10 +106,11 @@ async function runtime(
     settings: { dbSchema: shared!.schema },
     db: client!.db,
     role: options.role ?? "control",
-    definitions: jobStepDefinition,
-    log,
+    definitions: options.definitions ?? jobStepDefinition,
+    log: options.log ?? log,
     idlePollMs: options.idlePollMs ?? 100,
     ...(options.idlePollStartMs ? { idlePollStartMs: options.idlePollStartMs } : {}),
+    ...(options.unknownStepRetryMs ? { unknownStepRetryMs: options.unknownStepRetryMs } : {}),
     shutdownGraceMs: 2_000,
     ...(options.onWorkflowDone ? { onWorkflowDone: options.onWorkflowDone } : {}),
     ...(options.notifications ? { notifications: options.notifications } : {}),
@@ -240,6 +244,44 @@ describe("job engine on PostgreSQL", () => {
       30_000,
     );
     expect(calls.map((call) => call.attempt)).toEqual([1, 2, 3]);
+  }, 60_000);
+
+  test("a worker without a job's step puts it back, attempts intact, for a worker that has it", async () => {
+    if (skip()) return;
+    const calls: Calls = [];
+    const warnings: string[] = [];
+    // An older release in a rolling deploy: it has no step for this workflow.
+    const older = await runtime(
+      {},
+      {
+        definitions: (data) =>
+          data.workflowType === "documentIndexWorkflow" ? undefined : jobStepDefinition(data),
+        unknownStepRetryMs: 300,
+        log: { info: () => undefined, warn: (message) => void warnings.push(message) },
+      },
+    );
+    const workflowId = unique("document-index");
+    await older.workflow.start("documentIndexWorkflow", {
+      workflowId,
+      args: [{ documentId: "d1" }],
+    });
+    await until(
+      async () => warnings.filter((message) => message.includes("no step definition")).length,
+      (count) => count >= 2,
+      15_000,
+    );
+    expect((await older.workflow.getHandle(workflowId).describe()).status.name).toBe("RUNNING");
+    await older.close();
+    const newer = await runtime({
+      indexDocument: recorder(calls, "indexDocument", () => ({ indexed: true })),
+    });
+    const status = await until(
+      async () => (await newer.workflow.getHandle(workflowId).describe()).status.name,
+      (name) => name !== "RUNNING",
+      15_000,
+    );
+    expect(status).toBe("COMPLETED");
+    expect(calls).toEqual([{ name: "indexDocument", args: [{ documentId: "d1" }], attempt: 1 }]);
   }, 60_000);
 
   test("a step whose attempts are exhausted fails the workflow; a non-retryable failure is final at once", async () => {
