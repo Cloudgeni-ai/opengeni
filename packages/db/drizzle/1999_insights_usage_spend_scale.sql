@@ -81,7 +81,9 @@
 -- lowered. A move leaves it on the rows its amounts leave (as 1977 and a
 -- delete do) and adds it to the rows they reach, so after a move or a
 -- delete it can be later than the per-chat read's, never later than the
--- latest call recorded in the window. A fold and a backfill give every
+-- latest call recorded in the window, and only through the window's whole
+-- days and months: an edge day read whole gives no later time than the
+-- window's part of it. A fold and a backfill give every
 -- call's recording time to its chat's recorded set, a chat whose move is
 -- still queued included (as 1977 does), so a move undone before it runs
 -- loses no time.
@@ -432,11 +434,12 @@ BEGIN
               CASE WHEN x.kind='item' AND axis_n=5 THEN x.value_text END AS value_text,
               CASE WHEN x.kind='private' THEN coalesce(x.owner_subject,x.owner_membership::text) END AS person_key,
               CASE WHEN x.kind='private' THEN x.owner_subject END AS name_subject,
-              x.recorded_at,@MCOLS(x)@,x.charged_micros,x.debits,x.cut_at
+              x.recorded_at,@MCOLS(x)@,x.charged_micros,x.debits,x.cut_at,x.edge_at
             FROM(SELECT r.start AS day,CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END AS kind,r.payer,r.provider,r.model,
                 r.value_id,r.value_text,k.leaf_owner_subject AS owner_subject,k.leaf_owner_membership AS owner_membership,
                 CASE WHEN v.sign>0 THEN r.recorded_at END AS recorded_at,@MSIGNAS(r)@,v.sign*r.charged_micros AS charged_micros,
-                v.sign*r.debits AS debits,CASE WHEN v.sign<0 THEN r.recorded_at END AS cut_at
+                v.sign*r.debits AS debits,CASE WHEN v.sign<0 THEN r.recorded_at END AS cut_at,
+                CASE WHEN v.sign>0 AND @EDGEDAY(r.start)@ THEN r.recorded_at END AS edge_at
               FROM(SELECT r.* FROM opengeni_private.insights_usage_axis_rollups r
                 WHERE r.account_id=a AND r.workspace_id=w AND r.axis=axis_n AND NOT r.monthly
                   AND r.start>=CASE WHEN org THEN first_day ELSE least(first_day,mx_lo) END
@@ -449,7 +452,7 @@ BEGIN
               UNION ALL
               SELECT r.start,CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END,r.payer,r.provider,r.model,
                 r.value_id,r.value_text,k.leaf_owner_subject,k.leaf_owner_membership,r.recorded_at,@MCOLS(r)@,r.charged_micros,r.debits,
-                NULL::timestamptz
+                NULL::timestamptz,CASE WHEN @EDGEMONTH(r.start)@ THEN r.recorded_at END
               FROM opengeni_private.insights_usage_axis_rollups r JOIN cls k ON k.id=r.class_id
               WHERE NOT org AND r.account_id=a AND r.workspace_id=w AND r.axis=axis_n AND r.monthly
                 AND r.start>=mx_lo AND r.start<mx_hi
@@ -458,15 +461,17 @@ BEGIN
                 CASE axis_n WHEN 2 THEN e.scheduled_task_id WHEN 3 THEN e.root_channel_id WHEN 4 THEN e.root_agent_id
                   WHEN 5 THEN e.leaf_owner_membership END,
                 e.leaf_owner_subject,e.leaf_owner_subject,e.leaf_owner_membership,e.recorded_at,@MCOLS(e)@,e.charged_micros,e.debits,
-                e.cut_at
+                e.cut_at,CASE WHEN @EDGEDAY(e.day)@ THEN e.recorded_at END
               FROM ex e) x$sql$,
     -- The window's sums per kind, payer and the value of axis axis_n (items)
-    -- or the person (private chats); per day for an organization.
+    -- or the person (private chats); per day for an organization. edge_at:
+    -- the latest recording of the rows read that hold an edge day read
+    -- whole (THRU).
     'WCELLS', $sql$wcells AS MATERIALIZED(
           SELECT CASE WHEN org THEN y.day END AS day,y.kind,y.payer,y.provider,y.model,y.value_id,y.value_text,y.person_key,
             y.name_subject,ROW(y.kind,y.provider,y.model,y.value_id,y.value_text,y.person_key)::text AS vkey,
             max(y.recorded_at) AS recorded_at,@MSUMAS(y)@,sum(y.charged_micros)::bigint AS charged_micros,sum(y.debits)::bigint AS debits,
-            max(y.cut_at) AS cut_at
+            max(y.cut_at) AS cut_at,max(y.edge_at) AS edge_at
           FROM(@AXSRC(window)@) y
           GROUP BY 1,y.kind,y.payer,y.provider,y.model,y.value_id,y.value_text,y.person_key,y.name_subject
           HAVING sum(y.calls)<>0 OR sum(y.debits)<>0)$sql$,
@@ -602,6 +607,10 @@ BEGIN
                 AND r.start<g.t OFFSET 0) r
             JOIN cls k ON k.id=r.class_id WHERE k.kind='item'
             UNION ALL SELECT e.recorded_at FROM ex e WHERE e.kind='item') x)$sql$,
+    -- Whether day $P is an edge day read whole, and whether the month
+    -- starting at $P holds one.
+    'EDGEDAY', $sql$(first_day<in_lo AND $P>=first_day AND $P<in_lo OR in_hi<last_day AND $P>=in_hi AND $P<last_day)$sql$,
+    'EDGEMONTH', $sql$(first_day<in_lo AND $P=@MONTH(first_day)@ OR in_hi<last_day AND $P=@MONTH(in_hi)@)$sql$,
     -- The latest recording time of the visible items in the window's parts
     -- of the edge days read whole, among the chats whose latest time there
     -- is at least $P (all when null): their whole hours from the hourly
@@ -614,11 +623,11 @@ BEGIN
               SELECT r.session_id,r.recorded_at FROM opengeni_private.insights_usage_hourly_rollups r
               WHERE r.account_id=a AND r.workspace_id=w AND(first_day<in_lo AND r.hour>=@HOURUP(lo)@ AND r.hour<in_lo
                 OR in_hi<last_day AND r.hour>=in_hi AND r.hour<@HOUR(hi)@)
-              UNION ALL SELECT x.session_id,x.recorded_at
-              FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,lo,@HOURUP(lo)@) x WHERE first_day<in_lo
-              UNION ALL SELECT x.session_id,x.recorded_at
-              FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,greatest(@HOUR(hi)@,in_hi),hi) x
-              WHERE in_hi<last_day) x
+              UNION ALL SELECT f.session_id,f.recorded_at FROM @SCHEMA@.model_call_facts f
+              WHERE first_day<in_lo AND f.account_id=a AND f.workspace_id=w AND f.occurred_at>=lo AND f.occurred_at<@HOURUP(lo)@
+              UNION ALL SELECT f.session_id,f.recorded_at FROM @SCHEMA@.model_call_facts f
+              WHERE in_hi<last_day AND f.account_id=a AND f.workspace_id=w AND f.occurred_at>=greatest(@HOUR(hi)@,in_hi)
+                AND f.occurred_at<hi) x
             GROUP BY x.session_id HAVING $P IS NULL OR max(x.recorded_at)>=$P)
           SELECT max(s.at) FROM s JOIN(SELECT t.*,@SEEN(t)@ FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,
               ARRAY(SELECT s.session_id FROM s WHERE s.session_id IS NOT NULL)) t) t ON t.session_id=s.session_id
@@ -638,18 +647,21 @@ BEGIN
             UNION ALL SELECT e.recorded_at FROM ex e WHERE e.kind='item' AND NOT(e.day>=first_day AND e.day<in_lo)
               AND NOT(e.day>=in_hi AND e.day<last_day)
             UNION ALL SELECT @THRUIN(NULL)@) x)$sql$,
-    -- The window's latest recording time ($P: a row of top and cut). The
-    -- top of the rows read is never earlier than the window's. With no
-    -- edge day read whole it is the window's when the rows subtracted
-    -- (cut) hold an earlier time (a month row takes its remaining days'
-    -- latest time when a day row goes). An edge day read whole can keep
-    -- the recording time of a call deleted from its part outside the
-    -- window, which then holds no row to cut with; the window's parts of
-    -- those days (THRUIN) are then the window's time when they reach the
-    -- top (a window ending now, usually). Only otherwise is it read from
-    -- the window's rows (THRUEXACT). Each subquery is evaluated only when
-    -- the one before does not decide.
-    'THRU', $sql$thru AS(SELECT CASE WHEN first_day=in_lo AND last_day=in_hi AND(o.cut IS NULL OR o.cut<o.top) THEN o.top
+    -- The window's latest recording time ($P: a row of top, edge and cut).
+    -- The top of the rows read is never earlier than the window's. It is
+    -- the window's when the rows subtracted (cut) hold an earlier time (a
+    -- month row takes its remaining days' latest time when a day row goes)
+    -- and the rows holding an edge day read whole (edge) do too: an edge
+    -- day read whole can keep the recording time of a call deleted from
+    -- its part outside the window, which then holds no row to cut with,
+    -- but those rows' time is never earlier than the window's part of
+    -- them. Otherwise the window's parts of the edge days (THRUIN) are the
+    -- window's time when they reach the top (a window ending now,
+    -- usually), and only otherwise is it read from the window's rows
+    -- (THRUEXACT). Each subquery is evaluated only when the one before
+    -- does not decide.
+    'THRU', $sql$thru AS(SELECT CASE WHEN(first_day=in_lo AND last_day=in_hi OR o.edge IS NULL OR o.edge<o.top)
+              AND(o.cut IS NULL OR o.cut<o.top) THEN o.top
             ELSE(SELECT CASE WHEN i.at>=o.top THEN i.at ELSE @THRUEXACT()@ END FROM(SELECT @THRUIN(o.top)@ AS at OFFSET 0) i) END
             AS recorded_at
           FROM $P o)$sql$);
@@ -2008,6 +2020,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
         RETURN QUERY WITH cls AS MATERIALIZED(@DIMS(d.class_id=d.id)@), @EX()@, @WCELLS()@, @NAMED(wcells)@, @KEYED(wcells)@,
           @FACETS()@,
           thru_in AS(SELECT(SELECT max(c.recorded_at) FROM wcells c WHERE c.kind='item') AS top,
+            (SELECT max(c.edge_at) FROM wcells c WHERE c.kind='item') AS edge,
             greatest((SELECT max(c.cut_at) FROM wcells c),(SELECT max(e.cut_at) FROM ex e)) AS cut),
           @THRU(thru_in)@,
           top AS MATERIALIZED(
@@ -2095,6 +2108,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
         RETURN QUERY WITH cls AS MATERIALIZED(@DIMS(true)@), @EX()@, @WCELLS()@, @NAMED(wcells)@, @KEYED(wcells)@,
           @FACETS()@,
           thru_in AS(SELECT(SELECT max(c.recorded_at) FROM wcells c WHERE c.kind='item') AS top,
+            (SELECT max(c.edge_at) FROM wcells c WHERE c.kind='item') AS edge,
             greatest((SELECT max(c.cut_at) FROM wcells c),(SELECT max(e.cut_at) FROM ex e)) AS cut),
           @THRU(thru_in)@,
           -- The classes (and pricing) a viewer sees as items.
@@ -2273,6 +2287,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
             FROM combined c WHERE c.kind='item' AND(c.calls<>0 OR c.debits<>0)),
           -- The items read here are all of them unless filtered by root chat.
           thru_in AS(SELECT CASE WHEN roots IS NULL THEN(SELECT max(i.recorded_at) FROM items i) ELSE @THRUTOP()@ END AS top,
+            CASE WHEN roots IS NULL THEN(SELECT max(i.recorded_at) FROM items i WHERE @EDGEDAY(i.day)@)
+              ELSE 'infinity'::timestamptz END AS edge,
             (SELECT max(e.cut_at) FROM ex e) AS cut),
           @THRU(thru_in)@,
           hidden AS MATERIALIZED(
