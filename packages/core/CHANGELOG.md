@@ -1,5 +1,43 @@
 # @opengeni/core
 
+## 6.54.0
+
+### Patch Changes
+
+- e93f90b: Saving an automation refuses an event trigger that could never fire, instead of storing it and never running. A condition is refused when none of the trigger's event types carry its field, or when its value can never equal what that field holds: the text "true" for a field that is true or false, equals on a list (use contains) or on an object of more fields, contains on a field that isn't text or a list, and true or false for one of every event's text fields (`subject`, `summary` and the like). A "This workspace" trigger is also refused for an event type the workspace never sends. The error names the trigger and condition and what to pass instead, such as `Trigger 1, condition 2: data.recordedByYou is true or false, so "true" never matches it. Pass true or false without quotes.`
+
+  Only what a source declares is checked. "This workspace" declares every field its events carry and their kinds; GitHub, Slack and Gmail declare the kinds of the fields their catalogs name and leave other fields and types open; webhook and MCP sources are not checked beyond every event's own fields. `RecordingEventData` now names every key a recording event carries (`purpose`, `startedAt`, `trackCount`, `interrupted`, a null `versionId`, and the `deleting` state of `recording.deleted`), and the database writes recording events through it.
+
+- 6f41c83: One MCP server may now use the catalog's whole byte allowance. Its tools/list was trimmed at 4 MiB even when the 16 MiB budget shared by every server in the turn had room. So a large server lost the tail of its tools, by name, on every turn, and connector-permissions discovery refused its catalog outright. The per-server byte ceiling now equals the shared budget, as the per-server count ceiling already did. The shared budget still bounds all servers together, and each definition is still limited to 512 KiB. When the shared budget does trim a server, the model is now told that the connected integrations together list more tools than one turn can hold, instead of being told that this integration does.
+- 53a8436: Report tool catalog limits to operators when tools are omitted or discovery is refused. The Helm warning catches a single observed loss, including the first one after startup. Tool selection, permissions and model requests are unchanged.
+- Updated dependencies [50d660f]
+- Updated dependencies [7dbe138]
+- Updated dependencies [f433c7e]
+- Updated dependencies [cc0e031]
+- Updated dependencies [e93f90b]
+- Updated dependencies [c02efe0]
+- Updated dependencies [793550d]
+- Updated dependencies [6f41c83]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+- Updated dependencies [53a8436]
+- Updated dependencies [6a5dc12]
+  - @opengeni/runtime@6.54.0
+  - @opengeni/config@6.54.0
+  - @opengeni/contracts@6.54.0
+  - @opengeni/db@6.54.0
+  - @opengeni/storage@6.54.0
+  - @opengeni/observability@6.54.0
+  - @opengeni/tool-gateway@6.54.0
+  - @opengeni/documents@6.54.0
+  - @opengeni/github@6.54.0
+  - @opengeni/capabilities@6.54.0
+  - @opengeni/codex@6.54.0
+  - @opengeni/events@6.54.0
+  - @opengeni/vaults@6.54.0
+  - @opengeni/network@6.54.0
+  - @opengeni/xai-subscription@6.54.0
+
 ## 6.53.1
 
 ### Patch Changes

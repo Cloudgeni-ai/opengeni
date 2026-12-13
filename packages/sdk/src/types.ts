@@ -2593,6 +2593,15 @@ export type SessionListTotals = {
   groups: Array<{
     channelId: string | null;
     total: number;
+    /**
+     * Active, unpinned top-level chats in the group: what its page
+     * (`channelId`) lists of active chats with the same filters, except that
+     * each automation run counts on its own and Site conversations count one
+     * by one when `siteConversations` lists them. Archived chats never count,
+     * whatever the page lists. `total` also counts sub-agent chats. Absent
+     * from older servers.
+     */
+    chats?: number;
     attention: number;
     attentionSince: string | null;
     failed: number;

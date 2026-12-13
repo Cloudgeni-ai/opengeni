@@ -1,5 +1,20 @@
 # @opengeni/config
 
+## 6.54.0
+
+### Minor Changes
+
+- cc0e031: Built-in GPT-6, GPT-6.2 and GPT-6.3 Astra on the direct OpenAI API now default to 272,000 context tokens, with 258,400 effective input and automatic compaction at 244,800. This reduces exposure to long-context pricing, at the cost of earlier summarization. Lower limits are respected. Other routes and model families are unchanged.
+
+### Patch Changes
+
+- Updated dependencies [e93f90b]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+  - @opengeni/contracts@6.54.0
+  - @opengeni/codex@6.54.0
+  - @opengeni/xai-subscription@6.54.0
+
 ## 6.53.1
 
 ### Patch Changes

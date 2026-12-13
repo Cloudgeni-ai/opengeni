@@ -63,6 +63,7 @@ import { LiveTranscript, liveStatus, type LiveTranscriptLine } from "./live-tran
 import { DETECT_LANGUAGE, meetingLanguageOptions } from "./meeting-languages";
 import { MeetingsOverlayScope } from "./overlay-scope";
 import {
+  MeetingImageStrip,
   useMeetingImageAdder,
   useMeetingImagePaste,
   useMeetingImagePicker,
@@ -991,21 +992,79 @@ function RecordingImageButton({
   recorder: MeetingRecorder;
   recordings: RecordingsClientOverride["recordings"];
 }) {
-  // Pictures need the server: a host without a client shows none.
+  const target = useRecordingImageTarget(recorder, recordings);
+  if (!target) return null;
+  return (
+    <RecordingImageButtonContent
+      recorder={recorder}
+      recordingId={target.recordingId}
+      workspaceId={target.workspaceId}
+      recordings={recordings}
+    />
+  );
+}
+
+/**
+ * Where pictures of the meeting this device records go: its recording once
+ * it exists on the server, in the meeting's own workspace (which may not be
+ * the one shown). Null before then, and in a host without a client.
+ */
+function useRecordingImageTarget(
+  recorder: MeetingRecorder,
+  recordings: RecordingsClientOverride["recordings"],
+): { recordingId: string; workspaceId: string } | null {
   const session = useContext(OpenGeniContext);
-  // The meeting's own workspace, which may not be the one shown.
   const workspaceId = useMeetingRecorderWorkspaceId() ?? session?.workspaceId ?? null;
   if (!recordings && !session?.client) return null;
   if (!workspaceId) return null;
   if (!recorder.recordingId || !recorder.upload?.created) return null;
+  return { recordingId: recorder.recordingId, workspaceId };
+}
+
+/** How often the live panel checks for images added elsewhere, such as a phone; as the meeting's page does. */
+const LIVE_IMAGES_POLL_MS = 15_000;
+
+/**
+ * The images of the meeting being recorded, under its controls, so a
+ * screenshot taken with the shortcut in another app, or a photo from a
+ * phone, is still there to see when the person comes back.
+ */
+function RecordingImageStrip({
+  recorder,
+  recordings,
+}: {
+  recorder: MeetingRecorder;
+  recordings: RecordingsClientOverride["recordings"];
+}) {
+  const target = useRecordingImageTarget(recorder, recordings);
+  if (!target) return null;
   return (
-    <RecordingImageButtonContent
-      recorder={recorder}
-      recordingId={recorder.recordingId}
-      workspaceId={workspaceId}
+    <RecordingImageStripContent
+      recordingId={target.recordingId}
+      workspaceId={target.workspaceId}
       recordings={recordings}
     />
   );
+}
+
+function RecordingImageStripContent({
+  recordingId,
+  workspaceId,
+  recordings,
+}: {
+  recordingId: string;
+  workspaceId: string;
+  recordings: RecordingsClientOverride["recordings"];
+}) {
+  // Images added on this page (Add image, paste, the desktop shortcut) show
+  // at once; ones from another device within a poll.
+  const images = useRecordingImages(recordingId, {
+    workspaceId,
+    pollIntervalMs: LIVE_IMAGES_POLL_MS,
+    ...(recordings ? { recordings } : {}),
+  });
+  if (!images.supported) return null;
+  return <MeetingImageStrip images={images.images} className="mt-4" />;
 }
 
 function RecordingImageButtonContent({
@@ -1020,7 +1079,7 @@ function RecordingImageButtonContent({
   recordings: RecordingsClientOverride["recordings"];
 }) {
   const msg = useOpenGeniText();
-  // Adds only: the list of the meeting's pictures is on its own page.
+  // Adds only: the strip below the controls lists the meeting's pictures.
   const images = useRecordingImages(recordingId, {
     enabled: false,
     workspaceId,
@@ -1217,6 +1276,7 @@ function RecorderPanelContent({
             <RecordingControls recorder={recorder} onStopped={onStopped} />
           </div>
         </div>
+        <RecordingImageStrip recorder={recorder} recordings={recordings} />
         <RecorderStatusLine recorder={recorder} online={online} stalled={stalled} />
         <ScreenshotShortcutLine className="mt-2 text-xs leading-4.5 text-fg-muted" />
         <RecorderLiveTranscript recorder={recorder} viewerName={viewerName} />

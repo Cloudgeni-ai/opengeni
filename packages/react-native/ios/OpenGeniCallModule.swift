@@ -1,12 +1,29 @@
 import ExpoModulesCore
+import UIKit
 
 public class OpenGeniCallModule: Module {
   private let center = OpenGeniCallCenter.shared
+
+  // A VoIP push can start the app with the keychain locked. Unlock need not
+  // foreground it, and may have happened already by the time JS asks.
+  @MainActor
+  private static func waitForProtectedData() async {
+    let unlocked = NotificationCenter.default.notifications(
+      named: UIApplication.protectedDataDidBecomeAvailableNotification)
+    if UIApplication.shared.isProtectedDataAvailable { return }
+    for await _ in unlocked {
+      if UIApplication.shared.isProtectedDataAvailable { return }
+    }
+  }
 
   public func definition() -> ModuleDefinition {
     Name("OpenGeniCall")
 
     Events("onCallEvent")
+
+    AsyncFunction("waitForProtectedData") { () async in
+      await OpenGeniCallModule.waitForProtectedData()
+    }
 
     OnStartObserving {
       self.center.emit = { [weak self] event in self?.sendEvent("onCallEvent", event) }

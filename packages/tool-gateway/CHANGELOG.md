@@ -1,5 +1,17 @@
 # @opengeni/tool-gateway
 
+## 6.54.0
+
+### Patch Changes
+
+- 53a8436: Report tool catalog limits to operators when tools are omitted or discovery is refused. The Helm warning catches a single observed loss, including the first one after startup. Tool selection, permissions and model requests are unchanged.
+- Updated dependencies [e93f90b]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+- Updated dependencies [53a8436]
+  - @opengeni/contracts@6.54.0
+  - @opengeni/observability@6.54.0
+
 ## 6.53.1
 
 ### Patch Changes

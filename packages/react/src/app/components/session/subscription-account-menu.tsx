@@ -161,33 +161,42 @@ export function SubscriptionAccountMenu({
   return (
     <DropdownMenu {...(onOpenChange ? { onOpenChange } : {})}>
       <DropdownMenuTrigger asChild>
+        {/* The button is the 44px touch box; the bordered pill inside it is
+            what shows, so a touch screen sees the same 24px pill. The box is
+            square on touch: a round one would drop its corners from a tap. */}
         <button
           type="button"
           aria-label={ariaLabel}
           title={ariaLabel}
+          data-subscription-account-trigger=""
           className={cn(
-            "group/account relative inline-flex h-6 shrink-0 cursor-pointer items-center justify-center gap-0.5 rounded-full pointer-coarse:min-w-11 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-3 pointer-coarse:after:inset-x-0 border border-border/70 bg-surface-2/50 px-1.5 text-fg-muted outline-hidden transition-[background-color,border-color,color] hover:border-border hover:bg-surface-2 hover:text-fg focus-visible:ring-1 focus-visible:ring-ring/40 data-[state=open]:border-border data-[state=open]:bg-surface-2 data-[state=open]:text-fg",
+            "group/account inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full outline-hidden pointer-coarse:min-h-11 pointer-coarse:rounded-none",
             choosing && "opacity-60",
           )}
         >
-          {triggerMark}
-          {choosing ? (
-            <Loader2Icon className="size-2.5 animate-spin text-current" aria-hidden />
-          ) : (
-            <ChevronDownIcon
-              className="size-2.5 shrink-0 opacity-70 transition-opacity group-hover/account:opacity-100"
-              aria-hidden
-            />
-          )}
-          {tone !== "ok" ? (
-            <span
-              className={cn(
-                "absolute -top-0.5 -right-0.5 size-1.5 rounded-full ring-1 ring-surface",
-                tone === "bad" ? "bg-destructive" : "bg-status-waiting",
-              )}
-              aria-hidden
-            />
-          ) : null}
+          <span
+            data-subscription-account-face=""
+            className="relative inline-flex h-6 shrink-0 items-center justify-center gap-0.5 rounded-full border border-border/70 bg-surface-2/50 px-1.5 text-fg-muted transition-[background-color,border-color,color] group-hover/account:border-border group-hover/account:bg-surface-2 group-hover/account:text-fg group-focus-visible/account:ring-1 group-focus-visible/account:ring-ring/40 group-data-[state=open]/account:border-border group-data-[state=open]/account:bg-surface-2 group-data-[state=open]/account:text-fg pointer-coarse:min-w-11"
+          >
+            {triggerMark}
+            {choosing ? (
+              <Loader2Icon className="size-2.5 animate-spin text-current" aria-hidden />
+            ) : (
+              <ChevronDownIcon
+                className="size-2.5 shrink-0 opacity-70 transition-opacity group-hover/account:opacity-100"
+                aria-hidden
+              />
+            )}
+            {tone !== "ok" ? (
+              <span
+                className={cn(
+                  "absolute -top-0.5 -right-0.5 size-1.5 rounded-full ring-1 ring-surface",
+                  tone === "bad" ? "bg-destructive" : "bg-status-waiting",
+                )}
+                aria-hidden
+              />
+            ) : null}
+          </span>
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent

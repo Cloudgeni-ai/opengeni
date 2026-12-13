@@ -102,6 +102,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       // workspace is known before the sign-in is read, and a call requested
       // from outside (a voice command that opened the app) waits until then.
       workspaceId={status === "ready" ? workspaceId : null}
+      incomingSubjectId={
+        status === "loading" ? undefined : status === "ready" ? account?.subjectId : null
+      }
       codexConnected={codexConnected}
       callAdapter={callAdapter}
       webrtc={webrtc}

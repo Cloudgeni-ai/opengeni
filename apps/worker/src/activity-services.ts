@@ -122,6 +122,8 @@ export function createSharedActivityServices(
         startVideoGenerationWorkflow: dependencies.startVideoGenerationWorkflow ?? null,
         startRecordingWorkflow: dependencies.startRecordingWorkflow ?? null,
         startRigProviderImageRefresh: dependencies.startRigProviderImageRefresh ?? null,
+        startBackgroundCommandCredentialRenewal:
+          dependencies.startBackgroundCommandCredentialRenewal ?? null,
         startSessionTitleWorkflow: environmentsEncryptionKeyBytes(settings)
           ? (dependencies.startSessionTitleWorkflow ?? null)
           : null,

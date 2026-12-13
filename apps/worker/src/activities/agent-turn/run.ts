@@ -314,6 +314,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       startVideoGenerationWorkflow,
       startSessionTitleWorkflow,
       startRigProviderImageRefresh,
+      startBackgroundCommandCredentialRenewal,
     } = resolvedServices;
     const activityContext = currentActivityContext();
     const cancellationSignal = activityContext?.cancellationSignal;
@@ -2567,6 +2568,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         wakeSessionWorkflow,
         signalSessionAttemptQuiesced,
         signalCodexCapacityWorkflow,
+        startBackgroundCommandCredentialRenewal,
         cancellationSignal,
         sandboxResumeController,
         activityContext,

@@ -547,7 +547,7 @@ export function SessionHeader({
           ) : null}
           {sessionSiteOrigin(session) && !inMenu("site") ? (
             <span ref={part("site")} className="flex shrink-0 items-center">
-              <SiteOriginLink session={session} />
+              <SiteOriginLink session={session} touchTarget />
             </span>
           ) : null}
           {agent && !inMenu("agent") ? (

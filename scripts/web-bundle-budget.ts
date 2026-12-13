@@ -85,6 +85,10 @@ export type PageGraph = Readonly<{
  * (#8834): the visibility mark, the agent read and the composer's model mark
  * add one small shared chunk and about 6 KB raw (2.2 KB gzip) on main's
  * 5.29 MB and 5.58 MB raw then.
+ * The first load and sign-in page were measured again on 13 Dec 2026 (main
+ * plus #8895), when the chat header's controls became 44 px touch boxes on
+ * phones: their touch-only rules add about 2.4 KB of CSS to every page, on
+ * main's 2.35 MB and 2.37 MB raw then.
  * The first load and sign-in page were measured again on 13 Dec 2026, when
  * update approvals learned to show what changes (#8909): the changes view's
  * strings in the shared message catalog, and the new shared diff modules

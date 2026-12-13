@@ -39406,6 +39406,8 @@ async function sessionListTotalsInScope(
         }
     ), grouped as (
       select channel_id as "channelId", count(*)::int as total,
+        -- Top-level chats alone: the rows a project's own page lists.
+        count(*) filter (where parent_session_id is null)::int as chats,
         count(*) filter (where needs_person)::int as attention,
         min(attention_since) filter (where needs_person) as "attentionSince",
         count(*) filter (where status = 'failed' and unread and not failure_handled)::int as failed,
@@ -75279,6 +75281,47 @@ export async function readLease(
     `);
     return rows[0] ? mapLeaseRow(rows[0]) : null;
   });
+}
+
+/**
+ * Run a short box write from outside a turn (background command credentials)
+ * while holding the lease row shared. An archive capture claim, a rotation
+ * request and a box replacement all update this row, so none can start until
+ * `write` returns, and `write` decides on a lease that cannot change under
+ * it. It advances no workspace generation. "locked" when the row stays
+ * locked longer than `lockTimeoutMs`; the caller tries again later.
+ */
+export async function withSandboxLeaseWriteFence<T>(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sandboxGroupId: string;
+    lockTimeoutMs?: number;
+    /** PostgreSQL ends the transaction if the caller stops for this long. */
+    idleTimeoutMs?: number;
+  },
+  write: (lease: LeaseSnapshot | null) => Promise<T>,
+): Promise<{ status: "held"; value: T } | { status: "locked" }> {
+  const lockTimeoutMs = Math.max(1, Math.trunc(input.lockTimeoutMs ?? 5_000));
+  const idleTimeoutMs = Math.max(1, Math.trunc(input.idleTimeoutMs ?? 120_000));
+  try {
+    return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+      await scopedDb.execute(
+        sql`select set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, true),
+          set_config('idle_in_transaction_session_timeout', ${`${idleTimeoutMs}ms`}, true)`,
+      );
+      const rows = await scopedDb.execute<LeaseRow>(sql`
+        select * from sandbox_leases
+        where workspace_id = ${input.workspaceId} and sandbox_group_id = ${input.sandboxGroupId}
+        limit 1
+        for share
+      `);
+      return { status: "held" as const, value: await write(rows[0] ? mapLeaseRow(rows[0]) : null) };
+    });
+  } catch (error) {
+    if (nestedPostgresSqlState(error) === "55P03") return { status: "locked" };
+    throw error;
+  }
 }
 
 /** The session's sandbox group's latest save when it deliberately left

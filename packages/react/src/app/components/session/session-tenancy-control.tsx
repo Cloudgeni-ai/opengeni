@@ -790,7 +790,7 @@ export function SessionTenancyControl({
                 }
                 aria-busy={busy}
                 title={busy ? "Updating" : stateLabel}
-                className="flex min-w-0 rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-w-0 rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:rounded-none"
               >
                 {stateChip}
               </button>
@@ -842,6 +842,7 @@ export function SessionTenancyControl({
                 role="img"
                 tabIndex={0}
                 aria-label={`Who can see it: ${stateLabel}. ${stateDescription}`}
+                className="flex"
               >
                 {stateChip}
               </span>

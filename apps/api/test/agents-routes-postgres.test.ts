@@ -484,6 +484,80 @@ describe("agents through the API (real PostgreSQL)", () => {
     expect(await shared.admin`select id from agents where id = ${id}`).toHaveLength(0);
   }, 180_000);
 
+  test("an agent's cloud identities: chosen per cloud from the workspace's, listed by name", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agents clouds");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice", PERSON);
+    const agents = `/v1/workspaces/${workspace.workspaceId}/agents`;
+    const [readOnly] = await shared.admin<{ id: string }[]>`
+      insert into workspace_cloud_identities (account_id, workspace_id, cloud, settings, is_default)
+      values (${workspace.accountId}, ${workspace.workspaceId}, 'azure', '{}'::jsonb, true)
+      returning id`;
+    await shared.admin`drop index if exists workspace_cloud_identities_workspace_cloud_uq`;
+    const [admin] = await shared.admin<{ id: string }[]>`
+      insert into workspace_cloud_identities
+        (account_id, workspace_id, cloud, name, settings, is_default)
+      values (${workspace.accountId}, ${workspace.workspaceId}, 'azure', 'Azure admin',
+        '{}'::jsonb, false)
+      returning id`;
+
+    const listed = await call(alice, "GET", `${agents}/cloud-identities`);
+    expect(listed.status).toBe(200);
+    expect(listed.json.identities).toEqual([
+      { id: readOnly!.id, cloud: "azure", name: "Azure", default: true, enabled: true },
+      { id: admin!.id, cloud: "azure", name: "Azure admin", default: false, enabled: true },
+    ]);
+
+    // None chosen: its chats use the workspace defaults, as before.
+    const plain = (await call(alice, "POST", agents, { name: "Operator" })).json.agent;
+    expect(plain.cloudIdentities).toEqual({});
+    const chosen = await call(alice, "PATCH", `${agents}/${plain.id}`, {
+      expectedVersion: 1,
+      cloudIdentities: { azure: admin!.id },
+    });
+    expect(chosen.status).toBe(200);
+    expect(chosen.json.agent.cloudIdentities).toEqual({ azure: admin!.id });
+
+    // Only an identity of that cloud in this workspace.
+    const unknown = await call(alice, "PATCH", `${agents}/${plain.id}`, {
+      expectedVersion: 2,
+      cloudIdentities: { azure: crypto.randomUUID() },
+    });
+    expect(unknown.status).toBe(400);
+    expect(
+      (
+        await call(alice, "PATCH", `${agents}/${plain.id}`, {
+          expectedVersion: 2,
+          cloudIdentities: { gcp: admin!.id },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await call(alice, "POST", agents, {
+          name: "Elsewhere",
+          cloudIdentities: { oracle: admin!.id },
+        })
+      ).status,
+    ).toBe(400);
+
+    // A removed identity's choice stays, so other changes still save; its
+    // chats use the default meanwhile.
+    await shared.admin`delete from workspace_cloud_identities where id = ${admin!.id}::uuid`;
+    const renamed = await call(alice, "PATCH", `${agents}/${plain.id}`, {
+      expectedVersion: 2,
+      name: "Operator 2",
+    });
+    expect(renamed.status).toBe(200);
+    expect(renamed.json.agent.cloudIdentities).toEqual({ azure: admin!.id });
+    const cleared = await call(alice, "PATCH", `${agents}/${plain.id}`, {
+      expectedVersion: 3,
+      cloudIdentities: {},
+    });
+    expect(cleared.json.agent.cloudIdentities).toEqual({});
+  });
+
   test("an agent's own model: saved, validated, and used by a chat that names none", async () => {
     if (!shared) return;
     const workspace = await freshWorkspace("agents model");
