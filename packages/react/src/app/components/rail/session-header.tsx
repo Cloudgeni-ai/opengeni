@@ -654,7 +654,13 @@ export function SessionHeader({
           </p>
         ) : null}
       </div>
-      <div ref={overflow.clusterRef} className="flex shrink-0 items-center gap-0.5 lg:gap-2">
+      {/* Above the title column: when even the title's minimum and the
+          pinned controls can't fit (a phone at 200% zoom), the title row runs
+          under this cluster, and "…" (with the way back) stays tappable. */}
+      <div
+        ref={overflow.clusterRef}
+        className="relative z-10 flex shrink-0 items-center gap-0.5 lg:gap-2"
+      >
         {/* Provider + model · effort · speed stay one cluster on the action side.
             The calm header shows it only for a subscription chat, at every
             width (just the account control on a phone): its account control
