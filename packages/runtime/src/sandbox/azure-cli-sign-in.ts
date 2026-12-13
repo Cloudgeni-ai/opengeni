@@ -310,7 +310,10 @@ export function azureCliSignInWrapper(root: string): string {
     '    chmod 0700 "$opengeni_az_stage/bin/az" || { opengeni_az_install_fail "could not write $opengeni_az_stage/bin/az"; return 1; }',
     // Proves it runs (and compiles what a first command imports), with a
     // throwaway configuration.
-    '  if ! opengeni_az_output="$(opengeni_az_bounded env AZURE_CONFIG_DIR="$opengeni_az_stage/.config" AZURE_CORE_COLLECT_TELEMETRY=false "$opengeni_az_stage/bin/az" version --output none --only-show-errors 2>&1)"; then',
+    '  opengeni_az_output="$(opengeni_az_bounded env AZURE_CONFIG_DIR="$opengeni_az_stage/.config" AZURE_CORE_COLLECT_TELEMETRY=false "$opengeni_az_stage/bin/az" version --output none --only-show-errors 2>&1)"',
+    "  opengeni_az_status=$?",
+    '  [ "$opengeni_az_status" -ne 124 ] || { opengeni_az_install_fail "it did not finish within $opengeni_az_seconds seconds."; return 1; }',
+    '  if [ "$opengeni_az_status" -ne 0 ]; then',
     '    opengeni_az_install_fail "it was installed but does not run: $(printf \'%s\\n\' "$opengeni_az_output" | tail -n 20)"',
     "    return 1",
     "  fi",

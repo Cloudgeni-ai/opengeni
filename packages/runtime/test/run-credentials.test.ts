@@ -1971,6 +1971,39 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(child.stdout.trim()).toBe("gone");
     await session.exec({ cmd: `rm -rf ${directory}` });
   });
+
+  test("a gcloud unpack or first run that takes the rest of the budget says it timed out", async () => {
+    const session = await makeBox();
+    const directory = `/tmp/opengeni-gcloud-slow-steps-${crypto.randomUUID()}`;
+    const timedOut =
+      "gcloud: Opengeni could not install the Google Cloud CLI: it did not finish within 2 seconds.\nInstall it from https://cloud.google.com/sdk/docs/install\n";
+    // A slow first run of the unpacked CLI.
+    const slowRun = await withLocalGcloudArchive(
+      session,
+      directory,
+      `${directory}/python/python3`,
+      ":",
+      "sleep 4",
+    );
+    const ran = await slowRun("export OPENGENI_GOOGLE_CLOUD_CLI_INSTALL_SECONDS=2");
+    expect(ran.exitCode).toBe(127);
+    expect(ran.stderr).toContain(timedOut);
+    expect(ran.stderr).not.toMatch(/could not be unpacked|does not run/);
+    // A slow unpack.
+    await session.exec({
+      cmd: [
+        `rm -rf ${directory}/cache`,
+        `real_tar="$(readlink -f ${directory}/bin/tar)" && rm -f ${directory}/bin/tar`,
+        `printf '%s\\n' '#!/bin/sh' 'sleep 4' "exec $real_tar \\"\\$@\\"" > ${directory}/bin/tar`,
+        `chmod 0755 ${directory}/bin/tar`,
+      ].join("\n"),
+    });
+    const unpacked = await slowRun("export OPENGENI_GOOGLE_CLOUD_CLI_INSTALL_SECONDS=2");
+    expect(unpacked.exitCode).toBe(127);
+    expect(unpacked.stderr).toContain(timedOut);
+    expect(unpacked.stderr).not.toMatch(/could not be unpacked|does not run/);
+    await session.exec({ cmd: `rm -rf ${directory}` });
+  });
 });
 
 /**
@@ -1982,6 +2015,7 @@ async function withLocalGcloudArchive(
   directory: string,
   python: string,
   pythonPrelude = ":",
+  gcloudPrelude = ":",
 ): Promise<(prefix?: string) => Promise<{ exitCode: number; stdout: string; stderr: string }>> {
   const pythonDirectory = python.slice(0, python.lastIndexOf("/"));
   const commands =
@@ -1992,7 +2026,7 @@ async function withLocalGcloudArchive(
       `mkdir -p ${directory}/bin ${directory}/wrapper "${pythonDirectory}" ${directory}/archive/google-cloud-sdk/bin`,
       `for name in ${commands}; do found="$(command -v "$name")" && ln -s "$found" ${directory}/bin/"$name" || exit 1; done`,
       `printf '%s\\n' '#!/bin/sh' '${pythonPrelude}' "exec \\"$real_python\\" \\"\\$@\\"" > "${python}"`,
-      `printf '%s\\n' '#!/bin/sh' 'printf "python:%s" "$CLOUDSDK_PYTHON"' > ${directory}/archive/google-cloud-sdk/bin/gcloud`,
+      `printf '%s\\n' '#!/bin/sh' '${gcloudPrelude}' 'printf "python:%s" "$CLOUDSDK_PYTHON"' > ${directory}/archive/google-cloud-sdk/bin/gcloud`,
       `chmod 0755 "${python}" ${directory}/archive/google-cloud-sdk/bin/gcloud`,
       `tar -czf ${directory}/gcloud.tar.gz -C ${directory}/archive google-cloud-sdk`,
       `printf '%s\\n' '#!/bin/sh' 'while [ "$1" != -o ]; do shift; done' 'cat ${directory}/gcloud.tar.gz > "$2"' > ${directory}/bin/curl`,
