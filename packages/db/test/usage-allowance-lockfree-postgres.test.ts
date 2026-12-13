@@ -217,6 +217,12 @@ async function addMember(scope: Scope, subjectId: string) {
     values(${scope.accountId},${scope.workspaceId},${subjectId})`;
 }
 
+/** Two hours pass for a workspace's stored rosters. */
+async function ageRosters(scope: Scope) {
+  await shared.admin`update opengeni_private.usage_allowance_rosters
+    set created_at=created_at-interval '2 hours' where workspace_id=${scope.workspaceId}`;
+}
+
 /** Resolves once `pass` has finished or some backend is waiting for a lock in it. */
 async function untilWaitingOrDone(pass: Promise<unknown>, marker: string) {
   const state = { settled: false };
@@ -927,14 +933,68 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
       revision!.revision,
       revision!.revision + 1,
     ]);
-    await shared.admin`update opengeni_private.usage_allowance_membership_changes
-      set changed_at=now()-interval '2 hours' where account_id=${scope.accountId}`;
+    // An hour after the later revision's roster was written, it isn't.
+    await ageRosters(scope);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 1));
     await foldUsageAllowances(shared.admin, scope.workspaceId);
     const last = await rosters();
     expect(last.map((row) => row.revision)).toEqual([revision!.revision + 1]);
     expect(last[0]!.members).not.toContain(second);
     expect(await rawUsage(scope)).toMatchObject({ used: 22 });
+  });
+
+  test("while the account's members change more often than hourly, a roster is dropped an hour after a later one", async () => {
+    const scope = await fixture(1_000_000);
+    const member = `user:lockfree:${crypto.randomUUID()}`;
+    const revisions = async () =>
+      (
+        await shared.admin`select revision::int from opengeni_private.usage_allowance_rosters
+          where workspace_id=${scope.workspaceId} order by revision`
+      ).map((row) => row.revision as number);
+    // A membership change, then a debit (which stores the new roster) and a fold.
+    const churn = async (step: number) => {
+      if (step === 0) await addMember(scope, member);
+      else if (step % 2 === 1)
+        await shared.admin`delete from workspace_memberships
+          where workspace_id=${scope.workspaceId} and subject_id=${member}`;
+      else
+        await shared.admin`insert into workspace_memberships(account_id,workspace_id,subject_id)
+          values(${scope.accountId},${scope.workspaceId},${member})`;
+      await applyCreditLedgerEntry(app.db, debitInput(scope, 1));
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+    };
+    for (let step = 0; step < 5; step += 1) await churn(step);
+    const written = await revisions();
+    // Every later roster is younger than an hour: a debit still committing
+    // may need any of them.
+    expect(written).toHaveLength(5);
+    // Two hours pass, and the members change again (the account's latest
+    // change is always recent).
+    await ageRosters(scope);
+    await churn(5);
+    const kept = await revisions();
+    expect(kept).toHaveLength(2);
+    expect(kept[0]).toBe(written[4]!);
+    expect(kept[1]!).toBeGreaterThan(written[4]!);
+    expect(await rawUsage(scope)).toMatchObject({ used: 6 });
+  });
+
+  test("a workspace's rosters go with it, also after its queue has drained", async () => {
+    const scope = await fixture(1_000);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 1));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    const left = async () => {
+      const [row] = await shared.admin`select
+          (select count(*)::int from opengeni_private.usage_allowance_rosters
+            where workspace_id=${scope.workspaceId}) as rosters,
+          (select count(*)::int from opengeni_private.usage_allowance_pending
+            where workspace_id=${scope.workspaceId}) as queued`;
+      return row;
+    };
+    expect(await left()).toEqual({ rosters: 1, queued: 0 });
+    await shared.admin`delete from workspaces where id=${scope.workspaceId}`;
+    await shared.admin`select maintain_usage_allowances(100, 100)`;
+    expect(await left()).toEqual({ rosters: 0, queued: 0 });
   });
 
   test("unbilled usage settling while an edit turns list-price accounting on counts once the edit commits", async () => {

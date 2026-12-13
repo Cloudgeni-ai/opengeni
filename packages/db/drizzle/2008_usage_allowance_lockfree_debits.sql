@@ -71,6 +71,11 @@
 --   roster_revision), not on the existing workspace_allowance_periods, which
 --   this migration does not alter: an old-trigger writer open across the
 --   migration holds it.
+--   A roster goes with its workspace (foreign key, on delete cascade), and
+--   the fold drops a superseded one once the workspace's roster of a later
+--   revision is an hour old and no queued row needs it: only a debit that
+--   read the older revision and is still open an hour after the change
+--   could need it, and without it the snapshot keeps the members it has.
 -- * Policy edits (set, clear, member, grant), video refunds and maintenance
 --   fold the workspace first, under the lock they already take, then run as
 --   before. A refund therefore always finds its debit's allocation.
@@ -169,14 +174,19 @@ COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
 -- by the first debit of that revision (a debit committing meanwhile may write
 -- an equal copy: the members are a function of the revision). Member rules
 -- are not kept: policy edits fold first under the lock, so the rules when a
--- row is folded are the rules it would have seen. No foreign key, as for the
--- queue; the fold drops superseded and duplicate rosters.
+-- row is folded are the rules it would have seen. Deleted with the
+-- workspace; the fold drops duplicates, and a revision once the roster of a
+-- later one has been there for an hour and no queued row needs it.
 CREATE TABLE opengeni_private.usage_allowance_rosters (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     data_schema text NOT NULL,
     workspace_id uuid NOT NULL,
+    account_id uuid NOT NULL,
     revision bigint NOT NULL,
-    members text[] NOT NULL
+    members text[] NOT NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT clock_timestamp(),
+    -- As usage_allowance_fold_state: the same key, so the same locks.
+    FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 CREATE INDEX usage_allowance_rosters_workspace_idx
   ON opengeni_private.usage_allowance_rosters (workspace_id, revision, data_schema);
@@ -266,8 +276,8 @@ BEGIN
       WHEN existing.found AND state.roster_period_key=period_row.period_key
         AND state.roster_revision>=p_revision THEN 'keep'
       WHEN roster.members IS NOT NULL THEN 'given'
-      -- No roster (superseded for an hour and dropped): keep what the
-      -- snapshot has.
+      -- No roster (superseded over an hour before and dropped): keep what
+      -- the snapshot has.
       WHEN existing.found THEN 'keep'
       ELSE 'live' END AS how
     FROM (SELECT coalesce((SELECT c.revision FROM opengeni_private.usage_allowance_membership_changes c
@@ -522,17 +532,18 @@ BEGIN
     WHERE workspace_id=p_workspace AND fold_error IS NOT NULL;
   DELETE FROM opengeni_private.usage_allowance_pending WHERE id=ANY(r_id);
   -- Rosters no queued row needs: copies of a newer roster of the same
-  -- revision, and revisions superseded for an hour (a debit still
-  -- committing read its revision before the change).
+  -- revision, and a revision whose workspace has had a later revision's
+  -- roster for an hour. That roster was written after the change committed,
+  -- so only a debit that read the older revision and is still open an hour
+  -- later could need it.
   DELETE FROM opengeni_private.usage_allowance_rosters r
-    USING (SELECT coalesce(c.revision,0) AS revision,c.changed_at
-      FROM (SELECT 1) one LEFT JOIN opengeni_private.usage_allowance_membership_changes c
-        ON c.data_schema=v_data_schema AND c.account_id=p_account) live
     WHERE r.workspace_id=p_workspace AND r.data_schema=v_data_schema
       AND (EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters newer
           WHERE newer.workspace_id=r.workspace_id AND newer.revision=r.revision
             AND newer.data_schema=r.data_schema AND newer.id>r.id)
-        OR (r.revision<live.revision AND live.changed_at<clock_timestamp()-interval '1 hour'
+        OR (EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters later
+            WHERE later.workspace_id=r.workspace_id AND later.data_schema=r.data_schema
+              AND later.revision>r.revision AND later.created_at<clock_timestamp()-interval '1 hour')
           AND NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending q
             WHERE q.workspace_id=p_workspace AND q.data_schema=v_data_schema
               AND q.member_revision=r.revision)));
@@ -635,8 +646,8 @@ BEGIN
   -- debits find it and record only the revision.
   WITH live AS (SELECT coalesce((SELECT c.revision FROM opengeni_private.usage_allowance_membership_changes c
       WHERE c.data_schema=TG_TABLE_SCHEMA AND c.account_id=NEW.account_id),0) AS revision),
-  stored AS (INSERT INTO opengeni_private.usage_allowance_rosters (data_schema,workspace_id,revision,members)
-    SELECT TG_TABLE_SCHEMA,NEW.workspace_id,live.revision,coalesce((SELECT array_agg(m.subject_id ORDER BY m.subject_id)
+  stored AS (INSERT INTO opengeni_private.usage_allowance_rosters (data_schema,workspace_id,account_id,revision,members)
+    SELECT TG_TABLE_SCHEMA,NEW.workspace_id,NEW.account_id,live.revision,coalesce((SELECT array_agg(m.subject_id ORDER BY m.subject_id)
         FROM usage_allowance_members(NEW.account_id,NEW.workspace_id) m),'{}'::text[])
     FROM live WHERE NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters r
       WHERE r.workspace_id=NEW.workspace_id AND r.revision=live.revision AND r.data_schema=TG_TABLE_SCHEMA))
@@ -681,8 +692,8 @@ BEGIN
   -- The roster, as for a debit (count_workspace_allowance_debit).
   WITH live AS (SELECT coalesce((SELECT c.revision FROM opengeni_private.usage_allowance_membership_changes c
       WHERE c.data_schema=p_data_schema AND c.account_id=p_account_id),0) AS revision),
-  stored AS (INSERT INTO opengeni_private.usage_allowance_rosters (data_schema,workspace_id,revision,members)
-    SELECT p_data_schema,p_workspace_id,live.revision,coalesce((SELECT array_agg(m.subject_id ORDER BY m.subject_id)
+  stored AS (INSERT INTO opengeni_private.usage_allowance_rosters (data_schema,workspace_id,account_id,revision,members)
+    SELECT p_data_schema,p_workspace_id,p_account_id,live.revision,coalesce((SELECT array_agg(m.subject_id ORDER BY m.subject_id)
         FROM usage_allowance_members(p_account_id,p_workspace_id) m),'{}'::text[])
     FROM live WHERE NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters r
       WHERE r.workspace_id=p_workspace_id AND r.revision=live.revision AND r.data_schema=p_data_schema))
