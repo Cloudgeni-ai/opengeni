@@ -1,4 +1,5 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { useContext, useMemo, type ReactNode } from "react";
+import { MessagesContext, type MessagesContextValue } from "./context";
 import { englishMessages } from "./en";
 import { singleSendText } from "./single-send";
 
@@ -197,18 +198,11 @@ export function createOpenGeniText(
   );
 }
 
-type MessagesContextValue = {
-  text: OpenGeniText;
-  locale: string | undefined;
-  productName: string;
-};
-
 const ENGLISH: MessagesContextValue = {
   text: createOpenGeniText(),
   locale: undefined,
   productName: DEFAULT_PRODUCT_NAME,
 };
-const MessagesContext = createContext<MessagesContextValue>(ENGLISH);
 
 export type OpenGeniMessagesProviderProps = {
   /** BCP 47 locale for plural rules and for the dates, times and numbers components format. */
@@ -233,7 +227,7 @@ export function OpenGeniMessagesProvider({
   productName,
   children,
 }: OpenGeniMessagesProviderProps) {
-  const outer = useContext(MessagesContext);
+  const outer = useContext(MessagesContext) ?? ENGLISH;
   const value = useMemo<MessagesContextValue>(() => {
     if (!messages && locale === undefined && productName === undefined) return outer;
     const resolvedLocale = locale ?? outer.locale;
@@ -250,7 +244,7 @@ export function OpenGeniMessagesProvider({
 
 /** The translation function of the nearest messages provider (English without one). */
 export function useOpenGeniText(): OpenGeniText {
-  return useContext(MessagesContext).text;
+  return (useContext(MessagesContext) ?? ENGLISH).text;
 }
 
 /**
@@ -266,7 +260,7 @@ export function SingleSendWording({
   enabled?: boolean | undefined;
   children?: ReactNode;
 }) {
-  const outer = useContext(MessagesContext);
+  const outer = useContext(MessagesContext) ?? ENGLISH;
   const value = useMemo<MessagesContextValue>(
     () => (enabled ? { ...outer, text: singleSendText(outer.text) } : outer),
     [enabled, outer],
@@ -276,5 +270,5 @@ export function SingleSendWording({
 
 /** The host locale for formatting, or `undefined` for the runtime default. */
 export function useOpenGeniLocale(): string | undefined {
-  return useContext(MessagesContext).locale;
+  return (useContext(MessagesContext) ?? ENGLISH).locale;
 }

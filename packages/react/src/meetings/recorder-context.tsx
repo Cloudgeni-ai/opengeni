@@ -31,19 +31,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import {
-  getDesktopBridge,
-  getDesktopMeetingDetection,
-  type DesktopAppShot,
-} from "@opengeni/sdk/desktop-bridge";
-import {
-  APP_SHOT_ORDER,
-  handleDesktopAppShots,
-  hasDesktopAppShotHandler,
-  passDesktopAppShot,
-} from "../lib/desktop-app-shots";
-import { useOpenGeniText } from "../messages/runtime";
-import { OpenGeniContext } from "../session-context";
+import { getDesktopBridge, getDesktopMeetingDetection } from "@opengeni/sdk/desktop-bridge";
 import type { UseRecorderResult } from "../recordings";
 import { canStartRecording, capturing } from "./recorder-state";
 
@@ -151,6 +139,8 @@ const MeetingRecorderContext = createContext<MeetingRecorderStore | null>(null);
 export const MeetingRecorderStoreProvider = MeetingRecorderContext.Provider;
 
 const LazyRecorderHost = lazy(() => import("./recorder-host"));
+// Screenshots from the desktop app's shortcut during a meeting, only where the app has it.
+const LazyDesktopMeetingShots = lazy(() => import("./desktop-meeting-shots-listener"));
 
 const RECORDING_DATABASE = "opengeni-recordings";
 
@@ -247,8 +237,8 @@ export function MeetingRecorderProvider({
     signedOut: scope === null,
     onOpenMeetings,
   });
-  const sessionClient = useContext(OpenGeniContext)?.client;
-  useDesktopMeetingShots(store, client ?? sessionClient);
+  const recordingAt = useRecordingAtOf(store);
+  const [appShots] = useState(() => getDesktopBridge()?.appShots !== undefined);
   // A start someone asked for belongs to who was signed in then.
   useEffect(() => {
     store.takeStart();
@@ -261,6 +251,11 @@ export function MeetingRecorderProvider({
   return (
     <MeetingRecorderContext.Provider value={store}>
       {children}
+      {appShots ? (
+        <Suspense fallback={null}>
+          <LazyDesktopMeetingShots recordingAt={recordingAt} client={client} />
+        </Suspense>
+      ) : null}
       {active && scope !== null && hostWorkspaceId ? (
         <Suspense fallback={null}>
           <LazyRecorderHost
@@ -277,82 +272,6 @@ export function MeetingRecorderProvider({
 }
 
 const NO_FINISHED: readonly string[] = [];
-
-/**
- * The desktop app's screenshot shortcut while this page records a meeting:
- * the window goes to the meeting at the moment the shortcut was pressed.
- * What the meeting doesn't take goes on to the host's chats, when it has
- * them; otherwise this says what happened.
- */
-function useDesktopMeetingShots(store: MeetingRecorderStore, base: object | undefined): void {
-  const recordingAt = useRecordingAtOf(store);
-  const msg = useOpenGeniText();
-  const latest = useRef({ recordingAt, base, msg });
-  useEffect(() => {
-    latest.current = { recordingAt, base, msg };
-  });
-  useEffect(() => {
-    const bridge = getDesktopBridge()?.appShots;
-    if (!bridge) return;
-    const load = () => import("./desktop-meeting-shots");
-    // A chat to send a capture to instead, when the host has one.
-    const chat = () =>
-      hasDesktopAppShotHandler(APP_SHOT_ORDER.meeting)
-        ? (shot: DesktopAppShot) => passDesktopAppShot({ ok: true, shot }, APP_SHOT_ORDER.meeting)
-        : null;
-    const stopCaptures = handleDesktopAppShots(APP_SHOT_ORDER.meeting, (result, next) => {
-      const current = latest.current;
-      if (result.ok && result.meeting) {
-        // The meeting recording when the shortcut was pressed, even if it has
-        // stopped since: never one started while the window was being read.
-        const meeting = current.recordingAt(Date.parse(result.shot.capturedAt));
-        const { meeting: taken, ...unpinned } = result;
-        if (meeting && current.base) {
-          const sdkClient = current.base;
-          void load().then(({ addShotToMeeting }) =>
-            addShotToMeeting({
-              base: sdkClient,
-              bridge,
-              shot: result.shot,
-              meeting,
-              positionMilliseconds: taken.positionMilliseconds,
-              toChat: chat(),
-              msg: current.msg,
-            }),
-          );
-          return;
-        }
-        // The app saw a recording this page didn't.
-        const inChat = next(unpinned);
-        bridge.meetingImage?.({
-          kind: "failed",
-          message: "This window wasn't recording that meeting.",
-          toChat: inChat,
-        });
-        if (!inChat) {
-          void load().then(({ explainUnhandledShot }) =>
-            explainUnhandledShot(bridge, unpinned, current.msg),
-          );
-        }
-        return;
-      }
-      if (next(result)) return;
-      void load().then(({ explainUnhandledShot }) =>
-        explainUnhandledShot(bridge, result, current.msg),
-      );
-    });
-    const stopMoves = bridge.onSendToChat?.((imageId) => {
-      const toChat = chat();
-      const { base: sdkClient, msg: text } = latest.current;
-      if (!toChat || !sdkClient) return;
-      void load().then(({ moveShotToChat }) => moveShotToChat(sdkClient, imageId, toChat, text));
-    });
-    return () => {
-      stopCaptures();
-      stopMoves?.();
-    };
-  }, []);
-}
 
 /**
  * The desktop app's meeting card: "Record" opens Meetings and starts

@@ -19,9 +19,14 @@ import {
   recordingsClientFor,
   type RecordingsClientLike,
 } from "../hooks/use-recordings";
-import type { OpenGeniText } from "../messages/runtime";
+import { createOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { formatClock } from "../recordings-model";
 import { prepareMeetingImage } from "./meeting-image-file";
+
+/** The host's text, or English outside every messages provider. */
+type HostText = OpenGeniText | null;
+let english: OpenGeniText | undefined;
+const textOf = (msg: HostText): OpenGeniText => msg ?? (english ??= createOpenGeniText());
 
 type AppShotsBridge = NonNullable<DesktopBridge["appShots"]>;
 
@@ -77,9 +82,10 @@ export async function addShotToMeeting(options: {
   positionMilliseconds: number;
   /** Sends the capture to a chat; false when it couldn't. Null in a host without chats. */
   toChat: ((shot: DesktopAppShot) => boolean) | null;
-  msg: OpenGeniText;
+  msg: HostText;
 }): Promise<void> {
-  const { bridge, shot, meeting, positionMilliseconds: position, toChat, msg } = options;
+  const { bridge, shot, meeting, positionMilliseconds: position, toChat } = options;
+  const msg = textOf(options.msg);
   try {
     const client = imageClient(options.base);
     if (!client) throw new Error("This server doesn't keep images with meetings.");
@@ -149,8 +155,9 @@ export async function moveShotToChat(
   base: object,
   imageId: string,
   toChat: (shot: DesktopAppShot) => boolean,
-  msg: OpenGeniText,
+  hostText: HostText,
 ): Promise<void> {
+  const msg = textOf(hostText);
   const entry = added.get(imageId);
   if (!entry || !toChat(entry.shot)) return;
   added.delete(imageId);
@@ -169,8 +176,9 @@ export async function moveShotToChat(
 export function explainUnhandledShot(
   bridge: AppShotsBridge,
   result: DesktopAppShotResult,
-  msg: OpenGeniText,
+  hostText: HostText,
 ): void {
+  const msg = textOf(hostText);
   if (result.ok) {
     toast(msg("meetings.screenshots.onlyWhileRecording"));
     return;
