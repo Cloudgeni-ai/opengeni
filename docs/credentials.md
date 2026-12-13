@@ -233,7 +233,7 @@ it, stay on the identity they started with: a changed default or agent choice
 applies from the chat's next turn, and pausing or removing the identity
 withdraws it at the next renewal. The database keeps
 one default per cloud with `workspace_cloud_identities_default_uq` and
-`workspace_aws_roles_default_uq` (migrations `2002` to `2004`). Until the
+`workspace_aws_roles_default_uq` (migrations `2004` to `2006`). Until the
 release after the one that adds them drops the older one-identity-per-cloud
 indexes, adding a second identity of a cloud answers 409.
 
