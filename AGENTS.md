@@ -556,6 +556,11 @@ operator procedure.
 
 ## Keeping these notes current
 
+Ordinary chat restore retains the old bundle and transcript for 35 days for
+database recovery. Deletion and applied secret scrubs supersede that window;
+never put a blanket delay on the archive deletion worker. See
+[`docs/session-storage-lifecycle.md`](docs/session-storage-lifecycle.md#recovery-and-deletion).
+
 Attached-browser recovery is per tab: debugger detachment ends the attachment's
 commands and controls; a surviving tab attaches again, keeping its authority only
 when it still shows the same document (same main-frame loader). Explicit user
