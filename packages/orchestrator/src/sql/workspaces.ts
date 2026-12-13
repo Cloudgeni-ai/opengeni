@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import {
   nestedPostgresSqlState,
   withWorkspaceRls,
@@ -583,6 +583,14 @@ const HANDED_AT = sql.raw("'handedAt'");
 const HANDOVER_ATTEMPTS = sql.raw("'handoverAttempts'");
 
 /**
+ * The workspace of a pg-boss job's start input (`data`, the job's data
+ * column), by the rule of orchestratorStartWorkspaceId: `workspaceId`, else
+ * `target.workspaceId`.
+ */
+export const orchestratorJobWorkspaceIdSql = (data: SQL) =>
+  sql`coalesce(${data}->'input'->>'workspaceId', ${data}->'input'->'target'->>'workspaceId')`;
+
+/**
  * Live jobs (pg-boss's job_i14: name, state, blocked, start_after) of the
  * workspace on the engine's queues, so the read never touches retained
  * history. `states` must be live states. A job belongs to the workspace its
@@ -599,7 +607,7 @@ export const orchestratorWorkspaceLiveJobs = (
   )}) and state in (${sql.join(
     states.map((state) => sql`${state}`),
     sql`, `,
-  )}) and coalesce(data->'input'->>'workspaceId', data->'input'->'target'->>'workspaceId') = ${workspaceId}`;
+  )}) and ${orchestratorJobWorkspaceIdSql(sql.raw("data"))} = ${workspaceId}`;
 
 /**
  * On a move back to Temporal (§3.1), hand the workspace's delayed workflow

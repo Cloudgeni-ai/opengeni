@@ -4,6 +4,8 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createDb, type DbClient } from "@opengeni/db";
+import { rawRows } from "@opengeni/db/raw-rows";
+import { sql } from "drizzle-orm";
 import {
   OrchestratorJobs,
   PgBoss,
@@ -11,7 +13,11 @@ import {
   orchestratorPgBossOptions,
   type OrchestratorWorkflowCatalogue,
 } from "../src/sql/jobs";
-import { orchestratorWorkspaceWork } from "../src/testing";
+import {
+  orchestratorJobWorkspaceIdSql,
+  orchestratorStartWorkspaceId,
+  orchestratorWorkspaceWork,
+} from "../src/testing";
 
 // A job belongs to the workspace its start input names: `workspaceId`, or
 // `target.workspaceId` (a background-command credential renewal). A move of
@@ -56,6 +62,32 @@ afterAll(async () => {
 }, 120_000);
 
 describe("a job's workspace", () => {
+  test("the job queue and the start router read a start input's workspace by one rule", async () => {
+    if (!client) return;
+    const inputs: unknown[] = [
+      { workspaceId: "ws-a" },
+      { target: { workspaceId: "ws-b" } },
+      { workspaceId: "ws-a", target: { workspaceId: "ws-b" } },
+      { workspaceId: null, target: { workspaceId: "ws-b" } },
+      { target: { sessionId: "s1" } },
+      { target: "ws-c" },
+      { sessionId: "s1" },
+      {},
+    ];
+    for (const input of inputs) {
+      const [row] = await rawRows<{ workspace_id: string | null }>(
+        client.db,
+        sql`select ${orchestratorJobWorkspaceIdSql(
+          sql`jsonb_build_object('input', ${JSON.stringify(input)}::jsonb)`,
+        )} as workspace_id`,
+      );
+      expect({ input, workspaceId: row?.workspace_id ?? null }).toEqual({
+        input,
+        workspaceId: orchestratorStartWorkspaceId(input),
+      });
+    }
+  });
+
   test("a background-command credential renewal counts as its target workspace's work", async () => {
     if (!client) return;
     await shared!.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
