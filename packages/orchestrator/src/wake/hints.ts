@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
-import { rawRows, type Database } from "@opengeni/db";
+import { type Database } from "@opengeni/db";
+import { rawRows } from "@opengeni/db/raw-rows";
 
 /**
  * Post-commit NOTIFY hints for the Postgres orchestrator.

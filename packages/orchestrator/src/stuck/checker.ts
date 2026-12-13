@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
-import { rawRows, sessionWorkflowWakesDue, type Database } from "@opengeni/db";
+import { sessionWorkflowWakesDue, type Database } from "@opengeni/db";
+import { rawRows } from "@opengeni/db/raw-rows";
 import { flushOrchestratorHints, sendOrchestratorHint } from "../wake/hints";
 import {
   describeOrchestratorError,

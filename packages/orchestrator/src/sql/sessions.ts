@@ -1,10 +1,6 @@
 import { sql, type SQL } from "drizzle-orm";
-import {
-  nestedPostgresSqlState,
-  ORCHESTRATOR_JOBS_SCHEMA_SQL,
-  rawRows,
-  type Database,
-} from "@opengeni/db";
+import { nestedPostgresSqlState, ORCHESTRATOR_JOBS_SCHEMA_SQL, type Database } from "@opengeni/db";
+import { rawRows } from "@opengeni/db/raw-rows";
 import { sendOrchestratorHint } from "../wake/hints";
 
 /**

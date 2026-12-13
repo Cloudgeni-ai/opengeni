@@ -4,7 +4,8 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { createDb, dedicatedDatabasePoolFor, rawRows, type Database } from "../src";
+import { createDb, dedicatedDatabasePoolFor, type Database } from "../src";
+import { rawRows } from "../src/database";
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 

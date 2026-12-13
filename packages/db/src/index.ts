@@ -164,7 +164,6 @@ import {
 export * from "./organization-agents";
 export * from "./organization-agent-compute";
 export { WorkspaceNotFoundError } from "./database";
-export { rawRows } from "./database";
 export * from "./slack-agent-proposals";
 export * from "./slack-agent-updates";
 export * from "./voice-transcription-settlement";

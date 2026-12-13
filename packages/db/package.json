@@ -55,6 +55,10 @@
       "types": "./src/session-turn-fixtures.ts",
       "default": "./src/session-turn-fixtures.ts"
     },
+    "./raw-rows": {
+      "types": "./src/raw-rows.ts",
+      "default": "./src/raw-rows.ts"
+    },
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"

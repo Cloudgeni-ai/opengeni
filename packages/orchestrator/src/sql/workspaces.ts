@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import {
   nestedPostgresSqlState,
-  rawRows,
   withWorkspaceRls,
   WorkspaceNotFoundError,
   type Database,
 } from "@opengeni/db";
+import { rawRows } from "@opengeni/db/raw-rows";
 import {
   describeOrchestratorError,
   orchestratorCutoverMarkerExists,

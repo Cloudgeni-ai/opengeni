@@ -1,12 +1,12 @@
 import type { ScheduledTaskScheduleSpec } from "@opengeni/contracts";
 import { sql, type SQL } from "drizzle-orm";
 import {
-  rawRows,
   withRlsContext,
   withWorkspaceRls,
   WorkspaceNotFoundError,
   type Database,
 } from "@opengeni/db";
+import { rawRows } from "@opengeni/db/raw-rows";
 
 /**
  * SQL for the Postgres orchestrator's user schedules

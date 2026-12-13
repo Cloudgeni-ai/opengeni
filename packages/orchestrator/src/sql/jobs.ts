@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
 import { fromDrizzle, PgBoss, type ConstructorOptions, type Db as PgBossDb } from "pg-boss";
-import { orchestratorJobsSchema, rawRows, type Database } from "@opengeni/db";
+import { orchestratorJobsSchema, type Database } from "@opengeni/db";
+import { rawRows } from "@opengeni/db/raw-rows";
 import { sendOrchestratorHint } from "../wake/hints";
 import { ORCHESTRATOR_JOB_CHANNEL } from "./sessions";
 
