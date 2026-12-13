@@ -313,6 +313,26 @@ export function withEndRereadFailed(
 }
 
 /**
+ * The pages a menu saves for the next one. A project whose end recheck
+ * hasn't succeeded yet (`rechecking`) is saved as failed, so a menu closed
+ * before it settles still offers Retry when reopened, even offline.
+ */
+export function pagesToSave(
+  pages: ReadonlyMap<string, ProjectPage>,
+  rechecking: ReadonlySet<string>,
+): Map<string, SavedProjectPage> {
+  const saved = new Map<string, SavedProjectPage>();
+  for (const [key, page] of pages)
+    if (page.cursor !== undefined)
+      saved.set(key, {
+        cursor: page.cursor,
+        read: page.read,
+        failed: page.failed || rechecking.has(key),
+      });
+  return saved;
+}
+
+/**
  * Runs `read` one at a time. A call while it runs reads once more after it,
  * however many calls came, and a read that returns false (what it read was
  * changed meanwhile) reads again. A failed read doesn't drop the one queued

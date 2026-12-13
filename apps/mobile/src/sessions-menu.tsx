@@ -46,11 +46,11 @@ import {
   readShowMore,
   withSavedPages,
   withEndRereadFailed,
+  pagesToSave,
   expandedProjects,
   type ProjectChatCounts,
   type ProjectChatSection,
   type ProjectPage,
-  type SavedProjectPage,
 } from "@/project-chats";
 import {
   cachedLists,
@@ -146,6 +146,13 @@ export function SessionsMenu(props: SessionsMenuProps) {
   const projectPagesRef = useRef(projectPages);
   const workspaceRef = useRef(workspaceId);
   workspaceRef.current = workspaceId;
+  // Projects whose end recheck hasn't succeeded yet, per workspace.
+  const rechecking = useRef(new Map<string, Set<string>>());
+  const recheckingIn = useCallback((workspace: string) => {
+    let keys = rechecking.current.get(workspace);
+    if (!keys) rechecking.current.set(workspace, (keys = new Set()));
+    return keys;
+  }, []);
   const updatePages = useCallback(
     (
       workspace: string,
@@ -155,13 +162,9 @@ export function SessionsMenu(props: SessionsMenuProps) {
       const next = update(projectPagesRef.current);
       projectPagesRef.current = next;
       setProjectPages(next);
-      const saved = new Map<string, SavedProjectPage>();
-      for (const [key, page] of next)
-        if (page.cursor !== undefined)
-          saved.set(key, { cursor: page.cursor, read: page.read, failed: page.failed });
-      rememberProjectPages(workspace, saved);
+      rememberProjectPages(workspace, pagesToSave(next, recheckingIn(workspace)));
     },
-    [],
+    [recheckingIn],
   );
   // Show more and pins count here, so a load that began before them reads
   // again instead of putting back what they changed.
@@ -271,14 +274,15 @@ export function SessionsMenu(props: SessionsMenuProps) {
         const reread = windows[index];
         const current = updated.get(key);
         if (!current) return;
-        if (reread)
+        if (reread) {
+          recheckingIn(workspaceId).delete(key);
           updated = new Map(updated).set(key, {
             ...current,
             cursor: reread.nextCursor,
             read: reread.sessions.length,
             failed: false,
           });
-        else updated = withEndRereadFailed(updated, key);
+        } else updated = withEndRereadFailed(updated, key);
       });
       return updated;
     });
@@ -293,7 +297,7 @@ export function SessionsMenu(props: SessionsMenuProps) {
     setChatCounts(counts);
     setSessionsComplete(complete);
     return true;
-  }, [client, updatePages, workspaceId]);
+  }, [client, recheckingIn, updatePages, workspaceId]);
   const loadOnceRef = useRef(loadOnce);
   loadOnceRef.current = loadOnce;
   // One load at a time per workspace: calls while one runs read once more
@@ -346,6 +350,8 @@ export function SessionsMenu(props: SessionsMenuProps) {
             // cursor, so the cached cursor still follows the cached rows.
             if (!mounted.current || workspaceRef.current !== workspaceId) return;
             setLists((previous) => withProjectChats(previous, more.sessions));
+            // Saved as needing a recheck from now until one succeeds.
+            if (more.recheck) recheckingIn(workspaceId).add(section.key);
             settle({ cursor: more.cursor, read: more.read, loading: false, failed: false });
             if (more.recheck)
               void load().catch(() => {
@@ -362,7 +368,7 @@ export function SessionsMenu(props: SessionsMenuProps) {
         }
       }
     },
-    [client, load, updatePages, workspaceId],
+    [client, load, recheckingIn, updatePages, workspaceId],
   );
 
   useEffect(() => {

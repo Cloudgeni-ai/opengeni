@@ -4,6 +4,7 @@ import {
   PROJECT_PREVIEW,
   PROJECT_CHATS_STEP,
   expandedProjects,
+  pagesToSave,
   withEndRereadFailed,
   projectChatCounts,
   projectChatSections,
@@ -593,6 +594,28 @@ test("a chat that moves above Show more's cursor shows again: the end rereads th
   expect(withEndRereadFailed(pages, "ui")).toBe(pages);
   expect(withEndRereadFailed(pages, "bugs")).toBe(pages);
   expect(withEndRereadFailed(pages, "gone")).toBe(pages);
+  // A recheck still pending when the menu closes is saved as failed, so the
+  // next menu (reopened offline, without counts) still offers Retry.
+  const saved = pagesToSave(pages, new Set(["research"]));
+  expect(saved.get("research")).toEqual({ cursor: null, read: 53, failed: true });
+  expect(saved.get("ui")).toEqual({ cursor: "c10", read: 10, failed: false });
+  const restored = withSavedPages(new Map(), saved).get("research")!;
+  const [unknown] = projectChatSections({
+    sessions: [row("c1", { channelId: "research" })],
+    projects: projects.slice(0, 1),
+    counts: null,
+    complete: false,
+  });
+  expect(projectMore(unknown!, restored, true)).toEqual({ reveal: undefined });
+  // Once it succeeds, nothing pending: saved as it is.
+  expect(pagesToSave(pages, new Set()).get("research")!.failed).toBe(false);
+  // Pages not read yet aren't saved.
+  expect(
+    pagesToSave(
+      new Map([["new", { cursor: undefined, read: 0, loading: true, failed: false }]]),
+      new Set(),
+    ).size,
+  ).toBe(0);
   // Short of the end, no recheck.
   await readShowMore(
     list,
