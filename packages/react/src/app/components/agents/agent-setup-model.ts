@@ -18,7 +18,7 @@ import {
   automationCadence,
   defaultAutomationCadence,
 } from "../../../components/automations/automation-model";
-import type { CadenceValue } from "../../../ui/cadence-model";
+import { parseCadence, type CadenceValue } from "../../../ui/cadence-model";
 import { cadencePhrase } from "../../../ui/cadence-picker";
 
 /** The session metadata key a guided setup chat carries its choices under. */
@@ -120,8 +120,8 @@ export function agentSetupDefaultCadence(
 /**
  * Where setup starts: when its template's first suggestion runs it (the job
  * decides when), and the tools its template suggests that are already
- * connected. An agent described in a chat starts on When asked, with the
- * tools the description names.
+ * connected. An agent described in words starts on the schedule they name
+ * ("every Friday"), else When asked, with the tools the description names.
  */
 export function initialAgentSetupChoice(input: {
   template: Pick<AgentTemplate, "suggestedTriggers" | "setup"> | null;
@@ -129,15 +129,22 @@ export function initialAgentSetupChoice(input: {
   timeZone: string;
   /** For a described agent: the text, to find the tools it names. */
   describe?: string | undefined;
+  now?: Date | undefined;
 }): AgentSetupChoice {
   const first = input.template?.suggestedTriggers[0] ?? null;
   const events = agentSetupEvents(input.template);
+  const named =
+    !input.template && input.describe
+      ? parseCadence(input.describe, { timeZone: input.timeZone, now: input.now ?? new Date() })
+      : null;
   const when: AgentSetupWhen =
     first && first.triggers.length > 0 && events[0]
       ? { kind: "event", key: events[0].key }
       : first?.schedule
         ? { kind: "schedule", cadence: agentSetupDefaultCadence(input.template, input.timeZone) }
-        : { kind: "manual" };
+        : named?.ok
+          ? { kind: "schedule", cadence: { rule: named.rule, timeZone: input.timeZone } }
+          : { kind: "manual" };
   const suggested = (input.template?.setup?.connections ?? []).map(
     (connection) => connection.provider,
   );

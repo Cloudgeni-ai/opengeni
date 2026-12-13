@@ -148,6 +148,18 @@ test("a ready-made agent starts on its job's own suggestion, with its connected 
     describe: "Flag Linear issues with no owner",
   });
   expect(described).toEqual({ when: { kind: "manual" }, tools: ["linear.app"], updates: null });
+  // ...and starts on the schedule its words name.
+  const friday = model.initialAgentSetupChoice({
+    template: null,
+    tools: TOOLS,
+    timeZone: "UTC",
+    describe: "Post a summary of merged pull requests to Slack every Friday",
+  });
+  expect(friday.when).toEqual({
+    kind: "schedule",
+    cadence: { rule: { frequency: "weekly", days: ["fri"], time: "09:00" }, timeZone: "UTC" },
+  });
+  expect(friday.tools).toEqual(["slack.com"]);
 });
 
 test("only missing connections are asked for, and Slack once for tools and updates", () => {
