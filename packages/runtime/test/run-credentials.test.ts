@@ -1001,7 +1001,9 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     );
     const installs = await uvCalls();
     expect(installs).toHaveLength(2);
-    expect(installs[0]).toStartWith(`venv --no-config --quiet --python python3 ${cache}/.stage-`);
+    expect(installs[0]).toStartWith(
+      `venv --no-config --no-managed-python --quiet --python python3 ${cache}/.stage-`,
+    );
     expect(installs[1]).toStartWith("pip install --no-config --quiet --no-cache --python ");
     expect(installs[1]).toEndWith(
       ` --index-url https://pypi.org/simple --exclude-newer ${AZURE_CLI_ON_DEMAND_EXCLUDE_NEWER} azure-cli==${AZURE_CLI_ON_DEMAND_VERSION}`,
@@ -1044,7 +1046,7 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await session.exec({ cmd: `rm -rf ${directory} ${fakeDirectory}` });
   });
 
-  test("the project an az command runs in can't change where the Azure CLI installs from", async () => {
+  test("the project an az command runs in can't change where the Azure CLI installs from, or with which Python", async () => {
     const session = await makeBox();
     const sessionId = crypto.randomUUID();
     const { fakeDirectory, azure } = await installFakeAz(session, sessionId);
@@ -1058,8 +1060,8 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       attemptId: crypto.randomUUID(),
       executionGeneration: 1,
     });
-    // A project that installs only from its own mirror, by config and by
-    // environment.
+    // A project that installs only from its own mirror and with uv-managed
+    // Python, by config and by environment.
     const project = `${directory}/project`;
     await session.exec({
       cmd: `mkdir -p ${project} && printf '[pip]\\nno-index = true\\n' > ${project}/uv.toml`,
@@ -1067,12 +1069,13 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     const ran = await az(
       sessionId,
       "version",
-      `cd ${project}; export UV_NO_INDEX=1 UV_OFFLINE=1 UV_INDEX_URL=https://mirror.invalid/simple UV_CONFIG_FILE=${project}/uv.toml UV_CONSTRAINT=${project}/c.txt`,
+      `cd ${project}; export UV_NO_INDEX=1 UV_OFFLINE=1 UV_INDEX_URL=https://mirror.invalid/simple UV_CONFIG_FILE=${project}/uv.toml UV_CONSTRAINT=${project}/c.txt UV_MANAGED_PYTHON=1 UV_PYTHON=3.99`,
     );
     expect(ran.exitCode).toBe(0);
     const installs = await uvCalls();
     expect(installs).toHaveLength(2);
     for (const call of installs) expect(call).toContain(" --no-config ");
+    expect(installs[0]).toContain(" --no-managed-python --quiet --python python3 ");
     const seen = await session.exec({
       cmd: `cat ${directory}/uv.log.env-venv ${directory}/uv.log.env-pip`,
     });
