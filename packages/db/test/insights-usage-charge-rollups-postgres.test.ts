@@ -606,6 +606,18 @@ async function spendFuzz(seed: number): Promise<number> {
       { groupBy: "model", scheduleId: [pick(tasks)] },
       { groupBy: "schedule", provider: ["anthropic"] },
       { groupBy: "rootSession", person: [subjectId] },
+      // Filtered reads the levels serve (2005): one axis, and two.
+      { groupBy: "payer", projectId: [pick(projects)] },
+      { groupBy: "project", projectId: ["unfiled", pick(projects)] },
+      { groupBy: "model", person: [subjectId] },
+      { groupBy: "schedule", scheduleId: [pick(tasks)], agentId: [pick(agents)] },
+      { groupBy: "payer", person: [subjectId], projectId: ["unfiled", pick(projects)] },
+      // By root chat from the root spans (2005): filtered by one model,
+      // projects, agents or people, alone and two at a time.
+      { groupBy: "rootSession", model: [`openai/m-${rand(3)}`] },
+      { groupBy: "rootSession", projectId: ["unfiled", pick(projects)] },
+      { groupBy: "rootSession", agentId: [pick(agents)], person: [subjectId] },
+      { groupBy: "rootSession", model: [`openai/m-${rand(3)}`], projectId: [pick(projects)] },
     ];
     // Every read of the checkpoint, through the path the scopes take now:
     // as the owner, and for the items marked so as a member and a stranger.
