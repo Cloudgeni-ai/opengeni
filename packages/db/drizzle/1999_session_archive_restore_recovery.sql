@@ -20,10 +20,21 @@ CREATE TRIGGER sessions_archive_recovery_scrub AFTER UPDATE OF content_archive O
 ALTER TABLE opengeni_private.session_archive_object_deletions
   ADD COLUMN delete_after timestamptz NOT NULL DEFAULT statement_timestamp();
 
+-- Preserve the owner-table check installed by 1968 around the updated body.
 CREATE OR REPLACE FUNCTION opengeni_private.enqueue_session_archive_object_deletion()
 RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-AS $$
+AS $$BEGIN
+  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_class relation
+    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID
+      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, 'USAGE')
+  ) THEN
+    RAISE EXCEPTION 'trigger % runs only on tables whose owner holds its function''s rights', TG_NAME
+      USING ERRCODE = '42501';
+  END IF;
+
 DECLARE
   queued_at timestamptz := clock_timestamp();
   due_at timestamptz := queued_at;
@@ -51,6 +62,7 @@ BEGIN
   ON CONFLICT (object_key) DO NOTHING;
   RETURN OLD;
 END;
+END
 $$;
 
 CREATE OR REPLACE FUNCTION opengeni_private.claim_session_archive_object_deletions(
