@@ -803,6 +803,9 @@ RUN set -eux; \
 # against headers mounted only for the build, with no network. The probe is a
 # C++ add-on on node.h and V8, the kind that is bound to one Node release and
 # needs `npm rebuild` after a Node change (canvas 2, better-sqlite3).
+# Build steps keep Node's compile cache out of the image (a build-only ARG,
+# not the image's environment).
+ARG NODE_DISABLE_COMPILE_CACHE=1
 COPY --from=node-runtime /out/node /usr/local/bin/node
 ARG NPM_VERSION
 COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
@@ -837,7 +840,8 @@ RUN --network=none \
     (cd "$probe" && HOME="$probe/home" npm run build -- --nodedir=/opt/opengeni-node-headers \
       && node -e 'if (require("./build/Release/probe.node").abi !== Number(process.versions.modules)) process.exit(1)'); \
     test ! -e "$probe/home/.cache/node-gyp"; \
-    rm -rf "$probe" /root/.npm /tmp/node-compile-cache; \
+    rm -rf "$probe" /root/.npm; \
+    test ! -e /tmp/node-compile-cache; \
     test ! -e /usr/local/include/node
 COPY --from=artifact-runtime-builder /opt/opengeni/artifact-runtime /opt/opengeni/artifact-runtime
 RUN set -eux; \

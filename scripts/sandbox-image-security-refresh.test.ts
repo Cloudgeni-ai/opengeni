@@ -217,7 +217,10 @@ describe("sandbox and desktop image security refresh", () => {
     );
     expect(step).toContain('test ! -e "$probe/home/.cache/node-gyp";');
     // No build leftovers or Node headers ship.
-    expect(step).toContain('rm -rf "$probe" /root/.npm /tmp/node-compile-cache;');
+    expect(stage).toContain("ARG NODE_DISABLE_COMPILE_CACHE=1\nCOPY --from=node-runtime /out/node");
+    expect(stage).not.toMatch(/^ENV NODE_DISABLE_COMPILE_CACHE/mu);
+    expect(step).toContain('rm -rf "$probe" /root/.npm;');
+    expect(step).toContain("test ! -e /tmp/node-compile-cache;");
     expect(step).toContain("test ! -e /usr/local/include/node\n");
   });
 
