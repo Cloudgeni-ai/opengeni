@@ -4833,6 +4833,7 @@ export const englishMessages = {
   "reviewChanges.showOneUnchangedLine": "Show 1 unchanged line",
   "reviewChanges.showSomeUnchangedLines": "Show {shown} of {count} unchanged lines",
   "reviewChanges.showUnchangedLines": "Show {count} unchanged lines",
+  "reviewChanges.tooLargeToCompare": "Too large to compare line by line",
   "sandboxFiles.bytes": "bytes).",
   "sandboxFiles.bytesLoadedEditingIsDisabled":
     "bytes loaded). Editing is disabled to avoid corrupting the file.",

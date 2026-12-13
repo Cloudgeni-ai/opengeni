@@ -3,7 +3,7 @@ import {
   DIFF_ALIGN_CELLS,
   countDiffRows,
   diffContentKey,
-  diffLines,
+  planDiffLines,
   shareDiffRowPage,
   shareDiffWordCells,
 } from "@opengeni/contracts/text-diff";
@@ -39,7 +39,7 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
   const values = changes.filter((change) => change.format === "value");
   // The diffs share one page of rows, so many changed files still open quickly.
   const diffs = useMemo(() => {
-    // Aligning lines is shared work too: past it, a diff reads as replaced lines.
+    // Aligning lines is shared work too: a diff past it is compared when opened.
     const align = { cells: DIFF_ALIGN_CELLS };
     const each = changes
       .filter((change) => change.format !== "value")
@@ -51,10 +51,11 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
             : "text";
         // A list's unchanged items stay folded; text keeps lines around each change.
         const context = change.format === "list" ? 0 : 2;
-        const lines = diffLines(change.before ?? "", change.after ?? "", align);
+        const plan = planDiffLines(change.before ?? "", change.after ?? "", align);
+        const lines = plan.kind === "later" ? undefined : plan.lines;
         // DiffView leaves out unchanged blank lines outside code; count as it draws.
         const drawn =
-          format === "code"
+          lines === undefined || format === "code"
             ? lines
             : lines.filter((line) => line.kind !== "context" || line.text.trim() !== "");
         return {
@@ -62,7 +63,8 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           format,
           context,
           lines,
-          rows: countDiffRows(drawn, context),
+          rough: plan.kind === "rough",
+          rows: drawn ? countDiffRows(drawn, context) : 0,
           content: diffContentKey(change.before ?? "", change.after ?? ""),
         };
       });
@@ -71,7 +73,8 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
     const words = shareDiffWordCells(counts, starts);
     return each.map((diff, index) => ({
       ...diff,
-      initialRows: starts[index]!,
+      // Not compared yet: its title, with its changes a click away.
+      initialRows: diff.lines === undefined ? 0 : starts[index]!,
       wordCells: words[index]!,
     }));
   }, [changes]);
@@ -104,13 +107,19 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           ))}
         </dl>
       ) : null}
-      {diffs.map(({ change, format, context, lines, initialRows, wordCells, content }) => (
+      {diffs.map(({ change, format, context, lines, rough, initialRows, wordCells, content }) => (
         <DiffView
           // New content starts over: its own first page, with no folds open.
           key={`${change.key}:${initialRows}:${content}`}
           title={change.label}
-          meta={change.note}
+          meta={
+            [change.note, rough ? t("reviewChanges.tooLargeToCompare") : undefined]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          }
           lines={lines}
+          before={change.before ?? ""}
+          after={change.after ?? ""}
           format={format}
           size="sm"
           emptyMessage={change.empty}

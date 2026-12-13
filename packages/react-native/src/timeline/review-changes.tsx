@@ -8,6 +8,7 @@ import {
   diffLines,
   diffStats,
   pageDiffRows,
+  planDiffLines,
   shareDiffRowPage,
   type DiffLine,
 } from "@opengeni/contracts/text-diff";
@@ -41,28 +42,30 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
   const values = changes.filter((change) => change.format === "value");
   // The diffs share one page of rows, so many changed files still open quickly.
   const diffs = useMemo(() => {
-    // Aligning lines is shared work too: past it, a diff reads as replaced lines.
+    // Aligning lines is shared work too: a diff past it is compared when opened.
     const align = { cells: DIFF_ALIGN_CELLS };
     const each = changes
       .filter((change) => change.format !== "value")
       .map((change) => {
-        // Unchanged blank lines only space out prose, so they're dropped; an
-        // added or removed one is part of what saves, so it stays and counts.
-        const lines = diffLines(change.before ?? "", change.after ?? "", align).filter(
-          (line) => line.kind !== "context" || line.text.trim() !== "",
-        );
+        const plan = planDiffLines(change.before ?? "", change.after ?? "", align);
+        const lines = plan.kind === "later" ? undefined : drawnLines(plan.lines);
         // A list's unchanged items stay folded; text keeps lines around each change.
         const context = change.format === "list" ? 0 : 2;
         return {
           change,
           lines,
+          rough: plan.kind === "rough",
           context,
-          rows: countDiffRows(lines, context),
+          rows: lines ? countDiffRows(lines, context) : 0,
           content: diffContentKey(change.before ?? "", change.after ?? ""),
         };
       });
     const starts = shareDiffRowPage(each.map((diff) => diff.rows));
-    return each.map((diff, index) => ({ ...diff, initialRows: starts[index]! }));
+    return each.map((diff, index) => ({
+      ...diff,
+      // Not compared yet: its title, with its changes a tap away.
+      initialRows: diff.lines === undefined ? 0 : starts[index]!,
+    }));
   }, [changes]);
   return (
     <View style={{ gap: 12 }}>
@@ -100,12 +103,13 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
           ))}
         </View>
       ) : null}
-      {diffs.map(({ change, lines, context, initialRows, content }) => (
+      {diffs.map(({ change, lines, rough, context, initialRows, content }) => (
         <NativeDiff
           // New content starts over: its own first page, with no folds open.
           key={`${change.key}:${initialRows}:${content}`}
           change={change}
           lines={lines}
+          rough={rough}
           context={context}
           initialRows={initialRows}
         />
@@ -114,14 +118,23 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
   );
 }
 
+/** Unchanged blank lines only space out prose, so they're dropped; an added or removed one is part of what saves, so it stays and counts. */
+function drawnLines(lines: readonly DiffLine[]): DiffLine[] {
+  return lines.filter((line) => line.kind !== "context" || line.text.trim() !== "");
+}
+
 function NativeDiff({
   change,
-  lines,
+  lines: linesProp,
+  rough = false,
   context,
   initialRows,
 }: {
   change: ReviewChange;
-  lines: readonly DiffLine[];
+  /** The compared lines; without them the diff is compared when opened. */
+  lines: readonly DiffLine[] | undefined;
+  /** Too large to compare line by line: its changed middle reads as removed and added lines. */
+  rough?: boolean;
   context: number;
   /** Rows drawn at first; with 0 the diff shows its title and counts, and its rows a tap away. */
   initialRows: number;
@@ -134,6 +147,12 @@ function NativeDiff({
   // none to draw yet, its rows wait until the person opens it.
   const [limit, setLimit] = useState(initialRows);
   const deferred = limit <= 0;
+  const pending = deferred && linesProp === undefined;
+  const lines = useMemo(
+    () =>
+      linesProp ?? (pending ? [] : drawnLines(diffLines(change.before ?? "", change.after ?? ""))),
+    [change.after, change.before, linesProp, pending],
+  );
   // Mobile draws no word highlights, so the pairs aren't compared word by word.
   const rows = useMemo(
     () => (deferred ? [] : buildDiffRows(lines, context, { words: false })),
@@ -241,9 +260,11 @@ function NativeDiff({
         <Text style={{ ...small, ...fontStyle(theme, 500), color: c.fg, flexShrink: 1 }}>
           {change.label}
         </Text>
-        {change.note ? (
+        {change.note || rough ? (
           <Text style={{ ...small, fontSize: theme.size.xs, color: c["fg-muted"] }}>
-            {change.note}
+            {[change.note, rough ? t("reviewChanges.tooLargeToCompare") : undefined]
+              .filter(Boolean)
+              .join(" · ")}
           </Text>
         ) : null}
         {stats.added > 0 ? (
@@ -257,7 +278,7 @@ function NativeDiff({
           </Text>
         ) : null}
       </View>
-      {stats.added === 0 && stats.removed === 0 && change.empty ? (
+      {!pending && stats.added === 0 && stats.removed === 0 && change.empty ? (
         <Text style={{ ...small, color: c["fg-muted"], padding: 10 }}>{change.empty}</Text>
       ) : (
         <View style={{ paddingVertical: 6, gap: 1 }}>
@@ -290,7 +311,7 @@ function NativeDiff({
                 ),
             );
           })}
-          {(deferred && stats.added + stats.removed > 0) || page.hidden > 0
+          {(deferred && (pending || stats.added + stats.removed > 0)) || page.hidden > 0
             ? fold(
                 "more",
                 deferred || page.rows.length === 0

@@ -23,6 +23,7 @@ import {
   drawnRowWords,
   diffStats,
   pageDiffRows,
+  planDiffLines,
   shareDiffRowPage,
   shareDiffWordCells,
 } from "../src/text-diff";
@@ -120,14 +121,32 @@ test("drawnRowWords highlights both sides of an edit or neither", () => {
   expect(new Set(highlighted).size).toBe(1);
 });
 
-test("diffs share one alignment budget; past it, a diff reads as replaced lines", () => {
+test("diffs share one alignment budget; past it, a diff waits until it's opened", () => {
   // The shared first line needs no alignment; the middle b, c, d against x, c, y does.
   const middle = "a\nb\nc\nd";
-  const roughMiddle = diffLines(middle, "a\nx\nc\ny", { cells: 1 });
-  expect(diffStats(roughMiddle)).toEqual({ added: 3, removed: 3 });
   const spend = { cells: 1_000 };
-  expect(diffStats(diffLines(middle, "a\nx\nc\ny", spend))).toEqual({ added: 2, removed: 2 });
-  expect(spend.cells).toBeLessThan(1_000);
+  const exact = planDiffLines(middle, "a\nx\nc\ny", spend);
+  expect(exact.kind).toBe("exact");
+  expect(exact.kind === "later" ? undefined : diffStats(exact.lines)).toEqual({
+    added: 2,
+    removed: 2,
+  });
+  expect(spend.cells).toBe(1_000 - 16);
+  // What's left doesn't fit: no rough guess, and nothing spent.
+  const left = { cells: 15 };
+  expect(planDiffLines(middle, "a\nx\nc\ny", left)).toEqual({ kind: "later" });
+  expect(left.cells).toBe(15);
+  // Too large to align on its own: its middle reads as removed and added lines.
+  const many = (tag: string) =>
+    Array.from({ length: 2_001 }, (_, index) => `${tag}${index}`).join("\n");
+  const huge = { cells: 1 };
+  const rough = planDiffLines(many("a"), many("b"), huge);
+  expect(rough.kind).toBe("rough");
+  expect(rough.kind === "later" ? undefined : diffStats(rough.lines)).toEqual({
+    added: 2_001,
+    removed: 2_001,
+  });
+  expect(huge.cells).toBe(1);
 });
 
 test("shareDiffWordCells splits one page of word work by the rows each diff draws", () => {

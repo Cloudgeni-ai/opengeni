@@ -684,7 +684,14 @@ export function DiffView({
   className,
 }: DiffViewProps) {
   const titleId = useId();
+  // A large change draws a page of rows at a time, so it opens quickly; with
+  // none to draw yet, its rows wait until the person opens it. Given no
+  // lines, it isn't compared until then either.
+  const [limit, setLimit] = useState(initialRows);
+  const deferred = limit <= 0;
+  const pending = deferred && linesProp === undefined;
   const lines = useMemo(() => {
+    if (pending) return [];
     const all = linesProp ?? diffLines(before, after);
     if (format === "code") return all;
     // Flowing prose has no rows to show a blank line in, so it drops them all.
@@ -692,12 +699,8 @@ export function DiffView({
     // Unchanged blank lines only space out prose, so they're dropped; an
     // added or removed one is part of what saves, so it stays and counts.
     return all.filter((line) => line.kind !== "context" || !isBlank(line.text));
-  }, [after, before, format, linesProp, variant]);
+  }, [after, before, format, linesProp, pending, variant]);
   // Word highlights wait until a row is drawn, so a long diff opens quickly.
-  // A large change draws a page of rows at a time, so it opens quickly; with
-  // none to draw yet, its rows wait until the person opens it.
-  const [limit, setLimit] = useState(initialRows);
-  const deferred = limit <= 0;
   const rows = useMemo(
     () => (deferred ? [] : buildDiffRows(lines, context, { words: false })),
     [context, deferred, lines],
@@ -756,10 +759,9 @@ export function DiffView({
   };
   const stats = diffStats(lines);
   const failure = error ? failedLoadParts(error) : undefined;
-  const unchanged = !loading && !error && stats.added === 0 && stats.removed === 0;
-  const hasHeader = Boolean(
-    title || meta || actions || (!hideStats && !loading && !error && !unchanged),
-  );
+  const unchanged = !loading && !error && !pending && stats.added === 0 && stats.removed === 0;
+  const showStats = !hideStats && !loading && !error && !unchanged && !pending;
+  const hasHeader = Boolean(title || meta || actions || showStats);
 
   return (
     <figure
@@ -785,9 +787,9 @@ export function DiffView({
             {title ? (
               <div id={titleId} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="min-w-0 text-sm font-semibold text-fg">{title}</span>
-                {!hideStats && !loading && !error && !unchanged ? <Stats {...stats} /> : null}
+                {showStats ? <Stats {...stats} /> : null}
               </div>
-            ) : !hideStats && !loading && !error && !unchanged ? (
+            ) : showStats ? (
               <Stats {...stats} />
             ) : null}
             {meta ? <div className="mt-0.5 text-xs leading-4.5 text-fg-muted">{meta}</div> : null}

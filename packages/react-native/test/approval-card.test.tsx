@@ -605,4 +605,37 @@ describe("the standard approval card on React Native", () => {
     // Unchanged lines carry no change label.
     expect(labels.some((label) => label?.endsWith("One."))).toBe(false);
   });
+
+  test("a small edit in a later file isn't shown as a rewrite once the shared alignment is spent", async () => {
+    const before = Array.from({ length: 1_500 }, (_, row) => `row ${row}.`);
+    const after = [
+      "row 0, edited.",
+      ...before.slice(1, 750),
+      ...before.slice(751, -1),
+      "row 1499, edited.",
+    ];
+    mounted = await renderComponent(
+      strip([item("a")], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [1, 2, 3, 4].map((file) => ({
+            key: `file-${file}`,
+            label: `File ${file}`,
+            format: "text" as const,
+            before: before.join("\n"),
+            after: after.join("\n"),
+          })),
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    // Three are compared up front; the fourth waits, with no guessed counts.
+    expect(text().match(/\+2−3/gu)?.length).toBe(3);
+    expect(text()).not.toContain("+1499");
+    await act(async () => button("Show changes")!.click());
+    expect(text().match(/\+2−3/gu)?.length).toBe(4);
+    expect(text()).not.toContain("Too large");
+  });
 });

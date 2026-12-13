@@ -39,10 +39,7 @@ function lcsMatrix<T>(a: readonly T[], b: readonly T[]): Uint32Array[] {
   return rows;
 }
 
-/**
- * Line-alignment work (table cells) shared by the diffs of one approval.
- * Past it, a diff's middle reads as removed and added lines, as a huge one does.
- */
+/** Line-alignment work (table cells) the diffs of one approval share up front. */
 export const DIFF_ALIGN_CELLS = 8_000_000;
 
 /** Work left for aligning lines, shared by several diffs and spent as they align. */
@@ -50,10 +47,22 @@ export interface DiffAlignBudget {
   cells: number;
 }
 
+/** The table cells aligning the changed middle of two sequences takes. */
+function alignCells<T>(a: readonly T[], b: readonly T[]): number {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA -= 1;
+    endB -= 1;
+  }
+  return (endA - start + 1) * (endB - start + 1);
+}
+
 function diffSequence<T>(
   a: readonly T[],
   b: readonly T[],
-  budget?: DiffAlignBudget,
 ): Array<{ kind: "same" | "added" | "removed"; value: T }> {
   // The shared start and end need no table: most edits touch a small middle.
   let start = 0;
@@ -68,12 +77,10 @@ function diffSequence<T>(
   for (let index = 0; index < start; index += 1) out.push({ kind: "same", value: a[index]! });
   const midA = a.slice(start, endA);
   const midB = b.slice(start, endB);
-  const cells = (midA.length + 1) * (midB.length + 1);
-  if (cells > Math.min(MAX_TABLE_CELLS, budget?.cells ?? MAX_TABLE_CELLS)) {
+  if ((midA.length + 1) * (midB.length + 1) > MAX_TABLE_CELLS) {
     for (const value of midA) out.push({ kind: "removed", value });
     for (const value of midB) out.push({ kind: "added", value });
   } else {
-    if (budget) budget.cells -= cells;
     const table = lcsMatrix(midA, midB);
     let i = 0;
     let j = 0;
@@ -106,8 +113,31 @@ function splitLines(text: string): string[] {
  * Line diff of two texts. Within each changed block, removed lines come
  * before added ones, like a reviewer reads them.
  */
-export function diffLines(before: string, after: string, budget?: DiffAlignBudget): DiffLine[] {
-  const raw = diffSequence(splitLines(before), splitLines(after), budget);
+export function diffLines(before: string, after: string): DiffLine[] {
+  return linesOf(diffSequence(splitLines(before), splitLines(after)));
+}
+
+/**
+ * A line diff that shares `budget` with the other diffs of one approval.
+ * "exact" spent its alignment from the budget; "rough" was too large to
+ * align line by line at all, so its changed middle reads as removed and
+ * added lines; "later" didn't fit what's left and waits until it's opened.
+ */
+export function planDiffLines(
+  before: string,
+  after: string,
+  budget: DiffAlignBudget,
+): { kind: "exact" | "rough"; lines: DiffLine[] } | { kind: "later" } {
+  const a = splitLines(before);
+  const b = splitLines(after);
+  const cells = alignCells(a, b);
+  if (cells > MAX_TABLE_CELLS) return { kind: "rough", lines: linesOf(diffSequence(a, b)) };
+  if (cells > budget.cells) return { kind: "later" };
+  budget.cells -= cells;
+  return { kind: "exact", lines: linesOf(diffSequence(a, b)) };
+}
+
+function linesOf(raw: Array<{ kind: "same" | "added" | "removed"; value: string }>): DiffLine[] {
   const out: DiffLine[] = [];
   let removed: string[] = [];
   let added: string[] = [];

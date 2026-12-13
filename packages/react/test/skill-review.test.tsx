@@ -474,3 +474,51 @@ test("new content with the same number of lines starts over at its first page, w
   expect(container.textContent).not.toContain("second 401");
   expect(more()).toBeDefined();
 });
+
+test("a small edit in a later file isn't shown as a rewrite once the shared alignment is spent", async () => {
+  const before = Array.from({ length: 1_500 }, (_, row) => `row ${row}`);
+  const after = [
+    "row 0, edited",
+    ...before.slice(1, 750),
+    ...before.slice(751, -1),
+    "row 1499, edited",
+  ];
+  const changes = [1, 2, 3, 4].map((file) => ({
+    key: `file-${file}`,
+    label: `file-${file}.txt`,
+    format: "text" as const,
+    before: before.join("\n"),
+    after: after.join("\n"),
+  }));
+  mounted = await renderComponent(createElement(ReviewChanges, { changes }));
+  const container = mounted.container;
+  const figures = () => [...container.querySelectorAll("figure")];
+  for (const figure of figures().slice(0, 3))
+    expect(figure.textContent).toContain("+2 added−3 removed");
+  // The fourth waits to be compared: its title and "Show changes", no guessed counts.
+  const last = () => figures()[3]!;
+  expect(last().textContent).toContain("file-4.txt");
+  expect(last().textContent).not.toContain("added");
+  const show = [...last().querySelectorAll("button")].find(
+    (button) => button.textContent === "Show changes",
+  );
+  await act(async () => show!.click());
+  expect(last().textContent).toContain("+2 added−3 removed");
+  expect(last().textContent).toContain("row 1499, edited");
+  expect(last().textContent).not.toContain("Too large");
+});
+
+test("a file too large to compare line by line says so by its counts", async () => {
+  const many = (tag: string) =>
+    Array.from({ length: 2_001 }, (_, row) => `${tag} ${row}`).join("\n");
+  mounted = await renderComponent(
+    createElement(ReviewChanges, {
+      changes: [
+        { key: "data", label: "data.txt", format: "text", before: many("old"), after: many("new") },
+      ],
+    }),
+  );
+  const figure = mounted.container.querySelector("figure")!;
+  expect(figure.textContent).toContain("Too large to compare line by line");
+  expect(figure.textContent).toContain("+2001 added−2001 removed");
+});
