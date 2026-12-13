@@ -140,22 +140,88 @@ async function queueDirect(scope: Scope, rows: number) {
     from generate_series(1, ${rows}::int)`;
 }
 
-/** Rounds of concurrent checks with no background pass; returns each round's slowest check. */
+/**
+ * Rounds of concurrent checks while a background pass runs every 150 ms, as
+ * the worker's does, until the queue is empty (at most `rounds`); returns
+ * each round's slowest check and the queue after it.
+ */
 async function concurrentChecks(scope: Scope, rounds: number, readers: number) {
   const slowest: number[] = [];
   const pending: number[] = [];
-  for (let round = 0; round < rounds; round += 1) {
-    const times = await Promise.all(
-      Array.from({ length: readers }, async () => {
-        const started = performance.now();
-        await checkWorkspaceAllowance(app.db, scope);
-        return performance.now() - started;
-      }),
-    );
-    slowest.push(Math.max(...times));
-    pending.push(await pendingRows(scope.workspaceId));
+  const state = { done: false };
+  const passes = (async () => {
+    while (!state.done) {
+      await maintainWorkspaceAllowances(app.db, { limit: 100 });
+      await Bun.sleep(150);
+    }
+  })();
+  try {
+    for (let round = 0; round < rounds; round += 1) {
+      const times = await Promise.all(
+        Array.from({ length: readers }, async () => {
+          const started = performance.now();
+          await checkWorkspaceAllowance(app.db, scope);
+          return performance.now() - started;
+        }),
+      );
+      slowest.push(Math.max(...times));
+      pending.push(await pendingRows(scope.workspaceId));
+      if (pending.at(-1) === 0) break;
+    }
+  } finally {
+    state.done = true;
+    await passes;
   }
   return { slowest, pending };
+}
+
+/** Moves the workspace's active window (and its snapshot and counters) to '2000-01', ending at `end`. */
+async function oldWindowEndingAt(scope: Scope, end: Date) {
+  const [saved] =
+    await shared.admin`select active_period_key from opengeni_private.workspace_usage_allowances
+    where workspace_id=${scope.workspaceId}`;
+  await shared.admin.begin(async (tx) => {
+    await tx`update opengeni_private.workspace_usage_allowances set active_period_key='2000-01',
+      active_start_at='2000-01-01',active_end_at=${end} where workspace_id=${scope.workspaceId}`;
+    await tx`update opengeni_private.workspace_allowance_periods set period_key='2000-01'
+      where workspace_id=${scope.workspaceId}`;
+    await tx`update opengeni_private.workspace_allowance_counters set period_key='2000-01'
+      where workspace_id=${scope.workspaceId} and period_key=${saved!.active_period_key}`;
+    // The latest snapshot's roster stamp follows it (the column is absent
+    // before round 3, so the same file runs against the older migration).
+    const [stamped] = await tx`select count(*)::int as n from information_schema.columns
+      where table_schema='opengeni_private' and table_name='usage_allowance_fold_state'
+        and column_name='roster_period_key'`;
+    if (stamped!.n > 0) {
+      await tx`update opengeni_private.usage_allowance_fold_state set roster_period_key='2000-01'
+        where workspace_id=${scope.workspaceId} and roster_period_key=${saved!.active_period_key}`;
+    }
+  });
+}
+
+async function snapshot(scope: Scope, periodKey: string) {
+  const [row] =
+    await shared.admin`select member_count::int,member_rules,closed_at is not null as closed
+    from opengeni_private.workspace_allowance_periods
+    where workspace_id=${scope.workspaceId} and period_key=${periodKey}`;
+  return row as { member_count: number; member_rules: Record<string, unknown>; closed: boolean };
+}
+
+async function lastQueuedRoster(scope: Scope) {
+  const [row] = await shared.admin`select to_jsonb(q)->'members' as members
+    from opengeni_private.usage_allowance_pending q
+    where workspace_id=${scope.workspaceId} order by id desc limit 1`;
+  return row!.members as { count: number; rules: Record<string, unknown> } | null;
+}
+
+/** Adds `subjectId` as an active member of the scope's workspace. */
+async function addMember(scope: Scope, subjectId: string) {
+  const personalId = crypto.randomUUID();
+  await shared.admin`insert into workspaces(id,account_id,name) values(${personalId},${scope.accountId},'Personal')`;
+  await shared.admin`insert into organization_memberships(account_id,subject_id,role,status,personal_workspace_id)
+    values(${scope.accountId},${subjectId},'member','active',${personalId})`;
+  await shared.admin`insert into workspace_memberships(account_id,workspace_id,subject_id)
+    values(${scope.accountId},${scope.workspaceId},${subjectId})`;
 }
 
 /** Resolves once `pass` has finished or some backend is waiting for a lock in it. */
@@ -172,6 +238,9 @@ async function untilWaitingOrDone(pass: Promise<unknown>, marker: string) {
     await Bun.sleep(25);
   }
 }
+
+/** The slowest a check may take while the queue spans a period end or a grant expiry. */
+const CHECK_BOUND_MS = 1_000;
 
 /** Rejects if `work` takes longer than `ms`. */
 async function within<T>(ms: number, work: Promise<T>): Promise<T> {
@@ -606,38 +675,37 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     expect(afterEdit).toEqual({ fold_error: null, fold_failed_at: null });
   });
 
-  test("a queue spanning a period end is read exactly and folded into both periods by the read", async () => {
+  test("a queue spanning a period end is read exactly without writing, then folded into both periods", async () => {
     const scope = await fixture(100, [["bought", 1_000]]);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
     await foldUsageAllowances(shared.admin, scope.workspaceId);
     // The active window is an old month that ends a moment from now.
     const end = new Date(Date.now() + 1_500);
-    const [saved] =
-      await shared.admin`select active_period_key from opengeni_private.workspace_usage_allowances
-      where workspace_id=${scope.workspaceId}`;
-    await shared.admin.begin(async (tx) => {
-      await tx`update opengeni_private.workspace_usage_allowances set active_period_key='2000-01',
-        active_start_at='2000-01-01',active_end_at=${end} where workspace_id=${scope.workspaceId}`;
-      await tx`update opengeni_private.workspace_allowance_periods set period_key='2000-01'
-        where workspace_id=${scope.workspaceId}`;
-      await tx`update opengeni_private.workspace_allowance_counters set period_key='2000-01'
-        where workspace_id=${scope.workspaceId} and period_key=${saved!.active_period_key}`;
-    });
+    await oldWindowEndingAt(scope, end);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 80, true));
     await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
     await applyCreditLedgerEntry(app.db, debitInput(scope, 300, true));
     // The 80 belongs to the old window and the 300 to the new one; the read
-    // folds them for real under the lock.
+    // runs the fold in memory and writes nothing.
     expect(await pendingRows(scope.workspaceId)).toBe(2);
     expect(await rawUsage(scope)).toMatchObject({
       used: 300,
       includedUsed: 100,
       grantsUsed: 200,
       grantsRemaining: 800,
+      members: [{ subjectId: scope.subjectId, used: 300 }],
     });
-    expect(await pendingRows(scope.workspaceId)).toBe(0);
     expect(await checkWorkspaceAllowance(app.db, scope)).toBeNull();
+    expect(await pendingRows(scope.workspaceId)).toBe(2);
     await foldUsageAllowances(shared.admin, scope.workspaceId);
+    expect(await pendingRows(scope.workspaceId)).toBe(0);
+    expect(await rawUsage(scope)).toMatchObject({
+      used: 300,
+      includedUsed: 100,
+      grantsUsed: 200,
+      grantsRemaining: 800,
+      members: [{ subjectId: scope.subjectId, used: 300 }],
+    });
     const counters =
       await shared.admin`select period_key,subject_id,used::int,included_used::int,grants_used::int
       from opengeni_private.workspace_allowance_counters where workspace_id=${scope.workspaceId}
@@ -667,10 +735,11 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     expect(closed!.at_end).toBe(true);
   });
 
-  // Concurrent checks used to fold in a subtransaction and roll it back, so
-  // the queue never drained (the background pass only try-locks) and every
-  // check refolded the whole queue.
-  test("concurrent checks after a grant expires drain the queue and stay fast", async () => {
+  // Reads used to fold a queue that spans a grant expiry or a period end
+  // under the workspace lock: rolled back (round 1) the queue never drained;
+  // committed (round 2) a check refused inside its caller's transaction
+  // still rolled it back and held the key the background pass needs.
+  test("concurrent checks after a grant expires stay fast while the background pass drains the queue", async () => {
     const scope = await fixture(1_000_000);
     await grantWorkspaceCredits(app.db, {
       ...scope,
@@ -683,11 +752,9 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     const [grant] = await shared.admin`select extract(epoch from expires_at)*1000 as at
       from opengeni_private.workspace_allowance_grants where workspace_id=${scope.workspaceId}`;
     await Bun.sleep(Math.max(0, Number(grant!.at) - Date.now() + 200));
-    const { slowest, pending } = await concurrentChecks(scope, 4, 4);
-    expect(pending).toEqual([0, 0, 0, 0]);
-    // After the first round the queue is folded: later checks read the
-    // counters directly instead of refolding 40,000 rows each.
-    expect(Math.max(...slowest.slice(1))).toBeLessThan(500);
+    const { slowest, pending } = await concurrentChecks(scope, 40, 4);
+    expect(pending.at(-1)).toBe(0);
+    expect(Math.max(...slowest)).toBeLessThan(CHECK_BOUND_MS);
     expect(await rawUsage(scope)).toMatchObject({
       used: 40_000,
       includedUsed: 40_000,
@@ -696,31 +763,129 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     });
   });
 
-  test("concurrent checks across a period end drain the queue and stay fast", async () => {
+  test("concurrent checks across a period end stay fast while the background pass drains the queue", async () => {
     const scope = await fixture(1_000_000);
     await foldUsageAllowances(shared.admin, scope.workspaceId);
     const end = new Date(Date.now() + 3_000);
-    const [saved] =
-      await shared.admin`select active_period_key from opengeni_private.workspace_usage_allowances
-      where workspace_id=${scope.workspaceId}`;
-    await shared.admin.begin(async (tx) => {
-      await tx`update opengeni_private.workspace_usage_allowances set active_period_key='2000-01',
-        active_start_at='2000-01-01',active_end_at=${end} where workspace_id=${scope.workspaceId}`;
-      await tx`update opengeni_private.workspace_allowance_periods set period_key='2000-01'
-        where workspace_id=${scope.workspaceId}`;
-      await tx`update opengeni_private.workspace_allowance_counters set period_key='2000-01'
-        where workspace_id=${scope.workspaceId} and period_key=${saved!.active_period_key}`;
-    });
+    await oldWindowEndingAt(scope, end);
     await queueDirect(scope, 40_000);
     await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
     await applyCreditLedgerEntry(app.db, debitInput(scope, 25));
-    const { slowest, pending } = await concurrentChecks(scope, 4, 4);
-    expect(pending).toEqual([0, 0, 0, 0]);
-    expect(Math.max(...slowest.slice(1))).toBeLessThan(500);
+    expect(await rawUsage(scope)).toMatchObject({ used: 25, includedUsed: 25 });
+    const { slowest, pending } = await concurrentChecks(scope, 40, 4);
+    expect(pending.at(-1)).toBe(0);
+    expect(Math.max(...slowest)).toBeLessThan(CHECK_BOUND_MS);
     expect(await rawUsage(scope)).toMatchObject({ used: 25, includedUsed: 25 });
     const [old] =
       await shared.admin`select used::int from opengeni_private.workspace_allowance_counters
       where workspace_id=${scope.workspaceId} and period_key='2000-01' and subject_id=''`;
     expect(old!.used).toBe(40_000);
+  });
+
+  test("a check refused inside its caller's transaction holds nothing the background pass needs", async () => {
+    const scope = await fixture(100);
+    await grantWorkspaceCredits(app.db, {
+      ...scope,
+      operationId: "expiring",
+      credits: 1_000,
+      expiresAt: new Date(Date.now() + 3_000).toISOString(),
+    });
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    await queueDirect(scope, 40_000);
+    const [grant] = await shared.admin`select extract(epoch from expires_at)*1000 as at
+      from opengeni_private.workspace_allowance_grants where workspace_id=${scope.workspaceId}`;
+    await Bun.sleep(Math.max(0, Number(grant!.at) - Date.now() + 200));
+    const rejected = new Error("admission refused");
+    const drained: number[] = [];
+    // As Send/Steer and prepaid image/video admission do: check inside a
+    // larger transaction, keep it open, then throw on exhaustion.
+    const outcome = withRlsContext(app.db, scope, async (tx) => {
+      const refusal = await checkWorkspaceAllowance(tx, scope);
+      expect(refusal?.code).toBe("allowance_exhausted");
+      for (let pass = 0; pass < 6 && (drained.at(-1) ?? 1) > 0; pass += 1) {
+        await within(10_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+        drained.push(await pendingRows(scope.workspaceId));
+      }
+      throw rejected;
+    });
+    await expect(outcome).rejects.toBe(rejected);
+    expect(drained.at(-1)).toBe(0);
+    expect(await pendingRows(scope.workspaceId)).toBe(0);
+    // Rows settled before the expiry spent the grant.
+    expect(await rawUsage(scope)).toMatchObject({
+      used: 40_000,
+      includedUsed: 100,
+      grantsUsed: 1_000,
+      grantsRemaining: 0,
+    });
+    expect((await checkWorkspaceAllowance(app.db, scope))?.code).toBe("allowance_exhausted");
+  });
+
+  test("a delayed fold keeps the roster a closed period's debits saw", async () => {
+    // Recorded on the period's snapshot before the window ends; the member
+    // leaves after the end, before the fold.
+    const scope = await fixture(1_000);
+    const second = `user:lockfree:${crypto.randomUUID()}`;
+    await addMember(scope, second);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    const end = new Date(Date.now() + 1_500);
+    await oldWindowEndingAt(scope, end);
+    const before = await snapshot(scope, "2000-01");
+    expect(Object.keys(before.member_rules)).toContain(second);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 20, true));
+    // The snapshot already holds this roster: the row records only its revision.
+    expect(await lastQueuedRoster(scope)).toBeNull();
+    await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
+    await shared.admin`delete from workspace_memberships
+      where workspace_id=${scope.workspaceId} and subject_id=${second}`;
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 30, true));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    expect(await snapshot(scope, "2000-01")).toEqual({ ...before, closed: true });
+    const [current] =
+      await shared.admin`select period_key from opengeni_private.workspace_allowance_periods
+      where workspace_id=${scope.workspaceId} and period_key<>'2000-01'`;
+    const now = await snapshot(scope, current!.period_key);
+    expect(now.member_count).toBe(before.member_count - 1);
+    expect(Object.keys(now.member_rules)).not.toContain(second);
+  });
+
+  test("a delayed fold keeps a roster that changed after the period's last capture", async () => {
+    // The member joins after the snapshot was taken, so the debit records the
+    // roster itself; the member leaves after the end, before the fold.
+    const scope = await fixture(1_000);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    const end = new Date(Date.now() + 1_500);
+    await oldWindowEndingAt(scope, end);
+    const alone = await snapshot(scope, "2000-01");
+    const second = `user:lockfree:${crypto.randomUUID()}`;
+    await addMember(scope, second);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 20, true));
+    await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
+    await shared.admin`delete from workspace_memberships
+      where workspace_id=${scope.workspaceId} and subject_id=${second}`;
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 30, true));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    const closed = await snapshot(scope, "2000-01");
+    expect(closed.closed).toBe(true);
+    expect(closed.member_count).toBe(alone.member_count + 1);
+    expect(Object.keys(closed.member_rules).sort()).toEqual(
+      [...Object.keys(alone.member_rules), second].sort(),
+    );
+  });
+
+  test("a fold right after the debit captures the same roster (control)", async () => {
+    const scope = await fixture(1_000);
+    const second = `user:lockfree:${crypto.randomUUID()}`;
+    await addMember(scope, second);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    const [saved] =
+      await shared.admin`select active_period_key from opengeni_private.workspace_usage_allowances
+      where workspace_id=${scope.workspaceId}`;
+    const captured = await snapshot(scope, saved!.active_period_key);
+    expect(Object.keys(captured.member_rules)).toContain(second);
+    expect(captured.member_count).toBe(Object.keys(captured.member_rules).length);
   });
 });

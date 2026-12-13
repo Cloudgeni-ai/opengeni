@@ -2160,7 +2160,7 @@ export const RUNTIME_TARGET_SCHEMA_FORBIDDEN_ROUTINES = [
   "reverse_video_allowance_refund()",
   "capture_usage_allowance_period(uuid, uuid, jsonb, timestamp with time zone)",
   // 2008: the allowance queue's fold and its owner-only helpers.
-  "capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone)",
+  "capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone, jsonb)",
   "usage_allowance_effective_period_from(text, timestamp with time zone, timestamp with time zone, jsonb, timestamp with time zone)",
   "usage_allowance_fold_mark(uuid, uuid, timestamp with time zone)",
   "fold_usage_allowance_pending(uuid, uuid, integer)",

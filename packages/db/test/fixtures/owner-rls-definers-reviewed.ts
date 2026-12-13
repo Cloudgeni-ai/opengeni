@@ -42,7 +42,7 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.bind_scheduled_task_run_connection_authorities(uuid,uuid,uuid,uuid)": SCOPE,
   "<data>.bind_session_site_audience()": TENANT_WRITE,
   "<data>.capture_company_brain_turn_context_snapshot()": TENANT_WRITE,
-  "<data>.capture_usage_allowance_period_at(uuid,uuid,jsonb,timestamp with time zone,timestamp with time zone)":
+  "<data>.capture_usage_allowance_period_at(uuid,uuid,jsonb,timestamp with time zone,timestamp with time zone,jsonb)":
     INNER_CAPABILITY,
   "<data>.clone_scheduled_task_revision_authority(uuid,uuid,uuid,bigint,bigint)": SCOPE,
   "<data>.company_brain_inspect_context_receipts(uuid,uuid,text,uuid,timestamp with time zone,uuid,integer)": TENANT,
