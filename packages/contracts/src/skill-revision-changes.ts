@@ -1,4 +1,5 @@
 import type { ToolReviewChange } from "./tool-review-changes";
+import { diffLines, diffStats } from "./text-diff";
 
 /**
  * What a Skill revision changes against another: its name and description
@@ -123,16 +124,33 @@ function lineEndingsOf(text: string): string | null {
   return kinds.length > 0 ? kinds.join(" and ") : null;
 }
 
+/** How many lines a diff adds and removes. */
+function changedLineCount(before: string, after: string): number {
+  const { added, removed } = diffStats(diffLines(before, after));
+  return added + removed;
+}
+
+/** Each line break spelled out on its line, so a diff that reads past line endings sees them. */
+function withVisibleBreaks(text: string): string {
+  return text.replace(/\r\n/gu, "\u0000CRLF\n").replace(/\r/gu, "\u0000CR\n");
+}
+
 /** What a file's line endings become, when that's a change the line diff can't show. */
 function lineEndingsChange(old: string, next: string): string | undefined {
   if (old === next) return undefined;
   const was = lineEndingsOf(old);
   const now = lineEndingsOf(next);
-  const normalized = (text: string) => text.replace(/\r\n?/gu, "\n");
   if (was !== null && now !== null && was !== now) return now;
-  // The same kinds, moved between lines: the text reads the same, the bytes don't.
-  if (normalized(old) === normalized(next)) return now ?? "LF";
-  return undefined;
+  if (was === null || now === null || !old.includes("\r") || !next.includes("\r")) {
+    return undefined;
+  }
+  // The same kinds in both, moved between lines (a shebang turned to CRLF
+  // in a mixed file): the diff with each break spelled out changes more
+  // lines than the one that reads past them.
+  return changedLineCount(withVisibleBreaks(old), withVisibleBreaks(next)) >
+    changedLineCount(old, next)
+    ? now
+    : undefined;
 }
 
 /**

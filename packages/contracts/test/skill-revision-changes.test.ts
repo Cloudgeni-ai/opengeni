@@ -152,6 +152,23 @@ describe("skillReviewText", () => {
     expect(added[0]!.lineEndings).toBeUndefined();
   });
 
+  test("a mixed file whose shebang turns to CRLF says so, even with a text edit elsewhere", () => {
+    const files = (content: string) => [...live.files, { path: "scripts/run.sh", content }];
+    const changes = skillRevisionChanges(
+      { ...live, files: files("#!/bin/sh\necho old\r\n") },
+      { ...live, files: files("#!/bin/sh\r\necho new\n") },
+    );
+    expect(changes).toHaveLength(1);
+    expect(changes[0]!.lineEndings).toBe("CRLF and LF");
+    // A mixed file edited without moving any line ending isn't flagged.
+    const edited = skillRevisionChanges(
+      { ...live, files: files("#!/bin/sh\necho old\r\n") },
+      { ...live, files: files("#!/bin/sh\necho new\r\n") },
+    );
+    expect(edited).toHaveLength(1);
+    expect(edited[0]!.lineEndings).toBeUndefined();
+  });
+
   test("drops name and description, folded values included, and keeps other keys", () => {
     expect(
       skillReviewText(
