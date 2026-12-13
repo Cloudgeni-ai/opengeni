@@ -1067,6 +1067,11 @@ every quiescent member (or operator authority), retains archives and records a
 permanent notice/warning for every member. The supported operator entry point is
 `scripts/operator/sandbox-recovery.ts`; see
 [current workspace recovery](run-lifecycle.md#current-workspace-retry-and-deliberate-empty-continuation).
+For [an independent concurrent tar](run-lifecycle.md#operator-recovery-from-an-independent-portable-copy),
+an operator may bind an audited one-use hydration source to a specific lost
+Modal lineage. Only the selected session's normal worker can restore it to a
+new box. The copy never becomes a managed checkpoint; verified publication
+starts a new unsaved generation without replacing either archive slot.
 
 Opengeni compute (`compute`) is a managed sandbox whose provider session is the
 machine agent: leases, groups, setup and usage follow the managed path, while
