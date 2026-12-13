@@ -1,3 +1,4 @@
+import { recordToolCatalogLimit } from "@opengeni/observability";
 import { formatToolGatewayInputIssues, type ToolGatewayInputIssue } from "./input-issues";
 
 export class ToolGatewayCatalogStaleError extends Error {
@@ -50,6 +51,8 @@ export class ToolGatewayCatalogTooLargeError extends Error {
   constructor() {
     super("Tool catalog exceeds the maximum serialized size");
     this.name = "ToolGatewayCatalogTooLargeError";
+    // Both the gateway and Codemode use this refusal for the final envelope.
+    recordToolCatalogLimit("catalog_byte_limit", "rejected");
   }
 }
 
