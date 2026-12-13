@@ -260,6 +260,7 @@ import {
 import { waitForTurnOperation } from "./sandbox-provision";
 import { createEagerOwnedSandboxSetup, type EagerOwnedSandboxSetup } from "./owned-sandbox-setup";
 import { finalReplyNudge, needsFinalReply } from "./final-reply";
+import { ProviderAnswerMarkupDeltaFilter } from "@opengeni/contracts/provider-answer-text";
 
 import type { CompactionSummarizer } from "../context-compaction";
 import type {
@@ -1188,6 +1189,10 @@ export async function runTurnStreamAttempt(
     // are commentary. Every SDK event of this stream is normalized once.
     const messagePhases = new AssistantMessagePhaseTracker();
     const evidenceEchoGuard = new HostedSearchEvidenceEchoGuard();
+    // Streamed text loses the provider's web-search citation handles and link
+    // tracking before it is published; completed text loses them where events
+    // are written.
+    const providerAnswerMarkup = new ProviderAnswerMarkupDeltaFilter();
     // Text of the newest assistant message this stream completed durably.
     let latestStreamedAssistantText: string | null = null;
     // Actual input tokens of the most recent model response this turn; the
@@ -2338,7 +2343,7 @@ export async function runTurnStreamAttempt(
           );
         // A model-written copy of a search record is never shown as chat text.
         let toolCallCollected = false;
-        for (const event of evidenceEchoGuard.filter(normalized)) {
+        for (const event of providerAnswerMarkup.filter(evidenceEchoGuard.filter(normalized))) {
           if (event.type === "agent.toolCall.created") {
             const preparedServers = eventing.preparedTools?.mcpServers ?? [];
             // Display metadata and the content-free analytics family are

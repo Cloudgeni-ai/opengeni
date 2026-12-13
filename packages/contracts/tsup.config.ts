@@ -25,6 +25,7 @@ export default defineConfig({
     "src/citation-urls.ts",
     "src/claude-cite-tags.ts",
     "src/provider-citation-handles.ts",
+    "src/provider-answer-text.ts",
     "src/no-reply.ts",
     "src/usage-allowances.ts",
     "src/session-usage-limits.ts",
