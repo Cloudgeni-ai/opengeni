@@ -1,5 +1,11 @@
 # @opengeni/contracts
 
+## 6.55.0
+
+### Patch Changes
+
+- daead38: Session list totals (`includeTotals`) now also say how many active, unpinned top-level chats each project holds, as `groups[].chats`: what that project's page (`channelId`) lists of active chats with the same filters, except that each automation run counts on its own and Site conversations count one by one when `siteConversations` lists them. Archived chats never count. `total` keeps counting sub-agent chats too. Older servers leave `chats` out. The phone app's chats menu uses it to show each project's real count and load the rest of a long project.
+
 ## 6.54.0
 
 ### Minor Changes

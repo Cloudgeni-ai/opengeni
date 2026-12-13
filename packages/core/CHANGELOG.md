@@ -1,5 +1,26 @@
 # @opengeni/core
 
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/db@6.55.0
+  - @opengeni/runtime@6.55.0
+  - @opengeni/capabilities@6.55.0
+  - @opengeni/codex@6.55.0
+  - @opengeni/config@6.55.0
+  - @opengeni/documents@6.55.0
+  - @opengeni/events@6.55.0
+  - @opengeni/github@6.55.0
+  - @opengeni/observability@6.55.0
+  - @opengeni/storage@6.55.0
+  - @opengeni/tool-gateway@6.55.0
+  - @opengeni/vaults@6.55.0
+  - @opengeni/network@6.55.0
+  - @opengeni/xai-subscription@6.55.0
+
 ## 6.54.0
 
 ### Patch Changes
