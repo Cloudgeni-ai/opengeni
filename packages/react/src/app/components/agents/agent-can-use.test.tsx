@@ -414,6 +414,10 @@ describe("AgentCanUse", () => {
     const row = container.querySelector('[data-agent-cloud-identity="azure"]')!;
     expect(row.textContent).toContain("Azure read-only");
     expect(row.textContent).toContain("Pinned");
+    // The state is outside the closed picker, whose name truncates.
+    const trigger = row.querySelector('[aria-label="Azure identity"]')!;
+    expect(trigger.textContent).toContain("Azure read-only");
+    expect(trigger.textContent).not.toContain("Pinned");
     // Picking the pinned identity again keeps the pin.
     await pick("Azure identity", "Azure read-only");
     expect(cloudUpdates).toEqual([]);
@@ -439,6 +443,9 @@ describe("AgentCanUse", () => {
       expect(row.textContent).toContain("Azure read-only");
       expect(row.textContent).toContain("Paused");
       expect(row.textContent).not.toContain("Pinned");
+      expect(row.querySelector('[aria-label="Azure identity"]')!.textContent).not.toContain(
+        "Paused",
+      );
     } finally {
       pausedDefault = false;
     }

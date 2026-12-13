@@ -445,16 +445,20 @@ function CloudIdentityRows({
     // Pinned on the identity that is the default now: it stays on it when the
     // default changes, unlike following the default.
     const pinnedOnDefault = own !== undefined && own.id === fallback?.id;
+    const used = own ?? fallback;
     const label = `${CLOUD_NAMES[cloud]} identity`;
     const options = ofCloud.map((identity) => ({
       value: identity.id,
       label: identity.name,
       ...(identity.default ? { description: "Default" } : {}),
       ...(!identity.enabled ? { meta: "Paused" } : {}),
-      ...(pinnedOnDefault && identity.id === own.id
-        ? { triggerMeta: identity.enabled ? "Pinned" : "Pinned, paused" }
-        : {}),
     }));
+    // The state goes under the row's label, which wraps: a long name in the
+    // closed picker truncates, and must not hide it.
+    const state = [
+      ...(pinnedOnDefault ? ["Pinned: stays on it if the default changes."] : []),
+      ...(used && !used.enabled ? ["Paused: chats get no access until it is resumed."] : []),
+    ];
     return (
       <SettingRow
         key={cloud}
@@ -465,12 +469,14 @@ function CloudIdentityRows({
             <span className="min-w-0 break-words">{label}</span>
           </span>
         }
+        description={state.length > 0 ? state.join(" ") : undefined}
         controlWidth="select"
         control={
           <SelectMenu
             aria-label={label}
             name={`cloud-identity-${cloud}`}
             size="sm"
+            showMetaInTrigger={false}
             value={own?.id ?? fallback?.id ?? ""}
             disabled={disabled}
             options={
