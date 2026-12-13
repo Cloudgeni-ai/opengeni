@@ -510,7 +510,9 @@ function SessionShellFrame({ children }: { children: ReactNode }) {
                 focusedPane={workbench?.focusedPaneRef ?? mainPaneFocused}
               >
                 <CanvasTopStrip hamburgerRef={hamburgerRef} />
-                {canvasBanners}
+                {canvasBanners ? (
+                  <CoveredByWindowLayer>{canvasBanners}</CoveredByWindowLayer>
+                ) : null}
                 {canvas}
               </PaneUiEvents>
             </SessionStartupProvider>
@@ -668,6 +670,20 @@ export function SideDropZone({
           Open to the side
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The host's banners sit under the top strip, outside the workspace dock, so
+ * like the strip they take no tap or focus while a full-window layer covers
+ * them. `contents` keeps the wrapper out of the layout.
+ */
+function CoveredByWindowLayer({ children }: { children: ReactNode }) {
+  const covered = useWindowLayerIsOpen();
+  return (
+    <div className="contents" aria-hidden={covered || undefined} {...inertProps(covered)}>
+      {children}
     </div>
   );
 }
