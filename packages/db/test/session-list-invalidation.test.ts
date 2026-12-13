@@ -567,6 +567,57 @@ test("a writer that commits after the last pump stopped waiting for it sends its
   }
 }, 30_000);
 
+test("a late writer with more hints than one batch sends them all as it commits", async () => {
+  const fixture = await listFixture("Late large commit");
+  const source = createSessionListChangeSource(shared.appUrl, {
+    reconnectDelayMs: 5,
+    hintPump: { intervalMs: 60_000, retireFenceMs: 100 },
+  });
+  const release = source.subscribe(() => undefined);
+  const writer = await shared.admin.reserve();
+  let closed = false;
+  let open = false;
+  const extra = 10_000;
+  try {
+    await waitFor(async () => {
+      const [pumps] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from session_list_hint_pumps
+        where alive_until > clock_timestamp()`;
+      return pumps!.count === 1;
+    });
+    changes.length = 0;
+    await writer`begin`;
+    open = true;
+    // A real list write queues the first hint and arms the commit check;
+    // then the same transaction queues 10,000 more distinct hints, one
+    // batch's worth past it.
+    await writer`update sessions set title='Late large',title_source='user' where id=${fixture.sessionId}`;
+    await writer`insert into session_list_hint_outbox (payload)
+      select (${JSON.stringify(fixture.hint)}::jsonb
+        || jsonb_build_object('sessionId', gen_random_uuid()))::text
+      from generate_series(1, ${extra})`;
+    release();
+    await source.close();
+    closed = true;
+    await writer`commit`;
+    open = false;
+    await drain();
+    expect(changes).toHaveLength(extra + 1);
+    expect(changes).toContainEqual(fixture.hint);
+    const [left] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_list_hint_outbox`;
+    expect(left!.count).toBe(0);
+  } finally {
+    if (open) await writer`rollback`;
+    writer.release();
+    if (!closed) {
+      release();
+      await source.close();
+    }
+    await shared.admin`delete from session_list_hint_outbox`;
+  }
+}, 60_000);
+
 test("without a live pump, writes notify as before and send what an expired pump left", async () => {
   const fixture = await listFixture("Expired pump");
   const left = { ...fixture.hint, sessionId: crypto.randomUUID() };

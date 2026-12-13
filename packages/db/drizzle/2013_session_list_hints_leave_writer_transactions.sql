@@ -123,24 +123,32 @@ BEGIN
       all_scopes boolean := false;
       hint text;
       flushed integer;
+      batch integer;
     BEGIN
       -- The commit check (trigger session_list_hint_outbox_commit_check): this
       -- transaction queued hints and is committing. A live pump sends them;
-      -- with none left, send what is queued, its own hints included, now.
+      -- with none left, send what is queued, its own hints included, now:
+      -- every batch, since this check runs once per transaction however many
+      -- hints it queued. A short batch means the outbox is empty but for rows
+      -- another transaction is sending.
       IF TG_TABLE_NAME = 'session_list_hint_outbox' THEN
         IF has_table_privilege(%2$L, 'SELECT') THEN
           IF NOT EXISTS (SELECT 1 FROM %1$I.session_list_hint_pumps WHERE alive_until > clock_timestamp())
               AND has_table_privilege(%3$L, 'SELECT') AND has_table_privilege(%3$L, 'UPDATE')
               AND has_table_privilege(%3$L, 'DELETE') THEN
-            WITH queued AS (
-              DELETE FROM %1$I.session_list_hint_outbox
-              WHERE ctid = ANY (ARRAY(
-                SELECT ctid FROM %1$I.session_list_hint_outbox LIMIT 10000 FOR UPDATE SKIP LOCKED))
-              RETURNING payload
-            )
-            SELECT count(pg_notify('opengeni_session_lists', distinct_queued.payload))::integer
-            INTO flushed
-            FROM (SELECT DISTINCT payload FROM queued) distinct_queued;
+            LOOP
+              WITH queued AS (
+                DELETE FROM %1$I.session_list_hint_outbox
+                WHERE ctid = ANY (ARRAY(
+                  SELECT ctid FROM %1$I.session_list_hint_outbox LIMIT 10000 FOR UPDATE SKIP LOCKED))
+                RETURNING payload
+              )
+              SELECT (SELECT count(*) FROM queued)::integer,
+                (SELECT count(pg_notify('opengeni_session_lists', distinct_queued.payload))
+                  FROM (SELECT DISTINCT payload FROM queued) distinct_queued)::integer
+              INTO batch, flushed;
+              EXIT WHEN batch < 10000;
+            END LOOP;
           END IF;
         END IF;
         RETURN NULL;
