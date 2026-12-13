@@ -2593,6 +2593,11 @@ export type SessionListTotals = {
   groups: Array<{
     channelId: string | null;
     total: number;
+    /**
+     * Top-level chats in the group, the rows its project page lists (`total`
+     * also counts their sub-agent chats). Absent from older servers.
+     */
+    chats?: number;
     attention: number;
     attentionSince: string | null;
     failed: number;

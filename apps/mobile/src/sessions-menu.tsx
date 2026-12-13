@@ -1,5 +1,5 @@
 import { useServerChatSearch } from "@opengeni/react/chat-search";
-import { groupSessionsByProject, sessionDisplayTitle } from "@opengeni/react/session-list-model";
+import { sessionDisplayTitle } from "@opengeni/react/session-list-model";
 import type {
   Channel,
   ChatSession as Session,
@@ -32,6 +32,21 @@ import { appSessionPath } from "@/app-links";
 import { viewerPath } from "@/artifacts";
 import { chatParentTitle, rankChatSearch, workspacesToSearch } from "@/chat-search";
 import { useChatParentTitles } from "@/use-chat-parent-titles";
+import {
+  PROJECT_PREVIEW,
+  projectChannelOf,
+  projectChatCounts,
+  projectChatSections,
+  projectChatsQuery,
+  projectKeyOf,
+  projectMore,
+  projectsToPreview,
+  projectWindowQuery,
+  withProjectChats,
+  type ProjectChatCounts,
+  type ProjectChatSection,
+  type ProjectPage,
+} from "@/project-chats";
 import { cachedLists, rememberLists, subscribeLists } from "@/session-list-cache";
 import { EMPTY_SESSION_LISTS, useSessionPinToggle, type SessionLists } from "@/session-pins";
 import {
@@ -51,7 +66,9 @@ import { WorkspaceSwitcherBlock } from "@/workspace-switcher";
    sidebar links (docs/sidebar-layout.md), the person's pinned chats, then
    the workspace's projects in their server order (running
    sessions first in each), then Default for unfiled sessions (shared grouping
-   rules). A long press on a row pins or unpins it, as on the web. Typing
+   rules). Each project counts all of its chats and reads the rest of them
+   with Show more (project-chats.ts). A long press on a row pins or unpins
+   it, as on the web. Typing
    searches chat titles in all of the person's workspaces, as ⌘K does on the
    web: matching workspaces to switch to, then the chats, this workspace's
    first and the others labelled with their workspace, then this workspace's
@@ -104,6 +121,23 @@ export function SessionsMenu(props: SessionsMenuProps) {
     () => cachedLists(workspaceId).projects ?? [],
   );
   const [loaded, setLoaded] = useState(() => cachedLists(workspaceId).sessions !== undefined);
+  const [chatCounts, setChatCounts] = useState<ProjectChatCounts | null>(
+    () => cachedLists(workspaceId).chatCounts ?? null,
+  );
+  const [sessionsComplete, setSessionsComplete] = useState(
+    () => cachedLists(workspaceId).sessionsComplete ?? false,
+  );
+  // Projects the person read further with Show more, keyed by section.
+  const [projectPages, setProjectPages] = useState<ReadonlyMap<string, ProjectPage>>(
+    () => new Map(),
+  );
+  const projectPagesRef = useRef(projectPages);
+  projectPagesRef.current = projectPages;
+  const listsRef = useRef(lists);
+  listsRef.current = lists;
+  const sectionsRef = useRef<ProjectChatSection[]>([]);
+  const workspaceRef = useRef(workspaceId);
+  workspaceRef.current = workspaceId;
   const [pulling, setPulling] = useState(false);
   const [query, setQuery] = useState("");
   // The sidebar's links, per account and workspace (they include the person's own).
@@ -135,27 +169,114 @@ export function SessionsMenu(props: SessionsMenuProps) {
 
   const load = useCallback(async () => {
     if (!workspaceId) return;
+    // Projects read further are read again, so a refresh keeps what they show.
+    const expanded = [...projectPagesRef.current.keys()];
+    const shownIn = (key: string) =>
+      sectionsRef.current.find((section) => section.key === key)?.sessions.length ?? 0;
     try {
-      const [page, channels] = await Promise.all([
+      const [page, channels, windows] = await Promise.all([
         // Top-level conversations, as web's rail: sub-agents open from their
-        // parent. The page also carries every pin, wherever it is.
-        client.listSessionPage(workspaceId, { limit: 100, parentSessionId: null }),
+        // parent. The page also carries every pin, wherever it is, and how
+        // many chats each project holds.
+        client
+          .listSessionPage(workspaceId, { limit: 100, parentSessionId: null, includeTotals: true })
+          .catch(() => client.listSessionPage(workspaceId, { limit: 100, parentSessionId: null })),
         client.listChannels(workspaceId).catch(() => [] as Channel[]),
+        Promise.all(
+          expanded.map((key) =>
+            client
+              .listSessionPage(workspaceId, projectWindowQuery(projectChannelOf(key), shownIn(key)))
+              .catch(() => null),
+          ),
+        ),
       ]);
-      const next = { pinned: page.pinned, sessions: page.sessions };
-      rememberLists(workspaceId, { sessions: next, projects: channels });
+      if (workspaceRef.current !== workspaceId) return;
+      const known = new Set(channels.map((channel) => channel.id));
+      // A project whose read failed keeps the rows it showed.
+      const kept = expanded.flatMap(
+        (key, index) =>
+          windows[index]?.sessions ??
+          listsRef.current.sessions.filter((session) => projectKeyOf(session, known) === key),
+      );
+      let next = withProjectChats({ pinned: page.pinned, sessions: page.sessions }, kept);
+      const counts = projectChatCounts(page.totals);
+      const complete = page.nextCursor === null;
+      // Projects without their newest chats among the newest overall read them.
+      const previews = projectsToPreview(
+        projectChatSections({ sessions: next.sessions, projects: channels, counts, complete }),
+        new Set(expanded),
+      );
+      const previewed = await Promise.all(
+        previews.map((section) =>
+          client
+            .listSessionPage(workspaceId, projectWindowQuery(section.channelId, PROJECT_PREVIEW))
+            .catch(() => null),
+        ),
+      );
+      if (workspaceRef.current !== workspaceId) return;
+      next = withProjectChats(
+        next,
+        previewed.flatMap((read) => read?.sessions ?? []),
+      );
+      rememberLists(workspaceId, {
+        sessions: next,
+        projects: channels,
+        chatCounts: counts,
+        sessionsComplete: complete,
+      });
       setLists(next);
       setProjects(channels);
+      setChatCounts(counts);
+      setSessionsComplete(complete);
+      setProjectPages((pages) => {
+        const updated = new Map(pages);
+        expanded.forEach((key, index) => {
+          const read = windows[index];
+          const current = updated.get(key);
+          if (read && current)
+            updated.set(key, { ...current, cursor: read.nextCursor, failed: false });
+        });
+        return updated;
+      });
     } finally {
       setLoaded(true);
     }
   }, [client, workspaceId]);
+
+  // Show more: the next chats of one project, through that project's own page.
+  const showMore = useCallback(
+    async (section: ProjectChatSection) => {
+      if (!workspaceId) return;
+      const current = projectPagesRef.current.get(section.key);
+      if (current?.loading) return;
+      const cursor = current?.cursor;
+      const settle = (page: ProjectPage) =>
+        setProjectPages((pages) => new Map(pages).set(section.key, page));
+      settle({ cursor, loading: true, failed: false });
+      try {
+        const page = await client.listSessionPage(
+          workspaceId,
+          projectChatsQuery(section.channelId, section.sessions.length, cursor),
+        );
+        if (workspaceRef.current !== workspaceId) return;
+        setLists((previous) => withProjectChats(previous, page.sessions));
+        settle({ cursor: page.nextCursor, loading: false, failed: false });
+      } catch {
+        if (workspaceRef.current === workspaceId) settle({ cursor, loading: false, failed: true });
+      }
+    },
+    [client, workspaceId],
+  );
 
   useEffect(() => {
     const cached = cachedLists(workspaceId);
     setLists(cached.sessions ?? EMPTY_SESSION_LISTS);
     setProjects(cached.projects ?? []);
     setLoaded(cached.sessions !== undefined);
+    setChatCounts(cached.chatCounts ?? null);
+    setSessionsComplete(cached.sessionsComplete ?? false);
+    projectPagesRef.current = new Map();
+    setProjectPages(projectPagesRef.current);
     if (!workspaceId) return;
     // A chat open above this screen keeps its row here current, so coming back
     // shows the list already in order instead of reordering under a tap.
@@ -176,7 +297,9 @@ export function SessionsMenu(props: SessionsMenuProps) {
   useEffect(() => {
     if (workspaceId && loaded) rememberLists(workspaceId, { sessions: lists });
   }, [lists, loaded, workspaceId]);
-  const togglePin = useSessionPinToggle({ client, workspaceId, setLists });
+  // A pin moves a chat out of its project: read the counts again once it settles.
+  const recount = useCallback(() => void load(), [load]);
+  const togglePin = useSessionPinToggle({ client, workspaceId, setLists, onSettled: recount });
 
   const searching = query.trim().length > 0;
   const { pinned, sections } = useMemo(
@@ -186,10 +309,16 @@ export function SessionsMenu(props: SessionsMenuProps) {
         : {
             pinned: lists.pinned,
             // As on web, projects show even when empty, so a new one is visible at once.
-            sections: groupSessionsByProject(lists.sessions, projects, { keepEmpty: true }),
+            sections: projectChatSections({
+              sessions: lists.sessions,
+              projects,
+              counts: chatCounts,
+              complete: sessionsComplete,
+            }),
           },
-    [lists, projects, searching],
+    [lists, projects, searching, chatCounts, sessionsComplete],
   );
+  if (!searching) sectionsRef.current = sections;
   const searchedWorkspaces = useMemo(
     () => workspacesToSearch(workspaceId, workspaces),
     [workspaceId, workspaces],
@@ -426,24 +555,37 @@ export function SessionsMenu(props: SessionsMenuProps) {
             />
           </View>
         ) : null}
-        {sections.map((section) => (
-          <View key={section.key} style={{ marginTop: 16 }}>
-            <SectionHeader
-              icon="folder"
-              name={section.name}
-              count={section.sessions.length}
-              project={projects.find((project) => project.id === section.channelId)}
-              client={client}
-            />
-            <SessionRowList
-              sessions={section.sessions}
-              models={models}
-              avatarClient={client}
-              onOpen={open}
-              onTogglePin={onTogglePin}
-            />
-          </View>
-        ))}
+        {sections.map((section) => {
+          const page = projectPages.get(section.key);
+          const more = projectMore(section, page, !sessionsComplete);
+          return (
+            <View key={section.key} style={{ marginTop: 16 }}>
+              <SectionHeader
+                icon="folder"
+                name={section.name}
+                count={section.count}
+                project={projects.find((project) => project.id === section.channelId)}
+                client={client}
+              />
+              <SessionRowList
+                sessions={section.sessions}
+                models={models}
+                avatarClient={client}
+                onOpen={open}
+                onTogglePin={onTogglePin}
+              />
+              {more ? (
+                <ShowMoreRow
+                  project={section.name}
+                  reveal={more.reveal}
+                  loading={page?.loading === true}
+                  failed={page?.failed === true}
+                  onPress={() => void showMore(section)}
+                />
+              ) : null}
+            </View>
+          );
+        })}
         {searching ? null : !loaded ? (
           <ActivityIndicator style={{ marginTop: 32 }} color={c["fg-muted"]} />
         ) : sections.length === 0 && pinned.length === 0 ? (
@@ -551,10 +693,49 @@ function RailRow(props: { icon: "zap"; label: string; onPress: () => void }) {
   );
 }
 
+/** A project's next chats, as the web rail's "Show N more" under a project. */
+function ShowMoreRow(props: {
+  project: string;
+  reveal: number | undefined;
+  loading: boolean;
+  failed: boolean;
+  onPress: () => void;
+}) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const more = props.reveal === undefined ? "more" : `${props.reveal} more`;
+  const label = props.loading ? "Loading…" : props.failed ? "Retry" : `Show ${more}`;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={
+        props.loading
+          ? `Loading chats in ${props.project}`
+          : props.failed
+            ? `Retry chats in ${props.project}`
+            : `Show ${more} chats in ${props.project}`
+      }
+      accessibilityState={{ busy: props.loading, disabled: props.loading }}
+      disabled={props.loading}
+      onPress={props.onPress}
+      style={({ pressed }) => ({
+        minHeight: 44,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: theme.radius.md,
+        backgroundColor: pressed ? c.hover : "transparent",
+      })}
+    >
+      <Text style={{ ...fontStyle(theme), fontSize: 13, color: c["fg-muted"] }}>{label}</Text>
+    </Pressable>
+  );
+}
+
 function SectionHeader(props: {
   icon: "pin" | "folder" | "message-square" | "bot";
   name: string;
-  count: number;
+  /** Left out when unknown. */
+  count: number | undefined;
   /** A project shows its avatar, as in the web sidebar; the folder without one. */
   project?: Channel | undefined;
   client?: SessionAvatarClient | undefined;
@@ -597,9 +778,11 @@ function SectionHeader(props: {
       >
         {props.name}
       </Text>
-      <Text style={{ ...fontStyle(theme), fontSize: 11, color: c["fg-subtle"] }}>
-        {props.count}
-      </Text>
+      {props.count === undefined ? null : (
+        <Text style={{ ...fontStyle(theme), fontSize: 11, color: c["fg-subtle"] }}>
+          {props.count}
+        </Text>
+      )}
     </View>
   );
 }

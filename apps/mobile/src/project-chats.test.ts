@@ -1,0 +1,207 @@
+import { expect, test } from "bun:test";
+import type { ChatSession as Session, SessionListTotals } from "@opengeni/sdk";
+import {
+  PROJECT_PREVIEW,
+  PROJECT_CHATS_STEP,
+  projectChatCounts,
+  projectChatSections,
+  projectChatsQuery,
+  projectKeyOf,
+  projectMore,
+  projectsToPreview,
+  projectWindowQuery,
+  withProjectChats,
+} from "./project-chats";
+
+const row = (id: string, patch: Partial<Session> = {}) =>
+  ({
+    id,
+    workspaceId: "work",
+    title: id,
+    status: "idle",
+    parentSessionId: null,
+    channelId: null,
+    pinned: false,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    ...patch,
+  }) as Session;
+
+const group = (channelId: string | null, chats?: number) => ({
+  channelId,
+  total: (chats ?? 0) * 3,
+  ...(chats === undefined ? {} : { chats }),
+  attention: 0,
+  attentionSince: null,
+  failed: 0,
+  active: 0,
+  queued: 0,
+  unread: 0,
+  activeWork: 0,
+});
+const totals = (...groups: ReturnType<typeof group>[]): SessionListTotals => ({
+  needsYouCount: 0,
+  groups,
+});
+const projects = [
+  { id: "research", name: "Research" },
+  { id: "ui", name: "UI/UX" },
+];
+
+test("a project with chats beyond the newest page shows its real count and Show more", () => {
+  // The reported case: the newest 100 chats held one Research chat of 94.
+  const recent = [
+    row("research-newest", { channelId: "research" }),
+    ...Array.from({ length: 99 }, (_, index) => row(`default-${index}`)),
+  ];
+  const counts = projectChatCounts(totals(group("research", 94), group(null, 300)));
+  const sections = projectChatSections({ sessions: recent, projects, counts, complete: false });
+  const research = sections.find((section) => section.key === "research")!;
+  expect(research.sessions.map((session) => session.id)).toEqual(["research-newest"]);
+  expect(research.count).toBe(94);
+  expect(projectMore(research, undefined, true)).toEqual({ reveal: PROJECT_CHATS_STEP });
+  const ui = sections.find((section) => section.key === "ui")!;
+  expect(ui.count).toBe(0);
+  expect(projectMore(ui, undefined, true)).toBeNull();
+  expect(sections.find((section) => section.key === "default")!.count).toBe(300);
+});
+
+test("Show more promises only the chats that are left, and none once read to the end", () => {
+  const counts = projectChatCounts(totals(group("research", 3)));
+  const [research] = projectChatSections({
+    sessions: [row("a", { channelId: "research" })],
+    projects: projects.slice(0, 1),
+    counts,
+    complete: false,
+  });
+  expect(projectMore(research!, undefined, true)).toEqual({ reveal: 2 });
+  expect(projectMore(research!, { cursor: null, loading: false, failed: false }, true)).toBeNull();
+  // A failed read keeps the control, to try again.
+  expect(projectMore(research!, { cursor: undefined, loading: false, failed: true }, true)).toEqual(
+    { reveal: 2 },
+  );
+});
+
+test("Default shows when its chats are all older than the newest page", () => {
+  const sections = projectChatSections({
+    sessions: [row("r", { channelId: "research" })],
+    projects,
+    counts: projectChatCounts(totals(group("research", 1), group(null, 7))),
+    complete: false,
+  });
+  expect(sections.map((section) => [section.key, section.count, section.sessions.length])).toEqual([
+    ["research", 1, 1],
+    ["ui", 0, 0],
+    ["default", 7, 0],
+  ]);
+});
+
+test("without server counts, a count shows only when the newest page held every chat", () => {
+  const legacy = totals(group("research"));
+  expect(projectChatCounts(legacy)).toBeNull();
+  expect(projectChatCounts(undefined)).toBeNull();
+  const sessions = [row("r", { channelId: "research" })];
+  const partial = projectChatSections({ sessions, projects, counts: null, complete: false });
+  expect(partial[0]!.count).toBeUndefined();
+  expect(projectMore(partial[0]!, undefined, true)).toEqual({ reveal: undefined });
+  const whole = projectChatSections({ sessions, projects, counts: null, complete: true });
+  expect(whole[0]!.count).toBe(1);
+  expect(projectMore(whole[0]!, undefined, false)).toBeNull();
+});
+
+test("a row just added never shows a count below the rows", () => {
+  const sections = projectChatSections({
+    sessions: [row("a", { channelId: "research" }), row("b", { channelId: "research" })],
+    projects,
+    counts: projectChatCounts(totals(group("research", 1))),
+    complete: false,
+  });
+  expect(sections[0]!.count).toBe(2);
+});
+
+test("a project's reads stay inside that project's top-level, unpinned chats", () => {
+  expect(projectChatsQuery("research", 1, undefined)).toEqual({
+    channelId: "research",
+    parentSessionId: null,
+    includePinned: false,
+    limit: 1 + PROJECT_CHATS_STEP,
+  });
+  expect(projectChatsQuery(null, 40, "next")).toEqual({
+    channelId: null,
+    parentSessionId: null,
+    includePinned: false,
+    cursor: "next",
+    limit: PROJECT_CHATS_STEP,
+  });
+  expect(projectWindowQuery("research", 60).limit).toBe(60);
+  expect(projectWindowQuery("research", 0).limit).toBe(1);
+  expect(projectWindowQuery("research", 9000).limit).toBe(500);
+  expect(projectChatsQuery("research", 9000, undefined).limit).toBe(500);
+});
+
+test("chats read from a project join the lists once, newest row kept, pins left alone", () => {
+  const lists = {
+    pinned: [row("pinned", { pinned: true, channelId: "research" })],
+    sessions: [
+      row("a", { channelId: "research", updatedAt: "2026-12-10T00:00:00.000Z", title: "fresh" }),
+    ],
+  };
+  const next = withProjectChats(lists, [
+    row("a", { channelId: "research", updatedAt: "2026-12-09T00:00:00.000Z", title: "stale" }),
+    row("pinned", { channelId: "research" }),
+    row("b", { channelId: "research" }),
+  ]);
+  expect(next.pinned).toBe(lists.pinned);
+  expect(next.sessions.map((session) => [session.id, session.title])).toEqual([
+    ["a", "fresh"],
+    ["b", "b"],
+  ]);
+  expect(withProjectChats(lists, [])).toBe(lists);
+});
+
+test("a chat in an unknown project belongs to Default, as the sections group it", () => {
+  const known = new Set(["research"]);
+  expect(projectKeyOf(row("a", { channelId: "research" }), known)).toBe("research");
+  expect(projectKeyOf(row("b", { channelId: "gone" }), known)).toBe("default");
+  expect(projectKeyOf(row("c"), known)).toBe("default");
+});
+
+test("a project missing its newest chats from the newest page reads a few of them first", () => {
+  const recent = [
+    row("research-newest", { channelId: "research" }),
+    ...Array.from({ length: 99 }, (_, index) => row(`default-${index}`)),
+  ];
+  const counts = projectChatCounts(totals(group("research", 94), group("ui", 2), group(null, 300)));
+  const sections = projectChatSections({ sessions: recent, projects, counts, complete: false });
+  // Research shows 1 of 94 and UI/UX 0 of 2; Default already shows plenty.
+  expect(projectsToPreview(sections, new Set()).map((section) => section.key)).toEqual([
+    "research",
+    "ui",
+  ]);
+  // A project read with Show more already has its own read.
+  expect(projectsToPreview(sections, new Set(["research"])).map((section) => section.key)).toEqual([
+    "ui",
+  ]);
+  // A project showing its newest few, or all it has, needs none.
+  const full = projectChatSections({
+    sessions: [
+      ...Array.from({ length: PROJECT_PREVIEW }, (_, index) =>
+        row(`r${index}`, { channelId: "research" }),
+      ),
+      row("u0", { channelId: "ui" }),
+      row("u1", { channelId: "ui" }),
+    ],
+    projects,
+    counts,
+    complete: false,
+  });
+  expect(projectsToPreview(full, new Set()).map((section) => section.key)).toEqual(["default"]);
+  // Without server counts nothing is read ahead.
+  const unknown = projectChatSections({
+    sessions: recent,
+    projects,
+    counts: null,
+    complete: false,
+  });
+  expect(projectsToPreview(unknown, new Set())).toEqual([]);
+});
