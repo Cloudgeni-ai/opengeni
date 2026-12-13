@@ -244,6 +244,10 @@ type ReadPosition = { cursor: string | null | undefined; read: number };
  * its window at another chat (a new one moved the rest down): then this
  * reads on from where the refresh ended (`latest`), so no chat between the
  * two is skipped. The check and `apply` run together, with no wait between.
+ *
+ * Reaching the end from a cursor asks for a `recheck`: a chat with new
+ * activity meanwhile moved above the cursor, out of this read, so the
+ * project is read again from its newest, with fresh counts, to show it.
  */
 export async function readShowMore(
   list: (options: SessionListPageOptions) => Promise<ProjectRead>,
@@ -251,7 +255,12 @@ export async function readShowMore(
   listed: number,
   start: ReadPosition,
   latest: () => ReadPosition | undefined,
-  apply: (more: { sessions: Session[]; cursor: string | null; read: number }) => void,
+  apply: (more: {
+    sessions: Session[];
+    cursor: string | null;
+    read: number;
+    recheck: boolean;
+  }) => void,
 ): Promise<void> {
   let { cursor, read } = start;
   for (;;) {
@@ -259,13 +268,14 @@ export async function readShowMore(
     const now = latest();
     if (cursor !== undefined && now?.cursor !== undefined && now.cursor !== cursor) {
       ({ cursor, read } = now);
-      if (cursor === null) return apply({ sessions: [], cursor, read });
+      if (cursor === null) return apply({ sessions: [], cursor, read, recheck: false });
       continue;
     }
     return apply({
       sessions: page.sessions,
       cursor: page.nextCursor,
       read: readAfterShowMore(read, cursor, page.sessions.length),
+      recheck: Boolean(cursor) && page.nextCursor === null,
     });
   }
 }

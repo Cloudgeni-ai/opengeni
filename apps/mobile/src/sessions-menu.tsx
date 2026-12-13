@@ -343,6 +343,7 @@ export function SessionsMenu(props: SessionsMenuProps) {
             if (!mounted.current || workspaceRef.current !== workspaceId) return;
             setLists((previous) => withProjectChats(previous, more.sessions));
             settle({ cursor: more.cursor, read: more.read, loading: false, failed: false });
+            if (more.recheck) void load();
           },
         );
       } catch {
@@ -353,7 +354,7 @@ export function SessionsMenu(props: SessionsMenuProps) {
         }
       }
     },
-    [client, updatePages, workspaceId],
+    [client, load, updatePages, workspaceId],
   );
 
   useEffect(() => {

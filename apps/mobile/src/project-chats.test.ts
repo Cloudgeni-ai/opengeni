@@ -479,3 +479,56 @@ test("Show more never skips a chat when a refresh moves the project's window whi
   );
   expect(applied).toEqual([{ ids: [], cursor: null, read: 54 }]);
 });
+
+test("a chat that moves above Show more's cursor shows again: the end rereads the project", async () => {
+  // 29 of 54 shown; c30 gets a message elsewhere and moves to the top.
+  const chats = [
+    "c30",
+    ...Array.from({ length: 54 }, (_, index) => `c${index + 1}`).filter((id) => id !== "c30"),
+  ];
+  const list = async (options: { cursor?: string; limit?: number }) => {
+    const from = options.cursor ? chats.indexOf(options.cursor) + 1 : 0;
+    const sessions = chats.slice(from, from + (options.limit ?? 0));
+    const last = from + sessions.length;
+    return {
+      sessions: sessions.map((id) => row(id, { channelId: "research" })),
+      nextCursor: last < chats.length ? chats[last - 1]! : null,
+    };
+  };
+  let more: { ids: string[]; cursor: string | null; read: number; recheck: boolean } | undefined;
+  await readShowMore(
+    list,
+    "research",
+    29,
+    { cursor: "c29", read: 29 },
+    () => ({ cursor: "c29", read: 29 }),
+    (result) => {
+      more = {
+        ids: result.sessions.map((session) => session.id),
+        cursor: result.cursor,
+        read: result.read,
+        recheck: result.recheck,
+      };
+    },
+  );
+  // Paging on from c29 reaches the end without c30: it asks for a recheck.
+  expect(more!.ids).not.toContain("c30");
+  expect(more).toMatchObject({ cursor: null, read: 53, recheck: true });
+  // The recheck rereads the 53 newest of the project: c30 is among them and
+  // one older chat is left for Show more.
+  const reread = await readProjectWindow(list, "research", more!.read);
+  expect(reread.sessions.map((session) => session.id)).toContain("c30");
+  expect(reread.nextCursor).toBe("c53");
+  // A read from the newest that reaches the end needs no recheck.
+  await readShowMore(
+    list,
+    "research",
+    54,
+    { cursor: undefined, read: 0 },
+    () => undefined,
+    (result) => {
+      more = { ids: [], cursor: result.cursor, read: result.read, recheck: result.recheck };
+    },
+  );
+  expect(more).toMatchObject({ cursor: null, read: 54, recheck: false });
+});
