@@ -10,6 +10,7 @@ import {
   projectMore,
   projectsToPreview,
   projectWindowQuery,
+  serialReads,
   withProjectChats,
 } from "./project-chats";
 
@@ -204,4 +205,62 @@ test("a project missing its newest chats from the newest page reads a few of the
     complete: false,
   });
   expect(projectsToPreview(unknown, new Set())).toEqual([]);
+});
+
+test("chats in a project the menu doesn't know count in Default but hide nothing there", () => {
+  // Their project is missing from the project list (it failed or is behind).
+  const counts = projectChatCounts(
+    totals(group("research", 0), group("ui", 0), group("gone", 5), group(null, 3)),
+  );
+  const sessions = [
+    row("a"),
+    row("b"),
+    row("c"),
+    row("g1", { channelId: "gone" }),
+    row("g2", { channelId: "gone" }),
+  ];
+  const fallback = projectChatSections({ sessions, projects, counts, complete: false }).find(
+    (section) => section.key === "default",
+  )!;
+  expect(fallback.count).toBe(8);
+  expect(fallback.listed).toBe(3);
+  // Default's own page lists only chats without a project: all three show.
+  expect(projectMore(fallback, undefined, true)).toBeNull();
+  expect(projectsToPreview([fallback], new Set())).toEqual([]);
+});
+
+test("reads run one at a time, calls meanwhile read once more, and a changed read repeats", async () => {
+  const started: number[] = [];
+  const finish: Array<(fresh: boolean) => void> = [];
+  const load = serialReads(
+    () =>
+      new Promise<boolean>((resolve) => {
+        started.push(started.length);
+        finish.push(resolve);
+      }),
+  );
+  const first = load();
+  // A burst of calls while the first read runs: one more read, not three.
+  void load();
+  void load();
+  expect(load()).toBe(first);
+  expect(started).toEqual([0]);
+  finish[0]!(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(started).toEqual([0, 1]);
+  // Show more or a pin changed the lists during that read: it reads again.
+  finish[1]!(false);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(started).toEqual([0, 1, 2]);
+  finish[2]!(true);
+  await first;
+  expect(started).toEqual([0, 1, 2]);
+  // Once settled, the next call reads afresh.
+  const next = load();
+  expect(next).not.toBe(first);
+  expect(started).toEqual([0, 1, 2, 3]);
+  finish[3]!(true);
+  await next;
 });

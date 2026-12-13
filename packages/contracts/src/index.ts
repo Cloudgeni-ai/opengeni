@@ -18671,8 +18671,11 @@ export const SessionListTotals = /* @__PURE__ */ defineSkillContractSchema(() =>
         channelId: primitives.nullableUuid,
         total: primitives.nonnegativeInteger,
         /**
-         * Top-level chats in the group, the rows its project page lists
-         * (`total` also counts their sub-agent chats). Absent from older servers.
+         * Top-level chats in the group, each automation run and Site
+         * conversation counted on its own: the rows the group's page
+         * (`channelId`) lists with the default options, not folded runs or
+         * Site rows. `total` also counts sub-agent chats. Absent from older
+         * servers.
          */
         chats: z.number().int().nonnegative().optional(),
         attention: primitives.nonnegativeInteger,

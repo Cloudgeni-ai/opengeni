@@ -2594,8 +2594,10 @@ export type SessionListTotals = {
     channelId: string | null;
     total: number;
     /**
-     * Top-level chats in the group, the rows its project page lists (`total`
-     * also counts their sub-agent chats). Absent from older servers.
+     * Top-level chats in the group, each automation run and Site conversation
+     * counted on its own: the rows the group's page (`channelId`) lists with
+     * the default options, not folded runs or Site rows. `total` also counts
+     * sub-agent chats. Absent from older servers.
      */
     chats?: number;
     attention: number;

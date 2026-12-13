@@ -23,6 +23,24 @@ type Lists = {
 };
 const lists = new Map<string, Lists>();
 const listeners = new Map<string, Set<(next: Lists) => void>>();
+/**
+ * How far the chats menu read each project with Show more (the next cursor,
+ * null at its end), so opening it again reads those projects as far again.
+ */
+const projectCursors = new Map<string, ReadonlyMap<string, string | null>>();
+
+export function cachedProjectCursors(
+  workspaceId: string | null | undefined,
+): ReadonlyMap<string, string | null> {
+  return (workspaceId && projectCursors.get(workspaceId)) || new Map();
+}
+
+export function rememberProjectCursors(
+  workspaceId: string,
+  cursors: ReadonlyMap<string, string | null>,
+): void {
+  projectCursors.set(workspaceId, cursors);
+}
 
 export function cachedLists(workspaceId: string | null | undefined): Lists {
   return (workspaceId && lists.get(workspaceId)) || {};

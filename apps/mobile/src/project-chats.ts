@@ -36,6 +36,10 @@ export type ProjectPage = { cursor: string | null | undefined; loading: boolean;
 export type ProjectChatSection = SessionProjectSection<Session> & {
   /** Every chat in the project, loaded or not; undefined when the server doesn't say. */
   count: number | undefined;
+  /** Shown rows that the section's own page lists (Default's page lists chats without a project). */
+  listed: number;
+  /** Chats its own page lists that aren't shown yet; undefined when unknown. */
+  hidden: number | undefined;
 };
 
 /**
@@ -51,7 +55,9 @@ export function projectChatCounts(totals: SessionListTotals | undefined): Projec
  * The menu's project sections with their real counts. Default shows when it
  * has chats, even when none of them is among the newest. Without server
  * counts, a section's own rows are its count only when the newest page held
- * every chat (`complete`).
+ * every chat (`complete`). Chats in a project the menu doesn't know (its
+ * project list failed or is behind) show and count in Default, but Default's
+ * own page reads only chats without a project, so they hide nothing there.
  */
 export function projectChatSections(input: {
   sessions: readonly Session[];
@@ -59,18 +65,29 @@ export function projectChatSections(input: {
   counts: ProjectChatCounts | null;
   complete: boolean;
 }): ProjectChatSection[] {
+  const { counts, complete } = input;
+  const known = new Set(input.projects.map((project) => project.id));
+  let unknown = 0;
+  for (const [channelId, chats] of counts ?? [])
+    if (channelId !== null && !known.has(channelId)) unknown += chats;
   const sections = groupSessionsByProject(input.sessions, input.projects, { keepEmpty: true });
-  if (!sections.some((section) => section.key === "default") && (input.counts?.get(null) ?? 0) > 0)
+  if (!sections.some((section) => section.key === "default") && (counts?.get(null) ?? 0) > 0)
     sections.push({ key: "default", channelId: null, name: "Default", sessions: [] });
-  return sections.map((section) => ({
-    ...section,
-    count: input.counts
-      ? // A row can outlive its count for a moment (just pinned, moved or started).
-        Math.max(input.counts.get(section.channelId) ?? 0, section.sessions.length)
-      : input.complete
-        ? section.sessions.length
-        : undefined,
-  }));
+  return sections.map((section) => {
+    const listed =
+      section.channelId === null
+        ? section.sessions.filter((session) => !session.channelId).length
+        : section.sessions.length;
+    if (!counts) {
+      const count = complete ? section.sessions.length : undefined;
+      return { ...section, count, listed, hidden: complete ? 0 : undefined };
+    }
+    const own = counts.get(section.channelId) ?? 0;
+    const extra = section.channelId === null ? unknown : 0;
+    // A row can outlive its count for a moment (just pinned, moved or started).
+    const count = Math.max(own + extra, section.sessions.length);
+    return { ...section, count, listed, hidden: Math.max(0, own - listed) };
+  });
 }
 
 /**
@@ -84,10 +101,8 @@ export function projectMore(
   recentTruncated: boolean,
 ): { reveal: number | undefined } | null {
   if (page?.cursor === null) return null;
-  if (section.count !== undefined) {
-    const hidden = section.count - section.sessions.length;
-    return hidden > 0 ? { reveal: Math.min(PROJECT_CHATS_STEP, hidden) } : null;
-  }
+  if (section.hidden !== undefined)
+    return section.hidden > 0 ? { reveal: Math.min(PROJECT_CHATS_STEP, section.hidden) } : null;
   return recentTruncated ? { reveal: undefined } : null;
 }
 
@@ -103,8 +118,9 @@ export function projectsToPreview(
   return sections.filter(
     (section) =>
       !expanded.has(section.key) &&
-      section.count !== undefined &&
-      section.sessions.length < Math.min(PROJECT_PREVIEW, section.count),
+      section.hidden !== undefined &&
+      section.hidden > 0 &&
+      section.listed < PROJECT_PREVIEW,
   );
 }
 
@@ -148,6 +164,33 @@ export function projectKeyOf(session: Session, known: ReadonlySet<string>): stri
 
 export function projectChannelOf(key: string): string | null {
   return key === "default" ? null : key;
+}
+
+/**
+ * Runs `read` one at a time. A call while it runs reads once more after it,
+ * however many calls came, and a read that returns false (what it read was
+ * changed meanwhile) reads again. Resolves when no read is left.
+ */
+export function serialReads(read: () => Promise<boolean>): () => Promise<void> {
+  let running: Promise<void> | null = null;
+  let again = false;
+  return () => {
+    if (running) {
+      again = true;
+      return running;
+    }
+    running = (async () => {
+      try {
+        do {
+          again = false;
+          if (!(await read())) again = true;
+        } while (again);
+      } finally {
+        running = null;
+      }
+    })();
+    return running;
+  };
 }
 
 /**
