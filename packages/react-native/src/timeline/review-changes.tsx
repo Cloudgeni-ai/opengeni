@@ -233,8 +233,12 @@ function NativeDiff({ change }: { change: ReviewChange }) {
                 ),
           )}
           {page.hidden > 0
-            ? fold("more", t("reviewChanges.showMoreLines", { count: page.hidden }), () =>
-                setLimit((current) => current + DIFF_ROW_PAGE),
+            ? fold(
+                "more",
+                page.hidden === 1
+                  ? t("reviewChanges.showOneMoreLine")
+                  : t("reviewChanges.showMoreLines", { count: page.hidden }),
+                () => setLimit((current) => current + DIFF_ROW_PAGE),
               )
             : null}
         </View>

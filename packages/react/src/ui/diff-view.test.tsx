@@ -149,6 +149,14 @@ describe("DiffView rows", () => {
     // The counts still cover the whole change.
     expect(html).toContain("+1000");
     expect(html).toContain("Show more · 600\u00a0lines left");
+    const oneLeft = renderToStaticMarkup(
+      <DiffView before="" after={`${after}\nrow 1001`} format="code" bare />,
+    );
+    expect(oneLeft).toContain("Show more · 601\u00a0lines left");
+    const single = renderToStaticMarkup(
+      <DiffView before="" after={after.split("\n").slice(0, 401).join("\n")} format="code" bare />,
+    );
+    expect(single).toContain("Show more · 1 line left");
   });
 
   test("plain text drops unchanged blank lines but keeps and counts changed ones", () => {

@@ -809,7 +809,11 @@ export function DiffView({
         <FoldButton
           size={size}
           onExpand={() => setLimit((current) => current + DIFF_ROW_PAGE)}
-          label={t("reviewChanges.showMoreLines", { count: hidden })}
+          label={
+            hidden === 1
+              ? t("reviewChanges.showOneMoreLine")
+              : t("reviewChanges.showMoreLines", { count: hidden })
+          }
         />
       ) : null}
     </figure>
