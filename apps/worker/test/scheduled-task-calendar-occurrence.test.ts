@@ -136,4 +136,20 @@ describe("calendar fire occurrences against real Temporal fire times", () => {
       "2027-10-03T02:30",
     );
   });
+
+  test("a fire at another time away from a clock change is its own local minute", () => {
+    // Daily 09:00 moved to 15:00: Tuesday's queued 09:00 fire is not 15:00's run.
+    const edited = { timeZone: "Europe/Oslo", hour: 15, minute: 0 };
+    expect(scheduledTaskCalendarOccurrence(edited, new Date("2027-06-15T07:00:00Z"))).toBe(
+      "2027-06-15T09:00",
+    );
+    // Also on a clock-change night, beyond how far the clocks moved: Oslo
+    // 01:30 moved to 04:00 on 31 October 2027.
+    expect(
+      scheduledTaskCalendarOccurrence(
+        { timeZone: "Europe/Oslo", hour: 4, minute: 0 },
+        new Date("2027-10-30T23:30:00Z"),
+      ),
+    ).toBe("2027-10-31T01:30");
+  });
 });

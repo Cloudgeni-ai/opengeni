@@ -12,9 +12,11 @@ import {
   scheduledTaskLocalMinute,
   scheduledTaskSpringForwardFires,
 } from "@opengeni/core";
-import { createDb, listScheduledTaskRuns, type DbClient } from "@opengeni/db";
+import { createDb, listScheduledTaskRuns, updateScheduledTask, type DbClient } from "@opengeni/db";
 import {
   advanceScheduledTaskFires,
+  appliedScheduleOf,
+  applyScheduledTaskSchedule,
   compileScheduledTaskSpec,
   createOrchestratedScheduleSynchronizer,
   lockScheduledTaskOrchestration,
@@ -480,6 +482,60 @@ describe("clock changes", () => {
     const [outbox] = await shared.admin<{ count: number }[]>`
       select count(*)::int as count from scheduled_task_schedule_outbox where task_id = ${task.id}`;
     expect(outbox!.count).toBe(0);
+  }, 180_000);
+});
+
+describe("schedule edits", () => {
+  test("a fire of the earlier time processed after an edit leaves the new time's run", async () => {
+    // Daily 09:00 in Oslo (summer time, UTC+2) moved to 15:00 on Tuesday
+    // 15 June 2027, after the engine started Tuesday's 09:00 fire and before
+    // that fire ran.
+    const task = await syncTask(daily("Europe/Oslo", 9, 0));
+    const { jobs, started } = recordingJobs();
+    const sinceMs = Date.parse("2027-06-14T06:50:00Z");
+    await tick(task, jobs, sinceMs, ownedRow(task, sinceMs, "buffer_one"));
+    await tick(task, jobs, Date.parse("2027-06-14T07:10:00Z"));
+    expect(await fire(task, started[0]!)).toMatchObject({ action: "handed_off" });
+    await tick(task, jobs, Date.parse("2027-06-15T07:10:00Z"));
+    expect(started.map(nominalOf).map((at) => new Date(at).toISOString())).toEqual([
+      "2027-06-14T07:00:00.000Z",
+      "2027-06-15T07:00:00.000Z",
+    ]);
+
+    const edited = await updateScheduledTask(client.db, task.workspaceId, task.id, {
+      schedule: daily("Europe/Oslo", 15, 0),
+    });
+    // The edit as the API's synchronizer applies it, at 10:00 local.
+    await withScheduledTaskScope(client.db, task, async (tx) => {
+      const row = await lockScheduledTaskOrchestration(tx, task.id);
+      const applied = await applyScheduledTaskSchedule({
+        tx,
+        jobs,
+        identity: {
+          taskId: task.id,
+          accountId: task.accountId,
+          workspaceId: task.workspaceId,
+          temporalScheduleId: task.temporalScheduleId,
+        },
+        row,
+        applied: appliedScheduleOf(edited),
+        nowMs: Date.parse("2027-06-15T08:00:00Z"),
+      });
+      await saveScheduledTaskOrchestration(tx, applied.row);
+    });
+    // The queued 09:00 fire runs now, against the edited schedule.
+    expect(await fire(task, started[1]!)).toMatchObject({ action: "handed_off" });
+
+    await tick(task, jobs, Date.parse("2027-06-15T13:10:00Z"));
+    expect(
+      started
+        .slice(2)
+        .map(nominalOf)
+        .map((at) => new Date(at).toISOString()),
+    ).toEqual(["2027-06-15T13:00:00.000Z"]);
+    // 15:00 is a run of its own, not the queued 09:00 fire's.
+    expect(await fire(task, started[2]!)).toMatchObject({ action: "handed_off" });
+    expect(await runCount(task)).toBe(3);
   }, 180_000);
 });
 

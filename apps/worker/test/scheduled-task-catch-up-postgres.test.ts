@@ -12,6 +12,7 @@ import {
   createDb,
   listScheduledTaskRuns,
   markScheduledTaskTemporalSpecSynced,
+  updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -260,6 +261,27 @@ test("Temporal's extra fires on a clock-change night run once a day", async () =
     action: "handed_off",
   });
   expect(await runCount(osloTwo)).toBe(2);
+}, 180_000);
+
+test("a fire of the earlier time processed after an edit leaves the new time's run", async () => {
+  // Daily 09:00 in Oslo (summer time, UTC+2) moved to 15:00 on Tuesday
+  // 15 June 2027 while Temporal's 09:00 fire waited to be processed.
+  const task = await syncTask({ type: "calendar", timeZone: "Europe/Oslo", hour: 9, minute: 0 });
+  expect(await fire(task, new Date("2027-06-14T07:00:00Z"))).toMatchObject({
+    action: "handed_off",
+  });
+  await updateScheduledTask(client.db, task.workspaceId, task.id, {
+    schedule: { type: "calendar", timeZone: "Europe/Oslo", hour: 15, minute: 0 },
+  });
+  // The queued 09:00 fire runs now, against the edited schedule.
+  expect(await fire(task, new Date("2027-06-15T07:00:00Z"))).toMatchObject({
+    action: "handed_off",
+  });
+  // 15:00 is a run of its own, not the queued 09:00 fire's.
+  expect(await fire(task, new Date("2027-06-15T13:00:00Z"))).toMatchObject({
+    action: "handed_off",
+  });
+  expect(await runCount(task)).toBe(3);
 }, 180_000);
 
 test("a calendar fire asks for its Temporal spec to be written again until it is", async () => {

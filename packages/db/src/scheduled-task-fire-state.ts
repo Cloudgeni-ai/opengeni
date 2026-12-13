@@ -37,7 +37,8 @@ export type ScheduledTaskFireClaim = {
  * the schedule occurrence the fire belongs to: Temporal matches a local time
  * twice on the night clocks go back, and fires some schedules again at
  * another minute that night (Oslo 01:30 at 02:30 summer time); a later fire
- * of the same occurrence is the same fire.
+ * of the same occurrence is the same fire. Away from a clock change it is the
+ * fire's own local minute (`scheduledTaskCalendarOccurrence`).
  */
 export async function claimScheduledTaskFire(
   db: Database,
