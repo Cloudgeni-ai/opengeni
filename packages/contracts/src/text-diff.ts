@@ -39,6 +39,32 @@ function lcsMatrix<T>(a: readonly T[], b: readonly T[]): Uint32Array[] {
   return rows;
 }
 
+/**
+ * Longest common subsequence length of `a[aFrom..aTo)` and `b[bFrom..bTo)`,
+ * in two rows the length of the shorter side: no table, nothing to copy.
+ */
+function lcsLength<T>(
+  a: readonly T[],
+  [aFrom, aTo]: readonly [number, number],
+  b: readonly T[],
+  [bFrom, bTo]: readonly [number, number],
+): number {
+  const flip = aTo - aFrom < bTo - bFrom;
+  const [long, longFrom, longTo] = flip ? [b, bFrom, bTo] : [a, aFrom, aTo];
+  const [short, shortFrom, shortTo] = flip ? [a, aFrom, aTo] : [b, bFrom, bTo];
+  const width = shortTo - shortFrom;
+  let next = new Uint32Array(width + 1);
+  let row = new Uint32Array(width + 1);
+  for (let i = longTo - 1; i >= longFrom; i -= 1) {
+    const item = long[i];
+    for (let j = width - 1; j >= 0; j -= 1) {
+      row[j] = item === short[shortFrom + j] ? next[j + 1]! + 1 : Math.max(next[j]!, row[j + 1]!);
+    }
+    [next, row] = [row, next];
+  }
+  return next[0]!;
+}
+
 /** Line-alignment work (table cells) the diffs of one approval share up front. */
 export const DIFF_ALIGN_CELLS = 8_000_000;
 
@@ -163,10 +189,7 @@ export function planDiffLines(
   if (middle.lines > budget.lines) {
     if (oneSided) return { kind: "later", stats: counted };
     // Aligned, but only counted: the lines are built when it's opened.
-    const same = lcsMatrix(
-      a.slice(middle.start, middle.endA),
-      b.slice(middle.start, middle.endB),
-    )[0]![0]!;
+    const same = lcsLength(a, [middle.start, middle.endA], b, [middle.start, middle.endB]);
     return {
       kind: "later",
       stats: { added: middle.added - same, removed: middle.removed - same },

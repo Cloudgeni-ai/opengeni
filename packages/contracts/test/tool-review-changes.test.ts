@@ -171,6 +171,20 @@ test("past the line budget, a diff is built when opened, with its counts when th
   expect(edited.lines).toBe(100);
 });
 
+test("counts a diff isn't built for match the diff it opens to", () => {
+  let seed = 7;
+  const next = () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648);
+  const text = (length: number) => Array.from({ length }, () => "abcd"[next() % 4]).join("\n");
+  for (let round = 0; round < 300; round += 1) {
+    const before = text(next() % 30);
+    const after = text(next() % 30);
+    const plan = planDiffLines(before, after, { cells: 1_000_000, lines: 0 });
+    const expected = diffStats(diffLines(before, after));
+    if (plan.kind === "exact") expect(diffStats(plan.lines)).toEqual(expected);
+    else expect(plan.stats).toEqual(expected);
+  }
+});
+
 test("shareDiffWordCells splits one page of word work by the rows each diff draws", () => {
   expect(shareDiffWordCells([2, 2], [400, 398], 1_000)).toEqual([500, 500]);
   expect(shareDiffWordCells([400, 50], [400, 0], 1_000)).toEqual([1_000, 0]);
