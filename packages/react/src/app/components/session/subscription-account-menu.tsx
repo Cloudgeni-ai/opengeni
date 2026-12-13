@@ -169,7 +169,7 @@ export function SubscriptionAccountMenu({
           title={ariaLabel}
           data-subscription-account-trigger=""
           className={cn(
-            "group/account inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full outline-hidden pointer-coarse:min-h-11 pointer-coarse:min-w-11",
+            "group/account inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full outline-hidden pointer-coarse:min-h-11",
             choosing && "opacity-60",
           )}
         >

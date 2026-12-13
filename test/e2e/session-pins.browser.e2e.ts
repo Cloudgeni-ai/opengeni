@@ -4112,8 +4112,14 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         }
         // The production workbench acceptance's own probe finds nothing small.
         // At 320 the title gives way first and is the one thing narrower
-        // than 44px; every control beside it is checked above.
-        if (width >= 375) expect(await page.evaluate(findUndersizedTouchTargets)).toEqual([]);
+        // than 44px (every control beside it is checked above); nothing else
+        // on the page may be.
+        const undersized = await page.evaluate(findUndersizedTouchTargets);
+        expect(
+          width >= 375
+            ? undersized
+            : undersized.filter((target) => !target.label?.startsWith("Subscription agent chat")),
+        ).toEqual([]);
       }
     };
     await expectWholeTargets(header.getByRole("link", { name: "Open Release manager" }));

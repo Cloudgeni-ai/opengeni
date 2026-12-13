@@ -69,12 +69,13 @@ test("hides cached quotas when the live Codex check reports no data", async () =
     // inside it is what shows, 24px tall as on a desktop.
     const trigger = container.querySelector<HTMLElement>("[data-subscription-account-trigger]")!;
     expect(trigger.className).toContain("pointer-coarse:min-h-11");
-    expect(trigger.className).toContain("pointer-coarse:min-w-11");
     expect(trigger.className).not.toContain("border");
     expect(trigger.className).not.toContain("after:");
     const face = trigger.querySelector<HTMLElement>("[data-subscription-account-face]")!;
     expect(face.className).toContain("h-6");
     expect(face.className).toContain("border");
+    // The pill is 44px wide on touch, so the button around it is too.
+    expect(face.className).toContain("pointer-coarse:min-w-11");
     expect(face.className).not.toContain("min-h-11");
     expect(document.body.textContent).toContain("Usage unavailable");
     expect(document.body.textContent).toContain("Team Codex");
