@@ -443,9 +443,9 @@ test("opening unchanged lines keeps the change in view, and they can be hidden a
   expect(text).toContain("row 399");
   expect(text).not.toContain("row 400");
   expect(text).toContain("last, edited");
-  expect(buttons().some((button) => button.textContent === "Show 1598\u00a0unchanged lines")).toBe(
-    true,
-  );
+  expect(
+    buttons().some((button) => button.textContent === "Show 400\u00a0of 1598\u00a0unchanged lines"),
+  ).toBe(true);
   const hide = buttons().find((button) => button.textContent === "Hide unchanged lines");
   await act(async () => hide!.click());
   expect(container.textContent).not.toContain("row 399");

@@ -512,7 +512,7 @@ describe("the standard approval card on React Native", () => {
     await act(async () => button("Show changes")!.click());
     expect(text()).toContain("Last rule, reworded.");
     const fold = buttons().find((entry) =>
-      /^Show\s898\sunchanged\slines$/u.test(entry.textContent ?? ""),
+      /^Show\s400\sof\s898\sunchanged\slines$/u.test(entry.textContent ?? ""),
     );
     await act(async () => fold!.click());
     expect(text()).toContain("same 399.");

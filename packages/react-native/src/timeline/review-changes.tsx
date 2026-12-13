@@ -92,7 +92,8 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
       ) : null}
       {diffs.map(({ change, lines, context, initialRows }) => (
         <NativeDiff
-          key={change.key}
+          // New content starts over: its own first page, with no folds open.
+          key={`${change.key}:${initialRows}:${lines.length}`}
           change={change}
           lines={lines}
           context={context}
@@ -264,7 +265,9 @@ function NativeDiff({
               row.type === "collapsed" ? row.id : `${row.id}-more`,
               count === 1
                 ? t("reviewChanges.showOneUnchangedLine")
-                : t("reviewChanges.showUnchangedLines", { count }),
+                : count > DIFF_ROW_PAGE
+                  ? t("reviewChanges.showSomeUnchangedLines", { shown: DIFF_ROW_PAGE, count })
+                  : t("reviewChanges.showUnchangedLines", { count }),
               () =>
                 setOpened((current) =>
                   new Map(current).set(row.id, (current.get(row.id) ?? 0) + DIFF_ROW_PAGE),

@@ -84,7 +84,8 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
       ) : null}
       {diffs.map(({ change, format, context, lines, initialRows }) => (
         <DiffView
-          key={change.key}
+          // New content starts over: its own first page, with no folds open.
+          key={`${change.key}:${initialRows}:${lines.length}`}
           title={change.label}
           meta={change.note}
           lines={lines}

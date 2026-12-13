@@ -726,7 +726,9 @@ export function DiffView({
         label={
           count === 1
             ? t("reviewChanges.showOneUnchangedLine")
-            : t("reviewChanges.showUnchangedLines", { count })
+            : count > DIFF_ROW_PAGE
+              ? t("reviewChanges.showSomeUnchangedLines", { shown: DIFF_ROW_PAGE, count })
+              : t("reviewChanges.showUnchangedLines", { count })
         }
       />
     );
