@@ -29,10 +29,13 @@ import { DetailPage } from "@opengeni/react/ui/detail-page";
 import { Field, FieldStack, TextInput } from "@opengeni/react/ui/field";
 import { FormPage } from "@opengeni/react/ui/form-dialog";
 import { FLUSH_DETAIL_PAGE_CLASS, FLUSH_FORM_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
-import { ListRow, RowList } from "@opengeni/react/ui/list-row";
+import { EmptyState } from "@opengeni/react/ui/empty-state";
+import { IconButton } from "@opengeni/react/ui/icon-button";
+import { ListRow, ListRowSkeleton, RowList } from "@opengeni/react/ui/list-row";
 import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import { MetaChip } from "@opengeni/react/ui/meta-chip";
 import { Notice } from "@opengeni/react/ui/notice";
+import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SettingRow, SettingRowSkeleton } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Switch } from "@opengeni/react/ui/switch";
@@ -423,12 +426,22 @@ function CloudIdentityList({
   onOpen: (cloud: WorkspaceCloud, identity?: string | undefined) => void;
 }) {
   if (state.kind === "loading") {
+    // The same sections as the loaded list, so nothing moves when it arrives.
     return (
-      <div role="status" aria-label="Loading cloud identities">
+      <SectionStack
+        variant="open"
+        divided={false}
+        role="status"
+        aria-label="Loading cloud identities"
+      >
         {CLOUD_IDS.map((cloud) => (
-          <SettingRowSkeleton key={cloud} />
+          <Section key={cloud} title={`${CLOUDS[cloud].name} identities`}>
+            <RowList label={`${CLOUDS[cloud].name} identities`} busy flush>
+              <ListRowSkeleton count={1} />
+            </RowList>
+          </Section>
         ))}
-      </div>
+      </SectionStack>
     );
   }
   if (state.kind === "denied") {
@@ -449,68 +462,64 @@ function CloudIdentityList({
   }
   const identities = state.value;
   const perIdentity = listsIdentities(identities);
-  const paused = (entry: Entry) =>
-    entry.enabled ? undefined : (
-      <StatusBadge status="paused" variant="dot">
-        Paused
-      </StatusBadge>
-    );
+  // One section per cloud, the same whether it has no, one or several
+  // identities: its identities as rows, one Add on the title line.
   return (
-    <RowList label="Cloud identities" flush>
-      {CLOUD_IDS.flatMap((cloud) => {
+    <SectionStack variant="open" divided={false}>
+      {CLOUD_IDS.map((cloud) => {
         const entries = entriesOf(identities, cloud);
-        const add =
-          perIdentity && entries.length > 0 ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Add another ${CLOUDS[cloud].name} identity`}
-              title="Add"
-              className="text-fg-subtle hover:text-fg pointer-coarse:size-11"
-              onClick={() => onOpen(cloud, NEW_CLOUD_IDENTITY)}
-            >
-              <PlusIcon aria-hidden="true" />
-            </Button>
-          ) : undefined;
-        const [only] = entries;
-        if (entries.length <= 1) {
-          return [
-            <ListRow
-              key={cloud}
-              leading={<CloudTile cloud={cloud} />}
-              title={only?.name ?? CLOUDS[cloud].name}
-              description={only ? entrySummary(cloud, only) : "Not set up"}
-              status={only ? paused(only) : undefined}
-              control={add}
-              indicator="open"
-              onOpen={() => onOpen(cloud, only?.id ?? undefined)}
-            />,
-          ];
-        }
-        return [
-          <ListRow
+        const title = `${CLOUDS[cloud].name} identities`;
+        // A server from before several identities per cloud adds only the first.
+        const canAdd = perIdentity || entries.length === 0;
+        return (
+          <Section
             key={cloud}
-            leading={<CloudTile cloud={cloud} />}
-            title={CLOUDS[cloud].name}
-            description={`${entries.length} identities`}
-            control={add}
-          />,
-          ...entries.map((entry) => (
-            <ListRow
-              key={entry.id ?? cloud}
-              nested
-              title={entry.name}
-              titleAddon={entry.default ? <MetaChip>Default</MetaChip> : undefined}
-              description={entrySummary(cloud, entry)}
-              status={paused(entry)}
-              indicator="open"
-              onOpen={() => onOpen(cloud, entry.id ?? undefined)}
-            />
-          )),
-        ];
+            title={title}
+            action={
+              canAdd ? (
+                <IconButton
+                  label={`Add ${CLOUDS[cloud].name} identity`}
+                  // The first one is the cloud's setup; later ones are added beside it.
+                  onClick={() =>
+                    onOpen(cloud, entries.length === 0 ? undefined : NEW_CLOUD_IDENTITY)
+                  }
+                >
+                  <PlusIcon aria-hidden="true" />
+                </IconButton>
+              ) : undefined
+            }
+          >
+            {entries.length === 0 ? (
+              <EmptyState variant="inline" title="None yet" />
+            ) : (
+              <RowList label={title} flush>
+                {entries.map((entry) => (
+                  <ListRow
+                    key={entry.id ?? cloud}
+                    leading={<CloudTile cloud={cloud} />}
+                    title={entry.name}
+                    // Which one chats use matters only once there is a choice.
+                    titleAddon={
+                      entry.default && entries.length > 1 ? <MetaChip>Default</MetaChip> : undefined
+                    }
+                    description={entrySummary(cloud, entry)}
+                    status={
+                      entry.enabled ? undefined : (
+                        <StatusBadge status="paused" variant="dot">
+                          Paused
+                        </StatusBadge>
+                      )
+                    }
+                    indicator="open"
+                    onOpen={() => onOpen(cloud, entry.id ?? undefined)}
+                  />
+                ))}
+              </RowList>
+            )}
+          </Section>
+        );
       })}
-    </RowList>
+    </SectionStack>
   );
 }
 
@@ -651,7 +660,7 @@ function CloudIdentityForm({
   // cloud's name and verifies as it is.
   const nameRequired = several && (!saved || initialName !== "");
   const nameMissing = nameRequired && !name.trim();
-  const title = saved?.name ?? (several ? `New ${spec.name} identity` : spec.name);
+  const title = saved?.name ?? `New ${spec.name} identity`;
 
   /** The form shows exactly what `entry` saves. */
   const showEntry = (entry: Entry | null) => {

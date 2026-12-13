@@ -354,7 +354,7 @@ describe("AgentCanUse", () => {
     ]);
   });
 
-  test("a cloud with more than one identity offers its default or a named one", async () => {
+  test("a cloud with more than one identity lists each once, the default marked, and choosing it follows the default", async () => {
     cloudUpdates.length = 0;
     await act(async () =>
       root.render(
@@ -370,9 +370,30 @@ describe("AgentCanUse", () => {
     const rows = [...container.querySelectorAll("[data-agent-cloud-identity]")];
     // AWS has one identity: nothing to choose.
     expect(rows.map((row) => row.getAttribute("data-agent-cloud-identity"))).toEqual(["azure"]);
-    expect(rows[0]!.textContent).toContain("Workspace default");
+    expect(rows[0]!.textContent).toContain("Azure identity");
+    // No choice saved: the default shows.
+    expect(rows[0]!.textContent).toContain("Azure read-only");
+    expect(rows[0]!.textContent).not.toContain("Workspace default");
+    // Something to choose: not the "no rules yet" line.
+    expect(container.textContent).not.toContain("Each connection uses its own approvals.");
     await pick("Azure identity", "Azure admin");
     expect(cloudUpdates).toEqual([{ azure: AZURE_ADMIN }]);
+
+    // Choosing the default again clears the agent's own choice.
+    cloudUpdates.length = 0;
+    await act(async () =>
+      root.render(
+        <AgentCanUse
+          agent={{ ...agent, cloudIdentities: { azure: AZURE_ADMIN } }}
+          workspaceId="ws"
+          onSaved={() => undefined}
+          onError={() => undefined}
+        />,
+      ),
+    );
+    await settle();
+    await pick("Azure identity", "Azure read-only");
+    expect(cloudUpdates).toEqual([{}]);
   });
 });
 

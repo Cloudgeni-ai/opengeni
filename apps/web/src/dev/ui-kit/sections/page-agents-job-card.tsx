@@ -550,29 +550,54 @@ function fixtureClient() {
     }),
     getGitHubApp: async () => ({ status: "bound" }),
     catalogAssetUrl: (path: string) => path,
-    listAgentCloudIdentities: async () => [
-      {
-        id: "c1a2b3c4-0000-4000-8000-000000000001",
-        cloud: "azure",
-        name: "Azure read-only",
-        default: true,
-        enabled: true,
-      },
-      {
-        id: "c1a2b3c4-0000-4000-8000-000000000002",
-        cloud: "azure",
-        name: "Azure admin",
-        default: false,
-        enabled: true,
-      },
-      {
-        id: "c1a2b3c4-0000-4000-8000-000000000003",
-        cloud: "aws",
-        name: "AWS",
-        default: true,
-        enabled: true,
-      },
-    ],
+    listAgentCloudIdentities: async () =>
+      new URLSearchParams(window.location.search).get("mix") === "1"
+        ? [
+            {
+              id: "a0b1c2d3-0000-4000-8000-000000000001",
+              cloud: "aws",
+              name: "AWS read-only",
+              default: true,
+              enabled: true,
+            },
+            {
+              id: "a0b1c2d3-0000-4000-8000-000000000002",
+              cloud: "aws",
+              name: "AWS deploy",
+              default: false,
+              enabled: true,
+            },
+            {
+              id: "c1a2b3c4-0000-4000-8000-000000000001",
+              cloud: "azure",
+              name: "Azure",
+              default: true,
+              enabled: true,
+            },
+          ]
+        : [
+            {
+              id: "c1a2b3c4-0000-4000-8000-000000000001",
+              cloud: "azure",
+              name: "Azure read-only",
+              default: true,
+              enabled: true,
+            },
+            {
+              id: "c1a2b3c4-0000-4000-8000-000000000002",
+              cloud: "azure",
+              name: "Azure admin",
+              default: false,
+              enabled: true,
+            },
+            {
+              id: "c1a2b3c4-0000-4000-8000-000000000003",
+              cloud: "aws",
+              name: "AWS",
+              default: true,
+              enabled: true,
+            },
+          ],
     createAgentFromTemplate: async () => {
       throw new Error("Fixture: adding is not simulated here.");
     },

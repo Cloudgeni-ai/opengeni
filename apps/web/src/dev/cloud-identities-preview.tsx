@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Toaster } from "sonner";
+import { SectionVariantProvider } from "@opengeni/react/ui/section";
 
 import { CloudIdentitiesSettings } from "@/components/settings/cloud-identities-page";
 import type { CloudIdentityCloud } from "@/lib/cloud-identities-route";
@@ -42,44 +43,79 @@ export function CloudIdentitiesPreview() {
       createdAt: timestamp,
       updatedAt: timestamp,
     });
-    let identities: Fixture[] = [
-      {
-        id: "a0b1c2d3-0000-4000-8000-000000000001",
-        cloud: "aws",
-        name: "AWS",
-        named: false,
-        default: true,
-        workspaceId,
-        roleArn: "arn:aws:iam::123456789012:role/opengeni-agent",
-        externalId: "opengeni-0123456789abcdef0123456789abcdef",
-        region: "eu-north-1",
-        durationSeconds: null,
-        federation: "web_identity",
-        enabled: true,
-        audience: "sts.amazonaws.com",
-        createdAt: timestamp,
-        updatedAt: timestamp,
-      },
-      azure(
-        "c1a2b3c4-0000-4000-8000-000000000001",
-        "Azure read-only",
-        "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b",
-        true,
-      ),
-      ...(params.get("single") === "1"
-        ? []
+    const aws = (id: string, name: string, role: string, isDefault: boolean): Fixture => ({
+      id,
+      cloud: "aws",
+      name,
+      named: name !== "AWS",
+      default: isDefault,
+      workspaceId,
+      roleArn: `arn:aws:iam::123456789012:role/${role}`,
+      externalId: "opengeni-0123456789abcdef0123456789abcdef",
+      region: "eu-north-1",
+      durationSeconds: null,
+      federation: "web_identity",
+      enabled: true,
+      audience: "sts.amazonaws.com",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    });
+    // `&mix=1`: AWS 2, Azure 1, Google Cloud 0.
+    let identities: Fixture[] =
+      params.get("mix") === "1"
+        ? [
+            aws(
+              "a0b1c2d3-0000-4000-8000-000000000001",
+              "AWS read-only",
+              "opengeni-read-only",
+              true,
+            ),
+            aws("a0b1c2d3-0000-4000-8000-000000000002", "AWS deploy", "opengeni-deploy", false),
+            azure(
+              "c1a2b3c4-0000-4000-8000-000000000001",
+              "Azure",
+              "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b",
+              true,
+            ),
+          ].map((entry) => (entry.name === "Azure" ? { ...entry, named: false } : entry))
         : [
             {
-              ...azure(
-                "c1a2b3c4-0000-4000-8000-000000000002",
-                "Azure admin",
-                "2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f",
-                false,
-              ),
-              enabled: params.get("paused") !== "1",
+              id: "a0b1c2d3-0000-4000-8000-000000000001",
+              cloud: "aws",
+              name: "AWS",
+              named: false,
+              default: true,
+              workspaceId,
+              roleArn: "arn:aws:iam::123456789012:role/opengeni-agent",
+              externalId: "opengeni-0123456789abcdef0123456789abcdef",
+              region: "eu-north-1",
+              durationSeconds: null,
+              federation: "web_identity",
+              enabled: true,
+              audience: "sts.amazonaws.com",
+              createdAt: timestamp,
+              updatedAt: timestamp,
             },
-          ]),
-    ];
+            azure(
+              "c1a2b3c4-0000-4000-8000-000000000001",
+              "Azure read-only",
+              "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b",
+              true,
+            ),
+            ...(params.get("single") === "1"
+              ? []
+              : [
+                  {
+                    ...azure(
+                      "c1a2b3c4-0000-4000-8000-000000000002",
+                      "Azure admin",
+                      "2f3e4d5c-6b7a-4c8d-9e0f-1a2b3c4d5e6f",
+                      false,
+                    ),
+                    enabled: params.get("paused") !== "1",
+                  },
+                ]),
+          ];
     const view = () => {
       const fallback = (target: CloudIdentityCloud) => {
         const found = identities.find((entry) => entry.cloud === target && entry.default);
@@ -184,16 +220,19 @@ export function CloudIdentitiesPreview() {
           </p>
         </header>
       )}
-      <CloudIdentitiesSettings
-        client={client as never}
-        workspaceId={workspaceId}
-        cloud={cloud ?? undefined}
-        identity={identity}
-        onOpen={(next, nextIdentity) => {
-          setCloud(next ?? null);
-          setIdentity(nextIdentity);
-        }}
-      />
+      {/* The settings shell groups its sections the same way. */}
+      <SectionVariantProvider variant="group">
+        <CloudIdentitiesSettings
+          client={client as never}
+          workspaceId={workspaceId}
+          cloud={cloud ?? undefined}
+          identity={identity}
+          onOpen={(next, nextIdentity) => {
+            setCloud(next ?? null);
+            setIdentity(nextIdentity);
+          }}
+        />
+      </SectionVariantProvider>
       <Toaster />
     </div>
   );

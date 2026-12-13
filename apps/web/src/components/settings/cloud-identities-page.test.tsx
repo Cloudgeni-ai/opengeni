@@ -190,7 +190,7 @@ async function render(node: ReactNode) {
 }
 
 describe("Settings > Cloud identities", () => {
-  test("lists each cloud with what is set up, and opens a cloud's page", async () => {
+  test("lists each cloud as its own section, and Add on an empty one opens its setup", async () => {
     const opened: unknown[] = [];
     const view = await render(
       <CloudIdentitiesSettings
@@ -200,14 +200,14 @@ describe("Settings > Cloud identities", () => {
       />,
     );
     const text = view.textContent ?? "";
-    expect(text).toContain("AWS");
-    expect(text).toContain("Not set up");
+    const headings = Array.from(view.querySelectorAll("h2")).map((heading) => heading.textContent);
+    expect(headings).toEqual(["AWS identities", "Azure identities", "Google Cloud identities"]);
+    expect(text).toContain("None yet");
     expect(text).toContain("Client ID 33333333-3333-4333-8333-333333333333");
-    expect(text).toContain("Google Cloud");
-    const row = Array.from(view.querySelectorAll("button")).find((candidate) =>
-      candidate.textContent?.includes("Google Cloud"),
-    );
-    await act(async () => row?.click());
+    const add = view.querySelector(
+      'button[aria-label="Add Google Cloud identity"]',
+    ) as HTMLButtonElement | null;
+    await act(async () => add?.click());
     expect(opened).toEqual(["gcp"]);
   });
 
@@ -601,7 +601,7 @@ describe("Settings > Cloud identities", () => {
     expect(text).toContain("Azure read-only");
     expect(text).toContain("Default");
     expect(text).toContain("Azure admin");
-    expect(list.querySelector('button[aria-label="Add another Azure identity"]')).not.toBeNull();
+    expect(list.querySelector('button[aria-label="Add Azure identity"]')).not.toBeNull();
     const row = Array.from(list.querySelectorAll("button")).find((candidate) =>
       candidate.textContent?.includes("Azure admin"),
     );

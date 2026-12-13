@@ -21,6 +21,7 @@ import { AGENT_BUILT_IN_GITHUB_CONNECTOR, GITHUB_REST_TOOL_NAMES } from "@openge
 import { Button } from "../../../ui/button";
 import { DetailSection } from "../../../ui/detail-sheet";
 import { IconButton } from "../../../ui/icon-button";
+import { CloudMark } from "../../../ui/cloud-marks";
 import { LogoTile } from "../../../ui/logo-tile";
 import { SelectMenu } from "../../../ui/select-menu";
 import { SettingRow, SettingRowSkeleton } from "../../../ui/setting-row";
@@ -389,7 +390,6 @@ const CLOUD_NAMES: Record<AgentCloudIdentityChoice["cloud"], string> = {
   azure: "Azure",
   gcp: "Google Cloud",
 };
-const WORKSPACE_DEFAULT = "default";
 
 /** The agent's choices with `cloud` set to `identityId`, or back to the default. */
 export function withAgentCloudIdentity(
@@ -403,9 +403,18 @@ export function withAgentCloudIdentity(
   return next;
 }
 
+/** The clouds where this agent has a choice: more than one workspace identity. */
+function cloudsToChoose(identities: readonly AgentCloudIdentityChoice[]) {
+  return (["aws", "azure", "gcp"] as const).filter(
+    (cloud) => identities.filter((identity) => identity.cloud === cloud).length > 1,
+  );
+}
+
 /**
- * One row per cloud with more than one identity: the one this agent's chats
- * (and the chats they start) use. Clouds with one identity need no choice.
+ * One row per cloud with more than one identity, like a connection's row
+ * (logo and name): the identity this agent's chats (and the chats they start)
+ * use. Each identity is listed once; the workspace default is marked Default,
+ * and choosing it follows the default. Clouds with one identity need no choice.
  */
 function CloudIdentityRows({
   identities,
@@ -418,39 +427,39 @@ function CloudIdentityRows({
   disabled: boolean;
   onChange: (cloud: AgentCloudIdentityChoice["cloud"], identityId: string | null) => void;
 }) {
-  const clouds = (["aws", "azure", "gcp"] as const).filter(
-    (cloud) => identities.filter((identity) => identity.cloud === cloud).length > 1,
-  );
-  return clouds.map((cloud) => {
+  return cloudsToChoose(identities).map((cloud) => {
     const ofCloud = identities.filter((identity) => identity.cloud === cloud);
     const fallback = ofCloud.find((identity) => identity.default);
     const own = ofCloud.find((identity) => identity.id === chosen[cloud]);
+    const label = `${CLOUD_NAMES[cloud]} identity`;
     return (
       <SettingRow
         key={cloud}
         data-agent-cloud-identity={cloud}
-        label={CLOUD_NAMES[cloud]}
+        label={
+          <span className="flex min-w-0 items-center gap-2">
+            <LogoTile size="sm" icon={<CloudMark cloud={cloud} />} />
+            <span className="min-w-0 break-words">{label}</span>
+          </span>
+        }
         controlWidth="select"
         control={
           <SelectMenu
-            aria-label={`${CLOUD_NAMES[cloud]} identity`}
+            aria-label={label}
             name={`cloud-identity-${cloud}`}
             size="sm"
-            value={own?.id ?? WORKSPACE_DEFAULT}
+            value={own?.id ?? fallback?.id ?? ""}
             disabled={disabled}
-            options={[
-              {
-                value: WORKSPACE_DEFAULT,
-                label: "Workspace default",
-                ...(fallback ? { description: fallback.name } : {}),
-              },
-              ...ofCloud.map((identity) => ({
-                value: identity.id,
-                label: identity.name,
-                ...(identity.enabled ? {} : { description: "Paused" }),
-              })),
-            ]}
-            onValueChange={(value) => onChange(cloud, value === WORKSPACE_DEFAULT ? null : value)}
+            options={ofCloud.map((identity) => ({
+              value: identity.id,
+              label: identity.name,
+              ...(identity.default
+                ? { description: "Default" }
+                : identity.enabled
+                  ? {}
+                  : { description: "Paused" }),
+            }))}
+            onValueChange={(value) => onChange(cloud, value === fallback?.id ? null : value)}
           />
         }
       />
@@ -562,7 +571,7 @@ export function AgentCanUse({
       }
     >
       {ruled === null ? <SettingRowSkeleton /> : null}
-      {ruled?.length === 0 && !adding ? (
+      {ruled?.length === 0 && !adding && cloudsToChoose(cloudIdentities).length === 0 ? (
         <p className="m-0 text-sm text-fg-muted">Each connection uses its own approvals.</p>
       ) : null}
       {ruled?.map((connection) => (

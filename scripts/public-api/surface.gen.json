@@ -47848,6 +47848,13 @@
       "SELECTED_SURFACE_CLASS": "value",
       "SelectedCheck": "value"
     },
+    "@opengeni/react/ui/cloud-marks": {
+      "AwsMark": "value",
+      "AzureMark": "value",
+      "CloudMark": "value",
+      "CloudMarkId": "type",
+      "GoogleCloudMark": "value"
+    },
     "@opengeni/react/ui/collapsible": {
       "Collapsible": "value",
       "CollapsibleContent": "value",
