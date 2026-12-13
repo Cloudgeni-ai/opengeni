@@ -44,6 +44,7 @@ import {
   readProjectWindow,
   serialReads,
   withProjectChats,
+  withSavedCursors,
   type ProjectChatCounts,
   type ProjectChatSection,
   type ProjectPage,
@@ -201,10 +202,12 @@ export function SessionsMenu(props: SessionsMenuProps) {
 
   /** One read of the lists; false when Show more or a pin changed them meanwhile. */
   const loadOnce = useCallback(async (): Promise<boolean> => {
-    if (!workspaceId) return true;
+    if (!workspaceId || !mounted.current) return true;
     const started = changes.current;
-    // A workspace switch ends this read; a change in this one reads again.
-    const superseded = () => workspaceRef.current !== workspaceId || changes.current !== started;
+    // A closed menu or a workspace switch ends this read, writing nothing
+    // (`ended`); a change in this one reads again.
+    const ended = () => !mounted.current || workspaceRef.current !== workspaceId;
+    const superseded = () => ended() || changes.current !== started;
     // Projects read further are read again, so a refresh keeps what they show.
     const expanded = [...projectPagesRef.current.keys()];
     const shownIn = (key: string) =>
@@ -227,7 +230,7 @@ export function SessionsMenu(props: SessionsMenuProps) {
         ),
       ),
     ]);
-    if (superseded()) return workspaceRef.current !== workspaceId;
+    if (superseded()) return ended();
     // Projects that fail to read keep the last ones, so their chats stay in them.
     const channels = read ?? cachedLists(workspaceId).projects ?? [];
     const known = new Set(channels.map((channel) => channel.id));
@@ -254,21 +257,12 @@ export function SessionsMenu(props: SessionsMenuProps) {
         ).catch(() => null),
       ),
     );
-    if (superseded()) return workspaceRef.current !== workspaceId;
+    if (superseded()) return ended();
     next = withProjectChats(
       next,
       previewed.flatMap((preview) => preview?.sessions ?? []),
     );
-    rememberLists(workspaceId, {
-      sessions: next,
-      projects: channels,
-      chatCounts: counts,
-      sessionsComplete: complete,
-    });
-    setLists(next);
-    setProjects(channels);
-    setChatCounts(counts);
-    setSessionsComplete(complete);
+    // Cursors first: a menu that hears of the rows takes the cursors with them.
     updatePages(workspaceId, (pages) => {
       const updated = new Map(pages);
       expanded.forEach((key, index) => {
@@ -279,6 +273,16 @@ export function SessionsMenu(props: SessionsMenuProps) {
       });
       return updated;
     });
+    rememberLists(workspaceId, {
+      sessions: next,
+      projects: channels,
+      chatCounts: counts,
+      sessionsComplete: complete,
+    });
+    setLists(next);
+    setProjects(channels);
+    setChatCounts(counts);
+    setSessionsComplete(complete);
     return true;
   }, [client, updatePages, workspaceId]);
   const loadOnceRef = useRef(loadOnce);
@@ -354,6 +358,12 @@ export function SessionsMenu(props: SessionsMenuProps) {
       if (next.sessions) {
         setLists(next.sessions);
         setLoaded(true);
+        // Rows saved by another menu come with its Show more cursors.
+        const pages = withSavedCursors(projectPagesRef.current, cachedProjectCursors(workspaceId));
+        if (pages !== projectPagesRef.current) {
+          projectPagesRef.current = pages;
+          setProjectPages(pages);
+        }
       }
     });
   }, [workspaceId]);

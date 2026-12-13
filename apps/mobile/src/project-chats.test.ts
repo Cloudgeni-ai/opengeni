@@ -12,6 +12,7 @@ import {
   readProjectWindow,
   serialReads,
   withProjectChats,
+  withSavedCursors,
 } from "./project-chats";
 
 const row = (id: string, patch: Partial<Session> = {}) =>
@@ -210,6 +211,35 @@ test("a chat in an unknown project belongs to Default, as the sections group it"
   expect(projectKeyOf(row("a", { channelId: "research" }), known)).toBe("research");
   expect(projectKeyOf(row("b", { channelId: "gone" }), known)).toBe("default");
   expect(projectKeyOf(row("c"), known)).toBe("default");
+});
+
+test("rows saved by another menu bring its Show more cursors, but not over a read still loading", () => {
+  const page = (cursor: string | null | undefined, loading = false) => ({
+    cursor,
+    loading,
+    failed: false,
+  });
+  const pages = new Map([
+    ["research", page("25")],
+    ["ui", page("50", true)],
+    ["bugs", page("10")],
+    ["failed", page(undefined)],
+  ]);
+  const saved = new Map<string, string | null>([
+    ["research", "50"],
+    ["ui", "75"],
+    ["features", null],
+  ]);
+  const next = withSavedCursors(pages, saved);
+  expect([...next].map(([key, value]) => [key, value.cursor, value.loading])).toEqual([
+    ["research", "50", false],
+    ["ui", "50", true],
+    ["failed", undefined, false],
+    ["features", null, false],
+  ]);
+  // In step already: the same map, so nothing re-renders.
+  const same = new Map([["research", page("50")]]);
+  expect(withSavedCursors(same, new Map([["research", "50"]]))).toBe(same);
 });
 
 test("a project missing its newest chats from the newest page reads a few of them first", () => {

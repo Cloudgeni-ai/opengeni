@@ -187,6 +187,31 @@ export function projectChannelOf(key: string): string | null {
 }
 
 /**
+ * The menu's project pages after another menu (the drawer or the chats page)
+ * saved rows with its own Show more cursors: those cursors follow the rows.
+ * A read still loading here keeps its page. The same map when nothing changed.
+ */
+export function withSavedCursors(
+  pages: ReadonlyMap<string, ProjectPage>,
+  saved: ReadonlyMap<string, string | null>,
+): ReadonlyMap<string, ProjectPage> {
+  const next = new Map(pages);
+  let changed = false;
+  for (const [key, cursor] of saved) {
+    const page = pages.get(key);
+    if (page?.loading || page?.cursor === cursor) continue;
+    next.set(key, { cursor, loading: false, failed: false });
+    changed = true;
+  }
+  for (const [key, page] of pages)
+    if (!saved.has(key) && !page.loading && page.cursor !== undefined) {
+      next.delete(key);
+      changed = true;
+    }
+  return changed ? next : pages;
+}
+
+/**
  * Runs `read` one at a time. A call while it runs reads once more after it,
  * however many calls came, and a read that returns false (what it read was
  * changed meanwhile) reads again. A failed read doesn't drop the one queued
