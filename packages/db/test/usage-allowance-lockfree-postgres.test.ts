@@ -207,13 +207,6 @@ async function snapshot(scope: Scope, periodKey: string) {
   return row as { member_count: number; member_rules: Record<string, unknown>; closed: boolean };
 }
 
-async function lastQueuedRoster(scope: Scope) {
-  const [row] = await shared.admin`select to_jsonb(q)->'members' as members
-    from opengeni_private.usage_allowance_pending q
-    where workspace_id=${scope.workspaceId} order by id desc limit 1`;
-  return row!.members as { count: number; rules: Record<string, unknown> } | null;
-}
-
 /** Adds `subjectId` as an active member of the scope's workspace. */
 async function addMember(scope: Scope, subjectId: string) {
   const personalId = crypto.randomUUID();
@@ -834,8 +827,6 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     const before = await snapshot(scope, "2000-01");
     expect(Object.keys(before.member_rules)).toContain(second);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 20, true));
-    // The snapshot already holds this roster: the row records only its revision.
-    expect(await lastQueuedRoster(scope)).toBeNull();
     await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
     await shared.admin`delete from workspace_memberships
       where workspace_id=${scope.workspaceId} and subject_id=${second}`;
@@ -887,5 +878,115 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     const captured = await snapshot(scope, saved!.active_period_key);
     expect(Object.keys(captured.member_rules)).toContain(second);
     expect(captured.member_count).toBe(Object.keys(captured.member_rules).length);
+  });
+
+  test("debits after a membership change store one roster per revision; superseded rosters are dropped", async () => {
+    const scope = await fixture(1_000_000);
+    // 60 more members: a roster copied onto each queued row would be kilobytes.
+    await shared.admin`with personal as (
+        insert into workspaces(id,account_id,name)
+        select gen_random_uuid(),${scope.accountId},'Personal' from generate_series(1,60)
+        returning id),
+      members as (
+        insert into organization_memberships(account_id,subject_id,role,status,personal_workspace_id)
+        select ${scope.accountId},'user:lockfree:bulk:'||id,'member','active',id from personal
+        returning subject_id)
+      insert into workspace_memberships(account_id,workspace_id,subject_id)
+      select ${scope.accountId},${scope.workspaceId},subject_id from members`;
+    const second = `user:lockfree:${crypto.randomUUID()}`;
+    await addMember(scope, second);
+    for (let i = 0; i < 20; i += 1) await applyCreditLedgerEntry(app.db, debitInput(scope, 1));
+    // Each queued row references the roster; none carries a copy.
+    const [size] =
+      await shared.admin`select count(*)::int as n,max(pg_column_size(q.*))::int as widest
+      from opengeni_private.usage_allowance_pending q where q.workspace_id=${scope.workspaceId}`;
+    expect(size!.n).toBe(20);
+    expect(size!.widest).toBeLessThan(400);
+    const rosters = async () =>
+      await shared.admin`select revision::int,members from opengeni_private.usage_allowance_rosters
+        where workspace_id=${scope.workspaceId} order by revision`;
+    const [revision] =
+      await shared.admin`select c.revision::int from opengeni_private.usage_allowance_membership_changes c
+      where c.account_id=${scope.accountId}`;
+    const first = await rosters();
+    expect(first).toHaveLength(1);
+    expect(first[0]!.revision).toBe(revision!.revision);
+    expect(first[0]!.members).toContain(second);
+    const [queued] =
+      await shared.admin`select count(*)::int as n,count(distinct member_revision)::int as revisions,
+        min(member_revision)::int as revision
+      from opengeni_private.usage_allowance_pending where workspace_id=${scope.workspaceId}`;
+    expect(queued).toEqual({ n: 20, revisions: 1, revision: revision!.revision });
+    await shared.admin`delete from workspace_memberships
+      where workspace_id=${scope.workspaceId} and subject_id=${second}`;
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 1));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    // The earlier revision was superseded a moment ago: a debit still
+    // committing may need it.
+    expect((await rosters()).map((row) => row.revision)).toEqual([
+      revision!.revision,
+      revision!.revision + 1,
+    ]);
+    await shared.admin`update opengeni_private.usage_allowance_membership_changes
+      set changed_at=now()-interval '2 hours' where account_id=${scope.accountId}`;
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 1));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    const last = await rosters();
+    expect(last.map((row) => row.revision)).toEqual([revision!.revision + 1]);
+    expect(last[0]!.members).not.toContain(second);
+    expect(await rawUsage(scope)).toMatchObject({ used: 22 });
+  });
+
+  test("unbilled usage settling while an edit turns list-price accounting on counts once the edit commits", async () => {
+    for (const [from, to, counted] of [
+      ["ignore", "list_price", 100],
+      ["list_price", "ignore", 0],
+    ] as const) {
+      const scope = await fixture(1_000);
+      await setWorkspaceAllowance(app.db, {
+        ...scope,
+        includedCredits: 1_000,
+        period: "monthly",
+        unbilledUsage: from,
+        expectedVersion: 1,
+      });
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      const edited = Promise.withResolvers<void>();
+      const commitEdit = Promise.withResolvers<void>();
+      const edit = withRlsContext(app.db, scope, async (tx) => {
+        await setWorkspaceAllowance(tx, {
+          ...scope,
+          includedCredits: 1_000,
+          period: "monthly",
+          unbilledUsage: to,
+          expectedVersion: 2,
+        });
+        edited.resolve();
+        await commitEdit.promise;
+      });
+      edit.catch(edited.reject);
+      await edited.promise;
+      // The usage settles while the edit is open and commits after it, as a
+      // writer that waited for the edit's lock did.
+      const commitUsage = await hold(async (tx) => {
+        await within(
+          5_000,
+          tx`select count_unbilled_allowance_usage(${scope.accountId}::uuid,${scope.workspaceId}::uuid,
+            ${scope.subjectId},100,'public')`,
+        );
+      });
+      commitEdit.resolve();
+      await edit;
+      await commitUsage();
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      expect({ to, usage: await rawUsage(scope) }).toMatchObject({
+        to,
+        usage: {
+          used: counted,
+          includedUsed: counted,
+          members: [{ subjectId: scope.subjectId, used: counted }],
+        },
+      });
+    }
   });
 });

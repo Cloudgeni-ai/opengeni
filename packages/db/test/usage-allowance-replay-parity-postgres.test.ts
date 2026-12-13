@@ -1,0 +1,350 @@
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  acquireSharedTestDatabase,
+  foldUsageAllowances,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import { sql } from "drizzle-orm";
+import {
+  bootstrapWorkspace,
+  createDb,
+  grantWorkspaceCredits,
+  setWorkspaceAllowance,
+  withRlsContext,
+} from "../src/index";
+
+// 2008: while queued rows span a grant expiry or a period end, usage and
+// check replay the fold in memory (usage_allowance_read) instead of folding.
+// Random sequences of debits, video debits and refunds, unbilled usage,
+// grants, policy edits and folds run across a grant expiry and a period end
+// on many workspaces at once. At random points, and after each phase, every
+// read (usage with and without a member, check) must equal the same read
+// after folding the queue for real in the same transaction, field for field;
+// the fold is then rolled back so the sequence goes on.
+
+setDefaultTimeout(240_000);
+const SEEDS = Array.from({ length: 12 }, (_, index) => index + 1);
+const TURN_MEMBER = "00000000-0000-4000-8000-000000000001";
+const TURN_OUTSIDER = "00000000-0000-4000-8000-000000000002";
+
+let shared: SharedTestDatabase;
+let app: ReturnType<typeof createDb>;
+beforeAll(async () => {
+  const acquired = await acquireSharedTestDatabase("usage-allowance-replay-parity");
+  if (!acquired) throw new Error("PostgreSQL test database unavailable");
+  shared = acquired;
+  app = createDb(shared.appUrl, { max: 24 });
+}, 180_000);
+afterAll(async () => {
+  await app?.close();
+  await shared?.release();
+});
+
+type Scope = { accountId: string; workspaceId: string; actorSubjectId: string; subjectId: string };
+type Human = 0 | 1 | 2;
+type Op =
+  | { k: "debit"; amount: number; human: Human }
+  | { k: "video"; amount: number; human: Human }
+  | { k: "refund"; video: number }
+  | { k: "unbilled"; amount: number; human: Human }
+  | { k: "grant"; credits: number; expires: boolean }
+  | { k: "set"; included: number; listPrice: boolean }
+  | { k: "fold" }
+  | { k: "parity" };
+type Run = {
+  seed: number;
+  scope: Scope;
+  version: number;
+  grants: number;
+  videos: Array<{ operationId: string; amount: number; refunded: boolean }>;
+  /** Checkpoints whose reads replayed rows across a boundary. */
+  replayed: number;
+  checkpoints: number;
+  /** No checkpoint this close before a boundary: the two reads must see one window. */
+  quietUntil: number;
+};
+
+function random(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** A phase of `length` operations; `folds` is the share of operations that fold the queue. */
+function phase(next: () => number, length: number, folds: number): Op[] {
+  const pick = (n: number) => Math.floor(next() * n);
+  const ops: Op[] = [];
+  for (let i = 0; i < length; i += 1) {
+    const human = pick(3) as Human;
+    const roll = next();
+    if (roll < folds) {
+      const which = next();
+      if (which < 0.3) ops.push({ k: "fold" });
+      else if (which < 0.55) ops.push({ k: "refund", video: pick(8) });
+      else if (which < 0.8)
+        ops.push({ k: "grant", credits: 10 + pick(120), expires: next() < 0.6 });
+      else ops.push({ k: "set", included: 50 + pick(250), listPrice: next() < 0.7 });
+    } else if (roll < folds + 0.4) ops.push({ k: "debit", amount: 1 + pick(60), human });
+    else if (roll < folds + 0.55) ops.push({ k: "video", amount: 5 + pick(80), human });
+    else if (roll < folds + 0.7) ops.push({ k: "unbilled", amount: 1 + pick(40), human });
+    else ops.push({ k: "parity" });
+  }
+  return ops;
+}
+
+async function workspace(seed: number): Promise<Run> {
+  const subjectId = `user:parity:${crypto.randomUUID()}`;
+  const access = await bootstrapWorkspace(app.db, {
+    accountExternalSource: "allowance-replay-parity",
+    accountExternalId: crypto.randomUUID(),
+    accountName: "Replay parity",
+    workspaceExternalSource: "allowance-replay-parity",
+    workspaceExternalId: crypto.randomUUID(),
+    workspaceName: "Replay parity",
+    subjectId,
+  });
+  const grant = access.workspaceGrants[0]!;
+  const admin = shared.admin;
+  const personalId = crypto.randomUUID();
+  await admin`insert into workspaces(id,account_id,name) values(${personalId},${grant.accountId},'Personal')`;
+  await admin`insert into organization_memberships(account_id,subject_id,role,status,personal_workspace_id)
+    values(${grant.accountId},${subjectId},'owner','active',${personalId})`;
+  const scope = {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId!,
+    actorSubjectId: subjectId,
+    subjectId,
+  };
+  for (const [source, human] of [
+    ["run:1", subjectId],
+    ["run:2", "user:outsider"],
+  ] as const) {
+    await admin`insert into opengeni_private.usage_allowance_attribution_receipts
+      (account_id,workspace_id,source_kind,source_id,attribution)
+      values (${scope.accountId},${scope.workspaceId},'schedule',${source},
+        ${admin.json({ kind: "human", initiatingHumanSubjectId: human })})`;
+  }
+  for (const [turn, human] of [
+    [TURN_MEMBER, subjectId],
+    [TURN_OUTSIDER, "user:outsider"],
+  ] as const) {
+    await admin`insert into opengeni_private.usage_allowance_attribution_receipts
+      (account_id,workspace_id,source_kind,source_id,session_id,attribution)
+      values (${scope.accountId},${scope.workspaceId},'turn',${turn},${crypto.randomUUID()},
+        ${admin.json({ kind: "turn", turnId: turn, initiatingHumanSubjectId: human })})`;
+  }
+  const next = random(seed * 7919);
+  await setWorkspaceAllowance(app.db, {
+    ...scope,
+    includedCredits: 50 + Math.floor(next() * 200),
+    period: "monthly",
+    unbilledUsage: next() < 0.7 ? "list_price" : "ignore",
+    expectedVersion: 0,
+  });
+  const run: Run = {
+    seed,
+    scope,
+    version: 1,
+    grants: 0,
+    videos: [],
+    replayed: 0,
+    checkpoints: 0,
+    quietUntil: 0,
+  };
+  await apply(run, { k: "grant", credits: 40 + Math.floor(next() * 80), expires: true });
+  return run;
+}
+
+async function apply(run: Run, op: Op) {
+  const admin = shared.admin;
+  const { scope } = run;
+  const humanId = (human: Human) =>
+    human === 1 ? scope.subjectId : human === 2 ? "user:outsider" : null;
+  switch (op.k) {
+    case "debit": {
+      await admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+          source_type,source_id,idempotency_key)
+        values (${scope.accountId},${scope.workspaceId},'model_usage_debit',${-op.amount},
+          ${op.human ? "scheduled_task_run" : "test"},${op.human ? `run:${op.human}` : crypto.randomUUID()},
+          ${crypto.randomUUID()})`;
+      return;
+    }
+    case "video": {
+      const operationId = crypto.randomUUID();
+      const metadata = op.human ? { turnId: op.human === 1 ? TURN_MEMBER : TURN_OUTSIDER } : {};
+      await admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+          source_type,source_id,idempotency_key,metadata)
+        values (${scope.accountId},${scope.workspaceId},'video_generation_debit',${-op.amount},
+          'video_generation_operation',${operationId},${`credit:video_generation_debit:${operationId}`},
+          ${admin.json(metadata)})`;
+      run.videos.push({ operationId, amount: op.amount, refunded: false });
+      return;
+    }
+    case "refund": {
+      const video = run.videos[op.video % Math.max(1, run.videos.length)];
+      if (!video || video.refunded) return;
+      video.refunded = true;
+      await withRlsContext(app.db, scope, async (tx) => {
+        await tx.execute(sql`insert into credit_ledger_entries (account_id,workspace_id,type,
+            amount_micros,source_type,source_id,idempotency_key)
+          values (${scope.accountId},${scope.workspaceId},'video_generation_refund',${video.amount},
+            'video_generation_operation',${video.operationId},
+            ${`credit:video_generation_refund:${video.operationId}`})`);
+      });
+      return;
+    }
+    case "unbilled":
+      await admin`select count_unbilled_allowance_usage(${scope.accountId}::uuid,${scope.workspaceId}::uuid,
+        ${humanId(op.human)},${op.amount},'public')`;
+      return;
+    case "grant":
+      // Expiring grants expire together at the expiry boundary.
+      await grantWorkspaceCredits(app.db, {
+        ...scope,
+        operationId: `g${(run.grants += 1)}`,
+        credits: op.credits,
+        expiresAt: op.expires ? "2090-01-01T00:00:00Z" : null,
+      });
+      return;
+    case "set":
+      await setWorkspaceAllowance(app.db, {
+        ...scope,
+        includedCredits: op.included,
+        period: "monthly",
+        unbilledUsage: op.listPrice ? "list_price" : "ignore",
+        expectedVersion: run.version,
+      });
+      run.version += 1;
+      return;
+    case "fold":
+      await foldUsageAllowances(admin, scope.workspaceId);
+      return;
+    case "parity":
+      if (Date.now() < run.quietUntil) await parity(run);
+      return;
+  }
+}
+
+const rollback = new Error("roll the fold back");
+
+/** Every read before and after folding the queue in one transaction, which is rolled back. */
+async function parity(run: Run) {
+  const { accountId, workspaceId, subjectId } = run.scope;
+  const inputs = [
+    { action: "usage", subjectId },
+    { action: "usage" },
+    { action: "check", subjectId, limit: 1 },
+  ];
+  const before: unknown[] = [];
+  const after: unknown[] = [];
+  let queued = 0;
+  let spans = false;
+  await shared.admin
+    .begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${workspaceId}`}, 0))`;
+      for (const input of inputs) {
+        const [row] =
+          await tx`select usage_allowance_read(${tx.json({ ...input, accountId, workspaceId })}::jsonb,
+          ${accountId}::uuid,${workspaceId}::uuid,false) as r`;
+        before.push(row!.r);
+      }
+      const [state] = await tx`select count(*)::int as n,
+          bool_or(q.settled_at<coalesce(p.active_end_at,'infinity') and clock_timestamp()>=p.active_end_at) as period_end,
+          bool_or(exists (select 1 from opengeni_private.workspace_allowance_grants g
+            where g.workspace_id=q.workspace_id and g.remaining>0 and g.expires_at>q.settled_at
+              and g.expires_at<=clock_timestamp())) as expiry
+        from opengeni_private.usage_allowance_pending q
+        join opengeni_private.workspace_usage_allowances p on p.workspace_id=q.workspace_id
+        where q.workspace_id=${workspaceId}`;
+      queued = state!.n;
+      spans = Boolean(state!.period_end) || Boolean(state!.expiry);
+      await tx`select fold_usage_allowance_pending(${accountId}::uuid,${workspaceId}::uuid,null)`;
+      for (const input of inputs) {
+        const [row] =
+          await tx`select usage_allowance_read(${tx.json({ ...input, accountId, workspaceId })}::jsonb,
+          ${accountId}::uuid,${workspaceId}::uuid,false) as r`;
+        after.push(row!.r);
+      }
+      throw rollback;
+    })
+    .catch((error: unknown) => {
+      if (error !== rollback) throw error;
+    });
+  run.checkpoints += 1;
+  if (queued > 0 && spans) run.replayed += 1;
+  expect({ seed: run.seed, queued, reads: before }).toEqual({
+    seed: run.seed,
+    queued,
+    reads: after,
+  });
+}
+
+async function each(runs: Run[], work: (run: Run) => Promise<void>) {
+  await Promise.all(runs.map(work));
+}
+
+test("the check's in-memory replay reads exactly what the fold leaves, field for field (randomized)", async () => {
+  const runs = await Promise.all(SEEDS.map(workspace));
+  const plans = runs.map((run) => {
+    const next = random(run.seed);
+    return {
+      beforeExpiry: phase(next, 14, 0.25),
+      afterExpiry: phase(next, 12, 0.1),
+      beforeEnd: phase(next, 10, 0.1),
+      afterEnd: phase(next, 14, 0.1),
+    };
+  });
+  const play = async (ops: (plan: (typeof plans)[number]) => Op[]) =>
+    await each(runs, async (run) => {
+      for (const op of ops(plans[runs.indexOf(run)]!)) await apply(run, op);
+    });
+
+  for (const run of runs) run.quietUntil = Number.POSITIVE_INFINITY;
+  await play((plan) => plan.beforeExpiry);
+  // Every grant granted to expire in 2090 expires now, after the first
+  // phase's debits settled: unfolded debits must still spend them.
+  const expiry = new Date(Date.now() + 300);
+  for (const run of runs) run.quietUntil = expiry.getTime() - 150;
+  await shared.admin`update opengeni_private.workspace_allowance_grants set expires_at=${expiry}
+    where workspace_id in ${shared.admin(runs.map((run) => run.scope.workspaceId))}
+      and expires_at='2090-01-01T00:00:00Z'`;
+  await Bun.sleep(Math.max(0, expiry.getTime() - Date.now() + 100));
+  for (const run of runs) run.quietUntil = Number.POSITIVE_INFINITY;
+  await play((plan) => plan.afterExpiry);
+  await each(runs, parity);
+
+  // The active window becomes an old month that ends during the next phase;
+  // queued rows stay queued, so they span it.
+  const end = new Date(Date.now() + 2_500);
+  for (const run of runs) run.quietUntil = end.getTime() - 300;
+  await each(runs, async ({ scope }) => {
+    const [saved] =
+      await shared.admin`select active_period_key from opengeni_private.workspace_usage_allowances
+      where workspace_id=${scope.workspaceId}`;
+    await shared.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${scope.workspaceId}`}, 0))`;
+      await tx`update opengeni_private.workspace_usage_allowances set active_period_key='2000-01',
+        active_start_at='2000-01-01',active_end_at=${end} where workspace_id=${scope.workspaceId}`;
+      await tx`update opengeni_private.workspace_allowance_periods set period_key='2000-01'
+        where workspace_id=${scope.workspaceId} and period_key=${saved!.active_period_key}`;
+      await tx`update opengeni_private.workspace_allowance_counters set period_key='2000-01'
+        where workspace_id=${scope.workspaceId} and period_key=${saved!.active_period_key}`;
+    });
+  });
+  await play((plan) => plan.beforeEnd);
+  await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 100));
+  for (const run of runs) run.quietUntil = Number.POSITIVE_INFINITY;
+  await play((plan) => plan.afterEnd);
+  await each(runs, parity);
+
+  const replayed = runs.reduce((sum, run) => sum + run.replayed, 0);
+  const checkpoints = runs.reduce((sum, run) => sum + run.checkpoints, 0);
+  // Most checkpoints read rows across a boundary, through the replay.
+  expect(replayed).toBeGreaterThanOrEqual(SEEDS.length * 2);
+  expect(checkpoints).toBeGreaterThan(replayed);
+});

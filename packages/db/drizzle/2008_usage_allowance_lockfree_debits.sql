@@ -16,7 +16,12 @@
 --   and mismatch error, the member read from the exact receipts) and insert
 --   one row into opengeni_private.usage_allowance_pending: amount, member,
 --   kind, settlement time, and the ledger id and operation for a video
---   debit. They take no advisory lock and update no shared row.
+--   debit. They take no advisory lock and update no shared row. Unbilled
+--   usage is queued whatever the policy in the writer's snapshot says, and
+--   counts only if the policy the fold applies it under prices it: an edit
+--   that turns list-price accounting on or off may commit before the usage
+--   does, and the trigger used to wait for the edit's lock and read the
+--   edited policy.
 -- * fold_usage_allowance_pending applies a workspace's rows in id order with
 --   exactly the logic the triggers ran: the period at settlement time
 --   (rollover and close), the included/grant split against the period's
@@ -51,16 +56,21 @@
 --   A read no longer waits for a debit that is still committing, so
 --   admission can overshoot by the debits committing at that moment; before,
 --   it already could by debits in separate transactions admitted together.
--- * A period's snapshot keeps the roster (member count and rules) its debits
---   saw, as the trigger captured it at settlement. Each queued row records
---   the account's membership revision, and the roster itself when the
---   latest snapshot is of another period or holds another revision; the fold
---   captures a closed segment with its last row's roster, so a member
---   removed between a debit and its fold still counts in that period. The
---   revision the latest snapshot holds is kept on the workspace's fold state
---   (roster_period_key, roster_revision), not on the existing
---   workspace_allowance_periods, which this migration does not alter: an
---   old-trigger writer open across the migration holds it.
+-- * A period's snapshot keeps the members its debits saw, as the trigger
+--   captured them at settlement. Each queued row records the account's
+--   membership revision; the first debit of a revision stores the
+--   workspace's members at it once (usage_allowance_rosters), so later
+--   debits add two index lookups and no copy. The fold captures a closed
+--   segment with its last row's members: the live ones if the revision is
+--   unchanged, the snapshot's own if it already holds that revision or a
+--   later one, else the stored roster. So a member removed between a debit
+--   and its fold still counts in that period. Member rules are read when the
+--   fold captures: policy edits fold first under the lock, so they are the
+--   rules the debit would have seen. The revision the latest snapshot holds
+--   is kept on the workspace's fold state (roster_period_key,
+--   roster_revision), not on the existing workspace_allowance_periods, which
+--   this migration does not alter: an old-trigger writer open across the
+--   migration holds it.
 -- * Policy edits (set, clear, member, grant), video refunds and maintenance
 --   fold the workspace first, under the lock they already take, then run as
 --   before. A refund therefore always finds its debit's allocation.
@@ -110,8 +120,10 @@ CREATE TABLE opengeni_private.usage_allowance_pending (
     data_schema text NOT NULL,
     account_id uuid NOT NULL,
     workspace_id uuid NOT NULL,
-    -- 'debit' always counts; 'unbilled' counts when the policy prices
-    -- unbilled usage at list price.
+    -- 'debit' always counts; 'unbilled' counts when the policy the fold
+    -- applies it under prices unbilled usage at list price. Queued whatever
+    -- the writer's policy snapshot, as the trigger waited for an edit's lock
+    -- and then read the edited policy.
     kind text NOT NULL CHECK (kind IN ('debit', 'unbilled')),
     amount bigint NOT NULL CHECK (amount > 0),
     human_subject_id text,
@@ -121,12 +133,11 @@ CREATE TABLE opengeni_private.usage_allowance_pending (
     -- A video debit's ledger row and operation, for its allocation.
     ledger_id uuid,
     video_operation_id uuid,
-    -- The account's membership revision when the row was written, and the
-    -- roster then ({"count","rules"}) when no capture of its period holds
-    -- that revision yet: a fold after a later membership change snapshots
-    -- the roster the debit saw, as the trigger did when it counted.
+    -- The account's membership revision when the row was written; its
+    -- roster is in usage_allowance_rosters. A fold after a later membership
+    -- change snapshots the roster the debit saw, as the trigger did when it
+    -- counted.
     member_revision bigint NOT NULL DEFAULT 0,
-    members jsonb,
     CHECK ((ledger_id IS NULL) = (video_operation_id IS NULL))
 );
 CREATE INDEX usage_allowance_pending_workspace_idx
@@ -154,8 +165,27 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
   'Per workspace: the allowance fold watermark (2008).';
 
+-- A workspace's members at one membership revision of its account, written
+-- by the first debit of that revision (a debit committing meanwhile may write
+-- an equal copy: the members are a function of the revision). Member rules
+-- are not kept: policy edits fold first under the lock, so the rules when a
+-- row is folded are the rules it would have seen. No foreign key, as for the
+-- queue; the fold drops superseded and duplicate rosters.
+CREATE TABLE opengeni_private.usage_allowance_rosters (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    data_schema text NOT NULL,
+    workspace_id uuid NOT NULL,
+    revision bigint NOT NULL,
+    members text[] NOT NULL
+);
+CREATE INDEX usage_allowance_rosters_workspace_idx
+  ON opengeni_private.usage_allowance_rosters (workspace_id, revision, data_schema);
+COMMENT ON TABLE opengeni_private.usage_allowance_rosters IS
+  'Per workspace and membership revision: the allowance members a queued debit saw (2008).';
+
 REVOKE ALL ON TABLE opengeni_private.usage_allowance_pending FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.usage_allowance_fold_state FROM PUBLIC;
+REVOKE ALL ON TABLE opengeni_private.usage_allowance_rosters FROM PUBLIC;
 
 DO $install$
 DECLARE
@@ -209,43 +239,45 @@ END $body$
 $create$, data_schema);
 
   -- capture_usage_allowance_period with the writer's transaction time, which
-  -- a fold applies on its behalf, and with the roster that writer saw.
-  -- p_roster is NULL for the live roster, or the queued row's
-  -- {"revision"[,"count","rules"]}: the live roster when it is still that
-  -- revision, else the snapshot's own when it already holds that revision or
-  -- a later one, else the recorded one. The roster is decided and read in one
-  -- statement with the revision it is stamped with
+  -- a fold applies on its behalf, and with the members that writer saw.
+  -- p_revision is NULL for the live members, or the queued row's membership
+  -- revision: the live members when it is still that revision, else the
+  -- snapshot's own when it already holds that revision or a later one, else
+  -- that revision's roster. Rules are always the current ones (policy edits
+  -- fold first). The members are decided and read in one statement with the
+  -- revision the snapshot is stamped with
   -- (usage_allowance_fold_state.roster_period_key/roster_revision).
   EXECUTE format($create$
 CREATE OR REPLACE FUNCTION capture_usage_allowance_period_at(p_account uuid, p_workspace uuid,
-    p_config jsonb, p_at timestamptz, p_now timestamptz, p_roster jsonb)
+    p_config jsonb, p_at timestamptz, p_now timestamptz, p_revision bigint)
   RETURNS void
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
   AS $body$
 DECLARE
   period_row record;
-  given_revision bigint := (p_roster->>'revision')::bigint;
   v_data_schema text := (SELECT n.nspname FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
     WHERE t.oid='workspaces'::regclass);
   v_how text; v_stamp bigint; v_written boolean;
 BEGIN
   SELECT * INTO period_row FROM usage_allowance_effective_period(p_workspace,p_config,p_at);
-  WITH pick AS (SELECT live.revision AS live, CASE
-      WHEN given_revision IS NULL OR given_revision=live.revision THEN 'live'
+  WITH pick AS (SELECT live.revision AS live, roster.members AS given, CASE
+      WHEN p_revision IS NULL OR p_revision=live.revision THEN 'live'
       WHEN existing.found AND state.roster_period_key=period_row.period_key
-        AND state.roster_revision>=given_revision THEN 'keep'
-      WHEN p_roster ? 'count' THEN 'given'
-      -- Not recorded: the snapshot held the row's revision when it was
-      -- written, or the row's period moved past the one it checked (a debit
-      -- that committed after a later fold). Keep what the snapshot has.
+        AND state.roster_revision>=p_revision THEN 'keep'
+      WHEN roster.members IS NOT NULL THEN 'given'
+      -- No roster (superseded for an hour and dropped): keep what the
+      -- snapshot has.
       WHEN existing.found THEN 'keep'
       ELSE 'live' END AS how
     FROM (SELECT coalesce((SELECT c.revision FROM opengeni_private.usage_allowance_membership_changes c
         WHERE c.data_schema=v_data_schema AND c.account_id=p_account),0) AS revision) live
     LEFT JOIN opengeni_private.usage_allowance_fold_state state ON state.workspace_id=p_workspace
     LEFT JOIN LATERAL (SELECT true AS found FROM opengeni_private.workspace_allowance_periods saved
-      WHERE saved.workspace_id=p_workspace AND saved.period_key=period_row.period_key) existing ON true),
+      WHERE saved.workspace_id=p_workspace AND saved.period_key=period_row.period_key) existing ON true
+    LEFT JOIN LATERAL (SELECT r.members FROM opengeni_private.usage_allowance_rosters r
+      WHERE r.workspace_id=p_workspace AND r.revision=p_revision AND r.data_schema=v_data_schema
+      ORDER BY r.id DESC LIMIT 1) roster ON true),
   written AS (INSERT INTO opengeni_private.workspace_allowance_periods
     (account_id,workspace_id,period_key,config,start_at,end_at,grants_remaining,member_count,grants_snapshot,
       member_rules,updated_at)
@@ -253,14 +285,17 @@ BEGIN
     coalesce((SELECT sum(remaining) FROM opengeni_private.workspace_allowance_grants WHERE workspace_id=p_workspace
       AND (expires_at IS NULL OR expires_at>p_at)),0),
     -- -1 only reaches the conflict branch below (keep needs the row): keep
-    -- the snapshot's roster.
-    CASE pick.how WHEN 'given' THEN (p_roster->>'count')::integer WHEN 'keep' THEN -1
+    -- the snapshot's members.
+    CASE pick.how WHEN 'given' THEN cardinality(pick.given) WHEN 'keep' THEN -1
       ELSE (SELECT count(*) FROM usage_allowance_members(p_account,p_workspace)) END,
     coalesce((SELECT jsonb_agg(jsonb_build_object('remaining',remaining,'expiresAt',expires_at))
       FROM opengeni_private.workspace_allowance_grants WHERE workspace_id=p_workspace AND remaining>0),'[]'::jsonb),
-    CASE pick.how WHEN 'given' THEN p_roster->'rules' WHEN 'keep' THEN '{}'::jsonb
+    CASE WHEN pick.how='keep' THEN '{}'::jsonb
       ELSE coalesce((SELECT jsonb_object_agg(m.subject_id,jsonb_build_object('rule',rules.rule,'version',coalesce(rules.version,0)))
-        FROM usage_allowance_members(p_account,p_workspace) m LEFT JOIN opengeni_private.workspace_member_allowances rules
+        FROM (SELECT unnest(pick.given) AS subject_id WHERE pick.how='given'
+          UNION ALL SELECT live_members.subject_id FROM usage_allowance_members(p_account,p_workspace) live_members
+            WHERE pick.how='live') m
+        LEFT JOIN opengeni_private.workspace_member_allowances rules
           ON rules.workspace_id=p_workspace AND rules.subject_id=m.subject_id),'{}'::jsonb) END,
     p_now
   FROM pick
@@ -273,7 +308,7 @@ BEGIN
       THEN opengeni_private.workspace_allowance_periods.member_rules ELSE excluded.member_rules END
     WHERE opengeni_private.workspace_allowance_periods.closed_at IS NULL
   RETURNING 1)
-  SELECT pick.how,CASE pick.how WHEN 'given' THEN given_revision ELSE pick.live END,
+  SELECT pick.how,CASE pick.how WHEN 'given' THEN p_revision ELSE pick.live END,
       EXISTS (SELECT 1 FROM written)
     INTO v_how,v_stamp,v_written
   FROM pick;
@@ -294,7 +329,7 @@ CREATE OR REPLACE FUNCTION capture_usage_allowance_period(p_account uuid, p_work
   SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
   AS $body$
 BEGIN
-  PERFORM capture_usage_allowance_period_at(p_account,p_workspace,p_config,p_at,now(),NULL);
+  PERFORM capture_usage_allowance_period_at(p_account,p_workspace,p_config,p_at,now(),NULL::bigint);
 END $body$
 $create$, data_schema);
 
@@ -329,7 +364,7 @@ DECLARE
   opened integer;
   n integer; i integer; j integer; ng integer := 0;
   r_id bigint[]; r_kind text[]; r_amount bigint[]; r_human text[]; r_settled timestamptz[];
-  r_txat timestamptz[]; r_ledger uuid[]; r_video uuid[]; r_revision bigint[]; r_members jsonb[];
+  r_txat timestamptz[]; r_ledger uuid[]; r_video uuid[]; r_revision bigint[];
   k_key text[]; k_inc bigint[]; k_grant bigint[]; k_alloc jsonb[]; k_counted boolean[];
   g_op text[]; g_remaining bigint[]; g_expires timestamptz[]; g_used bigint[];
   saved opengeni_private.workspace_usage_allowances%%ROWTYPE;
@@ -350,14 +385,15 @@ BEGIN
     DELETE FROM opengeni_private.usage_allowance_pending
       WHERE workspace_id=p_workspace AND data_schema=v_data_schema;
     GET DIAGNOSTICS n = ROW_COUNT;
+    DELETE FROM opengeni_private.usage_allowance_rosters
+      WHERE workspace_id=p_workspace AND data_schema=v_data_schema;
     RETURN n;
   END IF;
   SELECT array_agg(q.id ORDER BY q.id),array_agg(q.kind ORDER BY q.id),array_agg(q.amount ORDER BY q.id),
       array_agg(q.human_subject_id ORDER BY q.id),array_agg(q.settled_at ORDER BY q.id),
       array_agg(q.transaction_at ORDER BY q.id),array_agg(q.ledger_id ORDER BY q.id),
-      array_agg(q.video_operation_id ORDER BY q.id),array_agg(q.member_revision ORDER BY q.id),
-      array_agg(q.members ORDER BY q.id)
-    INTO r_id,r_kind,r_amount,r_human,r_settled,r_txat,r_ledger,r_video,r_revision,r_members
+      array_agg(q.video_operation_id ORDER BY q.id),array_agg(q.member_revision ORDER BY q.id)
+    INTO r_id,r_kind,r_amount,r_human,r_settled,r_txat,r_ledger,r_video,r_revision
   FROM (SELECT * FROM opengeni_private.usage_allowance_pending
     WHERE workspace_id=p_workspace AND data_schema=v_data_schema ORDER BY id LIMIT p_limit) q;
   n := coalesce(array_length(r_id,1),0);
@@ -398,10 +434,10 @@ BEGIN
         FROM unnest(g_op,g_used) used(operation_id,amount)
         WHERE grants.workspace_id=p_workspace AND grants.operation_id=used.operation_id AND used.amount>0;
       g_used := array_fill(0::bigint,ARRAY[ng]);
-      -- With the roster the segment's last debit saw, not today's: a member
-      -- who left after that debit still counts in its period's snapshot.
-      PERFORM capture_usage_allowance_period_at(p_account,p_workspace,cfg,seg_at,seg_now,
-        jsonb_build_object('revision',r_revision[seg_last])||coalesce(r_members[seg_last],'{}'::jsonb));
+      -- With the members the segment's last debit saw, not today's: a
+      -- member who left after that debit still counts in its period's
+      -- snapshot.
+      PERFORM capture_usage_allowance_period_at(p_account,p_workspace,cfg,seg_at,seg_now,r_revision[seg_last]);
       seg_open := false;
     END IF;
     EXIT WHEN i>n;
@@ -480,6 +516,21 @@ BEGIN
   UPDATE opengeni_private.usage_allowance_fold_state SET fold_error=NULL,fold_failed_at=NULL
     WHERE workspace_id=p_workspace AND fold_error IS NOT NULL;
   DELETE FROM opengeni_private.usage_allowance_pending WHERE id=ANY(r_id);
+  -- Rosters no queued row needs: copies of a newer roster of the same
+  -- revision, and revisions superseded for an hour (a debit still
+  -- committing read its revision before the change).
+  DELETE FROM opengeni_private.usage_allowance_rosters r
+    USING (SELECT coalesce(c.revision,0) AS revision,c.changed_at
+      FROM (SELECT 1) one LEFT JOIN opengeni_private.usage_allowance_membership_changes c
+        ON c.data_schema=v_data_schema AND c.account_id=p_account) live
+    WHERE r.workspace_id=p_workspace AND r.data_schema=v_data_schema
+      AND (EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters newer
+          WHERE newer.workspace_id=r.workspace_id AND newer.revision=r.revision
+            AND newer.data_schema=r.data_schema AND newer.id>r.id)
+        OR (r.revision<live.revision AND live.changed_at<clock_timestamp()-interval '1 hour'
+          AND NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending q
+            WHERE q.workspace_id=p_workspace AND q.data_schema=v_data_schema
+              AND q.member_revision=r.revision)));
   IF opened=1 THEN
     DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
       AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=v_data_schema AND workspace_id=p_workspace;
@@ -497,7 +548,7 @@ CREATE OR REPLACE FUNCTION count_workspace_allowance_debit() RETURNS trigger
 DECLARE
   human text; candidate text; amount bigint := -NEW.amount_micros;
   attribution jsonb; billing_workspace uuid; video boolean;
-  opened integer; settled timestamptz := clock_timestamp(); v_member_revision bigint; v_members jsonb;
+  opened integer; v_member_revision bigint;
 BEGIN
   IF NEW.workspace_id IS NULL OR NEW.amount_micros >= 0 THEN RETURN NULL; END IF;
   PERFORM 1 FROM workspaces WHERE id=NEW.workspace_id AND account_id=NEW.account_id FOR KEY SHARE;
@@ -573,32 +624,25 @@ BEGIN
   video := NEW.type='video_generation_debit' AND NEW.source_type='video_generation_operation'
     AND NEW.source_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     AND NEW.idempotency_key='credit:video_generation_debit:'||NEW.source_id;
-  -- The roster this debit sees, read with its revision in one statement.
-  -- Recorded only when no snapshot of its period holds that revision yet
-  -- (after a membership change or a rollover, until the next fold or
-  -- maintenance captures it), so most debits record just the revision.
-  SELECT live.revision,CASE WHEN EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_fold_state saved
-        WHERE saved.workspace_id=NEW.workspace_id AND saved.roster_revision=live.revision
-          AND saved.roster_period_key=(SELECT p.period_key FROM (SELECT 1) one
-            LEFT JOIN opengeni_private.workspace_usage_allowances policy ON policy.workspace_id=NEW.workspace_id
-            CROSS JOIN LATERAL usage_allowance_effective_period_from(policy.active_period_key,policy.active_start_at,
-              policy.active_end_at,policy.config,settled) p))
-      THEN NULL
-      ELSE jsonb_build_object('count',(SELECT count(*) FROM usage_allowance_members(NEW.account_id,NEW.workspace_id)),
-        'rules',coalesce((SELECT jsonb_object_agg(m.subject_id,jsonb_build_object('rule',rules.rule,'version',coalesce(rules.version,0)))
-          FROM usage_allowance_members(NEW.account_id,NEW.workspace_id) m
-          LEFT JOIN opengeni_private.workspace_member_allowances rules
-            ON rules.workspace_id=NEW.workspace_id AND rules.subject_id=m.subject_id),'{}'::jsonb)) END
-    INTO v_member_revision,v_members
-  FROM (SELECT coalesce((SELECT c.revision FROM opengeni_private.usage_allowance_membership_changes c
-      WHERE c.data_schema=TG_TABLE_SCHEMA AND c.account_id=NEW.account_id),0) AS revision) live;
+  -- The account's membership revision, and the workspace's members at that
+  -- revision when no roster of it is stored yet, read in one statement.
+  -- After a membership change the first debit stores one roster; later
+  -- debits find it and record only the revision.
+  WITH live AS (SELECT coalesce((SELECT c.revision FROM opengeni_private.usage_allowance_membership_changes c
+      WHERE c.data_schema=TG_TABLE_SCHEMA AND c.account_id=NEW.account_id),0) AS revision),
+  stored AS (INSERT INTO opengeni_private.usage_allowance_rosters (data_schema,workspace_id,revision,members)
+    SELECT TG_TABLE_SCHEMA,NEW.workspace_id,live.revision,coalesce((SELECT array_agg(m.subject_id ORDER BY m.subject_id)
+        FROM usage_allowance_members(NEW.account_id,NEW.workspace_id) m),'{}'::text[])
+    FROM live WHERE NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters r
+      WHERE r.workspace_id=NEW.workspace_id AND r.revision=live.revision AND r.data_schema=TG_TABLE_SCHEMA))
+  SELECT live.revision INTO v_member_revision FROM live;
   -- Settlement time, not caller-supplied occurred_at, decides pool expiry and
   -- period. Late settlements cannot spend an already expired historical pool.
   INSERT INTO opengeni_private.usage_allowance_pending
     (data_schema,account_id,workspace_id,kind,amount,human_subject_id,settled_at,transaction_at,
-      ledger_id,video_operation_id,member_revision,members)
-  VALUES (TG_TABLE_SCHEMA,NEW.account_id,NEW.workspace_id,'debit',amount,human,settled,now(),
-    CASE WHEN video THEN NEW.id END,CASE WHEN video THEN NEW.source_id::uuid END,v_member_revision,v_members);
+      ledger_id,video_operation_id,member_revision)
+  VALUES (TG_TABLE_SCHEMA,NEW.account_id,NEW.workspace_id,'debit',amount,human,clock_timestamp(),now(),
+    CASE WHEN video THEN NEW.id END,CASE WHEN video THEN NEW.source_id::uuid END,v_member_revision);
   IF opened=1 THEN
     DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
       AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=TG_TABLE_SCHEMA AND workspace_id=NEW.workspace_id;
@@ -615,7 +659,7 @@ CREATE OR REPLACE FUNCTION count_unbilled_allowance_usage(p_account_id uuid, p_w
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
   AS $body$
-DECLARE cfg jsonb; opened integer; settled timestamptz; v_member_revision bigint; v_members jsonb;
+DECLARE opened integer; v_member_revision bigint;
 BEGIN
   IF p_workspace_id IS NULL OR coalesce(p_amount,0) <= 0 THEN RETURN; END IF;
   PERFORM 1 FROM workspaces WHERE id=p_workspace_id AND account_id=p_account_id FOR KEY SHARE;
@@ -624,32 +668,24 @@ BEGIN
     (pg_backend_pid(),pg_current_xact_id(),p_data_schema,p_account_id,p_workspace_id)
     ON CONFLICT DO NOTHING;
   GET DIAGNOSTICS opened = ROW_COUNT;
-  SELECT config INTO cfg FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=p_workspace_id;
-  -- The fold counts it only if the policy still prices it when applied.
-  IF cfg->>'unbilledUsage'='list_price' THEN
-    settled := clock_timestamp();
-    -- The roster, as for a debit (count_workspace_allowance_debit).
-    SELECT live.revision,CASE WHEN EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_fold_state saved
-          WHERE saved.workspace_id=p_workspace_id AND saved.roster_revision=live.revision
-            AND saved.roster_period_key=(SELECT p.period_key FROM (SELECT 1) one
-              LEFT JOIN opengeni_private.workspace_usage_allowances policy ON policy.workspace_id=p_workspace_id
-              CROSS JOIN LATERAL usage_allowance_effective_period_from(policy.active_period_key,policy.active_start_at,
-                policy.active_end_at,policy.config,settled) p))
-        THEN NULL
-        ELSE jsonb_build_object('count',(SELECT count(*) FROM usage_allowance_members(p_account_id,p_workspace_id)),
-          'rules',coalesce((SELECT jsonb_object_agg(m.subject_id,jsonb_build_object('rule',rules.rule,'version',coalesce(rules.version,0)))
-            FROM usage_allowance_members(p_account_id,p_workspace_id) m
-            LEFT JOIN opengeni_private.workspace_member_allowances rules
-              ON rules.workspace_id=p_workspace_id AND rules.subject_id=m.subject_id),'{}'::jsonb)) END
-      INTO v_member_revision,v_members
-    FROM (SELECT coalesce((SELECT c.revision FROM opengeni_private.usage_allowance_membership_changes c
-        WHERE c.data_schema=p_data_schema AND c.account_id=p_account_id),0) AS revision) live;
-    INSERT INTO opengeni_private.usage_allowance_pending
-      (data_schema,account_id,workspace_id,kind,amount,human_subject_id,settled_at,transaction_at,
-        member_revision,members)
-    VALUES (p_data_schema,p_account_id,p_workspace_id,'unbilled',p_amount,p_human,settled,now(),
-      v_member_revision,v_members);
-  END IF;
+  -- Queued whatever the policy in this snapshot says: an edit that turns
+  -- list-price accounting on may commit before this row does, and the
+  -- trigger used to wait for it and read the edited policy. The fold (and
+  -- a read) counts the row only if the policy it applies it under prices
+  -- unbilled usage.
+  -- The roster, as for a debit (count_workspace_allowance_debit).
+  WITH live AS (SELECT coalesce((SELECT c.revision FROM opengeni_private.usage_allowance_membership_changes c
+      WHERE c.data_schema=p_data_schema AND c.account_id=p_account_id),0) AS revision),
+  stored AS (INSERT INTO opengeni_private.usage_allowance_rosters (data_schema,workspace_id,revision,members)
+    SELECT p_data_schema,p_workspace_id,live.revision,coalesce((SELECT array_agg(m.subject_id ORDER BY m.subject_id)
+        FROM usage_allowance_members(p_account_id,p_workspace_id) m),'{}'::text[])
+    FROM live WHERE NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_rosters r
+      WHERE r.workspace_id=p_workspace_id AND r.revision=live.revision AND r.data_schema=p_data_schema))
+  SELECT live.revision INTO v_member_revision FROM live;
+  INSERT INTO opengeni_private.usage_allowance_pending
+    (data_schema,account_id,workspace_id,kind,amount,human_subject_id,settled_at,transaction_at,member_revision)
+  VALUES (p_data_schema,p_account_id,p_workspace_id,'unbilled',p_amount,p_human,clock_timestamp(),now(),
+    v_member_revision);
   IF opened=1 THEN
     DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
       AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=p_data_schema AND workspace_id=p_workspace_id;
@@ -882,7 +918,7 @@ $install$;
 
 REVOKE ALL ON FUNCTION usage_allowance_effective_period_from(text, timestamp with time zone, timestamp with time zone, jsonb, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION usage_allowance_effective_period(uuid, jsonb, timestamp with time zone) FROM PUBLIC;
-REVOKE ALL ON FUNCTION capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone, bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION capture_usage_allowance_period(uuid, uuid, jsonb, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION usage_allowance_fold_mark(uuid, uuid, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION fold_usage_allowance_pending(uuid, uuid, integer) FROM PUBLIC;
