@@ -9,10 +9,11 @@ import {
   projectKeyOf,
   projectMore,
   projectsToPreview,
+  readAfterShowMore,
   readProjectWindow,
   serialReads,
   withProjectChats,
-  withSavedCursors,
+  withSavedPages,
 } from "./project-chats";
 
 const row = (id: string, patch: Partial<Session> = {}) =>
@@ -77,11 +78,13 @@ test("Show more promises only the chats that are left, and none once read to the
     complete: false,
   });
   expect(projectMore(research!, undefined, true)).toEqual({ reveal: 2 });
-  expect(projectMore(research!, { cursor: null, loading: false, failed: false }, true)).toBeNull();
+  expect(
+    projectMore(research!, { cursor: null, read: 3, loading: false, failed: false }, true),
+  ).toBeNull();
   // A failed read keeps the control, to try again.
-  expect(projectMore(research!, { cursor: undefined, loading: false, failed: true }, true)).toEqual(
-    { reveal: 2 },
-  );
+  expect(
+    projectMore(research!, { cursor: undefined, read: 0, loading: false, failed: true }, true),
+  ).toEqual({ reveal: 2 });
 });
 
 test("Default shows when its chats are all older than the newest page", () => {
@@ -213,33 +216,59 @@ test("a chat in an unknown project belongs to Default, as the sections group it"
   expect(projectKeyOf(row("c"), known)).toBe("default");
 });
 
-test("rows saved by another menu bring its Show more cursors, but not over a read still loading", () => {
-  const page = (cursor: string | null | undefined, loading = false) => ({
+test("rows saved by another menu bring its Show more pages, but not over a read still loading", () => {
+  const page = (cursor: string | null | undefined, read: number, loading = false) => ({
     cursor,
+    read,
     loading,
     failed: false,
   });
   const pages = new Map([
-    ["research", page("25")],
-    ["ui", page("50", true)],
-    ["bugs", page("10")],
-    ["failed", page(undefined)],
+    ["research", page("25", 29)],
+    ["ui", page("50", 54, true)],
+    ["bugs", page("10", 10)],
+    ["failed", page(undefined, 0)],
   ]);
-  const saved = new Map<string, string | null>([
-    ["research", "50"],
-    ["ui", "75"],
-    ["features", null],
+  const saved = new Map([
+    ["research", { cursor: "50", read: 54 }],
+    ["ui", { cursor: "75", read: 79 }],
+    ["features", { cursor: null, read: 31 }],
   ]);
-  const next = withSavedCursors(pages, saved);
-  expect([...next].map(([key, value]) => [key, value.cursor, value.loading])).toEqual([
-    ["research", "50", false],
-    ["ui", "50", true],
-    ["failed", undefined, false],
-    ["features", null, false],
+  const next = withSavedPages(pages, saved);
+  expect([...next].map(([key, value]) => [key, value.cursor, value.read, value.loading])).toEqual([
+    ["research", "50", 54, false],
+    ["ui", "50", 54, true],
+    ["failed", undefined, 0, false],
+    ["features", null, 31, false],
   ]);
   // In step already: the same map, so nothing re-renders.
-  const same = new Map([["research", page("50")]]);
-  expect(withSavedCursors(same, new Map([["research", "50"]]))).toBe(same);
+  const same = new Map([["research", page("50", 54)]]);
+  expect(withSavedPages(same, new Map([["research", { cursor: "50", read: 54 }]]))).toBe(same);
+  // The same cursor but a different count is not in step.
+  expect(withSavedPages(same, new Map([["research", { cursor: "50", read: 60 }]]))).not.toBe(same);
+});
+
+test("a project's page counts what Show more read, so a refresh rereads exactly that many", async () => {
+  // The first Show more reads from the newest (no cursor): its rows are the count.
+  let read = readAfterShowMore(0, undefined, 29);
+  expect(read).toBe(29);
+  // Later ones continue from the cursor and add to it.
+  read = readAfterShowMore(read, "29", 25);
+  expect(read).toBe(54);
+  // The refresh reads that many again, whatever another workspace showed last.
+  const limits: number[] = [];
+  await readProjectWindow(
+    async (options) => {
+      limits.push(options.limit ?? 0);
+      return {
+        sessions: Array.from({ length: options.limit ?? 0 }, (_, index) => row(`r${index}`)),
+        nextCursor: "more",
+      };
+    },
+    "research",
+    read,
+  );
+  expect(limits).toEqual([54]);
 });
 
 test("a project missing its newest chats from the newest page reads a few of them first", () => {

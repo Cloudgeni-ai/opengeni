@@ -44,16 +44,18 @@ import {
   readProjectWindow,
   serialReads,
   withProjectChats,
-  withSavedCursors,
+  readAfterShowMore,
+  withSavedPages,
   type ProjectChatCounts,
   type ProjectChatSection,
   type ProjectPage,
+  type SavedProjectPage,
 } from "@/project-chats";
 import {
   cachedLists,
-  cachedProjectCursors,
+  cachedProjectPages,
   rememberLists,
-  rememberProjectCursors,
+  rememberProjectPages,
   subscribeLists,
 } from "@/session-list-cache";
 import { EMPTY_SESSION_LISTS, useSessionPinToggle, type SessionLists } from "@/session-pins";
@@ -141,9 +143,6 @@ export function SessionsMenu(props: SessionsMenuProps) {
     restoredPages(workspaceId),
   );
   const projectPagesRef = useRef(projectPages);
-  const listsRef = useRef(lists);
-  listsRef.current = lists;
-  const sectionsRef = useRef<ProjectChatSection[]>([]);
   const workspaceRef = useRef(workspaceId);
   workspaceRef.current = workspaceId;
   const updatePages = useCallback(
@@ -155,9 +154,10 @@ export function SessionsMenu(props: SessionsMenuProps) {
       const next = update(projectPagesRef.current);
       projectPagesRef.current = next;
       setProjectPages(next);
-      const cursors = new Map<string, string | null>();
-      for (const [key, page] of next) if (page.cursor !== undefined) cursors.set(key, page.cursor);
-      rememberProjectCursors(workspace, cursors);
+      const saved = new Map<string, SavedProjectPage>();
+      for (const [key, page] of next)
+        if (page.cursor !== undefined) saved.set(key, { cursor: page.cursor, read: page.read });
+      rememberProjectPages(workspace, saved);
     },
     [],
   );
@@ -208,10 +208,10 @@ export function SessionsMenu(props: SessionsMenuProps) {
     // (`ended`); a change in this one reads again.
     const ended = () => !mounted.current || workspaceRef.current !== workspaceId;
     const superseded = () => ended() || changes.current !== started;
-    // Projects read further are read again, so a refresh keeps what they show.
+    // Projects read further are read again as far, so a refresh keeps what
+    // they show. Their pages say how far, whichever workspace showed last.
     const expanded = [...projectPagesRef.current.keys()];
-    const shownIn = (key: string) =>
-      sectionsRef.current.find((section) => section.key === key)?.listed ?? 0;
+    const shownIn = (key: string) => projectPagesRef.current.get(key)?.read ?? 0;
     const [page, read, windows] = await Promise.all([
       // Top-level conversations, as web's rail: sub-agents open from their
       // parent. The page also carries every pin, wherever it is, and how
@@ -234,11 +234,11 @@ export function SessionsMenu(props: SessionsMenuProps) {
     // Projects that fail to read keep the last ones, so their chats stay in them.
     const channels = read ?? cachedLists(workspaceId).projects ?? [];
     const known = new Set(channels.map((channel) => channel.id));
-    // A project whose read failed keeps the rows it showed.
+    // A project whose read failed keeps the rows this workspace showed.
+    const shown = cachedLists(workspaceId).sessions?.sessions ?? [];
     const kept = expanded.flatMap(
       (key, index) =>
-        windows[index]?.sessions ??
-        listsRef.current.sessions.filter((session) => projectKeyOf(session, known) === key),
+        windows[index]?.sessions ?? shown.filter((session) => projectKeyOf(session, known) === key),
     );
     let next = withProjectChats({ pinned: page.pinned, sessions: page.sessions }, kept);
     const counts = projectChatCounts(page.totals);
@@ -269,7 +269,12 @@ export function SessionsMenu(props: SessionsMenuProps) {
         const reread = windows[index];
         const current = updated.get(key);
         if (reread && current)
-          updated.set(key, { ...current, cursor: reread.nextCursor, failed: false });
+          updated.set(key, {
+            ...current,
+            cursor: reread.nextCursor,
+            read: reread.sessions.length,
+            failed: false,
+          });
       });
       return updated;
     });
@@ -319,11 +324,12 @@ export function SessionsMenu(props: SessionsMenuProps) {
       const current = projectPagesRef.current.get(section.key);
       if (current?.loading) return;
       const cursor = current?.cursor;
+      const read = current?.read ?? 0;
       const settle = (page: ProjectPage) => {
         changes.current += 1;
         updatePages(workspaceId, (pages) => new Map(pages).set(section.key, page));
       };
-      settle({ cursor, loading: true, failed: false });
+      settle({ cursor, read, loading: true, failed: false });
       try {
         const page = await client.listSessionPage(
           workspaceId,
@@ -333,10 +339,15 @@ export function SessionsMenu(props: SessionsMenuProps) {
         // so the cached cursor still follows the cached rows.
         if (!mounted.current || workspaceRef.current !== workspaceId) return;
         setLists((previous) => withProjectChats(previous, page.sessions));
-        settle({ cursor: page.nextCursor, loading: false, failed: false });
+        settle({
+          cursor: page.nextCursor,
+          read: readAfterShowMore(read, cursor, page.sessions.length),
+          loading: false,
+          failed: false,
+        });
       } catch {
         if (mounted.current && workspaceRef.current === workspaceId)
-          settle({ cursor, loading: false, failed: true });
+          settle({ cursor, read, loading: false, failed: true });
       }
     },
     [client, updatePages, workspaceId],
@@ -358,8 +369,8 @@ export function SessionsMenu(props: SessionsMenuProps) {
       if (next.sessions) {
         setLists(next.sessions);
         setLoaded(true);
-        // Rows saved by another menu come with its Show more cursors.
-        const pages = withSavedCursors(projectPagesRef.current, cachedProjectCursors(workspaceId));
+        // Rows saved by another menu come with its Show more pages.
+        const pages = withSavedPages(projectPagesRef.current, cachedProjectPages(workspaceId));
         if (pages !== projectPagesRef.current) {
           projectPagesRef.current = pages;
           setProjectPages(pages);
@@ -375,7 +386,14 @@ export function SessionsMenu(props: SessionsMenuProps) {
   }, [client, load, loadSidebar, props.refreshSignal, workspaceId]);
 
   // Keep the cache in step with pin changes, so returning shows them at once.
+  // Right after a workspace switch the lists are still the last workspace's,
+  // so that run saves nothing; the next one, with this workspace's, does.
+  const syncedWorkspace = useRef(workspaceId);
   useEffect(() => {
+    if (syncedWorkspace.current !== workspaceId) {
+      syncedWorkspace.current = workspaceId;
+      return;
+    }
     if (workspaceId && loaded) rememberLists(workspaceId, { sessions: lists });
   }, [lists, loaded, workspaceId]);
   // A pin moves a chat out of its project: read the counts again once it settles.
@@ -403,7 +421,6 @@ export function SessionsMenu(props: SessionsMenuProps) {
           },
     [lists, projects, searching, chatCounts, sessionsComplete],
   );
-  if (!searching) sectionsRef.current = sections;
   const searchedWorkspaces = useMemo(
     () => workspacesToSearch(workspaceId, workspaces),
     [workspaceId, workspaces],
@@ -784,8 +801,8 @@ function RailRow(props: { icon: "zap"; label: string; onPress: () => void }) {
 /** The projects a workspace's menu read further, as it left them. */
 function restoredPages(workspaceId: string | null | undefined): ReadonlyMap<string, ProjectPage> {
   const pages = new Map<string, ProjectPage>();
-  for (const [key, cursor] of cachedProjectCursors(workspaceId))
-    pages.set(key, { cursor, loading: false, failed: false });
+  for (const [key, { cursor, read }] of cachedProjectPages(workspaceId))
+    pages.set(key, { cursor, read, loading: false, failed: false });
   return pages;
 }
 

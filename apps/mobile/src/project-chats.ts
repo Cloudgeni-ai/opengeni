@@ -30,8 +30,20 @@ const MAX_PAGE = 500;
 /** Top-level chats in each project (`null` is Default), from the server's complete totals. */
 export type ProjectChatCounts = ReadonlyMap<string | null, number>;
 
-/** A project's own pages: `cursor` is undefined before the first read and null once read to its end. */
-export type ProjectPage = { cursor: string | null | undefined; loading: boolean; failed: boolean };
+/**
+ * A project's own pages: `cursor` is undefined before the first read and null
+ * once read to its end; `read` counts its chats from the newest up to it, so
+ * a refresh reads that many again, whatever the screen shows at the moment.
+ */
+export type ProjectPage = {
+  cursor: string | null | undefined;
+  read: number;
+  loading: boolean;
+  failed: boolean;
+};
+
+/** How far a project was read, as kept between menus. */
+export type SavedProjectPage = { cursor: string | null; read: number };
 
 export type ProjectChatSection = SessionProjectSection<Session> & {
   /** Every chat in the project, loaded or not; undefined when the server doesn't say. */
@@ -188,19 +200,19 @@ export function projectChannelOf(key: string): string | null {
 
 /**
  * The menu's project pages after another menu (the drawer or the chats page)
- * saved rows with its own Show more cursors: those cursors follow the rows.
+ * saved rows with its own Show more pages: those pages follow the rows.
  * A read still loading here keeps its page. The same map when nothing changed.
  */
-export function withSavedCursors(
+export function withSavedPages(
   pages: ReadonlyMap<string, ProjectPage>,
-  saved: ReadonlyMap<string, string | null>,
+  saved: ReadonlyMap<string, SavedProjectPage>,
 ): ReadonlyMap<string, ProjectPage> {
   const next = new Map(pages);
   let changed = false;
-  for (const [key, cursor] of saved) {
+  for (const [key, { cursor, read }] of saved) {
     const page = pages.get(key);
-    if (page?.loading || page?.cursor === cursor) continue;
-    next.set(key, { cursor, loading: false, failed: false });
+    if (page?.loading || (page?.cursor === cursor && page.read === read)) continue;
+    next.set(key, { cursor, read, loading: false, failed: false });
     changed = true;
   }
   for (const [key, page] of pages)
@@ -209,6 +221,19 @@ export function withSavedCursors(
       changed = true;
     }
   return changed ? next : pages;
+}
+
+/**
+ * How many of a project's chats are read after Show more fetched `fetched`
+ * of them: a read from its newest (no cursor) counts afresh, a read from a
+ * cursor adds to what was read before it.
+ */
+export function readAfterShowMore(
+  read: number,
+  cursor: string | null | undefined,
+  fetched: number,
+): number {
+  return cursor ? read + fetched : fetched;
 }
 
 /**
