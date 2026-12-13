@@ -36,7 +36,7 @@ import {
   prepareConnectorActionApproval,
   recordUsageEvent,
   previewConnectorActionApproval,
-  getSessionAgentChain,
+  getSessionCanUseChain,
   readPreparedBotMessage,
   resolveAttemptConnectorToolDecision,
   getSessionChainRoot,
@@ -119,6 +119,7 @@ import {
   connectedCommandOutputLook,
   addSessionLink,
   agentToolPermissionSetsForEnforcement,
+  agentSetupCanUseRuleSets,
   serviceConnectionCredentialReferences,
 } from "@opengeni/core";
 import { withFirstPartyTools } from "../goals";
@@ -136,6 +137,7 @@ import { turnToolRouterExpected } from "./tool-router-expectation";
 import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { decisionModelProcessingResidency, videoGenerationRoute } from "./side-feature-gates";
 import {
+  AGENT_SETUP_METADATA_KEY,
   connectionCardNotice,
   bundledSkillSelectionForAgentConfig,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
@@ -889,25 +891,31 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   });
   const attemptConnectorActionBindings = [...githubRestMcp.connectorBindings];
   // The agents this chat runs under (its own, and each chat above it with
-  // one): the strictest of their Can use rules raises every connector call's
+  // one), and the floor of an agent's guided setup chat among them:
+  // the strictest of their Can use rules raises every connector call's
   // decision, whatever the connection type. Read once per attempt; a
-  // top-level chat without an agent (its own, or a Slack agent's) has none.
-  const canUseAgents =
+  // top-level chat without an agent (its own, or a Slack agent's) or a
+  // setup has none.
+  const canUseChain =
     session.agentId ||
     session.rootSessionId !== session.id ||
-    sessionSlackAgent(session.metadata) !== null
-      ? await getSessionAgentChain(db, {
+    sessionSlackAgent(session.metadata) !== null ||
+    session.metadata?.[AGENT_SETUP_METADATA_KEY] !== undefined
+      ? await getSessionCanUseChain(db, {
           workspaceId: input.workspaceId,
           sessionId: input.sessionId,
         })
-      : [];
+      : { agents: [], setups: [] };
   const agentCanUse = agentCanUseFor({
-    ruleSets: canUseAgents.flatMap((agent) =>
-      agentToolPermissionSetsForEnforcement(agent).map((rules) => ({
-        agent: { id: agent.id, name: agent.name },
-        rules,
-      })),
-    ),
+    ruleSets: [
+      ...canUseChain.agents.flatMap((agent) =>
+        agentToolPermissionSetsForEnforcement(agent).map((rules) => ({
+          agent: { id: agent.id, name: agent.name },
+          rules,
+        })),
+      ),
+      ...agentSetupCanUseRuleSets(canUseChain.setups),
+    ],
     bindings: turn.mcpAccountBindings,
     servers: canonicalRunSettings.mcpServers,
   });
