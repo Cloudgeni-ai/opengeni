@@ -9,7 +9,7 @@ import { awaitingPersonSince, awaitsPerson } from "./needs-you";
 import { failureHandledByAgent, needsFailureReview } from "./session-failure";
 import { sessionInputWait } from "./session-rail";
 import { sessionSiteOrigin, type SessionSiteOrigin } from "./session-site-origin";
-import type { SessionListTotals, SiteConversationGroup } from "@opengeni/sdk";
+import { sessionActivity, type SessionListTotals, type SiteConversationGroup } from "@opengeni/sdk";
 import type { RailSession as Session } from "./session-list-entry";
 
 // The flat list rules are shared with native renderers through the pure
@@ -200,17 +200,14 @@ function ownRailStatusCounts(
  * Matches the server's `treeStats.pausedWorkDescendants`.
  */
 function hasPausedWork(session: Session): boolean {
-  return (
-    !hasActiveEffectiveControl(session) &&
-    session.status !== "requires_action" &&
-    session.status !== "cancelled" &&
-    session.status !== "failed" &&
-    (Boolean(session.activeTurnId) ||
-      session.status === "running" ||
-      session.status === "recovering" ||
-      session.status === "queued" ||
-      session.status === "waiting_capacity")
-  );
+  const activity = sessionActivity(session);
+  // A paused idle chat that reads `waiting` waits on a connection card.
+  const paused =
+    activity === "paused" ||
+    (activity === "waiting" &&
+      session.status === "idle" &&
+      session.effectiveControl?.state === "paused");
+  return paused && (Boolean(session.activeTurnId) || session.status !== "idle");
 }
 
 function addRailStatusCounts(target: RailStatusCounts, source: RailStatusCounts): void {

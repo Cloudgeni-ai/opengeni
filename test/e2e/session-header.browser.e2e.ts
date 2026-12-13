@@ -467,6 +467,7 @@ describe("responsive production session header", () => {
         isMobile: true,
         hasTouch: true,
         theme: "light" as const,
+        phoneBack: true,
       },
       {
         name: "phone-320-dark",
@@ -474,6 +475,7 @@ describe("responsive production session header", () => {
         isMobile: true,
         hasTouch: true,
         theme: "dark" as const,
+        phoneBack: true,
       },
       {
         // A 320 CSS-pixel phone at 200% browser zoom has a 160 CSS-pixel
@@ -483,9 +485,11 @@ describe("responsive production session header", () => {
         isMobile: true,
         hasTouch: true,
         theme: "dark" as const,
-        // Everything optional is in the "…" menu here; the title keeps what is left.
+        // Everything optional is in the "…" menu here, the way back to the
+        // parent included; the title keeps what is left.
         minIdentity: 40,
         minTitle: 32,
+        backInMenu: true,
       },
       {
         name: "tablet-768-light",
@@ -523,7 +527,15 @@ describe("responsive production session header", () => {
         await setTheme(page, matrixCase.theme);
         const header = page.locator("header");
         await header.waitFor();
-        await page.getByRole("navigation", { name: "Session ancestry" }).waitFor();
+        const backInMenu = "backInMenu" in matrixCase && matrixCase.backInMenu;
+        await header
+          .locator(
+            backInMenu
+              ? "[aria-label='Session title'], button[title$='click to rename']"
+              : "nav[aria-label='Session ancestry'] a:visible, [data-session-back]:visible",
+          )
+          .first()
+          .waitFor();
 
         await page.screenshot({
           path: `${screenshotDir}/session-header-${screenshotPhase}-${matrixCase.name}.png`,
@@ -538,28 +550,56 @@ describe("responsive production session header", () => {
         expect(metrics.documentOverflow).toBe(false);
         expect(metrics.headerOverflow).toBe(false);
         expect(metrics.headerInsideViewport).toBe(true);
-        const minimums = matrixCase as { minIdentity?: number; minTitle?: number };
+        const minimums = matrixCase as {
+          minIdentity?: number;
+          minTitle?: number;
+          phoneBack?: boolean;
+          backInMenu?: boolean;
+        };
         expect(metrics.identityWidth).toBeGreaterThanOrEqual(minimums.minIdentity ?? 72);
         expect(metrics.titleWidth).toBeGreaterThanOrEqual(minimums.minTitle ?? 40);
-        expect(metrics.backWidth).toBeGreaterThanOrEqual(44);
+        if (minimums.backInMenu) expect(metrics.backWidth).toBeNull();
+        else expect(metrics.backWidth).toBeGreaterThanOrEqual(44);
         expect(metrics.offscreenControls).toEqual([]);
-        // One row at every width: nothing wraps, and the parent link is a
-        // small line above the title rather than a row of its own.
+        // One row at every width: nothing wraps. The parent link is a small
+        // line above the title rather than a row of its own; on phones,
+        // where that line is too small to tap, it is a back icon before the
+        // title, on the title's line. When even the icon would crowd the
+        // title out (160px), it is the first item in "…".
         expect(metrics.headerFlexWrap).toBe("nowrap");
         expect(metrics.headerHeight).toBeLessThanOrEqual(60);
-        expect(metrics.backCenter).toBeLessThan(metrics.titleCenter);
+        if (minimums.phoneBack) {
+          expect(Math.abs(metrics.backCenter! - metrics.titleCenter)).toBeLessThan(2);
+          expect(metrics.backHeight).toBeGreaterThanOrEqual(44);
+        } else if (!minimums.backInMenu) {
+          expect(metrics.backCenter).toBeLessThan(metrics.titleCenter);
+        }
 
         const ancestry = page.getByRole("navigation", { name: "Session ancestry" });
-        if (matrixCase.viewport.width >= 640) {
+        if (minimums.phoneBack || minimums.backInMenu) {
+          expect(await ancestry.isVisible()).toBe(false);
+          expect(await header.locator("[data-session-back]:visible").count()).toBe(
+            minimums.phoneBack ? 1 : 0,
+          );
+        } else {
           // The 32 ancestors before the parent share one menu; the parent is
           // the one link, leading into the title.
-          await ancestry.getByRole("button", { name: "32 earlier sessions" }).waitFor();
+          if (matrixCase.viewport.width >= 640) {
+            await ancestry.getByRole("button", { name: "32 earlier sessions" }).waitFor();
+          }
           expect(await ancestry.getByRole("link").count()).toBe(1);
-        } else {
-          expect(await ancestry.getByRole("link").count()).toBe(1);
+          expect(await header.locator("[data-session-back]").isVisible()).toBe(false);
         }
         await assertHeaderKeyboardOrder(page);
         await expectNoAxeViolations(page, ["header"]);
+        if (minimums.backInMenu) {
+          // A real tap: "…" is the only way back here, so nothing may cover it.
+          await header.getByRole("button", { name: "More session actions" }).tap();
+          const first = page.getByRole("menu").getByRole("menuitem").first();
+          await first.waitFor();
+          expect(await first.getAttribute("aria-label")).toMatch(/^Back to /);
+          await page.keyboard.press("Escape");
+        }
         expect(pageErrors.get(context)).toEqual([]);
       } finally {
         await context.close();
@@ -595,10 +635,13 @@ describe("responsive production session header", () => {
         await page.goto(sessionUrl(fixture));
         const header = page.locator("header");
         await header.waitFor();
-        const breadcrumb = page.getByRole("navigation", { name: "Session ancestry" });
-        await breadcrumb.waitFor();
-        await expectBreadcrumbState(breadcrumb, state);
-        const back = breadcrumb.getByRole("link", { name: new RegExp(`ancestry ${state}`) });
+        // On a phone the way back is the back icon before the title.
+        const back = header.getByRole("link", {
+          name: `Back to parent session; ancestry ${state}`,
+          exact: true,
+        });
+        await back.waitFor();
+        expect(await back.getAttribute("data-session-back")).toBe("");
         expect(await back.getAttribute("href")).toContain(fixture.parentSessionId);
         await assertLocatorInsideViewport(back);
         await assertHeaderKeyboardOrder(page);
@@ -909,8 +952,10 @@ type SessionHeaderMetrics = {
   identityWidth: number;
   titleWidth: number;
   titleCenter: number;
-  backWidth: number;
-  backCenter: number;
+  /** null when the way back is in the "…" menu. */
+  backWidth: number | null;
+  backHeight: number | null;
+  backCenter: number | null;
   paddingTop: number;
   paddingLeft: number;
   paddingRight: number;
@@ -931,9 +976,11 @@ async function sessionHeaderMetrics(page: Page): Promise<SessionHeaderMetrics> {
     const identity = [...header.children].find((element) => element.contains(title));
     if (!(identity instanceof HTMLElement)) throw new Error("missing session identity region");
     const back = [
-      ...document.querySelectorAll<HTMLElement>("nav[aria-label='Session ancestry'] a[href]"),
+      ...document.querySelectorAll<HTMLElement>(
+        "nav[aria-label='Session ancestry'] a[href], header [data-session-back]",
+      ),
     ].find((element) => element.getBoundingClientRect().width > 0);
-    if (!back) throw new Error("missing visible session ancestry control");
+    const backRect = back?.getBoundingClientRect();
     const headerRect = header.getBoundingClientRect();
     const viewportLeft = window.visualViewport?.offsetLeft ?? 0;
     const viewportWidth = window.visualViewport?.width ?? window.innerWidth;
@@ -956,8 +1003,9 @@ async function sessionHeaderMetrics(page: Page): Promise<SessionHeaderMetrics> {
       identityWidth: identity.getBoundingClientRect().width,
       titleWidth: title.getBoundingClientRect().width,
       titleCenter: title.getBoundingClientRect().top + title.getBoundingClientRect().height / 2,
-      backWidth: back.getBoundingClientRect().width,
-      backCenter: back.getBoundingClientRect().top + back.getBoundingClientRect().height / 2,
+      backWidth: backRect?.width ?? null,
+      backHeight: backRect?.height ?? null,
+      backCenter: backRect ? backRect.top + backRect.height / 2 : null,
       paddingTop: Number.parseFloat(style.paddingTop),
       paddingLeft: Number.parseFloat(style.paddingLeft),
       paddingRight: Number.parseFloat(style.paddingRight),
@@ -977,20 +1025,14 @@ async function assertLocatorInsideViewport(locator: ReturnType<Page["getByRole"]
   expect(result.right).toBeLessThanOrEqual(result.viewportRight + 0.5);
 }
 
-async function expectBreadcrumbState(
-  breadcrumb: ReturnType<Page["getByRole"]>,
-  state: "loading" | "unavailable",
-): Promise<void> {
-  await breadcrumb.getByRole("link", { name: new RegExp(`ancestry ${state}`) }).waitFor();
-  expect(await breadcrumb.getByRole("link").getAttribute("aria-label")).toContain(
-    `ancestry ${state}`,
-  );
-}
-
 async function assertHeaderKeyboardOrder(page: Page): Promise<void> {
   const controls = [
     page.getByRole("button", { name: "Open navigation" }),
-    page.getByRole("navigation", { name: "Session ancestry" }).getByRole("link").first(),
+    page
+      .locator(
+        "header nav[aria-label='Session ancestry'] a:visible, header [data-session-back]:visible",
+      )
+      .first(),
     page.locator("header [aria-label='Session title'], header button[title$='click to rename']"),
     page.locator("header").getByRole("button", { name: /^(Pin|Unpin) session$/ }),
     page.getByRole("button", { name: /Open workstream controls$/ }),

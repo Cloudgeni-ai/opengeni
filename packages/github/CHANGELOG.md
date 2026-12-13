@@ -1,5 +1,26 @@
 # @opengeni/github
 
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/config@6.55.0
+  - @opengeni/network@6.55.0
+
+## 6.54.0
+
+### Patch Changes
+
+- Updated dependencies [cc0e031]
+- Updated dependencies [e93f90b]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+  - @opengeni/config@6.54.0
+  - @opengeni/contracts@6.54.0
+  - @opengeni/network@6.54.0
+
 ## 6.53.1
 
 ### Patch Changes

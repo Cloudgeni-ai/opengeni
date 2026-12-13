@@ -80,6 +80,7 @@ export default defineConfig({
     "src/organization-recovery.ts",
     "src/personal-github.ts",
     "src/session-titles.ts",
+    "src/session-activity.ts",
     "src/session-list-entries.ts",
     "src/organization-model-usage.ts",
     "src/insights-usage.ts",
