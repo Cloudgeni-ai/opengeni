@@ -15,7 +15,11 @@ import { cn } from "../app/lib/utils";
 import { isTextEntryTarget } from "../lib/keyboard-targets";
 import { userErrorText } from "../ui/api-error";
 import { formatClock, meetingImageCaption, type AddRecordingImageInput } from "../recordings";
-import { useLightbox, useLightboxGalleryItem } from "../timeline/screenshot-lightbox";
+import {
+  LightboxProvider,
+  useLightbox,
+  useLightboxGalleryItem,
+} from "../timeline/screenshot-lightbox";
 
 function imageLabel(image: RecordingImage, msg: OpenGeniText): string {
   const caption = meetingImageCaption(image.context);
@@ -320,11 +324,13 @@ function MeetingImageThumb({
   onSeek,
   onDelete,
   paged,
+  className,
 }: {
   image: RecordingImage;
   onSeek: ((milliseconds: number) => void) | null;
   onDelete: (() => void) | null;
   paged: boolean;
+  className?: string | undefined;
 }) {
   const msg = useOpenGeniText();
   const { ref, label, open } = useOpenImage(image, paged);
@@ -342,7 +348,7 @@ function MeetingImageThumb({
     <span className="text-xs leading-4 text-fg-muted tabular-nums">{at}</span>
   );
   return (
-    <li className="group/thumb grid min-w-0 gap-1">
+    <li className={cn("group/thumb grid min-w-0 gap-1", className)}>
       <button
         ref={ref}
         type="button"
@@ -453,5 +459,51 @@ export function MeetingImageGrid({
       )}
       {action}
     </div>
+  );
+}
+
+/**
+ * The newest images of a meeting being recorded, in one row under its
+ * controls: a screenshot from the desktop shortcut, a phone's photo or a
+ * picture added here shows up at once, and a click opens it full size.
+ * Older ones are counted; the meeting's page has them all.
+ */
+export function MeetingImageStrip({
+  images,
+  limit = 6,
+  className,
+}: {
+  /** In the order they appear in the recording. */
+  images: readonly RecordingImage[];
+  limit?: number;
+  className?: string | undefined;
+}) {
+  const msg = useOpenGeniText();
+  if (images.length === 0) return null;
+  const shown = images.slice(-limit);
+  const earlier = images.length - shown.length;
+  return (
+    <LightboxProvider>
+      <ul
+        aria-label={msg("meetings.images.images")}
+        className={cn("flex min-w-0 flex-wrap items-start gap-2", className)}
+      >
+        {earlier > 0 ? (
+          <li className="flex aspect-[4/3] w-16 items-center justify-center rounded-[8px] border border-dashed border-border text-xs leading-4 text-fg-muted tabular-nums">
+            +{earlier}
+          </li>
+        ) : null}
+        {shown.map((image) => (
+          <MeetingImageThumb
+            key={image.id}
+            image={image}
+            onSeek={null}
+            onDelete={null}
+            paged
+            className="w-16"
+          />
+        ))}
+      </ul>
+    </LightboxProvider>
   );
 }

@@ -277,7 +277,7 @@ blocked by I/O flushes when it settles; fast reads keep the normal cadence.
 More than 512 dirty IDs becomes the existing
 content-free reconcile-all hint; reconnect generations still discard stale reads.
 
-Session-list hints stay out of the writers' transactions (migration 2010). A
+Session-list hints stay out of the writers' transactions (migration 2013). A
 transaction that calls `pg_notify` takes a database-wide lock at commit and
 holds it until its commit record is flushed, so notifying in every list write
 made all such commits in the cluster run one at a time: the first limit on
@@ -3329,6 +3329,13 @@ limit. Existing browser/computer control, including suspension, retains its prov
 image updates. Admission locks and checks provider identity; replacements and
 capture/rotation bypasses are forbidden. New work enforces the deployment image.
 See `docs/run-lifecycle.md` for rotation and capture ordering.
+
+Background commands still running at turn end keep their attempt's renewable
+Azure/GCP identity files. The finalizer writes a narrowed generation (in-box
+compare-and-set, so a successor attempt's generation wins) and starts one
+workflow per attempt on `-background-credentials-v1` (control worker). It
+renews them on the exact leased box until no background command runs there,
+then removes them ([credentials.md](credentials.md#cloud-identities)).
 
 Retained Modal commands own authenticated task-router byte offsets. Output/cursor
 commit atomically under expected-cursor fences; losing readers reread without

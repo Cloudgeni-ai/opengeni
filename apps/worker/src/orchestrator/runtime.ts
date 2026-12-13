@@ -56,6 +56,7 @@ import type {
   InspectSessionAttemptActivity,
   SignalCodexCapacityWorkflow,
   SignalSessionAttemptQuiesced,
+  StartBackgroundCommandCredentialRenewal,
   StartRecordingWorkflow,
   StartRigProviderImageRefresh,
   StartSandboxReaperWorkflow,
@@ -125,6 +126,11 @@ export type WorkerWorkflowSignaler = {
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  /**
+   * Temporal-only for now: without Temporal, run credentials end with their
+   * turn, as before background renewal existed.
+   */
+  startBackgroundCommandCredentialRenewal?: StartBackgroundCommandCredentialRenewal;
   /** Temporal's `client.workflow`, for starts routed by workspace (absent without Temporal). */
   temporalWorkflow?: WorkflowClient;
   check: () => Promise<void>;
@@ -660,6 +666,12 @@ async function createActiveOrchestratorWorkerRuntime(
           temporal?.startRigProviderImageRefresh ??
           unavailableWithoutTemporal("startRigProviderImageRefresh"),
         ...(temporal?.temporalWorkflow ? { temporalWorkflow: temporal.temporalWorkflow } : {}),
+        ...(temporal
+          ? {
+              startBackgroundCommandCredentialRenewal:
+                temporal.startBackgroundCommandCredentialRenewal,
+            }
+          : {}),
         check: async () => {
           await temporal?.check();
         },

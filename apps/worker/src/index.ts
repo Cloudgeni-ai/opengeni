@@ -68,6 +68,7 @@ import type {
   StartRecordingWorkflow,
   StartRigProviderImageRefresh,
   StartSessionTitleWorkflow,
+  StartBackgroundCommandCredentialRenewal,
   WakeSessionWorkflowSignal,
 } from "./activities/types";
 import { turnTaskQueue } from "./workflows/activities";
@@ -155,6 +156,7 @@ import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-b
 import type { OrchestratorRoutedStarter } from "@opengeni/orchestrator";
 import { sandboxLifecycleTaskQueue } from "./sandbox-reaper-contract";
 import { browserDeadlineCheckpointTaskQueue } from "./browser-deadline-checkpoint-contract";
+import { backgroundCommandCredentialsTaskQueue } from "./background-command-credentials-contract";
 
 export {
   createHostExportPump,
@@ -492,6 +494,7 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
         for (const taskQueue of [
           sandboxLifecycleTaskQueue(settings.temporalTaskQueue),
           browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue),
+          backgroundCommandCredentialsTaskQueue(settings.temporalTaskQueue),
         ]) {
           const lifecycleWorker = await Worker.create({
             ...sharedWorkerOptions,
@@ -551,6 +554,7 @@ export async function createWorkerWorkflowSignaler(
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
   /** The client's `workflow`, for starts routed by workspace (orchestrator/jobs/worker-jobs.ts). */
   temporalWorkflow?: WorkflowClient;
+  startBackgroundCommandCredentialRenewal?: StartBackgroundCommandCredentialRenewal;
   check: () => Promise<void>;
   close: () => Promise<void>;
 }> {
@@ -1007,6 +1011,12 @@ export async function createOpenGeniWorkerService(
       options.activityDependencies.startRecordingWorkflow ??
       jobStarts?.startRecordingWorkflow ??
       byWorkspace((starts) => starts.startRecordingWorkflow, signaler?.startRecordingWorkflow);
+    // Optional: without it, run credentials end with their turn, as before.
+    const startBackgroundCommandCredentialRenewal =
+      options.activityDependencies.startBackgroundCommandCredentialRenewal ??
+      jobStarts?.startBackgroundCommandCredentialRenewal ??
+      signaler?.startBackgroundCommandCredentialRenewal ??
+      null;
     // Optional: hosts without a Temporal client simply skip automatic rebuilds.
     const startRigProviderImageRefresh =
       options.activityDependencies.startRigProviderImageRefresh ??
@@ -1038,6 +1048,7 @@ export async function createOpenGeniWorkerService(
       startSessionTitleWorkflow,
       startRecordingWorkflow,
       startRigProviderImageRefresh,
+      startBackgroundCommandCredentialRenewal,
       requestWorkerDrain: () => {
         if (!cleanupContainment) throw new Error("worker cleanup containment is not initialized");
         return cleanupContainment.request();

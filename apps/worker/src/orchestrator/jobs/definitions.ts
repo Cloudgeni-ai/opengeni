@@ -13,6 +13,12 @@ import {
 } from "@opengeni/orchestrator/jobs";
 import { describeOrchestratorError, orchestratorLogMessage } from "@opengeni/orchestrator";
 import {
+  BACKGROUND_CREDENTIAL_RENEWAL_FAILURE_RETRY_MS,
+  BACKGROUND_CREDENTIAL_RENEWAL_MAX_FAILURES,
+  type BackgroundCommandCredentialsState,
+  type BackgroundCommandCredentialsStep,
+} from "../../background-command-credentials-contract";
+import {
   SANDBOX_REAPER_MAINTENANCE_WORKFLOW_ID,
   sandboxDrainWorkflowId,
   sandboxIdleCheckpointWorkflowId,
@@ -144,6 +150,42 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
         const result = await context.activity("advanceAccountDeletion")(context.input);
         if (result.done) return done();
         return next("advance", "advanceAccountDeletion", { delayMs: result.waitMs });
+      },
+    },
+  },
+  // workflows/background-command-credentials.ts: renew until the box runs no
+  // background command; give up after a run of failed renewals.
+  backgroundCommandCredentialsWorkflow: {
+    renew: {
+      activityType: "renewBackgroundCommandCredentials",
+      run: async (context) => {
+        const { renewal } = backgroundRenewalState(context);
+        const step = (await context.activity("renewBackgroundCommandCredentials")(
+          renewal,
+        )) as BackgroundCommandCredentialsStep;
+        if (step.action === "stop") return done();
+        return next("renew", "renewBackgroundCommandCredentials", {
+          delayMs: step.sleepMs,
+          state: { renewal: step.state, failures: 0 } satisfies BackgroundRenewalState,
+          extraAttempts: 1,
+        });
+      },
+      onFailure: (context, failure) => {
+        const { renewal, failures } = backgroundRenewalState(context);
+        if (failures + 1 >= BACKGROUND_CREDENTIAL_RENEWAL_MAX_FAILURES) {
+          context.log.warn(
+            orchestratorLogMessage("background command credential renewal gave up", {
+              sessionId: renewal.target.sessionId,
+              error: jobStepErrorFacts(failure.error),
+            }),
+          );
+          return done();
+        }
+        return next("renew", "renewBackgroundCommandCredentials", {
+          delayMs: BACKGROUND_CREDENTIAL_RENEWAL_FAILURE_RETRY_MS,
+          state: { renewal, failures: failures + 1 } satisfies BackgroundRenewalState,
+          extraAttempts: 1,
+        });
       },
     },
   },
@@ -659,6 +701,16 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
     dispatch: single("dispatchSessionWorkflowWakes", () => []),
   },
 };
+
+type BackgroundRenewalState = { renewal: BackgroundCommandCredentialsState; failures: number };
+
+/** The renewal state so far: the start input on the first step. */
+function backgroundRenewalState(context: JobStepContext): BackgroundRenewalState {
+  const state = context.state as Partial<BackgroundRenewalState> | null | undefined;
+  return state?.renewal
+    ? { renewal: state.renewal, failures: state.failures ?? 0 }
+    : { renewal: context.input as BackgroundCommandCredentialsState, failures: 0 };
+}
 
 function nextSpeakerScan(): JobStepOutcome {
   return next("scan", "scanRecordingSpeakers", {

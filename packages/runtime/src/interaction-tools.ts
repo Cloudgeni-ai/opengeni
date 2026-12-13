@@ -1204,7 +1204,10 @@ export type CreateInteractionAttemptToolsInput = {
     Partial<
       Pick<
         OpenGeniClient,
-        "publishSandboxFileArtifact" | "startBrowserRecording" | "saveBrowserRecording"
+        | "publishSandboxFileArtifact"
+        | "startBrowserRecording"
+        | "getBrowserRecording"
+        | "saveBrowserRecording"
       >
     >;
   workspaceId: string;
@@ -2727,6 +2730,39 @@ export function createInteractionAttemptToolDefinitions(
       }),
   });
 
+  /** The open browser of this chat, other than the one already tried, that
+   * holds this recording, or null. Asks each with a read; stops nothing. */
+  const recordingBrowser = async (recordingId: string, tried: string): Promise<string | null> => {
+    const { getBrowserRecording } = input.transport;
+    if (!getBrowserRecording) return null;
+    const open = await input.transport
+      .listBrowserSessions(input.workspaceId, {
+        associatedSessionId: input.sessionId,
+        includeTerminal: false,
+      })
+      .then(({ sessions }) =>
+        filterDiscoveredSessions(sessions, input.sessionId, "current_session", false),
+      )
+      .catch(() => []);
+    const candidates = open
+      .filter((session) => session.id !== tried)
+      .sort((left, right) => right.lastUsedAt.localeCompare(left.lastUsedAt));
+    for (const session of candidates) {
+      try {
+        const recording = await getBrowserRecording.call(
+          input.transport,
+          input.workspaceId,
+          session.id,
+          recordingId,
+        );
+        if (recording.recordingId === recordingId) return session.id;
+      } catch {
+        // Not this browser's.
+      }
+    }
+    return null;
+  };
+
   add({
     name: "browser_record",
     codemodePath: ["interaction", "browser", "record"],
@@ -2757,22 +2793,38 @@ export function createInteractionAttemptToolDefinitions(
         );
       }
       const browser = await currentTab.session(value.browserSessionId);
-      const response = await withSessionHint(
-        "BrowserSession",
-        value.browserSessionId,
-        "current",
-        async () =>
-          await saveBrowserRecording.call(
-            input.transport,
-            input.workspaceId,
-            browser.browserSessionId,
-            value.recordingId!,
-            {
-              operationId: context.operationId,
-              ...(value.destinationPath ? { destinationPath: value.destinationPath } : {}),
-            },
-          ),
-      );
+      const save = async (browserSessionId: string) =>
+        await saveBrowserRecording.call(
+          input.transport,
+          input.workspaceId,
+          browserSessionId,
+          value.recordingId!,
+          {
+            operationId: context.operationId,
+            ...(value.destinationPath ? { destinationPath: value.destinationPath } : {}),
+          },
+        );
+      let response: Awaited<ReturnType<typeof save>>;
+      try {
+        response = await withSessionHint(
+          "BrowserSession",
+          value.browserSessionId,
+          "current",
+          async () => await save(browser.browserSessionId),
+        );
+      } catch (error) {
+        // A stop without a browser goes to the one this chat used last, which
+        // need not be the one recording: the agent may have switched browsers
+        // since it started. The recording ID names one recording, so find the
+        // browser of this chat that holds it.
+        const owner =
+          browser.implicit && error instanceof OpenGeniApiError && error.status === 404
+            ? await recordingBrowser(value.recordingId!, browser.browserSessionId)
+            : null;
+        if (owner === null) throw error;
+        currentTab.use(owner);
+        response = await save(owner);
+      }
       if (response.recording.recordingId !== value.recordingId) {
         throw new Error("Browser recording save returned another recording");
       }

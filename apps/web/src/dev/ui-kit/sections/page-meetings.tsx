@@ -280,6 +280,9 @@ export default function PageMeetingsSection() {
   // and its notes chat is writing them, has been for a while, failed, or
   // finished without saving any.
   const notesParam = initial.get("notes");
+  // ?images=live: the meeting in progress already has pictures, shown under
+  // the live recorder's controls.
+  const liveImages = initial.get("images") === "live";
   const notesChat =
     notesParam === "writing" ||
     notesParam === "slow" ||
@@ -295,6 +298,7 @@ export default function PageMeetingsSection() {
       creditsOnly,
       subscription,
       sharedFromPersonal: shareParam === "member",
+      liveImages,
     });
     const base = notesChat
       ? {
@@ -395,6 +399,7 @@ export default function PageMeetingsSection() {
     shareParam,
     sharePersonal,
     notesChat,
+    liveImages,
   ]);
   const reachWorkspaces = sharePersonal
     ? [

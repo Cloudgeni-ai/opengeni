@@ -30,7 +30,7 @@ import {
 } from "../src/testing";
 import { startOrchestratorActivation } from "../src/activation";
 
-// Per-workspace engine selection (migration 2008, docs/postgres-orchestrator.md
+// Per-workspace engine selection (migration 2011, docs/postgres-orchestrator.md
 // §3.1) on PostgreSQL with the production posture: FORCE RLS and the
 // restricted runtime role, nothing granted beyond the migrations.
 
@@ -410,7 +410,7 @@ describe("orchestrator workspace engines", () => {
         workspaceIds: [],
       });
       expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain("cannot read the workspace list (migration 2008)");
+      expect(warnings[0]).toContain("cannot read the workspace list (migration 2011)");
       expect(await registered(second)).toBe(true);
     } finally {
       await shared!.admin.unsafe(

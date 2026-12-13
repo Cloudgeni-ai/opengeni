@@ -55,6 +55,8 @@ const SESSION_PROXIES = new Set([
 
 const PINS: Record<string, string> = {
   "account-deletion.ts": "f4739842767faa702f7718d6e69b6de67d2fb2de90db3ad4a2420c74f8c703af",
+  "background-command-credentials.ts":
+    "57b91260cb3ba0fd50d65b5e66b9dd6f673e1008c18be0cdb4865d97c76967f3",
   "browser-deadline-checkpoint.ts":
     "e34ddfb063649ad1fbe3b8e742dfdf98880fef6a24fb566a163988a5ab17ed22",
   "document-index.ts": "40b688b029c59b5063169a330ad7c29a56ad2c69d08adc2832b3f55596470aeb",

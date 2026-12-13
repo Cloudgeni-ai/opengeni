@@ -94,6 +94,11 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
   },
   // file-upload-reaper.ts: each sweep is one attempt of at most five minutes
   fileUploadSweep: { startToCloseTimeout: 5 * MINUTE, retry: once },
+  // background-command-credentials.ts
+  renewBackgroundCommandCredentials: {
+    startToCloseTimeout: 5 * MINUTE,
+    retry: { initialInterval: 5 * SECOND, maximumInterval: MINUTE, maximumAttempts: 3 },
+  },
   // browser-deadline-checkpoint.ts
   listDueBrowserCheckpoints: { startToCloseTimeout: 5 * MINUTE, heartbeatTimeout: 20 * SECOND },
   checkpointBrowserBeforeDeadline: {

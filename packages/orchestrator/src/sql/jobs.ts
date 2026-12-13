@@ -9,7 +9,7 @@ import { ORCHESTRATOR_JOB_CHANNEL } from "./sessions";
 
 /**
  * The Postgres orchestrator's background jobs (docs/postgres-orchestrator.md
- * §2.3), on pg-boss 12.41.0 (schema version 48, created by migration 2006).
+ * §2.3), on pg-boss 12.41.0 (schema version 48, created by migration 2009).
  *
  * Only the API and worker processes that run the Postgres engine import this
  * module (dynamically), so a default install never loads pg-boss.
@@ -33,7 +33,7 @@ export const ORCHESTRATOR_JOB_QUEUES = {
 export type OrchestratorJobLane = keyof typeof ORCHESTRATOR_JOB_QUEUES;
 export const ORCHESTRATOR_JOB_QUEUE_NAMES = Object.values(ORCHESTRATOR_JOB_QUEUES);
 
-/** pg-boss schema version migration 2006 creates. */
+/** pg-boss schema version migration 2009 creates. */
 export const ORCHESTRATOR_JOBS_SCHEMA_VERSION = 48;
 
 export { orchestratorJobsSchema };
@@ -555,7 +555,7 @@ export class OrchestratorJobs {
     const version = Number(rows[0]?.version);
     if (version !== ORCHESTRATOR_JOBS_SCHEMA_VERSION) {
       throw new Error(
-        `The Postgres orchestrator's job schema ${this.schema} is at version ${rows[0]?.version ?? "none"}, expected ${ORCHESTRATOR_JOBS_SCHEMA_VERSION} (migration 2006)`,
+        `The Postgres orchestrator's job schema ${this.schema} is at version ${rows[0]?.version ?? "none"}, expected ${ORCHESTRATOR_JOBS_SCHEMA_VERSION} (migration 2009)`,
       );
     }
   }

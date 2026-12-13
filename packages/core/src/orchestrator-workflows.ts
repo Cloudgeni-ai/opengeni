@@ -77,6 +77,12 @@ const entry = (
 
 export const ORCHESTRATOR_WORKFLOWS: Readonly<Record<string, OrchestratorWorkflowEntry>> = {
   accountDeletionWorkflow: entry("control", "advance", "advanceAccountDeletion"),
+  backgroundCommandCredentialsWorkflow: entry(
+    "lifecycle",
+    "renew",
+    "renewBackgroundCommandCredentials",
+    1,
+  ),
   browserDeadlineCheckpointSweepWorkflow: entry("browser", "list", "listDueBrowserCheckpoints"),
   browserDeadlineCheckpointWorkflow: entry(
     "browser",

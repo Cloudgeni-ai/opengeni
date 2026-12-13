@@ -2,12 +2,17 @@ import type { Settings } from "@opengeni/config";
 import { type WorkflowClient, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
 import { rigProviderImageRefreshWorkflowId } from "./activities/rig-provider-image-refresh";
 import type {
+  StartBackgroundCommandCredentialRenewal,
   StartRecordingWorkflow,
   StartRigProviderImageRefresh,
   StartSandboxReaperWorkflow,
   StartSessionTitleWorkflow,
   StartVideoGenerationWorkflow,
 } from "./activities/types";
+import {
+  backgroundCommandCredentialsTaskQueue,
+  backgroundCommandCredentialsWorkflowId,
+} from "./background-command-credentials-contract";
 import {
   BROWSER_DEADLINE_CHECKPOINT_SWEEP_ID,
   browserDeadlineCheckpointTaskQueue,
@@ -36,6 +41,7 @@ export function createWorkerWorkflowStarts(
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  startBackgroundCommandCredentialRenewal: StartBackgroundCommandCredentialRenewal;
 } {
   // A start that finds the workflow id running reports "already_running".
   const startOnce = async (start: Promise<unknown>): Promise<"started" | "already_running"> => {
@@ -148,6 +154,19 @@ export function createWorkerWorkflowStarts(
           // an explicit verify tries again.
           workflowIdReusePolicy: "REJECT_DUPLICATE",
           args: [{ workspaceId, versionId }],
+        }),
+      );
+    },
+    startBackgroundCommandCredentialRenewal: async (state) => {
+      return await startOnce(
+        workflow.start("backgroundCommandCredentialsWorkflow", {
+          taskQueue: backgroundCommandCredentialsTaskQueue(settings.temporalTaskQueue),
+          workflowId: backgroundCommandCredentialsWorkflowId(
+            state.target.sessionId,
+            state.target.attemptId,
+          ),
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
+          args: [state],
         }),
       );
     },

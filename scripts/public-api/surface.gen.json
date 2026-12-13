@@ -2886,13 +2886,15 @@
       "path": "/v1/workspaces/:workspaceId/agents/:agentId",
       "sdk": [
         "OpenGeniClient.getAgent",
+        "OpenGeniClient.listAgentCloudIdentities",
         "OpenGeniClient.listAgentReadiness"
       ],
       "request": [],
       "response": [
         "Agent",
         "AgentReadinessListResponse",
-        "AgentResponse"
+        "AgentResponse",
+        "ListAgentCloudIdentitiesResponse"
       ]
     },
     {
@@ -3002,6 +3004,17 @@
       ],
       "response": [
         "AgentSlackIntroResponse"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/workspaces/:workspaceId/agents/cloud-identities",
+      "sdk": [
+        "OpenGeniClient.listAgentCloudIdentities"
+      ],
+      "request": [],
+      "response": [
+        "ListAgentCloudIdentitiesResponse"
       ]
     },
     {
@@ -4232,6 +4245,21 @@
       "response": []
     },
     {
+      "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+      "sdk": [
+        "createWorkspaceCloudIdentity"
+      ],
+      "request": [
+        "CreateWorkspaceCloudIdentityAwsRequest",
+        "CreateWorkspaceCloudIdentityAzureRequest",
+        "CreateWorkspaceCloudIdentityGcpRequest"
+      ],
+      "response": [
+        "CreateWorkspaceCloudIdentityResponse"
+      ]
+    },
+    {
       "method": "PUT",
       "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
       "sdk": [
@@ -4244,6 +4272,43 @@
       ],
       "response": [
         "GetWorkspaceCloudIdentitiesResponse"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId",
+      "sdk": [
+        "removeWorkspaceCloudIdentity"
+      ],
+      "request": [
+        "DeleteWorkspaceCloudIdentityRequest"
+      ],
+      "response": []
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId",
+      "sdk": [
+        "updateWorkspaceCloudIdentity"
+      ],
+      "request": [
+        "UpdateWorkspaceCloudIdentityAwsRequest",
+        "UpdateWorkspaceCloudIdentityAzureRequest",
+        "UpdateWorkspaceCloudIdentityGcpRequest"
+      ],
+      "response": [
+        "GetWorkspaceCloudIdentitiesResponse"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId/verify",
+      "sdk": [
+        "verifyWorkspaceCloudIdentity"
+      ],
+      "request": [],
+      "response": [
+        "VerifyWorkspaceCloudIdentityResponse"
       ]
     },
     {
@@ -12898,6 +12963,10 @@
       "shape": {
         "$": "object",
         "$.avatar": "ref(SessionAvatar)! null",
+        "$.cloudIdentities": "object!",
+        "$.cloudIdentities.aws": "string?",
+        "$.cloudIdentities.azure": "string?",
+        "$.cloudIdentities.gcp": "string?",
         "$.createdAt": "string!",
         "$.createdBySubjectId": "string! null",
         "$.description": "string!",
@@ -13040,6 +13109,30 @@
       ],
       "shape": {
         "$": "enum=[\"\\\"everyone\\\"\",\"\\\"yours\\\"\"]"
+      }
+    },
+    "AgentCloudIdentities": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.aws": "string?",
+        "$.azure": "string?",
+        "$.gcp": "string?"
+      }
+    },
+    "AgentCloudIdentityChoice": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.cloud": "enum!=[\"\\\"aws\\\"\",\"\\\"azure\\\"\",\"\\\"gcp\\\"\"]",
+        "$.default": "boolean!",
+        "$.enabled": "boolean!",
+        "$.id": "string!",
+        "$.name": "string!"
       }
     },
     "AgentConfigRequest": {
@@ -13421,6 +13514,10 @@
       "shape": {
         "$": "object",
         "$.avatar": "ref(SessionAvatar)! null",
+        "$.cloudIdentities": "object!",
+        "$.cloudIdentities.aws": "string?",
+        "$.cloudIdentities.azure": "string?",
+        "$.cloudIdentities.gcp": "string?",
         "$.createdAt": "string!",
         "$.createdBySubjectId": "string! null",
         "$.description": "string!",
@@ -18987,6 +19084,10 @@
       "shape": {
         "$": "object",
         "$.avatar": "ref(SessionAvatar)? null",
+        "$.cloudIdentities": "object?",
+        "$.cloudIdentities.aws": "string?",
+        "$.cloudIdentities.azure": "string?",
+        "$.cloudIdentities.gcp": "string?",
         "$.description": "string?",
         "$.editAccess": "enum?=[\"\\\"creator_and_admins\\\"\",\"\\\"everyone\\\"\"]",
         "$.firstMessage": "string?",
@@ -20115,6 +20216,71 @@
         "$.title": "string!",
         "$.uploadId": "string?",
         "$.visibility": "ref(SessionVisibility)?"
+      }
+    },
+    "CreateWorkspaceCloudIdentityAwsRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.default": "boolean?",
+        "$.durationSeconds": "integer? null",
+        "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "null?",
+        "$.federation": "enum?=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
+        "$.name": "string?",
+        "$.region": "string? null",
+        "$.roleArn": "string!"
+      }
+    },
+    "CreateWorkspaceCloudIdentityAzureRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.clientId": "string!",
+        "$.default": "boolean?",
+        "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "null?",
+        "$.name": "string?",
+        "$.subscriptionId": "string? null",
+        "$.tenantId": "string!"
+      }
+    },
+    "CreateWorkspaceCloudIdentityGcpRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.default": "boolean?",
+        "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "null?",
+        "$.name": "string?",
+        "$.projectId": "string? null",
+        "$.serviceAccountEmail": "string? null",
+        "$.workloadIdentityProvider": "string!"
+      }
+    },
+    "CreateWorkspaceCloudIdentityResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.aws": "ref(WorkspaceCloudIdentityAws)! null",
+        "$.awsExternalIdEnabled": "boolean!",
+        "$.azure": "ref(WorkspaceCloudIdentityAzure)! null",
+        "$.gcp": "ref(WorkspaceCloudIdentityGcp)! null",
+        "$.identities": "array!",
+        "$.identities[]": "ref(WorkspaceCloudIdentity)",
+        "$.identityId": "string!",
+        "$.issuer": "string! null",
+        "$.issuerReady": "boolean!",
+        "$.jwksUri": "string! null",
+        "$.subject": "string!"
       }
     },
     "CreateWorkspaceGatewayCustomModelRequest": {
@@ -21889,6 +22055,8 @@
         "$.awsExternalIdEnabled": "boolean!",
         "$.azure": "ref(WorkspaceCloudIdentityAzure)! null",
         "$.gcp": "ref(WorkspaceCloudIdentityGcp)! null",
+        "$.identities": "array!",
+        "$.identities[]": "ref(WorkspaceCloudIdentity)",
         "$.issuer": "string! null",
         "$.issuerReady": "boolean!",
         "$.jwksUri": "string! null",
@@ -24856,6 +25024,16 @@
         "$.chats": "array!",
         "$.chats[]": "ref(AgentChat)",
         "$.nextCursor": "string! null"
+      }
+    },
+    "ListAgentCloudIdentitiesResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.identities": "array!",
+        "$.identities[]": "ref(AgentCloudIdentityChoice)"
       }
     },
     "ListAgentRevisionsResponse": {
@@ -29440,6 +29618,7 @@
         "$.enabled": "boolean?",
         "$.expectedUpdatedAt": "string? null",
         "$.federation": "enum?=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
+        "$.name": "string?",
         "$.region": "string? null",
         "$.roleArn": "string!"
       }
@@ -29453,6 +29632,7 @@
         "$.clientId": "string!",
         "$.enabled": "boolean?",
         "$.expectedUpdatedAt": "string? null",
+        "$.name": "string?",
         "$.subscriptionId": "string? null",
         "$.tenantId": "string!"
       }
@@ -29465,6 +29645,7 @@
         "$": "object",
         "$.enabled": "boolean?",
         "$.expectedUpdatedAt": "string? null",
+        "$.name": "string?",
         "$.projectId": "string? null",
         "$.serviceAccountEmail": "string? null",
         "$.workloadIdentityProvider": "string!"
@@ -36770,6 +36951,7 @@
       "shape": {
         "$": "object",
         "$.avatar": "ref(SessionAvatar)? null",
+        "$.cloudIdentities": "ref(AgentCloudIdentities)?",
         "$.description": "string?",
         "$.editAccess": "ref(AgentEditAccess)?",
         "$.expectedVersion": "integer!",
@@ -37862,6 +38044,52 @@
       "shape": {
         "$": "object",
         "$.artifact": "ref(WorkspaceArtifact)!"
+      }
+    },
+    "UpdateWorkspaceCloudIdentityAwsRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.default": "const?=[\"true\"]",
+        "$.durationSeconds": "integer? null",
+        "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string?",
+        "$.federation": "enum?=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
+        "$.name": "string? null",
+        "$.region": "string? null",
+        "$.roleArn": "string?"
+      }
+    },
+    "UpdateWorkspaceCloudIdentityAzureRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.clientId": "string?",
+        "$.default": "const?=[\"true\"]",
+        "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string?",
+        "$.name": "string? null",
+        "$.subscriptionId": "string? null",
+        "$.tenantId": "string?"
+      }
+    },
+    "UpdateWorkspaceCloudIdentityGcpRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.default": "const?=[\"true\"]",
+        "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string?",
+        "$.name": "string? null",
+        "$.projectId": "string? null",
+        "$.serviceAccountEmail": "string? null",
+        "$.workloadIdentityProvider": "string?"
       }
     },
     "UpdateWorkspaceMemberRequest": {
@@ -39265,6 +39493,17 @@
         "$.treeTruncated": "boolean!"
       }
     },
+    "WorkspaceCloudIdentity": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "union=[\"cloud=aws\",\"cloud=azure\",\"cloud=gcp\"]",
+        "$|cloud=aws": "ref(WorkspaceCloudIdentityAwsEntry)",
+        "$|cloud=azure": "ref(WorkspaceCloudIdentityAzureEntry)",
+        "$|cloud=gcp": "ref(WorkspaceCloudIdentityGcpEntry)"
+      }
+    },
     "WorkspaceCloudIdentityAws": {
       "io": [
         "output"
@@ -39277,6 +39516,29 @@
         "$.enabled": "boolean!",
         "$.externalId": "string!",
         "$.federation": "enum!=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
+        "$.region": "string! null",
+        "$.roleArn": "string!",
+        "$.updatedAt": "string!",
+        "$.workspaceId": "string!"
+      }
+    },
+    "WorkspaceCloudIdentityAwsEntry": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.audience": "string!",
+        "$.cloud": "const!=[\"\\\"aws\\\"\"]",
+        "$.createdAt": "string!",
+        "$.default": "boolean!",
+        "$.durationSeconds": "integer! null",
+        "$.enabled": "boolean!",
+        "$.externalId": "string!",
+        "$.federation": "enum!=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
+        "$.id": "string!",
+        "$.name": "string!",
+        "$.named": "boolean!",
         "$.region": "string! null",
         "$.roleArn": "string!",
         "$.updatedAt": "string!",
@@ -39298,6 +39560,26 @@
         "$.updatedAt": "string!"
       }
     },
+    "WorkspaceCloudIdentityAzureEntry": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.audience": "string!",
+        "$.clientId": "string!",
+        "$.cloud": "const!=[\"\\\"azure\\\"\"]",
+        "$.createdAt": "string!",
+        "$.default": "boolean!",
+        "$.enabled": "boolean!",
+        "$.id": "string!",
+        "$.name": "string!",
+        "$.named": "boolean!",
+        "$.subscriptionId": "string! null",
+        "$.tenantId": "string!",
+        "$.updatedAt": "string!"
+      }
+    },
     "WorkspaceCloudIdentityGcp": {
       "io": [
         "output"
@@ -39307,6 +39589,26 @@
         "$.audience": "string!",
         "$.createdAt": "string!",
         "$.enabled": "boolean!",
+        "$.projectId": "string! null",
+        "$.serviceAccountEmail": "string! null",
+        "$.updatedAt": "string!",
+        "$.workloadIdentityProvider": "string!"
+      }
+    },
+    "WorkspaceCloudIdentityGcpEntry": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.audience": "string!",
+        "$.cloud": "const!=[\"\\\"gcp\\\"\"]",
+        "$.createdAt": "string!",
+        "$.default": "boolean!",
+        "$.enabled": "boolean!",
+        "$.id": "string!",
+        "$.name": "string!",
+        "$.named": "boolean!",
         "$.projectId": "string! null",
         "$.serviceAccountEmail": "string! null",
         "$.updatedAt": "string!",
@@ -40582,6 +40884,8 @@
       "AgentCapabilityToggles": "type",
       "AgentChat": "type",
       "AgentChatsFilter": "type",
+      "AgentCloudIdentities": "type",
+      "AgentCloudIdentityChoice": "type",
       "AgentConfigErrorCode": "type",
       "AgentConfigRequest": "type",
       "AgentEffectiveTools": "type",
@@ -41537,6 +41841,7 @@
       "LineageNode": "type",
       "LinkProviderVaultRequest": "type",
       "ListAgentChatsResponse": "type",
+      "ListAgentCloudIdentitiesResponse": "type",
       "ListAgentRevisionsResponse": "type",
       "ListAgentSlackInstallsResponse": "type",
       "ListAgentsResponse": "type",
@@ -44357,6 +44662,11 @@
       "createOrganizationWebhook": "value",
       "CreateOrganizationWebhookRequest": "type",
       "CreateOrganizationWebhookResponse": "type",
+      "createWorkspaceCloudIdentity": "value",
+      "CreateWorkspaceCloudIdentityAwsRequest": "type",
+      "CreateWorkspaceCloudIdentityAzureRequest": "type",
+      "CreateWorkspaceCloudIdentityGcpRequest": "type",
+      "CreateWorkspaceCloudIdentityResponse": "type",
       "CreateWorkspaceWebhookRequest": "type",
       "CreateWorkspaceWebhookResponse": "type",
       "CredentialProviderInitiatorContext": "type",
@@ -44413,6 +44723,7 @@
       "PutWorkspaceCredentialProviderRequest": "type",
       "PutWorkspaceCredentialProviderResponse": "type",
       "redeliverOrganizationWebhookDelivery": "value",
+      "removeWorkspaceCloudIdentity": "value",
       "rotateOrganizationCredentialProviderSecret": "value",
       "RotateOrganizationCredentialProviderSecretResponse": "type",
       "rotateOrganizationIdentityIssuer": "value",
@@ -44431,6 +44742,10 @@
       "TestWorkspaceWebhookResponse": "type",
       "updateOrganizationWebhook": "value",
       "UpdateOrganizationWebhookRequest": "type",
+      "updateWorkspaceCloudIdentity": "value",
+      "UpdateWorkspaceCloudIdentityAwsRequest": "type",
+      "UpdateWorkspaceCloudIdentityAzureRequest": "type",
+      "UpdateWorkspaceCloudIdentityGcpRequest": "type",
       "UpdateWorkspaceWebhookRequest": "type",
       "verifyCredentialProviderRequest": "value",
       "verifyOpenGeniSignature": "value",
@@ -44441,6 +44756,7 @@
       "WORKSPACE_WEBHOOK_EVENT_TYPES": "value",
       "WorkspaceAwsRole": "type",
       "WorkspaceCloud": "type",
+      "WorkspaceCloudIdentity": "type",
       "WorkspaceCloudIdentityAws": "type",
       "WorkspaceCloudIdentityAzure": "type",
       "WorkspaceCloudIdentityGcp": "type",
@@ -47533,6 +47849,13 @@
       "SELECTED_SURFACE_CLASS": "value",
       "SelectedCheck": "value"
     },
+    "@opengeni/react/ui/cloud-marks": {
+      "AwsMark": "value",
+      "AzureMark": "value",
+      "CloudMark": "value",
+      "CloudMarkId": "type",
+      "GoogleCloudMark": "value"
+    },
     "@opengeni/react/ui/collapsible": {
       "Collapsible": "value",
       "CollapsibleContent": "value",
@@ -48892,6 +49215,7 @@
       "linkSlackUserAsOrganizationMember",
       "listAccessibleDocuments",
       "listAgentChats",
+      "listAgentCloudIdentities",
       "listAgentInstructionReviews",
       "listAgentLearningOverrides",
       "listAgentReadiness",
@@ -49809,6 +50133,7 @@
       "linkSlackUserAsOrganizationMember",
       "listAccessibleDocuments",
       "listAgentChats",
+      "listAgentCloudIdentities",
       "listAgentInstructionReviews",
       "listAgentLearningOverrides",
       "listAgentReadiness",
@@ -50751,6 +51076,7 @@
       "linkSlackUserAsOrganizationMember",
       "listAccessibleDocuments",
       "listAgentChats",
+      "listAgentCloudIdentities",
       "listAgentInstructionReviews",
       "listAgentLearningOverrides",
       "listAgentReadiness",
@@ -53160,6 +53486,9 @@
       ],
       "listAgentChats": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"filter\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AgentChatsFilter\",\"optional\":false,\"type\":\"Identifier\"}}},{\"computed\":false,\"key\":{\"name\":\"direct\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSBooleanKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"cursor\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"limit\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSNumberKeyword\"}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListAgentChatsResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "listAgentCloudIdentities": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"indexType\":{\"literal\":{\"type\":\"Literal\",\"value\":\"identities\"},\"type\":\"TSLiteralType\"},\"objectType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListAgentCloudIdentitiesResponse\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSIndexedAccessType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "listAgentInstructionReviews": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AgentInstructionReviewListResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -56243,6 +56572,9 @@
       "listAgentChats": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"filter\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AgentChatsFilter\",\"optional\":false,\"type\":\"Identifier\"}}},{\"computed\":false,\"key\":{\"name\":\"direct\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSBooleanKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"cursor\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"limit\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSNumberKeyword\"}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListAgentChatsResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "listAgentCloudIdentities": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"indexType\":{\"literal\":{\"type\":\"Literal\",\"value\":\"identities\"},\"type\":\"TSLiteralType\"},\"objectType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListAgentCloudIdentitiesResponse\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSIndexedAccessType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "listAgentInstructionReviews": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AgentInstructionReviewListResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -59041,6 +59373,9 @@
       ],
       "listAgentChats": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"filter\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AgentChatsFilter\",\"optional\":false,\"type\":\"Identifier\"}}},{\"computed\":false,\"key\":{\"name\":\"direct\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSBooleanKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"cursor\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"limit\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSNumberKeyword\"}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListAgentChatsResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "listAgentCloudIdentities": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"indexType\":{\"literal\":{\"type\":\"Literal\",\"value\":\"identities\"},\"type\":\"TSLiteralType\"},\"objectType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListAgentCloudIdentitiesResponse\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSIndexedAccessType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "listAgentInstructionReviews": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AgentInstructionReviewListResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -62066,6 +62401,9 @@
       "listAgentChats": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"filter\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AgentChatsFilter\",\"optional\":false,\"type\":\"Identifier\"}}},{\"computed\":false,\"key\":{\"name\":\"direct\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSBooleanKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"cursor\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"limit\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSNumberKeyword\"}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListAgentChatsResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "listAgentCloudIdentities": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"indexType\":{\"literal\":{\"type\":\"Literal\",\"value\":\"identities\"},\"type\":\"TSLiteralType\"},\"objectType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListAgentCloudIdentitiesResponse\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSIndexedAccessType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "listAgentInstructionReviews": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AgentInstructionReviewListResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -64892,6 +65230,9 @@
       ],
       "listAgentChats": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"filter\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AgentChatsFilter\",\"optional\":false,\"type\":\"Identifier\"}}},{\"computed\":false,\"key\":{\"name\":\"direct\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSBooleanKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"cursor\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"limit\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSNumberKeyword\"}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListAgentChatsResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "listAgentCloudIdentities": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"indexType\":{\"literal\":{\"type\":\"Literal\",\"value\":\"identities\"},\"type\":\"TSLiteralType\"},\"objectType\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListAgentCloudIdentitiesResponse\",\"optional\":false,\"type\":\"Identifier\"}},\"type\":\"TSIndexedAccessType\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "listAgentInstructionReviews": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AgentInstructionReviewListResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"

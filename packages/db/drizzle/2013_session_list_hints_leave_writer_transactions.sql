@@ -49,14 +49,14 @@ CREATE UNLOGGED TABLE session_list_hint_outbox (
   payload text NOT NULL
 ) WITH (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000);
 COMMENT ON TABLE session_list_hint_outbox IS
-  'Session-list hints queued by notify_session_list_change() while an API process drains them; each is sent with pg_notify after its write commits (migration 2010).';
+  'Session-list hints queued by notify_session_list_change() while an API process drains them; each is sent with pg_notify after its write commits (migration 2013).';
 
 CREATE UNLOGGED TABLE session_list_hint_pumps (
   pump_id uuid PRIMARY KEY,
   alive_until timestamptz NOT NULL
 );
 COMMENT ON TABLE session_list_hint_pumps IS
-  'API processes that drain session_list_hint_outbox; the trigger queues hints only while one has not expired (migration 2010).';
+  'API processes that drain session_list_hint_outbox; the trigger queues hints only while one has not expired (migration 2013).';
 
 ALTER TABLE session_list_hint_outbox ENABLE ROW LEVEL SECURITY;
 ALTER TABLE session_list_hint_outbox FORCE ROW LEVEL SECURITY;

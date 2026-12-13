@@ -406,8 +406,27 @@ export async function clearAttemptCredentialsWithSettledFence(input: {
   clearExactAttempt: () => Promise<void>;
   onSettledAttemptFence: () => void;
 }): Promise<void> {
+  await runAttemptCredentialWriteWithSettledFence({
+    activityStatus: input.activityStatus,
+    runWorkspaceFenced: input.runWorkspaceFencedClear,
+    runExactAttempt: input.clearExactAttempt,
+    onSettledAttemptFence: input.onSettledAttemptFence,
+  });
+}
+
+/**
+ * The same settled-attempt rule for any attempt-qualified run credential
+ * write at turn end that is successor-safe on its own (it touches only this
+ * attempt's generations and loses to a successor's).
+ */
+export async function runAttemptCredentialWriteWithSettledFence<T>(input: {
+  activityStatus: RunAgentTurnResult["status"] | "unknown";
+  runWorkspaceFenced: () => Promise<T>;
+  runExactAttempt: () => Promise<T>;
+  onSettledAttemptFence: () => void;
+}): Promise<T> {
   try {
-    await input.runWorkspaceFencedClear();
+    return await input.runWorkspaceFenced();
   } catch (error) {
     const settledAttemptFence =
       error instanceof Error &&
@@ -418,7 +437,7 @@ export async function clearAttemptCredentialsWithSettledFence(input: {
         input.activityStatus === "cancelled");
     if (!settledAttemptFence) throw error;
     input.onSettledAttemptFence();
-    await input.clearExactAttempt();
+    return await input.runExactAttempt();
   }
 }
 
