@@ -4592,7 +4592,7 @@ describe("API component integration", () => {
       error: {
         code: "internal_error",
         message: "The schedule could not be registered, so the change was not saved.",
-        retryable: true,
+        retryable: false,
         details: { code: "scheduled_task_scheduler_error" },
       },
     });
