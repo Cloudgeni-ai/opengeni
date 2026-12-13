@@ -531,8 +531,9 @@ describe("stuck pg-boss jobs", () => {
     if (skip()) return;
     await clean();
     // Only an older release runs: it has no step for document indexing, so
-    // it puts the job back again and again (start_after keeps moving, so
-    // job_overdue never sees it).
+    // it puts the job back (each put-back moves start_after, so job_overdue
+    // never sees it). A long put-back delay keeps the job waiting, not
+    // briefly active in a refetch, when the checker looks.
     const older = await openPostgresJobsRuntime({
       workflows: ORCHESTRATOR_WORKFLOWS,
       settings: { dbSchema: SCHEMA },
@@ -542,7 +543,7 @@ describe("stuck pg-boss jobs", () => {
         data.workflowType === "documentIndexWorkflow" ? undefined : jobStepDefinition(data),
       log: quiet,
       idlePollMs: 100,
-      unknownStepRetryMs: 100,
+      unknownStepRetryMs: 60_000,
       shutdownGraceMs: 1_000,
     });
     older.runLanes({} as never);
