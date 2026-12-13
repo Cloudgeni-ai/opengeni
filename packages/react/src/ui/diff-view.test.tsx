@@ -169,6 +169,19 @@ describe("DiffView rows", () => {
     expect(removed.match(/Removed: /g)?.length).toBe(1);
   });
 
+  test("flowing prose, which has no rows for blank lines, still says nothing changed", () => {
+    const html = renderToStaticMarkup(
+      <DiffView
+        before={"One.\nTwo."}
+        after={"One.\n\nTwo."}
+        variant="prose"
+        emptyMessage="The text doesn't change."
+        bare
+      />,
+    );
+    expect(html).toContain("The text doesn&#x27;t change.");
+  });
+
   test("code keeps its blank lines", () => {
     const html = renderToStaticMarkup(
       <DiffView before="" after={"a = 1\n\nb = 2"} format="code" bare />,

@@ -196,6 +196,7 @@ function LineRow({
   /** In split view, which column this row is in. */
   side?: "before" | "after" | undefined;
 }) {
+  const t = useOpenGeniText();
   const { node, heading, bullet } = renderText(line.text, format);
   const blank = isBlank(line.text);
   return (
@@ -242,7 +243,9 @@ function LineRow({
           </span>
         ) : null}
         {SR_LABEL[line.kind] ? <span className="sr-only">{SR_LABEL[line.kind]}</span> : null}
-        {blank && line.kind !== "context" ? <span className="sr-only">blank line</span> : null}
+        {blank && line.kind !== "context" ? (
+          <span className="sr-only">{t("reviewChanges.blankLine")}</span>
+        ) : null}
         {words ? <Words words={stripMarker(words, format)} kind={line.kind} /> : node}
       </span>
     </div>
@@ -586,12 +589,13 @@ export function DiffView({
   const titleId = useId();
   const lines = useMemo(() => {
     const all = linesProp ?? diffLines(before, after);
+    if (format === "code") return all;
+    // Flowing prose has no rows to show a blank line in, so it drops them all.
+    if (variant === "prose") return all.filter((line) => !isBlank(line.text));
     // Unchanged blank lines only space out prose, so they're dropped; an
     // added or removed one is part of what saves, so it stays and counts.
-    return format === "code"
-      ? all
-      : all.filter((line) => line.kind !== "context" || !isBlank(line.text));
-  }, [after, before, format, linesProp]);
+    return all.filter((line) => line.kind !== "context" || !isBlank(line.text));
+  }, [after, before, format, linesProp, variant]);
   const rows = useMemo(() => buildDiffRows(lines, context), [context, lines]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const expand = (id: string) => setExpanded((current) => new Set(current).add(id));
