@@ -17,6 +17,7 @@ import {
   modelContextSnapshotRefDigests,
   persistModelContextSnapshot,
   submitHumanPromptInTransaction,
+  unarchiveSession,
   withWorkspaceSessionActivityRls,
 } from "@opengeni/db";
 import type { ObjectStorage } from "@opengeni/storage";
@@ -38,17 +39,11 @@ const FAKE_TOKEN = "ghp_Fk3Q9zLm2Xv8Rt5Wy1Pn7Bc4Hd6Js0KaQe";
 const SPLIT = straddlingBody(FAKE_TOKEN);
 const HALVES = SPLIT.pieces;
 
-// The manifest swap, made to fail before its commit or after it (a lost
-// acknowledgement), to lose its compare-and-swap, or to fail before its
-// commit with the manifest then read as gone or not readable at all, when a
-// test asks for it; otherwise the real one.
-let swapFault:
-  | "none"
-  | "before_commit"
-  | "after_commit"
-  | "cas_miss"
-  | "reread_null"
-  | "reread_error" = "none";
+// Use the real restore between the database and object passes, or between
+// committing a swap and reporting a lost acknowledgement.
+let beforeRead: (() => Promise<void | boolean>) | undefined;
+let afterCommit: (() => Promise<void>) | undefined;
+let swapFault: "none" | "before_commit" | "after_commit" | "cas_miss" = "none";
 let swapAttempted = false;
 const realSwap = dbModule.replaceSessionArchiveManifestForRedaction;
 const realRead = dbModule.readSessionArchiveManifestForRedaction;
@@ -58,14 +53,14 @@ mock.module("@opengeni/db", () => ({
   replaceSessionArchiveManifestForRedaction: async (...args: Parameters<typeof realSwap>) => {
     swapAttempted = true;
     if (swapFault === "cas_miss") return false;
-    if (swapFault === "before_commit" || swapFault.startsWith("reread_")) throw lostConnection();
+    if (swapFault === "before_commit") throw lostConnection();
     const swapped = await realSwap(...args);
+    if (swapped) await afterCommit?.();
     if (swapFault === "after_commit") throw lostConnection();
     return swapped;
   },
   readSessionArchiveManifestForRedaction: async (...args: Parameters<typeof realRead>) => {
-    if (swapAttempted && swapFault === "reread_null") return null;
-    if (swapAttempted && swapFault === "reread_error") throw lostConnection();
+    if ((await beforeRead?.()) === true) return null;
     return realRead(...args);
   },
 }));
@@ -515,12 +510,77 @@ describe("secret history scrub of a session archive", () => {
     }
   }, 180_000);
 
+  for (const race of ["before manifest read", "after swap commit"] as const) {
+    test(`restore ${race} during a scrub cannot silently skip history or lose recovery files`, async () => {
+      const scope = await idleSessionWithSecret();
+      const { objects, storage } = memoryStorage();
+      const archiver = createSessionArchiveActivities(
+        async () =>
+          ({
+            db: client.db,
+            bus: { publish: async () => undefined },
+            objectStorage: storage,
+            observability: { info: () => undefined, warn: () => undefined },
+            settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: 30 }),
+          }) as unknown as ActivityServices,
+      );
+      expect((await archiver.archiveIdleSessions()).failed).toBe(0);
+      const first = await manifestOf(scope.sessionId);
+      let restoredKeys: string[] = [];
+      const restore = async () => {
+        const manifest = await manifestOf(scope.sessionId);
+        expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+        expect(await archiver.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+        restoredKeys = manifest.objectKeys;
+      };
+      const scrub = () =>
+        runSessionSecretRedaction(client.db, scope, {
+          sessionIds: [scope.sessionId],
+          dryRun: false,
+          storage,
+          matchers: [secretRedactionMatcherForValue(FAKE_TOKEN, "secret:test/token")!],
+        });
+      const before = race === "before manifest read";
+      if (before) beforeRead = restore;
+      else {
+        afterCommit = restore;
+        swapFault = "after_commit";
+      }
+      try {
+        const report = await scrub();
+        expect(restoredKeys).toHaveLength(2);
+        expect(report.failures.map(({ code }) => code)).toEqual([
+          before ? "archive_manifest_changed" : "ECONNRESET",
+        ]);
+      } finally {
+        beforeRead = undefined;
+        afterCommit = undefined;
+        swapFault = "none";
+      }
+      if (before) {
+        // Retrying must reach the live rows and release the old, unsanitized objects.
+        const retry = await scrub();
+        expect(retry.failures).toEqual([]);
+        expect(retry.tables.session_history_items!.rowsChanged).toBeGreaterThan(0);
+      } else {
+        expect(restoredKeys).not.toEqual(first.objectKeys);
+      }
+      expect((await archiver.archiveIdleSessions()).failed).toBe(0);
+      for (const key of first.objectKeys) expect(objects.has(key)).toBe(false);
+      if (!before) {
+        for (const key of restoredKeys) {
+          expect(objects.has(key)).toBe(true);
+          expect(text(objects.get(key)!)).not.toContain(FAKE_TOKEN);
+        }
+      }
+    }, 180_000);
+  }
+
   test("a manifest swap that did not happen deletes its uploads; one with an unknown outcome keeps them", async () => {
     // A swap that throws may still commit, or may have committed with its
     // acknowledgement lost, so the uploaded (already redacted) objects are
     // kept: an orphan costs storage, a manifest naming deleted objects loses
-    // the archive. Only a lost compare-and-swap or a session that is gone
-    // proves the swap did not happen.
+    // the archive. Only a lost compare-and-swap proves the swap did not happen.
     const scope = await idleSessionWithSecret();
     const { objects, storage } = memoryStorage();
     const archiver = createSessionArchiveActivities(
@@ -544,33 +604,35 @@ describe("secret history scrub of a session archive", () => {
         storage,
       });
     try {
-      // The swap definitely did not happen: its compare-and-swap missed, or
-      // it failed and the session is then read as gone. The uploaded objects
-      // are deleted and the manifest is unchanged.
-      for (const [fault, code] of [
-        ["cas_miss", "archive_manifest_changed"],
-        ["reread_null", "ECONNRESET"],
-      ] as const) {
+      // A failed compare-and-swap proves that the uploads never went live.
+      {
         const keysBefore = [...objects.keys()].sort();
         swapAttempted = false;
-        swapFault = fault;
+        swapFault = "cas_miss";
         const missed = await scrub();
         expect(swapAttempted).toBe(true);
         expect(missed.failures.map((failure) => [failure.table, failure.code])).toEqual([
-          ["archive_bundle", code],
+          ["archive_bundle", "archive_manifest_changed"],
         ]);
         expect(await manifestOf(scope.sessionId)).toEqual(before);
         expect([...objects.keys()].sort()).toEqual(keysBefore);
       }
 
-      // Fails before its commit, with the manifest then read back unchanged
-      // or not readable at all: the manifest is unchanged and the two
-      // uploaded objects stay as orphans.
-      for (const fault of ["before_commit", "reread_error"] as const) {
+      // An unchanged, missing or unreadable manifest cannot establish that
+      // a swap never committed. The caller must not need a second read.
+      for (const reread of ["unchanged", "missing", "error"] as const) {
         const keysBefore = new Set(objects.keys());
         swapAttempted = false;
-        swapFault = fault;
+        swapFault = "before_commit";
+        let reads = 0;
+        beforeRead = async () => {
+          reads++;
+          if (swapAttempted && reread === "error") throw lostConnection();
+          return swapAttempted && reread === "missing";
+        };
         const lost = await scrub();
+        beforeRead = undefined;
+        expect(reads).toBe(1);
         expect(swapAttempted).toBe(true);
         expect(lost.failures.map((failure) => [failure.table, failure.code])).toEqual([
           ["archive_bundle", "ECONNRESET"],
@@ -595,6 +657,7 @@ describe("secret history scrub of a session archive", () => {
         for (const piece of [FAKE_TOKEN, ...HALVES]) expect(text(bytes!)).not.toContain(piece);
       }
     } finally {
+      beforeRead = undefined;
       swapFault = "none";
     }
     const again = await scrub();

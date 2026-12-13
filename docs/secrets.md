@@ -1048,7 +1048,8 @@ a Personal workspace, removes it with
   not be decoded after the run rebuilt it from its event, so it could not be
   checked. `cell_not_rewritten` means a matched copy is still stored (it
   changed under the run, a check refused the edit, or something still refers
-  to a matched content blob).
+  to a matched content blob). For `archive_manifest_changed`, retry the scrub:
+  the chat may have returned to live storage while the scrub was running.
 - A session with a turn in progress is skipped (failure `session_active`):
   the turn could write the text again from memory. So is a session being
   moved to long-term storage (`session_archiving`): its export could keep the

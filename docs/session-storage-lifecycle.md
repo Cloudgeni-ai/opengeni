@@ -577,9 +577,12 @@ objects are kept, because deleting them could leave the manifest naming
 objects that are gone. If the swap did not in fact commit, such an object is
 already redacted, but nothing refers to it, so neither the deletion queue nor
 deleting the session removes it; it stays in object storage until removed by
-hand. The uploaded objects are deleted only when the swap was never attempted
-(an upload failed), lost its compare-and-swap (the manifest changed
-meanwhile), or the session is gone.
+hand. The scrub deletes uploads directly only when the swap was never
+attempted (an upload failed) or lost its compare-and-swap. Even a missing
+manifest after an error can mean the swap committed and a restore has already
+queued the new objects for recovery. If the manifest disappears between the
+live and archive passes, the run reports `archive_manifest_changed`: retry
+the scrub to include the newly restored rows and release the old copies.
 
 ## Streamed text deltas
 
