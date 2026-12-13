@@ -1,4 +1,4 @@
-import { beginMcpPhase, traceparent } from "@opengeni/observability";
+import { beginMcpPhase, recordToolCatalogLimit, traceparent } from "@opengeni/observability";
 import { CODEMODE_ARGUMENTS_MAX_BYTES, MCP_MAX_CATALOG_TOOL_ENTRIES } from "@opengeni/contracts";
 import {
   DestinationPolicyError,
@@ -515,6 +515,7 @@ export function assertMcpPayloadWithinBytes(value: unknown, maxBytes: number, la
 
 export function assertMcpToolListWithinBounds<T>(tools: readonly T[]): readonly T[] {
   if (tools.length > MCP_MAX_TOOL_LIST_ENTRIES) {
+    recordToolCatalogLimit("list_entry_limit", "rejected");
     throw new McpPayloadTooLargeError(
       "MCP tool list",
       tools.length,
@@ -525,6 +526,7 @@ export function assertMcpToolListWithinBounds<T>(tools: readonly T[]): readonly 
   for (const tool of tools) {
     const toolBytes = mcpSerializedSizeBytes(tool);
     if (toolBytes > MCP_MAX_TOOL_DEFINITION_BYTES) {
+      recordToolCatalogLimit("definition_too_large", "rejected");
       throw new McpPayloadTooLargeError(
         "MCP tool definition",
         toolBytes,
@@ -537,6 +539,7 @@ export function assertMcpToolListWithinBounds<T>(tools: readonly T[]): readonly 
   // delimiters and makes the advertised serialized-byte ceiling porous.
   const totalBytes = mcpSerializedSizeBytes(tools);
   if (totalBytes > MCP_MAX_TOOL_LIST_BYTES) {
+    recordToolCatalogLimit("list_byte_limit", "rejected");
     throw new McpPayloadTooLargeError("MCP tool list", totalBytes, MCP_MAX_TOOL_LIST_BYTES);
   }
   return tools;
@@ -544,6 +547,7 @@ export function assertMcpToolListWithinBounds<T>(tools: readonly T[]): readonly 
 
 export function assertMcpServerSelectionWithinBounds<T>(servers: readonly T[]): readonly T[] {
   if (servers.length > MCP_MAX_SELECTED_SERVERS) {
+    recordToolCatalogLimit("server_selection_limit", "rejected");
     throw new McpPayloadTooLargeError(
       "selected MCP server count",
       servers.length,
@@ -656,6 +660,12 @@ export function fitMcpToolListWithinBounds<T>(
       bytes += added;
     }
   }
+  if (dropped.length > 0) {
+    for (const reason of new Set(dropped.map((drop) => drop.reason))) {
+      if (reason !== "model_name_taken" && reason !== "definition_unreadable")
+        recordToolCatalogLimit(reason, "trimmed");
+    }
+  }
   return {
     tools: tools.filter((_, index) => accepted.has(index)),
     dropped,
@@ -742,10 +752,12 @@ export class McpAggregateToolListBudget {
     const previous = this.contributions.get(sourceId) ?? { entries: 0, bytes: 0 };
     const nextEntries = this.totalEntries - previous.entries + contribution.entries;
     if (nextEntries > this.maxEntries) {
+      recordToolCatalogLimit("aggregate_entry_limit", "rejected");
       throw new McpPayloadTooLargeError(this.label, nextEntries, this.maxEntries, "entry");
     }
     const nextBytes = this.totalBytes - previous.bytes + contribution.bytes;
     if (nextBytes > this.maxBytes) {
+      recordToolCatalogLimit("aggregate_byte_limit", "rejected");
       throw new McpPayloadTooLargeError(this.label, nextBytes, this.maxBytes);
     }
     this.contributions.set(sourceId, contribution);

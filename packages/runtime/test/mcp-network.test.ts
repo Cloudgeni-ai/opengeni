@@ -14,6 +14,7 @@ import {
   MCP_MAX_AGGREGATE_TOOL_LIST_ENTRIES,
   MCP_MAX_INBOUND_REQUEST_BYTES,
   MCP_MAX_SELECTED_SERVERS,
+  MCP_MAX_TOOL_LIST_BYTES,
   MCP_MAX_TOOL_RESULT_BYTES,
   MCP_MAX_TOOL_DEFINITION_BYTES,
   McpAggregateToolListBudget,
@@ -40,6 +41,68 @@ const testSettings = {
 };
 
 describe("MCP network and payload boundary", () => {
+  test("one observation per exceeded catalog limit, never on an exact fit or a tool result", async () => {
+    const observer = createObservability(
+      {
+        serviceName: "test",
+        environment: "test",
+        observabilityStructuredLogs: true,
+        observabilityMetricsEnabled: true,
+        observabilityOtlpHeaders: "",
+      },
+      { component: "worker" },
+    );
+    await withMcpTelemetry(observer, "private", async () => {
+      const n = MCP_MAX_TOOL_LIST_BYTES / (MCP_MAX_TOOL_DEFINITION_BYTES / 2);
+      // JSON strings contribute two quotes and one delimiter each, plus the opening bracket.
+      const tools = Array<string>(n).fill("x".repeat(MCP_MAX_TOOL_DEFINITION_BYTES / 2 - 3));
+      tools[0] = tools[0]!.slice(1);
+      expect(assertMcpToolListWithinBounds(tools)).toBe(tools);
+      expect(fitMcpToolListWithinBounds(tools).bytes).toBe(MCP_MAX_TOOL_LIST_BYTES);
+      expect(() => assertMcpPayloadWithinBytes("x", 1, "MCP tool result")).toThrow();
+      expect(await observer.prometheusMetrics()).not.toContain("opengeni_tool_catalog_limit");
+      const overflow = [...tools, "a", "b"];
+      expect(() => assertMcpToolListWithinBounds(overflow)).toThrow(McpPayloadTooLargeError);
+      expect(fitMcpToolListWithinBounds(overflow).dropped).toHaveLength(2);
+      const many = Array(MCP_MAX_AGGREGATE_TOOL_LIST_ENTRIES + 2).fill("x");
+      expect(() => assertMcpToolListWithinBounds(many)).toThrow(McpPayloadTooLargeError);
+      expect(fitMcpToolListWithinBounds(many).dropped).toHaveLength(2);
+      const huge = ["x".repeat(MCP_MAX_TOOL_DEFINITION_BYTES)];
+      expect(() => assertMcpToolListWithinBounds(huge)).toThrow(McpPayloadTooLargeError);
+      expect(fitMcpToolListWithinBounds(huge).dropped).toHaveLength(1);
+      for (const budget of [
+        new McpAggregateToolListBudget("fixture", 1),
+        new McpAggregateToolListBudget("fixture", 3, 5),
+      ]) {
+        budget.admit("first", ["a"]);
+        expect(budget.admit("second", ["b", "c"]).dropped).toHaveLength(2);
+        expect(() => budget.replace("second", ["b"])).toThrow(McpPayloadTooLargeError);
+      }
+    });
+    const hits = (await observer.prometheusMetrics())
+      .split("\n")
+      .filter((line) => line.startsWith("opengeni_tool_catalog_limits_total{"));
+    expect(hits).toHaveLength(10);
+    for (const reason of [
+      "list_byte_limit",
+      "list_entry_limit",
+      "definition_too_large",
+      "aggregate_entry_limit",
+      "aggregate_byte_limit",
+    ]) {
+      for (const outcome of ["trimmed", "rejected"]) {
+        expect(
+          hits.filter(
+            (line) =>
+              line.includes(`reason="${reason}"`) &&
+              line.includes(`outcome="${outcome}"`) &&
+              line.endsWith(" 1"),
+          ),
+        ).toHaveLength(1);
+      }
+    }
+  });
+
   test("tool-call transport checks the actual host against the operator private allowlist", async () => {
     const calls: string[] = [];
     const guarded = guardedMcpFetch(

@@ -1,5 +1,6 @@
 import { slackRestMcpToolsForScopes } from "@opengeni/contracts/slack-rest-mcp";
 import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
+import { bindMcpTelemetry, recordToolCatalogLimit } from "@opengeni/observability";
 import { mcpAccountBindingsFromVisibleConnections } from "./mcp-account-bindings";
 import { serviceConnectionCredentialReferences } from "./vaults/service-connection-credentials";
 import { personalWorkspaceExtensionApiIntegrations } from "./personal-workspace-connectors";
@@ -434,6 +435,7 @@ async function listTools(
             signal: init?.signal ? AbortSignal.any([deadline, init.signal]) : deadline,
           }),
           MCP_MAX_RESPONSE_BYTES,
+          bindMcpTelemetry(() => recordToolCatalogLimit("response_byte_limit", "rejected")),
         ),
     },
     (client) =>
