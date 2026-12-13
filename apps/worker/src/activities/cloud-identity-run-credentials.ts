@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Settings } from "@opengeni/config";
 import {
   azureIdentitySettings,
@@ -26,13 +27,34 @@ import {
 } from "./cloud-identity-resolver";
 
 const GCP_ATTEMPT_TIMEOUT_MS = 30_000;
-// Each identity has its own files. A later turn with another identity never
-// writes the files a command started earlier reads, and stops renewing them
-// (a session holds one identity per cloud at a time), so pausing, removing or
-// replacing an identity always withdraws it from every command.
-const azureTokenFile = (identityId: string) => `azure/${identityId}/federated-token.jwt`;
-const gcpTokenFile = (identityId: string) => `gcp/${identityId}/subject-token.jwt`;
-const gcpCredentialsFile = (identityId: string) => `gcp/${identityId}/credentials.json`;
+// Each binding (an identity and the principal it names) has its own files. A
+// later turn with another identity, or after an edit to the principal, never
+// writes the files a command started earlier reads, and stops renewing them (a
+// session holds one identity per cloud at a time), so pausing, removing,
+// replacing or re-pointing an identity always withdraws it from every command.
+const azureTokenFile = (binding: string) => `azure/${binding}/federated-token.jwt`;
+const gcpTokenFile = (binding: string) => `gcp/${binding}/subject-token.jwt`;
+const gcpCredentialsFile = (binding: string) => `gcp/${binding}/credentials.json`;
+
+/**
+ * What a session's files of `row` are bound to: its id and the principal its
+ * settings name (Azure tenant and client; GCP provider and service account).
+ * An edit to that principal is a new binding; other settings are not.
+ */
+export function cloudIdentityBinding(
+  cloud: "azure" | "gcp",
+  row: Pick<WorkspaceCloudIdentityRow, "id" | "settings">,
+): string {
+  const principal =
+    cloud === "azure"
+      ? [azureIdentitySettings(row).tenantId, azureIdentitySettings(row).clientId]
+      : [
+          gcpIdentitySettings(row).workloadIdentityProvider,
+          gcpIdentitySettings(row).serviceAccountEmail ?? null,
+        ];
+  const digest = createHash("sha256").update(JSON.stringify(principal)).digest("hex");
+  return `${row.id}-${digest.slice(0, 16)}`;
+}
 const READ_TIMEOUT_MS = 10_000;
 
 export type CloudIdentityResolverDeps = CloudIdentityResolverOptions & CloudExchangeTransport;
@@ -79,6 +101,7 @@ function azureAdapter(
       `Opengeni could not read the workspace's Azure identity settings (${name}). It tries again shortly.`,
     issue: async (row, { input }) => {
       const azure = azureIdentitySettings(row);
+      const binding = cloudIdentityBinding("azure", row);
       const { assertion } = await azureWorkspaceAccessToken(
         db,
         settings,
@@ -102,15 +125,15 @@ function azureAdapter(
         },
         files: [
           {
-            path: azureTokenFile(row.id),
+            path: azureTokenFile(binding),
             content: assertion.token,
             mode: "0400",
             renewable: true,
           },
         ],
         fileEnvironment: {
-          AZURE_FEDERATED_TOKEN_FILE: azureTokenFile(row.id),
-          ARM_OIDC_TOKEN_FILE_PATH: azureTokenFile(row.id),
+          AZURE_FEDERATED_TOKEN_FILE: azureTokenFile(binding),
+          ARM_OIDC_TOKEN_FILE_PATH: azureTokenFile(binding),
         },
         expiresAt: assertion.expiresAt,
       };
@@ -149,6 +172,7 @@ function gcpAdapter(
       `Opengeni could not read the workspace's GCP identity settings (${name}). It tries again shortly.`,
     issue: async (row, { input }) => {
       const gcp = gcpIdentitySettings(row);
+      const binding = cloudIdentityBinding("gcp", row);
       const { subjectToken } = await gcpWorkspaceAccessToken(
         db,
         settings,
@@ -161,7 +185,7 @@ function gcpAdapter(
         audience: cloudIdentityAudience("gcp", gcp),
         subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
         token_url: GCP_STS_TOKEN_URL,
-        credential_source: { file: `${RUN_CREDENTIAL_FILES_DIRECTORY}/${gcpTokenFile(row.id)}` },
+        credential_source: { file: `${RUN_CREDENTIAL_FILES_DIRECTORY}/${gcpTokenFile(binding)}` },
         ...(gcp.serviceAccountEmail
           ? {
               service_account_impersonation_url: `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${encodeURIComponent(gcp.serviceAccountEmail)}:generateAccessToken`,
@@ -178,21 +202,21 @@ function gcpAdapter(
           : {},
         files: [
           {
-            path: gcpTokenFile(row.id),
+            path: gcpTokenFile(binding),
             content: subjectToken.token,
             mode: "0400",
             renewable: true,
           },
           {
-            path: gcpCredentialsFile(row.id),
+            path: gcpCredentialsFile(binding),
             content: `${JSON.stringify(configuration, null, 2)}\n`,
             mode: "0400",
             renewable: true,
           },
         ],
         fileEnvironment: {
-          GOOGLE_APPLICATION_CREDENTIALS: gcpCredentialsFile(row.id),
-          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: gcpCredentialsFile(row.id),
+          GOOGLE_APPLICATION_CREDENTIALS: gcpCredentialsFile(binding),
+          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: gcpCredentialsFile(binding),
         },
         expiresAt: subjectToken.expiresAt,
       };
@@ -202,13 +226,22 @@ function gcpAdapter(
   };
 }
 
+/** One cloud's resolver, with the identity and binding it renews. */
+export type CloudIdentityResolverEntry = {
+  cloud: "azure" | "gcp";
+  identityId: string;
+  binding: string;
+  resolver: CloudIdentityResolver;
+};
+
 /**
  * The session's Azure and GCP identities as run-credential resolvers: per
  * cloud, the one `chosen` names (its agent's choice) while it exists,
  * otherwise the workspace default, and none when that identity is paused.
  * Each resolver stays bound to the identity it started with. With `exact`
- * (a renewal for commands that already hold an identity's files), only the
- * chosen identities, none for a cloud whose chosen one is gone, and an
+ * (a renewal for commands that already hold an identity's files), `chosen`
+ * names bindings ({@link cloudIdentityBinding}): only those renew, none for a
+ * cloud whose identity is gone or names another principal now, and an
  * unreadable list throws instead of reading as none.
  * One bounded read when the workspace has none.
  */
@@ -219,7 +252,7 @@ export async function workspaceCloudIdentityResolvers(
   deps: CloudIdentityResolverDeps = {},
   chosen: { azure?: string | undefined; gcp?: string | undefined } = {},
   options: { exact?: boolean } = {},
-): Promise<{ cloud: "azure" | "gcp"; identityId: string; resolver: CloudIdentityResolver }[]> {
+): Promise<CloudIdentityResolverEntry[]> {
   let rows: WorkspaceCloudIdentityRow[];
   try {
     // The statement timeout starts only once a connection is free: the
@@ -232,14 +265,14 @@ export async function workspaceCloudIdentityResolvers(
     // Unreadable now: this turn runs without them, as without any.
     return [];
   }
-  const resolvers: {
-    cloud: "azure" | "gcp";
-    identityId: string;
-    resolver: CloudIdentityResolver;
-  }[] = [];
+  const resolvers: CloudIdentityResolverEntry[] = [];
   for (const cloud of ["azure", "gcp"] as const) {
     const ofCloud = rows.filter((candidate) => candidate.cloud === cloud);
-    const choice = ofCloud.find((candidate) => candidate.id === chosen[cloud]);
+    const choice = ofCloud.find((candidate) =>
+      options.exact
+        ? cloudIdentityBinding(cloud, candidate) === chosen[cloud]
+        : candidate.id === chosen[cloud],
+    );
     const row =
       choice ?? (options.exact ? undefined : ofCloud.find((candidate) => candidate.isDefault));
     if (!row?.enabled) continue;
@@ -255,7 +288,14 @@ export async function workspaceCloudIdentityResolvers(
       // The longer GCP attempt never stretches the settings read.
       ...(attemptTimeoutMs ? { attemptTimeoutMs, readTimeoutMs: READ_TIMEOUT_MS } : {}),
     });
-    if (resolver) resolvers.push({ cloud, identityId: row.id, resolver });
+    if (resolver) {
+      resolvers.push({
+        cloud,
+        identityId: row.id,
+        binding: cloudIdentityBinding(cloud, row),
+        resolver,
+      });
+    }
   }
   return resolvers;
 }

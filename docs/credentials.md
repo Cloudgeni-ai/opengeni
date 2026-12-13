@@ -316,11 +316,14 @@ that exact box, renews the files with the chat's identities when due, and
 removes them once none runs or the identity is disabled or deleted. It never
 starts or replaces a box, writes nothing while the box is being captured or
 rotated, and stops when the chat moves to another box or a later turn writes
-its own credentials. Each identity's files have their own path
-(`azure/<identity id>/…`, `gcp/<identity id>/…`), so a later turn with the
-same identity keeps an older command's files fresh, and one with another
-identity of that cloud withdraws them: a chat holds one identity per cloud at a
-time, and a command never switches to another. AWS keys are not renewed after
+its own credentials. Each identity's files have their own path, named by the
+identity and the principal it points at (Azure tenant and client, GCP provider
+and service account), so a later turn with the same identity keeps an older
+command's files fresh, and one with another identity of that cloud, or after
+that principal was edited, withdraws them: a chat holds one identity per cloud
+at a time, and a command never switches to another. Nothing on the box is
+written or removed while it is being captured or rotated; removal waits until
+that settles. AWS keys are not renewed after
 the turn: a background process keeps the keys it started with until they
 expire.
 

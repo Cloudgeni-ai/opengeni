@@ -41,8 +41,9 @@ export type BackgroundCommandCredentialsState = {
   /** The clouds whose files are on the box. */
   clouds: Array<"azure" | "gcp">;
   /**
-   * The identity each cloud's files come from; renewal stays on these.
-   * Absent in state written before it existed: the session's current ones.
+   * The identity binding (identity and the principal it names) each cloud's
+   * files come from; renewal stays on these. Absent in state written before
+   * it existed: the session's current ones.
    */
   identities?: { azure?: string; gcp?: string };
 };

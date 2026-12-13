@@ -226,6 +226,57 @@ describe("a session's cloud identity", () => {
     expect(await azureClientOf(session.id)).toBe("read-only-app");
   });
 
+  test("an edit to an identity's principal is a new binding; other edits are not", async () => {
+    const temporary = await createWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      name: "Edited",
+      settings: { tenantId: TENANT, clientId: "edited-app" },
+      createdBySubjectId: "user:owner",
+    });
+    const fetch = (async () =>
+      Response.json({
+        access_token: "azure",
+        expires_in: 3600,
+      })) as unknown as typeof globalThis.fetch;
+    const session = await chat(await agentChoosing({ azure: temporary.id }));
+    const renew = async (bound: string | null | undefined) =>
+      await sessionCloudIdentityResolvers(
+        client.db,
+        settings,
+        { ...scope, sessionId: session.id },
+        { fetch },
+        { azure: bound ?? undefined },
+      );
+    const [turn] = await sessionCloudIdentityResolvers(
+      client.db,
+      settings,
+      { ...scope, sessionId: session.id },
+      { fetch },
+    );
+    const first = await updateWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      identityId: temporary.id,
+      settingsPatch: { subscriptionId: "sub-x" },
+    });
+    // A subscription is not the principal: renewal keeps the files.
+    expect(await renew(turn!.binding)).toHaveLength(1);
+    await updateWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      identityId: first.id,
+      settingsPatch: { clientId: "another-app" },
+    });
+    // Another app on the same identity withdraws the files commands hold.
+    expect(await renew(turn!.binding)).toEqual([]);
+    expect(
+      await deleteWorkspaceCloudIdentity(client.db, scope, "azure", undefined, {
+        identityId: temporary.id,
+      }),
+    ).toBe(true);
+  });
+
   test("the default can't be removed while the cloud has other identities", async () => {
     await expect(
       deleteWorkspaceCloudIdentity(client.db, scope, "azure", undefined, { identityId: readOnly }),
@@ -258,7 +309,8 @@ describe("a session's cloud identity", () => {
       { ...scope, sessionId: running.id },
       { fetch },
     );
-    expect(turn.find((entry) => entry.cloud === "azure")?.identityId).toBe(readOnly);
+    const binding = turn.find((entry) => entry.cloud === "azure")?.binding;
+    expect(binding?.startsWith(`${readOnly}-`)).toBe(true);
 
     const updated = await updateWorkspaceCloudIdentity(client.db, {
       ...scope,
@@ -276,7 +328,7 @@ describe("a session's cloud identity", () => {
       settings,
       { ...scope, sessionId: running.id },
       { fetch },
-      { azure: readOnly },
+      { azure: binding },
     );
     expect(await clientOf(renewal)).toBe("read-only-app");
 
@@ -293,7 +345,7 @@ describe("a session's cloud identity", () => {
         settings,
         { ...scope, sessionId: running.id },
         { fetch },
-        { azure: readOnly },
+        { azure: binding },
       ),
     ).toEqual([]);
     const withdrawn = await turn.find((entry) => entry.cloud === "azure")!.resolver(request);

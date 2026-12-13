@@ -80,7 +80,7 @@ export type BackgroundCloudIdentityMaterial = {
   material: NormalizedRunCredentialMaterial;
   /** The clouds whose files `material` holds. */
   clouds: Array<"azure" | "gcp">;
-  /** The identity each of those clouds' files come from. */
+  /** The identity binding each of those clouds' files come from. */
   identities: { azure?: string; gcp?: string };
   /** When their resolvers want to be called again. */
   renewAt: Date | null;
@@ -94,7 +94,7 @@ export type BackgroundCloudIdentityMaterial = {
 export function backgroundCloudIdentityMaterial(
   clouds: ReadonlyArray<{
     cloud: SessionCloudIdentityResolver["cloud"];
-    identityId?: string | null;
+    binding?: string | null;
     material: NormalizedRunCredentialMaterial | null;
     renewAt: number | null;
   }>,
@@ -109,7 +109,7 @@ export function backgroundCloudIdentityMaterial(
     const renewable = renewableRunCredentialMaterial(entry.material);
     if (!renewable) continue;
     delivered.push(entry.cloud);
-    if (entry.identityId) identities[entry.cloud] = entry.identityId;
+    if (entry.binding) identities[entry.cloud] = entry.binding;
     merged = mergeRunCredentialMaterial(merged, renewable);
   }
   return merged
@@ -388,7 +388,7 @@ export async function bindRunCredentialResolver(
         clouds.map((cloud, index) => ({
           ...cloud,
           cloud: cloudResolvers[index]!.cloud,
-          identityId: cloudResolvers[index]!.identityId,
+          binding: cloudResolvers[index]!.binding,
         })),
       );
       const at = Date.now();

@@ -15,7 +15,10 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import { VaultProviderError } from "@opengeni/vaults";
 import { workspaceAwsRoleResolver } from "../src/activities/aws-role-run-credentials";
-import { workspaceCloudIdentityResolvers } from "../src/activities/cloud-identity-run-credentials";
+import {
+  workspaceCloudIdentityResolvers,
+  cloudIdentityBinding,
+} from "../src/activities/cloud-identity-run-credentials";
 
 setDefaultTimeout(60_000);
 
@@ -169,8 +172,8 @@ describe("workspace Azure identity", () => {
       AZURE_SUBSCRIPTION_ID: "sub-a",
     });
     expect(result.fileEnvironment).toEqual({
-      AZURE_FEDERATED_TOKEN_FILE: `azure/${identity.id}/federated-token.jwt`,
-      ARM_OIDC_TOKEN_FILE_PATH: `azure/${identity.id}/federated-token.jwt`,
+      AZURE_FEDERATED_TOKEN_FILE: `azure/${cloudIdentityBinding("azure", identity)}/federated-token.jwt`,
+      ARM_OIDC_TOKEN_FILE_PATH: `azure/${cloudIdentityBinding("azure", identity)}/federated-token.jwt`,
     });
     const token = claims(result.files![0]!.content);
     expect(token).toMatchObject({
@@ -291,25 +294,26 @@ describe("workspace GCP identity", () => {
       CLOUDSDK_CORE_PROJECT: "proj-a",
     });
     expect(result.fileEnvironment).toEqual({
-      GOOGLE_APPLICATION_CREDENTIALS: `gcp/${identity.id}/credentials.json`,
-      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: `gcp/${identity.id}/credentials.json`,
+      GOOGLE_APPLICATION_CREDENTIALS: `gcp/${cloudIdentityBinding("gcp", identity)}/credentials.json`,
+      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: `gcp/${cloudIdentityBinding("gcp", identity)}/credentials.json`,
     });
     // Each identity has its own files, so another identity never replaces them.
     const files = Object.fromEntries(result.files!.map((file) => [file.path, file.content]));
-    expect(claims(files[`gcp/${identity.id}/subject-token.jwt`]!)).toMatchObject({
+    expect(
+      claims(files[`gcp/${cloudIdentityBinding("gcp", identity)}/subject-token.jwt`]!),
+    ).toMatchObject({
       sub: `workspace:${workspaceA.workspaceId}`,
       aud: `//iam.googleapis.com/${PROVIDER}`,
     });
-    const configuration = JSON.parse(files[`gcp/${identity.id}/credentials.json`]!) as Record<
-      string,
-      unknown
-    >;
+    const configuration = JSON.parse(
+      files[`gcp/${cloudIdentityBinding("gcp", identity)}/credentials.json`]!,
+    ) as Record<string, unknown>;
     expect(configuration).toMatchObject({
       type: "external_account",
       audience: `//iam.googleapis.com/${PROVIDER}`,
       token_url: "https://sts.googleapis.com/v1/token",
       credential_source: {
-        file: `\${OPENGENI_RUN_CREDENTIAL_FILES}/gcp/${identity.id}/subject-token.jwt`,
+        file: `\${OPENGENI_RUN_CREDENTIAL_FILES}/gcp/${cloudIdentityBinding("gcp", identity)}/subject-token.jwt`,
       },
       service_account_impersonation_url:
         "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/agent%40proj-a.iam.gserviceaccount.com:generateAccessToken",

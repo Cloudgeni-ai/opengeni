@@ -83,7 +83,7 @@ function cloud(
     cloud: name,
     providerDomain: `${name}.example`,
     label: name,
-    identityId: name === "aws" ? null : `${name}-identity`,
+    binding: name === "aws" ? null : `${name}-identity`,
     resolver: async (request) => issue(request),
   };
 }
@@ -283,6 +283,41 @@ describe("background command credential renewal step", () => {
     expect(step.state.clouds).toEqual(["azure"]);
     expect(Date.parse(step.state.renewAt)).toBeGreaterThan(Date.now() + HOUR / 2 - 60_000);
     expect(step.sleepMs).toBe(BACKGROUND_CREDENTIAL_CHECK_INTERVAL_MS);
+  });
+
+  test("removal waits while the box is captured, then happens once it settles", async () => {
+    const box = target();
+    let busy = true;
+    const { deps, calls } = harness(box, {
+      hasRunningCommand: async () => false,
+      readLease: async () =>
+        lease(box, busy ? ({ archiveCapture: { id: "capture-1" } } as never) : {}),
+    });
+    expect(await renewBackgroundCommandCredentialsStep(deps, state(box))).toMatchObject({
+      action: "continue",
+      sleepMs: 30_000,
+    });
+    expect(calls).toEqual([]);
+    busy = false;
+    expect(await renewBackgroundCommandCredentialsStep(deps, state(box))).toEqual({
+      action: "stop",
+      reason: "no_running_background_command",
+    });
+    expect(calls).toEqual(["resume", "clear"]);
+  });
+
+  test("a capture that starts while the identities renew defers the write", async () => {
+    const box = target();
+    let reads = 0;
+    const { deps, calls } = harness(box, {
+      readLease: async () => {
+        reads += 1;
+        return lease(box, reads > 1 ? ({ rotationRequestedAt: new Date() } as never) : {});
+      },
+    });
+    const step = await renewBackgroundCommandCredentialsStep(deps, state(box));
+    expect(step).toMatchObject({ action: "continue", sleepMs: 30_000 });
+    expect(calls).toEqual(["resolve"]);
   });
 
   test("waits while the box is captured or rotated", async () => {

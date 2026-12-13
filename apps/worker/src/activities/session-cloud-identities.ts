@@ -10,6 +10,7 @@ import { workspaceAwsRoleResolver } from "./aws-role-run-credentials";
 import {
   workspaceCloudIdentityResolvers,
   type CloudIdentityResolverDeps,
+  type CloudIdentityResolverEntry,
 } from "./cloud-identity-run-credentials";
 import type { CloudIdentityResolver } from "./cloud-identity-resolver";
 
@@ -20,8 +21,8 @@ export type SessionCloudIdentityResolver = {
   providerDomain: string;
   /** Plain name of the material, for notices. */
   label: string;
-  /** The identity the resolver is bound to. */
-  identityId: string | null;
+  /** The identity binding its files come from (Azure, GCP); background renewal stays on it. */
+  binding: string | null;
   resolver: CloudIdentityResolver;
 };
 
@@ -63,7 +64,7 @@ export async function sessionCloudIdentityChoices(
  * run-credential resolvers: one per cloud at most, its agent's choice or the
  * workspace default. A turn's resolution and the renewal for its background
  * commands after the turn both come from here. `bound`, for that renewal,
- * names the Azure and GCP identities the turn handed over: only those renew
+ * names the Azure and GCP bindings the turn handed over: only those renew
  * (none for a cloud whose identity is gone), and no AWS role. A renewal whose
  * identities can't be read throws, so it never mistakes that for removal.
  */
@@ -105,7 +106,7 @@ export async function sessionCloudIdentityResolvers(
               cloud: "aws" as const,
               providerDomain: "aws.amazon.com",
               label: "AWS role keys",
-              identityId: null,
+              binding: null,
               resolver: aws,
             },
           ]
@@ -118,16 +119,12 @@ export async function sessionCloudIdentityResolvers(
   return groups.flat();
 }
 
-function cloudIdentityEntry(found: {
-  cloud: "azure" | "gcp";
-  identityId: string;
-  resolver: CloudIdentityResolver;
-}): SessionCloudIdentityResolver {
+function cloudIdentityEntry(found: CloudIdentityResolverEntry): SessionCloudIdentityResolver {
   return {
     cloud: found.cloud,
     providerDomain: found.cloud === "azure" ? "azure.microsoft.com" : "cloud.google.com",
     label: found.cloud === "azure" ? "Azure identity token" : "GCP identity token",
-    identityId: found.identityId,
+    binding: found.binding,
     resolver: found.resolver,
   };
 }

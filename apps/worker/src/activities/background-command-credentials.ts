@@ -109,6 +109,11 @@ export function initialBackgroundCredentialsState(
   };
 }
 
+/** The box is being captured or rotated: nothing writes to it meanwhile. */
+function leaseBusy(lease: LeaseSnapshot): boolean {
+  return Boolean(lease.archiveCapture || lease.rotationRequestedAt);
+}
+
 function leaseNamesBox(lease: LeaseSnapshot | null, target: BackgroundCommandCredentialsTarget) {
   return (
     lease !== null &&
@@ -188,6 +193,9 @@ export async function renewBackgroundCommandCredentialsStep(
     const lease = await loadLease(db, target.workspaceId, target.sandboxGroupId);
     // A box the session no longer owns is never written; its files went with it.
     if (leaseNamesBox(lease, target)) {
+      // Nothing is written while the box is captured or rotated: the removal
+      // is tried again once that settles.
+      if (leaseBusy(lease!)) return { action: "continue", state, sleepMs: BUSY_BOX_RETRY_MS };
       const session = await resume(settings, lease!);
       if (session) await (deps.clear ?? clearRunCredentialsForAttempt)(session, attempt);
     }
@@ -209,9 +217,7 @@ export async function renewBackgroundCommandCredentialsStep(
 
   const lease = await loadLease(db, target.workspaceId, target.sandboxGroupId);
   if (!leaseNamesBox(lease, target)) return { action: "stop", reason: "box_changed" };
-  if (lease!.archiveCapture || lease!.rotationRequestedAt) {
-    return { action: "continue", state, sleepMs: BUSY_BOX_RETRY_MS };
-  }
+  if (leaseBusy(lease!)) return { action: "continue", state, sleepMs: BUSY_BOX_RETRY_MS };
 
   const [session, turn, rootSessionId] = await Promise.all([
     (deps.loadSession ?? getSession)(db, target.workspaceId, target.sessionId),
@@ -265,12 +271,12 @@ export async function renewBackgroundCommandCredentialsStep(
     forceRefresh: true,
   });
   const results = await Promise.all(
-    resolvers.map(async ({ cloud, identityId, resolver }) => {
+    resolvers.map(async ({ cloud, binding, resolver }) => {
       try {
         const resolution = await resolver(request, { scheduled: false });
         return {
           cloud,
-          identityId,
+          binding,
           status: resolution.status,
           material: normalizeRunCredentialsResolution(resolution, scope),
           renewAt: resolution.renewAt ? Date.parse(resolution.renewAt) : null,
@@ -278,7 +284,7 @@ export async function renewBackgroundCommandCredentialsStep(
       } catch {
         return {
           cloud,
-          identityId,
+          binding,
           status: "auth_needed" as const,
           material: null,
           renewAt: now() + MIN_SLEEP_MS * 12,
@@ -309,7 +315,12 @@ export async function renewBackgroundCommandCredentialsStep(
       sleepMs: sleep(next, at),
     };
   }
-  const box = await resume(settings, lease!);
+  // Read the lease again right before writing: a capture or rotation may
+  // have started while the identities were renewed.
+  const current = await loadLease(db, target.workspaceId, target.sandboxGroupId);
+  if (!leaseNamesBox(current, target)) return { action: "stop", reason: "box_changed" };
+  if (leaseBusy(current!)) return { action: "continue", state, sleepMs: BUSY_BOX_RETRY_MS };
+  const box = await resume(settings, current!);
   if (!box) return { action: "stop", reason: "box_gone" };
   // An empty generation withdraws the files and keeps the box's `live`
   // pointer with this attempt, so a later renewal can deliver them again.
@@ -332,11 +343,11 @@ export async function renewBackgroundCommandCredentialsStep(
 }
 
 function boundIdentities(
-  resolvers: ReadonlyArray<{ cloud: "aws" | "azure" | "gcp"; identityId: string | null }>,
+  resolvers: ReadonlyArray<{ cloud: "aws" | "azure" | "gcp"; binding: string | null }>,
 ): { azure?: string; gcp?: string } {
   const identities: { azure?: string; gcp?: string } = {};
-  for (const { cloud, identityId } of resolvers) {
-    if (cloud !== "aws" && identityId) identities[cloud] = identityId;
+  for (const { cloud, binding } of resolvers) {
+    if (cloud !== "aws" && binding) identities[cloud] = binding;
   }
   return identities;
 }
