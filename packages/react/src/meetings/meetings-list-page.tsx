@@ -238,6 +238,7 @@ function MeetingsListPageContent({
             externalRef={externalRef}
             notice={notice}
             viewerName={viewerName}
+            {...(recordingsClient ? { recordings: recordingsClient } : {})}
             liveTranscript={
               liveTranscript && liveModel
                 ? {

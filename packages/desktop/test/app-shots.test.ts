@@ -513,6 +513,33 @@ describe("a capture during a meeting", () => {
     });
   });
 
+  test("in an app without chats, says only where the screenshot went", () => {
+    expect(
+      meetingImageNotice({
+        kind: "added",
+        imageId: "img-1",
+        positionMilliseconds: 754_000,
+        app: "Figma",
+        toChat: false,
+      }),
+    ).toEqual({
+      title: "Added to the meeting at 12:34",
+      body: "The Figma window.",
+      movesToChat: false,
+    });
+    expect(
+      meetingImageNotice({
+        kind: "failed",
+        message: "The upload didn't go through.",
+        toChat: false,
+      }),
+    ).toEqual({
+      title: "Couldn't add the screenshot to the meeting",
+      body: "The upload didn't go through.",
+      movesToChat: false,
+    });
+  });
+
   test("ignores anything else a page sends", () => {
     expect(meetingImageNotice(null)).toBeNull();
     expect(meetingImageNotice({ kind: "added", imageId: "", positionMilliseconds: 1 })).toBeNull();

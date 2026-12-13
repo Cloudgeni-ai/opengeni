@@ -32,6 +32,7 @@ import { Switch } from "../ui/switch";
 
 import { DETECT_LANGUAGE, meetingLanguageOptions } from "./meeting-languages";
 import { MeetingsOverlayScope } from "./overlay-scope";
+import { ScreenshotShortcutSetting } from "./screenshot-shortcut";
 
 const defaultText = createOpenGeniText();
 
@@ -555,6 +556,7 @@ function MeetingDefaultsViewContent({
           {...(recordings ? { recordings } : {})}
         />
       ) : null}
+      <ScreenshotShortcutSetting />
       <SettingRow
         label={msg("meetings.settings.keepMeetings")}
         description={msg("meetings.settings.countedFromWhenAMeeting")}

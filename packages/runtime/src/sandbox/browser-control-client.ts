@@ -122,6 +122,7 @@ import { parseExecResponseBanner } from "./exec-banner";
 import { boundedStdinReadToFile, stdinStagingDirectory } from "./bounded-stdin-read";
 import { controllerStreamRequest, parseControllerStreamResponse } from "./browser-control-stream";
 import type { BrowserControlHttpCall, BrowserControlHttpOutcome } from "./browser-control-http";
+import { isAgentNotAnswered } from "./selfhosted/control-rpc";
 import {
   buildStreamUrl,
   exposedPortAllowsHostFetch,
@@ -217,6 +218,7 @@ type ExecResultLike = {
 };
 
 export type BrowserControlPlacementSession = {
+  readonly backendId?: string;
   /** Connected Machine command stdin is byte-exact and private. Optional so
    * older placement adapters retain their existing file-based transport. */
   execWithInput?: (args: {
@@ -607,6 +609,8 @@ function checkControllerDispatch(): void {
 }
 
 type JsonControllerRequest = {
+  /** Compute housekeeping: only the running agent's native transport. */
+  noWake?: boolean;
   method: "GET" | "POST" | "PUT" | "DELETE";
   path: string;
   token: string;
@@ -1112,9 +1116,13 @@ export class BrowserControlClient {
    */
   async holdForWait(reference: PlacementBrowserSessionReference, until: Date): Promise<boolean> {
     const binding = parseReference(reference);
+    // A compute lease and its agent subscription can both survive a nap.
+    // Ask the host at delivery, not a cached observation of the box's power.
+    const noWake = this.session.backendId === "compute";
     let data: unknown;
     try {
       data = await this.requestJson({
+        noWake,
         method: "POST",
         path: `/v1/browser-sessions/${binding.browserSessionId}/wait-hold`,
         token: this.adminToken,
@@ -1127,6 +1135,7 @@ export class BrowserControlClient {
       if (isLegacyRouteMiss(error)) return false;
       throw error;
     }
+    if (noWake && data === undefined) return false;
     if (!isRecord(data) || typeof data.held !== "boolean") {
       throw new BrowserControlProtocolError(
         "browser controller returned malformed wait hold receipt",
@@ -1638,7 +1647,7 @@ export class BrowserControlClient {
     // instead of materializing files and starting curl through the sandbox exec
     // API for every click or key. Connected machines keep their agent transport.
     const requireHostFetch = this.session.requireHostFetchController === true;
-    if (this.session.resolveExposedPort && !this.session.ensureBrowserControl) {
+    if (!input.noWake && this.session.resolveExposedPort && !this.session.ensureBrowserControl) {
       try {
         const endpoint = await this.session.resolveExposedPort(this.port);
         // Lifecycle proxies rewrite Authorization, so a host-side Bearer cannot
@@ -1709,6 +1718,9 @@ export class BrowserControlClient {
     }
 
     const native = await this.requestNative(input, BROWSER_CONTROL_MAX_JSON_BYTES);
+    // An asleep, absent or older agent keeps its normal idle release. Never
+    // fall through to a command or a file transfer: either would wake it.
+    if (!native && input.noWake) return undefined;
     if (native) {
       let text: string;
       try {
@@ -2106,9 +2118,10 @@ export class BrowserControlClient {
    * Connected Machine, addressed by authority scope, with no process started.
    * Null when the placement does not serve it; the caller then keeps its
    * command transport. A controller that is not running receives nothing, so
-   * it is ensured and the request sent once more whatever its method. */
+   * it is ensured and the request sent once more whatever its method, except
+   * for a no-wake request, which never starts or retries anything. */
   private async requestNative(
-    input: { method: string; path: string; token: string; body?: unknown; timeoutMs?: number },
+    input: JsonControllerRequest,
     maxResponseBytes: number,
     retry = true,
   ): Promise<{ status: number; headers: Map<string, string>; body: Uint8Array } | null> {
@@ -2132,6 +2145,7 @@ export class BrowserControlClient {
     checkControllerDispatch();
     try {
       outcome = await this.session.browserControlHttp({
+        ...(input.noWake ? { noWake: true } : {}),
         scopeId: authority.scopeId,
         scopeGeneration: authority.scopeGeneration,
         method,
@@ -2142,7 +2156,8 @@ export class BrowserControlClient {
         maxResponseBytes,
       });
     } catch (error) {
-      if (retry && method === "GET") {
+      if (input.noWake && isAgentNotAnswered(error)) return null;
+      if (!input.noWake && retry && method === "GET") {
         await this.ensureControllerPort(true);
         return await this.requestNative(input, maxResponseBytes, false);
       }
@@ -2152,6 +2167,7 @@ export class BrowserControlClient {
     }
     if (outcome.kind === "unsupported") return null;
     if (outcome.kind === "controller_absent") {
+      if (input.noWake) return null;
       if (!retry) throw new BrowserControlTransportError("browser controller is not running");
       await this.ensureControllerPort(true);
       return await this.requestNative(input, maxResponseBytes, false);

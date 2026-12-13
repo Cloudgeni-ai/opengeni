@@ -26,22 +26,25 @@ export function meetingClock(milliseconds: number): string {
 export function meetingImageNotice(value: unknown): MeetingImageNotice | null {
   if (!value || typeof value !== "object") return null;
   const result = value as Record<string, unknown>;
+  // Hosts without chats say so; older pages leave it out and have chats.
+  const toChat = result.toChat !== false;
   if (result.kind === "added") {
     if (typeof result.imageId !== "string" || !result.imageId) return null;
     if (typeof result.positionMilliseconds !== "number") return null;
     if (!Number.isFinite(result.positionMilliseconds)) return null;
     const app = typeof result.app === "string" ? result.app.trim().slice(0, 100) : "";
+    const window = app ? `The ${app} window` : "The window";
     return {
       title: `Added to the meeting at ${meetingClock(result.positionMilliseconds)}`,
-      body: `${app ? `The ${app} window` : "The window"}. Click to send it to a chat instead.`,
-      movesToChat: true,
+      body: toChat ? `${window}. Click to send it to a chat instead.` : `${window}.`,
+      movesToChat: toChat,
     };
   }
   if (result.kind === "failed") {
     const message = typeof result.message === "string" ? result.message.trim().slice(0, 300) : "";
     return {
       title: "Couldn't add the screenshot to the meeting",
-      body: `${message ? `${message} ` : ""}It's in a chat instead.`,
+      body: toChat ? `${message ? `${message} ` : ""}It's in a chat instead.` : message,
       movesToChat: false,
     };
   }
