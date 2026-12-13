@@ -12,6 +12,8 @@ import { useWaitingOnLabel } from "../../lib/waiting-on";
 // data wiring and passes the real slots.
 import { t } from "../../lib/console-text";
 import { cn } from "../../lib/utils";
+import { inertProps } from "../../../lib/inert";
+import { useWindowLayerIsOpen } from "../../../lib/window-layer";
 import { OPEN_WORKSTREAM_CONTROL_EVENT } from "../../../workstream-control-event";
 import {
   SessionStatus as SessionStatusBadge,
@@ -381,6 +383,10 @@ export function SessionHeader({
   // Where it started, when not here: "Started in Slack by Kari".
   const sourceLine = sessionAgentSourceLine(session);
   const hasSubline = !hasCrumb && sourceLine !== null;
+  // A full-window layer (the workspace panel on a phone or tablet, a maximized
+  // panel, a full-window artifact) is drawn over this header: under it, the
+  // header takes no tap or focus, like the rest of the chat.
+  const coveredByWindowLayer = useWindowLayerIsOpen();
   const overflow = useSessionHeaderOverflow({
     present: SESSION_HEADER_PARTS.filter((part) => {
       if (calm && (CALM_HEADER_MENU_PARTS.has(part) || CALM_HEADER_PINNED_PARTS.has(part))) {
@@ -449,6 +455,8 @@ export function SessionHeader({
     <header
       data-window-drag
       data-titlebar
+      aria-hidden={coveredByWindowLayer || undefined}
+      {...inertProps(coveredByWindowLayer)}
       className="@container/titlebar flex min-h-14 min-w-0 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 pb-1 pl-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-left))] pr-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-right))] pt-[max(0.375rem,env(safe-area-inset-top))] backdrop-blur supports-[backdrop-filter]:bg-canvas/65"
     >
       {leading}
@@ -748,7 +756,7 @@ export function SessionHeader({
                 aria-label="Share"
                 title="Share"
                 data-session-share-trigger=""
-                className="hidden sm:inline-flex"
+                className="hidden pointer-coarse:size-11 sm:inline-flex"
               >
                 <ShareIcon className="size-4" />
               </Button>
