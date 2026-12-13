@@ -842,6 +842,7 @@ export function SessionTenancyControl({
                 role="img"
                 tabIndex={0}
                 aria-label={`Who can see it: ${stateLabel}. ${stateDescription}`}
+                className="flex"
               >
                 {stateChip}
               </span>

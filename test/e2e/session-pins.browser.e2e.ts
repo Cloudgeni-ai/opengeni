@@ -4037,7 +4037,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     await context.close();
   }, 90_000);
 
-  test("a subscription agent chat keeps every header control tappable at 320px", async () => {
+  test("a subscription agent chat keeps every header control tappable from 320 to 390px", async () => {
     const context = await configuredContext(browser, {
       viewport: { width: 320, height: 740 },
       hasTouch: true,
@@ -4083,7 +4083,8 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     const account = header.locator("[data-session-header-account] button");
     await account.waitFor();
     const expectWholeTargets = async (agentControl: ReturnType<Page["getByRole"]>) => {
-      for (const width of [320, 375]) {
+      // 390 is the production workbench acceptance's phone.
+      for (const width of [320, 375, 390]) {
         await page.setViewportSize({ width, height: 740 });
         await expectNoPageOverflow(page);
         for (const control of [
@@ -4093,9 +4094,11 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
           header.getByRole("button", { name: /^(Open|Hide) workspace$/ }),
           header.getByRole("button", { name: "More session actions" }),
         ]) {
-          // Its whole 44px target is its own: nothing beside it covers any side.
+          // Its own box is 44px each way (not a wider hit area around a
+          // smaller box), and nothing beside it covers any side.
           const box = await control.boundingBox();
           expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+          expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
           await expectTouchTarget(control as ReturnType<Page["getByRole"]>);
           const own = await control.evaluate((element) => {
             const rect = element.getBoundingClientRect();
@@ -4107,6 +4110,10 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
           });
           expect(own).toBe(true);
         }
+        // The production workbench acceptance's own probe finds nothing small.
+        // At 320 the title gives way first and is the one thing narrower
+        // than 44px; every control beside it is checked above.
+        if (width >= 375) expect(await page.evaluate(findUndersizedTouchTargets)).toEqual([]);
       }
     };
     await expectWholeTargets(header.getByRole("link", { name: "Open Release manager" }));

@@ -65,6 +65,17 @@ test("hides cached quotas when the live Codex check reports no data", async () =
         .querySelector("button")!
         .dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, ctrlKey: false })),
     );
+    // On touch the button's own box is the 44px target; the bordered pill
+    // inside it is what shows, 24px tall as on a desktop.
+    const trigger = container.querySelector<HTMLElement>("[data-subscription-account-trigger]")!;
+    expect(trigger.className).toContain("pointer-coarse:min-h-11");
+    expect(trigger.className).toContain("pointer-coarse:min-w-11");
+    expect(trigger.className).not.toContain("border");
+    expect(trigger.className).not.toContain("after:");
+    const face = trigger.querySelector<HTMLElement>("[data-subscription-account-face]")!;
+    expect(face.className).toContain("h-6");
+    expect(face.className).toContain("border");
+    expect(face.className).not.toContain("min-h-11");
     expect(document.body.textContent).toContain("Usage unavailable");
     expect(document.body.textContent).toContain("Team Codex");
     expect(document.body.textContent).toContain("Pro");
