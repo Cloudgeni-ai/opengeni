@@ -3019,9 +3019,9 @@ export const RUNTIME_FULL_DML_TABLES = [
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
   "new_session_drafts",
-  // 2003: processes that acknowledge Postgres orchestrator workspace moves.
+  // 2009: processes that acknowledge Postgres orchestrator workspace moves.
   "orchestrator_processes",
-  // 1999: Postgres orchestrator session leases and turn dispatches.
+  // 2005: Postgres orchestrator session leases and turn dispatches.
   "orchestrator_sessions",
   "orchestrator_turn_dispatches",
   "organization_agent_admin_access",
@@ -3093,7 +3093,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_settings",
   // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
   "scheduled_task_fire_state",
-  // 2001_scheduled_task_orchestration: the Postgres orchestrator's schedule state per task
+  // 2007_scheduled_task_orchestration: the Postgres orchestrator's schedule state per task
   // (workspace RLS) and its content-free claim rows (read across workspaces by the tick).
   "scheduled_task_orchestration",
   "scheduled_task_orchestration_claims",
@@ -3357,14 +3357,14 @@ export const RUNTIME_READ_UPDATE_TABLES = ["workspace_session_activity_revisions
 
 /** Rows the runtime reads, advances and removes, but only an operator creates. */
 export const RUNTIME_READ_UPDATE_DELETE_TABLES = [
-  // 2002: workspaces on the Postgres orchestrator while the default is Temporal;
+  // 2008: workspaces on the Postgres orchestrator while the default is Temporal;
   // moves are started by the operator script on the maintenance connection.
   "orchestrator_workspace_engines",
 ] as const;
 
 /** Tables whose runtime UPDATE is granted on exactly these columns, never the whole table. */
 export const RUNTIME_UPDATE_COLUMNS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  // 2002: the runtime makes a move effective and settles it; the target engine
+  // 2008: the runtime makes a move effective and settles it; the target engine
   // and the request time stay the operator's.
   orchestrator_workspace_engines: ["state", "effective_at", "settled_at", "updated_at"],
 });
@@ -3494,7 +3494,7 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "interaction_operations",
   "interaction_resource_operations",
   "network_routes",
-  // 1999: set once the Postgres orchestrator ran on this database.
+  // 2005: set once the Postgres orchestrator ran on this database.
   "orchestrator_cutover_marker",
   // 1511: a member's Console role; 'none' clears it, never deleted.
   "organization_console_roles",

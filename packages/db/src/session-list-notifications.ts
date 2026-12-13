@@ -266,7 +266,7 @@ function parseFacts(payload: string): { schema: string; workspaceId: string } | 
 
 /**
  * How often a listening process sends the session-list hints queued while it
- * drains (migration 2004). Streams pass hints on at most every 15 seconds, so
+ * drains (migration 2010). Streams pass hints on at most every 15 seconds, so
  * this adds nothing a client sees; idle, it costs one statement per interval.
  */
 export const SESSION_LIST_HINT_PUMP_INTERVAL_MS = 1_000;
@@ -315,7 +315,7 @@ function sessionListHintDrainSql(schema: string): string {
 
 function isUnavailableHintPumpError(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
-  // Undefined table or insufficient privilege: a database before migration 2004.
+  // Undefined table or insufficient privilege: a database before migration 2010.
   return code === "42P01" || code === "42501";
 }
 
@@ -363,7 +363,7 @@ export async function notifyAppBadgesChanged(
  *
  * While it listens, the connection also drains the session-list hints that
  * writers queue instead of notifying in their own transaction (migration
- * 2007), and sends them on the same channel to every listener. `hintPump:
+ * 2010), and sends them on the same channel to every listener. `hintPump:
  * false` turns that off; the triggers then keep notifying in the writers'
  * transactions unless another process drains.
  */
