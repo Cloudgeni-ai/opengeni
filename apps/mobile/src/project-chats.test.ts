@@ -264,3 +264,23 @@ test("reads run one at a time, calls meanwhile read once more, and a changed rea
   finish[3]!(true);
   await next;
 });
+
+test("a failed read still runs the read queued behind it, and only the last failure rejects", async () => {
+  const outcomes: Array<boolean | Error> = [new Error("offline"), true];
+  let reads = 0;
+  const load = serialReads(async () => {
+    reads += 1;
+    const outcome = outcomes.shift()!;
+    await Promise.resolve();
+    if (outcome instanceof Error) throw outcome;
+    return outcome;
+  });
+  const first = load();
+  void load();
+  await first;
+  expect(reads).toBe(2);
+  // Alone, a failure reaches the caller.
+  outcomes.push(new Error("offline"));
+  await expect(load()).rejects.toThrow("offline");
+  expect(reads).toBe(3);
+});

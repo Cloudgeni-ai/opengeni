@@ -169,7 +169,8 @@ export function projectChannelOf(key: string): string | null {
 /**
  * Runs `read` one at a time. A call while it runs reads once more after it,
  * however many calls came, and a read that returns false (what it read was
- * changed meanwhile) reads again. Resolves when no read is left.
+ * changed meanwhile) reads again. A failed read doesn't drop the one queued
+ * after it; the calls reject only when the last read failed.
  */
 export function serialReads(read: () => Promise<boolean>): () => Promise<void> {
   let running: Promise<void> | null = null;
@@ -180,14 +181,21 @@ export function serialReads(read: () => Promise<boolean>): () => Promise<void> {
       return running;
     }
     running = (async () => {
+      let failure: { error: unknown } | null = null;
       try {
         do {
           again = false;
-          if (!(await read())) again = true;
+          try {
+            if (!(await read())) again = true;
+            failure = null;
+          } catch (error) {
+            failure = { error };
+          }
         } while (again);
       } finally {
         running = null;
       }
+      if (failure) throw failure.error;
     })();
     return running;
   };

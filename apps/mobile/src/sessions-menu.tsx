@@ -272,11 +272,30 @@ export function SessionsMenu(props: SessionsMenuProps) {
   }, [client, updatePages, workspaceId]);
   const loadOnceRef = useRef(loadOnce);
   loadOnceRef.current = loadOnce;
-  // One load at a time: calls while one runs read once more after it, so a
-  // burst of pins or refreshes costs one extra read, not one each.
-  const [load] = useState(() =>
-    serialReads(() => loadOnceRef.current().finally(() => setLoaded(true))),
-  );
+  // One load at a time per workspace: calls while one runs read once more
+  // after it, so a burst of pins or refreshes costs one extra read, not one
+  // each. Another workspace reads at once, without waiting for this one.
+  const loaders = useRef(new Map<string, () => Promise<void>>());
+  const load = useCallback(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace) {
+      setLoaded(true);
+      return Promise.resolve();
+    }
+    let loader = loaders.current.get(workspace);
+    if (!loader) {
+      loader = serialReads(async () => {
+        if (workspaceRef.current !== workspace) return true;
+        try {
+          return await loadOnceRef.current();
+        } finally {
+          if (workspaceRef.current === workspace) setLoaded(true);
+        }
+      });
+      loaders.current.set(workspace, loader);
+    }
+    return loader();
+  }, []);
 
   // Show more: the next chats of one project, through that project's own page.
   const showMore = useCallback(
@@ -336,7 +355,11 @@ export function SessionsMenu(props: SessionsMenuProps) {
     if (workspaceId && loaded) rememberLists(workspaceId, { sessions: lists });
   }, [lists, loaded, workspaceId]);
   // A pin moves a chat out of its project: read the counts again once it settles.
-  const recount = useCallback(() => void load(), [load]);
+  // Settling counts as a change, so a load that read the old pin reads again.
+  const recount = useCallback(() => {
+    changes.current += 1;
+    void load();
+  }, [load]);
   const togglePin = useSessionPinToggle({ client, workspaceId, setLists, onSettled: recount });
 
   const searching = query.trim().length > 0;
