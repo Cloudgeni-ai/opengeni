@@ -34,7 +34,6 @@ import { cloudIdentityFileDirectory } from "./cloud-identity-run-credentials";
 import {
   backgroundCloudIdentityMaterial,
   buildRunCredentialsRequest,
-  CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
   sessionCloudIdentityResolvers,
   type BackgroundCloudIdentityMaterial,
   type SessionCloudIdentityResolver,
@@ -471,7 +470,9 @@ export async function renewBackgroundCommandCredentialsStep(
         ...(keepLiveDirectories.length > 0
           ? {
               keepLiveDirectories,
-              keepLiveMinRemainingSeconds: CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
+              // The renewal checks again by each cloud's cutoff, so files
+              // usable until then (the keep margin left) stay.
+              keepLiveMinRemainingSeconds: CLOUD_IDENTITY_KEEP_MARGIN_MS / 1_000,
               onKept: (reported: RunCredentialKeptDirectory[]) => {
                 carried = reported;
               },

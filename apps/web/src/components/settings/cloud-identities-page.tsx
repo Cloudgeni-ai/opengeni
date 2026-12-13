@@ -626,12 +626,12 @@ function CloudIdentityForm({
   // first save added.
   const [ownId, setOwnId] = useState(initialEntry?.id ?? null);
   const entries = entriesOf(identities, cloud);
-  const saved = initialEntry
-    ? initialEntry.id
-      ? (entries.find((entry) => entry.id === initialEntry.id) ?? null)
-      : (entries.find((entry) => entry.default) ?? null)
-    : ownId
-      ? (entries.find((entry) => entry.id === ownId) ?? null)
+  // Once known, its id is the only target: a reload never moves the page to
+  // another identity, such as one another admin just made the default.
+  const saved = ownId
+    ? (entries.find((entry) => entry.id === ownId) ?? null)
+    : initialEntry && !initialEntry.id
+      ? (entries.find((entry) => entry.default) ?? null)
       : null;
   const others = entries.filter((entry) => entry !== saved);
   // Naming and the default matter once a cloud has more than one identity.
@@ -767,6 +767,14 @@ function CloudIdentityForm({
     }
   };
 
+  // Someone removed the identity this page edits: nothing to save or verify.
+  if (ownId && !saved) {
+    return (
+      <DetailPage back={back} className={FLUSH_DETAIL_PAGE_CLASS}>
+        <Notice tone="info" title="This identity was removed" />
+      </DetailPage>
+    );
+  }
   const trust = trustValues(cloud, identities, saved, values);
   return (
     <FormPage

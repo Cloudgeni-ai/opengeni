@@ -539,7 +539,7 @@ describe("background command credential renewal step", () => {
     expect(written[0]!.files).toEqual([]);
     expect(writeOptions[0]).toMatchObject({
       keepLiveDirectories: ["gcp/gcp-identity"],
-      keepLiveMinRemainingSeconds: CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
+      keepLiveMinRemainingSeconds: 60,
       boxDeadlineSeconds: 60,
     });
     expect(step).toMatchObject({
@@ -1225,7 +1225,8 @@ linuxDescribe("background command credentials end to end — real local box", ()
           files: [
             file("azure/a-1/federated-token.jwt", "azure-token"),
             file("gcp/g-1/subject-token.jwt", "gcp-token"),
-            file("gcp/g-1/expires-at", String(Math.floor((Date.now() + HOUR) / 1_000))),
+            // GCP's token has four minutes left.
+            file("gcp/g-1/expires-at", String(Math.floor((Date.now() + 4 * 60_000) / 1_000))),
           ],
           fileEnvironment: {},
           expiresAt: new Date(Date.now() + HOUR).toISOString(),
@@ -1265,10 +1266,20 @@ linuxDescribe("background command credentials end to end — real local box", ()
         deps,
         state(identity, {
           clouds: ["azure", "gcp"],
+          usableUntil: new Date(Date.now() - 1_000).toISOString(),
+          cloudsUsableUntil: {
+            azure: new Date(Date.now() - 1_000).toISOString(),
+            gcp: new Date(Date.now() + 3 * 60_000).toISOString(),
+          },
           identities: { azure: "a-1", gcp: "g-1" },
         }),
       );
+      // Azure reached its cutoff; GCP's files stay until theirs, and the
+      // renewal checks again by then.
       expect(step).toMatchObject({ action: "continue", state: { clouds: ["gcp"] } });
+      if (step.action === "continue") {
+        expect(Date.parse(step.state.renewAt)).toBeLessThanOrEqual(Date.now() + 3 * 60_000);
+      }
       const live = await box.exec({
         cmd: `cat ${root}/live/files/gcp/g-1/subject-token.jwt; ls ${root}/live/files`,
       });

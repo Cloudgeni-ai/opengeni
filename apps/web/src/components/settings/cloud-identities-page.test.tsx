@@ -659,6 +659,71 @@ describe("Settings > Cloud identities", () => {
     expect(submitButton(page).textContent).toBe("Verify");
   });
 
+  test("a retry after another admin promoted a new default still saves the identity the page opened", async () => {
+    const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const azure = (current as { azure: Record<string, unknown> }).azure;
+    const both = (defaultId: string, updatedAt: string) =>
+      ({
+        ...identities(),
+        identities: [
+          { ...azure, cloud: "azure", id: A, name: "Azure A", default: defaultId === A, updatedAt },
+          {
+            ...azure,
+            clientId: "44444444-4444-4444-8444-444444444444",
+            cloud: "azure",
+            id: B,
+            name: "Azure B",
+            default: defaultId === B,
+            updatedAt,
+          },
+        ],
+      }) as typeof current;
+    current = both(A, timestamp);
+    // The cloud's page, without an identity: it opens the default, A.
+    const page = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        onOpen={() => undefined}
+      />,
+    );
+    const name = () =>
+      page.querySelector('input[placeholder="Azure read-only"]') as HTMLInputElement;
+    expect(name().value).toBe("Azure A");
+    // Another admin makes B the default; A's save is refused and reloaded.
+    current = both(B, "2026-12-10T12:00:00.000Z");
+    await type(name(), "Azure A renamed");
+    await act(async () => submitButton(page).click());
+    await flush();
+    await flush();
+    expect(page.textContent).toContain("meanwhile");
+    expect(name().value).toBe("Azure A");
+    // The retry still targets A, never the new default.
+    await type(name(), "Azure A renamed");
+    await act(async () => submitButton(page).click());
+    await flush();
+    const puts = calls.filter((call) => call.method === "PUT");
+    expect(puts).toHaveLength(2);
+    for (const put of puts) {
+      expect(put.path).toBe(`/v1/workspaces/${workspaceId}/cloud-identities/azure/${A}`);
+    }
+    expect(puts[1]!.body).toMatchObject({ expectedUpdatedAt: "2026-12-10T12:00:00.000Z" });
+
+    // Once A is removed, the page has nothing to save.
+    current = {
+      ...identities(),
+      identities: [(both(B, timestamp) as unknown as { identities: unknown[] }).identities[1]],
+    } as typeof current;
+    await type(name(), "Azure A again");
+    await act(async () => submitButton(page).click());
+    await flush();
+    await flush();
+    expect(page.textContent).toContain("This identity was removed");
+    expect(page.querySelector('button[type="submit"]')).toBeNull();
+  });
+
   test("setting up a cloud's first identity never adds a second one when another admin was first", async () => {
     const azure = (current as { azure: Record<string, unknown> }).azure;
     current = { ...identities({ azure: null }), identities: [] } as typeof current;
