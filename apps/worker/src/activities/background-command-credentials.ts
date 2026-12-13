@@ -33,6 +33,7 @@ import { cloudIdentityFileDirectory } from "./cloud-identity-run-credentials";
 import {
   backgroundCloudIdentityMaterial,
   buildRunCredentialsRequest,
+  CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS,
   sessionCloudIdentityResolvers,
   type BackgroundCloudIdentityMaterial,
   type SessionCloudIdentityResolver,
@@ -107,18 +108,54 @@ export function backgroundCredentialsUsableUntil(
     : null;
 }
 
-/** The renewal state right after the turn handed its files over. */
+/** A directory a write carried over, and its oldest file's age on the box. */
+export type KeptOnBox = { directory: string; ageSeconds: number };
+
+/** Until when carried-over files are kept: until they reach the maximum age. */
+function keptUsableUntil(kept: readonly KeptOnBox[], at: number): number | null {
+  return kept.length
+    ? Math.min(
+        ...kept.map(
+          (entry) => at + (CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS - entry.ageSeconds) * 1_000,
+        ),
+      )
+    : null;
+}
+
+function earliestIso(...times: Array<number | null>): string | null {
+  const known = times.filter((time): time is number => time !== null);
+  return known.length ? new Date(Math.min(...known)).toISOString() : null;
+}
+
+/**
+ * The renewal state right after the turn handed its files over: the clouds it
+ * wrote, and those of `background.kept` the write carried over (`carried`).
+ */
 export function initialBackgroundCredentialsState(
   target: BackgroundCommandCredentialsTarget,
   background: BackgroundCloudIdentityMaterial,
   now: number,
+  carried: readonly KeptOnBox[] = [],
 ): BackgroundCommandCredentialsState {
+  const kept = (background.kept ?? []).filter(
+    (entry) =>
+      !background.clouds.includes(entry.cloud) &&
+      carried.some((box) => box.directory === entry.directory),
+  );
+  const identities = { ...background.identities };
+  for (const entry of kept) identities[entry.cloud] = entry.binding;
+  const writtenUntil = backgroundCredentialsUsableUntil(background.material);
+  const carriedUntil = keptUsableUntil(
+    carried.filter((box) => kept.some((entry) => entry.directory === box.directory)),
+    now,
+  );
   return {
     target,
-    renewAt: new Date(background.renewAt?.getTime() ?? now).toISOString(),
-    usableUntil: backgroundCredentialsUsableUntil(background.material),
-    clouds: background.clouds,
-    identities: background.identities,
+    // Carried-over files are checked again before they are too old.
+    renewAt: earliestIso(background.renewAt?.getTime() ?? now, carriedUntil)!,
+    usableUntil: earliestIso(writtenUntil === null ? null : Date.parse(writtenUntil), carriedUntil),
+    clouds: [...background.clouds, ...kept.map((entry) => entry.cloud)],
+    identities,
   };
 }
 
@@ -397,6 +434,7 @@ export async function renewBackgroundCommandCredentialsStep(
   const keepLiveDirectories = kept.map((result) =>
     cloudIdentityFileDirectory(result.cloud, result.binding),
   );
+  let carried: KeptOnBox[] = [];
   // Written while the lease is held: a capture or rotation that started
   // while the identities renewed is seen, and none starts during the write.
   const written = await onBox(
@@ -405,17 +443,34 @@ export async function renewBackgroundCommandCredentialsStep(
       await (deps.write ?? materializeBackgroundRunCredentials)(box, material, {
         ...attempt,
         boxDeadlineSeconds,
-        ...(keepLiveDirectories.length > 0 ? { keepLiveDirectories } : {}),
+        ...(keepLiveDirectories.length > 0
+          ? {
+              keepLiveDirectories,
+              keepLiveMaxAgeSeconds: CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS,
+              onKept: (reported: KeptOnBox[]) => {
+                carried = reported;
+              },
+            }
+          : {}),
       }),
   );
   if (written.status === "busy") return busy();
   if (written.status !== "done") return { action: "stop", reason: written.status };
   if (written.value === "superseded") return { action: "stop", reason: "superseded" };
-  if (kept.length > 0) {
+  // Only what the box actually carried over (young enough) is kept.
+  const keptOnBox = kept.filter((result) =>
+    carried.some(
+      (box) => box.directory === cloudIdentityFileDirectory(result.cloud, result.binding),
+    ),
+  );
+  if (keptOnBox.length > 0) {
     // Kept files exist only while the earlier ones were usable.
     const writtenUntil = backgroundCredentialsUsableUntil(material);
-    const keptUntil =
-      writtenUntil === null ? usableUntil! : Math.min(usableUntil!, Date.parse(writtenUntil));
+    const keptUntil = Math.min(
+      usableUntil!,
+      writtenUntil === null ? Number.POSITIVE_INFINITY : Date.parse(writtenUntil),
+      keptUsableUntil(carried, now()) ?? Number.POSITIVE_INFINITY,
+    );
     const next = Math.min(
       failureRetry,
       keptUntil,
@@ -427,7 +482,7 @@ export async function renewBackgroundCommandCredentialsStep(
         target,
         renewAt: new Date(next).toISOString(),
         usableUntil: new Date(keptUntil).toISOString(),
-        clouds: [...(background?.clouds ?? []), ...kept.map((result) => result.cloud)],
+        clouds: [...(background?.clouds ?? []), ...keptOnBox.map((result) => result.cloud)],
         identities: state.identities ?? boundIdentities(resolvers),
       },
       sleepMs: sleep(next),

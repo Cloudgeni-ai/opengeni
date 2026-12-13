@@ -322,7 +322,10 @@ identity's files have their own path, named by the identity and the principal
 it points at (Azure tenant and client, GCP provider and service account), so a
 later turn with the same identity keeps an older command's files fresh, and one
 with another identity of that cloud, or after that principal was edited,
-withdraws them. A later turn whose selection has no usable Azure or GCP
+withdraws them. A later turn with the same identity whose exchange fails keeps
+the files already on the box for those commands while their oldest file is
+younger than 54 minutes by the box's clock (the token's hour less a margin),
+and hands them over again at its own turn end. A later turn whose selection has no usable Azure or GCP
 identity (for example the agent switched to a paused one) removes them when it
 sets up the box: a chat holds one identity per cloud at a time, and a command
 never switches to another. Nothing on the box is written or removed while it is
@@ -330,7 +333,7 @@ being captured or rotated. Each write or removal holds the box's lease row
 shared (`withSandboxLeaseWriteFence`), so a capture or rotation can't start
 during it, and one that started first is seen and waited for; it advances no
 workspace generation. The box kills each of these commands after 60 seconds
-(`timeout`, where the box has it), and when a command fails or its answer is
+(`timeout`; a box without it runs none of them), and when a command fails or its answer is
 lost the lease stays held until that deadline has passed. A box whose provider
 snapshots the whole machine, `/tmp` included (Modal `snapshot_filesystem`, E2B
 `snapshot`), gets no handoff: its turn removes the files at turn end as before.

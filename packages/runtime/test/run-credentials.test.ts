@@ -1345,8 +1345,18 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
         materializeBackgroundRunCredentials(session as never, material, {
           ...options,
           keepLiveDirectories: [directory],
+          keepLiveMaxAgeSeconds: 60,
         }),
       ).rejects.toThrow("kept directory is invalid");
+    }
+    for (const keepLiveMaxAgeSeconds of [undefined, 0, 1.5]) {
+      await expect(
+        materializeRunCredentials(session as never, material, {
+          ...options,
+          keepLiveDirectories: ["gcp/identity"],
+          ...(keepLiveMaxAgeSeconds === undefined ? {} : { keepLiveMaxAgeSeconds }),
+        }),
+      ).rejects.toThrow("keepLiveMaxAgeSeconds");
     }
     await expect(
       materializeBackgroundRunCredentials(session as never, material, {
@@ -1380,6 +1390,68 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await clearRunCredentialsForAttempt(session as never, options);
     const removed = await session.exec({ cmd: `test -e ${root}/azure-cli; echo $?` });
     expect(removed.stdout.trim()).toBe("1");
+    await clearRunCredentials(session as never, sessionId);
+    await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
+  });
+
+  test("kept Azure files keep the Azure CLI's wrapper and sign-in while another cloud's files go", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const { fakeDirectory, azure, az } = await installFakeAz(session, sessionId);
+    const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    const withGcp = azure("token-one");
+    await materializeRunCredentials(
+      session as never,
+      {
+        ...withGcp,
+        files: [
+          ...withGcp.files,
+          { path: "gcp/identity/subject-token.jwt", content: "gcp", mode: "0400", renewable: true },
+        ],
+      },
+      options,
+    );
+    expect((await az("account show")).stdout).toBe("signed-in:token-one");
+    const empty = normalizeRunCredentialsResolution(resolution(), expected);
+    const keep = { keepLiveDirectories: ["azure"], keepLiveMaxAgeSeconds: 3_000 };
+    const survives = async () =>
+      (
+        await session.exec({
+          cmd: [
+            `cat ${root}/live/files/azure/federated-token.jwt; echo`,
+            `test -x ${root}/bin/az; echo $?`,
+            `test -e ${azureProfile(root)}/azureProfile.json; echo $?`,
+            `test -e ${root}/live/files/gcp; echo $?`,
+          ].join("\n"),
+        })
+      ).stdout
+        .trim()
+        .split("\n");
+    // After the turn: GCP's identity went and Azure's renewal failed.
+    const background: Array<{ directory: string; ageSeconds: number }>[] = [];
+    expect(
+      await materializeBackgroundRunCredentials(session as never, empty, {
+        ...options,
+        ...keep,
+        onKept: (kept) => background.push(kept),
+      }),
+    ).toBe("written");
+    expect(background[0]!.map((kept) => kept.directory)).toEqual(["azure"]);
+    expect(await survives()).toEqual(["token-one", "0", "0", "1"]);
+    // A successor attempt whose exchange failed does the same.
+    const successor: Array<{ directory: string; ageSeconds: number }>[] = [];
+    await materializeRunCredentials(session as never, empty, {
+      sessionId,
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 2,
+      pruneOtherAttempts: true,
+      prunePreviousGenerations: true,
+      ...keep,
+      onKept: (kept) => successor.push(kept),
+    });
+    expect(successor[0]!.map((kept) => kept.directory)).toEqual(["azure"]);
+    expect(await survives()).toEqual(["token-one", "0", "0", "1"]);
     await clearRunCredentials(session as never, sessionId);
     await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
   });

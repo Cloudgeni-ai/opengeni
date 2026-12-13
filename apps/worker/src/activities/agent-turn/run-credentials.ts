@@ -59,6 +59,7 @@ import {
 } from "../codemode-token-renewal";
 import {
   bindRunCredentialResolver,
+  CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS,
   runCredentialAuthNeededPayloads,
   runCredentialModelNote,
 } from "../run-credentials";
@@ -924,6 +925,10 @@ async function prepareRunCredentialsObserved(
               eventing.toolCancellationFenceRef.current,
             )
           : undefined;
+        // Files of an identity whose renewal failed (a successor's first
+        // exchange, say) stay for the background commands using them while
+        // they are young enough.
+        const keepLiveDirectories = runCredentialResolver.keptCloudDirectories?.() ?? [];
         const failure = await writeRunCredentialFilesSoftly({
           initial: pruneOtherAttempts,
           write: async () =>
@@ -941,6 +946,12 @@ async function prepareRunCredentialsObserved(
                   Object.keys(material.environment).length === 0 &&
                   material.files.length === 0
                     ? { prunePreviousGenerations: true }
+                    : {}),
+                  ...(keepLiveDirectories.length > 0
+                    ? {
+                        keepLiveDirectories,
+                        keepLiveMaxAgeSeconds: CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS,
+                      }
                     : {}),
                   ...(commandRunner ? { commandRunner } : {}),
                 }),

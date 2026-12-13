@@ -8,7 +8,11 @@ import type {
   ToolRef,
 } from "@opengeni/contracts";
 import type { Settings } from "@opengeni/config";
-import { getSessionRootId, type Database } from "@opengeni/db";
+import {
+  getSessionRootId,
+  WORKSPACE_IDENTITY_TOKEN_LIFETIME_SECONDS,
+  type Database,
+} from "@opengeni/db";
 import {
   normalizeRunCredentialsResolution,
   renewableRunCredentialMaterial,
@@ -20,6 +24,8 @@ import {
   sessionCloudIdentitySelection,
   type SessionCloudIdentityResolver,
 } from "./session-cloud-identities";
+import { CLOUD_IDENTITY_KEEP_MARGIN_MS } from "./cloud-identity-resolver";
+import { cloudIdentityFileDirectory } from "./cloud-identity-run-credentials";
 import {
   nextRunCredentialRenewalDelay,
   RUN_CREDENTIAL_MAX_RETRY_MS,
@@ -35,6 +41,16 @@ import {
 // the AWS keys' renewal or withdrawal is written in time; a slower provider
 // answer is used by the next renewal.
 const PROVIDER_RENEWAL_WAIT_MS = 20_000;
+
+/**
+ * Azure and GCP files a later attempt could not renew (its exchange failed)
+ * stay on the box for background commands while their oldest file is younger
+ * than this by the box's clock: the workspace token's lifetime less the keep
+ * margin and the longest wait for the next write, which checks again.
+ */
+export const CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS =
+  WORKSPACE_IDENTITY_TOKEN_LIFETIME_SECONDS -
+  (CLOUD_IDENTITY_KEEP_MARGIN_MS + RUN_CREDENTIAL_MAX_RETRY_MS) / 1_000;
 
 export type RunCredentialResolutionContext = {
   db: Database;
@@ -78,6 +94,12 @@ export type BoundRunCredentialResolver = {
    * when there are none.
    */
   backgroundCloudIdentities?(): BackgroundCloudIdentityMaterial | null;
+  /**
+   * Directories under `live/files` of the clouds whose latest renewal failed
+   * on the identity their files come from: writes carry them over while they
+   * are young enough (CLOUD_IDENTITY_KEEP_MAX_AGE_SECONDS).
+   */
+  keptCloudDirectories?(): string[];
 };
 
 /** Renewable cloud identity files for background commands after their turn. */
@@ -91,7 +113,44 @@ export type BackgroundCloudIdentityMaterial = {
   identities: { azure?: string; gcp?: string };
   /** When their resolvers want to be called again. */
   renewAt: Date | null;
+  /**
+   * Clouds whose renewal failed on the same identity: their files already on
+   * the box are carried over while young enough, not written from `material`.
+   */
+  kept?: KeptCloudDirectory[];
 };
+
+export type KeptCloudDirectory = {
+  cloud: "azure" | "gcp";
+  binding: string;
+  /** Under `live/files`. */
+  directory: string;
+};
+
+/**
+ * The clouds whose renewal failed (not those no longer set up) on a known
+ * binding, and that `material` carries no files for.
+ */
+export function keptCloudDirectories(
+  clouds: ReadonlyArray<{
+    cloud: SessionCloudIdentityResolver["cloud"];
+    binding?: string | null;
+    failed?: boolean;
+    material: NormalizedRunCredentialMaterial | null;
+  }>,
+): KeptCloudDirectory[] {
+  const kept: KeptCloudDirectory[] = [];
+  for (const entry of clouds) {
+    if (entry.cloud === "aws" || !entry.failed || !entry.binding) continue;
+    if (renewableRunCredentialMaterial(entry.material)) continue;
+    kept.push({
+      cloud: entry.cloud,
+      binding: entry.binding,
+      directory: cloudIdentityFileDirectory(entry.cloud, entry.binding),
+    });
+  }
+  return kept;
+}
 
 /**
  * The part of cloud identity material that background commands keep after
@@ -102,6 +161,8 @@ export function backgroundCloudIdentityMaterial(
   clouds: ReadonlyArray<{
     cloud: SessionCloudIdentityResolver["cloud"];
     binding?: string | null;
+    /** Its renewal failed: its files on the box may be kept. */
+    failed?: boolean;
     material: NormalizedRunCredentialMaterial | null;
     renewAt: number | null;
   }>,
@@ -119,14 +180,15 @@ export function backgroundCloudIdentityMaterial(
     if (entry.binding) identities[entry.cloud] = entry.binding;
     merged = mergeRunCredentialMaterial(merged, renewable);
   }
-  return merged
-    ? {
-        material: merged,
-        clouds: delivered,
-        identities,
-        renewAt: wakes.length ? new Date(Math.min(...wakes)) : null,
-      }
-    : null;
+  const kept = keptCloudDirectories(clouds);
+  if (!merged && kept.length === 0) return null;
+  return {
+    material: merged ?? emptyRunCredentialMaterial(),
+    clouds: delivered,
+    identities,
+    renewAt: wakes.length ? new Date(Math.min(...wakes)) : null,
+    ...(kept.length ? { kept } : {}),
+  };
 }
 
 export function buildRunCredentialsRequest(
@@ -359,13 +421,18 @@ export async function bindRunCredentialResolver(
     return async (
       request: RunCredentialsRequest,
       scheduled: boolean,
-    ): Promise<{ material: NormalizedRunCredentialMaterial | null; renewAt: number | null }> => {
+    ): Promise<{
+      material: NormalizedRunCredentialMaterial | null;
+      renewAt: number | null;
+      failed: boolean;
+    }> => {
       try {
         const resolution = await cloud.resolver(request, { scheduled });
         retryMs = 30_000;
         return {
           material: normalizeRunCredentialsResolution(resolution, scope),
           renewAt: resolution.renewAt ? Date.parse(resolution.renewAt) : null,
+          failed: resolution.status === "auth_needed",
         };
       } catch (error) {
         // Unusable cloud material never fails the turn or another source's renewal.
@@ -383,6 +450,7 @@ export async function bindRunCredentialResolver(
             ],
           },
           renewAt,
+          failed: true,
         };
       }
     };
@@ -390,6 +458,7 @@ export async function bindRunCredentialResolver(
   let background: BackgroundCloudIdentityMaterial | null = null;
   return {
     backgroundCloudIdentities: () => background,
+    keptCloudDirectories: () => (background?.kept ?? []).map((kept) => kept.directory),
     resolve: async ({ purpose, forceRefresh, scheduled = false }) => {
       const request = { ...frozenRequest, purpose, forceRefresh };
       const [, ...clouds] = await Promise.all([

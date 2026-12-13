@@ -5,7 +5,10 @@ import {
   type NormalizedRunCredentialMaterial,
 } from "@opengeni/runtime/sandbox";
 import type { BackgroundCommandCredentialsTarget } from "../../background-command-credentials-contract";
-import { initialBackgroundCredentialsState } from "../background-command-credentials";
+import {
+  initialBackgroundCredentialsState,
+  type KeptOnBox,
+} from "../background-command-credentials";
 import type { BackgroundCloudIdentityMaterial } from "../run-credentials";
 import type { StartBackgroundCommandCredentialRenewal } from "../types";
 
@@ -33,8 +36,15 @@ export async function handOffCloudIdentitiesToBackgroundCommands(input: {
         sessionState?: unknown;
       })
     | null;
-  /** Writes the background generation on the box under the attempt's fences. */
-  write: (material: NormalizedRunCredentialMaterial) => Promise<"written" | "superseded">;
+  /**
+   * Writes the background generation on the box under the attempt's fences,
+   * carrying `keepLiveDirectories` over while young enough and telling
+   * `onKept` which were.
+   */
+  write: (
+    material: NormalizedRunCredentialMaterial,
+    keep: { keepLiveDirectories: string[]; onKept: (kept: KeptOnBox[]) => void },
+  ) => Promise<"written" | "superseded">;
   onFailure?: (stage: "lookup" | "write" | "start", error: unknown) => void;
   hasRunningCommand?: typeof sessionHasRunningBackgroundCommandOnBox;
   now?: () => number;
@@ -65,20 +75,29 @@ export async function handOffCloudIdentitiesToBackgroundCommands(input: {
     input.onFailure?.("lookup", error);
     return false;
   }
+  let carried: KeptOnBox[] = [];
   try {
-    if ((await input.write(background.material)) === "superseded") return false;
+    const written = await input.write(background.material, {
+      keepLiveDirectories: (background.kept ?? []).map((kept) => kept.directory),
+      onKept: (kept) => {
+        carried = kept;
+      },
+    });
+    if (written === "superseded") return false;
   } catch (error) {
     input.onFailure?.("write", error);
     return false;
   }
+  const state = initialBackgroundCredentialsState(
+    { ...box, providerBackend },
+    background,
+    (input.now ?? Date.now)(),
+    carried,
+  );
+  // Nothing was written or carried over: the caller removes the generation.
+  if (state.clouds.length === 0) return false;
   try {
-    await input.start(
-      initialBackgroundCredentialsState(
-        { ...box, providerBackend },
-        background,
-        (input.now ?? Date.now)(),
-      ),
-    );
+    await input.start(state);
     return true;
   } catch (error) {
     input.onFailure?.("start", error);

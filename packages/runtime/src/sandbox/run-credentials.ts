@@ -501,7 +501,10 @@ async function runCredentialCommand(
   session: RunCredentialCommandSession,
   cmd: string,
   commandRunner?: RunCredentialCommandRunner,
-  /** The box kills the command after this many seconds (where it has `timeout`). */
+  /**
+   * The box kills the command after this many seconds. A box without
+   * `timeout` runs nothing and the command fails.
+   */
   deadlineSeconds?: number,
 ): Promise<string> {
   const marked = `set +x\nset -eu\n${cmd}\nprintf '\\n${COMMAND_OK_MARKER}\\n'`;
@@ -513,7 +516,8 @@ async function runCredentialCommand(
         : [
             "set +x",
             `_opengeni_command=${shellQuote(marked)}`,
-            `if command -v timeout >/dev/null 2>&1; then timeout -s KILL ${boxDeadline(deadlineSeconds)} ${shell}; else ${shell}; fi`,
+            // Without `timeout` the deadline can't hold: nothing runs.
+            `if command -v timeout >/dev/null 2>&1; then timeout -s KILL ${boxDeadline(deadlineSeconds)} ${shell}; else exit 75; fi`,
           ].join("\n"),
     yieldTimeMs: 120_000,
     maxOutputTokens: 4_000,
@@ -623,17 +627,73 @@ export type MaterializeRunCredentialsOptions = {
   pruneSupersededGenerations?: boolean;
   commandRunner?: RunCredentialCommandRunner;
   /**
-   * The box kills each command after this many seconds (where it has
-   * `timeout`), so a caller that stops waiting knows when none still runs.
+   * The box kills each command after this many seconds, so a caller that
+   * stops waiting knows when none still runs. A box without `timeout` runs
+   * nothing and the write fails.
    */
   boxDeadlineSeconds?: number;
   /**
-   * Background generations only: directories under `live/files` (for
-   * example `gcp/<binding>`) carried over from the generation being
-   * replaced, when this one does not write them.
+   * Directories under `live/files` (for example `gcp/<binding>`) carried over
+   * from the generation `live` names into this one, when this one does not
+   * write them and their oldest file is younger than `keepLiveMaxAgeSeconds`
+   * by the box's clock. `onKept` is told which were carried and that age.
    */
   keepLiveDirectories?: readonly string[];
+  keepLiveMaxAgeSeconds?: number;
+  onKept?: (kept: Array<{ directory: string; ageSeconds: number }>) => void;
 };
+
+const KEPT_MARKER = "__OPENGENI_RUN_CREDENTIAL_KEPT__";
+
+/** Shell lines that carry kept directories into the staged generation. */
+function keptDirectorySteps(options: MaterializeRunCredentialsOptions): string[] {
+  const directories = options.keepLiveDirectories ?? [];
+  if (directories.length === 0) return [];
+  const maxAge = options.keepLiveMaxAgeSeconds;
+  if (maxAge === undefined || !Number.isSafeInteger(maxAge) || maxAge <= 0) {
+    throw new RunCredentialValidationError("keepLiveMaxAgeSeconds must be a positive integer");
+  }
+  return directories.flatMap((directory) => {
+    if (!KEPT_DIRECTORY.test(directory)) {
+      throw new RunCredentialValidationError(`kept directory is invalid: ${directory}`);
+    }
+    const from = `"$_opengeni_credential_root/live/files/"${shellQuote(directory)}`;
+    const to = `"$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name/files/"${shellQuote(directory)}`;
+    return [
+      `if [ -d ${from} ] && [ ! -e ${to} ]; then`,
+      "  _opengeni_now=$(date +%s)",
+      '  _opengeni_oldest="$_opengeni_now"',
+      `  for _opengeni_file in $(find ${from} -type f); do`,
+      '    _opengeni_mtime=$(stat -c %Y -- "$_opengeni_file" 2>/dev/null || echo 0)',
+      '    [ "$_opengeni_mtime" -lt "$_opengeni_oldest" ] && _opengeni_oldest="$_opengeni_mtime"',
+      "  done",
+      "  _opengeni_age=$((_opengeni_now - _opengeni_oldest))",
+      `  if [ "$_opengeni_age" -lt ${maxAge} ]; then`,
+      `    _opengeni_kept=${to}`,
+      '    mkdir -p -- "${_opengeni_kept%/*}"',
+      `    cp -pR -- ${from} "$_opengeni_kept"`,
+      `    printf '\n%s %s %s\n' ${KEPT_MARKER} ${shellQuote(directory)} "$_opengeni_age"`,
+      "  fi",
+      "fi",
+    ];
+  });
+}
+
+function reportKept(options: MaterializeRunCredentialsOptions, output: string): void {
+  if (!options.onKept || !options.keepLiveDirectories?.length) return;
+  const wanted = new Set(options.keepLiveDirectories);
+  // A box can report its output more than once (as output and as stdout).
+  const kept = new Map<string, number>();
+  for (const line of output.split("\n")) {
+    const [marker, directory, age] = line.trim().split(" ");
+    if (marker !== KEPT_MARKER || !directory || !wanted.has(directory)) continue;
+    const ageSeconds = Number(age);
+    if (Number.isSafeInteger(ageSeconds) && ageSeconds >= 0) {
+      kept.set(directory, Math.max(ageSeconds, kept.get(directory) ?? 0));
+    }
+  }
+  options.onKept([...kept].map(([directory, ageSeconds]) => ({ directory, ageSeconds })));
+}
 
 function boxDeadline(seconds: number): number {
   if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 3_600) {
@@ -687,6 +747,8 @@ export async function materializeBackgroundRunCredentials(
     | "commandRunner"
     | "boxDeadlineSeconds"
     | "keepLiveDirectories"
+    | "keepLiveMaxAgeSeconds"
+    | "onKept"
   >,
 ): Promise<"written" | "superseded"> {
   return await withSandboxOperationPurpose("run_credentials", () =>
@@ -854,25 +916,22 @@ async function materializeRunCredentialsUnscoped(
 
   // The Azure CLI's sign-in holds the identity's tokens: it goes when the
   // credentials no longer carry that identity or replace every earlier one.
+  // Kept Azure files (see keepLiveDirectories) keep the CLI's sign-in too:
+  // the cleanup then runs only if none was carried over.
+  const keep = keptDirectorySteps(options);
+  const keepsAzure = (options.keepLiveDirectories ?? []).some(
+    (directory) => directory === "azure" || directory.startsWith("azure/"),
+  );
+  const azureCliRemoval = `rm -rf -- ${shellQuote(azureCliConfigDirectory(root))}${azureCliSignIn ? "" : ` ${shellQuote(commandDirectory)} ${homeCommandDirectory}`}`;
   const azureCliCleanup =
     !azureCliSignIn || options.prunePreviousGenerations === true
-      ? [
-          `rm -rf -- ${shellQuote(azureCliConfigDirectory(root))}${azureCliSignIn ? "" : ` ${shellQuote(commandDirectory)} ${homeCommandDirectory}`}`,
-        ]
+      ? keepsAzure
+        ? [
+            `if [ ! -d "$_opengeni_credential_root/versions/$_opengeni_credential_version_name/files/azure" ]; then ${azureCliRemoval}; fi`,
+          ]
+        : [azureCliRemoval]
       : [];
   if (background) {
-    const keep = (options.keepLiveDirectories ?? []).map((directory) => {
-      if (!KEPT_DIRECTORY.test(directory)) {
-        throw new RunCredentialValidationError(`kept directory is invalid: ${directory}`);
-      }
-      return [
-        `  if [ -d "$_opengeni_credential_root/live/files/"${shellQuote(directory)} ] && [ ! -e "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name/files/"${shellQuote(directory)} ]; then`,
-        `    _opengeni_kept="$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name/files/"${shellQuote(directory)}`,
-        '    mkdir -p -- "${_opengeni_kept%/*}"',
-        `    cp -pR -- "$_opengeni_credential_root/live/files/"${shellQuote(directory)} "$_opengeni_kept"`,
-        "  fi",
-      ].join("\n");
-    });
     steps.push(
       [
         `_opengeni_credential_root=${shellQuote(root)}`,
@@ -887,7 +946,7 @@ async function materializeRunCredentialsUnscoped(
         `  printf '\n%s\n' ${SUPERSEDED_MARKER}`,
         "else",
         // Carried over from the generation `live` names, which is this attempt's.
-        ...keep,
+        ...keep.map((line) => `  ${line}`),
         '  mv -- "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name" "$_opengeni_credential_root/versions/$_opengeni_credential_version_name"',
         '  rm -f -- "$_opengeni_credential_root/.live-next"',
         '  ln -s -- "versions/$_opengeni_credential_version_name" "$_opengeni_credential_root/.live-next"',
@@ -909,7 +968,9 @@ async function materializeRunCredentialsUnscoped(
       options.commandRunner,
       options.boxDeadlineSeconds,
     );
-    return output.includes(SUPERSEDED_MARKER) ? "superseded" : "written";
+    if (output.includes(SUPERSEDED_MARKER)) return "superseded";
+    reportKept(options, output);
+    return "written";
   }
   steps.push(
     [
@@ -920,6 +981,9 @@ async function materializeRunCredentialsUnscoped(
       `_opengeni_credential_prefix=${shellQuote(prefix)}`,
       ...pointerLockAcquireCommands(root),
       'previous=$(cat -- "$_opengeni_credential_root/current" 2>/dev/null || :)',
+      // Carried over from the generation `live` names (an earlier attempt's,
+      // for its background commands, when this one could not renew it).
+      ...keep,
       'mv -- "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name" "$_opengeni_credential_root/versions/$_opengeni_credential_version_name"',
       // Switch `live` atomically where mv supports -T; otherwise replace it.
       'rm -f -- "$_opengeni_credential_root/.live-next"',
@@ -948,7 +1012,10 @@ async function materializeRunCredentialsUnscoped(
       ...pointerLockReleaseCommands(),
     ].join("\n"),
   );
-  await runCredentialSteps(session, steps, options.commandRunner);
+  reportKept(
+    options,
+    await runCredentialSteps(session, steps, options.commandRunner, options.boxDeadlineSeconds),
+  );
 }
 
 export async function clearRunCredentials(
