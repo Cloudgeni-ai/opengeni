@@ -428,6 +428,11 @@ export async function createValidatedScheduledTask(input: {
   eventSourceFetch?: typeof fetch | undefined;
   /** Asks GitHub as the person in All my repositories; tests replace it. */
   githubPersonalFetch?: typeof fetch | undefined;
+  /**
+   * The new task's id, for a caller that creates one task at most once (a
+   * guided agent setup's trigger). Omitted: a new random id.
+   */
+  id?: string | undefined;
 }): Promise<ScheduledTask> {
   // Integration Knowledge sync was removed. The request field stays in the
   // public schema until the next SDK major, so refuse it clearly.
@@ -560,7 +565,7 @@ export async function createValidatedScheduledTask(input: {
     reusableSessionCanPost: null,
     verifySlackChannel: input.verifySlackChannel,
   });
-  const id = crypto.randomUUID();
+  const id = input.id ?? crypto.randomUUID();
   validateScheduledTaskSchedule(input.payload.schedule);
   const target = await validateScheduledTaskTarget({
     db: input.db,

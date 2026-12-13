@@ -3279,6 +3279,7 @@ export const SESSION_EVENT_TYPES = [
   "session.profile_set",
   "session.waiting_on.changed",
   "session.links.changed",
+  "session.agent_setup.changed",
   "session.visibility.changed",
   "session.personal_resources.attached",
   "session.mcp.approval_policy.updated",
