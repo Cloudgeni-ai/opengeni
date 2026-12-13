@@ -935,7 +935,7 @@ describe("archiving with a paused sub-chat", () => {
     await pauseAndHold(grant, child.id, run);
 
     const archived = await archive(grant, parent.id);
-    expect(archived.sessionIds.sort()).toEqual([parent.id, child.id].sort());
+    expect(archived?.sessionIds.sort()).toEqual([parent.id, child.id].sort());
   });
 
   test("a running sub-chat still asks for confirmation", async () => {

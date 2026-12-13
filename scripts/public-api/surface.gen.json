@@ -32059,14 +32059,6 @@
         "$.workspaceId": "string!"
       }
     },
-    "SessionActivity": {
-      "io": [
-        "output"
-      ],
-      "shape": {
-        "$": "enum=[\"\\\"cancelled\\\"\",\"\\\"failed\\\"\",\"\\\"idle\\\"\",\"\\\"paused\\\"\",\"\\\"waiting\\\"\",\"\\\"working\\\"\"]"
-      }
-    },
     "SessionAdminAccess": {
       "io": [
         "output"
@@ -32763,7 +32755,7 @@
         "$.accountId": "string!",
         "$.activeTurnId": "string! null",
         "$.activelyWorking": "boolean!",
-        "$.activity": "ref(SessionActivity)?",
+        "$.activity": "enum?=[\"\\\"cancelled\\\"\",\"\\\"failed\\\"\",\"\\\"idle\\\"\",\"\\\"paused\\\"\",\"\\\"waiting\\\"\",\"\\\"working\\\"\"]",
         "$.admissionBlock": "ref(SessionAdmissionBlock)? null",
         "$.agentId": "string? null",
         "$.archiveVersion": "integer!",

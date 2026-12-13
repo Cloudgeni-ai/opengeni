@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { SessionActivity } from "../src/index";
+import { SessionListEntry } from "../src/index";
 import { sessionListEntry } from "../src/session-list-entries";
 import { SESSION_ACTIVITIES, sessionActivity } from "../src/session-activity";
 
@@ -40,7 +40,6 @@ describe("sessionActivity", () => {
   });
 
   test("the schema and the list projection use the same words", () => {
-    expect(SessionActivity.options).toEqual([...SESSION_ACTIVITIES]);
     const entry = sessionListEntry({
       id: crypto.randomUUID(),
       status: "idle",
@@ -52,5 +51,8 @@ describe("sessionActivity", () => {
       titleSource: "agent",
     } as unknown as Parameters<typeof sessionListEntry>[0]);
     expect(entry.activity).toBe("paused");
+    for (const activity of SESSION_ACTIVITIES) {
+      expect(SessionListEntry.shape.activity.safeParse(activity).success).toBe(true);
+    }
   });
 });
