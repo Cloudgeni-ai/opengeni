@@ -115,9 +115,12 @@ its reconciliation. A scheduler that answers with a limit refusal
 so the write is undone and the request fails with a retryable `503
 upstream_unavailable` (`details.code` `scheduled_task_scheduler_refused`);
 a limit could refuse every later retry, so it is never kept as a silent
-pending schedule. Other scheduler errors keep their `500`
-(`scheduled_task_scheduler_error`); either error says whether the change was
-saved, with `outcomeUnknown` when it could not be undone. A new task's schedule
+pending schedule. A pause is the exception: undoing it would set the task
+active again while its schedule keeps firing, so a refused pause is kept and
+reconciled like an unreachable scheduler (fires check the saved status, so the
+saved pause already stops runs). Other scheduler errors keep their `500`
+(`scheduled_task_scheduler_error`, not retryable); either error says whether
+the change was saved, with `outcomeUnknown` when it could not be undone. A new task's schedule
 registration commits with its row (`scheduled_task_schedule_outbox`, due after
 a short grace), and the create settles it once the schedule is registered. A
 create that stops before that (a lost answer, a stopped process) is registered

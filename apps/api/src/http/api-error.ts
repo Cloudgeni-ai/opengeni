@@ -195,7 +195,8 @@ export function scheduledTaskTargetAccessHttpError(error: unknown): ApiHttpError
  * Says plainly whether the change was saved: undone (nothing to reconcile;
  * retry), or not undone (outcome unknown; the saved task is reconciled).
  * A refusal for a limit or an unreachable scheduler is a retryable 503; any
- * other scheduler error keeps the 500 it always had. `details.code` is
+ * other scheduler error keeps the 500 it always had and is not retryable,
+ * since repeating the same write fails the same way. `details.code` is
  * `scheduled_task_<reason>`. Lock or commit failures keep their own mapping.
  */
 export function scheduledTaskSyncHttpError(error: unknown): ApiHttpError | null {
@@ -209,7 +210,7 @@ export function scheduledTaskSyncHttpError(error: unknown): ApiHttpError | null 
   return new ApiHttpError(busy ? 503 : 500, {
     code: busy ? "upstream_unavailable" : "internal_error",
     message,
-    retryable: true,
+    retryable: busy,
     outcomeUnknown: !error.persistenceRestored,
     details: { code: `scheduled_task_${error.reason}` },
     cause: error,

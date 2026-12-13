@@ -107,6 +107,9 @@ export function apiErrorAdvice(error: unknown): string {
   if (isPermissionDenied(error)) {
     return "You don't have permission to do this. Ask an admin for access.";
   }
+  if (isOutcomeUnknown(error)) {
+    return "The change may have been saved. Reload the page and check before trying again.";
+  }
   if (status === undefined) {
     if (isNetworkFailure(error) || !(error instanceof Error)) {
       return "Check your connection and try again.";
@@ -126,8 +129,22 @@ export function apiErrorAdvice(error: unknown): string {
     return readableServerSentence(serverMessage) ?? "Check what you entered and try again.";
   }
   if (status === 429) return "Too many requests right now. Wait a moment and try again.";
+  // A route that words its 503 for people marks it with a `details.code`; a bare
+  // gateway or proxy message ("upstream unavailable") keeps the generic advice.
+  const worded =
+    status === 503 && apiErrorDetailCode(error) ? readableServerSentence(serverMessage) : undefined;
+  if (worded) return worded;
   if (status >= 500) return "Opengeni couldn't finish the request. Try again in a moment.";
   return "Try again. If it keeps happening, reload the page.";
+}
+
+/** The request may have taken effect even though it failed (`outcomeUnknown` on the error). */
+export function isOutcomeUnknown(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === "object" &&
+    (error as { outcomeUnknown?: unknown }).outcomeUnknown === true
+  );
 }
 
 /**

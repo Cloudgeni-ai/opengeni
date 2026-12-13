@@ -535,6 +535,48 @@ test("a refused edit is undone and reported, not kept as a silent pending retry"
   expect(await outboxEntries(original.id)).toBe(0);
 });
 
+test("a pause Temporal refuses for a limit stays paused and is reconciled, never resumed", async () => {
+  if (!available) return;
+  const original = await task();
+  const paused = await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+    status: "paused",
+  });
+  const refusing = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw temporalRpcFailure("update", 8);
+    },
+    remove: async () => {},
+  });
+  const result = await syncUpdatedScheduledTask({
+    db: client.db,
+    workflowClient: workflowClientFor(refusing),
+    previous: { task: original },
+    task: paused,
+  });
+  expect(result).toEqual({ schedule: "pending" });
+  // The pause stands (fires check the saved status), and the pump writes it to Temporal later.
+  expect(await getScheduledTask(client.db, workspace.workspaceId, original.id)).toEqual(paused);
+  expect(await pendingReconciliations(original.id)).toHaveLength(1);
+
+  // Turning it back on adds runs, so a refusal of that is still undone.
+  const resumed = await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+    status: "active",
+  });
+  await expect(
+    syncUpdatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(refusing),
+      previous: { task: paused },
+      task: resumed,
+    }),
+  ).rejects.toMatchObject({ persistenceRestored: true, reason: "scheduler_refused" });
+  expect((await getScheduledTask(client.db, workspace.workspaceId, original.id))?.status).toBe(
+    "paused",
+  );
+});
+
 test("a created task whose schedule the request never registered is registered by the pump", async () => {
   if (!available) return;
   const created = await createdThroughTheApi();

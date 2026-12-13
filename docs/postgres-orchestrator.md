@@ -376,7 +376,7 @@ tasks across tenants without a SECURITY DEFINER routine.
   the lifecycle pump; the sweep alone would not find a task with neither a
   row nor a Temporal Schedule. A pending handover or an unreachable Temporal
   keeps the saved write for reconciliation; Temporal's `RESOURCE_EXHAUSTED`
-  undoes it and fails the request
+  undoes it and fails the request, except a pause, which is kept and reconciled
   ([scheduled-task-access.md](scheduled-task-access.md)).
 - **Handover.** The API moves each task between a Temporal Schedule and its
   row, from its sync and from a 30 s sweep, every step its own transaction

@@ -1236,6 +1236,36 @@ describe("API helpers", () => {
     });
   });
 
+  test("only a scheduler refusal or outage is retryable, not another scheduler error", async () => {
+    const app = createApp({
+      settings: testSettings(),
+      db: {} as never,
+      bus: {} as never,
+      workflowClient: {} as never,
+      managedAuth: null,
+    });
+    const cause = new Error("synthetic scheduler failure");
+    const reasons = ["scheduler_refused", "scheduler_unavailable", "scheduler_error"] as const;
+    for (const reason of reasons)
+      for (const restored of [true, false])
+        app.post(`/v1/test/schedule-${reason}-${restored}`, () => {
+          throw new ScheduledTaskSyncError(cause, restored, reason);
+        });
+    const retryable = async (reason: string, restored: boolean) => {
+      const response = await app.request(
+        `http://localhost/v1/test/schedule-${reason}-${restored}`,
+        { method: "POST" },
+      );
+      return ((await response.json()) as { error: { retryable: unknown } }).error.retryable;
+    };
+    for (const restored of [true, false]) {
+      expect(await retryable("scheduler_refused", restored)).toBe(true);
+      expect(await retryable("scheduler_unavailable", restored)).toBe(true);
+      // Repeating the same write fails the same way.
+      expect(await retryable("scheduler_error", restored)).toBe(false);
+    }
+  });
+
   test("suppresses unhandled internal error messages and bounds invalid correlation ids", async () => {
     const app = createApp({
       settings: testSettings(),

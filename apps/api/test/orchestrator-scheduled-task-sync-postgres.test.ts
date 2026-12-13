@@ -3,6 +3,7 @@ import {
   createValidatedScheduledTask,
   ScheduledTaskSyncError,
   syncCreatedScheduledTask,
+  syncUpdatedScheduledTask,
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -623,6 +624,61 @@ describe("Postgres schedule synchronizer", () => {
     expect(error).toMatchObject({ persistenceRestored: true, reason: "scheduler_refused" });
     expect(await getScheduledTask(client.db, scope.workspaceId, created.id)).toBeNull();
     expect(await row(created)).toBeNull();
+    expect(await outboxEntries(created.id)).toBe(0);
+  });
+
+  test("a transitional pause that Temporal refuses for a limit stays paused and is reconciled", async () => {
+    if (!client) return;
+    const { port } = fakeTemporalPort();
+    let refuse = false;
+    const transitional = createScheduledTaskSynchronizer({
+      engines: { primary: "postgres", temporal: true, postgres: true },
+      temporalSynchronizer: unusedTemporal,
+      db: client.db,
+      jobs: jobs!,
+      temporal: {
+        ...port,
+        // RESOURCE_EXHAUSTED on removing a leftover Temporal Schedule.
+        remove: async (temporalScheduleId) => {
+          if (refuse) throw temporalRpcFailure("delete", 8);
+          await port.remove(temporalScheduleId);
+        },
+      },
+      schedulerError: (error) =>
+        orchestratedScheduleWriteFailure(error, ScheduledTaskHandoverPendingError),
+    });
+    const created = await createdThroughTheApi();
+    await syncCreatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(transitional),
+      task: created,
+    });
+    expect(await row(created)).toMatchObject({ backend: "postgres", paused: false });
+
+    refuse = true;
+    const paused = await updateScheduledTask(client.db, scope.workspaceId, created.id, {
+      status: "paused",
+    });
+    const result = await syncUpdatedScheduledTask({
+      db: client.db,
+      workflowClient: workflowClientFor(transitional),
+      previous: { task: created },
+      task: paused,
+    });
+    expect(result).toEqual({ schedule: "pending" });
+    // Still paused (fires check the saved status), and queued for the pump.
+    expect(await getScheduledTask(client.db, scope.workspaceId, created.id)).toEqual(paused);
+    expect(await outboxEntries(created.id)).toBe(1);
+
+    // Once Temporal answers again, the pump applies the pause to the row.
+    refuse = false;
+    await shared!.admin`
+      update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${created.id}::uuid`;
+    await reconcileExhaustedScheduledTasks({
+      db: client.db,
+      sync: (pending) => transitional.sync(pending),
+    });
+    expect(await row(created)).toMatchObject({ backend: "postgres", paused: true });
     expect(await outboxEntries(created.id)).toBe(0);
   });
 });

@@ -3079,13 +3079,18 @@ export type ScheduledTaskSyncResult = { schedule: "synced" | "pending" };
  * undoing it would turn a short scheduler outage into a lost request. Runs in
  * the synchronizer's locked transaction; a savepoint keeps a failed enqueue
  * from poisoning the compensation that follows it.
+ *
+ * A write that pauses the task is also kept when the scheduler refused it
+ * for a limit (`keepRefused`): undoing it would set the task active again
+ * and its schedule would keep firing while the scheduler throttles.
  */
 async function deferUnavailableScheduleSync(
   db: Database,
   task: Pick<ScheduledTask, "id" | "workspaceId">,
   error: unknown,
+  keepRefused = false,
 ): Promise<boolean> {
-  if (!(error instanceof ScheduledTaskScheduleUnavailableError)) return false;
+  if (!keptOnScheduleFailure(error, keepRefused)) return false;
   try {
     await db.transaction(async (tx) => {
       await enqueueScheduledTaskScheduleReconciliation(tx, task.workspaceId, task.id);
@@ -3094,6 +3099,13 @@ async function deferUnavailableScheduleSync(
   } catch {
     return false;
   }
+}
+
+function keptOnScheduleFailure(error: unknown, keepRefused: boolean): boolean {
+  return (
+    error instanceof ScheduledTaskScheduleUnavailableError ||
+    (keepRefused && error instanceof ScheduledTaskScheduleRefusedError)
+  );
 }
 
 /**
@@ -3223,14 +3235,22 @@ export async function syncUpdatedScheduledTask(input: {
   task: ScheduledTask;
 }): Promise<ScheduledTaskSyncResult> {
   let schedule: ScheduledTaskSyncResult["schedule"] = "synced";
+  // A pause only stops work, and fires check the saved status, so the saved
+  // pause already stops runs. Undoing it would resume a schedule its owner,
+  // an admin or an agent turned off. Anything that starts or widens runs is
+  // still undone on a refusal.
+  const pauses = input.previous.task.status !== "paused" && input.task.status === "paused";
   try {
     await input.workflowClient.syncScheduledTask({
       task: input.task,
       onFailure: async (db, error) => {
-        if (await deferUnavailableScheduleSync(db, input.task, error)) {
+        if (await deferUnavailableScheduleSync(db, input.task, error, pauses)) {
           schedule = "pending";
           return null;
         }
+        // The retry could not be queued: the pause still stands, unreconciled.
+        if (pauses && keptOnScheduleFailure(error, true))
+          return new ScheduledTaskSyncError(error, false);
         let persistenceRestored = true;
         try {
           await db.transaction(async (tx) => {
