@@ -925,7 +925,7 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     const cache = `${directory}/cache`;
     const log = `${directory}/uv.log`;
     const commands =
-      "sh cat chmod cksum cp cut date dirname env find flock grep head id ls mkdir mv readlink rm sha256sum sleep stat tail timeout touch tr wc";
+      "sh cat chmod cksum cp cut date dirname env find flock grep head id ls mkdir mktemp mv readlink rm sha256sum sleep stat tail timeout touch tr wc";
     const prepared = await session.exec({
       cmd: [
         `mkdir -p ${tools} ${forward} ${directory}/bin`,
@@ -969,7 +969,7 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     // The run credentials' az wrapper stays first, then the box's CLI
     // wrapper, then uv and the box's own commands, none of them az.
     const command = (args: string, prefix = "") =>
-      `export OPENGENI_AZURE_CLI_CACHE=${cache}; ${prefix ? `${prefix}; ` : ""}PATH="\${PATH%%:*}:${forward}:${tools}:${clean}"; timeout 30 az ${args}`;
+      `export OPENGENI_AZURE_CLI_CACHE=${cache}; ${prefix ? `${prefix}; ` : ""}test_timeout="$(command -v timeout)"; PATH="\${PATH%%:*}:${forward}:${tools}:${clean}"; "$test_timeout" 30 az ${args}`;
     const az = async (chat: string, args: string, prefix = "") =>
       await withRunCredentialsSession(session, chat).exec({ cmd: command(args, prefix) });
     const uvCalls = async () =>
@@ -1156,6 +1156,33 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(await calls()).toContain("group list");
     await clearRunCredentials(session as never, sessionId);
     await session.exec({ cmd: `sleep 1; rm -rf ${directory} ${fakeDirectory}` });
+  });
+
+  test("an Azure CLI install that stalls ends at its deadline on a box without timeout", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const { fakeDirectory, azure, calls } = await installFakeAz(session, sessionId);
+    const { directory, az } = await withoutAzureCli(session, sessionId, `${fakeDirectory}/az`);
+    await session.exec({ cmd: `rm -f ${directory}/bin/timeout` });
+    await materializeRunCredentials(session as never, azure("token-one"), {
+      sessionId,
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+    });
+    const started = Date.now();
+    const stalled = await az(
+      sessionId,
+      "group list",
+      "export FAKE_UV_SECONDS=20 OPENGENI_AZURE_CLI_INSTALL_SECONDS=2",
+    );
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(stalled.exitCode).toBe(127);
+    expect(stalled.stderr).toContain(
+      "az: Opengeni could not install the Azure CLI: it did not finish within 2 seconds.",
+    );
+    expect(await calls()).not.toContain("group list");
+    await clearRunCredentials(session as never, sessionId);
+    await session.exec({ cmd: `rm -rf ${directory} ${fakeDirectory}` });
   });
 
   test("two first az commands at once install the Azure CLI once", async () => {
@@ -1841,6 +1868,15 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(result.stderr).toContain(
       "gcloud: Opengeni could not install the Google Cloud CLI: it did not finish within 2 seconds.",
     );
+    // The same on a box without timeout.
+    await session.exec({ cmd: `rm -rf ${directory}/cache; rm -f ${directory}/bin/timeout` });
+    const restarted = Date.now();
+    const bare = await run("export OPENGENI_GOOGLE_CLOUD_CLI_INSTALL_SECONDS=2");
+    expect(Date.now() - restarted).toBeLessThan(3_500);
+    expect(bare.exitCode).toBe(127);
+    expect(bare.stderr).toContain(
+      "gcloud: Opengeni could not install the Google Cloud CLI: it did not finish within 2 seconds.",
+    );
     await session.exec({ cmd: `sleep 3; rm -rf ${directory}` });
   });
 });
@@ -1857,7 +1893,7 @@ async function withLocalGcloudArchive(
 ): Promise<(prefix?: string) => Promise<{ exitCode: number; stdout: string; stderr: string }>> {
   const pythonDirectory = python.slice(0, python.lastIndexOf("/"));
   const commands =
-    "sh cat chmod cut date dirname env find flock grep gzip id mkdir mv readlink rm sed sha256sum sleep tail tar timeout uname";
+    "sh cat chmod cut date dirname env find flock grep gzip id mkdir mktemp mv readlink rm sed sha256sum sleep tail tar timeout uname";
   const prepared = await session.exec({
     cmd: [
       `real_python="$(command -v python3)" || exit 1`,

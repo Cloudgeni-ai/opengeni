@@ -138,9 +138,23 @@ export function azureCliSignInWrapper(root: string): string {
     "  opengeni_az_left || return 124",
     "  if command -v timeout >/dev/null 2>&1; then",
     '    timeout "$opengeni_az_left" "$@"',
-    "  else",
-    '    "$@"',
+    "    return",
     "  fi",
+    // Without timeout: a watcher ends the command at the deadline. The
+    // command writes to a file, so a caller reading its output does not wait
+    // on anything the command left running.
+    '  opengeni_az_log="$(mktemp 2>/dev/null)" || opengeni_az_log=/dev/null',
+    '  "$@" >"$opengeni_az_log" 2>&1 &',
+    "  opengeni_az_pid=$!",
+    '  (sleep "$opengeni_az_left"; kill "$opengeni_az_pid") >/dev/null 2>&1 &',
+    "  opengeni_az_watch=$!",
+    '  wait "$opengeni_az_pid"',
+    "  opengeni_az_ran=$?",
+    '  kill "$opengeni_az_watch" 2>/dev/null || :',
+    '  [ "$opengeni_az_log" = /dev/null ] || { cat "$opengeni_az_log"; rm -f -- "$opengeni_az_log"; }',
+    // A command that failed once the deadline passed was ended by it.
+    '  [ "$opengeni_az_ran" -eq 0 ] || opengeni_az_left || return 124',
+    '  return "$opengeni_az_ran"',
     "}",
     "",
     // flock where the box has it, otherwise a lock directory. Automatic and

@@ -95,9 +95,23 @@ export function googleCloudCliWrapper(): string {
     "  opengeni_gc_left || return 124",
     "  if command -v timeout >/dev/null 2>&1; then",
     '    timeout "$opengeni_gc_left" "$@"',
-    "  else",
-    '    "$@"',
+    "    return",
     "  fi",
+    // Without timeout: a watcher ends the command at the deadline. The
+    // command writes to a file, so a caller reading its output does not wait
+    // on anything the command left running.
+    '  opengeni_gc_log="$(mktemp 2>/dev/null)" || opengeni_gc_log=/dev/null',
+    '  "$@" >"$opengeni_gc_log" 2>&1 &',
+    "  opengeni_gc_pid=$!",
+    '  (sleep "$opengeni_gc_left"; kill "$opengeni_gc_pid") >/dev/null 2>&1 &',
+    "  opengeni_gc_watch=$!",
+    '  wait "$opengeni_gc_pid"',
+    "  opengeni_gc_ran=$?",
+    '  kill "$opengeni_gc_watch" 2>/dev/null || :',
+    '  [ "$opengeni_gc_log" = /dev/null ] || { cat "$opengeni_gc_log"; rm -f -- "$opengeni_gc_log"; }',
+    // A command that failed once the deadline passed was ended by it.
+    '  [ "$opengeni_gc_ran" -eq 0 ] || opengeni_gc_left || return 124',
+    '  return "$opengeni_gc_ran"',
     "}",
     "",
     // flock where the box has it, otherwise a lock directory, so two first
