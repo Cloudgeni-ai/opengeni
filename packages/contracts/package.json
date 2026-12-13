@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/contracts",
-  "version": "6.53.1",
+  "version": "6.54.0",
   "description": "Shared zod schemas and wire-contract types for the Opengeni API.",
   "license": "Apache-2.0",
   "repository": {
@@ -457,6 +457,10 @@
     "./presentation-artifact-query": {
       "types": "./src/presentation-artifact-query.ts",
       "default": "./src/presentation-artifact-query.ts"
+    },
+    "./session-activity": {
+      "types": "./src/session-activity.ts",
+      "default": "./src/session-activity.ts"
     },
     "./session-list-entries": {
       "types": "./src/session-list-entries.ts",

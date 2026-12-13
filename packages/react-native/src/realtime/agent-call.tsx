@@ -113,6 +113,8 @@ export type NativeAgentCallProviderProps = {
    * sign-in is still being read at launch): start requests wait until then.
    */
   workspaceId: string | null;
+  /** Only accept incoming calls for this person. Null when signed out; omit while loading. */
+  incomingSubjectId?: string | null | undefined;
   /** Whether the user's workspace can use Codex voice models. */
   codexConnected: boolean;
   /** The system call integration (CallKit), or null where there is none. */
@@ -316,6 +318,8 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
   // An agent calling this phone: answering on the ring screen opens its chat's call.
   useIncomingAgentCalls({
     client,
+    ready: Boolean(workspaceId),
+    subjectId: props.incomingSubjectId,
     callAdapter,
     onRinging: (call, device) => {
       setTarget(
@@ -359,10 +363,7 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
       });
     },
     onError: (error) =>
-      onErrorRef.current(
-        messages.couldNotStart,
-        error instanceof Error ? error.message : undefined,
-      ),
+      onErrorRef.current(messages.couldNotStart, realtimeStartFailureText(t, error, "app")),
   });
 
   const outsideRef = useRef(callFromOutside);

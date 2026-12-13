@@ -442,8 +442,18 @@ describe("first-party MCP tool visibility policy", () => {
       const descriptions = new Map(tools.map((tool) => [tool.name, tool.description ?? ""]));
       expect(descriptions.get("session_pause")).toContain("including descendants");
       expect(descriptions.get("session_pause")).toContain(
-        "pausing an ancestor also stops this caller",
+        "pausing an ancestor also pauses this caller",
       );
+      // Stop is Pause's option for a sub-chat the agent abandons or replaces.
+      expect(descriptions.get("session_pause")).toContain(
+        "To abandon or replace a sub-chat instead, set stop",
+      );
+      expect(
+        Object.keys(
+          (tools.find((tool) => tool.name === "session_pause")?.inputSchema.properties ??
+            {}) as Record<string, unknown>,
+        ),
+      ).toContain("stop");
       // Queue and Steer read like a person's two modes, each naming the other.
       // The runtime discovery test ranks these exact first sentences against a
       // realistic connected catalog, so plain "send a message to a session"
@@ -508,7 +518,7 @@ describe("first-party MCP tool visibility policy", () => {
         })),
       }).catalog;
       const declarations = generateCodemodeDeclarations(catalog);
-      expect(declarations).toContain("pausing an ancestor also stops this caller");
+      expect(declarations).toContain("pausing an ancestor also pauses this caller");
       // Declarations keep each description's opening, which carries the mode.
       expect(declarations).toContain(
         "Like a person's Queue in the chat, a session that is mid-turn",
