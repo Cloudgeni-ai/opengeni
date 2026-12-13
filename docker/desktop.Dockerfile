@@ -419,7 +419,6 @@ ARG OPENGENI_PYTHON_EXCLUDE_NEWER=2026-09-25T00:00:00Z
 ARG NOVNC_REF=v1.5.0
 ARG WEBSOCKIFY_REF=v0.12.0
 ARG TTYD_VERSION=1.7.7
-ARG NODE_MAJOR=20
 ARG TARGETARCH
 ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1
 ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
@@ -471,38 +470,6 @@ RUN set -eux; \
     pdftotext -v; \
     pdfinfo -v
 
-# Node.js LTS from NodeSource. Pin the 20.x LTS line instead of inheriting the
-# distribution's moving Node release, mirroring the gh keyring+repo layer.
-# Its C++ headers (49 MB) only build native addons, and this image has no C
-# compiler; node-gyp downloads matching headers itself when one is added.
-# dpkg leaves them out, and the exclude file is removed at the end of the step.
-# The npm bundled with Node 20 is no longer updated, so dpkg leaves it out too
-# and npm's own pinned release (npm-runtime), which supports Node 20, is
-# copied in near the end of the image. That exclude is removed as well:
-# NodeSource's nodejs package deletes /usr/lib/node_modules/npm before every
-# install, so a later nodejs install in a box brings its own npm.
-RUN set -eux; \
-    export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
-    printf '%s\n' 'path-exclude=/usr/include/node/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
-    printf '%s\n' 'path-exclude=/usr/lib/node_modules/npm/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-npm; \
-    mkdir -p -m 755 /etc/apt/keyrings; \
-    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-        | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg; \
-    chmod go+r /etc/apt/keyrings/nodesource.gpg; \
-    echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_MAJOR}.x nodistro main" \
-        > /etc/apt/sources.list.d/nodesource.list; \
-    for attempt in 1 2 3; do \
-        rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
-        apt-get update && apt-get install -y --no-install-recommends nodejs && break; \
-        if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
-    done; \
-    rm -rf /var/lib/apt/lists/*; \
-    rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
-    rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-npm; \
-    test ! -e /usr/include/node/node.h; \
-    test ! -e /usr/lib/node_modules/npm/package.json; \
-    node --version
-
 # ---- Layer 2: DESKTOP STACK (X server + DE + pixel server + computer-use + record) ----
 # NO xfce4-goodies (pulls screensaver/power-manager/notifyd that fight a headless box);
 # NO xserver-xorg (Xvfb is the only X server; xorg pulls seat/udev cruft).
@@ -527,6 +494,31 @@ RUN set -eux; \
         if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
     done; \
     rm -rf /var/lib/apt/lists/*
+
+# ---- Layer 2b: native add-on toolchain ----
+# A desktop workspace can come back on a newer image with a newer Node, so
+# `npm rebuild` must be able to compile add-ons that have no prebuilt binary
+# for it. build-essential and pkgconf are what node-gyp needs (its Python is
+# the image's python3). The Cairo, Pango, JPEG, GIF and SVG headers are what
+# canvas, the common add-on with system dependencies, builds against with the
+# same features as its prebuilt binaries. The desktop stack above already
+# installs most of their runtime libraries.
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
+    toolchain_packages=" \
+        build-essential pkgconf \
+        libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev \
+    "; \
+    for attempt in 1 2 3; do \
+        rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
+        apt-get update && apt-get install -y --no-install-recommends $toolchain_packages && break; \
+        if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
+    done; \
+    rm -rf /var/lib/apt/lists/*; \
+    cc --version; \
+    c++ --version; \
+    make --version; \
+    pkg-config --exists cairo pangocairo libjpeg librsvg-2.0
 
 # ---- Layer 3: noVNC + websockify (pinned, git-cloned) ----
 RUN set -eux; \
@@ -801,13 +793,44 @@ RUN set -eux; \
 # Terraform, Checkov, GitHub CLI, and ttyd across source revisions.
 # The builder still pins every byte and runs real DOCX/XLSX/PPTX plus PNG/WebP
 # smoke probes before this copy, and the final image still doctors that runtime.
-# The desktop's Node 20 uses npm's pinned release; it sits here so an npm bump
-# leaves the stable toolchain layers above cached.
+# Node and npm are the headless image's: the pinned Node 22 release without
+# its distrusted compiled-in roots, npm's pinned release, and that Node
+# release's corepack, which the desktop has always shipped. They sit here so a
+# Node bump leaves the stable toolchain layers above cached. Earlier desktop
+# images had Node in /usr/bin, so those paths still lead here.
+# The release's own headers ship too, and npm's global config points node-gyp
+# at them, so `npm rebuild` compiles add-ons without downloading headers into
+# the workspace. A project's or user's own nodedir still wins.
+COPY --from=node-runtime /out/node /usr/local/bin/node
+COPY --from=node-target /usr/local/include/node /usr/local/include/node
 ARG NPM_VERSION
-COPY --from=npm-runtime /out/npm /usr/lib/node_modules/npm
+COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
+COPY --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack
 RUN set -eux; \
+    test "$(node --version)" = "v22.24.0"; \
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack; \
+    for tool in node npm npx corepack; do ln -s "/usr/local/bin/$tool" "/usr/bin/$tool"; done; \
+    ln -s /usr/local/bin/node /usr/bin/nodejs; \
+    mkdir -p /usr/local/etc; \
+    printf '%s\n' 'nodedir=/usr/local' > /usr/local/etc/npmrc; \
     test "$(npm --version)" = "${NPM_VERSION}"; \
-    npx --version
+    test "$(npm prefix -g)" = /usr/local; \
+    test "$(npm config get nodedir)" = /usr/local; \
+    grep -q '^#define NODE_MAJOR_VERSION 22$' /usr/local/include/node/node_version.h; \
+    npx --version; \
+    corepack --version; \
+    probe="$(mktemp -d)"; \
+    printf '%s\n' '{"targets":[{"target_name":"probe","sources":["probe.c"]}]}' > "$probe/binding.gyp"; \
+    printf '%s\n' '#include <node_api.h>' \
+      'static napi_value Init(napi_env env, napi_value exports) { return exports; }' \
+      'NAPI_MODULE(NODE_GYP_MODULE_NAME, Init)' > "$probe/probe.c"; \
+    printf '%s\n' '{"name":"probe","version":"1.0.0","private":true,"scripts":{"build":"node-gyp rebuild"}}' > "$probe/package.json"; \
+    (cd "$probe" && HOME="$probe/home" npm run build \
+      && node -e 'require("./build/Release/probe.node")'); \
+    test ! -e "$probe/home/.cache/node-gyp"; \
+    rm -rf "$probe"
 COPY --from=artifact-runtime-builder /opt/opengeni/artifact-runtime /opt/opengeni/artifact-runtime
 RUN set -eux; \
     if [ -f /opt/opengeni/artifact-runtime/installation.json ]; then \
