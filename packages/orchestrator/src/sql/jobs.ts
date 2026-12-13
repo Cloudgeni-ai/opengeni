@@ -91,6 +91,12 @@ export type OrchestratorJobData = {
    * named them, for a hand-over to Temporal (docs/postgres-orchestrator.md §3.1).
    */
   temporalStart?: { taskQueue?: string; reusePolicy: WorkflowIdReusePolicy };
+  /**
+   * Set on every step after the first (advance): the run has started, so a
+   * move back to Temporal leaves it on Postgres unless its workflow is
+   * restartSafe, even when the step repeats the first one.
+   */
+  continued?: true;
 };
 
 /** The output a workflow's last job completes with. */
@@ -112,6 +118,12 @@ export type OrchestratorWorkflowEntry = {
   policy: OrchestratorStepPolicy;
   /** Extra attempt so a lost last attempt still runs the step's failure handling. */
   extraAttempts?: number;
+  /**
+   * A run waiting to repeat its first step may start over from its original
+   * input on Temporal when its workspace moves back (a stateless reconcile
+   * loop). Without it, a run that has started stays on Postgres until it ends.
+   */
+  restartSafe?: boolean;
 };
 
 /**
@@ -562,6 +574,8 @@ export class OrchestratorJobs {
         ...(outcome.state !== undefined ? { state: outcome.state } : {}),
         policy: outcome.policy,
         ...(outcome.extraAttempts ? { extraAttempts: outcome.extraAttempts } : {}),
+        ...(job.data.temporalStart ? { temporalStart: job.data.temporalStart } : {}),
+        continued: true,
       };
       const sent = await this.boss.send(queue, data, {
         ...orchestratorStepJobOptions(outcome.policy, outcome.extraAttempts ?? 0),

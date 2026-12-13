@@ -663,7 +663,13 @@ beat; a busy session is asked to hand over and flips on a later pass. A
 delayed workflow start (a job at its first step, never attempted, due more
 than a minute later, such as a browser recording's deletion six hours out)
 does not hold the move: the migration sweep hands it to Temporal one job at
-a time. It parks the job in one statement (`start_after` `infinity`, with
+a time. A run that has already started is not a delayed start, even when its
+next step repeats the first: every later step's job is marked `continued`,
+so a background-command credential renewal waiting for its next check stays
+on Postgres and the move waits until it ends (when its background commands
+end). Only workflows marked `restartSafe`, the stateless session-title and
+video reconcile loops, are handed over between their passes, starting over
+from their input on Temporal. It parks the job in one statement (`start_after` `infinity`, with
 the original start time, when it was parked and the attempt count kept in
 its output), starts the workflow on Temporal with the remaining delay, the
 task queue and id reuse policy its starter named (kept on the job; older

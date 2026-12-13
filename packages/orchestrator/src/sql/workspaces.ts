@@ -614,7 +614,8 @@ export const orchestratorWorkspaceLiveJobs = (
  * starts to `start` (Temporal, with the remaining delay) instead of keeping
  * the move open until they run: jobs at their workflow's first step, never
  * attempted and due more than `minDelayMs` from now. Delayed later steps of
- * a running workflow stay: a workflow never splits across engines.
+ * a running workflow stay, including a repeat of the first step (`continued`)
+ * unless the workflow is restartSafe: a workflow never splits across engines.
  *
  * One job at a time and no statement spans a Temporal call: park the job
  * (HANDED, counting the attempt), start it, then cancel it. A job whose
@@ -636,10 +637,20 @@ export async function handOverDelayedOrchestratorWorkflowStarts(
   },
 ): Promise<{ moved: number; failed: number }> {
   const minDelayMs = input.minDelayMs ?? 60_000;
+  // A run that has started (a continuation, even of the first step: a
+  // credential renewal's next check) is not handed over unless its workflow
+  // may start over from its input; the move waits for it instead.
+  const restartSafe = Object.entries(input.workflows)
+    .filter(([, entry]) => entry.restartSafe)
+    .map(([workflowType]) => sql`${workflowType}`);
+  const notStarted =
+    restartSafe.length > 0
+      ? sql`(data->'continued' is null or data->>'workflowType' in (${sql.join(restartSafe, sql`, `)}))`
+      : sql`data->'continued' is null`;
   const fresh =
     input.newStarts === false
       ? sql`false`
-      : sql`(retry_count = 0 and start_after < 'infinity'
+      : sql`(retry_count = 0 and ${notStarted} and start_after < 'infinity'
           and start_after > now() + ${minDelayMs} * interval '1 millisecond')`;
   const rows = await orchestratorJobRows<{ id: string; name: string; data: OrchestratorJobData }>(
     db,

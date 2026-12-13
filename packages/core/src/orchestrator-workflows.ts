@@ -29,6 +29,11 @@ export type OrchestratorWorkflowEntry = {
   policy: OrchestratorStepPolicy;
   /** Extra attempt so a lost last attempt still runs the step's failure handling. */
   extraAttempts?: number;
+  /**
+   * A run waiting to repeat its first step may start over from its input on
+   * Temporal when its workspace moves back (a stateless reconcile loop).
+   */
+  restartSafe?: boolean;
 };
 
 /** Temporal's activity options in pg-boss units (Temporal's retry defaults: 1 s initial, 100 x initial maximum, unlimited attempts). */
@@ -114,10 +119,17 @@ export const ORCHESTRATOR_WORKFLOWS: Readonly<Record<string, OrchestratorWorkflo
   sessionArchiveRequestWorkflow: entry("control", "stop", "stopArchivedSessionWork"),
   sessionArchiveRestoreWorkflow: entry("control", "restore", "restoreArchivedSessions"),
   sessionStorageMaintenanceWorkflow: entry("control", "maintain", "maintainSessionStorage"),
-  sessionTitleWorkflow: entry("turn", "reconcile", "reconcileSessionTitle"),
+  // Stateless reconcile loops: every pass reads the current state again.
+  sessionTitleWorkflow: {
+    ...entry("turn", "reconcile", "reconcileSessionTitle"),
+    restartSafe: true,
+  },
   siteAuthMaintenanceWorkflow: entry("control", "maintain", "maintainSiteAuth"),
   transientObjectDeletionWorkflow: entry("control", "delete", "deleteTransientObjects"),
-  videoGenerationWorkflow: entry("turn", "reconcile", "reconcileVideoGeneration"),
+  videoGenerationWorkflow: {
+    ...entry("turn", "reconcile", "reconcileVideoGeneration"),
+    restartSafe: true,
+  },
   sessionWorkflowWakeDispatcherWorkflow: entry(
     "control",
     "dispatch",
