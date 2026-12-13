@@ -16,7 +16,7 @@
 -- never reads or writes. Its inserts take the defaults (it only ever writes
 -- a cloud's single identity, which is the default) and its updates name their
 -- columns. The one-row-per-cloud unique indexes stay in this release, so the
--- previous release's ON CONFLICT upserts keep their arbiter; 2005 and 2006
+-- previous release's ON CONFLICT upserts keep their arbiter; 2006 and 2007
 -- add the default-only unique indexes, and a later release drops the old
 -- ones once nothing relies on them.
 SET LOCAL lock_timeout = '5s';

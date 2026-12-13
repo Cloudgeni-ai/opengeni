@@ -170,6 +170,11 @@ describe("workspace cloud identities under concurrent writes", () => {
     for (const same of ["AZURE ADMIN", "Azure  admin", " azure\tadmin "]) {
       await expect(azure(same)).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
     }
+    // The same accented name, precomposed and with a combining accent.
+    await azure("Caf\u00e9 admin");
+    for (const same of ["Cafe\u0301 admin", "CAF\u00c9 ADMIN"]) {
+      await expect(azure(same)).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
+    }
     await expect(
       updateWorkspaceCloudIdentity(app.db, {
         ...scope,
@@ -214,7 +219,7 @@ describe("workspace cloud identities under concurrent writes", () => {
     await expect(
       updateWorkspaceAwsRole(app.db, { ...scope, identityId: second.id, name: "read-only" }),
     ).rejects.toBeInstanceOf(WorkspaceCloudIdentityNameTakenError);
-    expect((await listWorkspaceCloudIdentities(app.db, scope)).length).toBe(3);
+    expect((await listWorkspaceCloudIdentities(app.db, scope)).length).toBe(4);
     expect((await listWorkspaceAwsRoles(app.db, scope)).length).toBe(2);
   });
 

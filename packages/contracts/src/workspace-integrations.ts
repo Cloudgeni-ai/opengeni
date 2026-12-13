@@ -605,9 +605,9 @@ export const WORKSPACE_CLOUD_IDENTITY_NAME_MAX = 80;
  */
 export const WORKSPACE_CLOUD_IDENTITY_DEFAULT_LABEL = "Workspace default";
 
-/** A name as it is compared: without case, outer spaces or repeated spaces. */
+/** A name as it is compared: one Unicode form, without case, outer or repeated spaces. */
 export function cloudIdentityNameKey(name: string): string {
-  return name.trim().replace(/\s+/g, " ").toLowerCase();
+  return name.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
 }
 
 /** A cloud identity's name, like "Azure read-only". */
