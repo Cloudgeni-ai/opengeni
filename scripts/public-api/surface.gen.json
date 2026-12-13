@@ -47874,6 +47874,10 @@
       "ResizeHandle": "value",
       "ResizeHandleProps": "type"
     },
+    "@opengeni/react/ui/review-changes": {
+      "ReviewChange": "type",
+      "ReviewChanges": "value"
+    },
     "@opengeni/react/ui/revision-history": {
       "previousContent": "value",
       "Revision": "type",
@@ -47986,6 +47990,14 @@
     },
     "@opengeni/react/ui/skeleton": {
       "Skeleton": "value"
+    },
+    "@opengeni/react/ui/skill-revision-changes": {
+      "readSkillBase": "value",
+      "SkillBaseState": "type",
+      "SkillRevisionChanges": "value",
+      "SkillRevisionContent": "type",
+      "SkillRevisionFiles": "value",
+      "SkillUpdateChanges": "value"
     },
     "@opengeni/react/ui/stat-tile": {
       "sparklinePoints": "value",
