@@ -289,7 +289,12 @@ API process's listener drains it about once a second
 renews its registration (10 s) and sends each distinct queued hint, unchanged,
 on `opengeni_session_lists`, so every listener, including older binaries',
 gets the same payloads one commit later; streams still batch them every 15
-seconds. Without a live pump (older binaries only, no listener, every API
+seconds. A listener drains at once when it connects. A stopping API process
+leaves the pumps, waits (up to `SESSION_LIST_HINT_PUMP_RETIRE_FENCE_MS`) until
+no transaction ID assigned before it left is still running, then drains: every
+writer that saw it has then committed or rolled back its queued hint, so the
+last pump to leave, for example in a rollback, leaves nothing committed
+behind. Without a live pump (older binaries only, no listener, every API
 process gone) the trigger notifies in the transaction as before, and the
 first such write sends whatever an expired pump left queued; a crash or
 failover that empties the unlogged tables also reconnects every listener,

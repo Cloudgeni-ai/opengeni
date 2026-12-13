@@ -274,6 +274,13 @@ export const SESSION_LIST_HINT_PUMP_INTERVAL_MS = 1_000;
 export const SESSION_LIST_HINT_PUMP_TTL_MS = 10_000;
 /** Hints sent per drain; a full batch drains again at once. */
 export const SESSION_LIST_HINT_PUMP_BATCH = 10_000;
+/**
+ * How long a leaving pump waits for the writers that saw it to finish before
+ * its last drain. A writer still open after this sends its hint with the next
+ * drain anywhere, or the first write after every pump left.
+ */
+export const SESSION_LIST_HINT_PUMP_RETIRE_FENCE_MS = 5_000;
+const SESSION_LIST_HINT_PUMP_RETIRE_POLL_MS = 20;
 /** After the tables are missing or not granted (an older database), ask again this late. */
 const SESSION_LIST_HINT_PUMP_UNAVAILABLE_RETRY_MS = 60_000;
 
@@ -443,9 +450,9 @@ export function createSessionListChangeSource(
     pumpTimer.unref?.();
   };
   /**
-   * Leave the pumps, then send what is queued: a writer that saw this pump
-   * before it left may still queue a hint, which the next drain anywhere (or
-   * the first write after every pump left) sends.
+   * Leave the pumps, wait for the writers that saw this pump to finish, then
+   * send what is queued, so a hint queued just before this pump left and
+   * committed after is not left behind when it was the last pump.
    */
   const retirePump = async () => {
     pumpRetiring = true;
@@ -457,9 +464,27 @@ export function createSessionListChangeSource(
         `delete from ${quoteIdentifier(schema)}.session_list_hint_pumps where pump_id = $1::uuid`,
         [pumpId],
       );
+      // The hint triggers run per row, after the row is written, so a writer
+      // that saw this pump had its transaction ID before the delete committed:
+      // below the next ID now. Once no lower ID is running, each such writer
+      // has committed its queued hint or rolled it back. Read-only
+      // transactions hold no ID and never delay this.
+      const [fence] = await driver.unsafe<{ next: string }[]>(
+        `select pg_snapshot_xmax(pg_current_snapshot())::text as next`,
+      );
+      const deadline = Date.now() + SESSION_LIST_HINT_PUMP_RETIRE_FENCE_MS;
+      for (;;) {
+        const [row] = await driver.unsafe<{ passed: boolean }[]>(
+          `select pg_snapshot_xmin(pg_current_snapshot()) >= $1::xid8 as passed`,
+          [fence!.next],
+        );
+        if (row?.passed || Date.now() >= deadline) break;
+        await delay(SESSION_LIST_HINT_PUMP_RETIRE_POLL_MS);
+      }
       await drainHints(false);
     } catch {
-      // Its registration expires on its own.
+      // Its registration expires on its own; the next drain anywhere, or the
+      // first write after every pump left, sends what is queued.
     }
   };
   const emitTo = <Event>(targets: Set<(event: Event) => void>, event: Event) => {

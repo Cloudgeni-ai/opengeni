@@ -469,6 +469,59 @@ test("while a pump drains, list writes commit without NOTIFY and N writes become
   }
 });
 
+test("a writer that queued a hint while the last pump left is notified when it commits after", async () => {
+  const fixture = await listFixture("Retiring pump");
+  const source = createSessionListChangeSource(shared.appUrl, {
+    reconnectDelayMs: 5,
+    hintPump: { intervalMs: 60_000 },
+  });
+  const release = source.subscribe(() => undefined);
+  const writer = await shared.admin.reserve();
+  let closing: Promise<void> | undefined;
+  let open = false;
+  try {
+    await waitFor(async () => {
+      const [pumps] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from session_list_hint_pumps
+        where alive_until > clock_timestamp()`;
+      return pumps!.count === 1;
+    });
+    changes.length = 0;
+    // The writer sees the pump and queues its hint, then stays open while the
+    // last pump leaves (an API process stopping in a rollback).
+    await writer`begin`;
+    open = true;
+    await writer`update sessions set updated_at=clock_timestamp() where id=${fixture.sessionId}`;
+    release();
+    closing = source.close();
+    await waitFor(async () => {
+      const [pumps] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from session_list_hint_pumps`;
+      return pumps!.count === 0;
+    });
+    // Time for a final drain that does not wait for the writer to run.
+    await Promise.race([closing, Bun.sleep(300)]);
+    await writer`commit`;
+    open = false;
+    await closing;
+    await drain();
+    // The listener still connected (an older binary's) receives the hint.
+    expect(changes).toEqual([fixture.hint]);
+    const [left] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from session_list_hint_outbox`;
+    expect(left!.count).toBe(0);
+  } finally {
+    if (open) await writer`rollback`;
+    writer.release();
+    if (!closing) {
+      release();
+      closing = source.close();
+    }
+    await closing;
+    await shared.admin`delete from session_list_hint_outbox`;
+  }
+});
+
 test("without a live pump, writes notify as before and send what an expired pump left", async () => {
   const fixture = await listFixture("Expired pump");
   const left = { ...fixture.hint, sessionId: crypto.randomUUID() };
