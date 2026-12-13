@@ -134,15 +134,24 @@ export function azureCliSignInWrapper(root: string): string {
     '  [ "$opengeni_az_left" -gt 0 ]',
     "}",
     "",
-    // timeout ends the command's whole process group at the deadline, with
-    // KILL 2 seconds after TERM; past the deadline it reports a timeout.
+    // timeout ends the command at the deadline, with KILL 2 seconds after
+    // TERM; what is left of its process group then goes too, and past the
+    // deadline it reports a timeout. The command writes to a file, so a caller
+    // reading its output never waits on a process it started.
     "opengeni_az_bounded() {",
     "  opengeni_az_left || return 124",
     // Without timeout (installs refuse to start then) it runs unbounded.
     "  if command -v timeout >/dev/null 2>&1; then",
-    '    timeout -k 2 "$opengeni_az_left" "$@" 9>&-',
+    '    opengeni_az_log="$(mktemp 2>/dev/null)" || opengeni_az_log=/dev/null',
+    '    timeout -k 2 "$opengeni_az_left" "$@" >"$opengeni_az_log" 2>&1 9>&- &',
+    "    opengeni_az_timeout=$!",
+    '    wait "$opengeni_az_timeout"',
     "    opengeni_az_ran=$?",
-    '    [ "$opengeni_az_ran" -eq 0 ] || opengeni_az_left || return 124',
+    '    if [ "$opengeni_az_ran" -ne 0 ] && ! opengeni_az_left; then',
+    '      kill -s KILL -- "-$opengeni_az_timeout" 2>/dev/null || :',
+    "      opengeni_az_ran=124",
+    "    fi",
+    '    [ "$opengeni_az_log" = /dev/null ] || { cat "$opengeni_az_log"; rm -f -- "$opengeni_az_log"; }',
     '    return "$opengeni_az_ran"',
     "  fi",
     '  "$@" 9>&-',

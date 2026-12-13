@@ -91,15 +91,24 @@ export function googleCloudCliWrapper(): string {
     '  [ "$opengeni_gc_left" -gt 0 ]',
     "}",
     "",
-    // timeout ends the command's whole process group at the deadline, with
-    // KILL 2 seconds after TERM; past the deadline it reports a timeout.
+    // timeout ends the command at the deadline, with KILL 2 seconds after
+    // TERM; what is left of its process group then goes too, and past the
+    // deadline it reports a timeout. The command writes to a file, so a caller
+    // reading its output never waits on a process it started.
     "opengeni_gc_bounded() {",
     "  opengeni_gc_left || return 124",
     // Installs refuse to start without timeout, so this always has it.
     "  if command -v timeout >/dev/null 2>&1; then",
-    '    timeout -k 2 "$opengeni_gc_left" "$@" 9>&-',
+    '    opengeni_gc_log="$(mktemp 2>/dev/null)" || opengeni_gc_log=/dev/null',
+    '    timeout -k 2 "$opengeni_gc_left" "$@" >"$opengeni_gc_log" 2>&1 9>&- &',
+    "    opengeni_gc_timeout=$!",
+    '    wait "$opengeni_gc_timeout"',
     "    opengeni_gc_ran=$?",
-    '    [ "$opengeni_gc_ran" -eq 0 ] || opengeni_gc_left || return 124',
+    '    if [ "$opengeni_gc_ran" -ne 0 ] && ! opengeni_gc_left; then',
+    '      kill -s KILL -- "-$opengeni_gc_timeout" 2>/dev/null || :',
+    "      opengeni_gc_ran=124",
+    "    fi",
+    '    [ "$opengeni_gc_log" = /dev/null ] || { cat "$opengeni_gc_log"; rm -f -- "$opengeni_gc_log"; }',
     '    return "$opengeni_gc_ran"',
     "  fi",
     "  return 127",
