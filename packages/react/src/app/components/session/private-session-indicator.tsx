@@ -25,11 +25,12 @@ export function sessionVisibilityLabel(visibility: SessionVisibility): string {
  * look: an icon and, for the agent, a few muted words, no fill, 24px tall and
  * at least 44px each way to touch. On a touch screen the item's own box is
  * 44px tall, not a wider hit area around it, so a tap probe of the box finds
- * all of it; with no fill or border at rest, it looks the same. Phones and
- * narrow title bars keep just the icon.
+ * all of it; with no fill or border at rest, it looks the same. The box is
+ * square there, since a browser hit-tests the rounding and a round box would
+ * drop its corners. Phones and narrow title bars keep just the icon.
  */
 export const TITLE_ITEM_CLASS =
-  "relative inline-flex h-6 min-w-0 shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-xs whitespace-nowrap text-fg-muted transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
+  "relative inline-flex h-6 min-w-0 shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-xs whitespace-nowrap text-fg-muted transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:rounded-none";
 /** A title item that opens something answers the pointer. */
 export const TITLE_ITEM_INTERACTIVE_CLASS = "hover:bg-hover hover:text-fg";
 /** A title item's words: gone on phones and in narrow title bars. */
@@ -105,7 +106,7 @@ export function PrivateSessionIndicator() {
             role="img"
             tabIndex={0}
             aria-label={`Only me. ${PRIVATE_SESSION_EXPLANATION}`}
-            className="inline-flex shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-ring/55"
+            className="inline-flex shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-ring/55 pointer-coarse:rounded-none"
           >
             <SessionVisibilityFace visibility="private" />
           </span>

@@ -6558,6 +6558,11 @@
 :where(.og-root).ring-inset,:where(.og-root) .ring-inset {
     --tw-ring-inset: inset;
   }
+:where(.og-root).\*\:pointer-events-auto,:where(.og-root) .\*\:pointer-events-auto {
+    :is(& > *) {
+      pointer-events: auto;
+    }
+  }
 :where(.og-root).\*\:col-start-2,:where(.og-root) .\*\:col-start-2 {
     :is(& > *) {
       grid-column-start: 2;
@@ -12467,6 +12472,11 @@
 :where(.og-root).pointer-coarse\:gap-2\.5,:where(.og-root) .pointer-coarse\:gap-2\.5 {
     @media (pointer: coarse) {
       gap: calc(var(--spacing) * 2.5);
+    }
+  }
+:where(.og-root).pointer-coarse\:rounded-none,:where(.og-root) .pointer-coarse\:rounded-none {
+    @media (pointer: coarse) {
+      border-radius: 0;
     }
   }
 :where(.og-root).pointer-coarse\:rounded-og-md,:where(.og-root) .pointer-coarse\:rounded-og-md {

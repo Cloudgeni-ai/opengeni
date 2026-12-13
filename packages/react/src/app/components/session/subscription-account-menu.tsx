@@ -162,14 +162,15 @@ export function SubscriptionAccountMenu({
     <DropdownMenu {...(onOpenChange ? { onOpenChange } : {})}>
       <DropdownMenuTrigger asChild>
         {/* The button is the 44px touch box; the bordered pill inside it is
-            what shows, so a touch screen sees the same 24px pill. */}
+            what shows, so a touch screen sees the same 24px pill. The box is
+            square on touch: a round one would drop its corners from a tap. */}
         <button
           type="button"
           aria-label={ariaLabel}
           title={ariaLabel}
           data-subscription-account-trigger=""
           className={cn(
-            "group/account inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full outline-hidden pointer-coarse:min-h-11",
+            "group/account inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full outline-hidden pointer-coarse:min-h-11 pointer-coarse:rounded-none",
             choosing && "opacity-60",
           )}
         >
