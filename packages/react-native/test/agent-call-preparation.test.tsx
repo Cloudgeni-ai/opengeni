@@ -113,6 +113,7 @@ function fixture(
   const catalogWorkspaces: string[] = [];
   const systemTargets: (string | null)[] = [];
   const ended: string[] = [];
+  const requests: string[] = [];
   const client = {
     getWorkspaceRealtimeModelCatalog: async (workspaceId: string) => {
       catalogLoads++;
@@ -128,14 +129,21 @@ function fixture(
         ],
       };
     },
-    getAgentCall: async () => ({ state: "ringing" }),
+    getAgentCall: async () => {
+      requests.push("watch");
+      return { state: "ringing" };
+    },
     answerAgentCall: async () => {
+      requests.push("answer");
       log.push("claim");
       return new Promise((resolve) => {
         finishAnswer = resolve;
       });
     },
-    declineAgentCall: async () => ({ state: "declined" }),
+    declineAgentCall: async () => {
+      requests.push("decline");
+      return { state: "declined" };
+    },
   } as unknown as OpenGeniClient;
   const adapter: NativeCallAdapter = {
     subscribe: (listener) => {
@@ -148,7 +156,7 @@ function fixture(
       connectsBeforeAnswer,
       takeIncomingCalls: async () => [],
       getVoipToken: async () => null,
-      endIncomingCall() {},
+      endIncomingCall: (id) => void ended.push(id),
     },
     takePendingStartRequest: async () => null,
     startCall: async ({ target }) => {
@@ -166,29 +174,40 @@ function fixture(
     calls = useNativeAgentCall();
     return null;
   }
-  return {
-    render: () =>
-      renderComponent(
-        createElement(
-          NativeAgentCallProvider,
-          {
-            client,
-            workspaceId: "w",
-            codexConnected: true,
-            ...extra,
-            callAdapter: adapter,
-            webrtc: {
-              createPeerConnection: () => {
-                throw Error("mocked");
+  const tree = (ready = true, subjectId?: string | null) =>
+    createElement(
+      NativeAgentCallProvider,
+      {
+        client: ready
+          ? client
+          : ({
+              ...client,
+              answerAgentCall: async () => {
+                requests.push("unauthenticated answer");
+                throw new Error("authentication required");
               },
-              getUserMedia: async () => {
-                throw Error("mocked");
-              },
-            },
+            } as unknown as OpenGeniClient),
+        workspaceId: ready ? "w" : null,
+        incomingSubjectId: subjectId,
+        codexConnected: true,
+        ...extra,
+        callAdapter: adapter,
+        webrtc: {
+          createPeerConnection: () => {
+            throw Error("mocked");
           },
-          createElement(Child),
-        ),
-      ),
+          getUserMedia: async () => {
+            throw Error("mocked");
+          },
+        },
+      },
+      createElement(Child),
+    );
+  return {
+    tree,
+    render: () => renderComponent(tree()),
+    requests,
+    adapter,
     emit: (event: NativeCallEvent) => {
       for (const listener of listeners) listener(event);
     },
@@ -202,6 +221,121 @@ function fixture(
 }
 
 describe("native call preparation lifecycle", () => {
+  test("an answer taken natively during startup still arrives if the account loads first", async () => {
+    log.length = 0;
+    const f = fixture();
+    let replay!: (calls: NativeIncomingCall[]) => void;
+    let takes = 0;
+    f.adapter.incoming!.takeIncomingCalls = async () => {
+      if (++takes > 1) return [];
+      return new Promise<NativeIncomingCall[]>((resolve) => {
+        replay = resolve;
+      });
+    };
+    const view = await renderComponent(f.tree(false));
+    try {
+      await view.rerender(f.tree(true));
+      await act(async () => replay([{ ...incoming, state: "answered" }]));
+      expect(takes).toBe(1);
+      expect(f.requests).toEqual(["answer"]);
+      await act(async () => f.answer());
+      expect(log.filter((entry) => entry === "start")).toHaveLength(1);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a restored client never takes over another account's in-flight answer", async () => {
+    log.length = 0;
+    const f = fixture();
+    const view = await renderComponent(f.tree(true, "user:a"));
+    try {
+      await act(async () =>
+        f.emit({
+          type: "incomingAnswered",
+          call: { ...incoming, state: "answered", subjectId: "user:a" },
+        }),
+      );
+      await view.rerender(f.tree(false));
+      await view.rerender(f.tree(true, "user:b"));
+      await act(async () => f.answer());
+      expect(f.ended).toEqual([incoming.callId]);
+      expect(log).not.toContain("start");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test.each(["event", "replay"])(
+    "a cold %s answer waits for the signed-in client exactly once",
+    async (source) => {
+      log.length = 0;
+      const f = fixture();
+      const answer = { ...incoming, state: "answered" as const, subjectId: "user:a" };
+      let replay!: (calls: NativeIncomingCall[]) => void;
+      f.adapter.incoming!.takeIncomingCalls = () =>
+        new Promise((resolve) => {
+          replay = resolve;
+        });
+      const view = await renderComponent(f.tree(false));
+      try {
+        await act(async () => f.emit({ type: "incoming", call: incoming }));
+        await view.rerender(f.tree(false)); // Server restored; credential still loading.
+        await act(async () => {
+          if (source === "event") f.emit({ type: "incomingAnswered", call: answer });
+          replay(source === "event" ? [incoming] : [answer]);
+        });
+        expect(f.requests).toEqual([]);
+        expect(log).toEqual([]);
+        expect(f.catalogLoads()).toBe(0);
+        await view.rerender(f.tree(true, "user:a"));
+        await act(async () => f.emit({ type: "incomingAnswered", call: answer }));
+        expect(f.requests).toEqual(["answer"]);
+        expect(log).toContain("prepare");
+        await act(async () => f.answer());
+        expect(log.filter((entry) => entry === "start")).toHaveLength(1);
+        expect(document.body.textContent).toContain("Call screen");
+      } finally {
+        await view.unmount();
+      }
+    },
+  );
+
+  test.each(["ringing", "declined", "ended", "expired", "other account", "signed out"])(
+    "cold call: %s",
+    async (state) => {
+      log.length = 0;
+      const f = fixture();
+      const view = await renderComponent(f.tree(false));
+      try {
+        const call = {
+          ...incoming,
+          subjectId: "user:a",
+          ringUntil: state === "expired" ? new Date(0).toISOString() : null,
+        };
+        await act(async () => {
+          f.emit({ type: "incoming", call });
+          if (state === "declined")
+            f.emit({ type: "incomingDeclined", call: { ...call, state: "declined" } });
+          else if (state !== "ringing")
+            f.emit({ type: "incomingAnswered", call: { ...call, state: "answered" } });
+          if (state === "ended") f.emit({ type: "ended", callId: call.callId });
+        });
+        expect(f.requests).toEqual([]);
+        if (state === "signed out") await view.rerender(f.tree(false, null));
+        await view.rerender(f.tree(true, state === "other account" ? "user:b" : "user:a"));
+        expect(f.requests).toEqual(
+          state === "ringing" ? ["watch"] : state === "declined" ? ["decline"] : [],
+        );
+        if (state !== "ringing") expect(log).toEqual([]);
+        if (["expired", "other account", "signed out"].includes(state))
+          expect(f.ended).toEqual([call.callId]);
+      } finally {
+        await view.unmount();
+      }
+    },
+  );
+
   test.each([
     [true, true, "prepareIncoming"],
     [false, true, "prepare"],

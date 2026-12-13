@@ -448,6 +448,77 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
     ).rejects.toBeInstanceOf(SessionListAccessError);
   });
 
+  test("project chat counts equal the top-level chats each project's page lists", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const subjectId = "user:project-chat-counts";
+    await grantMember(workspace, subjectId);
+    const channel = await createChannel(db, { ...workspace, name: "Research" });
+    const withSubAgents = await session({
+      ...workspace,
+      message: "project chat with sub-agents",
+      channelId: channel.id,
+    });
+    const subAgent = await session({
+      ...workspace,
+      message: "sub-agent",
+      parentSessionId: withSubAgents.id,
+    });
+    await session({ ...workspace, message: "nested sub-agent", parentSessionId: subAgent.id });
+    await session({ ...workspace, message: "second project chat", channelId: channel.id });
+    await session({ ...workspace, message: "third project chat", channelId: channel.id });
+    const pinned = await session({ ...workspace, message: "pinned chat", channelId: channel.id });
+    const archived = await session({
+      ...workspace,
+      message: "archived chat",
+      channelId: channel.id,
+    });
+    const unfiled = await session({ ...workspace, message: "unfiled chat" });
+    await session({ ...workspace, message: "unfiled sub-agent", parentSessionId: unfiled.id });
+    await session({ ...workspace, message: "second unfiled chat" });
+    await setSessionPin(db, {
+      workspaceId: workspace.workspaceId,
+      subjectId,
+      sessionId: pinned.id,
+      pinned: true,
+    });
+    await archiveChat({ ...workspace, subjectId, sessionId: archived.id, archived: true });
+
+    const root = await listSessionEntriesForSubject(db, workspace.workspaceId, {
+      subjectId,
+      parentSessionId: null,
+      includePinned: false,
+      includeTotals: true,
+      limit: 1,
+    });
+    const group = (channelId: string | null) =>
+      root.totals?.groups.find((each) => each.channelId === channelId);
+    // `total` keeps counting sub-agent chats; `chats` counts the rows alone.
+    expect(group(channel.id)).toMatchObject({ total: 5, chats: 3 });
+    expect(group(null)).toMatchObject({ total: 3, chats: 2 });
+
+    // Each project's own page, read to its end, lists exactly that many chats.
+    const listed = async (channelId: string | null) => {
+      const ids: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = await listSessionEntriesForSubject(db, workspace.workspaceId, {
+          subjectId,
+          parentSessionId: null,
+          includePinned: false,
+          channelId,
+          limit: 2,
+          ...(cursor ? { cursor: decodeSessionListCursor(cursor)! } : {}),
+        });
+        ids.push(...page.sessions.map((row) => row.id));
+        cursor = page.nextCursor;
+      } while (cursor);
+      return ids;
+    };
+    expect(await listed(channel.id)).toHaveLength(group(channel.id)!.chats!);
+    expect(await listed(null)).toHaveLength(group(null)!.chats!);
+  });
+
   test("complete metadata exceeds painted-tree caps without hydrating configuration", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();

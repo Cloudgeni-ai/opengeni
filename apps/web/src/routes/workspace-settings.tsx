@@ -77,11 +77,14 @@ export function WorkspaceSettingsRoute({
   developer,
   access,
   cloud,
+  cloudIdentity,
 }: {
   workspaceId: string;
   section: WorkspaceSettingsSection;
   /** Settings > Cloud identities: the cloud whose page is open. */
   cloud?: CloudIdentityCloud | undefined;
+  /** Settings > Cloud identities: the identity whose page is open, or "new". */
+  cloudIdentity?: string | undefined;
   /** Settings > General: the Agent defaults or Meetings page, when open. */
   generalView?: "agent-defaults" | "meetings" | undefined;
   /** Settings > Developer: the webhook or provider page, or form, that is open. */
@@ -112,6 +115,7 @@ export function WorkspaceSettingsRoute({
       developer={developer}
       access={access}
       cloud={cloud}
+      cloudIdentity={cloudIdentity}
     />
   );
 }
@@ -138,6 +142,7 @@ function OperationalWorkspaceSettingsRoute({
   developer,
   access,
   cloud,
+  cloudIdentity,
 }: {
   workspaceId: string;
   section: WorkspaceSettingsSection;
@@ -146,6 +151,7 @@ function OperationalWorkspaceSettingsRoute({
   developer?: DeveloperLocation | undefined;
   access?: AccessSearch | undefined;
   cloud?: CloudIdentityCloud | undefined;
+  cloudIdentity?: string | undefined;
 }) {
   const context = useAppContext();
   const navigate = useNavigate();
@@ -320,11 +326,16 @@ function OperationalWorkspaceSettingsRoute({
             client={context.client}
             workspaceId={workspaceId}
             cloud={cloud}
-            onOpen={(next) =>
+            identity={cloudIdentity}
+            onOpen={(next, identity) =>
               void navigate({
                 to: "/workspaces/$workspaceId/settings",
                 params: { workspaceId },
-                search: { section: "cloud", ...(next ? { cloud: next } : {}) },
+                search: {
+                  section: "cloud",
+                  ...(next ? { cloud: next } : {}),
+                  ...(next && identity ? { identity } : {}),
+                },
               })
             }
           />

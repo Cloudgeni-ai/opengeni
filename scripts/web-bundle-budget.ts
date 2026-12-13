@@ -85,13 +85,13 @@ export type PageGraph = Readonly<{
  * (#8834): the visibility mark, the agent read and the composer's model mark
  * add one small shared chunk and about 6 KB raw (2.2 KB gzip) on main's
  * 5.29 MB and 5.58 MB raw then.
- * The sign-in page was measured again on 13 Dec 2026, when
- * every surface learned one shared session activity (`sessionActivity`, so a
- * paused chat holding its turn reads paused, not running): about 0.8 KB raw
- * (0.3 KB gzip) on main's 2.37 MB raw then.
+ * The first load and sign-in page were measured again on 13 Dec 2026 (main
+ * plus #8895), when the chat header's controls became 44 px touch boxes on
+ * phones: their touch-only rules add about 2.4 KB of CSS to every page, on
+ * main's 2.35 MB and 2.37 MB raw then.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
+  { name: "first load", routes: [], measured: { raw: 2_349_058, gzip: 626_318, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
@@ -109,7 +109,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_372_626, gzip: 636_333, files: 60 },
+    measured: { raw: 2_373_322, gzip: 636_211, files: 60 },
   },
   {
     name: "Console opened directly",

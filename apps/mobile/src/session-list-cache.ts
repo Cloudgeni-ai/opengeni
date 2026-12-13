@@ -1,5 +1,6 @@
 import type { Channel, ChatSession as Session } from "@opengeni/sdk";
 import type { PinnedSessionLists } from "@opengeni/react/session-list-model";
+import type { ProjectChatCounts, SavedProjectPage } from "./project-chats";
 
 /**
  * The last session lists a workspace showed, kept for the app's lifetime so
@@ -15,9 +16,32 @@ type Lists = {
   home?: PinnedSessionLists<Session>;
   sessions?: PinnedSessionLists<Session>;
   projects?: Channel[];
+  /** Chats per project in the chats menu; null from a server that doesn't count them. */
+  chatCounts?: ProjectChatCounts | null;
+  /** The chats menu's newest page held every chat. */
+  sessionsComplete?: boolean;
 };
 const lists = new Map<string, Lists>();
 const listeners = new Map<string, Set<(next: Lists) => void>>();
+/**
+ * How far the chats menu read each project with Show more (how many chats and
+ * the next cursor, null at its end), so opening it again reads those projects
+ * as far again.
+ */
+const projectPages = new Map<string, ReadonlyMap<string, SavedProjectPage>>();
+
+export function cachedProjectPages(
+  workspaceId: string | null | undefined,
+): ReadonlyMap<string, SavedProjectPage> {
+  return (workspaceId && projectPages.get(workspaceId)) || new Map();
+}
+
+export function rememberProjectPages(
+  workspaceId: string,
+  pages: ReadonlyMap<string, SavedProjectPage>,
+): void {
+  projectPages.set(workspaceId, pages);
+}
 
 export function cachedLists(workspaceId: string | null | undefined): Lists {
   return (workspaceId && lists.get(workspaceId)) || {};

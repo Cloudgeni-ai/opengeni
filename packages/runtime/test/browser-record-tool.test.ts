@@ -6,6 +6,7 @@ import type {
   BrowserRecordingSummary,
   InteractionTransport,
 } from "@opengeni/sdk";
+import { OpenGeniApiError } from "@opengeni/sdk";
 import { createInteractionAttemptToolDefinitions } from "../src/interaction-tools";
 
 const workspaceId = randomUUID();
@@ -133,5 +134,68 @@ describe("browser_record", () => {
       });
     }
     expect(calls).toBe(0);
+  });
+
+  test("a stop by recording ID alone finds the recording browser after the chat switched browsers", async () => {
+    const otherBrowserSessionId = randomUUID();
+    const calls: unknown[] = [];
+    const browser = (id: string, lastUsedAt: string) => ({
+      id,
+      lastUsedAt,
+      lifecycle: "active",
+      associations: [{ sessionId }],
+      placement: { kind: "external_provider", providerId: "test", placementId: "p" },
+    });
+    const [tool] = recordTool({
+      // The recording browser was used first; another one was used since.
+      listBrowserSessions: async () => ({
+        sessions: [
+          browser(browserSessionId, "2026-10-20T12:00:00.000Z"),
+          browser(otherBrowserSessionId, "2026-10-20T12:05:00.000Z"),
+        ],
+      }),
+      startBrowserRecording: async () => summary,
+      getBrowserRecording: async (...args: unknown[]) => {
+        calls.push(["get", ...args]);
+        if (args[1] !== browserSessionId) throw new OpenGeniApiError(404, "recording not found");
+        return summary;
+      },
+      saveBrowserRecording: async (...args: unknown[]) => {
+        calls.push(["save", ...args]);
+        if (args[1] !== browserSessionId) throw new OpenGeniApiError(404, "recording not found");
+        return saved;
+      },
+    });
+    expect(
+      (await tool!.execute({ operation: "stop", recordingId }, context)).structuredContent,
+    ).toEqual(saved);
+    expect(calls).toEqual([
+      ["save", workspaceId, otherBrowserSessionId, recordingId, { operationId }],
+      ["get", workspaceId, browserSessionId, recordingId],
+      ["save", workspaceId, browserSessionId, recordingId, { operationId }],
+    ]);
+  });
+
+  test("a stop that names its browser never looks for the recording elsewhere", async () => {
+    const calls: unknown[] = [];
+    const [tool] = recordTool({
+      listBrowserSessions: async () => {
+        calls.push("list");
+        return { sessions: [] };
+      },
+      startBrowserRecording: async () => summary,
+      getBrowserRecording: async () => {
+        calls.push("get");
+        return summary;
+      },
+      saveBrowserRecording: async () => {
+        calls.push("save");
+        throw new OpenGeniApiError(404, "recording not found");
+      },
+    });
+    expect(
+      await tool!.execute({ operation: "stop", browserSessionId, recordingId }, context),
+    ).toMatchObject({ isError: true });
+    expect(calls.filter((call) => call !== "list")).toEqual(["save"]);
   });
 });

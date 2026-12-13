@@ -14,6 +14,7 @@
  */
 
 import {
+  agentCloudIdentitiesFrom,
   AgentChatsFilter,
   AgentListFilter,
   AgentResponse,
@@ -22,6 +23,7 @@ import {
   CreateAgentFromTemplateRequest,
   CreateAgentRequest,
   DeleteAgentResponse,
+  ListAgentCloudIdentitiesResponse,
   ListAgentTemplatesResponse,
   ListAgentChatsResponse,
   ListAgentRevisionsResponse,
@@ -99,6 +101,7 @@ import type { Context, Hono } from "hono";
 import { z } from "zod";
 
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
+import { agentCloudIdentitiesForSave, agentCloudIdentityChoices } from "../agent-cloud-identities";
 import { agentRepositoriesForSave, workspaceRepositoryCatalog } from "../agent-repositories";
 import { ApiHttpError } from "../http/api-error";
 import { personLabel } from "../mcp/notification-tools";
@@ -378,6 +381,18 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     );
   });
 
+  // The workspace's cloud identities an agent can choose, by name: any member
+  // may use any of them, so any member may see them (not their settings).
+  app.get(`${base}/cloud-identities`, async (c) => {
+    const context = await requestContext(c, "sessions:read");
+    c.header("cache-control", "private, no-store");
+    return c.json(
+      ListAgentCloudIdentitiesResponse.parse({
+        identities: await agentCloudIdentityChoices(db, context.home),
+      }),
+    );
+  });
+
   app.get(`${base}/:agentId`, async (c) => {
     const context = await requestContext(c, "sessions:read");
     c.header("cache-control", "private, no-store");
@@ -619,6 +634,17 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
             hasPermission(grant.permissions, "github:use"),
           )
         : [];
+    const cloudIdentities = await agentCloudIdentitiesForSave(
+      db,
+      home,
+      request.cloudIdentities,
+      {},
+    );
+    if ("problem" in cloudIdentities) {
+      throw agentError(400, "agent_setup_invalid", cloudIdentities.problem, {
+        problem: cloudIdentities.problem,
+      });
+    }
     let created: AgentRecord;
     try {
       created = (
@@ -637,6 +663,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
           toolPermissions: request.toolPermissions,
           skills: request.skills,
           repositories,
+          cloudIdentities: cloudIdentities.cloudIdentities,
           templateKey,
           origin: "app",
           sourceSessionId: request.sourceSessionId,
@@ -728,6 +755,20 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
             hasPermission(grant.permissions, "github:use"),
           )
         : undefined;
+    const cloudIdentities =
+      request.cloudIdentities !== undefined
+        ? await agentCloudIdentitiesForSave(
+            db,
+            home,
+            request.cloudIdentities,
+            agentCloudIdentitiesFrom(current.cloudIdentities),
+          )
+        : undefined;
+    if (cloudIdentities && "problem" in cloudIdentities) {
+      throw agentError(400, "agent_setup_invalid", cloudIdentities.problem, {
+        problem: cloudIdentities.problem,
+      });
+    }
     const outcome = await updateAgent(db, home, {
       agentId: current.id,
       expectedVersion: request.expectedVersion,
@@ -747,6 +788,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
           : {}),
         ...(request.skills !== undefined ? { skills: request.skills } : {}),
         ...(repositories !== undefined ? { repositories } : {}),
+        ...(cloudIdentities ? { cloudIdentities: cloudIdentities.cloudIdentities } : {}),
         ...(changesOrganizationAccess ? { organizationAccess: access.organizationAccess } : {}),
         ...(changesEditAccess && request.editAccess ? { editAccess: request.editAccess } : {}),
         ...(ownModel ?? {}),

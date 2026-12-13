@@ -18677,6 +18677,15 @@ export const SessionListTotals = /* @__PURE__ */ defineSkillContractSchema(() =>
       z.object({
         channelId: primitives.nullableUuid,
         total: primitives.nonnegativeInteger,
+        /**
+         * Active, unpinned top-level chats in the group: what its page
+         * (`channelId`) lists of active chats with the same filters, except
+         * that each automation run counts on its own and Site conversations
+         * count one by one when `siteConversations` lists them. Archived chats
+         * never count, whatever the page lists. `total` also counts sub-agent
+         * chats. Absent from older servers.
+         */
+        chats: z.number().int().nonnegative().optional(),
         attention: primitives.nonnegativeInteger,
         attentionSince: z.string().datetime().nullable(),
         failed: primitives.nonnegativeInteger,

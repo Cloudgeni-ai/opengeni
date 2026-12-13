@@ -233,14 +233,16 @@ export function SubagentsLabel({ count }: { count: number }) {
  * A small line above the child chat's title, so the header keeps one height
  * with or without it and the title keeps its row. Phones and narrow headers
  * show "‹ Parent"; wider ones show the parent with earlier sessions in a menu
- * before it.
+ * before it. The title row's 44px touch boxes reach up into this line, so
+ * only its links and menu button take a tap there; the rest, separators
+ * included, passes to the row below.
  */
 const CRUMB_NAV =
-  "relative z-10 flex h-4 min-w-0 items-center gap-0.5 text-2xs leading-4 text-fg-muted";
+  "pointer-events-none relative z-10 flex h-4 min-w-0 items-center gap-0.5 text-2xs leading-4 text-fg-muted";
 const WIDE_CRUMB = "hidden min-w-0 items-center gap-0.5 sm:flex @max-[34rem]/titlebar:hidden!";
 const NARROW_CRUMB = "sm:hidden @max-[34rem]/titlebar:inline-flex!";
 const CRUMB_LINK =
-  "inline-flex min-w-0 max-w-60 items-center gap-0.5 rounded-sm outline-hidden transition-colors hover:text-fg focus-visible:ring-1 focus-visible:ring-ring/55";
+  "pointer-events-auto inline-flex min-w-0 max-w-60 items-center gap-0.5 rounded-sm outline-hidden transition-colors hover:text-fg focus-visible:ring-1 focus-visible:ring-ring/55";
 
 function CrumbSeparator() {
   return <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-fg-subtle" />;
@@ -316,7 +318,7 @@ export function SessionAncestryBreadcrumb({
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-fg-subtle hover:bg-surface-2 hover:text-fg"
+                  className="pointer-events-auto inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-fg-subtle hover:bg-surface-2 hover:text-fg"
                   aria-label={
                     earlier.length === 1
                       ? "1 earlier session"

@@ -34,6 +34,7 @@ const {
 } = await import("./recorder-context");
 const { createMeetingsFixture, ELSEWHERE_RECORDING_ID, FAILED_RECORDING_ID, TEAMMATE_SUBJECT_ID } =
   await import("../testing/meetings-fixture");
+const { recordingImagesChanged } = await import("../hooks/use-recordings");
 
 async function render(node: React.ReactNode, host?: (container: HTMLElement) => void) {
   const container = document.createElement("div");
@@ -2160,6 +2161,37 @@ describe("Live recorder on the Meetings list", () => {
         (button) => button.getAttribute("aria-label") ?? button.textContent?.trim(),
       );
       expect(labels.indexOf("Add image")).toBeLessThan(labels.indexOf("Stop"));
+      // No images yet: nothing under the controls.
+      expect(view.container.querySelector('ul[aria-label="Images"]')).toBeNull();
+      // A screenshot from the desktop shortcut (added by another part of the
+      // page) shows under the controls, to open full size.
+      await act(async () => {
+        await fixture.client.createRecordingImage!(fixture.workspaceId, "recording-live", {
+          imageId: "5d6e7f80-91a2-4b3c-8d4e-5f6071829a3b",
+          positionMilliseconds: 61_000,
+          source: "screenshot",
+          mimeType: "image/png",
+          byteLength: 1_000,
+          sha256: "0".repeat(64),
+          context: { app: "Safari", title: "Quarterly plan" },
+        });
+        await recordingImagesChanged("recording-live");
+      });
+      await waitFor(() => view.container.querySelector('ul[aria-label="Images"]') !== null);
+      const strip = view.container.querySelector('ul[aria-label="Images"]')!;
+      expect(strip.textContent).toContain("1:01");
+      expect(
+        strip.querySelector('button[aria-label^="Open Image at 1:01"]')?.getAttribute("aria-label"),
+      ).toContain("Safari");
+      // A click opens it full size.
+      await act(async () =>
+        strip.querySelector<HTMLButtonElement>('button[aria-label^="Open Image at 1:01"]')!.click(),
+      );
+      await waitFor(
+        () => document.querySelector('[role="dialog"][aria-label^="Image at 1:01"]') !== null,
+      );
+      // Let the strip's last read finish before the page goes.
+      await settle();
     } finally {
       await view.unmount();
     }
