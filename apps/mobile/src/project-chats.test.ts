@@ -3,6 +3,7 @@ import type { ChatSession as Session, SessionListTotals } from "@opengeni/sdk";
 import {
   PROJECT_PREVIEW,
   PROJECT_CHATS_STEP,
+  expandedProjects,
   projectChatCounts,
   projectChatSections,
   projectChatsQuery,
@@ -249,6 +250,15 @@ test("rows saved by another menu bring its Show more pages, but not over a read 
 });
 
 test("a project's page counts what Show more read, so a refresh rereads exactly that many", async () => {
+  // A first Show more still loading or failed has read nothing: its project
+  // keeps the newest-few preview on refresh, not a one-chat reread.
+  const pages = new Map([
+    ["research", { cursor: "29", read: 29, loading: false, failed: false }],
+    ["ui", { cursor: undefined, read: 0, loading: false, failed: true }],
+    ["bugs", { cursor: undefined, read: 0, loading: true, failed: false }],
+    ["features", { cursor: null, read: 31, loading: false, failed: false }],
+  ]);
+  expect(expandedProjects(pages)).toEqual(["research", "features"]);
   // The first Show more reads from the newest (no cursor): its rows are the count.
   let read = readAfterShowMore(0, undefined, 29);
   expect(read).toBe(29);

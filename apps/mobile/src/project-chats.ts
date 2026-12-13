@@ -237,6 +237,15 @@ export function readAfterShowMore(
 }
 
 /**
+ * Projects Show more has read further, so a refresh rereads them as far. A
+ * first Show more still loading or failed has read nothing yet: its project
+ * keeps the newest few, as any other.
+ */
+export function expandedProjects(pages: ReadonlyMap<string, ProjectPage>): string[] {
+  return [...pages].filter(([, page]) => page.cursor !== undefined).map(([key]) => key);
+}
+
+/**
  * Runs `read` one at a time. A call while it runs reads once more after it,
  * however many calls came, and a read that returns false (what it read was
  * changed meanwhile) reads again. A failed read doesn't drop the one queued

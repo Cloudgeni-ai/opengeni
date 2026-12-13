@@ -46,6 +46,7 @@ import {
   withProjectChats,
   readAfterShowMore,
   withSavedPages,
+  expandedProjects,
   type ProjectChatCounts,
   type ProjectChatSection,
   type ProjectPage,
@@ -210,7 +211,7 @@ export function SessionsMenu(props: SessionsMenuProps) {
     const superseded = () => ended() || changes.current !== started;
     // Projects read further are read again as far, so a refresh keeps what
     // they show. Their pages say how far, whichever workspace showed last.
-    const expanded = [...projectPagesRef.current.keys()];
+    const expanded = expandedProjects(projectPagesRef.current);
     const shownIn = (key: string) => projectPagesRef.current.get(key)?.read ?? 0;
     const [page, read, windows] = await Promise.all([
       // Top-level conversations, as web's rail: sub-agents open from their
@@ -372,6 +373,9 @@ export function SessionsMenu(props: SessionsMenuProps) {
         // Rows saved by another menu come with its Show more pages.
         const pages = withSavedPages(projectPagesRef.current, cachedProjectPages(workspaceId));
         if (pages !== projectPagesRef.current) {
+          // A load already running reads again with them, so it never saves
+          // these pages with rows that didn't read them.
+          changes.current += 1;
           projectPagesRef.current = pages;
           setProjectPages(pages);
         }
