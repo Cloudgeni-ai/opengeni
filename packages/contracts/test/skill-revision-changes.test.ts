@@ -152,27 +152,55 @@ describe("skillReviewText", () => {
     expect(added[0]!.lineEndings).toBeUndefined();
   });
 
-  test("a mixed file whose shebang turns to CRLF says so, even with a text edit elsewhere", () => {
+  test("a file that mixes line endings shows each line's ending in the diff", () => {
     const files = (content: string) => [...live.files, { path: "scripts/run.sh", content }];
+    // A shebang turned to CRLF next to a text edit: the shebang reads as changed.
     const changes = skillRevisionChanges(
       { ...live, files: files("#!/bin/sh\necho old\r\n") },
       { ...live, files: files("#!/bin/sh\r\necho new\n") },
     );
     expect(changes).toHaveLength(1);
-    expect(changes[0]!.lineEndings).toBe("CRLF and LF");
-    // A mixed file edited without moving any line ending isn't flagged.
-    const edited = skillRevisionChanges(
-      { ...live, files: files("#!/bin/sh\necho old\r\n") },
-      { ...live, files: files("#!/bin/sh\necho new\r\n") },
+    expect(changes[0]).toMatchObject({
+      markedLineEndings: true,
+      before: "#!/bin/sh\necho old\u240d\n",
+      after: "#!/bin/sh\u240d\necho new\n",
+    });
+    expect(changes[0]!.lineEndings).toBeUndefined();
+    // An inserted line next to an edited one can't hide a changed ending: every
+    // CRLF line carries its mark, wherever the diff pairs it.
+    const inserted = skillRevisionChanges(
+      { ...live, files: files("#!/bin/sh\r\nprintf 'a' \\\nx\n") },
+      { ...live, files: files("#!/bin/sh\r\n# note\nprintf 'b' \\\r\nx\n") },
     );
-    expect(edited).toHaveLength(1);
-    expect(edited[0]!.lineEndings).toBeUndefined();
-    // An ending that flips on a line whose text changes too.
-    const flipped = skillRevisionChanges(
+    expect(inserted[0]!.after).toContain("printf 'b' \\\u240d\n");
+    // A file going from LF to mixed says what its endings become, and marks them.
+    const mixed = skillRevisionChanges(
+      { ...live, files: files("a\nb\n") },
       { ...live, files: files("a\r\nb\n") },
-      { ...live, files: files("a2\nb2\r\n") },
     );
-    expect(flipped[0]!.lineEndings).toBe("CRLF and LF");
+    expect(mixed[0]).toMatchObject({ lineEndings: "CRLF and LF", markedLineEndings: true });
+    expect(mixed[0]!.after).toBe("a\u240d\nb\n");
+    // A file with one kind of ending isn't marked.
+    const uniform = skillRevisionChanges(
+      { ...live, files: files("a\r\nb\r\n") },
+      { ...live, files: files("a\r\nb2\r\n") },
+    );
+    expect(uniform[0]!.markedLineEndings).toBeUndefined();
+    expect(uniform[0]!.after).toBe("a\r\nb2\r\n");
+    // SKILL.md that mixes endings still has its name and description read out.
+    const skill = skillRevisionChanges(
+      {
+        ...live,
+        files: [
+          { path: "SKILL.md", content: "---\r\nname: a\r\ndescription: b\n---\n\n# One\r\n" },
+        ],
+      },
+      {
+        ...live,
+        files: [{ path: "SKILL.md", content: "---\r\nname: a\r\ndescription: b\n---\n\n# One\n" }],
+      },
+    );
+    expect(skill[0]).toMatchObject({ before: "# One\u240d\n", after: "# One\n" });
     // Adding or dropping a CRLF file's final newline keeps its endings.
     for (const [before, after] of [
       ["a\r\nb\r\n", "a\r\nb"],

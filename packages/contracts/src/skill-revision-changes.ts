@@ -1,5 +1,4 @@
 import type { ToolReviewChange } from "./tool-review-changes";
-import { diffLines } from "./text-diff";
 
 /**
  * What a Skill revision changes against another: its name and description
@@ -26,6 +25,12 @@ export type SkillRevisionChange = ToolReviewChange & {
    * without this a script turned to CRLF would look unchanged.
    */
   lineEndings?: string | undefined;
+  /**
+   * Set when either version mixes kinds of line ending: each line that ends
+   * in CR or CRLF reads with ␍ at its end, so an ending that changes on any
+   * line shows in the diff itself.
+   */
+  markedLineEndings?: boolean | undefined;
 };
 
 /** Text past this many characters (or with a line break) reads as a line diff. */
@@ -76,9 +81,11 @@ export async function readSkillBase<Revision extends { id: string; revisionId: s
 export function skillReviewText(path: string, content: string): string {
   if (path !== "SKILL.md") return content;
   const lines = content.replace(/\r\n?/gu, "\n").split("\n");
-  if (lines[0]?.trim() !== "---") return content;
+  // A line read with its ␍ mark (see markedLineEndings) is the same line.
+  const bare = (line: string) => line.replace(/\u240d$/u, "").trim();
+  if (bare(lines[0] ?? "") !== "---") return content;
   const close = lines.findIndex(
-    (line, index) => index > 0 && (line.trim() === "---" || line.trim() === "..."),
+    (line, index) => index > 0 && (bare(line) === "---" || bare(line) === "..."),
   );
   if (close < 0) return content;
   const kept: string[] = [];
@@ -89,13 +96,13 @@ export function skillReviewText(path: string, content: string): string {
       continue;
     }
     // A folded or multi-line value continues on indented (or blank) lines.
-    if (skipping && (line.trim() === "" || /^\s/u.test(line))) continue;
+    if (skipping && (bare(line) === "" || /^\s/u.test(line))) continue;
     skipping = false;
     kept.push(line);
   }
   const body = lines.slice(close + 1);
-  while (body.length > 0 && body[0]!.trim() === "") body.shift();
-  if (kept.every((line) => line.trim() === "")) return body.join("\n");
+  while (body.length > 0 && bare(body[0]!) === "") body.shift();
+  if (kept.every((line) => bare(line) === "")) return body.join("\n");
   return [lines[0]!, ...kept, lines[close]!, ...body].join("\n");
 }
 
@@ -124,61 +131,29 @@ function lineEndingsOf(text: string): string | null {
   return kinds.length > 0 ? kinds.join(" and ") : null;
 }
 
-/** Each line's ending, in the order the line diff reads the lines ("" for the last one without). */
-function endingsByLine(text: string): string[] {
-  return (text.match(/[^\r\n]*(?:\r\n|\r|\n|$)/gu) ?? []).map((line) =>
-    line.endsWith("\r\n") ? "\r\n" : line.endsWith("\r") ? "\r" : line.endsWith("\n") ? "\n" : "",
-  );
+/** Marks a line that ends in CR or CRLF when a file mixes line endings. */
+const CRLF_MARK = "\u240d";
+
+/** A text with its CR and CRLF line ends shown as ␍, so the line diff sees them. */
+function markCarriageReturns(text: string): string {
+  return text.replace(/\r\n?/gu, `${CRLF_MARK}\n`);
+}
+
+/** Whether a text mixes kinds of line ending, such as CRLF and LF. */
+function mixedLineEndings(text: string): boolean {
+  return lineEndingsOf(text)?.includes(" and ") ?? false;
 }
 
 /**
- * Whether a line keeps its text but not its ending, or a changed line's
- * ending differs from the line it replaces: walks the line diff once,
- * comparing endings on unchanged lines and on removed and added lines
- * paired in order within each change.
+ * What a file's line endings become when every line changes kind together
+ * (LF to CRLF), which the line diff reads past. A file that mixes kinds
+ * shows each line's ending in the diff itself instead.
  */
-function endingMoved(old: string, next: string): boolean {
-  const was = endingsByLine(old);
-  const now = endingsByLine(next);
-  let at = 0;
-  let to = 0;
-  let removed: string[] = [];
-  let added: string[] = [];
-  // A last line without an ending isn't one that changed: the diff already
-  // shows an added or dropped final newline as a blank line.
-  const moved = (before: string, after: string) =>
-    before !== "" && after !== "" && before !== after;
-  const pairedDiffer = () => {
-    const differ = removed.some(
-      (ending, index) => index < added.length && moved(ending, added[index]!),
-    );
-    removed = [];
-    added = [];
-    return differ;
-  };
-  for (const line of diffLines(old, next)) {
-    if (line.kind === "removed") removed.push(was[at++] ?? "");
-    else if (line.kind === "added") added.push(now[to++] ?? "");
-    else {
-      if (pairedDiffer()) return true;
-      if (moved(was[at++] ?? "", now[to++] ?? "")) return true;
-    }
-  }
-  return pairedDiffer();
-}
-
-/** What a file's line endings become, when that's a change the line diff can't show. */
 function lineEndingsChange(old: string, next: string): string | undefined {
   if (old === next) return undefined;
   const was = lineEndingsOf(old);
   const now = lineEndingsOf(next);
-  if (was !== null && now !== null && was !== now) return now;
-  if (was === null || now === null || !old.includes("\r") || !next.includes("\r")) {
-    return undefined;
-  }
-  // The same kinds in both, moved between lines (a shebang turned to CRLF
-  // in a mixed file), which the line diff reads past.
-  return endingMoved(old, next) ? now : undefined;
+  return was !== null && now !== null && was !== now ? now : undefined;
 }
 
 /**
@@ -209,8 +184,13 @@ export function skillRevisionChanges(
     const old = was.get(path);
     const next = now.get(path);
     if (old === next) continue;
-    const shownOld = old === undefined ? null : skillReviewText(path, old);
-    const shownNext = next === undefined ? null : skillReviewText(path, next);
+    // In a file that mixes kinds of line ending, each line shows its own.
+    const marked =
+      old !== undefined && next !== undefined && (mixedLineEndings(old) || mixedLineEndings(next));
+    const read = (content: string) =>
+      skillReviewText(path, marked ? markCarriageReturns(content) : content);
+    const shownOld = old === undefined ? null : read(old);
+    const shownNext = next === undefined ? null : read(next);
     const lineEndings =
       old === undefined || next === undefined ? undefined : lineEndingsChange(old, next);
     // Only the name or description changed in it: their own rows say so.
@@ -224,6 +204,7 @@ export function skillRevisionChanges(
       file: old === undefined ? "added" : next === undefined ? "removed" : "changed",
       code: !MARKDOWN_PATH.test(path),
       ...(lineEndings ? { lineEndings } : {}),
+      ...(marked ? { markedLineEndings: true } : {}),
     });
   }
   return changes;

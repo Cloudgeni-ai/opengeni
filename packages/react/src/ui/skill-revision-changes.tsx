@@ -87,9 +87,14 @@ export function SkillRevisionChanges({
             ? t("skillReview.newFile")
             : change.file === "removed"
               ? t("skillReview.removedFile")
-              : change.lineEndings
-                ? t("skillReview.lineEndingsChange", { endings: change.lineEndings })
-                : undefined,
+              : [
+                  change.lineEndings
+                    ? t("skillReview.lineEndingsChange", { endings: change.lineEndings })
+                    : null,
+                  change.markedLineEndings ? t("skillReview.markedLineEndings") : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || undefined,
         empty: change.lineEndings ? t("skillReview.onlyLineEndingsChange") : undefined,
       })),
     [base, proposal, t],

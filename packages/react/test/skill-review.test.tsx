@@ -373,3 +373,19 @@ test("a script whose line endings change says so instead of reading as unchanged
   expect(text).toContain("Only the line endings change.");
   expect(text).not.toContain("No changes");
 });
+
+test("in a script that mixes line endings, a CRLF line carries its mark", async () => {
+  const files = (content: string) => [
+    { path: "SKILL.md", content: "# Skill" },
+    { path: "scripts/run.sh", content },
+  ];
+  mounted = await renderComponent(
+    createElement(SkillRevisionChanges, {
+      base: { title: "Test Skill", description: null, files: files("#!/bin/sh\necho old\r\n") },
+      proposal: { title: "Test Skill", description: null, files: files("#!/bin/sh\r\necho new\n") },
+    }),
+  );
+  const text = mounted.container.textContent ?? "";
+  expect(text).toContain("␍ marks a line that ends in CRLF");
+  expect(text).toContain("#!/bin/sh␍");
+});
