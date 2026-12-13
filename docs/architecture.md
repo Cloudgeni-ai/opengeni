@@ -433,7 +433,8 @@ Each live history and model of a session sends one stored system prompt and
 tool text set, its [prompt epoch](prompt-epochs.md) (`session_prompt_epochs`,
 applied in `packages/runtime/src/prompt-epoch.ts`); changes in between arrive
 as appended history items, and compaction or a model switch starts the next
-epoch.
+epoch. Claude Messages epochs also keep the instruction block boundary, so
+the shared cache breakpoint survives worker restarts and renderer changes.
 At a worker compaction boundary, the SDK finishes through model-step handover
 so queued tool events drain before the original compaction signal is raised.
 Tool outputs and receipts are published before compaction can retire their history.
@@ -3306,6 +3307,13 @@ limit. Existing browser/computer control, including suspension, retains its prov
 image updates. Admission locks and checks provider identity; replacements and
 capture/rotation bypasses are forbidden. New work enforces the deployment image.
 See `docs/run-lifecycle.md` for rotation and capture ordering.
+
+Background commands still running at turn end keep their attempt's renewable
+Azure/GCP identity files. The finalizer writes a narrowed generation (in-box
+compare-and-set, so a successor attempt's generation wins) and starts one
+workflow per attempt on `-background-credentials-v1` (control worker). It
+renews them on the exact leased box until no background command runs there,
+then removes them ([credentials.md](credentials.md#cloud-identities)).
 
 Retained Modal commands own authenticated task-router byte offsets. Output/cursor
 commit atomically under expected-cursor fences; losing readers reread without

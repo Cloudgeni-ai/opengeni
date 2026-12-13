@@ -35,6 +35,48 @@ type LostTrack = "none" | "microphone" | "system" | "microphone-stopped" | "both
 type BackgroundUpload = "none" | "uploading" | "failed";
 
 /**
+ * ?desktop=shortcut|shortcut-off: the page as a desktop app with the
+ * screenshot shortcut shows it, on or off. Installed before the section
+ * renders, as the app's preload does.
+ */
+function installDesktopShortcut(enabledAtStart: boolean): void {
+  let enabled = enabledAtStart;
+  const listeners = new Set<() => void>();
+  const status = () => ({
+    supported: true,
+    settings: { enabled, shortcut: { kind: "modifierPair", modifier: "command" } },
+    permissions: [
+      { id: "screenRecording", granted: true },
+      { id: "accessibility", granted: true },
+    ],
+  });
+  (globalThis as Record<string, unknown>).opengeniDesktop = {
+    version: 1,
+    platform: "macos",
+    capabilities: ["appShots"],
+    appShots: {
+      status: async () => status(),
+      update: async (settings: { enabled?: boolean }) => {
+        enabled = settings.enabled ?? enabled;
+        for (const listener of listeners) listener();
+        return status();
+      },
+      requestPermission: async () => undefined,
+      onCapture: () => () => undefined,
+      onChange: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  };
+}
+
+const desktopParam = new URLSearchParams(window.location.search).get("desktop");
+if (desktopParam === "shortcut" || desktopParam === "shortcut-off") {
+  installDesktopShortcut(desktopParam === "shortcut");
+}
+
+/**
  * The live preview as the recorder holds it: four lines heard, one still
  * being heard, and the microphone's echo of a line from the call (no
  * headphones), which the preview leaves out.
@@ -238,6 +280,9 @@ export default function PageMeetingsSection() {
   // and its notes chat is writing them, has been for a while, failed, or
   // finished without saving any.
   const notesParam = initial.get("notes");
+  // ?images=live: the meeting in progress already has pictures, shown under
+  // the live recorder's controls.
+  const liveImages = initial.get("images") === "live";
   const notesChat =
     notesParam === "writing" ||
     notesParam === "slow" ||
@@ -253,6 +298,7 @@ export default function PageMeetingsSection() {
       creditsOnly,
       subscription,
       sharedFromPersonal: shareParam === "member",
+      liveImages,
     });
     const base = notesChat
       ? {
@@ -353,6 +399,7 @@ export default function PageMeetingsSection() {
     shareParam,
     sharePersonal,
     notesChat,
+    liveImages,
   ]);
   const reachWorkspaces = sharePersonal
     ? [
@@ -373,14 +420,19 @@ export default function PageMeetingsSection() {
   // ?lost=microphone|microphone-stopped|system|both: a track's device went away while recording.
   const lost = (initial.get("lost") as LostTrack | null) ?? "none";
   useEffect(() => {
-    store.set(fakeRecorder(mode, startedAt, audio, preview, background, lost));
+    // The recording is in the fixture's workspace, as a host's recorder says.
+    store.set(fakeRecorder(mode, startedAt, audio, preview, background, lost), fixture.workspaceId);
     if (mode !== "recording") return;
     const timer = window.setInterval(
-      () => store.set(fakeRecorder(mode, startedAt, audio, preview, background, lost)),
+      () =>
+        store.set(
+          fakeRecorder(mode, startedAt, audio, preview, background, lost),
+          fixture.workspaceId,
+        ),
       250,
     );
     return () => window.clearInterval(timer);
-  }, [mode, startedAt, store, audio, preview, background, lost]);
+  }, [mode, startedAt, store, audio, preview, background, lost, fixture.workspaceId]);
   // ?open=live opens the meeting in progress: recorded here while the recorder
   // records, or elsewhere while it is idle. ?open=failed opens the one whose
   // transcript failed, ?open=transcribing the long one still transcribing,

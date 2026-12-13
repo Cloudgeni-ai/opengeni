@@ -58,7 +58,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../ui/dropdown-menu";
-import { SiteActionsMenu, SiteTitleMenu } from "../components/artifacts/site-header-controls";
+import {
+  SiteActionsMenu,
+  SiteTitleMenu,
+  useSiteFullScreen,
+} from "../components/artifacts/site-header-controls";
 import { ResizeHandle } from "../../ui/resize-handle";
 import { Skeleton } from "../../ui/skeleton";
 import { useAppContext, type SessionCreationHandoff } from "../app-context";
@@ -309,7 +313,8 @@ export function SiteViewRoute({
   });
   const barCarriesBack = useWindowBarCarriesBack(titleInWindowBar);
   // Full screen is the route's so opening the form can leave it first.
-  const [fullScreen, setFullScreen] = useState(false);
+  const screen = useSiteFullScreen(!publishing && artifact?.status === "active");
+  const { fullScreen, setFullScreen } = screen;
   const publishingSearch = useCallback(
     (open: boolean) => ({
       ...back,
@@ -327,7 +332,7 @@ export function SiteViewRoute({
       search: publishingSearch(true),
       state: { sitePublishingFromSite: siteKey },
     });
-  }, [navigate, publishingSearch, siteId, siteKey, workspaceId]);
+  }, [navigate, publishingSearch, setFullScreen, siteId, siteKey, workspaceId]);
   // Back from the form returns focus to the control that opened it.
   const siteColumn = useRef<HTMLDivElement>(null);
   const returnFocus = useRef(false);
@@ -357,13 +362,6 @@ export function SiteViewRoute({
     returnFocus.current = false;
     document.querySelector<HTMLElement>("[data-site-header] [data-site-publication]")?.focus();
   }, [publishing]);
-  // Leaving full screen returns focus to the "…" it was opened from.
-  const wasFullScreen = useRef(fullScreen);
-  useEffect(() => {
-    const left = wasFullScreen.current && !fullScreen;
-    wasFullScreen.current = fullScreen;
-    if (left) document.querySelector<HTMLElement>("[data-site-actions-menu]")?.focus();
-  }, [fullScreen]);
   const site = useMemo(() => siteStateOf(artifact, live.failed), [artifact, live.failed]);
   const { check } = live;
   // Embedded (the phone app's viewer) there is no page URL to keep the Site's
@@ -470,7 +468,7 @@ export function SiteViewRoute({
           origin={{ siteId, title: artifact.title }}
           hasVersion={Boolean(artifact.currentVersion)}
           onReload={reload}
-          onFullScreen={fullScreen ? undefined : () => setFullScreen(true)}
+          screen={screen}
         />
       </>
     ) : null;

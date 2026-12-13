@@ -160,7 +160,7 @@ mock.module("../lib/use-session-list-hint-refresh", () => ({
     hintOptions = options;
   },
 }));
-mock.module("../../artifacts", () => ({
+const frameMock = () => ({
   SiteView: (props: {
     siteId: string;
     archivedMessage?: string;
@@ -182,11 +182,9 @@ mock.module("../../artifacts", () => ({
       </div>
     );
   },
-}));
-// The same frame, as an app opened as a page draws it.
-mock.module("../../components/artifacts/site-view", () => ({
-  SiteView: (props: { siteId: string }) => <div data-site-view={props.siteId} />,
-}));
+});
+mock.module("../../artifacts", frameMock);
+mock.module("../../components/artifacts/site-view", frameMock);
 // The Site's own publish form and its management, as the Settings tab uses
 // them; the form's own behaviour is tested with it.
 mock.module("../components/artifacts/site-settings", () => ({
@@ -1630,7 +1628,7 @@ test("an app opened as a page has the app's header and offers its chat from one 
   // isn't loaded until asked for.
   const header = container.querySelector("[data-app-page-header]")!;
   expect(header.textContent).toContain("Opengeni usage");
-  expect(header.querySelector("[data-site-actions-menu]")).not.toBeNull();
+  expect(siteActions(container)).toEqual(["Open app full screen", "Reload app", "Settings"]);
   const show = chatButton(container)!;
   expect(show.getAttribute("aria-label")).toBe("Open chat");
   expect(show.getAttribute("aria-expanded")).toBe("false");
@@ -1670,6 +1668,68 @@ test("an app opened as a page has the app's header and offers its chat from one 
   expect(document.activeElement).toBe(chatButton(container));
   // The page's address stays the app's own throughout.
   expect(navigations).toEqual([]);
+});
+
+test("the app page moves its controls into the same frame and returns focus on exit", async () => {
+  permissions = [];
+  const container = await renderAppPage();
+  const frame = container.querySelector("[data-site-view]")!;
+  await act(async () => button(container, "Open app full screen")!.click());
+  expect(frame.getAttribute("data-full-screen")).toBe("true");
+  expect(container.querySelector("[data-app-page-header]")).toBeNull();
+  expect(frame.querySelector("[data-version-menu]")).not.toBeNull();
+  expect(siteActions(container)).toEqual(["Reload app", "Settings"]);
+  await act(async () =>
+    (siteViewProps.at(-1)!.onFullScreenChange as (next: boolean) => void)(false),
+  );
+  expect(container.querySelector("[data-site-view]")).toBe(frame);
+  expect(document.activeElement).toBe(container.querySelector("[data-site-actions-menu]"));
+  expect(navigations).toEqual([]);
+});
+
+test("the app page moves window bar controls into full screen and leaves it to publish", async () => {
+  permissions = ["artifacts:publish"];
+  publicationLink = notPublished;
+  const { AppPage } = await import("./app-page-view");
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <windowBar.WindowBarPageTitle enabled>
+        <AppPage workspaceId={workspaceId} appId={siteId} siteHref="/" active />
+      </windowBar.WindowBarPageTitle>,
+    );
+  });
+  await settle();
+  const barMenu = () => document.querySelector("[data-window-bar-end] [data-site-actions-menu]");
+  expect(barMenu()).not.toBeNull();
+  await act(async () => button(document.body, "Open app full screen")!.click());
+  expect(barMenu()).toBeNull();
+  expect(container.querySelector("[data-site-view] [data-site-publication]")).not.toBeNull();
+  await act(async () => button(container, "Share")!.click());
+  expect(siteViewProps.at(-1)!.fullScreen).toBe(false);
+  expect(navigations.at(-1)).toMatchObject({ search: { publishing: true } });
+});
+
+test("leaving an app page closes full screen without stealing focus or reopening on return", async () => {
+  const { AppPage } = await import("./app-page-view");
+  const container = await renderAppPage();
+  const frame = container.querySelector("[data-site-view]")!;
+  await act(async () => button(container, "Open app full screen")!.click());
+  const elsewhere = document.createElement("button");
+  document.body.append(elsewhere);
+  elsewhere.focus();
+  for (const active of [false, true]) {
+    await act(async () => {
+      root!.render(
+        <AppPage workspaceId={workspaceId} appId={siteId} siteHref="/" active={active} />,
+      );
+    });
+    expect(container.querySelector("[data-site-view]")).toBe(frame);
+    expect(frame.getAttribute("data-full-screen")).toBe("false");
+    expect(document.activeElement).toBe(elsewhere);
+  }
 });
 
 test("on a phone the app page keeps its header and chat button above the app", async () => {

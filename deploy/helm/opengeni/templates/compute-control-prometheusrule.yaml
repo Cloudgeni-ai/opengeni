@@ -240,11 +240,12 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: 'A compute host keeps refusing to wake its own sandboxes as full: it has no memory or disk left to promise them.'
-            headline: 'Compute host {{ "{{ $labels.host_name }}" }} full, refusing wakes'
-            value: '{{ "{{ printf `%.0f` $value }}" }} refusal(s) (30 min)'
-            user_impact: 'Chats whose sandboxes sleep on this host wait for them to wake, or fail when the wait runs out.'
-            next_step: 'Check the host''s free memory and sandboxes on the compute dashboard; drain it or add hosts so its sandboxes can move.'
+            summary: 'A compute host repeatedly lacked capacity to wake a sandbox. It may have recovered before this warning fired.'
+            headline: 'Compute host {{ "{{ $labels.host_name }}" }} refused wake attempts'
+            value: '{{ "{{ printf `%.0f` $value }}" }} refused attempts (30 min)'
+            user_impact: 'Commands may have timed out. The count includes retries and does not tell you whether any chat is still waiting.'
+            next_step: 'Check the host journal for a later successful wake. For each sandbox without one, check whether it moved or is restoring. If refusals continue, check which resource ran short.'
+            runbook_url: {{ printf "%s#checking-wake-refusals" $runbook }}
         - alert: OpenGeniComputeHostUnreachable
           expr: |
             max by (host_name) (compute_fleet_host_renewal_age_seconds{ {{- $scope }}}) > 20

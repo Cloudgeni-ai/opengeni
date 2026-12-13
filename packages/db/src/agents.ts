@@ -95,6 +95,8 @@ export type AgentRecord = {
   skills: unknown[];
   /** Its repositories as stored (1986); read them through the contract's schema. */
   repositories: unknown[];
+  /** The cloud identity its chats use per cloud, as stored (1999); read it through the contract. */
+  cloudIdentities: Record<string, unknown>;
   /** The ready-made agent it was added from. */
   templateKey: string | null;
   currentRevision: number;
@@ -156,6 +158,7 @@ type AgentRow = {
   tool_permissions?: unknown;
   skills?: unknown;
   repositories?: unknown;
+  cloud_identities?: unknown;
   template_key?: string | null;
   current_revision: number;
   origin: string;
@@ -200,6 +203,12 @@ function mapAgent(row: AgentRow, withContent: boolean): AgentRecord {
     toolPermissions: Array.isArray(row.tool_permissions) ? row.tool_permissions : [],
     skills: Array.isArray(row.skills) ? row.skills : [],
     repositories: Array.isArray(row.repositories) ? row.repositories : [],
+    cloudIdentities:
+      row.cloud_identities &&
+      typeof row.cloud_identities === "object" &&
+      !Array.isArray(row.cloud_identities)
+        ? (row.cloud_identities as Record<string, unknown>)
+        : {},
     templateKey: row.template_key ?? null,
     currentRevision: Number(row.current_revision),
     origin: row.origin as AgentOriginValue,
@@ -250,7 +259,7 @@ const AGENT_COLUMNS = sql.raw(`a.id::text as id, a.account_id::text as account_i
   a.workspace_id::text as workspace_id, a.visibility, a.owner_subject_id, a.name, a.description,
   a.avatar, a.memory_enabled, a.memory_collection_id::text as memory_collection_id,
   a.organization_access, a.edit_access, a.model, a.reasoning_effort, a.tool_permissions, a.skills,
-  a.repositories, a.template_key,
+  a.repositories, a.cloud_identities, a.template_key,
   a.current_revision, a.origin, a.source_session_id::text as source_session_id,
   a.created_by_subject_id, a.version, a.created_at, a.updated_at`);
 
@@ -457,6 +466,8 @@ export type CreateAgentInput = {
   skills?: readonly unknown[];
   /** Its repositories, already validated. */
   repositories?: readonly unknown[];
+  /** The cloud identity its chats use per cloud, already validated. */
+  cloudIdentities?: Readonly<Record<string, unknown>>;
   /** The ready-made agent it is added from. */
   templateKey?: string | null;
   origin: AgentOriginValue;
@@ -499,7 +510,8 @@ async function insertAgentRows(tx: Database, home: AgentHome, input: CreateAgent
     tx,
     sql`insert into agents (${sql.raw(input.id ? "id, " : "")}account_id, workspace_id, visibility,
         owner_subject_id, name, name_key, description, avatar, memory_enabled, organization_access,
-        edit_access, model, reasoning_effort, tool_permissions, skills, repositories, template_key,
+        edit_access, model, reasoning_effort, tool_permissions, skills, repositories,
+        cloud_identities, template_key,
         current_revision, origin, source_session_id, created_by_subject_id)
       values (${input.id ? sql`${input.id}::uuid, ` : sql``}${home.accountId}::uuid,
         ${home.workspaceId}::uuid, ${input.visibility}, ${input.ownerSubjectId}, ${input.name},
@@ -511,13 +523,15 @@ async function insertAgentRows(tx: Database, home: AgentHome, input: CreateAgent
         ${input.model ?? null}, ${input.reasoningEffort ?? null},
         ${JSON.stringify(input.toolPermissions ?? [])}::jsonb, ${JSON.stringify(input.skills ?? [])}::jsonb,
         ${JSON.stringify(input.repositories ?? [])}::jsonb,
+        ${JSON.stringify(input.cloudIdentities ?? {})}::jsonb,
         ${input.templateKey ?? null}, 1,
         ${input.origin}, ${input.sourceSessionId}::uuid,
         ${input.createdBySubjectId})
       returning ${sql.raw(`id::text as id, account_id::text as account_id,
         workspace_id::text as workspace_id, visibility, owner_subject_id, name, description, avatar,
         memory_enabled, memory_collection_id::text as memory_collection_id, organization_access,
-        edit_access, model, reasoning_effort, tool_permissions, skills, repositories, template_key,
+        edit_access, model, reasoning_effort, tool_permissions, skills, repositories,
+        cloud_identities, template_key,
         current_revision, origin, source_session_id::text as source_session_id, created_by_subject_id, version,
         created_at, updated_at`)}`,
   );
@@ -596,6 +610,8 @@ export type AgentPatch = {
   skills?: readonly unknown[];
   /** Replaces its repositories, already validated. */
   repositories?: readonly unknown[];
+  /** Replaces its cloud identity choices, already validated. */
+  cloudIdentities?: Readonly<Record<string, unknown>>;
   /**
    * Anyone in the organization can use it. Written to the agent and, for the
    * previous release during the rollout, as `open` on every Slack
@@ -729,6 +745,7 @@ export async function updateAgent(
           tool_permissions = ${JSON.stringify(patch.toolPermissions ?? current.toolPermissions)}::jsonb,
           skills = ${JSON.stringify(patch.skills ?? current.skills)}::jsonb,
           repositories = ${JSON.stringify(patch.repositories ?? current.repositories)}::jsonb,
+          cloud_identities = ${JSON.stringify(patch.cloudIdentities ?? current.cloudIdentities)}::jsonb,
           current_revision = ${nextRevision}::integer,
           version = version + 1,
           updated_at = now()

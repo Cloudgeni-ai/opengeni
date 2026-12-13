@@ -1,4 +1,4 @@
-import type { ClientModel, ChatSession as Session } from "@opengeni/sdk";
+import type { ClientModel, ChatSession as Session, SessionListEntry } from "@opengeni/sdk";
 import {
   SESSION_STATUS_BADGE,
   SESSION_STATUS_PRESENTATION,
@@ -12,6 +12,7 @@ import {
   relativeTimeLabel,
   sessionDisplayTitle,
   sessionRepoLabel,
+  type SessionListRow,
   type SessionStatusTone,
 } from "@opengeni/react/session-list-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
@@ -128,8 +129,23 @@ export function ModelMark({
   );
 }
 
-export interface SessionRowProps {
-  session: Session;
+// A restored title can open a chat before a fresh row with live status arrives.
+type RowData =
+  | SessionListRow
+  | Pick<
+      SessionListEntry,
+      | "id"
+      | "workspaceId"
+      | "displayTitle"
+      | "updatedAt"
+      | "pinned"
+      | "archived"
+      | "avatar"
+      | "model"
+    >;
+
+export interface SessionRowProps<Row extends RowData = Session> {
+  session: Row;
   /** The deployment's client model catalog, for catalog labels. */
   models: readonly ClientModel[];
   onPress: () => void;
@@ -169,18 +185,18 @@ export function SessionRow({
   attention,
   avatarClient,
   now,
-}: SessionRowProps) {
+}: SessionRowProps<RowData>) {
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   const c = theme.colors;
   const t = useOpenGeniText();
   const rows = useMemo(() => projectClientModelRows(t, [...models]), [t, models]);
-  const title = sessionDisplayTitle(session);
-  const recent = recentSessionStatus(session);
+  const title = "displayTitle" in session ? session.displayTitle : sessionDisplayTitle(session);
+  const recent = "status" in session ? recentSessionStatus(session) : null;
   const status = attention ? { tone: attention.tone, pulse: false } : recent;
-  const model = recentSessionModelPresentation(session.model, rows);
-  const repo = sessionRepoLabel(session);
-  const meta = [model.label, repo].filter(Boolean).join(" · ");
+  const model = session.model ? recentSessionModelPresentation(session.model, rows) : null;
+  const repo = "resources" in session ? sessionRepoLabel(session) : null;
+  const meta = [model?.label, repo].filter(Boolean).join(" · ");
   const metaStyle = {
     ...fontStyle(theme, 400),
     fontSize: 11,
@@ -243,7 +259,11 @@ export function SessionRow({
         backgroundColor: pressed ? c.hover : "transparent",
       })}
     >
-      <StatusDot tone={status.tone} pulse={status.pulse} />
+      {status ? (
+        <StatusDot tone={status.tone} pulse={status.pulse} />
+      ) : (
+        <View style={{ width: 8 }} />
+      )}
       <View style={{ flex: 1, minWidth: 0 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           {/* A chat's avatar travels with its title, as in the web sidebar. */}
@@ -291,7 +311,9 @@ export function SessionRow({
             ) : null}
             {meta ? (
               <>
-                <ModelMark model={session.model} size={12} color={c["fg-muted"]} scaleWithText />
+                {session.model ? (
+                  <ModelMark model={session.model} size={12} color={c["fg-muted"]} scaleWithText />
+                ) : null}
                 <LabelText style={{ ...metaStyle, flexShrink: 1 }}>{meta}</LabelText>
               </>
             ) : null}
@@ -347,16 +369,16 @@ export function SectionLabel({ children }: { children: string }) {
 }
 
 /** The web's divided list: rows separated by a hairline in border/60. */
-export function SessionRowList(props: {
-  sessions: readonly Session[];
+export function SessionRowList<Row extends RowData = Session>(props: {
+  sessions: readonly Row[];
   models: readonly ClientModel[];
   onOpen: (sessionId: string) => void;
   /** Pin or unpin a chat from its row (long press); omitted, rows offer no pin. */
-  onTogglePin?: ((session: Session) => void) | undefined;
+  onTogglePin?: ((session: Row) => void) | undefined;
   /** Labels rows from another workspace with that workspace's name. */
-  workspaceNameOf?: ((session: Session) => string | undefined) | undefined;
+  workspaceNameOf?: ((session: Row) => string | undefined) | undefined;
   /** Names the chat each sub-agent chat belongs to ("in …"). */
-  parentTitleOf?: ((session: Session) => string | undefined) | undefined;
+  parentTitleOf?: ((session: Row) => string | undefined) | undefined;
   /** Loads image avatars with the person's own access (see {@link SessionRowProps.avatarClient}). */
   avatarClient?: SessionAvatarClient | null | undefined;
 }) {

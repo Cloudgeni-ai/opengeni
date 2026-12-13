@@ -203,6 +203,17 @@ const config = defineConfig({
               priority: 22,
             },
             {
+              // The desktop app's capture chain is shared by the app shell's
+              // chat handler and the meeting recorder's lazy listener. Keep it
+              // in a leaf chunk so the listener, which loads only inside the
+              // desktop app, doesn't list the session chunk and its graph
+              // among the recorder's preloads.
+              name: "desktop-app-shots",
+              test: /packages[\\/]react[\\/]src[\\/]lib[\\/]desktop-app-shots\.ts$/,
+              includeDependenciesRecursively: false,
+              priority: 22,
+            },
+            {
               // Session routes register optional peers during module evaluation.
               // Their callbacks are assigned from state objects, not hoisted
               // declarations. Keep this dependency-free state in a leaf chunk

@@ -38724,6 +38724,7 @@ export async function sessionTreeStatsForSessions(
           input_wait_until,
           input_wait_turn_id,
           awaiting_connection_since,
+          admission_blocked,
           last_sequence,
           effective_pause_revision,
           depth
@@ -38736,6 +38737,7 @@ export async function sessionTreeStatsForSessions(
             root.input_wait_until,
             root.input_wait_turn_id,
             root.awaiting_connection_since,
+            root.admission_block is not null,
             root_cursor.last_meaningful_sequence,
             greatest(
               case
@@ -38766,6 +38768,7 @@ export async function sessionTreeStatsForSessions(
             child.input_wait_until,
             child.input_wait_turn_id,
             child.awaiting_connection_since,
+            child.admission_block is not null,
             child_cursor.last_meaningful_sequence,
             greatest(
               case
@@ -38800,7 +38803,7 @@ export async function sessionTreeStatsForSessions(
           -- PostgreSQL evaluates the recursive producer only as far as this
           -- unsorted LIMIT is consumed. One extra descendant is lookahead.
           select id, parent_session_id, status, active_turn_id, input_wait_until,
-            input_wait_turn_id, awaiting_connection_since, last_sequence,
+            input_wait_turn_id, awaiting_connection_since, admission_blocked, last_sequence,
             effective_pause_revision, depth
           from descendants
           limit ${SESSION_TREE_STATS_MAX_DESCENDANTS + 2}
@@ -38835,7 +38838,9 @@ export async function sessionTreeStatsForSessions(
                 sql`numbered.id`,
                 sql`numbered.parent_session_id`,
               )} else false end as failure_handled,
-            case when numbered.status = 'requires_action' then not ${sessionQuestionsWithAgentSql(
+            -- An admission block reads as Stuck with its own Retry, not as a
+            -- question for the person (the client's awaitsPerson).
+            case when numbered.status = 'requires_action' and not numbered.admission_blocked then not ${sessionQuestionsWithAgentSql(
               workspaceId,
               sql`numbered.id`,
             )} else false end as awaits_person
@@ -38886,12 +38891,15 @@ export async function sessionTreeStatsForSessions(
               or ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)}
           )::int as "attentionDescendants",
           count(*) filter (where effective_pause_revision is not null)::int as "pausedDescendants",
+          -- A prompt an admission block holds under Pause is paused work, as
+          -- sessionActivity() reads it.
           count(*) filter (
             where effective_pause_revision is not null
-              and status not in ('requires_action', 'cancelled', 'failed')
+              and status not in ('cancelled', 'failed')
+              and (status <> 'requires_action' or admission_blocked)
               and (
                 active_turn_id is not null
-                or status in ('running', 'recovering', 'queued', 'waiting_capacity')
+                or status in ('running', 'recovering', 'queued', 'waiting_capacity', 'requires_action')
               )
           )::int as "pausedWorkDescendants",
           count(*) filter (where status = 'failed')::int as "failedDescendants",
@@ -39094,12 +39102,17 @@ function sessionRelatedListScope(scope: SessionAuthorizationListScope | undefine
   return sessionAuthorizationRootScopeFilter(scope, false);
 }
 
-/** Exact target grants never imply visibility of relatives. */
+/**
+ * Exact target grants never imply visibility of relatives. A chat an
+ * admission block holds reads as Stuck with its own Retry, not as a question
+ * for the person (the client's awaitsPerson).
+ */
 function sessionNeedsYouSql(scope: SessionAuthorizationListScope | undefined): SQL {
   return sql`(
     ${schema.sessions.status} = 'failed'
     or (
       ${schema.sessions.status} = 'requires_action'
+      and ${schema.sessions.admissionBlock} is null
       and not ${sessionQuestionsWithAgentSql(sql`${schema.sessions.workspaceId}`, sql`${schema.sessions.id}`)}
     )
     or ${sessionAwaitsConnectionSql(schema.sessions.status, schema.sessions.awaitingConnectionSince)}
@@ -39107,18 +39120,21 @@ function sessionNeedsYouSql(scope: SessionAuthorizationListScope | undefined): S
       ${schema.sessions.parentSessionId} is null
       and ${sessionRelatedListScope(scope)}
       and exists (
-        with recursive attention_tree(id, status, awaiting_connection_since) as (
-          select child.id, child.status, child.awaiting_connection_since
+        with recursive attention_tree(id, status, awaiting_connection_since, admission_blocked) as (
+          select child.id, child.status, child.awaiting_connection_since,
+            child.admission_block is not null
           from ${schema.sessions} child
           where child.workspace_id = ${schema.sessions.workspaceId}
             and child.parent_session_id = ${schema.sessions.id}
           union
-          select child.id, child.status, child.awaiting_connection_since from attention_tree parent
+          select child.id, child.status, child.awaiting_connection_since,
+            child.admission_block is not null
+          from attention_tree parent
           join ${schema.sessions} child on child.parent_session_id = parent.id
           where child.workspace_id = ${schema.sessions.workspaceId}
         )
         select 1 from attention_tree
-        where (status = 'requires_action'
+        where (status = 'requires_action' and not admission_blocked
             and not ${sessionQuestionsWithAgentSql(sql`${schema.sessions.workspaceId}`, sql`attention_tree.id`)})
           or ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)}
       )
@@ -39266,6 +39282,7 @@ async function sessionListTotalsInScope(
         ${schema.sessions.inputWaitUntil} as input_wait_until,
         ${schema.sessions.inputWaitTurnId} as input_wait_turn_id,
         ${schema.sessions.awaitingConnectionSince} as awaiting_connection_since,
+        ${schema.sessions.admissionBlock} is not null as admission_blocked,
         ${schema.sessions.siteId} as site_id,
         ${schema.sessions.siteAccessRootId} is not null as site_conversation,
         ${schema.sessions.createdAt} as created_at,
@@ -39287,6 +39304,7 @@ async function sessionListTotalsInScope(
       -- multiply base-table or personal-state scans.
       select child.id, child.parent_session_id, child.account_id, child.status, child.active_turn_id,
         child.input_wait_until, child.input_wait_turn_id, child.awaiting_connection_since,
+        child.admission_block is not null as admission_blocked,
         child.subtree_run_override_revision,
         child.direct_control_state, child.direct_pause_revision,
         coalesce(personal.pinned, false) as pinned,
@@ -39300,11 +39318,11 @@ async function sessionListTotalsInScope(
       where child.workspace_id = ${workspaceId} and child.parent_session_id is not null
         and exists (select 1 from roots root where root.related and root.id = child.root_session_id)
     ), nodes(root_id, channel_id, id, parent_session_id, account_id, status, active_turn_id,
-        input_wait_until, input_wait_turn_id, awaiting_connection_since, pause_revision,
-        pinned_path, related, acknowledged_sequence, actively_working) as (
+        input_wait_until, input_wait_turn_id, awaiting_connection_since, admission_blocked,
+        pause_revision, pinned_path, related, acknowledged_sequence, actively_working) as (
       select root.id, root.channel_id, root.id, null::uuid, root.account_id, root.status,
         root.active_turn_id, root.input_wait_until, root.input_wait_turn_id,
-        root.awaiting_connection_since,
+        root.awaiting_connection_since, root.admission_blocked,
         greatest(
           case when control.workspace_state = 'paused' and
             (root.subtree_run_override_revision is null or
@@ -39319,7 +39337,7 @@ async function sessionListTotalsInScope(
       select parent.root_id, parent.channel_id, child.id, child.parent_session_id,
         child.account_id, child.status,
         child.active_turn_id, child.input_wait_until, child.input_wait_turn_id,
-        child.awaiting_connection_since,
+        child.awaiting_connection_since, child.admission_blocked,
         greatest(
           case when child.subtree_run_override_revision is null or
               child.subtree_run_override_revision <= parent.pause_revision
@@ -39333,12 +39351,13 @@ async function sessionListTotalsInScope(
       where parent.related
     ), attention_roots as (
       select root_id, bool_or(case when status = 'requires_action'
-        then not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
+        then not admission_blocked and not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
         else ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)} end) as attention
       from nodes group by root_id
     ), root_attention as materialized (
       select root.id, not root.archived and (
-        root.status in ('requires_action', 'failed')
+        root.status = 'failed'
+        or (root.status = 'requires_action' and not root.admission_blocked)
         or ${sessionAwaitsConnectionSql(sql`root.status`, sql`root.awaiting_connection_since`)}
         or coalesce(attention.attention, false)
       ) as needs_you
@@ -39365,7 +39384,7 @@ async function sessionListTotalsInScope(
         ) when ${sessionAwaitsConnectionSql(sql`nodes.status`, sql`nodes.awaiting_connection_since`)}
           then nodes.awaiting_connection_since end as attention_since,
         case when nodes.status = 'requires_action'
-          then not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
+          then not nodes.admission_blocked and not ${sessionQuestionsWithAgentSql(workspaceId, sql`nodes.id`)}
           else ${sessionAwaitsConnectionSql(sql`nodes.status`, sql`nodes.awaiting_connection_since`)}
           end as needs_person,
         nodes.status = 'idle' and nodes.active_turn_id is null
@@ -39406,6 +39425,8 @@ async function sessionListTotalsInScope(
         }
     ), grouped as (
       select channel_id as "channelId", count(*)::int as total,
+        -- Top-level chats alone: the rows a project's own page lists.
+        count(*) filter (where parent_session_id is null)::int as chats,
         count(*) filter (where needs_person)::int as attention,
         min(attention_since) filter (where needs_person) as "attentionSince",
         count(*) filter (where status = 'failed' and unread and not failure_handled)::int as failed,
@@ -75279,6 +75300,47 @@ export async function readLease(
     `);
     return rows[0] ? mapLeaseRow(rows[0]) : null;
   });
+}
+
+/**
+ * Run a short box write from outside a turn (background command credentials)
+ * while holding the lease row shared. An archive capture claim, a rotation
+ * request and a box replacement all update this row, so none can start until
+ * `write` returns, and `write` decides on a lease that cannot change under
+ * it. It advances no workspace generation. "locked" when the row stays
+ * locked longer than `lockTimeoutMs`; the caller tries again later.
+ */
+export async function withSandboxLeaseWriteFence<T>(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sandboxGroupId: string;
+    lockTimeoutMs?: number;
+    /** PostgreSQL ends the transaction if the caller stops for this long. */
+    idleTimeoutMs?: number;
+  },
+  write: (lease: LeaseSnapshot | null) => Promise<T>,
+): Promise<{ status: "held"; value: T } | { status: "locked" }> {
+  const lockTimeoutMs = Math.max(1, Math.trunc(input.lockTimeoutMs ?? 5_000));
+  const idleTimeoutMs = Math.max(1, Math.trunc(input.idleTimeoutMs ?? 120_000));
+  try {
+    return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+      await scopedDb.execute(
+        sql`select set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, true),
+          set_config('idle_in_transaction_session_timeout', ${`${idleTimeoutMs}ms`}, true)`,
+      );
+      const rows = await scopedDb.execute<LeaseRow>(sql`
+        select * from sandbox_leases
+        where workspace_id = ${input.workspaceId} and sandbox_group_id = ${input.sandboxGroupId}
+        limit 1
+        for share
+      `);
+      return { status: "held" as const, value: await write(rows[0] ? mapLeaseRow(rows[0]) : null) };
+    });
+  } catch (error) {
+    if (nestedPostgresSqlState(error) === "55P03") return { status: "locked" };
+    throw error;
+  }
 }
 
 /** The session's sandbox group's latest save when it deliberately left

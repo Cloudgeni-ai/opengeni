@@ -1650,6 +1650,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "createWorkspaceCloudIdentity",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+    "request": [
+      "CreateWorkspaceCloudIdentityRequest"
+    ],
+    "response": [
+      "CreateWorkspaceCloudIdentityResponse"
+    ]
+  },
+  {
     "id": "createWorkspaceGatewayCustomModel",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/gateway-custom-models",
@@ -3617,7 +3628,8 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "Agent",
       "AgentReadinessListResponse",
-      "AgentResponse"
+      "AgentResponse",
+      "ListAgentCloudIdentitiesResponse"
     ]
   },
   {
@@ -5762,6 +5774,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "ListAgentChatsResponse"
+    ]
+  },
+  {
+    "id": "listAgentCloudIdentities",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/agents/cloud-identities",
+    "request": [],
+    "response": [
+      "ListAgentCloudIdentitiesResponse"
     ]
   },
   {
@@ -8155,6 +8176,24 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:create"
   },
   {
+    "id": "POST /v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId/verify",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId/verify",
+    "request": [],
+    "response": [
+      "VerifyWorkspaceCloudIdentityResponse"
+    ]
+  },
+  {
+    "id": "POST /v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
+    "request": [],
+    "response": [
+      "VerifyWorkspaceCloudIdentityResponse"
+    ]
+  },
+  {
     "id": "POST /v1/workspaces/:workspaceId/codemode/calls",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/codemode/calls",
@@ -9637,6 +9676,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "Session"
     ],
     "permission": "sessions:control"
+  },
+  {
+    "id": "removeWorkspaceCloudIdentity",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId",
+    "request": [
+      "DeleteWorkspaceCloudIdentityRequest"
+    ],
+    "response": []
   },
   {
     "id": "removeWorkspaceMember",
@@ -12081,6 +12129,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "artifacts:publish"
   },
   {
+    "id": "updateWorkspaceCloudIdentity",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/:identityId",
+    "request": [
+      "UpdateWorkspaceCloudIdentityRequest"
+    ],
+    "response": [
+      "GetWorkspaceCloudIdentitiesResponse"
+    ]
+  },
+  {
     "id": "updateWorkspaceMember",
     "method": "PATCH",
     "path": "/v1/workspaces/:workspaceId/members/:subjectId",
@@ -12218,15 +12277,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "RigChange"
-    ]
-  },
-  {
-    "id": "verifyWorkspaceCloudIdentity",
-    "method": "POST",
-    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
-    "request": [],
-    "response": [
-      "VerifyWorkspaceCloudIdentityResponse"
     ]
   },
   {

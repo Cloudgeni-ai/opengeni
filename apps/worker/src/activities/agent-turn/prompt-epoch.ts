@@ -74,7 +74,13 @@ export function promptEpochPrefixFromStored(epoch: SessionPromptEpoch): PromptEp
     )
   )
     return null;
-  return { instructions: epoch.instructions, tools: tools as PromptEpochTool[] };
+  return {
+    instructions: epoch.instructions,
+    ...(epoch.anthropicSystemSplit !== undefined
+      ? { anthropicSystemSplit: epoch.anthropicSystemSplit }
+      : {}),
+    tools: tools as PromptEpochTool[],
+  };
 }
 
 export function createPromptEpochBinding(input: {
@@ -125,6 +131,9 @@ export function createPromptEpochBinding(input: {
             ...fence,
             fresh: {
               instructions: fresh.instructions,
+              ...(fresh.anthropicSystemSplit !== undefined
+                ? { anthropicSystemSplit: fresh.anthropicSystemSplit }
+                : {}),
               tools: promptEpochToolsText(fresh.tools),
               sessionInstructions: input.sessionInstructions,
               skillVersions: skillContentVersionsText(skillContentVersionMap(input.skills)),
@@ -157,7 +166,7 @@ export function createPromptEpochBinding(input: {
         } catch (error) {
           input.onError?.(error);
         }
-        return { instructions: prefix.instructions, tools };
+        return { ...prefix, tools };
       };
       // Requests of a run resolve in order, each against what the one before stored.
       return (fresh) => {

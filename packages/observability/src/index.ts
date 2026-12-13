@@ -86,6 +86,7 @@ export {
   bindMcpTelemetry,
   beginMcpPhase,
   measureMcpPhase,
+  recordToolCatalogLimit,
   recordToolApproval,
   MCP_EXECUTION_PHASES,
 } from "./mcp-timing";

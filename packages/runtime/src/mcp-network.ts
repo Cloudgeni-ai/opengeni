@@ -1,4 +1,4 @@
-import { beginMcpPhase, traceparent } from "@opengeni/observability";
+import { beginMcpPhase, recordToolCatalogLimit, traceparent } from "@opengeni/observability";
 import { CODEMODE_ARGUMENTS_MAX_BYTES, MCP_MAX_CATALOG_TOOL_ENTRIES } from "@opengeni/contracts";
 import {
   DestinationPolicyError,
@@ -22,7 +22,11 @@ export const MCP_MAX_INBOUND_REQUEST_BYTES = CODEMODE_ARGUMENTS_MAX_BYTES + 64 *
 // Rich nested schemas fit within one bounded discovery/disclosure envelope.
 // Whole-server and aggregate limits still bound the complete catalog.
 export const MCP_MAX_TOOL_DEFINITION_BYTES = 512 * 1024;
-export const MCP_MAX_TOOL_LIST_BYTES = 4 * 1024 * 1024;
+export const MCP_MAX_AGGREGATE_TOOL_LIST_BYTES = 16 * 1024 * 1024;
+// One provider may use the available catalog byte allowance too. A lower
+// per-provider ceiling trimmed a large provider every turn even when the
+// shared budget, which still accounts for every provider together, held it.
+export const MCP_MAX_TOOL_LIST_BYTES = MCP_MAX_AGGREGATE_TOOL_LIST_BYTES;
 export const MCP_MAX_AGGREGATE_TOOL_LIST_ENTRIES = MCP_MAX_CATALOG_TOOL_ENTRIES;
 // One provider may use the available catalog allowance. The shared budget
 // still accounts for every provider together; a separate lower count ceiling
@@ -36,7 +40,6 @@ export const MCP_MAX_CONCURRENT_SERVER_OPERATIONS = 8;
 // It defaults to 10 seconds and can otherwise preempt a larger per-server
 // transport timeout before that server finishes its own handshake.
 export const MCP_DEFAULT_OUTER_CONNECT_TIMEOUT_MS = 10_000;
-export const MCP_MAX_AGGREGATE_TOOL_LIST_BYTES = 16 * 1024 * 1024;
 // Ordered tool admission never waits longer than this on an earlier server.
 export const MCP_ORDERED_ADMISSION_MAX_WAIT_MS = 120_000;
 
@@ -512,6 +515,7 @@ export function assertMcpPayloadWithinBytes(value: unknown, maxBytes: number, la
 
 export function assertMcpToolListWithinBounds<T>(tools: readonly T[]): readonly T[] {
   if (tools.length > MCP_MAX_TOOL_LIST_ENTRIES) {
+    recordToolCatalogLimit("list_entry_limit", "rejected");
     throw new McpPayloadTooLargeError(
       "MCP tool list",
       tools.length,
@@ -522,6 +526,7 @@ export function assertMcpToolListWithinBounds<T>(tools: readonly T[]): readonly 
   for (const tool of tools) {
     const toolBytes = mcpSerializedSizeBytes(tool);
     if (toolBytes > MCP_MAX_TOOL_DEFINITION_BYTES) {
+      recordToolCatalogLimit("definition_too_large", "rejected");
       throw new McpPayloadTooLargeError(
         "MCP tool definition",
         toolBytes,
@@ -534,6 +539,7 @@ export function assertMcpToolListWithinBounds<T>(tools: readonly T[]): readonly 
   // delimiters and makes the advertised serialized-byte ceiling porous.
   const totalBytes = mcpSerializedSizeBytes(tools);
   if (totalBytes > MCP_MAX_TOOL_LIST_BYTES) {
+    recordToolCatalogLimit("list_byte_limit", "rejected");
     throw new McpPayloadTooLargeError("MCP tool list", totalBytes, MCP_MAX_TOOL_LIST_BYTES);
   }
   return tools;
@@ -541,6 +547,7 @@ export function assertMcpToolListWithinBounds<T>(tools: readonly T[]): readonly 
 
 export function assertMcpServerSelectionWithinBounds<T>(servers: readonly T[]): readonly T[] {
   if (servers.length > MCP_MAX_SELECTED_SERVERS) {
+    recordToolCatalogLimit("server_selection_limit", "rejected");
     throw new McpPayloadTooLargeError(
       "selected MCP server count",
       servers.length,
@@ -653,6 +660,12 @@ export function fitMcpToolListWithinBounds<T>(
       bytes += added;
     }
   }
+  if (dropped.length > 0) {
+    for (const reason of new Set(dropped.map((drop) => drop.reason))) {
+      if (reason !== "model_name_taken" && reason !== "definition_unreadable")
+        recordToolCatalogLimit(reason, "trimmed");
+    }
+  }
   return {
     tools: tools.filter((_, index) => accepted.has(index)),
     dropped,
@@ -669,7 +682,9 @@ export function describeMcpToolListDrops(dropped: readonly McpToolListDrop[]): s
         ? "their names clash with another integration's tools"
         : reason === "definition_too_large" || reason === "definition_unreadable"
           ? "their definitions are too large or unreadable"
-          : "the integration lists more tools than one turn can hold";
+          : reason === "aggregate_entry_limit" || reason === "aggregate_byte_limit"
+            ? "the connected integrations together list more tools than one turn can hold"
+            : "the integration lists more tools than one turn can hold";
     counts.set(why, (counts.get(why) ?? 0) + 1);
   }
   const parts = [...counts].map(([why, count]) => `${count} because ${why}`);
@@ -737,10 +752,12 @@ export class McpAggregateToolListBudget {
     const previous = this.contributions.get(sourceId) ?? { entries: 0, bytes: 0 };
     const nextEntries = this.totalEntries - previous.entries + contribution.entries;
     if (nextEntries > this.maxEntries) {
+      recordToolCatalogLimit("aggregate_entry_limit", "rejected");
       throw new McpPayloadTooLargeError(this.label, nextEntries, this.maxEntries, "entry");
     }
     const nextBytes = this.totalBytes - previous.bytes + contribution.bytes;
     if (nextBytes > this.maxBytes) {
+      recordToolCatalogLimit("aggregate_byte_limit", "rejected");
       throw new McpPayloadTooLargeError(this.label, nextBytes, this.maxBytes);
     }
     this.contributions.set(sourceId, contribution);

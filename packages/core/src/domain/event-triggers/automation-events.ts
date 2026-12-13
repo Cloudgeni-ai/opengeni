@@ -20,6 +20,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
+import { eventSourceShapes, eventTriggerShapeProblem } from "./event-data-shapes";
 import { mcpServerDisplayName, withMcpEventSourceClient } from "./mcp-event-source-client";
 import {
   mcpEventArgumentsProblem,
@@ -128,6 +129,19 @@ export async function validateScheduledTaskEvents(
           source && input.ownerSubjectId === null && source.visibility === "private"
             ? `Trigger ${index + 1}: a schedule that runs as the workspace can only use workspace event sources, not one only its owner sees`
             : `Trigger ${index + 1}: the event source is missing or private to someone else`,
+      });
+    }
+    // A trigger that could never fire is refused rather than kept silently.
+    const unmatchable = eventTriggerShapeProblem(
+      trigger,
+      eventSourceShapes(source.kind),
+      source.name,
+    );
+    if (unmatchable) {
+      throw new HTTPException(422, {
+        message: `Trigger ${index + 1}${
+          unmatchable.condition === null ? "" : `, condition ${unmatchable.condition + 1}`
+        }: ${unmatchable.message}`,
       });
     }
     if (source.kind === "mcp") {

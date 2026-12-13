@@ -7,6 +7,7 @@ import {
   deleteWorkspaceAwsRole,
   deleteWorkspaceCloudIdentity,
   generateOrganizationIdentityKey,
+  updateWorkspaceCloudIdentity,
   upsertWorkspaceAwsRole,
   upsertWorkspaceCloudIdentity,
   type DbClient,
@@ -15,7 +16,10 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import { VaultProviderError } from "@opengeni/vaults";
 import { workspaceAwsRoleResolver } from "../src/activities/aws-role-run-credentials";
-import { workspaceCloudIdentityResolvers } from "../src/activities/cloud-identity-run-credentials";
+import {
+  workspaceCloudIdentityResolvers,
+  cloudIdentityBinding,
+} from "../src/activities/cloud-identity-run-credentials";
 
 setDefaultTimeout(60_000);
 
@@ -148,7 +152,7 @@ describe("workspace Azure identity", () => {
   });
 
   test("delivers a federated token file and the variables Azure tools read", async () => {
-    await upsertWorkspaceCloudIdentity(client.db, {
+    const identity = await upsertWorkspaceCloudIdentity(client.db, {
       ...workspaceA,
       cloud: "azure",
       settings: { tenantId: TENANT, clientId: "app-a", subscriptionId: "sub-a" },
@@ -169,8 +173,8 @@ describe("workspace Azure identity", () => {
       AZURE_SUBSCRIPTION_ID: "sub-a",
     });
     expect(result.fileEnvironment).toEqual({
-      AZURE_FEDERATED_TOKEN_FILE: "azure/federated-token.jwt",
-      ARM_OIDC_TOKEN_FILE_PATH: "azure/federated-token.jwt",
+      AZURE_FEDERATED_TOKEN_FILE: `azure/${cloudIdentityBinding("azure", identity)}/federated-token.jwt`,
+      ARM_OIDC_TOKEN_FILE_PATH: `azure/${cloudIdentityBinding("azure", identity)}/federated-token.jwt`,
     });
     const token = claims(result.files![0]!.content);
     expect(token).toMatchObject({
@@ -184,6 +188,13 @@ describe("workspace Azure identity", () => {
       result.files![0]!.content,
     );
     expect(seen[0]!.url).toContain(`/${TENANT}/oauth2/v2.0/token`);
+    // When the token expires, next to it, so a rewrite of it keeps its expiry.
+    expect(result.files![1]).toEqual({
+      path: `azure/${cloudIdentityBinding("azure", identity)}/expires-at`,
+      content: String(token.exp),
+      mode: "0400",
+      renewable: true,
+    });
   });
 
   test("a missing federated credential is a notice that says exactly what to add", async () => {
@@ -254,6 +265,51 @@ describe("workspace Azure identity", () => {
     expect(renewed.files![0]!.content).not.toBe(first.files![0]!.content);
   });
 
+  test("the recorded binding follows the material served, never an exchange that answered too late", async () => {
+    const scope = await workspace("Cloud late");
+    const identity = await upsertWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      settings: { tenantId: TENANT, clientId: "app-a" },
+      enabled: true,
+      createdBySubjectId: "user:owner",
+    });
+    const { fetch: answer } = clouds({ subject: `workspace:${scope.workspaceId}` });
+    let slow = false;
+    let lateAnswered = false;
+    const fetch = (async (url: URL | string, init?: RequestInit) => {
+      if (!slow) return await answer(url, init);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const response = await answer(url, init);
+      lateAnswered = true;
+      return response;
+    }) as unknown as typeof globalThis.fetch;
+    const [found] = await workspaceCloudIdentityResolvers(client.db, settings, scope, {
+      fetch,
+      attemptTimeoutMs: 200,
+    });
+    expect((await found!.resolver(request(scope))).status).toBe("ok");
+    const first = found!.binding();
+    const edited = await updateWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      identityId: identity.id,
+      settingsPatch: { clientId: "app-b" },
+    });
+    slow = true;
+    expect((await found!.resolver(request(scope, "renewal"))).status).not.toBe("ok");
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(lateAnswered).toBe(true);
+    // The late exchange's files were never served: the binding stays.
+    expect(found!.binding()).toBe(first);
+    slow = false;
+    const served = await found!.resolver(request(scope, "renewal"));
+    expect(served.status).toBe("ok");
+    expect("binding" in served).toBe(false);
+    expect(found!.binding()).toBe(cloudIdentityBinding("azure", edited));
+    expect(found!.binding()).not.toBe(first);
+  });
+
   test("a disabled identity adds nothing", async () => {
     await upsertWorkspaceCloudIdentity(client.db, {
       ...workspaceA,
@@ -269,7 +325,7 @@ describe("workspace Azure identity", () => {
 
 describe("workspace GCP identity", () => {
   test("delivers an external_account configuration that reads the token file", async () => {
-    await upsertWorkspaceCloudIdentity(client.db, {
+    const identity = await upsertWorkspaceCloudIdentity(client.db, {
       ...workspaceA,
       cloud: "gcp",
       settings: {
@@ -291,20 +347,27 @@ describe("workspace GCP identity", () => {
       CLOUDSDK_CORE_PROJECT: "proj-a",
     });
     expect(result.fileEnvironment).toEqual({
-      GOOGLE_APPLICATION_CREDENTIALS: "gcp/credentials.json",
-      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: "gcp/credentials.json",
+      GOOGLE_APPLICATION_CREDENTIALS: `gcp/${cloudIdentityBinding("gcp", identity)}/credentials.json`,
+      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: `gcp/${cloudIdentityBinding("gcp", identity)}/credentials.json`,
     });
+    // Each identity has its own files, so another identity never replaces them.
     const files = Object.fromEntries(result.files!.map((file) => [file.path, file.content]));
-    expect(claims(files["gcp/subject-token.jwt"]!)).toMatchObject({
+    expect(
+      claims(files[`gcp/${cloudIdentityBinding("gcp", identity)}/subject-token.jwt`]!),
+    ).toMatchObject({
       sub: `workspace:${workspaceA.workspaceId}`,
       aud: `//iam.googleapis.com/${PROVIDER}`,
     });
-    const configuration = JSON.parse(files["gcp/credentials.json"]!) as Record<string, unknown>;
+    const configuration = JSON.parse(
+      files[`gcp/${cloudIdentityBinding("gcp", identity)}/credentials.json`]!,
+    ) as Record<string, unknown>;
     expect(configuration).toMatchObject({
       type: "external_account",
       audience: `//iam.googleapis.com/${PROVIDER}`,
       token_url: "https://sts.googleapis.com/v1/token",
-      credential_source: { file: "${OPENGENI_RUN_CREDENTIAL_FILES}/gcp/subject-token.jwt" },
+      credential_source: {
+        file: `\${OPENGENI_RUN_CREDENTIAL_FILES}/gcp/${cloudIdentityBinding("gcp", identity)}/subject-token.jwt`,
+      },
       service_account_impersonation_url:
         "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/agent%40proj-a.iam.gserviceaccount.com:generateAccessToken",
     });

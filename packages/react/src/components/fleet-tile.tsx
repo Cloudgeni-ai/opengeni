@@ -1,4 +1,8 @@
-import { deriveSessionDisplayTitle, type ChatSession as Session } from "@opengeni/sdk";
+import {
+  deriveSessionDisplayTitle,
+  sessionActivity,
+  type ChatSession as Session,
+} from "@opengeni/sdk";
 import { modelDisplayName } from "@opengeni/sdk/model-display";
 import { cn } from "../lib/cn";
 import { formatRelativeTime } from "../lib/format";
@@ -30,7 +34,7 @@ export function sessionDisplayTitle(session: Session): string {
  */
 export function FleetTile({ session, title, subtitle, onOpen, className }: FleetTileProps) {
   const msg = useOpenGeniText();
-  const running = session.status === "running" || session.status === "queued";
+  const running = sessionActivity(session) === "working";
   const needsYou = session.status === "requires_action" && !sessionAdmissionBlocked(session);
   return (
     <button

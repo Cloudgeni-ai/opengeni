@@ -3,8 +3,9 @@
 // which attaches it to the composer on screen, or opens a chat to hold it.
 // Nothing is sent: the person adds a sentence and sends, or removes the chip.
 // While this page records a meeting the same shortcut pins the window to the
-// meeting at that moment instead, leaving the app's window where it is; the
-// person can still send it to a chat from the toast or the app's notification.
+// meeting at that moment instead (the meetings recorder takes those, see
+// meetings/desktop-meeting-shots); the person can still send it to a chat
+// from the toast or the app's notification, which comes back here.
 import {
   APP_SHOT_BROWSER_PROFILES_MAX,
   APP_SHOT_TEXT_MAX_CHARS,
@@ -12,7 +13,7 @@ import {
   type AttachedBrowserDevice,
 } from "@opengeni/contracts";
 import type { UseFileAttachmentsResult } from "../../../hooks/use-file-attachments";
-import { useMeetingRecordingAt } from "../../../meetings/recorder-context";
+import { APP_SHOT_ORDER, handleDesktopAppShots } from "../../../lib/desktop-app-shots";
 import type { DesktopAppShot, DesktopAppShotResult } from "@opengeni/sdk/desktop-bridge";
 import { useNavigate } from "../../lib/navigation";
 import { useEffect, useRef, useState, type RefObject } from "react";
@@ -244,15 +245,15 @@ export function AppShotCoordinator({ workspaceId }: { workspaceId: string }) {
   const context = useAppContext();
   const navigate = useNavigate();
   const computer = useConnectedComputer(workspaceId);
-  const recordingAt = useMeetingRecordingAt();
-  const state: CoordinatorState = { computer, navigate, context, workspaceId, recordingAt };
+  const state: CoordinatorState = { computer, navigate, context, workspaceId };
   const latest = useRef(state);
   latest.current = state;
 
   useEffect(() => {
     const bridge = desktopCapability("appShots")?.appShots;
     if (!bridge) return;
-    const stopCaptures = bridge.onCapture((result: DesktopAppShotResult) => {
+    // After the meeting being recorded, which takes the captures made during it.
+    return handleDesktopAppShots(APP_SHOT_ORDER.chat, (result: DesktopAppShotResult) => {
       const current = latest.current;
       if (!result.ok) {
         if (result.code === "permission" && result.permission) {
@@ -268,47 +269,10 @@ export function AppShotCoordinator({ workspaceId }: { workspaceId: string }) {
         } else {
           toast.error(result.message);
         }
-        return;
+        return true;
       }
-      if (result.meeting) {
-        // The meeting recording when the shortcut was pressed, even if it has
-        // stopped since: never one started while the window was being read.
-        const meeting = current.recordingAt(Date.parse(result.shot.capturedAt));
-        if (meeting) {
-          const { shot } = result;
-          const at = result.meeting.positionMilliseconds;
-          void import("./app-shot-meeting").then(({ addShotToMeeting }) =>
-            addShotToMeeting({
-              base: current.context.client,
-              bridge,
-              shot,
-              meeting,
-              positionMilliseconds: at,
-              toChat: () => toChatIfAllowed(latest.current, shot),
-            }),
-          );
-          return;
-        }
-        // The app saw a recording this page didn't: a chat takes it.
-        bridge.meetingImage?.({
-          kind: "failed",
-          message: "This window wasn't recording that meeting.",
-        });
-      }
-      toChatIfAllowed(current, result.shot);
+      return toChatIfAllowed(current, result.shot);
     });
-    const stopMoves = bridge.onSendToChat?.(
-      (imageId) =>
-        void import("./app-shot-meeting").then(({ moveShotToChat }) =>
-          moveShotToChat(latest.current.context.client, imageId, (shot) =>
-            toChatIfAllowed(latest.current, shot),
-          ),
-        ),
-    );
-    return () => {
-      stopCaptures();
-      stopMoves?.();
-    };
   }, []);
 
   return null;
@@ -319,7 +283,6 @@ interface CoordinatorState {
   navigate: ReturnType<typeof useNavigate>;
   context: ReturnType<typeof useAppContext>;
   workspaceId: string;
-  recordingAt: (at: number) => { recordingId: string; workspaceId: string } | null;
 }
 
 /** The capture into a composer, when the server takes attachments; false when it doesn't. */

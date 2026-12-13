@@ -1,4 +1,5 @@
 import type { EventActorKind, EventTypeDescriptor } from "@opengeni/contracts";
+import type { EventFieldKind } from "./event-data-shapes";
 import { oneLine, type NormalizedEventInput } from "./normalize";
 
 /**
@@ -193,6 +194,11 @@ const MESSAGE_FIELDS: Array<[string, string]> = [
   ["data.labels", "Gmail label ids, such as IMPORTANT or CATEGORY_PERSONAL"],
   ["data.thread_id", "The conversation the message belongs to"],
 ];
+
+/** The catalog's fields that aren't text, so a condition on one gets a value it can match. */
+export const GMAIL_FIELD_KINDS: Readonly<Record<string, EventFieldKind>> = {
+  "data.labels": "list",
+};
 
 /** A Gmail source's event types. */
 export function gmailEventTypeCatalog(): EventTypeDescriptor[] {

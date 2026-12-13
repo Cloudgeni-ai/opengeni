@@ -9,6 +9,7 @@ import {
   type OpStatus,
 } from "@opengeni/agent-proto";
 import {
+  BrowserControlClient,
   ComputeControlClient,
   ComputeControlError,
   ComputeSandboxClient,
@@ -368,6 +369,8 @@ class FakeAgentPlane implements ComputeAgentPlane {
   /** Every request sent over that connection: its op and whether it asked
    * the host not to wake the box. */
   readonly natsRequests: Array<{ op: string | undefined; noWake: boolean; cmd?: string }> = [];
+  /** A host can still hold the live subscription while its guest sleeps. */
+  browserHost?: "awake" | "asleep" | "gone" | "no-controller";
   /** Instances whose host still takes requests but whose agent is gone: a
    * request there is held and never answered, so it times out. */
   readonly heldInstances = new Set<string>();
@@ -434,6 +437,15 @@ class FakeAgentPlane implements ComputeAgentPlane {
           ...(started?.$case === "exec" ? { cmd: started.exec.command.join(" ") } : {}),
         });
         const base = subject.split(".replay.")[0]!;
+        if (this.browserHost === "gone") {
+          throw Object.assign(new Error("503 no responders"), { code: "503" });
+        }
+        if (this.browserHost === "asleep" && opts.headers?.[NO_WAKE_HEADER] === "1") {
+          return {
+            data: new Uint8Array(0),
+            headers: { get: (name: string) => (name === AGENT_UNANSWERED_HEADER ? "asleep" : "") },
+          };
+        }
         const full = this.fullInstances.has(base.split(".")[4] ?? "");
         if (full && opts.headers?.[ANSWER_IF_FULL_HEADER] === "1") {
           return {
@@ -449,6 +461,32 @@ class FakeAgentPlane implements ComputeAgentPlane {
           throw Object.assign(new Error("503 no responders"), { code: "503" });
         }
         const request = ControlRequest.decode(payload);
+        if (this.browserHost && request.op?.$case === "browserControlHttp") {
+          const body = new TextEncoder().encode(
+            JSON.stringify({ protocolVersion: 1, ok: true, data: { held: true } }),
+          );
+          const reply = ControlResponse.create({ requestId: request.requestId });
+          if (this.browserHost === "no-controller") {
+            reply.error = {
+              code: ErrorCode.ERROR_CODE_NOT_FOUND,
+              message: "absent",
+              retryable: false,
+              detail: {},
+            };
+          } else {
+            reply.result = {
+              $case: "browserControlHttp",
+              browserControlHttp: {
+                status: 200,
+                headers: [],
+                body,
+                totalBytes: String(body.length),
+                spoolId: "",
+              },
+            };
+          }
+          return { data: ControlResponse.encode(reply).finish() };
+        }
         const answer = await fake.request(base, request, { timeoutMs: opts.timeout });
         // A replay v2 agent issues single-use delivery tokens to a batch ping.
         if (
@@ -591,7 +629,7 @@ class FakeAgentPlane implements ComputeAgentPlane {
       opStream: true,
       transactionalFsWriteSupported: this.transactional,
       transactionalFsWriteMachineSupported: this.transactionalMachine,
-      browserControlHttpSupported: false,
+      browserControlHttpSupported: this.browserHost !== undefined,
       runAsSupported: this.runAs,
     };
   }
@@ -1619,6 +1657,49 @@ describe("compute sandbox client", () => {
     expect(control.wakes).toBeGreaterThanOrEqual(1);
   }, 30_000);
 
+  test("browser holds only reach an already running controller; real requests can still wake it", async () => {
+    const { control, plane, client } = setup();
+    plane.natsTransport = true;
+    const created = await client.create(undefined, { opengeniCreateIdentity: identity });
+    const session = await client.resume(created.state);
+    const browser = new BrowserControlClient(session, {
+      adminToken: "a".repeat(48),
+      nativeAuthority: { scopeId: GROUP, scopeGeneration: session.sandboxId },
+    });
+    const ref = { browserSessionId: crypto.randomUUID(), controllerGeneration: "controller-1" };
+    const renew = () => browser.holdForWait(ref, new Date(Date.now() + 300_000));
+    const wakes = control.wakes;
+    for (const state of ["asleep", "awake", "gone", "no-controller"] as const) {
+      plane.browserHost = state;
+      plane.natsRequests.length = 0;
+      expect(await renew()).toBe(state === "awake");
+      expect(plane.natsRequests).toEqual([{ op: "browserControlHttp", noWake: true }]);
+      expect(control.wakes).toBe(wakes);
+    }
+
+    // A live connection without native HTTP must not take the exec fallback.
+    delete plane.browserHost;
+    plane.natsRequests.length = 0;
+    expect(await renew()).toBe(false);
+    expect(plane.natsRequests).toEqual([]);
+    expect(plane.execs).toEqual([]);
+
+    plane.browserHost = "awake";
+    plane.natsRequests.length = 0;
+    plane.sessions.delete(session.state.enrollmentId);
+    control.onWake = () => plane.open(session.state.enrollmentId);
+    expect(await renew()).toBe(false);
+    expect(plane.natsRequests).toEqual([]);
+    expect(control.wakes).toBe(wakes);
+    await browser.requestForSession({
+      method: "GET",
+      path: "/v1/browser-sessions",
+      token: "c".repeat(48),
+    });
+    expect(control.wakes).toBe(wakes + 1);
+    expect(plane.natsRequests.at(-1)).toEqual({ op: "browserControlHttp", noWake: false });
+  });
+
   test("a sandbox with no open session is woken before the operation is sent", async () => {
     const { control, plane, client } = setup();
     const session = await client.create(undefined, { opengeniCreateIdentity: identity });
@@ -2558,10 +2639,15 @@ describe("an operation whose agent restarts", () => {
     const answer = await waking.request(oldSubject, pingRequestFor(), { timeoutMs: 100 });
     expect(answer.error?.code).toBe(ErrorCode.ERROR_CODE_AGENT_OFFLINE);
     expect(control.wakes).toBe(0);
+    // Even a transport returning a plain never-sent reply must not trip the
+    // outer wake loop when the request was housekeeping on a live subject.
+    const liveSubject = `agent.${WORKSPACE}.${agentId}.connection.${fresh}.rpc`;
+    const housekeeping: ControlRpc = waking;
+    await housekeeping.request(liveSubject, pingRequestFor(), { timeoutMs: 100, noWake: true });
+    expect(control.wakes).toBe(0);
     // No host serves the sandbox at all (it sleeps unplaced): the live
     // connection's request wakes it.
     plane.sessions.delete(agentId);
-    const liveSubject = `agent.${WORKSPACE}.${agentId}.connection.${fresh}.rpc`;
     expect(await transportHandler(liveSubject)).toBe(true);
     expect(control.wakes).toBe(1);
   }, 20_000);

@@ -4330,6 +4330,49 @@ describe("This workspace event sources", () => {
     );
   });
 
+  test("an automation whose trigger could never fire is refused, saying why", async () => {
+    const f = await workspaceFixture();
+    const { source } = await f.json(await f.createSource(f.owner.headers));
+    const refusal = async (trigger: Record<string, unknown>) => {
+      const response = await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, ...trigger }],
+      });
+      return { status: response.status, text: await response.text() };
+    };
+    const ready = ["recording.transcript.ready"];
+    // The text "true" never equals the true the event carries.
+    const quoted = await refusal({
+      eventTypes: ready,
+      conditions: [
+        { field: "data.purpose", op: "equals", value: "meeting" },
+        { field: "data.recordedByYou", op: "equals", value: "true" },
+      ],
+    });
+    expect(quoted.status).toBe(422);
+    expect(quoted.text).toContain(
+      'Trigger 1, condition 2: data.recordedByYou is true or false, so \\"true\\" never matches it.',
+    );
+    const missing = await refusal({
+      eventTypes: ready,
+      conditions: [{ field: "data.transcriptText", op: "contains", value: "budget" }],
+    });
+    expect(missing.status).toBe(422);
+    expect(missing.text).toContain(
+      'Trigger 1, condition 1: data.transcriptText is not a field of \\"recording.transcript.ready\\" events.',
+    );
+    const unknownType = await refusal({ eventTypes: ["recording.transcript_ready"] });
+    expect(unknownType.status).toBe(422);
+    expect(unknownType.text).toContain("doesn't offer");
+    expect(
+      (
+        await refusal({
+          eventTypes: ready,
+          conditions: [{ field: "data.recordedByYou", op: "equals", value: true }],
+        })
+      ).status,
+    ).toBe(201);
+  });
+
   test("a meeting's transcript becoming ready wakes its owner's automation, never someone else's", async () => {
     const f = await workspaceFixture();
     const { source } = await f.json(await f.createSource(f.owner.headers));

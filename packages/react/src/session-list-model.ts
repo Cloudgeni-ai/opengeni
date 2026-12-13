@@ -5,6 +5,7 @@
 import {
   deriveAutomaticSessionTitlePreview,
   deriveSessionDisplayTitle,
+  sessionActivity,
   sessionTitleIsPending,
   type ClientModel,
   type ChatSession as Session,
@@ -197,12 +198,14 @@ export function hasActiveEffectiveControl(session: SessionListRow): boolean {
   return (session.effectiveControl?.state ?? "active") === "active";
 }
 
+/** Working or waiting under active control (`sessionActivity`): a paused chat is never running. */
 export function isEffectivelyRunning(session: SessionListRow): boolean {
   // Background commands have their own chat indicator, not agent working status.
-  return (
-    hasActiveEffectiveControl(session) &&
-    (isRunningStatus(session.status) || Boolean(sessionInputWait(session)))
-  );
+  const activity = sessionActivity(session);
+  // A connection card is the person's to act on, not running work.
+  const runningWait =
+    activity === "waiting" && (session.status !== "idle" || Boolean(session.inputWait));
+  return hasActiveEffectiveControl(session) && (activity === "working" || runningWait);
 }
 
 /** Most-recent activity timestamp for a session (updatedAt, then createdAt). */
@@ -391,7 +394,8 @@ export const SESSION_STATUS_TONE: Record<SessionDisplayStatus, SessionStatusTone
 
 /**
  * The status dot of a recent-session row: a background command reads as
- * running, and a connection card the agent waits on reads as waiting on you.
+ * running, a connection card the agent waits on reads as waiting on you, and
+ * a paused chat reads as idle, even while a turn is held for Resume.
  */
 export function recentSessionStatus(
   session: Pick<
@@ -402,12 +406,22 @@ export function recentSessionStatus(
     | "archived"
     | "retention"
     | "awaitingConnectionSince"
-  >,
+  > &
+    Partial<Pick<SessionListRow, "effectiveControl">>,
 ): { tone: SessionStatusTone; pulse: boolean } {
   const hasBackgroundCommand = session.backgroundCommandActivity !== undefined;
+  const paused = sessionActivity(session) === "paused";
+  const display = sessionDisplayStatus(session);
+  // Paused work held for Resume is not running; a card or a failure still shows.
+  const held =
+    paused &&
+    (display === "queued" ||
+      display === "running" ||
+      display === "recovering" ||
+      display === "waiting_capacity");
   return {
-    tone: hasBackgroundCommand ? "running" : SESSION_STATUS_TONE[sessionDisplayStatus(session)],
-    pulse: hasBackgroundCommand || session.status === "running",
+    tone: hasBackgroundCommand ? "running" : held ? "idle" : SESSION_STATUS_TONE[display],
+    pulse: hasBackgroundCommand || (!paused && session.status === "running"),
   };
 }
 

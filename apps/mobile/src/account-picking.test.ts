@@ -34,6 +34,20 @@ const pushed: unknown[] = [];
 // The screen on top: a push opens the sign-in sheet, as the router would.
 let pathname = "/";
 let unreadable = false;
+let indexLocked = false;
+let locked = false;
+let unlock: (() => void) | undefined;
+mock.module("expo", () => ({
+  requireOptionalNativeModule: () =>
+    !locked
+      ? null
+      : {
+          waitForProtectedData: () =>
+            new Promise<void>((resolve) => {
+              unlock = resolve;
+            }),
+        },
+}));
 let pushFails = false;
 // When set, credential reads wait here until the test settles them.
 let heldReads: Array<{ id: string; settle(value: string | null | Error): void }> | null = null;
@@ -43,7 +57,10 @@ let signedInSubject = "user:work";
 let writeGate: Promise<void> | null = null;
 
 mock.module("@/account-store", () => ({
-  loadAccounts: async () => structuredClone(stored),
+  loadAccounts: async () => {
+    if (indexLocked) throw new Error("index locked");
+    return structuredClone(stored);
+  },
   saveAccounts: async (next: AccountsSnapshot) => {
     saved.push(structuredClone(next));
   },
@@ -88,6 +105,9 @@ mock.module("@react-native-async-storage/async-storage", () => ({
   default: {
     getItem: async () => null,
     setItem: async () => undefined,
+    removeItem: async (key: string) => {
+      deviceKeys.delete(key);
+    },
     getAllKeys: async () => [...deviceKeys],
     multiRemove: async (keys: readonly string[]) => {
       for (const key of keys) deviceKeys.delete(key);
@@ -95,6 +115,7 @@ mock.module("@react-native-async-storage/async-storage", () => ({
   },
 }));
 mock.module("react-native", () => ({
+  Platform: { OS: "ios" },
   AppState: { addEventListener: () => ({ remove: () => undefined }) },
 }));
 mock.module("@opengeni/react/messages", () => ({ useOpenGeniText: () => (key: string) => key }));
@@ -102,7 +123,10 @@ mock.module("@opengeni/react/organization-model", () => ({
   organizationLandingWorkspaceId: () => null,
   organizationsForSubject: () => [],
 }));
+// Preserve the list and title helpers used by the account's chat directory.
+const sdk = await import("@opengeni/sdk");
 mock.module("@opengeni/sdk", () => ({
+  ...sdk,
   OpenGeniApiError: class extends Error {},
   OpenGeniClient: class {
     apiKey?: string;
@@ -162,7 +186,7 @@ type Probe = { state: ReturnType<typeof useAccount>; pick: ReturnType<typeof use
 async function mount(
   snapshot: AccountsSnapshot,
   credentials: Record<string, string>,
-  options: { unreadable?: boolean; holdReads?: boolean } = {},
+  options: { unreadable?: boolean; holdReads?: boolean; lock?: "index" | "credential" } = {},
 ) {
   stored = snapshot;
   tokens = new Map(Object.entries(credentials));
@@ -170,7 +194,10 @@ async function mount(
   tokenWrites.length = 0;
   pushed.length = 0;
   pathname = "/";
-  unreadable = options.unreadable ?? false;
+  indexLocked = options.lock === "index";
+  locked = !!options.lock;
+  unlock = undefined;
+  unreadable = options.unreadable ?? options.lock === "credential";
   pushFails = false;
   heldReads = options.holdReads ? [] : null;
   writeGate = null;
@@ -212,6 +239,34 @@ const pick = async (probe: Probe, id: string, onInUse?: () => void) => {
 const work = account("work");
 const staging = account("staging", { baseUrl: "https://staging.app.opengeni.ai", signedOut: true });
 const personal = account("personal");
+
+test.each(["index", "credential"] as const)(
+  "a background launch retries the locked %s at unlock without a foreground event",
+  async (lock) => {
+    const { probe, view } = await mount(
+      { accounts: [work], activeId: "work" },
+      { work: "saved" },
+      { lock },
+    );
+    try {
+      expect(probe.state.status).toBe("loading");
+      expect(unlock).toBeDefined();
+      await act(async () => {
+        indexLocked = false;
+        unreadable = false;
+        locked = false;
+        unlock?.();
+        await flush();
+      });
+      expect(probe.state.status).toBe("ready");
+      expect(probe.state.account).toEqual(work);
+      expect(saved).toEqual([]);
+      expect(tokenWrites).toEqual([]);
+    } finally {
+      await view.unmount();
+    }
+  },
+);
 
 test("a signed-out pick opens its sign-in over the account in use and changes nothing", async () => {
   const { probe, view } = await mount(
@@ -748,7 +803,7 @@ test("signing out asks about recordings still uploading: waiting keeps the accou
   }
 });
 
-test("signing out still deletes unsent messages and app pictures when the storage fails to stop", async () => {
+test("signing out still deletes unsent messages, chat titles and app pictures when storage fails to stop", async () => {
   const { probe, view } = await mount(
     { accounts: [work, personal], activeId: "work" },
     { work: "ogapp_work", personal: "ogapp_personal" },
@@ -757,6 +812,8 @@ test("signing out still deletes unsent messages and app pictures when the storag
     invalidateFails = true;
     deviceKeys.add("opengeni:native:work:opengeni.optimistic-sends.v1:w%00s");
     deviceKeys.add("opengeni:native:personal:opengeni.optimistic-sends.v1:w%00s");
+    deviceKeys.add("opengeni:native:work:opengeni.recent-chats.v1");
+    deviceKeys.add("opengeni:native:personal:opengeni.recent-chats.v1");
     let result: boolean | undefined;
     await act(async () => {
       result = await probe.state.signOut("work");
@@ -767,6 +824,7 @@ test("signing out still deletes unsent messages and app pictures when the storag
     expect(probe.state.accounts.map((each) => each.id)).toEqual(["personal"]);
     expect([...deviceKeys]).toEqual([
       "opengeni:native:personal:opengeni.optimistic-sends.v1:w%00s",
+      "opengeni:native:personal:opengeni.recent-chats.v1",
     ]);
     expect(artifactPreviewsForgotten).toBe(1);
   } finally {

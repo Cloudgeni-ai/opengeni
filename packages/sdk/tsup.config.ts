@@ -82,6 +82,7 @@ export default defineConfig({
     "@opengeni/contracts/browser-storage",
     "@opengeni/contracts/mcp-endpoint",
     "@opengeni/contracts/session-titles",
+    "@opengeni/contracts/session-activity",
     "@opengeni/contracts/session-list-entries",
     "@opengeni/contracts/session-final-reply",
     "@opengeni/contracts/session-history",

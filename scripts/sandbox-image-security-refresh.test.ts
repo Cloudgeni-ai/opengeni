@@ -31,6 +31,9 @@ function argDefault(dockerfile: string, name: string): string[] {
   );
 }
 
+// The desktop copies Node in its own layers, so a rebuild below them reuses it.
+const desktopNodeCopy = "COPY --link --from=node-runtime /out/node /usr/local/bin/node\n";
+
 describe("sandbox and desktop image security refresh", () => {
   test("upgrade the base image's own Debian packages in their first apt step", async () => {
     const { sandbox, desktop } = await readDockerfiles();
@@ -101,10 +104,7 @@ describe("sandbox and desktop image security refresh", () => {
 
   test("ship npm 11.21.3 from its checksum-pinned registry release in both images", async () => {
     const { sandbox, desktop } = await readDockerfiles();
-    for (const [dockerfile, npmPath] of [
-      [sandbox, "/usr/local/lib/node_modules/npm"],
-      [desktop, "/usr/lib/node_modules/npm"],
-    ] as const) {
+    for (const dockerfile of [sandbox, desktop]) {
       // npm 11.21.3 bundles the 2026-12-11 fixes (sigstore 4.1.1,
       // @sigstore/core 3.2.1, pacote 21.5.2, picomatch 4.0.4,
       // brace-expansion 5.0.12, ip-address 10.7.5, postcss-selector-parser
@@ -116,7 +116,9 @@ describe("sandbox and desktop image security refresh", () => {
           "ADD --checksum=sha256:ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514 https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz /tmp/npm.tgz\n",
       );
       const stage = finalStage(dockerfile);
-      expect(stage).toContain(`ARG NPM_VERSION\nCOPY --from=npm-runtime /out/npm ${npmPath}\n`);
+      expect(stage).toMatch(
+        /ARG NPM_VERSION\nCOPY (?:--link )?--from=npm-runtime \/out\/npm \/usr\/local\/lib\/node_modules\/npm\n/u,
+      );
       expect(stage).toContain('test "$(npm --version)" = "${NPM_VERSION}";');
       // npm's own node_modules are never edited or taken from the Node release.
       expect(dockerfile).not.toMatch(/node_modules\/npm\/node_modules/u);
@@ -124,29 +126,115 @@ describe("sandbox and desktop image security refresh", () => {
     }
   });
 
-  test("give the desktop's Node 20 npm's pinned release", async () => {
+  test("give the desktop the headless image's Node 22.24.0, not NodeSource's Node 20", async () => {
     const { desktop } = await readDockerfiles();
     const stage = finalStage(desktop);
-    // The exclude is removed in the same step: NodeSource's nodejs package
-    // deletes /usr/lib/node_modules/npm before every install, so a kept
-    // exclude would leave a later in-box nodejs install without any npm.
-    const nodeStep = runInstructions(stage).find((step) =>
-      step.includes("apt-get install -y --no-install-recommends nodejs"),
+    expect(desktop).not.toMatch(/nodesource|\bNODE_MAJOR\b/iu);
+    expect(stage).not.toMatch(/apt-get install[^\n]*\bnodejs\b/u);
+    // The same Node binary as the headless image, with the distrusted
+    // compiled-in roots removed (node-runtime runs distrust-embedded-roots.ts).
+    expect(desktop).toContain(
+      "FROM node:22.24.0-bookworm-slim AS node-target\n" +
+        "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS node-runtime\n" +
+        "COPY --from=node-target /usr/local/bin/node /out/node\n" +
+        "RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \\\n" +
+        "  bun /opt/opengeni-docker/distrust-embedded-roots.ts /opt/opengeni-docker/distrusted-roots.pem /out/node\n",
     );
-    expect(nodeStep).toContain(
-      "printf '%s\\n' 'path-exclude=/usr/lib/node_modules/npm/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-npm;",
-    );
-    expect(nodeStep).toContain("rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-npm;");
-    expect(stage).toContain("test ! -e /usr/lib/node_modules/npm/package.json;");
-    const copy = stage.indexOf("COPY --from=npm-runtime /out/npm /usr/lib/node_modules/npm\n");
-    expect(copy).toBeGreaterThan(
-      stage.indexOf("apt-get install -y --no-install-recommends nodejs"),
-    );
-    // Late in the image, so a Node or npm bump leaves the stable layers cached.
+    expect(stage).not.toContain("COPY --from=node-target /usr/local/bin/node");
+    const copy = stage.indexOf(desktopNodeCopy);
+    expect(copy).toBeGreaterThan(-1);
+    // Late in the image, so a Node bump leaves the stable layers cached.
     expect(copy).toBeGreaterThan(stage.indexOf("uv pip install --system"));
-    expect(stage.slice(copy)).toMatch(
-      /^COPY [^\n]+\nRUN set -eux; \\\n {4}test "\$\(npm --version\)" = "\$\{NPM_VERSION\}"; \\\n {4}npx --version\n/u,
+    expect(copy).toBeLessThan(
+      stage.indexOf("COPY --from=artifact-runtime-builder /opt/opengeni/artifact-runtime"),
     );
+    const step = stage.slice(copy);
+    expect(step).toContain(
+      "COPY --link --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack\n",
+    );
+    expect(step).toContain('test "$(node --version)" = "v22.24.0";');
+    for (const tool of ["npm", "npx", "corepack"]) {
+      expect(step).toMatch(
+        new RegExp(`ln -s \\.\\./lib/node_modules/\\S+ /usr/local/bin/${tool};`, "u"),
+      );
+    }
+    // Earlier desktop images had node, nodejs, npm, npx and corepack in /usr/bin.
+    expect(step).toContain(
+      'for tool in node npm npx corepack; do ln -s "/usr/local/bin/$tool" "/usr/bin/$tool"; done;',
+    );
+    expect(step).toContain("ln -s /usr/local/bin/node /usr/bin/nodejs;");
+    expect(step).toContain('test "$(npm prefix -g)" = /usr/local;');
+  });
+
+  test("let the desktop compile native add-ons for its own Node", async () => {
+    const { desktop } = await readDockerfiles();
+    const stage = finalStage(desktop);
+    // A workspace restored onto this image can hold add-ons built for an older
+    // Node; `npm rebuild` compiles those that have no prebuilt binary.
+    const toolchain = runInstructions(stage).find((step) => step.includes("toolchain_packages="));
+    expect(toolchain).toBeDefined();
+    for (const pkg of [
+      "build-essential",
+      "pkgconf",
+      "libcairo2-dev",
+      "libpango1.0-dev",
+      "libjpeg-dev",
+      "libgif-dev",
+      "librsvg2-dev",
+    ]) {
+      expect(toolchain).toMatch(
+        new RegExp(`toolchain_packages="[^"]*\\s${pkg.replace(".", "\\.")}\\s`, "u"),
+      );
+    }
+    expect(toolchain).toContain("pkg-config --exists cairo pangocairo libjpeg librsvg-2.0");
+    // The libraries link, and only glibc's static archives (which -lpthread
+    // and -ldl resolve to) ship; node-gyp links shared libraries.
+    expect(toolchain).toContain(
+      "cc /tmp/link-probe.c $(pkg-config --cflags --libs pangocairo librsvg-2.0 libjpeg) -lgif -lpthread -ldl -o /tmp/link-probe;",
+    );
+    expect(toolchain).toContain(
+      'case "$(dpkg -S "$archive" | cut -d: -f1)" in \\\n            libc6-dev) ;; \\\n            *) if [ -e "${archive%.a}.so" ]; then rm -f "$archive"; fi ;; \\\n        esac;',
+    );
+    expect(toolchain).toContain('test -e "/usr/lib/${multiarch}/libsysprof-capture-4.a";');
+    expect(toolchain).toContain('test -e "/usr/lib/${multiarch}/libpthread.a";');
+    expect(toolchain).toContain(
+      "find \"/usr/lib/${multiarch}\" -maxdepth 1 -name 'lib*.a' -xtype l -delete;",
+    );
+    expect(toolchain).toContain('test ! -e "/usr/lib/${multiarch}/libicudata.a";');
+    // Before the late Node layer, so a Node bump keeps the toolchain cached.
+    expect(stage.indexOf("toolchain_packages=")).toBeLessThan(stage.indexOf(desktopNodeCopy));
+    // node-gyp keeps stock behaviour: no nodedir override in the image, which
+    // would also beat a project's own --nodedir or Electron target.
+    const step = stage.slice(stage.indexOf(desktopNodeCopy));
+    expect(stage).not.toMatch(/npmrc|npm_config_nodedir|node_gyp_nodedir/iu);
+    // npm prints no config warnings.
+    expect(step).toContain('test -z "$(npm prefix -g 2>&1 >/dev/null)";');
+    // The /usr/bin names earlier desktop images used still run this Node.
+    expect(step).toContain(
+      'for tool in node nodejs; do test "$("/usr/bin/$tool" --version)" = "v22.24.0"; done;',
+    );
+    expect(step).toContain('test "$(/usr/bin/npm --version)" = "${NPM_VERSION}";');
+    // With no network, node-gyp compiles a C++ add-on bound to this Node's ABI
+    // (node.h and V8, like canvas 2 and better-sqlite3) against this release's
+    // headers, mounted only for the build, and it loads.
+    expect(step).toContain(
+      "RUN --network=none \\\n    --mount=type=bind,from=node-target,source=/usr/local/include/node,target=/opt/opengeni-node-headers/include/node \\\n",
+    );
+    expect(step).toContain("'#include <node.h>'");
+    expect(step).toContain("'NODE_MODULE_INIT() {'");
+    expect(step).toContain(
+      'HOME="$probe/npm-home" npm run build -- --nodedir=/opt/opengeni-node-headers',
+    );
+    expect(step).toContain(
+      "node -e 'if (require(\"./build/Release/probe.node\").abi !== Number(process.versions.modules)) process.exit(1)'",
+    );
+    expect(step).toContain('test ! -e "$probe/npm-home/.cache/node-gyp";');
+    // No build leftovers or Node headers ship.
+    expect(stage).toContain(`ARG NODE_DISABLE_COMPILE_CACHE=1\n${desktopNodeCopy}`);
+    expect(stage).not.toMatch(/^ENV NODE_DISABLE_COMPILE_CACHE/mu);
+    expect(step).toContain('rm -rf "$probe" /root/.npm;');
+    expect(step).toContain("test ! -e /tmp/node-compile-cache;");
+    expect(step).toContain("test ! -e /usr/local/include/node\n");
   });
 
   test("install pip only through the agent toolchain on the desktop", async () => {

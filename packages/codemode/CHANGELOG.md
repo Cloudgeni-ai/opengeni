@@ -1,5 +1,29 @@
 # @opengeni/codemode
 
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [3ecd3f2]
+- Updated dependencies [c8cc9dc]
+- Updated dependencies [daead38]
+  - @opengeni/sdk@6.55.0
+  - @opengeni/contracts@6.55.0
+  - @opengeni/tool-gateway@6.55.0
+
+## 6.54.0
+
+### Patch Changes
+
+- Updated dependencies [e93f90b]
+- Updated dependencies [d162fe5]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+- Updated dependencies [53a8436]
+  - @opengeni/contracts@6.54.0
+  - @opengeni/sdk@6.54.0
+  - @opengeni/tool-gateway@6.54.0
+
 ## 6.53.1
 
 ### Patch Changes

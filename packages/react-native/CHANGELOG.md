@@ -1,5 +1,31 @@
 # @opengeni/react-native
 
+## 6.55.0
+
+### Patch Changes
+
+- 0142964: Keep incoming calls and answers while the host restores sign-in. Never prepare or claim a call with the startup client, and discard calls that ended or expired before the account was ready.
+- Updated dependencies [3ecd3f2]
+- Updated dependencies [c8cc9dc]
+- Updated dependencies [999566d]
+- Updated dependencies [daead38]
+  - @opengeni/sdk@6.55.0
+  - @opengeni/react@6.55.0
+  - @opengeni/contracts@6.55.0
+
+## 6.54.0
+
+### Patch Changes
+
+- Updated dependencies [e93f90b]
+- Updated dependencies [8ae883d]
+- Updated dependencies [d162fe5]
+- Updated dependencies [e329042]
+- Updated dependencies [db7b80e]
+  - @opengeni/contracts@6.54.0
+  - @opengeni/react@6.54.0
+  - @opengeni/sdk@6.54.0
+
 ## 6.53.1
 
 ### Patch Changes

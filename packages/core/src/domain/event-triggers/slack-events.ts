@@ -1,4 +1,5 @@
 import type { EventActorKind, EventTypeDescriptor } from "@opengeni/contracts";
+import type { EventFieldKind } from "./event-data-shapes";
 import { oneLine, truncateText, type NormalizedEventInput } from "./normalize";
 import { WebhookBodyError, type WebhookAdapterReading } from "./webhook-adapters";
 
@@ -260,6 +261,11 @@ const MESSAGE_FIELDS: Array<[string, string]> = [
   ["data.text", "The message text"],
   ["data.in_thread", "Whether it is a reply in a thread"],
 ];
+
+/** The catalog's fields that aren't text, so a condition on one gets a value it can match. */
+export const SLACK_FIELD_KINDS: Readonly<Record<string, EventFieldKind>> = {
+  "data.in_thread": "boolean",
+};
 
 const SLACK_TYPES: Array<{ type: string; description: string; fields: Array<[string, string]> }> = [
   {

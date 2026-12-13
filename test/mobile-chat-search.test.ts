@@ -27,11 +27,17 @@ describe("workspacesToSearch", () => {
     expect(workspacesToSearch("w-here", ALL)).toEqual(["w-here", "w-sibling", "w-other"]);
   });
 
-  test("covers at most nine other workspaces", () => {
+  test("prioritizes accessible recent workspaces once and still reaches a never-visited one", () => {
     const many = Array.from({ length: 14 }, (_, index) => workspace(`w-${index}`, `W${index}`));
-    const searched = workspacesToSearch("w-0", many);
-    expect(searched[0]).toBe("w-0");
-    expect(searched).toHaveLength(10);
+    const searched = workspacesToSearch("w-0", many, ["gone", "w-12", "w-12", "w-0", "w-2"]);
+    expect(searched.slice(0, 4)).toEqual(["w-0", "w-12", "w-2", "w-1"]);
+    expect(searched).toHaveLength(14);
+    expect(searched.at(-1)).toBe("w-13");
+    expect(workspacesToSearch("w-here", ALL, [OTHER_ORG.id])).toEqual([
+      HERE.id,
+      OTHER_ORG.id,
+      SIBLING.id,
+    ]);
   });
 });
 

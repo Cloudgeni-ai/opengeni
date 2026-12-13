@@ -11,6 +11,7 @@ alert-channel links; staging is a production rehearsal, not production evidence.
 
 | Alert family / signal | Meaning and first action |
 | --- | --- |
+| Missing tools (`OpenGeniToolCatalogLimitReached`) | A list was trimmed or refused. Check the [limit reason and outcome](application-observability.md#tool-catalog-limits) and the API or worker logs. Verify a fresh listing and permissions discovery after fixing the source; a quiet alert alone does not prove recovery. |
 | Synthetic failed / stale | Signup, authentication, first message or reply is broken, or the probe stopped. Read its failing stage and last success; check the live model catalog, trial balance and scheduler. A successful `/healthz` does not prove a turn works. |
 | First-turn success / turn failure ratio | New users or durable turns are failing. Split by failure class/provider and compare the first-response availability signal; distinguish expected user cancellation from infrastructure failures. |
 | Overdue recovery (`OpenGeniSessionRecoveryBacklogStale`) | Check the [recovery state and pending work](#overdue-session-recovery). A quiesced attempt does not prove the sandbox was saved. |

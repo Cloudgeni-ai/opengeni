@@ -5,7 +5,10 @@ import {
 } from "@opengeni/db";
 import { appendAndPublishTurnEventsFenced, publishDurableSessionEvents } from "@opengeni/events";
 import { sandboxLeaseTelemetryKey } from "@opengeni/observability";
-import { clearRunCredentialsForAttempt } from "@opengeni/runtime";
+import {
+  clearRunCredentialsForAttempt,
+  materializeBackgroundRunCredentials,
+} from "@opengeni/runtime";
 import type { Settings } from "@opengeni/config";
 
 import { startActivityHeartbeat, type currentActivityContext } from "../streaming";
@@ -44,10 +47,13 @@ import { wakeSubscriptionCoreCodexWaitersAndDeliver } from "../subscription-core
 import { finalizeCoreClaudeTurn } from "./claude-core";
 import { drainPhysicalSandboxResumes } from "./sandbox-provision";
 import { isWorkerShutdownCancellation, safeErrorDiagnostic, safeErrorForTelemetry } from "./errors";
+import { handOffCloudIdentitiesToBackgroundCommands } from "./background-credential-handoff";
+import { CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS } from "../run-credentials";
 import {
   assertPhysicalToolQuiescenceForCancellation,
   assertSessionAttemptQuiescenceRecoveryDurable,
   clearAttemptCredentialsWithSettledFence,
+  runAttemptCredentialWriteWithSettledFence,
   drainAttemptOwnedSandboxWriters,
   persistOrSignalSessionAttemptQuiescence,
   releaseTurnSandboxAfterWriterDrain,
@@ -75,6 +81,7 @@ export type TurnFinalizationDeps = {
   wakeSessionWorkflow: ActivityServices["wakeSessionWorkflow"];
   signalSessionAttemptQuiesced: ActivityServices["signalSessionAttemptQuiesced"];
   signalCodexCapacityWorkflow: ActivityServices["signalCodexCapacityWorkflow"];
+  startBackgroundCommandCredentialRenewal?: ActivityServices["startBackgroundCommandCredentialRenewal"];
   requestWorkerDrain: ActivityServices["requestWorkerDrain"];
   turnFinalizationTimeoutMs: ActivityServices["turnFinalizationTimeoutMs"];
   cancellationSignal: AbortSignal | undefined;
@@ -282,7 +289,69 @@ async function finalizeTurnAttemptSteps(
     // Drain tool processes and credential renewals first, then delete only this
     // attempt's generation before publishing physical quiescence. A failure
     // deliberately keeps the receipt closed.
-    if (credentialSessionToClear) {
+    // Background commands still running on the box keep this attempt's
+    // renewable cloud identity files, renewed after the turn until none runs.
+    const backgroundTarget = sandboxState.resolvedSandbox;
+    const handedOffToBackgroundCommands =
+      credentialSessionToClear !== null &&
+      backgroundTarget !== null &&
+      sandboxState.sandboxGroupId !== null &&
+      attempt.turnId !== undefined &&
+      (await handOffCloudIdentitiesToBackgroundCommands({
+        db,
+        start: deps.startBackgroundCommandCredentialRenewal,
+        background: renewals.backgroundCloudIdentities,
+        target: {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: attempt.turnId,
+          attemptId: input.attemptId,
+          executionGeneration: attempt.executionGeneration,
+          sandboxGroupId: sandboxState.sandboxGroupId,
+          leaseEpoch: backgroundTarget.leaseEpoch,
+          providerInstanceId: backgroundTarget.established.instanceId,
+          sdkBackendId: backgroundTarget.established.backendId,
+          sessionState: backgroundTarget.established.sessionState,
+        },
+        write: async (material, { keepLiveDirectories, onKept, boxDeadlineSeconds }) => {
+          monitor.enter("credential_cleanup");
+          const writeExact = async () =>
+            await materializeBackgroundRunCredentials(credentialSessionToClear, material, {
+              sessionId: input.sessionId,
+              attemptId: input.attemptId,
+              executionGeneration: attempt.executionGeneration,
+              boxDeadlineSeconds,
+              ...(keepLiveDirectories.length > 0
+                ? {
+                    keepLiveDirectories,
+                    keepLiveMinRemainingSeconds: CLOUD_IDENTITY_KEEP_MIN_REMAINING_SECONDS,
+                    onKept,
+                  }
+                : {}),
+            });
+          return await runAttemptCredentialWriteWithSettledFence({
+            activityStatus: control.activityStatus,
+            runWorkspaceFenced: async () =>
+              await runWorkspaceMutationForSandbox(
+                backgroundTarget,
+                "runCredentialBackgroundHandoff",
+                writeExact,
+              ),
+            runExactAttempt: writeExact,
+            onSettledAttemptFence: () => undefined,
+          });
+        },
+        onFailure: (stage, error) => {
+          observability.warn("run credentials could not be kept for background commands", {
+            "opengeni.session_id": input.sessionId,
+            "opengeni.attempt_id": input.attemptId,
+            stage,
+            "error.type": error instanceof Error ? error.name : "unknown",
+          });
+        },
+      }));
+    if (credentialSessionToClear && !handedOffToBackgroundCommands) {
       monitor.enter("credential_cleanup");
       const clearAttemptCredentials = async (): Promise<void> =>
         await clearRunCredentialsForAttempt(credentialSessionToClear, {

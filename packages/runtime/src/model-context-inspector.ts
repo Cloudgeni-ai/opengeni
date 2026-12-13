@@ -551,6 +551,8 @@ function anthropicInstructionsAndTools(
 export type PersistentAgentInstructionInspection = {
   layers: readonly PersistentAgentInstructionLayerDraft[];
   composed: string;
+  /** The part this render can cache across sessions before the SDK wraps it. */
+  stablePrefix?: string;
 };
 
 const LAYER_TITLES: Record<ModelContextInstructionLayerId, string> = {

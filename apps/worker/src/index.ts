@@ -67,6 +67,7 @@ import type {
   StartRecordingWorkflow,
   StartRigProviderImageRefresh,
   StartSessionTitleWorkflow,
+  StartBackgroundCommandCredentialRenewal,
   WakeSessionWorkflowSignal,
 } from "./activities/types";
 import { turnTaskQueue } from "./workflows/activities";
@@ -151,6 +152,10 @@ import {
   BROWSER_DEADLINE_CHECKPOINT_SWEEP_ID,
   browserDeadlineCheckpointTaskQueue,
 } from "./browser-deadline-checkpoint-contract";
+import {
+  backgroundCommandCredentialsTaskQueue,
+  backgroundCommandCredentialsWorkflowId,
+} from "./background-command-credentials-contract";
 
 export {
   createHostExportPump,
@@ -454,6 +459,7 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
         for (const taskQueue of [
           sandboxLifecycleTaskQueue(settings.temporalTaskQueue),
           browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue),
+          backgroundCommandCredentialsTaskQueue(settings.temporalTaskQueue),
         ]) {
           const lifecycleWorker = await Worker.create({
             ...sharedWorkerOptions,
@@ -511,6 +517,7 @@ export async function createWorkerWorkflowSignaler(
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  startBackgroundCommandCredentialRenewal: StartBackgroundCommandCredentialRenewal;
   check: () => Promise<void>;
   close: () => Promise<void>;
 }> {
@@ -733,6 +740,23 @@ export async function createWorkerWorkflowSignaler(
           // an explicit verify tries again.
           workflowIdReusePolicy: "REJECT_DUPLICATE",
           args: [{ workspaceId, versionId }],
+        });
+        return "started";
+      } catch (error) {
+        if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
+        throw error;
+      }
+    },
+    startBackgroundCommandCredentialRenewal: async (state) => {
+      try {
+        await temporal.workflow.start("backgroundCommandCredentialsWorkflow", {
+          taskQueue: backgroundCommandCredentialsTaskQueue(settings.temporalTaskQueue),
+          workflowId: backgroundCommandCredentialsWorkflowId(
+            state.target.sessionId,
+            state.target.attemptId,
+          ),
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
+          args: [state],
         });
         return "started";
       } catch (error) {
@@ -974,6 +998,11 @@ export async function createOpenGeniWorkerService(
       options.activityDependencies.startSessionTitleWorkflow ?? signaler?.startSessionTitleWorkflow;
     const startRecordingWorkflow =
       options.activityDependencies.startRecordingWorkflow ?? signaler?.startRecordingWorkflow;
+    // Optional: without it, run credentials end with their turn, as before.
+    const startBackgroundCommandCredentialRenewal =
+      options.activityDependencies.startBackgroundCommandCredentialRenewal ??
+      signaler?.startBackgroundCommandCredentialRenewal ??
+      null;
     // Optional: hosts without a Temporal client simply skip automatic rebuilds.
     const startRigProviderImageRefresh =
       options.activityDependencies.startRigProviderImageRefresh ??
@@ -1009,6 +1038,7 @@ export async function createOpenGeniWorkerService(
         startSessionTitleWorkflow,
         startRecordingWorkflow,
         startRigProviderImageRefresh,
+        startBackgroundCommandCredentialRenewal,
         requestWorkerDrain: () => {
           if (!cleanupContainment) throw new Error("worker cleanup containment is not initialized");
           return cleanupContainment.request();

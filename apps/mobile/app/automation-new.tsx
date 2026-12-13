@@ -22,7 +22,6 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
 import { rememberPendingPrompt } from "@/pending-prompt";
-import { rememberSessionRow } from "@/session-list-cache";
 import { AppThemeProvider } from "@/theme";
 
 const REQUEST_MAX = 4000;
@@ -43,7 +42,11 @@ function NewAutomation() {
   const insets = useSafeAreaInsets();
   const statusBar = Platform.OS === "android" ? insets.top : 0;
   const c = theme.colors;
-  const { client, workspaceId } = useAccount();
+  const {
+    client,
+    workspaceId,
+    chatLists: { rememberSessionRow },
+  } = useAccount();
   const [request, setRequest] = useState("");
   const [starting, setStarting] = useState(false);
 
