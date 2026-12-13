@@ -680,6 +680,10 @@ test("the review waits for the chat's turn, then Turn on adds the agent and its 
   expect(panel.querySelector("[data-review-updates]")?.textContent).toContain("Connected");
   // Its guardrail on GitHub shows as an approval.
   expect(panel.querySelector("[data-review-rule]")?.textContent).toContain("Merge a pull request");
+  // GitHub with no repository picked says so, rather than turning on silently.
+  expect(panel.querySelector("[data-review-no-repositories]")?.textContent).toContain(
+    "None picked yet.",
+  );
   expect(client.calls.some((call) => call[0] === "activateAgentSetup")).toBe(false);
   await act(async () => button(panel, "Turn on").click());
   await flush();
@@ -700,7 +704,7 @@ test("the review waits for the chat's turn, then Turn on adds the agent and its 
   );
   expect(sent).toEqual([]);
   expect(server.state.agentAdded).toBe(true);
-  // Opened again (another tab or device), it shows the agent this chat added.
+  // Opened again (another tab or device), it shows the agent this chat added, on.
   await unmount();
   const again = await render(
     <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
@@ -712,14 +716,12 @@ test("the review waits for the chat's turn, then Turn on adds the agent and its 
     </AgentsTestHost>,
   );
   expect(again.querySelector("[data-agent-setup-review]")).toBeNull();
-  expect(again.querySelector("[data-agent-setup-done]")?.textContent).toContain(
-    "Optimizer is added.",
-  );
+  expect(again.querySelector("[data-agent-setup-done]")?.textContent).toContain("Optimizer is on.");
   expect(client.calls.filter((call) => call[0] === "createAgentFromTemplate")).toHaveLength(1);
   expect(client.calls.filter((call) => call[0] === "createScheduledTask")).toHaveLength(1);
 });
 
-test("turned on in another view while this one is open: coming back shows it added", async () => {
+test("turned on in another view while this one is open: coming back shows it on", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   const server = withSetupServer(client, WEEKLY);
   const container = await render(
@@ -743,7 +745,7 @@ test("turned on in another view while this one is open: coming back shows it add
   await flush();
   expect(container.querySelector("[data-agent-setup-review]")).toBeNull();
   expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain(
-    "Optimizer is added.",
+    "Optimizer is on.",
   );
   expect(client.calls.some((call) => call[0] === "activateAgentSetup")).toBe(false);
 });
@@ -1101,4 +1103,110 @@ test("a Turn on the agent route refuses keeps the review open to change", async 
   expect(container.querySelector("[data-review-name]")).toBeNull();
   expect(button(panel, "Turn on").disabled).toBe(false);
   expect(button(panel, "Change").disabled).toBe(false);
+});
+
+/** Two open views of one setup chat, each re-rendered with its own props. */
+async function twoViews() {
+  const views = [0, 1].map(() => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    return { container, root: createRoot(container) };
+  });
+  return {
+    containers: views.map((view) => view.container),
+    async show(nodes: [ReactNode, ReactNode]) {
+      await act(async () => {
+        views[0]!.root.render(nodes[0]);
+        views[1]!.root.render(nodes[1]);
+      });
+      await flush();
+    },
+    async close() {
+      await act(async () => {
+        for (const view of views) view.root.unmount();
+      });
+      for (const view of views) view.container.remove();
+    },
+  };
+}
+
+test("Connected is told once, by the view that connected, and waits while the chat asks a question", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  withSetupServer(client, WEEKLY);
+  const sent: string[][] = [[], []];
+  const view = (index: number, slackConnected: boolean, status = "idle") => (
+    <AgentsTestHost
+      context={setupContext(client, {
+        githubStatus: { status: "bound" },
+        workspaceCapabilityCatalog: [slackItem(slackConnected)],
+      })}
+    >
+      <AgentSetupReview
+        session={setupSession(WEEKLY, { status })}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async (text) => {
+          sent[index]!.push(text);
+          return null;
+        }}
+      />
+    </AgentsTestHost>
+  );
+  const views = await twoViews();
+  try {
+    await views.show([view(0, false), view(1, false)]);
+    // Connect is used in the first view, while the chat waits on a question.
+    const card = views.containers[0]!.querySelector<HTMLElement>(
+      "[data-agent-setup-connect] > div",
+    )!;
+    await act(async () => card.click());
+    await views.show([view(0, false, "requires_action"), view(1, false, "requires_action")]);
+    await views.show([view(0, true, "requires_action"), view(1, true, "requires_action")]);
+    expect(sent).toEqual([[], []]);
+    // The question answered, the chat hears it once, from that view only.
+    await views.show([view(0, true), view(1, true)]);
+    expect(sent).toEqual([["Connected Slack."], []]);
+    await views.show([view(0, true), view(1, true)]);
+    expect(sent).toEqual([["Connected Slack."], []]);
+  } finally {
+    await views.close();
+  }
+});
+
+test("an event whose trigger isn't added says so after a reload, and Add its trigger reopens it", async () => {
+  const client = fakeAgentsClient([makeAgent({ id: "agent-of-setup" as never })], {
+    templates: [incident],
+  });
+  const server = withSetupServer(client, ANOTHER_EVENT, "incident-responder");
+  server.state.active = true;
+  server.state.agentAdded = true;
+  const context = setupContext(client, { clientConfig: { eventTriggers: { enabled: true } } });
+  const container = await render(
+    <AgentsTestHost context={context}>
+      <AgentSetupReview
+        session={setupSession(ANOTHER_EVENT, {}, "incident-responder")}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const done = container.querySelector<HTMLElement>("[data-agent-setup-done]")!;
+  expect(done.textContent).toContain("Its trigger isn't on yet.");
+  await act(async () => button(done, "Add its trigger").click());
+  await flush();
+  expect(client.calls.some((call) => call[0] === "getAgent")).toBe(true);
+  const dialog = document.querySelector<HTMLElement>("[role='dialog']");
+  expect(dialog).not.toBeNull();
+  // The setup's trigger saves through the setup: no way around it from here.
+  expect(dialog!.querySelector("[data-agent-trigger-full-form]")).toBeNull();
+});
+
+test("the setup chat leaves what it looks at to the review", () => {
+  const instructions = model.agentSetupTemplateInstructions({
+    template: { name: "Optimizer", instructions: "Find improvements." },
+    choice: { ...(WEEKLY as object), tools: ["github.com"] } as never,
+    events: [],
+    tools: [],
+  });
+  expect(instructions).not.toContain("request_human_input");
+  expect(instructions).toContain("the review under this chat is where they pick its repositories");
 });

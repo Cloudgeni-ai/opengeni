@@ -1005,14 +1005,19 @@ should do" box, then the Ready-made cards). Code:
   chosen tool that isn't connected (Slack once, whether chosen as a tool or
   for updates), the same card a chat shows when it asks to connect one;
   Linear and other connections connect from there, GitHub through Opengeni's
-  GitHub app. When the last one connects in that view the chat is told
-  "Connected …"; **Continue without …** saves the choice without them and
-  tells the chat. The chat itself never asks to connect anything. Until it is
+  GitHub app. When the last one connects, the view where Connect was used
+  tells the chat "Connected …" once (other open views stay quiet; while the
+  chat waits on a question it waits too); **Continue without …** saves the
+  choice without them and tells the chat. The chat itself never asks to connect anything. Until it is
   turned on, the server keeps the setup chat to a read-only first look
   (connections not chosen are blocked, GitHub reads only, other chosen tools
-  ask first), whatever its instructions say. A described agent follows the
-  bundled `agents` Skill with exactly the chosen trigger; it is saved when the
-  person confirms there, as before.
+  ask first), whatever its instructions say. The chat doesn't ask what to
+  look at: the review is where repositories and scope are chosen. A
+  described agent follows the bundled `agents` Skill with exactly the chosen
+  trigger; it is saved when the person confirms there, as before. Its tools
+  reach that Skill as words: only the setup chat itself runs under the
+  enforced limits, and the saved agent's Can use is whatever the person
+  confirms there.
 - A ready-made agent's chat never creates anything. When its turn ends, its
   creator sees a review under the chat: **How <agent> runs**, when it runs,
   what it uses (Connected or Not connected, Slack updates as their own row),
@@ -1030,10 +1035,14 @@ should do" box, then the Ready-made cards). Code:
   any view, returns the same agent and adds nothing. An event first adds the
   agent, then opens the trigger dialog (every source, event type, filter and
   webhook, starting from the chosen suggestion; **Another event** starts
-  empty), which saves through activate too, so a setup adds at most one
-  trigger; once it has added one (even if removed since), the dialog doesn't
-  open again. If only the trigger fails, the agent stays added and the review
-  says its trigger isn't on yet. After Turn on the choice is fixed: a later
+  empty; no "full form" link, so it can't go around the setup), which saves
+  through activate too, so a setup adds at most one trigger; once it has
+  added one (even if removed since), the dialog doesn't open again. If only
+  the trigger fails, or the dialog is closed, the agent stays added and the
+  card under the chat says its trigger isn't on yet, from the server's
+  record, so also after a reload; for an event it offers **Add its trigger**,
+  which opens the dialog again. With GitHub chosen and no repository picked,
+  the review says "None picked yet". After Turn on the choice is fixed: a later
   save gets 409 `agent_setup_already_on` and changes happen on the agent's
   page. If the agent can't be added (a repository the GitHub connection
   doesn't cover, say), the choice stays open to change; if its name is taken

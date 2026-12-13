@@ -71,7 +71,7 @@ import {
 } from "./agent-setup-model";
 import { AGENT_SETUP_QUERY, useReadyMadeOffers, viewerTimeZone } from "./agent-setup-offers";
 import { agentSetupUnusedConnections, useAgentSetupTools } from "./agent-setup-tools";
-import { AgentTriggerDialog, agentTriggerFullFormState } from "./agent-trigger-dialog";
+import { AgentTriggerDialog } from "./agent-trigger-dialog";
 import { agentTriggerCreateRequest } from "./agent-trigger-model";
 
 const WHEN_ICON = {
@@ -333,23 +333,48 @@ function AgentSetupChatParts({
     [client, keep, refetch, session.id, setup, workspaceId],
   );
 
-  // Connecting the last missing tool in this view tells the chat to carry on,
-  // as a Connect card the chat asked for does. Going on without them doesn't.
+  // Connecting the last missing tool tells the chat to carry on, as a
+  // Connect card the chat asked for does: once, from the view where Connect
+  // was used (another open view sees the same change and stays quiet), and
+  // only when the chat can take a message (not while it waits on a question).
+  // Going on without them doesn't.
   const missing = tools ? agentSetupToConnect(choice, tools) : null;
   const missingKey = missing?.map((tool) => tool.key).join(",") ?? null;
   const waiting = useRef<Map<string, string>>(new Map());
   const skipping = useRef(false);
+  const connectingHere = useRef(false);
+  const connected = useRef<string[]>([]);
+  const telling = useRef(false);
+  const [toldAttempt, setToldAttempt] = useState(0);
   useEffect(() => {
     if (missing === null) return;
     if (missing.length > 0) {
       for (const tool of missing) waiting.current.set(tool.key, tool.name);
       return;
     }
-    const names = [...waiting.current.values()];
-    waiting.current = new Map();
-    if (names.length > 0 && !skipping.current) void onSend(`Connected ${namesList(names)}.`);
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- react when what's missing changes
-  }, [missingKey]);
+    if (waiting.current.size > 0) {
+      if (connectingHere.current && !skipping.current) {
+        connected.current = [...new Set([...connected.current, ...waiting.current.values()])];
+      }
+      waiting.current = new Map();
+      connectingHere.current = false;
+    }
+    const names = connected.current;
+    if (names.length === 0 || telling.current || session.status === "requires_action") return;
+    telling.current = true;
+    void onSend(`Connected ${namesList(names)}.`)
+      .then((error) => {
+        if (error) {
+          toast.error("Couldn't tell the chat", { description: error });
+          return;
+        }
+        connected.current = connected.current.filter((entry) => !names.includes(entry));
+      })
+      .finally(() => {
+        telling.current = false;
+      });
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- react when what's missing or the chat's state changes
+  }, [missingKey, session.status, toldAttempt]);
 
   if (setup === undefined || !tools || !missing || (templateKey && !template)) return null;
   // Turned on already (here or in another view): the agent's page takes over.
@@ -357,6 +382,10 @@ function AgentSetupChatParts({
     return (
       <AgentSetupConnect
         session={session}
+        onConnecting={() => {
+          connectingHere.current = true;
+          setToldAttempt((count) => count + 1);
+        }}
         missing={missing}
         agentName={template?.name ?? "the agent"}
         onSkip={async (dropped) => {
@@ -412,8 +441,11 @@ function AgentSetupConnect({
   missing,
   agentName,
   onSkip,
+  onConnecting,
 }: {
   session: SetupSession;
+  /** Connect was used here (this view tells the chat once it connects). */
+  onConnecting: () => void;
   missing: readonly AgentSetupTool[];
   agentName: string;
   onSkip: (dropped: AgentSetupTool[]) => Promise<void>;
@@ -443,12 +475,14 @@ function AgentSetupConnect({
       className="mb-1 flex max-w-[540px] flex-col gap-2"
     >
       {cards.map((item) => (
-        <SessionCapabilityCard
-          key={item.id}
-          item={item}
-          workspaceId={session.workspaceId}
-          sessionId={session.id}
-        />
+        // oxlint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events -- notes a Connect used inside; the card's own button is the control
+        <div key={item.id} onClickCapture={onConnecting}>
+          <SessionCapabilityCard
+            item={item}
+            workspaceId={session.workspaceId}
+            sessionId={session.id}
+          />
+        </div>
       ))}
       {unavailable.length > 0 ? (
         <p className="m-0 text-xs leading-[18px] text-fg-muted">
@@ -537,6 +571,24 @@ function AgentSetupReviewBody({
 
   const finishedTurn = events.some((event) => event.type === "turn.completed");
   const agentId = setup?.agentAdded ? setup.agentId : null;
+  // An event's trigger not added yet (dialog closed, a source added first,
+  // a reload): open the dialog again; it still saves through the setup once.
+  const reopenTrigger = async (id: string) => {
+    setBusy(true);
+    try {
+      const agent = await client.getAgent(workspaceId, id);
+      const key = choice.when.kind === "event" ? choice.when.key : null;
+      const event = agentEvents.find((entry) => entry.key === key);
+      triggerSaved.current = false;
+      setOutcome(null);
+      setPendingTrigger({ agent, suggestion: event?.suggestion ?? null });
+    } catch (error) {
+      toast.error("Couldn't open its trigger", { description: userErrorText(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const openAgent = (id: string) =>
     void navigate({
       to: "/workspaces/$workspaceId/agents/$agentId",
@@ -545,17 +597,28 @@ function AgentSetupReviewBody({
 
   if (agentId && !pendingTrigger) {
     const shown = addedName ?? name;
+    // This view's own result, else the server's record (a reload, another view).
+    const shownOutcome =
+      outcome ??
+      (choice.when.kind === "manual" || setup?.triggerTaskId
+        ? "on"
+        : setup?.triggerAdded
+          ? null
+          : "no_trigger");
     const title =
-      outcome === "on"
+      shownOutcome === "on"
         ? choice.when.kind === "manual"
           ? `${shown} is ready.`
           : `${shown} is on.`
         : `${shown} is added.`;
+    const addTrigger = shownOutcome === "no_trigger" && choice.when.kind === "event" && canAdd;
     const detail =
-      outcome === "on"
+      shownOutcome === "on"
         ? `${agentSetupWhenSentence(choice.when, agentEvents)}. ${runsDetail(choice)}`
-        : outcome === "no_trigger"
-          ? "Its trigger isn't on yet. Add it on its page."
+        : shownOutcome === "no_trigger"
+          ? addTrigger
+            ? "Its trigger isn't on yet."
+            : "Its trigger isn't on yet. Add it on its page."
           : "Its page shows when it runs and what it can use.";
     return (
       <section
@@ -567,6 +630,19 @@ function AgentSetupReviewBody({
           <h2 className="m-0 text-sm font-medium text-fg">{title}</h2>
           <p className="m-0 text-xs leading-[18px] text-fg-muted">{detail}</p>
         </div>
+        {addTrigger ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="pointer-coarse:h-11"
+            data-agent-setup-add-trigger=""
+            disabled={busy}
+            onClick={() => void reopenTrigger(agentId)}
+          >
+            Add its trigger
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="outline"
@@ -865,7 +941,17 @@ function AgentSetupReviewBody({
             <h3 className="m-0 text-xs font-medium text-fg-muted">Repositories it looks at</h3>
             <div className="mt-2">
               {toolOf(AGENT_SETUP_GITHUB).connected ? (
-                <AgentRepositoryPicker value={repositories} onChange={saveRepositories} />
+                <>
+                  <AgentRepositoryPicker value={repositories} onChange={saveRepositories} />
+                  {repositories.length === 0 ? (
+                    <p
+                      className="m-0 pt-1.5 text-xs leading-[18px] text-fg-muted"
+                      data-review-no-repositories=""
+                    >
+                      None picked yet. Pick the ones every run should open.
+                    </p>
+                  ) : null}
+                </>
               ) : (
                 <p className="m-0 text-xs leading-[18px] text-fg-muted">
                   Connect GitHub to pick them.
@@ -980,18 +1066,6 @@ function AgentSetupReviewBody({
             setPendingTrigger(null);
             void finish("on");
           }}
-          onOpenFullForm={(start) =>
-            void navigate({
-              to: "/workspaces/$workspaceId/automations/new",
-              params: { workspaceId },
-              search: {
-                agent: pendingTrigger.agent.id,
-                ...(start.sourceId ? { source: start.sourceId } : {}),
-                returnTo: "agent",
-              },
-              ...agentTriggerFullFormState(start),
-            })
-          }
           onAddSource={(kind) =>
             void navigate({
               to: "/workspaces/$workspaceId/automations/sources/new",

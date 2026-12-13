@@ -146,7 +146,7 @@ export interface AgentTriggerDialogProps {
    * starting at the source picked here when there is one, with the note,
    * chat choice and chosen repositories.
    */
-  onOpenFullForm: (start: AgentTriggerFullFormStart) => void;
+  onOpenFullForm?: ((start: AgentTriggerFullFormStart) => void) | undefined;
   /** The "Add a source" page, at the kind a trigger needs. */
   onAddSource: (choice?: EventSourceChoice) => void;
 }
@@ -708,25 +708,27 @@ function AgentTriggerDialogBody({
       onSubmit={submit}
       error={error ?? undefined}
       footerStart={
-        <button
-          type="button"
-          className="og-link text-xs"
-          data-agent-trigger-full-form=""
-          onClick={() =>
-            leave(() =>
-              onOpenFullForm({
-                sourceId: fullFormSourceId,
-                note: draft.instructions.trim() || undefined,
-                chat,
-                // The repository this was opened for, or the ones chosen here.
-                repositories: chosenRepositories,
-                runAs: chosenRunAs,
-              }),
-            )
-          }
-        >
-          Open full form
-        </button>
+        onOpenFullForm ? (
+          <button
+            type="button"
+            className="og-link text-xs"
+            data-agent-trigger-full-form=""
+            onClick={() =>
+              leave(() =>
+                onOpenFullForm({
+                  sourceId: fullFormSourceId,
+                  note: draft.instructions.trim() || undefined,
+                  chat,
+                  // The repository this was opened for, or the ones chosen here.
+                  repositories: chosenRepositories,
+                  runAs: chosenRunAs,
+                }),
+              )
+            }
+          >
+            Open full form
+          </button>
+        ) : undefined
       }
     >
       <FieldStack>
