@@ -5,7 +5,6 @@ import {
   getSessionRootId,
   getSessionTurn,
   readLease,
-  sessionTurnStartedAfter,
   withSandboxLeaseWriteFence,
   type Database,
   type LeaseSnapshot,
@@ -29,7 +28,8 @@ import type {
   BackgroundCommandCredentialsStep,
   BackgroundCommandCredentialsTarget,
 } from "../background-command-credentials-contract";
-import { CLOUD_IDENTITY_KEEP_MARGIN_MS, withinDeadline } from "./cloud-identity-resolver";
+import { CLOUD_IDENTITY_KEEP_MARGIN_MS } from "./cloud-identity-resolver";
+import { cloudIdentityFileDirectory } from "./cloud-identity-run-credentials";
 import {
   backgroundCloudIdentityMaterial,
   buildRunCredentialsRequest,
@@ -56,8 +56,13 @@ const BUSY_BOX_RETRY_MS = 30_000;
 const DEFAULT_RENEWAL_MS = 5 * 60_000;
 const MIN_SLEEP_MS = 5_000;
 const RESUME_TIMEOUT_MS = 60_000;
-/** One write or removal on the box, while the lease is held. */
-const BOX_WRITE_TIMEOUT_MS = 60_000;
+/**
+ * The box kills one write or removal after this long, so the lease is held
+ * until it has ended even when its outcome is unknown.
+ */
+const BOX_COMMAND_DEADLINE_SECONDS = 60;
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 const EMPTY_MATERIAL: NormalizedRunCredentialMaterial = {
   environment: {},
@@ -80,7 +85,8 @@ export type BackgroundCommandCredentialDeps = {
   /** Holds the lease while writing (withSandboxLeaseWriteFence). */
   fence?: typeof withSandboxLeaseWriteFence;
   resolvers?: typeof sessionCloudIdentityResolvers;
-  laterTurnStarted?: typeof sessionTurnStartedAfter;
+  /** Waits out an unknown outcome while the lease is held. */
+  sleep?: (ms: number) => Promise<void>;
   resumeBox?: (
     settings: Settings,
     lease: LeaseSnapshot,
@@ -205,25 +211,31 @@ export async function renewBackgroundCommandCredentialsStep(
   // One write or removal on the exact box. The lease is read first without a
   // lock (no resume while busy), then held shared while writing: a capture or
   // rotation that started meanwhile is seen here, and none can start until
-  // the write is done. A write that outlives its bound releases the lease; it
-  // only touches the run credential directory under /tmp, which captures of
-  // these boxes never save (whole-machine snapshot boxes get no handoff).
+  // the command has ended. The box kills the command at its deadline, so a
+  // failure or lost answer keeps the lease until that deadline has passed.
   const onBox = async <T>(
     lease: LeaseSnapshot,
-    write: (box: RunCredentialCommandSession) => Promise<T>,
+    write: (box: RunCredentialCommandSession, boxDeadlineSeconds: number) => Promise<T>,
   ): Promise<{ status: "done"; value: T } | { status: "busy" | "box_changed" | "box_gone" }> => {
     const box = await resume(settings, lease);
     if (!box) return { status: "box_gone" };
     const fenced = await fence(
       db,
-      { workspaceId: target.workspaceId, sandboxGroupId: target.sandboxGroupId },
+      {
+        workspaceId: target.workspaceId,
+        sandboxGroupId: target.sandboxGroupId,
+        // Longer than a command and its deadline wait together.
+        idleTimeoutMs: 4 * BOX_COMMAND_DEADLINE_SECONDS * 1_000,
+      },
       async (locked) => {
         if (!leaseNamesBox(locked, target)) return { status: "box_changed" as const };
         if (leaseBusy(locked!)) return { status: "busy" as const };
-        return {
-          status: "done" as const,
-          value: await withinDeadline(write(box), BOX_WRITE_TIMEOUT_MS),
-        };
+        try {
+          return { status: "done" as const, value: await write(box, BOX_COMMAND_DEADLINE_SECONDS) };
+        } catch (error) {
+          await (deps.sleep ?? defaultSleep)(BOX_COMMAND_DEADLINE_SECONDS * 1_000);
+          throw error;
+        }
       },
     );
     return fenced.status === "locked" ? { status: "busy" } : fenced.value;
@@ -235,8 +247,8 @@ export async function renewBackgroundCommandCredentialsStep(
     // Nothing is removed while the box is captured or rotated: the removal is
     // tried again once that settles.
     if (leaseBusy(lease!)) return busy();
-    const removed = await onBox(lease!, async (box) => {
-      await (deps.clear ?? clearRunCredentialsForAttempt)(box, attempt);
+    const removed = await onBox(lease!, async (box, boxDeadlineSeconds) => {
+      await (deps.clear ?? clearRunCredentialsForAttempt)(box, { ...attempt, boxDeadlineSeconds });
     });
     if (removed.status === "busy") return busy();
     return { action: "stop", reason };
@@ -267,26 +279,17 @@ export async function renewBackgroundCommandCredentialsStep(
   // The identities the turn handed over, without the AWS keys: a running
   // process keeps the environment it started with, and stays on the
   // identities it started with. Read at every check, so an identity that is
-  // removed, paused or edited is withdrawn within a check, not only at the
-  // next renewal. Once a later turn has started, the session's selection
-  // decides: one that chose another identity of the cloud withdraws these
-  // files even when that identity is paused and the turn wrote nothing.
+  // removed, paused or edited to another principal is withdrawn within a
+  // check, not only at the next renewal. A later turn that uses another
+  // identity of the cloud, or none, replaces or removes these files itself.
   let found: SessionCloudIdentityResolver[];
   try {
-    const followSelection = await (deps.laterTurnStarted ?? sessionTurnStartedAfter)(db, {
-      workspaceId: target.workspaceId,
-      sessionId: target.sessionId,
-      turnId: target.turnId,
-    });
     found = await (deps.resolvers ?? sessionCloudIdentityResolvers)(
       db,
       settings,
       scope,
       {},
-      // State written before identities existed resolves as the turn did.
-      state.identities
-        ? { ...state.identities, ...(followSelection ? { followSelection } : {}) }
-        : undefined,
+      state.identities,
     );
   } catch {
     if (!due) return waitForRenewal();
@@ -366,29 +369,70 @@ export async function renewBackgroundCommandCredentialsStep(
     ...failed.map((result) => result.renewAt ?? at + DEFAULT_RENEWAL_MS),
     at + DEFAULT_RENEWAL_MS,
   );
+  const keepsUsable = usableUntil !== null && usableUntil > at;
   // As during a turn, a failed renewal keeps the files on the box while they
   // are usable and retries on its backoff; a removed identity goes at once.
-  if (failed.length > 0 && !removed && usableUntil !== null && usableUntil > at) {
-    const next = Math.min(failureRetry, usableUntil);
+  if (failed.length > 0 && !removed && keepsUsable) {
+    const next = Math.min(failureRetry, usableUntil!);
     return {
       action: "continue",
       state: { ...state, renewAt: new Date(next).toISOString() },
       sleepMs: sleep(next, at),
     };
   }
+  // Another cloud's identity went while this one's renewal failed: its files
+  // still on the box stay while usable, and only the removed cloud's go.
+  const kept = keepsUsable
+    ? failed.filter(
+        (result): result is typeof result & { cloud: "azure" | "gcp"; binding: string } =>
+          result.cloud !== "aws" &&
+          result.binding !== null &&
+          state.clouds.includes(result.cloud) &&
+          !background?.clouds.includes(result.cloud),
+      )
+    : [];
   // An empty generation withdraws the files and keeps the box's `live`
   // pointer with this attempt, so a later renewal can deliver them again.
   const material = background?.material ?? EMPTY_MATERIAL;
+  const keepLiveDirectories = kept.map((result) =>
+    cloudIdentityFileDirectory(result.cloud, result.binding),
+  );
   // Written while the lease is held: a capture or rotation that started
   // while the identities renewed is seen, and none starts during the write.
   const written = await onBox(
     lease!,
-    async (box) =>
-      await (deps.write ?? materializeBackgroundRunCredentials)(box, material, attempt),
+    async (box, boxDeadlineSeconds) =>
+      await (deps.write ?? materializeBackgroundRunCredentials)(box, material, {
+        ...attempt,
+        boxDeadlineSeconds,
+        ...(keepLiveDirectories.length > 0 ? { keepLiveDirectories } : {}),
+      }),
   );
   if (written.status === "busy") return busy();
   if (written.status !== "done") return { action: "stop", reason: written.status };
   if (written.value === "superseded") return { action: "stop", reason: "superseded" };
+  if (kept.length > 0) {
+    // Kept files exist only while the earlier ones were usable.
+    const writtenUntil = backgroundCredentialsUsableUntil(material);
+    const keptUntil =
+      writtenUntil === null ? usableUntil! : Math.min(usableUntil!, Date.parse(writtenUntil));
+    const next = Math.min(
+      failureRetry,
+      keptUntil,
+      background?.renewAt?.getTime() ?? Number.POSITIVE_INFINITY,
+    );
+    return {
+      action: "continue",
+      state: {
+        target,
+        renewAt: new Date(next).toISOString(),
+        usableUntil: new Date(keptUntil).toISOString(),
+        clouds: [...(background?.clouds ?? []), ...kept.map((result) => result.cloud)],
+        identities: state.identities ?? boundIdentities(resolvers),
+      },
+      sleepMs: sleep(next),
+    };
+  }
   const next = background?.renewAt?.getTime() ?? failureRetry;
   return {
     action: "continue",

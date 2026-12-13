@@ -8,7 +8,6 @@ import {
   createWorkspaceCloudIdentity,
   deleteWorkspaceCloudIdentity,
   generateOrganizationIdentityKey,
-  sessionTurnStartedAfter,
   updateAgent,
   updateWorkspaceCloudIdentity,
   upsertWorkspaceCloudIdentity,
@@ -19,6 +18,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   sessionCloudIdentityChoices,
   sessionCloudIdentityResolvers,
+  sessionCloudIdentitySelection,
 } from "../src/activities/session-cloud-identities";
 
 setDefaultTimeout(60_000);
@@ -301,34 +301,7 @@ describe("a session's cloud identity", () => {
     ).rejects.toThrow();
   });
 
-  test("a later turn counts once it has started, not while it waits", async () => {
-    const session = await chat();
-    const turnAt = async (position: number, status: string) => {
-      const id = crypto.randomUUID();
-      await shared!.admin`
-        insert into session_turns (id, account_id, workspace_id, session_id, trigger_event_id,
-          temporal_workflow_id, status, position, prompt, model, reasoning_effort, sandbox_backend)
-        values (${id}, ${scope.accountId}, ${scope.workspaceId}, ${session.id},
-          ${crypto.randomUUID()}, ${`wf-${id}`}, ${status}, ${position}, 'go', 'gpt', 'medium',
-          'modal')`;
-      return id;
-    };
-    const first = await turnAt(1, "completed");
-    const turn = { workspaceId: scope.workspaceId, sessionId: session.id, turnId: first };
-    expect(await sessionTurnStartedAfter(client.db, turn)).toBe(false);
-    const later = await turnAt(2, "queued");
-    expect(await sessionTurnStartedAfter(client.db, turn)).toBe(false);
-    // A worker's claim starts it; the fixture sets the state directly.
-    await shared!.admin.begin(async (tx) => {
-      await tx`set local session_replication_role = replica`;
-      await tx`update session_turns set status = 'running' where id = ${later}::uuid`;
-    });
-    expect(await sessionTurnStartedAfter(client.db, turn)).toBe(true);
-    // The later turn itself has none after it.
-    expect(await sessionTurnStartedAfter(client.db, { ...turn, turnId: later })).toBe(false);
-  });
-
-  test("after a later turn, switching to a paused identity withdraws the old one's files", async () => {
+  test("a turn whose selection is a paused identity withdraws an earlier turn's files", async () => {
     const paused = await createWorkspaceCloudIdentity(client.db, {
       ...scope,
       cloud: "azure",
@@ -350,8 +323,10 @@ describe("a session's cloud identity", () => {
         expires_in: 3600,
       })) as unknown as typeof globalThis.fetch;
     const input = { ...scope, sessionId: session.id };
-    const [turn] = await sessionCloudIdentityResolvers(client.db, settings, input, { fetch });
-    const binding = turn!.binding()!;
+    const first = await sessionCloudIdentitySelection(client.db, settings, input, { fetch });
+    expect(first.resolvers).toHaveLength(1);
+    expect(first.withdrawsEarlier).toBe(false);
+    const binding = first.resolvers[0]!.binding()!;
     const switched = await updateAgent(client.db, scope, {
       agentId,
       expectedVersion: null,
@@ -359,9 +334,12 @@ describe("a session's cloud identity", () => {
       actorSubjectId: subjectId,
     });
     expect(switched.kind).toBe("updated");
-    // The next turn gets no Azure identity, so it writes nothing.
-    expect(await sessionCloudIdentityResolvers(client.db, settings, input, { fetch })).toEqual([]);
-    // Until a later turn starts, the running command keeps its identity...
+    // The next turn gets no Azure identity and withdraws the earlier files.
+    expect(await sessionCloudIdentitySelection(client.db, settings, input, { fetch })).toEqual({
+      resolvers: [],
+      withdrawsEarlier: true,
+    });
+    // The files' own identity is unchanged, so their renewal alone keeps them.
     expect(
       await sessionCloudIdentityResolvers(
         client.db,
@@ -371,32 +349,17 @@ describe("a session's cloud identity", () => {
         { azure: binding },
       ),
     ).toHaveLength(1);
-    // ...and once one has, the switch withdraws it.
-    expect(
-      await sessionCloudIdentityResolvers(
-        client.db,
-        settings,
-        input,
-        { fetch },
-        { azure: binding, followSelection: true },
-      ),
-    ).toEqual([]);
-    // Switched back, it renews again.
+    // An unreadable selection withdraws nothing.
+    expect(await sessionCloudIdentitySelection({} as never, settings, input, { fetch })).toEqual({
+      resolvers: [],
+      withdrawsEarlier: false,
+    });
     await updateAgent(client.db, scope, {
       agentId,
       expectedVersion: null,
       patch: { cloudIdentities: { azure: admin } },
       actorSubjectId: subjectId,
     });
-    expect(
-      await sessionCloudIdentityResolvers(
-        client.db,
-        settings,
-        input,
-        { fetch },
-        { azure: binding, followSelection: true },
-      ),
-    ).toHaveLength(1);
     expect(
       await deleteWorkspaceCloudIdentity(client.db, scope, "azure", undefined, {
         identityId: paused.id,

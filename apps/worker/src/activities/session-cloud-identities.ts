@@ -9,6 +9,7 @@ import { getSessionAgentChain, type Database } from "@opengeni/db";
 import { workspaceAwsRoleResolver } from "./aws-role-run-credentials";
 import {
   workspaceCloudIdentityResolvers,
+  workspaceCloudIdentitySelection,
   type CloudIdentityResolverDeps,
   type CloudIdentityResolverEntry,
 } from "./cloud-identity-run-credentials";
@@ -68,41 +69,50 @@ export async function sessionCloudIdentityChoices(
  * workspace default. A turn's resolution and the renewal for its background
  * commands after the turn both come from here. `bound`, for that renewal,
  * names the Azure and GCP bindings the turn handed over: only those renew
- * (none for a cloud whose identity is gone or paused), and no AWS role. With
- * `followSelection` (a later turn of the session has started), only while
- * they are still the session's selection: a later turn that chose another
- * identity of the cloud, paused or not, withdraws them. A renewal whose
- * identities or choices can't be read throws, so it never mistakes that for
- * removal.
+ * (none for a cloud whose identity is gone), and no AWS role. A renewal whose
+ * identities can't be read throws, so it never mistakes that for removal.
  */
 export async function sessionCloudIdentityResolvers(
   db: Database,
   settings: Settings,
-  input: {
-    accountId: string;
-    workspaceId: string;
-    sessionId: string;
-    session?: Pick<Session, "id" | "agentId" | "rootSessionId" | "metadata"> | undefined;
-  },
+  input: SessionCloudIdentityInput,
   /** Azure and GCP exchange seams. */
   deps: CloudIdentityResolverDeps = {},
-  bound?: { azure?: string | undefined; gcp?: string | undefined; followSelection?: boolean },
+  bound?: { azure?: string | undefined; gcp?: string | undefined },
 ): Promise<SessionCloudIdentityResolver[]> {
-  const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
   if (bound) {
-    const { followSelection, ...bindings } = bound;
-    // Unreadable choices throw here: the caller keeps the files and retries.
-    const selected = followSelection
-      ? await sessionCloudIdentityChoices(db, input).catch(() =>
-          sessionCloudIdentityChoices(db, input),
-        )
-      : undefined;
-    const found = await workspaceCloudIdentityResolvers(db, settings, scope, deps, bindings, {
+    const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
+    const found = await workspaceCloudIdentityResolvers(db, settings, scope, deps, bound, {
       exact: true,
-      ...(selected ? { selected } : {}),
     });
     return found.map(cloudIdentityEntry);
   }
+  return (await sessionCloudIdentitySelection(db, settings, input, deps)).resolvers;
+}
+
+type SessionCloudIdentityInput = {
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  session?: Pick<Session, "id" | "agentId" | "rootSessionId" | "metadata"> | undefined;
+};
+
+/**
+ * A turn's cloud identities ({@link sessionCloudIdentityResolvers}), and
+ * whether the turn should withdraw Azure and GCP files an earlier turn left
+ * for its background commands (`withdrawsEarlier`): the session's selection
+ * was read and gives no usable Azure or GCP identity in a workspace that has
+ * one, for instance an identity of the cloud that is paused. A turn that has
+ * one writes its own files, which replace earlier ones; an unreadable
+ * selection withdraws nothing.
+ */
+export async function sessionCloudIdentitySelection(
+  db: Database,
+  settings: Settings,
+  input: SessionCloudIdentityInput,
+  deps: CloudIdentityResolverDeps = {},
+): Promise<{ resolvers: SessionCloudIdentityResolver[]; withdrawsEarlier: boolean }> {
+  const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
   // Read twice before giving up; unreadable choices mean no cloud identities
   // this turn, never the defaults, which the agent may have chosen against.
   let choices: AgentCloudIdentities;
@@ -111,27 +121,29 @@ export async function sessionCloudIdentityResolvers(
       sessionCloudIdentityChoices(db, input),
     );
   } catch {
-    return [];
+    return { resolvers: [], withdrawsEarlier: false };
   }
-  const groups = await Promise.all([
-    workspaceAwsRoleResolver(db, settings, scope, { identityId: choices.aws ?? null }).then((aws) =>
-      aws
-        ? [
-            {
-              cloud: "aws" as const,
-              providerDomain: "aws.amazon.com",
-              label: "AWS role keys",
-              binding: () => null,
-              resolver: aws,
-            },
-          ]
-        : [],
+  const [aws, clouds] = await Promise.all([
+    workspaceAwsRoleResolver(db, settings, scope, { identityId: choices.aws ?? null }).then(
+      (role) =>
+        role
+          ? [
+              {
+                cloud: "aws" as const,
+                providerDomain: "aws.amazon.com",
+                label: "AWS role keys",
+                binding: () => null,
+                resolver: role,
+              },
+            ]
+          : [],
     ),
-    workspaceCloudIdentityResolvers(db, settings, scope, deps, choices).then((found) =>
-      found.map(cloudIdentityEntry),
-    ),
+    workspaceCloudIdentitySelection(db, settings, scope, deps, choices),
   ]);
-  return groups.flat();
+  return {
+    resolvers: [...aws, ...clouds.resolvers.map(cloudIdentityEntry)],
+    withdrawsEarlier: clouds.configured && clouds.resolvers.length === 0,
+  };
 }
 
 function cloudIdentityEntry(found: CloudIdentityResolverEntry): SessionCloudIdentityResolver {

@@ -314,26 +314,28 @@ credentials) and starts a renewal on the control worker's
 least every two minutes whether a background command of the chat still runs on
 that exact box and whether its identities are still usable, renews the files
 when due, and removes them once none runs or the identity is disabled, deleted
-or edited to another principal. Once a later turn of the chat has started, the
-chat's current selection decides too: if that turn uses another identity of the
-cloud (its agent's choice or the default changed), the files go at that check,
-even when the new identity is paused and the turn wrote nothing. It never
-starts or replaces a box, and stops when the chat moves to another box or a
-later turn writes its own credentials. Each identity's files have their own path, named by the
-identity and the principal it points at (Azure tenant and client, GCP provider
-and service account), so a later turn with the same identity keeps an older
-command's files fresh, and one with another identity of that cloud, or after
-that principal was edited, withdraws them: a chat holds one identity per cloud
-at a time, and a command never switches to another. Nothing on the box is
-written or removed while it is being captured or rotated; removal waits until
-that settles. Each write or removal holds the box's lease row shared
-(`withSandboxLeaseWriteFence`), so a capture or rotation can't start during it,
-and one that started first is seen and waited for; it advances no workspace
-generation. A box whose provider snapshots the whole machine, `/tmp` included
-(Modal `snapshot_filesystem`, E2B `snapshot`), gets no handoff: its turn
-removes the files at turn end as before. AWS keys are not renewed after
-the turn: a background process keeps the keys it started with until they
-expire.
+or edited to another principal. When one cloud's identity goes while the other
+cloud's renewal fails, only the gone cloud's files are removed; the other's stay
+while they are usable. It never starts or replaces a box, and stops when the
+chat moves to another box or a later turn writes its own credentials. Each
+identity's files have their own path, named by the identity and the principal
+it points at (Azure tenant and client, GCP provider and service account), so a
+later turn with the same identity keeps an older command's files fresh, and one
+with another identity of that cloud, or after that principal was edited,
+withdraws them. A later turn whose selection has no usable Azure or GCP
+identity (for example the agent switched to a paused one) removes them when it
+sets up the box: a chat holds one identity per cloud at a time, and a command
+never switches to another. Nothing on the box is written or removed while it is
+being captured or rotated. Each write or removal holds the box's lease row
+shared (`withSandboxLeaseWriteFence`), so a capture or rotation can't start
+during it, and one that started first is seen and waited for; it advances no
+workspace generation. The box kills each of these commands after 60 seconds
+(`timeout`, where the box has it), and when a command fails or its answer is
+lost the lease stays held until that deadline has passed. A box whose provider
+snapshots the whole machine, `/tmp` included (Modal `snapshot_filesystem`, E2B
+`snapshot`), gets no handoff: its turn removes the files at turn end as before.
+AWS keys are not renewed after the turn: a background process keeps the keys it
+started with until they expire.
 
 ### AWS
 

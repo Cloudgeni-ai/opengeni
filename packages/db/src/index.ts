@@ -98903,32 +98903,6 @@ export async function getSessionTurn(
 }
 
 /**
- * Whether a turn of the session queued after `turnId` has started running
- * (whatever its outcome since). False while later turns only wait.
- */
-export async function sessionTurnStartedAfter(
-  db: Database,
-  input: { workspaceId: string; sessionId: string; turnId: string },
-): Promise<boolean> {
-  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
-    const rows = await scopedDb.execute<{ started: boolean }>(sql`
-      select exists (
-        select 1 from session_turns later
-        join session_turns earlier
-          on earlier.workspace_id = later.workspace_id
-         and earlier.session_id = later.session_id
-         and earlier.id = ${input.turnId}::uuid
-        where later.workspace_id = ${input.workspaceId}::uuid
-          and later.session_id = ${input.sessionId}::uuid
-          and later.position > earlier.position
-          and later.status in ('running', 'requires_action', 'recovering', 'completed', 'failed')
-      ) as started
-    `);
-    return rows[0]?.started === true;
-  });
-}
-
-/**
  * Surfaces through which a person's own message enters a chat: the console's
  * (web, Slack, voice) and a host app's (embedded, its API key, a Site).
  */

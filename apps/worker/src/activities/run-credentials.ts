@@ -17,6 +17,7 @@ import {
 } from "@opengeni/runtime";
 import {
   sessionCloudIdentityResolvers,
+  sessionCloudIdentitySelection,
   type SessionCloudIdentityResolver,
 } from "./session-cloud-identities";
 import {
@@ -53,6 +54,12 @@ export type RunCredentialResolutionContext = {
   effectiveTools: readonly ToolRef[];
   /** Test seam: how long a renewal next to a cloud identity waits for the provider. */
   providerRenewalWaitMs?: number;
+  /**
+   * Told when the turn binds nothing but should still withdraw Azure and GCP
+   * files an earlier turn left for its background commands (see
+   * sessionCloudIdentitySelection's `withdrawsEarlier`).
+   */
+  onWithdrawEarlierCloudFiles?: () => void;
 };
 
 export type BoundRunCredentialResolver = {
@@ -221,16 +228,21 @@ export async function bindRunCredentialResolver(
   // The session's cloud identities (an AWS role, Azure and GCP identity:
   // its agent's choice or the workspace default) add to whichever provider
   // applies; they never replace it.
-  const cloudResolvers =
+  const cloudSelection =
     input.settings && input.effectiveSandboxBackend !== "none"
-      ? await sessionCloudIdentityResolvers(input.db, input.settings, {
+      ? await sessionCloudIdentitySelection(input.db, input.settings, {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
           sessionId: input.session.id,
           session: input.session,
         })
-      : [];
-  if (!resolver && cloudResolvers.length === 0) return null;
+      : null;
+  const cloudResolvers = cloudSelection?.resolvers ?? [];
+  if (!resolver && cloudResolvers.length === 0) {
+    // Whatever binds writes its own files, which replace earlier ones.
+    if (cloudSelection?.withdrawsEarlier) input.onWithdrawEarlierCloudFiles?.();
+    return null;
+  }
   const rootSessionId = await getSessionRootId(input.db, input.workspaceId, input.session.id);
   if (!rootSessionId) {
     throw new Error(`cannot resolve run credentials for missing session ${input.session.id}`);

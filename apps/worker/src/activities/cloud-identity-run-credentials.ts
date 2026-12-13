@@ -35,6 +35,9 @@ const GCP_ATTEMPT_TIMEOUT_MS = 30_000;
 const azureTokenFile = (binding: string) => `azure/${binding}/federated-token.jwt`;
 const gcpTokenFile = (binding: string) => `gcp/${binding}/subject-token.jwt`;
 const gcpCredentialsFile = (binding: string) => `gcp/${binding}/credentials.json`;
+/** The directory holding one identity binding's files. */
+export const cloudIdentityFileDirectory = (cloud: "azure" | "gcp", binding: string) =>
+  `${cloud}/${binding}`;
 
 /**
  * What a session's files of `row` are bound to: its id and the principal its
@@ -66,8 +69,6 @@ type ResolverBinding = {
   identityId: string;
   /** Renewal only: the binding the files on the box come from. */
   exact?: string | undefined;
-  /** Told the binding of every material issued. */
-  issued: (binding: string) => void;
 };
 
 /**
@@ -152,8 +153,8 @@ function azureAdapter(
           ARM_OIDC_TOKEN_FILE_PATH: azureTokenFile(binding),
         },
         expiresAt: assertion.expiresAt,
+        binding,
       };
-      bound.issued(binding);
       return material;
     },
     failureMessage: (row, error) =>
@@ -237,8 +238,8 @@ function gcpAdapter(
           CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: gcpCredentialsFile(binding),
         },
         expiresAt: subjectToken.expiresAt,
+        binding,
       };
-      bound.issued(binding);
       return material;
     },
     failureMessage: (row, error) =>
@@ -262,10 +263,8 @@ export type CloudIdentityResolverEntry = {
  * Each resolver stays bound to the identity it started with. With `exact`
  * (a renewal for commands that already hold an identity's files), `chosen`
  * names bindings ({@link cloudIdentityBinding}): only those renew, none for a
- * cloud whose identity is gone or names another principal now, or, given
- * `selected` (the session's choices), is no longer its selection (the chosen
- * identity while it exists, otherwise the default), and an unreadable list
- * throws instead of reading as none.
+ * cloud whose identity is gone or names another principal now, and an
+ * unreadable list throws instead of reading as none.
  * One bounded read when the workspace has none.
  */
 export async function workspaceCloudIdentityResolvers(
@@ -274,11 +273,25 @@ export async function workspaceCloudIdentityResolvers(
   scope: { accountId: string; workspaceId: string },
   deps: CloudIdentityResolverDeps = {},
   chosen: { azure?: string | undefined; gcp?: string | undefined } = {},
-  options: {
-    exact?: boolean;
-    selected?: { azure?: string | undefined; gcp?: string | undefined };
-  } = {},
+  options: { exact?: boolean } = {},
 ): Promise<CloudIdentityResolverEntry[]> {
+  return (await workspaceCloudIdentitySelection(db, settings, scope, deps, chosen, options))
+    .resolvers;
+}
+
+/**
+ * {@link workspaceCloudIdentityResolvers}, and whether the workspace has an
+ * Azure or GCP identity at all (`configured`, false when the list could not
+ * be read).
+ */
+export async function workspaceCloudIdentitySelection(
+  db: Database,
+  settings: Settings,
+  scope: { accountId: string; workspaceId: string },
+  deps: CloudIdentityResolverDeps = {},
+  chosen: { azure?: string | undefined; gcp?: string | undefined } = {},
+  options: { exact?: boolean } = {},
+): Promise<{ resolvers: CloudIdentityResolverEntry[]; configured: boolean }> {
   let rows: WorkspaceCloudIdentityRow[];
   try {
     // The statement timeout starts only once a connection is free: the
@@ -289,7 +302,7 @@ export async function workspaceCloudIdentityResolvers(
     // A renewal for files already on the box must not take this for removal.
     if (options.exact) throw error;
     // Unreadable now: this turn runs without them, as without any.
-    return [];
+    return { resolvers: [], configured: false };
   }
   const resolvers: CloudIdentityResolverEntry[] = [];
   for (const cloud of ["azure", "gcp"] as const) {
@@ -302,21 +315,9 @@ export async function workspaceCloudIdentityResolvers(
     const row =
       choice ?? (options.exact ? undefined : ofCloud.find((candidate) => candidate.isDefault));
     if (!row?.enabled) continue;
-    if (options.exact && options.selected) {
-      // Switched to another identity (paused or not): the files go.
-      const selected =
-        ofCloud.find((candidate) => candidate.id === options.selected?.[cloud]) ??
-        ofCloud.find((candidate) => candidate.isDefault);
-      if (selected?.id !== row.id) continue;
-    }
-    // The binding of the files last issued, which background commands keep.
-    let issued = cloudIdentityBinding(cloud, row);
     const bound: ResolverBinding = {
       identityId: row.id,
       exact: options.exact ? chosen[cloud] : undefined,
-      issued: (binding) => {
-        issued = binding;
-      },
     };
     const adapter =
       cloud === "azure"
@@ -331,8 +332,24 @@ export async function workspaceCloudIdentityResolvers(
       ...(attemptTimeoutMs ? { attemptTimeoutMs, readTimeoutMs: READ_TIMEOUT_MS } : {}),
     });
     if (resolver) {
-      resolvers.push({ cloud, identityId: row.id, binding: () => issued, resolver });
+      // The binding of the files last handed out, which background commands
+      // keep: taken from the result the caller accepts (a fresh exchange or
+      // kept material), never from an exchange that finished too late.
+      let issued = cloudIdentityBinding(cloud, row);
+      resolvers.push({
+        cloud,
+        identityId: row.id,
+        binding: () => issued,
+        resolver: async (request, resolveOptions) => {
+          const { binding, ...result } = await resolver(request, resolveOptions);
+          if (result.status === "ok" && binding) issued = binding;
+          return result;
+        },
+      });
     }
   }
-  return resolvers;
+  return {
+    resolvers,
+    configured: rows.some((row) => row.cloud === "azure" || row.cloud === "gcp"),
+  };
 }

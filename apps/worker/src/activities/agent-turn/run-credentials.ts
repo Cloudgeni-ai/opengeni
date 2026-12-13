@@ -232,6 +232,10 @@ async function prepareRunCredentialsObserved(
     bindings: turn.mcpAccountBindings,
   });
 
+  // Set when this turn binds no credentials but must still withdraw the Azure
+  // and GCP files an earlier turn left for its background commands (the
+  // session switched to a paused identity, for instance).
+  let withdrawEarlierCloudFiles = false;
   const runCredentialResolver =
     effectiveRunCredentialBackend === "none" || effectiveRunCredentialBackend === "selfhosted"
       ? null
@@ -257,6 +261,9 @@ async function prepareRunCredentialsObserved(
                 turn,
                 attemptId: input.attemptId,
                 effectiveSandboxBackend: effectiveRunCredentialBackend,
+                onWithdrawEarlierCloudFiles: () => {
+                  withdrawEarlierCloudFiles = true;
+                },
               }),
           ),
           cancellationSignal,
@@ -811,7 +818,44 @@ async function prepareRunCredentialsObserved(
     initialMaterial: NormalizedRunCredentialMaterial | null,
     initialSandbox?: ResumedTurnSandbox,
   ): Promise<SoftSetupFailure | null> => {
-    if (!runCredentialResolver) return null;
+    if (!runCredentialResolver) {
+      // One identity per cloud: files an earlier turn left for its background
+      // commands go once this turn's selection has none (their renewal sees
+      // its generation is gone and stops).
+      if (withdrawEarlierCloudFiles && credentialSession && !renewals.runCredentialRenewalClosed) {
+        const targetSandbox = sandboxState.resolvedSandbox ?? initialSandbox;
+        if (!targetSandbox) {
+          throw new Error("Run credential mutation has no exact sandbox lease target");
+        }
+        // The turn itself needs nothing from this: a failure is logged, and
+        // the earlier files still go when their commands end or their
+        // identity is paused or removed.
+        try {
+          await runWorkspaceMutationForSandbox(
+            targetSandbox,
+            "runCredentialClear",
+            async () =>
+              await clearRunCredentials(
+                credentialSession,
+                input.sessionId,
+                eventing.toolCancellationFenceRef.current
+                  ? eventing.toolCancellationFenceRef.current.runSandboxCommand.bind(
+                      eventing.toolCancellationFenceRef.current,
+                    )
+                  : undefined,
+              ),
+          );
+        } catch (error) {
+          throwIfTurnOperationCancelled(cancellationSignal);
+          observability.warn("Earlier cloud identity files could not be withdrawn", {
+            sessionId: input.sessionId,
+            turnId: attempt.turnId,
+            error: error instanceof Error ? error.name : "unknown",
+          });
+        }
+      }
+      return null;
+    }
     const previous = renewals.runCredentialRenewal;
     renewals.runCredentialRenewal = null;
     await previous?.stop();

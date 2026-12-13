@@ -1294,6 +1294,68 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await clearRunCredentials(session as never, sessionId);
   });
 
+  test("a background write with a box deadline is ended by the box itself", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    const material = renewableRunCredentialMaterial(
+      normalizeRunCredentialsResolution(
+        resolution({
+          files: [
+            { path: "gcp/g-1/subject-token.jwt", content: "t", mode: "0400", renewable: true },
+          ],
+          fileEnvironment: {},
+        }),
+        expected,
+      ),
+    )!;
+    await materializeRunCredentials(session as never, material, options);
+    const probe = await session.exec({ cmd: "command -v flock && command -v timeout || :" });
+    if (!probe.stdout.includes("timeout") || !probe.stdout.includes("flock")) return;
+    // Another writer holds the pointer lock far longer than the deadline.
+    await session.exec({
+      cmd: `setsid flock ${root}/.pointer.lock sleep 20 >/dev/null 2>&1 < /dev/null & sleep 0.3`,
+    });
+    const started = Date.now();
+    await expect(
+      materializeBackgroundRunCredentials(session as never, material, {
+        ...options,
+        boxDeadlineSeconds: 2,
+      }),
+    ).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(15_000);
+    const left = await session.exec({
+      cmd: `pgrep -f '[_]opengeni_credential_root=.${root}' || :`,
+    });
+    expect(left.stdout.trim()).toBe("");
+    await session.exec({ cmd: `pkill -f '[f]lock ${root}/.pointer.lock' || :; rm -rf ${root}` });
+  });
+
+  test("kept directories and box deadlines are validated", async () => {
+    const session = { exec: async () => ({ stdout: "", stderr: "", exitCode: 0 }) };
+    const options = {
+      sessionId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      executionGeneration: 1,
+    };
+    const material = normalizeRunCredentialsResolution(resolution(), expected);
+    for (const directory of ["../gcp", "/etc", "gcp/../x", ""]) {
+      await expect(
+        materializeBackgroundRunCredentials(session as never, material, {
+          ...options,
+          keepLiveDirectories: [directory],
+        }),
+      ).rejects.toThrow("kept directory is invalid");
+    }
+    await expect(
+      materializeBackgroundRunCredentials(session as never, material, {
+        ...options,
+        boxDeadlineSeconds: 0,
+      }),
+    ).rejects.toThrow("boxDeadlineSeconds");
+  });
+
   test("a background generation keeps the Azure CLI signed in and its withdrawal signs it out", async () => {
     const session = await makeBox();
     const sessionId = crypto.randomUUID();

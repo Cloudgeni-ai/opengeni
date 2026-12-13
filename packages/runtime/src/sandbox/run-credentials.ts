@@ -501,10 +501,20 @@ async function runCredentialCommand(
   session: RunCredentialCommandSession,
   cmd: string,
   commandRunner?: RunCredentialCommandRunner,
+  /** The box kills the command after this many seconds (where it has `timeout`). */
+  deadlineSeconds?: number,
 ): Promise<string> {
   const marked = `set +x\nset -eu\n${cmd}\nprintf '\\n${COMMAND_OK_MARKER}\\n'`;
+  const shell = 'env -u BASH_ENV bash --noprofile --norc -c "$_opengeni_command"';
   const args: ExecCommandArgs = {
-    cmd: `set +x\nenv -u BASH_ENV bash --noprofile --norc -c ${shellQuote(marked)}`,
+    cmd:
+      deadlineSeconds === undefined
+        ? `set +x\nenv -u BASH_ENV bash --noprofile --norc -c ${shellQuote(marked)}`
+        : [
+            "set +x",
+            `_opengeni_command=${shellQuote(marked)}`,
+            `if command -v timeout >/dev/null 2>&1; then timeout -s KILL ${boxDeadline(deadlineSeconds)} ${shell}; else ${shell}; fi`,
+          ].join("\n"),
     yieldTimeMs: 120_000,
     maxOutputTokens: 4_000,
   };
@@ -535,6 +545,7 @@ async function runCredentialSteps(
   session: RunCredentialCommandSession,
   steps: readonly string[],
   commandRunner?: RunCredentialCommandRunner,
+  deadlineSeconds?: number,
 ): Promise<string> {
   let batch: string[] = [];
   let batchBytes = 0;
@@ -544,7 +555,7 @@ async function runCredentialSteps(
     const cmd = batch.map((step) => `(\n${step}\n)`).join("\n");
     batch = [];
     batchBytes = 0;
-    output = await runCredentialCommand(session, cmd, commandRunner);
+    output = await runCredentialCommand(session, cmd, commandRunner, deadlineSeconds);
   };
   for (const step of steps) {
     const stepBytes = byteLength(step) + 5;
@@ -611,7 +622,27 @@ export type MaterializeRunCredentialsOptions = {
   /** Renewal keeps the active and immediately prior same-attempt generations. */
   pruneSupersededGenerations?: boolean;
   commandRunner?: RunCredentialCommandRunner;
+  /**
+   * The box kills each command after this many seconds (where it has
+   * `timeout`), so a caller that stops waiting knows when none still runs.
+   */
+  boxDeadlineSeconds?: number;
+  /**
+   * Background generations only: directories under `live/files` (for
+   * example `gcp/<binding>`) carried over from the generation being
+   * replaced, when this one does not write them.
+   */
+  keepLiveDirectories?: readonly string[];
 };
+
+function boxDeadline(seconds: number): number {
+  if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 3_600) {
+    throw new RunCredentialValidationError("boxDeadlineSeconds must be 1 to 3600");
+  }
+  return seconds;
+}
+
+const KEPT_DIRECTORY = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
 
 /**
  * In a renewable credential file's content, this text becomes the stable
@@ -650,7 +681,12 @@ export async function materializeBackgroundRunCredentials(
   material: NormalizedRunCredentialMaterial,
   options: Pick<
     MaterializeRunCredentialsOptions,
-    "sessionId" | "attemptId" | "executionGeneration" | "commandRunner"
+    | "sessionId"
+    | "attemptId"
+    | "executionGeneration"
+    | "commandRunner"
+    | "boxDeadlineSeconds"
+    | "keepLiveDirectories"
   >,
 ): Promise<"written" | "superseded"> {
   return await withSandboxOperationPurpose("run_credentials", () =>
@@ -825,6 +861,18 @@ async function materializeRunCredentialsUnscoped(
         ]
       : [];
   if (background) {
+    const keep = (options.keepLiveDirectories ?? []).map((directory) => {
+      if (!KEPT_DIRECTORY.test(directory)) {
+        throw new RunCredentialValidationError(`kept directory is invalid: ${directory}`);
+      }
+      return [
+        `  if [ -d "$_opengeni_credential_root/live/files/"${shellQuote(directory)} ] && [ ! -e "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name/files/"${shellQuote(directory)} ]; then`,
+        `    _opengeni_kept="$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name/files/"${shellQuote(directory)}`,
+        '    mkdir -p -- "${_opengeni_kept%/*}"',
+        `    cp -pR -- "$_opengeni_credential_root/live/files/"${shellQuote(directory)} "$_opengeni_kept"`,
+        "  fi",
+      ].join("\n");
+    });
     steps.push(
       [
         `_opengeni_credential_root=${shellQuote(root)}`,
@@ -838,6 +886,8 @@ async function materializeRunCredentialsUnscoped(
         '  rm -rf -- "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name"',
         `  printf '\n%s\n' ${SUPERSEDED_MARKER}`,
         "else",
+        // Carried over from the generation `live` names, which is this attempt's.
+        ...keep,
         '  mv -- "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name" "$_opengeni_credential_root/versions/$_opengeni_credential_version_name"',
         '  rm -f -- "$_opengeni_credential_root/.live-next"',
         '  ln -s -- "versions/$_opengeni_credential_version_name" "$_opengeni_credential_root/.live-next"',
@@ -853,7 +903,12 @@ async function materializeRunCredentialsUnscoped(
         ...pointerLockReleaseCommands(),
       ].join("\n"),
     );
-    const output = await runCredentialSteps(session, steps, options.commandRunner);
+    const output = await runCredentialSteps(
+      session,
+      steps,
+      options.commandRunner,
+      options.boxDeadlineSeconds,
+    );
     return output.includes(SUPERSEDED_MARKER) ? "superseded" : "written";
   }
   steps.push(
@@ -925,7 +980,7 @@ export async function clearRunCredentialsForAttempt(
   session: RunCredentialCommandSession,
   options: Pick<
     MaterializeRunCredentialsOptions,
-    "sessionId" | "attemptId" | "executionGeneration"
+    "sessionId" | "attemptId" | "executionGeneration" | "boxDeadlineSeconds"
   >,
   commandRunner?: RunCredentialCommandRunner,
 ): Promise<void> {
@@ -957,6 +1012,7 @@ export async function clearRunCredentialsForAttempt(
       "fi",
     ].join("\n"),
     commandRunner,
+    options.boxDeadlineSeconds,
   );
 }
 

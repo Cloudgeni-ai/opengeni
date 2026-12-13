@@ -129,11 +129,11 @@ function harness(
 ) {
   const calls: string[] = [];
   const written: NormalizedRunCredentialMaterial[] = [];
+  const writeOptions: unknown[] = [];
   const deps: BackgroundCommandCredentialDeps = {
     db: {} as never,
     settings: {} as Settings,
     hasRunningCommand: async () => true,
-    laterTurnStarted: async () => false,
     readLease: async () => lease(box),
     // The lease as the fence sees it: the test's readLease at that moment.
     fence: async (_db, input, write) => ({
@@ -146,9 +146,10 @@ function harness(
       calls.push("resume");
       return {} as never;
     },
-    write: async (_session, material) => {
+    write: async (_session, material, options) => {
       calls.push("write");
       written.push(material);
+      writeOptions.push(options);
       return "written";
     },
     clear: async () => {
@@ -167,7 +168,7 @@ function harness(
     loadRootSessionId: async () => box.sessionId,
     ...overrides,
   };
-  return { deps, calls, written };
+  return { deps, calls, written, writeOptions };
 }
 
 function state(
@@ -445,22 +446,6 @@ describe("background command credential renewal step", () => {
     expect(asked).toEqual([{ azure: "azure-a" }]);
     expect(step).toMatchObject({ action: "continue", state: { identities: { azure: "azure-a" } } });
 
-    // Once a later turn has started, the session's selection decides too.
-    const after = harness(box, {
-      laterTurnStarted: async () => true,
-      resolvers: async (...args: unknown[]) => {
-        asked.push(args[4]);
-        return [];
-      },
-    });
-    expect(
-      await renewBackgroundCommandCredentialsStep(
-        after.deps,
-        state(box, { identities: { azure: "azure-a" } }),
-      ),
-    ).toEqual({ action: "stop", reason: "identities_removed" });
-    expect(asked.at(-1)).toEqual({ azure: "azure-a", followSelection: true });
-
     // State from before identities were recorded binds to this renewal's.
     const legacy = harness(box);
     const bound = await renewBackgroundCommandCredentialsStep(legacy.deps, state(box));
@@ -516,6 +501,66 @@ describe("background command credential renewal step", () => {
     expect(expired.written[0]!.files).toEqual([]);
     // An empty generation keeps renewing, so recovered access comes back.
     expect(withdrawn).toMatchObject({ action: "continue", state: { clouds: [] } });
+  });
+
+  test("a removed cloud's files go while the other cloud's usable files stay through a failed renewal", async () => {
+    const box = target();
+    const retryAt = Date.now() + 30_000;
+    const usableUntil = new Date(Date.now() + HOUR / 2).toISOString();
+    const { deps, written, writeOptions } = harness(box, {
+      // Azure was paused; GCP's renewal fails for now.
+      resolvers: async () => [
+        cloud("gcp", (request) => ({
+          status: "auth_needed",
+          ...echo(request),
+          authNeeded: [{ reason: "refresh_failed", message: "no answer" }],
+          renewAt: new Date(retryAt).toISOString(),
+        })),
+      ],
+    });
+    const step = await renewBackgroundCommandCredentialsStep(
+      deps,
+      state(box, {
+        clouds: ["azure", "gcp"],
+        usableUntil,
+        identities: { azure: "azure-identity", gcp: "gcp-identity" },
+      }),
+    );
+    expect(written).toHaveLength(1);
+    expect(written[0]!.files).toEqual([]);
+    expect(writeOptions[0]).toMatchObject({
+      keepLiveDirectories: ["gcp/gcp-identity"],
+      boxDeadlineSeconds: 60,
+    });
+    expect(step).toMatchObject({
+      action: "continue",
+      state: { clouds: ["gcp"], usableUntil, renewAt: new Date(retryAt).toISOString() },
+    });
+  });
+
+  test("an unknown write outcome keeps the lease until the box has ended the command", async () => {
+    const box = target();
+    const order: string[] = [];
+    const { deps } = harness(box, {
+      fence: async (_db, _input, write) => {
+        try {
+          return { status: "held", value: await write(lease(box)) };
+        } finally {
+          order.push("released");
+        }
+      },
+      write: async () => {
+        order.push("write");
+        throw new Error("connection lost");
+      },
+      sleep: async (ms) => {
+        order.push(`waited ${ms}`);
+      },
+    });
+    await expect(renewBackgroundCommandCredentialsStep(deps, state(box))).rejects.toThrow(
+      "connection lost",
+    );
+    expect(order).toEqual(["write", "waited 60000", "released"]);
   });
 
   test("a successor attempt's credentials end the renewal", async () => {
@@ -813,7 +858,6 @@ linuxDescribe("background command credentials end to end — real local box", ()
         db: {} as never,
         settings: {} as Settings,
         hasRunningCommand: async () => commandRunning,
-        laterTurnStarted: async () => false,
         readLease: async () => lease(identity),
         fence: async (_db, _input, write) => ({
           status: "held",
@@ -911,6 +955,81 @@ linuxDescribe("background command credentials end to end — real local box", ()
       expect(files.stdout).not.toContain("identity-a");
     } finally {
       await box.exec({ cmd: `kill $(cat ${scratch}/pid) 2>/dev/null; rm -rf ${scratch} ${root}` });
+    }
+  });
+
+  test("withdrawing one cloud keeps the other cloud's files on the box", async () => {
+    const box = await makeBox();
+    const identity = target();
+    const { sessionId, attemptId, executionGeneration } = identity;
+    const root = runCredentialRoot(sessionId);
+    const scope = { accountId: identity.accountId, workspaceId: identity.workspaceId, sessionId };
+    const file = (path: string, content: string) => ({
+      path,
+      content,
+      mode: "0400" as const,
+      renewable: true,
+    });
+    await materializeRunCredentials(
+      box as never,
+      normalizeRunCredentialsResolution(
+        {
+          status: "ok",
+          ...scope,
+          environment: {},
+          files: [
+            file("azure/a-1/federated-token.jwt", "azure-token"),
+            file("gcp/g-1/subject-token.jwt", "gcp-token"),
+          ],
+          fileEnvironment: {},
+          expiresAt: new Date(Date.now() + HOUR).toISOString(),
+        },
+        scope,
+      ),
+      { sessionId, attemptId, executionGeneration, pruneOtherAttempts: true },
+    );
+    try {
+      const deps: BackgroundCommandCredentialDeps = {
+        db: {} as never,
+        settings: {} as Settings,
+        hasRunningCommand: async () => true,
+        readLease: async () => lease(identity),
+        fence: async (_db, _input, write) => ({
+          status: "held",
+          value: await write(lease(identity)),
+        }),
+        resumeBox: async () => box as never,
+        resolvers: async () => [
+          {
+            ...cloud("gcp", (request) => ({
+              status: "auth_needed",
+              ...echo(request),
+              authNeeded: [{ reason: "refresh_failed", message: "no answer" }],
+              renewAt: new Date(Date.now() + 30_000).toISOString(),
+            })),
+            binding: () => "g-1",
+          },
+        ],
+        loadSession: async () =>
+          ({ id: sessionId, sandboxGroupId: identity.sandboxGroupId }) as never,
+        loadTurn: async () => ({ id: identity.turnId, executionGeneration }) as never,
+        loadRootSessionId: async () => sessionId,
+      };
+      const step = await renewBackgroundCommandCredentialsStep(
+        deps,
+        state(identity, {
+          clouds: ["azure", "gcp"],
+          identities: { azure: "a-1", gcp: "g-1" },
+        }),
+      );
+      expect(step).toMatchObject({ action: "continue", state: { clouds: ["gcp"] } });
+      const live = await box.exec({
+        cmd: `cat ${root}/live/files/gcp/g-1/subject-token.jwt; ls ${root}/live/files`,
+      });
+      expect(live.stdout).toContain("gcp-token");
+      expect(live.stdout).not.toContain("azure");
+    } finally {
+      await box.exec({ cmd: `rm -rf ${root}` });
     }
   });
 

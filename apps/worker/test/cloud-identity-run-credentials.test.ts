@@ -7,6 +7,7 @@ import {
   deleteWorkspaceAwsRole,
   deleteWorkspaceCloudIdentity,
   generateOrganizationIdentityKey,
+  updateWorkspaceCloudIdentity,
   upsertWorkspaceAwsRole,
   upsertWorkspaceCloudIdentity,
   type DbClient,
@@ -255,6 +256,51 @@ describe("workspace Azure identity", () => {
     const renewed = await found!.resolver(request(workspaceA, "renewal"), { scheduled: true });
     if (renewed.status !== "ok") throw new Error("expected a new token");
     expect(renewed.files![0]!.content).not.toBe(first.files![0]!.content);
+  });
+
+  test("the recorded binding follows the material served, never an exchange that answered too late", async () => {
+    const scope = await workspace("Cloud late");
+    const identity = await upsertWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      settings: { tenantId: TENANT, clientId: "app-a" },
+      enabled: true,
+      createdBySubjectId: "user:owner",
+    });
+    const { fetch: answer } = clouds({ subject: `workspace:${scope.workspaceId}` });
+    let slow = false;
+    let lateAnswered = false;
+    const fetch = (async (url: URL | string, init?: RequestInit) => {
+      if (!slow) return await answer(url, init);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const response = await answer(url, init);
+      lateAnswered = true;
+      return response;
+    }) as unknown as typeof globalThis.fetch;
+    const [found] = await workspaceCloudIdentityResolvers(client.db, settings, scope, {
+      fetch,
+      attemptTimeoutMs: 200,
+    });
+    expect((await found!.resolver(request(scope))).status).toBe("ok");
+    const first = found!.binding();
+    const edited = await updateWorkspaceCloudIdentity(client.db, {
+      ...scope,
+      cloud: "azure",
+      identityId: identity.id,
+      settingsPatch: { clientId: "app-b" },
+    });
+    slow = true;
+    expect((await found!.resolver(request(scope, "renewal"))).status).not.toBe("ok");
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(lateAnswered).toBe(true);
+    // The late exchange's files were never served: the binding stays.
+    expect(found!.binding()).toBe(first);
+    slow = false;
+    const served = await found!.resolver(request(scope, "renewal"));
+    expect(served.status).toBe("ok");
+    expect("binding" in served).toBe(false);
+    expect(found!.binding()).toBe(cloudIdentityBinding("azure", edited));
+    expect(found!.binding()).not.toBe(first);
   });
 
   test("a disabled identity adds nothing", async () => {
