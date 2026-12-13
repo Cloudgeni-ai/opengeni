@@ -387,12 +387,15 @@ describe("Postgres schedule synchronizer", () => {
     const paused = await row(subject);
     expect(paused!.paused).toBe(true);
     expect(paused!.nextFireAtMs).toBeNull();
+    // A minute that came due between the create and the pause fired while
+    // the task was still active; only fires after the pause count here.
+    const firedBeforePause = await fired(subject);
     await rewind(subject, 5 * MINUTE);
     await updateScheduledTask(client.db, scope.workspaceId, subject.id, { status: "active" });
     await sync!.sync(subject);
     const resumed = await row(subject);
     expect(resumed!.paused).toBe(false);
-    expect(await fired(subject)).toEqual([]);
+    expect(await fired(subject)).toEqual(firedBeforePause);
     expect(resumed!.nextFireAtMs).toBeGreaterThan(resumed!.processedThroughMs);
   });
 
