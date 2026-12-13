@@ -23,6 +23,11 @@ import {
   workspaceTopLevelExcludeGlobs,
 } from "./workspace-tar-excludes";
 import type { VerifiedHostWorkspaceArchive } from "./archive-spool";
+import type { ChannelASession } from "./channel-a";
+import {
+  executeSynchronousCommand,
+  SynchronousCommandOutcomeUnknownError,
+} from "./synchronous-command";
 import {
   captureHostWorkspaceArchive,
   fingerprintHostWorkspace,
@@ -607,6 +612,8 @@ function execFailureDiagnostic(value: unknown): string {
   return stderr.length > 0 ? `${status}, stderr=${stderr}` : status;
 }
 
+const ROOT_DIRECTORY_RACE = "tar: .: file changed as we read it";
+
 function isTransientRootDirectoryFingerprintRace(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const result = value as {
@@ -624,7 +631,7 @@ function isTransientRootDirectoryFingerprintRace(value: unknown): boolean {
   return result.stderr
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .some((line) => line === "tar: .: file changed as we read it");
+    .some((line) => line === ROOT_DIRECTORY_RACE);
 }
 
 function shellQuote(value: string): string {
@@ -1170,6 +1177,33 @@ async function fingerprintHostBackedWorkspace(
   return fingerprintSdkLocalProjection(directories, files);
 }
 
+// The SDK can yield while hashing a large tree, even after printing its digest.
+// When native collection is installed, observe the original process through
+// exit and EOF. Do not parse a partial banner or start a second probe.
+async function workspaceDigestProbe(
+  target: WorkspaceSession,
+  run: NonNullable<WorkspaceSession["exec"]>,
+  cmd: string,
+  yieldTimeMs: number,
+): Promise<unknown> {
+  const args = { cmd, yieldTimeMs, maxOutputTokens: 1_000 };
+  const session = target as ChannelASession;
+  // Native SDK collection wraps execCommand. Keep the preferred structured
+  // exec path and adapters without that collector on their existing contract.
+  if (target.exec || !session.getSynchronousCommandOutput) return await run.call(target, args);
+  try {
+    const result = await executeSynchronousCommand(session, args);
+    if (result.exitCode === 0) return { stdout: result.stdout };
+    // Preserve only the known retry signal. Provider stderr may contain paths.
+    if (isTransientRootDirectoryFingerprintRace(result))
+      return { exitCode: 1, stderr: ROOT_DIRECTORY_RACE };
+    return null;
+  } catch (error) {
+    if (error instanceof SynchronousCommandOutcomeUnknownError) return null;
+    throw error;
+  }
+}
+
 async function fingerprintRemoteWorkspace(
   target: WorkspaceSession,
 ): Promise<WorkspaceTreeFingerprint> {
@@ -1187,11 +1221,7 @@ async function fingerprintRemoteWorkspace(
   let result: unknown;
   let match: RegExpMatchArray | null = null;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
-    result = await run.call(target, {
-      cmd,
-      yieldTimeMs: 120_000,
-      maxOutputTokens: 1_000,
-    });
+    result = await workspaceDigestProbe(target, run, cmd, 120_000);
     match = stdoutFromExecResult(result)
       .trim()
       .match(/^OPENGENI_WORKSPACE_FINGERPRINT_V1 ([a-f0-9]{64}) ([0-9]+) ([0-9]+) ([0-9]+)$/);
@@ -1300,15 +1330,16 @@ export async function readRemoteWorkspaceContentManifest(
       "sandbox session cannot execute the workspace content probe",
     );
   }
-  const result = await run.call(target, {
-    cmd: workspaceContentManifestCommand(
+  const result = await workspaceDigestProbe(
+    target,
+    run,
+    workspaceContentManifestCommand(
       workspaceRoot(target),
       workspaceFingerprintExcludes(target),
       workspaceFingerprintExcludeGlobs(target),
     ),
-    yieldTimeMs: 300_000,
-    maxOutputTokens: 1_000,
-  });
+    300_000,
+  );
   const match = stdoutFromExecResult(result)
     .trim()
     .match(/^OPENGENI_WORKSPACE_CONTENTS_V1 ([a-f0-9]{64}) ([0-9]+) ([0-9]+) ([0-9]+)$/);
