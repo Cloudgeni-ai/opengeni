@@ -22,7 +22,11 @@ export const MCP_MAX_INBOUND_REQUEST_BYTES = CODEMODE_ARGUMENTS_MAX_BYTES + 64 *
 // Rich nested schemas fit within one bounded discovery/disclosure envelope.
 // Whole-server and aggregate limits still bound the complete catalog.
 export const MCP_MAX_TOOL_DEFINITION_BYTES = 512 * 1024;
-export const MCP_MAX_TOOL_LIST_BYTES = 4 * 1024 * 1024;
+export const MCP_MAX_AGGREGATE_TOOL_LIST_BYTES = 16 * 1024 * 1024;
+// One provider may use the available catalog byte allowance too. A lower
+// per-provider ceiling trimmed a large provider every turn even when the
+// shared budget, which still accounts for every provider together, held it.
+export const MCP_MAX_TOOL_LIST_BYTES = MCP_MAX_AGGREGATE_TOOL_LIST_BYTES;
 export const MCP_MAX_AGGREGATE_TOOL_LIST_ENTRIES = MCP_MAX_CATALOG_TOOL_ENTRIES;
 // One provider may use the available catalog allowance. The shared budget
 // still accounts for every provider together; a separate lower count ceiling
@@ -36,7 +40,6 @@ export const MCP_MAX_CONCURRENT_SERVER_OPERATIONS = 8;
 // It defaults to 10 seconds and can otherwise preempt a larger per-server
 // transport timeout before that server finishes its own handshake.
 export const MCP_DEFAULT_OUTER_CONNECT_TIMEOUT_MS = 10_000;
-export const MCP_MAX_AGGREGATE_TOOL_LIST_BYTES = 16 * 1024 * 1024;
 // Ordered tool admission never waits longer than this on an earlier server.
 export const MCP_ORDERED_ADMISSION_MAX_WAIT_MS = 120_000;
 
@@ -669,7 +672,9 @@ export function describeMcpToolListDrops(dropped: readonly McpToolListDrop[]): s
         ? "their names clash with another integration's tools"
         : reason === "definition_too_large" || reason === "definition_unreadable"
           ? "their definitions are too large or unreadable"
-          : "the integration lists more tools than one turn can hold";
+          : reason === "aggregate_entry_limit" || reason === "aggregate_byte_limit"
+            ? "the connected integrations together list more tools than one turn can hold"
+            : "the integration lists more tools than one turn can hold";
     counts.set(why, (counts.get(why) ?? 0) + 1);
   }
   const parts = [...counts].map(([why, count]) => `${count} because ${why}`);
