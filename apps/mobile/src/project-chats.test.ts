@@ -291,6 +291,29 @@ test("an automation stays one row: the newer run read for it replaces the older"
   ]);
 });
 
+test("a project's read of an automation keeps the workspace-wide run count", () => {
+  // One run in Research, one elsewhere: the newest page counts both, the
+  // project's own read of the same row only Research's.
+  const run = (count: number, updatedAt = "2026-12-10T00:00:00.000Z") =>
+    row("run-a", {
+      channelId: "research",
+      updatedAt,
+      createdBy: { kind: "service", subjectId: "scheduler" },
+      createdByContext: { scheduledTaskId: "nightly" },
+      metadata: { scheduledTaskId: "nightly" },
+      scheduledRuns: { count },
+    } as Partial<Session>);
+  const lists = { pinned: [], sessions: [run(2)] };
+  // Same time, then a newer copy from the project: the newer copy is kept,
+  // with the newest page's count, so the label and Show all runs stay.
+  for (const updatedAt of ["2026-12-10T00:00:00.000Z", "2026-12-11T00:00:00.000Z"]) {
+    const next = withProjectChats(lists, [run(1, updatedAt)]);
+    expect(next.sessions.map((session) => [session.updatedAt, session.scheduledRuns])).toEqual([
+      [updatedAt, { count: 2 }],
+    ]);
+  }
+});
+
 test("a chat in an unknown project belongs to Default, as the sections group it", () => {
   const known = new Set(["research"]);
   expect(projectKeyOf(row("a", { channelId: "research" }), known)).toBe("research");
@@ -705,7 +728,7 @@ test("Retry from the end of a project past 500 chats reads all it shows and a st
   expect([count, read]).toEqual([526, 526]);
 });
 
-test("a folded newest page trusts counts only when they fold too, and never says it holds every chat", () => {
+test("a folded newest page counts by the folded count, and never says it holds every chat", () => {
   const folded = row("head", {
     channelId: "research",
     createdBy: { kind: "service", subjectId: "scheduler" },
@@ -714,16 +737,16 @@ test("a folded newest page trusts counts only when they fold too, and never says
     scheduledRuns: { count: 3 },
   } as Partial<Session>);
   const counted = totals(group("research", 2));
-  // Counts that fold, as the page does: used.
+  // The folded count, as the page folds: used, not chats.
   expect(
     newestPageFacts({
       sessions: [folded],
       nextCursor: null,
       scheduledRuns: "group",
-      totals: { ...counted, scheduledRuns: "group" },
+      totals: totals({ ...group("research", 5), foldedChats: 2 }),
     }).counts?.get("research"),
   ).toBe(2);
-  // A server that counts each run while the page folds: unknown, and its
+  // A server without the folded count while the page folds: unknown, and its
   // folded row may stand for runs in another project, so the page isn't whole.
   expect(
     newestPageFacts({

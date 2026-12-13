@@ -33091,12 +33091,12 @@
         "$.groups[].channelId": "string! null",
         "$.groups[].chats": "integer?",
         "$.groups[].failed": "integer!",
+        "$.groups[].foldedChats": "integer?",
         "$.groups[].queued": "integer!",
         "$.groups[].total": "integer!",
         "$.groups[].unread": "integer!",
         "$.groups[].waiting": "integer?",
-        "$.needsYouCount": "integer!",
-        "$.scheduledRuns": "const?=[\"\\\"group\\\"\"]"
+        "$.needsYouCount": "integer!"
       }
     },
     "SessionMachineAccess": {

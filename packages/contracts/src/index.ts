@@ -18666,26 +18666,25 @@ export type SessionSummary = Session;
 export const SessionListTotals = /* @__PURE__ */ defineSkillContractSchema(() =>
   z.object({
     needsYouCount: primitives.nonnegativeInteger,
-    /**
-     * Receipt: `groups[].chats` counts each automation's runs once, as the
-     * `scheduledRuns: "group"` page this came with folds them. Absent when
-     * runs count one by one, and from servers whose counts never fold.
-     */
-    scheduledRuns: z.literal("group").optional(),
     groups: z.array(
       z.object({
         channelId: primitives.nullableUuid,
         total: primitives.nonnegativeInteger,
         /**
          * Active, unpinned top-level chats in the group: what its page
-         * (`channelId`) lists of active chats with the same filters. With
-         * `scheduledRuns: "group"` each automation's runs count once, as that
-         * page folds them; otherwise each run counts on its own. Site
-         * conversations count one by one when `siteConversations` lists them.
-         * Archived chats never count, whatever the page lists. `total` also
-         * counts sub-agent chats. Absent from older servers.
+         * (`channelId`) lists of active chats with the same filters, except
+         * that each automation run counts on its own and Site conversations
+         * count one by one when `siteConversations` lists them. Archived chats
+         * never count, whatever the page lists. `total` also counts sub-agent
+         * chats. Absent from older servers.
          */
         chats: z.number().int().nonnegative().optional(),
+        /**
+         * Only with `scheduledRuns: "group"`: the rows its page lists when it
+         * folds runs, which is `chats` with each automation's runs counted
+         * once. Absent otherwise, and from older servers.
+         */
+        foldedChats: z.number().int().nonnegative().optional(),
         attention: primitives.nonnegativeInteger,
         attentionSince: z.string().datetime().nullable(),
         failed: primitives.nonnegativeInteger,

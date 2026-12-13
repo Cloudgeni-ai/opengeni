@@ -11,6 +11,7 @@ import {
   recentSessionStatus,
   relativeTimeLabel,
   scheduledRunsOf,
+  scheduledTaskIdOf,
   sessionDisplayTitle,
   sessionRepoLabel,
   type SessionStatusTone,
@@ -381,7 +382,7 @@ export function SessionRowList(props: {
   onOpen: (sessionId: string) => void;
   /** Pin or unpin a chat from its row (long press); omitted, rows offer no pin. */
   onTogglePin?: ((session: Session) => void) | undefined;
-  /** Lists every run of an automation's row (long press); only rows standing for several runs offer it. */
+  /** Lists every run of an automation's row (long press); only an automation's folded row offers it. */
   onShowRuns?: ((session: Session) => void) | undefined;
   /** Labels rows from another workspace with that workspace's name. */
   workspaceNameOf?: ((session: Session) => string | undefined) | undefined;
@@ -412,7 +413,7 @@ export function SessionRowList(props: {
             onPress={() => props.onOpen(session.id)}
             onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(session) : undefined}
             onShowRuns={
-              props.onShowRuns && (scheduledRunsOf(session)?.count ?? 1) > 1
+              props.onShowRuns && scheduledRunsOf(session) && scheduledTaskIdOf(session)
                 ? () => props.onShowRuns?.(session)
                 : undefined
             }

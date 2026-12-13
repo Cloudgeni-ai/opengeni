@@ -69,19 +69,25 @@ export type ProjectChatSection = SessionProjectSection<Session> & {
 /**
  * Chat counts per project, or null from a server that doesn't count them
  * (it sends totals without `chats`). A project without chats has no group.
+ * A page that folds runs is counted by `foldedChats`, its own rows.
  */
-export function projectChatCounts(totals: SessionListTotals | undefined): ProjectChatCounts | null {
-  if (!totals || totals.groups.some((group) => group.chats === undefined)) return null;
-  return new Map(totals.groups.map((group) => [group.channelId, group.chats ?? 0]));
+export function projectChatCounts(
+  totals: SessionListTotals | undefined,
+  folded = false,
+): ProjectChatCounts | null {
+  const countOf = (group: SessionListTotals["groups"][number]) =>
+    folded ? group.foldedChats : group.chats;
+  if (!totals || totals.groups.some((group) => countOf(group) === undefined)) return null;
+  return new Map(totals.groups.map((group) => [group.channelId, countOf(group) ?? 0]));
 }
 
 /**
  * What the menu's newest page says about each project: its counts, and
  * whether its rows are every chat (`complete`, which matters only without
- * counts). Counts that count runs one by one don't fit a page that folds them,
- * so they count only with the totals' own fold receipt. A folded row can stand
- * for runs in other projects, so without counts a page holding one is never
- * every chat.
+ * counts). A page that folds runs is counted by the totals' folded count; a
+ * server without it leaves the counts unknown. A folded row can stand for
+ * runs in other projects, so without counts a page holding one is never every
+ * chat.
  */
 export function newestPageFacts(page: {
   sessions: readonly Session[];
@@ -89,8 +95,7 @@ export function newestPageFacts(page: {
   totals?: SessionListTotals | undefined;
   scheduledRuns?: "group" | undefined;
 }): { counts: ProjectChatCounts | null; complete: boolean } {
-  const fits = page.scheduledRuns !== "group" || page.totals?.scheduledRuns === "group";
-  const counts = fits ? projectChatCounts(page.totals) : null;
+  const counts = projectChatCounts(page.totals, page.scheduledRuns === "group");
   const folded = page.sessions.some((row) => (scheduledRunsOf(row)?.count ?? 1) > 1);
   return { counts, complete: page.nextCursor === null && (counts !== null || !folded) };
 }
@@ -407,7 +412,9 @@ export function serialReads(read: () => Promise<boolean>): () => Promise<void> {
 
 /**
  * Adds chats read from a project to the lists. A chat already listed keeps
- * whichever row is newer; a pinned one stays in Pinned.
+ * whichever row is newer; a pinned one stays in Pinned. An automation's row
+ * keeps the most runs any read counted for it: a project's own read counts
+ * only that project's, the newest page every project's.
  */
 export function withProjectChats(
   lists: PinnedSessionLists<Session>,
@@ -421,27 +428,48 @@ export function withProjectChats(
     const read = incoming.get(row.id);
     if (!read) return row;
     incoming.delete(row.id);
-    return Date.parse(read.updatedAt) >= Date.parse(row.updatedAt) ? read : row;
+    return withMostRuns(Date.parse(read.updatedAt) >= Date.parse(row.updatedAt) ? read : row, [
+      row,
+      read,
+    ]);
   });
   return { ...lists, sessions: oneRowPerAutomation([...sessions, ...incoming.values()]) };
+}
+
+/** The row, counting the most runs any of its copies counts. */
+function withMostRuns(kept: Session, copies: readonly Session[]): Session {
+  const runs = scheduledRunsOf(kept);
+  if (!runs) return kept;
+  let most = runs;
+  for (const copy of copies) {
+    const other = scheduledRunsOf(copy);
+    if (other && other.count > most.count) most = other;
+  }
+  return most === runs ? kept : ({ ...kept, scheduledRuns: most } as Session);
 }
 
 /**
  * An automation is one row in each project. Reads made a moment apart can
  * each return a different newest run as its row (a run started in between);
- * the newer one stays, where the older one was listed.
+ * the newer one stays, where the older one was listed, counting the most runs
+ * any of them counted.
  */
 function oneRowPerAutomation(rows: readonly Session[]): Session[] {
   const keyOf = (row: Session) => {
     const task = scheduledRunsOf(row) ? scheduledTaskIdOf(row) : null;
     return task ? `${row.channelId ?? ""}:${task}` : null;
   };
-  const newest = new Map<string, Session>();
+  const copies = new Map<string, Session[]>();
   for (const row of rows) {
     const key = keyOf(row);
-    if (!key) continue;
-    const kept = newest.get(key);
-    if (!kept || Date.parse(row.updatedAt) > Date.parse(kept.updatedAt)) newest.set(key, row);
+    if (key) copies.set(key, [...(copies.get(key) ?? []), row]);
+  }
+  const newest = new Map<string, Session>();
+  for (const [key, all] of copies) {
+    const kept = all.reduce((best, row) =>
+      Date.parse(row.updatedAt) > Date.parse(best.updatedAt) ? row : best,
+    );
+    newest.set(key, withMostRuns(kept, all));
   }
   const placed = new Set<string>();
   const result: Session[] = [];

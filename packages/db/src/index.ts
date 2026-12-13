@@ -39408,14 +39408,16 @@ async function sessionListTotalsInScope(
         }
     ), grouped as (
       select channel_id as "channelId", count(*)::int as total,
-        -- Top-level chats alone: the rows a project's own page lists. A page
-        -- that folds automation runs lists each automation's runs as one row.
+        -- Top-level chats alone: the rows a project's own page lists.
+        count(*) filter (where parent_session_id is null)::int as chats,
+        -- A page that folds automation runs lists each automation's runs as
+        -- one row: those rows, counted only for such a read.
         ${
           options.scheduledRuns === "group"
             ? sql`count(distinct coalesce('runs:' || root_scheduled_task_id, id::text))
-                filter (where parent_session_id is null)::int`
-            : sql`count(*) filter (where parent_session_id is null)::int`
-        } as chats,
+                filter (where parent_session_id is null)::int as "foldedChats",`
+            : sql``
+        }
         count(*) filter (where needs_person)::int as attention,
         min(attention_since) filter (where needs_person) as "attentionSince",
         count(*) filter (where status = 'failed' and unread and not failure_handled)::int as failed,
@@ -40876,12 +40878,7 @@ async function readSessionListForSubject(
             : undefined;
         const totals =
           options.includeTotals && completeTotals
-            ? {
-                needsYouCount: completeTotals.needsYouCount,
-                // Says the counts fold runs as this page does.
-                ...(options.scheduledRuns === "group" ? { scheduledRuns: "group" as const } : {}),
-                groups: completeTotals.groups,
-              }
+            ? { needsYouCount: completeTotals.needsYouCount, groups: completeTotals.groups }
             : undefined;
         const siteGroups = siteGroupsRequested ? (completeTotals?.sites ?? []) : undefined;
         const siteGroupsTruncated = siteGroupsRequested && completeTotals?.sitesTruncated === true;
