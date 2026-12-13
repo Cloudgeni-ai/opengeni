@@ -1813,37 +1813,8 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
   test("gcloud installed on first use runs on the box's python3 even under a path with a space", async () => {
     const session = await makeBox();
     const directory = `/tmp/opengeni-gcloud-python-${crypto.randomUUID()}`;
-    const cache = `${directory}/cache`;
     const python = `${directory}/Python 3/bin/python3`;
-    const commands =
-      "sh cat chmod cut date dirname env find flock grep gzip id mkdir mv readlink rm sed sha256sum sleep tail tar timeout uname";
-    const prepared = await session.exec({
-      cmd: [
-        `real_python="$(command -v python3)" || exit 1`,
-        `mkdir -p ${directory}/bin ${directory}/wrapper "${directory}/Python 3/bin" ${directory}/archive/google-cloud-sdk/bin`,
-        `for name in ${commands}; do found="$(command -v "$name")" && ln -s "$found" ${directory}/bin/"$name" || exit 1; done`,
-        `printf '%s\\n' '#!/bin/sh' "exec \\"$real_python\\" \\"\\$@\\"" > "${python}"`,
-        // A stand-in for the CLI that shows which Python it was given.
-        `printf '%s\\n' '#!/bin/sh' 'printf "python:%s" "$CLOUDSDK_PYTHON"' > ${directory}/archive/google-cloud-sdk/bin/gcloud`,
-        `chmod 0755 "${python}" ${directory}/archive/google-cloud-sdk/bin/gcloud`,
-        `tar -czf ${directory}/gcloud.tar.gz -C ${directory}/archive google-cloud-sdk`,
-        `printf '%s\\n' '#!/bin/sh' 'while [ "$1" != -o ]; do shift; done' 'cat ${directory}/gcloud.tar.gz > "$2"' > ${directory}/bin/curl`,
-        `chmod 0755 ${directory}/bin/curl`,
-        `sha256sum ${directory}/gcloud.tar.gz | cut -d ' ' -f 1`,
-      ].join("\n"),
-    });
-    expect(prepared.exitCode).toBe(0);
-    const sha = prepared.stdout.trim();
-    // The test archive stands in for the pinned one.
-    const script = googleCloudCliWrapper()
-      .replace(GOOGLE_CLOUD_CLI_ON_DEMAND_ARCHIVES.x86_64, sha)
-      .replace(GOOGLE_CLOUD_CLI_ON_DEMAND_ARCHIVES.arm, sha);
-    const wrapper = `${directory}/wrapper/gcloud`;
-    await session.exec({ cmd: `cat > ${wrapper} <<'SH'\n${script}SH\nchmod 0700 ${wrapper}` });
-    const run = async () =>
-      await session.exec({
-        cmd: `export OPENGENI_GOOGLE_CLOUD_CLI_CACHE=${cache} CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/dev/null; unset CLOUDSDK_PYTHON; PATH="${directory}/wrapper:${directory}/Python 3/bin:${directory}/bin"; gcloud version`,
-      });
+    const run = await withLocalGcloudArchive(session, directory, python);
     const first = await run();
     expect(first.exitCode).toBe(0);
     expect(first.stdout).toBe(`python:${python}`);
@@ -1853,4 +1824,64 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(again.stdout).toBe(`python:${python}`);
     await session.exec({ cmd: `rm -rf ${directory}` });
   });
+
+  test("a slow python3 check counts toward the gcloud install deadline", async () => {
+    const session = await makeBox();
+    const directory = `/tmp/opengeni-gcloud-slow-python-${crypto.randomUUID()}`;
+    const run = await withLocalGcloudArchive(
+      session,
+      directory,
+      `${directory}/python/python3`,
+      "sleep 4",
+    );
+    const started = Date.now();
+    const result = await run("export OPENGENI_GOOGLE_CLOUD_CLI_INSTALL_SECONDS=2");
+    expect(Date.now() - started).toBeLessThan(3_500);
+    expect(result.exitCode).toBe(127);
+    expect(result.stderr).toContain(
+      "gcloud: Opengeni could not install the Google Cloud CLI: it did not finish within 2 seconds.",
+    );
+    await session.exec({ cmd: `sleep 3; rm -rf ${directory}` });
+  });
 });
+
+/**
+ * A gcloud wrapper whose pinned archive is a local stand-in for the CLI that
+ * prints the Python it was given, with only `python` as python3 on PATH.
+ */
+async function withLocalGcloudArchive(
+  session: LiveLocalSession,
+  directory: string,
+  python: string,
+  pythonPrelude = ":",
+): Promise<(prefix?: string) => Promise<{ exitCode: number; stdout: string; stderr: string }>> {
+  const pythonDirectory = python.slice(0, python.lastIndexOf("/"));
+  const commands =
+    "sh cat chmod cut date dirname env find flock grep gzip id mkdir mv readlink rm sed sha256sum sleep tail tar timeout uname";
+  const prepared = await session.exec({
+    cmd: [
+      `real_python="$(command -v python3)" || exit 1`,
+      `mkdir -p ${directory}/bin ${directory}/wrapper "${pythonDirectory}" ${directory}/archive/google-cloud-sdk/bin`,
+      `for name in ${commands}; do found="$(command -v "$name")" && ln -s "$found" ${directory}/bin/"$name" || exit 1; done`,
+      `printf '%s\\n' '#!/bin/sh' '${pythonPrelude}' "exec \\"$real_python\\" \\"\\$@\\"" > "${python}"`,
+      `printf '%s\\n' '#!/bin/sh' 'printf "python:%s" "$CLOUDSDK_PYTHON"' > ${directory}/archive/google-cloud-sdk/bin/gcloud`,
+      `chmod 0755 "${python}" ${directory}/archive/google-cloud-sdk/bin/gcloud`,
+      `tar -czf ${directory}/gcloud.tar.gz -C ${directory}/archive google-cloud-sdk`,
+      `printf '%s\\n' '#!/bin/sh' 'while [ "$1" != -o ]; do shift; done' 'cat ${directory}/gcloud.tar.gz > "$2"' > ${directory}/bin/curl`,
+      `chmod 0755 ${directory}/bin/curl`,
+      `sha256sum ${directory}/gcloud.tar.gz | cut -d ' ' -f 1`,
+    ].join("\n"),
+  });
+  expect(prepared.exitCode).toBe(0);
+  const sha = prepared.stdout.trim();
+  // The test archive stands in for the pinned one.
+  const script = googleCloudCliWrapper()
+    .replace(GOOGLE_CLOUD_CLI_ON_DEMAND_ARCHIVES.x86_64, sha)
+    .replace(GOOGLE_CLOUD_CLI_ON_DEMAND_ARCHIVES.arm, sha);
+  const wrapper = `${directory}/wrapper/gcloud`;
+  await session.exec({ cmd: `cat > ${wrapper} <<'SH'\n${script}SH\nchmod 0700 ${wrapper}` });
+  return async (prefix = ":") =>
+    await session.exec({
+      cmd: `export OPENGENI_GOOGLE_CLOUD_CLI_CACHE=${directory}/cache CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=/dev/null; unset CLOUDSDK_PYTHON; ${prefix}; PATH="${directory}/wrapper:${pythonDirectory}:${directory}/bin"; gcloud version`,
+    });
+}
