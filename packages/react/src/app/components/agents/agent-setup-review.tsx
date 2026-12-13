@@ -626,7 +626,7 @@ function AgentSetupReviewBody({
         data-agent-setup-done=""
         className="mb-1 flex flex-wrap items-center gap-3 rounded-[14px] border border-border bg-surface px-4 py-3"
       >
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-56">
           <h2 className="m-0 text-sm font-medium text-fg">{title}</h2>
           <p className="m-0 text-xs leading-[18px] text-fg-muted">{detail}</p>
         </div>
