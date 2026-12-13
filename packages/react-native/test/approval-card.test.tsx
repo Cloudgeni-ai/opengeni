@@ -638,4 +638,34 @@ describe("the standard approval card on React Native", () => {
     expect(text().match(/\+2−3/gu)?.length).toBe(4);
     expect(text()).not.toContain("Too large");
   });
+
+  test("a change too large to compare line by line says so, and is built when opened", async () => {
+    const many = (tag: string) =>
+      Array.from({ length: 2_001 }, (_, row) => `${tag} ${row}.`).join("\n");
+    mounted = await renderComponent(
+      strip([item("a")], {
+        overrides: {
+          title: "Update agent Reviewer",
+          changes: [
+            {
+              key: "notes",
+              label: "Notes",
+              format: "text",
+              before: many("old"),
+              after: many("new"),
+            },
+          ],
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Details")!.click());
+    await flush();
+    expect(text()).toContain("Too large to compare line by line");
+    expect(text()).toContain("+2001−2001");
+    expect(text()).not.toContain("old 0.");
+    await act(async () => button("Show changes")!.click());
+    expect(text()).toContain("old 0.");
+    expect(text()).toContain("+2001−2001");
+  });
 });

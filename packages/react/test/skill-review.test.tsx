@@ -521,4 +521,13 @@ test("a file too large to compare line by line says so by its counts", async () 
   const figure = mounted.container.querySelector("figure")!;
   expect(figure.textContent).toContain("Too large to compare line by line");
   expect(figure.textContent).toContain("+2001 added−2001 removed");
+  // Its lines are built only when it's opened.
+  expect(figure.textContent).not.toContain("old 0");
+  const show = [...figure.querySelectorAll("button")].find(
+    (button) => button.textContent === "Show changes",
+  );
+  await act(async () => show!.click());
+  expect(figure.textContent).toContain("old 0");
+  expect(figure.textContent).toContain("+2001 added−2001 removed");
+  expect(figure.textContent).toContain("Too large to compare line by line");
 });

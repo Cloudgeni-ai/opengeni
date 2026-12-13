@@ -52,7 +52,7 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
         // A list's unchanged items stay folded; text keeps lines around each change.
         const context = change.format === "list" ? 0 : 2;
         const plan = planDiffLines(change.before ?? "", change.after ?? "", align);
-        const lines = plan.kind === "later" ? undefined : plan.lines;
+        const lines = plan.kind === "exact" ? plan.lines : undefined;
         // DiffView leaves out unchanged blank lines outside code; count as it draws.
         const drawn =
           lines === undefined || format === "code"
@@ -63,7 +63,7 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           format,
           context,
           lines,
-          rough: plan.kind === "rough",
+          stats: plan.kind === "rough" ? plan.stats : undefined,
           rows: drawn ? countDiffRows(drawn, context) : 0,
           content: diffContentKey(change.before ?? "", change.after ?? ""),
         };
@@ -107,17 +107,18 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           ))}
         </dl>
       ) : null}
-      {diffs.map(({ change, format, context, lines, rough, initialRows, wordCells, content }) => (
+      {diffs.map(({ change, format, context, lines, stats, initialRows, wordCells, content }) => (
         <DiffView
           // New content starts over: its own first page, with no folds open.
           key={`${change.key}:${initialRows}:${content}`}
           title={change.label}
           meta={
-            [change.note, rough ? t("reviewChanges.tooLargeToCompare") : undefined]
+            [change.note, stats ? t("reviewChanges.tooLargeToCompare") : undefined]
               .filter(Boolean)
               .join(" · ") || undefined
           }
           lines={lines}
+          stats={stats}
           before={change.before ?? ""}
           after={change.after ?? ""}
           format={format}

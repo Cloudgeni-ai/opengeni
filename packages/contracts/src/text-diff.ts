@@ -47,8 +47,8 @@ export interface DiffAlignBudget {
   cells: number;
 }
 
-/** The table cells aligning the changed middle of two sequences takes. */
-function alignCells<T>(a: readonly T[], b: readonly T[]): number {
+/** How many items each side changes between the shared start and end. */
+function changedMiddle<T>(a: readonly T[], b: readonly T[]): { removed: number; added: number } {
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
   let endA = a.length;
@@ -57,7 +57,7 @@ function alignCells<T>(a: readonly T[], b: readonly T[]): number {
     endA -= 1;
     endB -= 1;
   }
-  return (endA - start + 1) * (endB - start + 1);
+  return { removed: endA - start, added: endB - start };
 }
 
 function diffSequence<T>(
@@ -119,19 +119,24 @@ export function diffLines(before: string, after: string): DiffLine[] {
 
 /**
  * A line diff that shares `budget` with the other diffs of one approval.
- * "exact" spent its alignment from the budget; "rough" was too large to
- * align line by line at all, so its changed middle reads as removed and
- * added lines; "later" didn't fit what's left and waits until it's opened.
+ * "exact" spent its alignment from the budget and has its lines; "later"
+ * didn't fit what's left; "rough" is too large to align line by line at
+ * all, so its changed middle reads as removed and added lines, counted in
+ * `stats`. Neither of those builds lines: they wait until they're opened.
  */
 export function planDiffLines(
   before: string,
   after: string,
   budget: DiffAlignBudget,
-): { kind: "exact" | "rough"; lines: DiffLine[] } | { kind: "later" } {
+):
+  | { kind: "exact"; lines: DiffLine[] }
+  | { kind: "rough"; stats: { added: number; removed: number } }
+  | { kind: "later" } {
   const a = splitLines(before);
   const b = splitLines(after);
-  const cells = alignCells(a, b);
-  if (cells > MAX_TABLE_CELLS) return { kind: "rough", lines: linesOf(diffSequence(a, b)) };
+  const middle = changedMiddle(a, b);
+  const cells = (middle.removed + 1) * (middle.added + 1);
+  if (cells > MAX_TABLE_CELLS) return { kind: "rough", stats: middle };
   if (cells > budget.cells) return { kind: "later" };
   budget.cells -= cells;
   return { kind: "exact", lines: linesOf(diffSequence(a, b)) };

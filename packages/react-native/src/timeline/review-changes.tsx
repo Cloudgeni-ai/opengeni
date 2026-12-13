@@ -48,13 +48,13 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
       .filter((change) => change.format !== "value")
       .map((change) => {
         const plan = planDiffLines(change.before ?? "", change.after ?? "", align);
-        const lines = plan.kind === "later" ? undefined : drawnLines(plan.lines);
+        const lines = plan.kind === "exact" ? drawnLines(plan.lines) : undefined;
         // A list's unchanged items stay folded; text keeps lines around each change.
         const context = change.format === "list" ? 0 : 2;
         return {
           change,
           lines,
-          rough: plan.kind === "rough",
+          stats: plan.kind === "rough" ? plan.stats : undefined,
           context,
           rows: lines ? countDiffRows(lines, context) : 0,
           content: diffContentKey(change.before ?? "", change.after ?? ""),
@@ -103,13 +103,13 @@ export function NativeReviewChanges({ changes }: { changes: readonly ReviewChang
           ))}
         </View>
       ) : null}
-      {diffs.map(({ change, lines, rough, context, initialRows, content }) => (
+      {diffs.map(({ change, lines, stats, context, initialRows, content }) => (
         <NativeDiff
           // New content starts over: its own first page, with no folds open.
           key={`${change.key}:${initialRows}:${content}`}
           change={change}
           lines={lines}
-          rough={rough}
+          stats={stats}
           context={context}
           initialRows={initialRows}
         />
@@ -126,15 +126,18 @@ function drawnLines(lines: readonly DiffLine[]): DiffLine[] {
 function NativeDiff({
   change,
   lines: linesProp,
-  rough = false,
+  stats: roughStats,
   context,
   initialRows,
 }: {
   change: ReviewChange;
   /** The compared lines; without them the diff is compared when opened. */
   lines: readonly DiffLine[] | undefined;
-  /** Too large to compare line by line: its changed middle reads as removed and added lines. */
-  rough?: boolean;
+  /**
+   * Too large to compare line by line: its changed middle reads as removed
+   * and added lines, these many, built when it's opened.
+   */
+  stats?: { added: number; removed: number } | undefined;
   context: number;
   /** Rows drawn at first; with 0 the diff shows its title and counts, and its rows a tap away. */
   initialRows: number;
@@ -158,7 +161,7 @@ function NativeDiff({
     () => (deferred ? [] : buildDiffRows(lines, context, { words: false })),
     [context, deferred, lines],
   );
-  const stats = diffStats(lines);
+  const stats = pending && roughStats ? roughStats : diffStats(lines);
   // An opened fold shows a page of its lines at a time, and can close again.
   const [opened, setOpened] = useState<ReadonlyMap<string, number>>(() => new Map());
   const page = useMemo(() => pageDiffRows(rows, opened, limit), [opened, limit, rows]);
@@ -260,9 +263,9 @@ function NativeDiff({
         <Text style={{ ...small, ...fontStyle(theme, 500), color: c.fg, flexShrink: 1 }}>
           {change.label}
         </Text>
-        {change.note || rough ? (
+        {change.note || roughStats ? (
           <Text style={{ ...small, fontSize: theme.size.xs, color: c["fg-muted"] }}>
-            {[change.note, rough ? t("reviewChanges.tooLargeToCompare") : undefined]
+            {[change.note, roughStats ? t("reviewChanges.tooLargeToCompare") : undefined]
               .filter(Boolean)
               .join(" · ")}
           </Text>

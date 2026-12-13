@@ -127,7 +127,7 @@ test("diffs share one alignment budget; past it, a diff waits until it's opened"
   const spend = { cells: 1_000 };
   const exact = planDiffLines(middle, "a\nx\nc\ny", spend);
   expect(exact.kind).toBe("exact");
-  expect(exact.kind === "later" ? undefined : diffStats(exact.lines)).toEqual({
+  expect(exact.kind === "exact" ? diffStats(exact.lines) : undefined).toEqual({
     added: 2,
     removed: 2,
   });
@@ -140,12 +140,12 @@ test("diffs share one alignment budget; past it, a diff waits until it's opened"
   const many = (tag: string) =>
     Array.from({ length: 2_001 }, (_, index) => `${tag}${index}`).join("\n");
   const huge = { cells: 1 };
-  const rough = planDiffLines(many("a"), many("b"), huge);
-  expect(rough.kind).toBe("rough");
-  expect(rough.kind === "later" ? undefined : diffStats(rough.lines)).toEqual({
-    added: 2_001,
-    removed: 2_001,
+  // It builds no lines up front; its counts match the lines it reads as once opened.
+  expect(planDiffLines(many("a"), many("b"), huge)).toEqual({
+    kind: "rough",
+    stats: { added: 2_001, removed: 2_001 },
   });
+  expect(diffStats(diffLines(many("a"), many("b")))).toEqual({ added: 2_001, removed: 2_001 });
   expect(huge.cells).toBe(1);
 });
 

@@ -128,6 +128,11 @@ export interface DiffViewProps {
   actions?: ReactNode | undefined;
   /** Hide the added and removed counts. */
   hideStats?: boolean | undefined;
+  /**
+   * Counts to show while a diff given no lines waits to be compared, with
+   * `initialRows` 0. Without them, it shows no counts until it's opened.
+   */
+  stats?: { added: number; removed: number } | undefined;
   /** Accessible name when there is no title. */
   label?: string | undefined;
   loading?: boolean | undefined;
@@ -676,6 +681,7 @@ export function DiffView({
   meta,
   actions,
   hideStats,
+  stats: pendingStats,
   label,
   loading,
   error,
@@ -757,10 +763,11 @@ export function DiffView({
       />
     );
   };
-  const stats = diffStats(lines);
+  const stats = pending && pendingStats ? pendingStats : diffStats(lines);
   const failure = error ? failedLoadParts(error) : undefined;
   const unchanged = !loading && !error && !pending && stats.added === 0 && stats.removed === 0;
-  const showStats = !hideStats && !loading && !error && !unchanged && !pending;
+  const showStats =
+    !hideStats && !loading && !error && !unchanged && (!pending || pendingStats !== undefined);
   const hasHeader = Boolean(title || meta || actions || showStats);
 
   return (
