@@ -6,6 +6,7 @@ import type {
 } from "@opengeni/sdk";
 import { act, createElement } from "react";
 import { HumanInputForm } from "../src/components/human-input-form";
+import { SkillRevisionChanges } from "../src/ui/skill-revision-changes";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 registerDom();
 let mounted: RenderedComponent | null = null;
@@ -348,4 +349,27 @@ test("what a Skill saves scrolls inside the card, so Save stays in reach", async
   expect(body?.className).toContain("overflow-y-auto");
   expect(body?.className).toContain("max-h-");
   expect(body?.textContent).toContain("Line 150");
+});
+
+test("a script whose line endings change says so instead of reading as unchanged", async () => {
+  const script = "#!/bin/sh\necho ok\n";
+  const files = (content: string) => [
+    { path: "SKILL.md", content: "# Skill" },
+    { path: "scripts/run.sh", content },
+  ];
+  mounted = await renderComponent(
+    createElement(SkillRevisionChanges, {
+      base: { title: "Test Skill", description: null, files: files(script) },
+      proposal: {
+        title: "Test Skill",
+        description: null,
+        files: files(script.replace(/\n/gu, "\r\n")),
+      },
+    }),
+  );
+  const text = mounted.container.textContent ?? "";
+  expect(text).toContain("scripts/run.sh");
+  expect(text).toContain("Line endings change to CRLF");
+  expect(text).toContain("Only the line endings change.");
+  expect(text).not.toContain("No changes");
 });

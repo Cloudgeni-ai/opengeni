@@ -110,6 +110,48 @@ describe("skillReviewText", () => {
     expect(skillReviewText("SKILL.md", "# Body\nname: a")).toBe("# Body\nname: a");
   });
 
+  test("a file whose line endings change says so, even when no line reads differently", () => {
+    const script = "#!/bin/sh\necho ok\n";
+    const base = { ...live, files: [...live.files, { path: "scripts/run.sh", content: script }] };
+    const crlf = (text: string) => text.replace(/\n/gu, "\r\n");
+    const toCrlf = skillRevisionChanges(base, {
+      ...base,
+      files: base.files.map((file) =>
+        file.path === "scripts/run.sh" || file.path === "SKILL.md"
+          ? { ...file, content: crlf(file.content) }
+          : file,
+      ),
+    });
+    expect(toCrlf.map((change) => [change.key, change.lineEndings])).toEqual([
+      ["file:SKILL.md", "CRLF"],
+      ["file:scripts/run.sh", "CRLF"],
+    ]);
+    // Back to LF, with a line changed too.
+    const crlfBase = {
+      ...base,
+      files: base.files.map((file) =>
+        file.path === "scripts/run.sh" ? { ...file, content: crlf(script) } : file,
+      ),
+    };
+    const toLf = skillRevisionChanges(crlfBase, {
+      ...base,
+      files: base.files.map((file) =>
+        file.path === "scripts/run.sh" ? { ...file, content: "#!/bin/sh\necho done\n" } : file,
+      ),
+    });
+    expect(toLf).toHaveLength(1);
+    expect(toLf[0]!.lineEndings).toBe("LF");
+    // A line added with the same endings isn't a line-ending change.
+    const added = skillRevisionChanges(base, {
+      ...base,
+      files: base.files.map((file) =>
+        file.path === "scripts/run.sh" ? { ...file, content: `${script}echo more\n` } : file,
+      ),
+    });
+    expect(added).toHaveLength(1);
+    expect(added[0]!.lineEndings).toBeUndefined();
+  });
+
   test("drops name and description, folded values included, and keeps other keys", () => {
     expect(
       skillReviewText(

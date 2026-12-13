@@ -135,17 +135,82 @@ function isBlank(text: string) {
   return text.trim() === "";
 }
 
-/** Headings and bullets read as text, not as markdown syntax. */
+/** Headings and bullets read as text, not as markdown syntax; a nested bullet keeps its indent. */
 function renderText(
   text: string,
   format: DiffFormat,
-): { node: ReactNode; heading: boolean; bullet: boolean } {
-  if (format !== "markdown") return { node: text, heading: false, bullet: false };
+): { node: ReactNode; heading: boolean; bullet: boolean; indent: number } {
+  if (format !== "markdown") return { node: text, heading: false, bullet: false, indent: 0 };
   const heading = /^(#{1,6})\s+(.*)$/.exec(text);
-  if (heading) return { node: heading[2], heading: true, bullet: false };
-  const bullet = /^\s*[-*+]\s+(.*)$/.exec(text);
-  if (bullet) return { node: bullet[1], heading: false, bullet: true };
-  return { node: text, heading: false, bullet: false };
+  if (heading) return { node: heading[2], heading: true, bullet: false, indent: 0 };
+  const bullet = /^(\s*)[-*+]\s+(.*)$/.exec(text);
+  if (bullet)
+    return {
+      node: bullet[2],
+      heading: false,
+      bullet: true,
+      indent: bullet[1]!.replace(/\t/gu, "    ").length,
+    };
+  return { node: text, heading: false, bullet: false, indent: 0 };
+}
+
+/**
+ * Lines a markdown diff shows as written rather than rendered: those inside
+ * a fenced block (and its fences), where indentation and markers are the
+ * content, in the mono face; and a removed and added line that would render
+ * the same (a heading's level, a bullet's marker), so the change still shows.
+ */
+function literalLines(lines: readonly DiffLine[]): Map<DiffLine, DiffFormat> {
+  const literal = new Map<DiffLine, DiffFormat>();
+  // Each side has its own fences: a removed line is on the old text, an added one on the new.
+  const open = { before: null as string | null, after: null as string | null };
+  for (const line of lines) {
+    const fence = /^\s*(`{3,}|~{3,})/u.exec(line.text)?.[1];
+    const sides =
+      line.kind === "removed"
+        ? (["before"] as const)
+        : line.kind === "added"
+          ? (["after"] as const)
+          : (["before", "after"] as const);
+    let inside = false;
+    for (const side of sides) {
+      const current = open[side];
+      if (current !== null) {
+        inside = true;
+        if (fence && fence[0] === current[0] && fence.length >= current.length) open[side] = null;
+      } else if (fence) {
+        inside = true;
+        open[side] = fence;
+      }
+    }
+    if (inside) literal.set(line, "code");
+  }
+  const shown = (line: DiffLine) => {
+    const { node, heading, indent } = renderText(line.text, "markdown");
+    return `${heading ? "#" : ""}${" ".repeat(indent)}${String(node)}`;
+  };
+  let index = 0;
+  while (index < lines.length) {
+    if (lines[index]!.kind === "context") {
+      index += 1;
+      continue;
+    }
+    let end = index;
+    while (end < lines.length && lines[end]!.kind !== "context") end += 1;
+    const block = lines.slice(index, end).filter((line) => !literal.has(line));
+    const removed = block.filter((line) => line.kind === "removed");
+    const added = block.filter((line) => line.kind === "added");
+    for (const before of removed) {
+      for (const after of added) {
+        if (before.text !== after.text && shown(before) === shown(after)) {
+          literal.set(before, "text");
+          literal.set(after, "text");
+        }
+      }
+    }
+    index = end;
+  }
+  return literal;
 }
 
 /** Strip the markdown marker from the first segment so word highlights line up. */
@@ -197,7 +262,7 @@ function LineRow({
   side?: "before" | "after" | undefined;
 }) {
   const t = useOpenGeniText();
-  const { node, heading, bullet } = renderText(line.text, format);
+  const { node, heading, bullet, indent } = renderText(line.text, format);
   const blank = isBlank(line.text);
   return (
     <div
@@ -236,6 +301,7 @@ function LineRow({
           heading && line.kind === "context" && "text-fg",
           bullet && "relative pl-3.5",
         )}
+        style={indent > 0 ? { marginLeft: `${indent}ch` } : undefined}
       >
         {bullet ? (
           <span aria-hidden="true" className="absolute left-0.5 text-fg-subtle">
@@ -301,12 +367,15 @@ function Stats({ added, removed }: { added: number; removed: number }) {
 function InlineBody({
   rows,
   format,
+  literal,
   size,
   expanded,
   expand,
 }: {
   rows: DiffRow[];
   format: DiffFormat;
+  /** Lines shown as written instead of in `format`. */
+  literal: ReadonlyMap<DiffLine, DiffFormat>;
   size: "sm" | "md";
   expanded: Set<string>;
   expand: (id: string) => void;
@@ -318,7 +387,12 @@ function InlineBody({
           expanded.has(row.id) ? (
             row.lines.map((line, at) => (
               // oxlint-disable-next-line react/no-array-index-key -- lines never reorder
-              <LineRow key={`${row.id}-${at}`} line={line} format={format} size={size} />
+              <LineRow
+                key={`${row.id}-${at}`}
+                line={line}
+                format={literal.get(line) ?? format}
+                size={size}
+              />
             ))
           ) : (
             <CollapsedRow
@@ -330,7 +404,13 @@ function InlineBody({
           )
         ) : (
           // oxlint-disable-next-line react/no-array-index-key -- rows never reorder
-          <LineRow key={index} line={row.line} words={row.words} format={format} size={size} />
+          <LineRow
+            key={index}
+            line={row.line}
+            words={row.words}
+            format={literal.get(row.line) ?? format}
+            size={size}
+          />
         ),
       )}
     </div>
@@ -340,12 +420,15 @@ function InlineBody({
 function SplitBody({
   rows,
   format,
+  literal,
   size,
   expanded,
   expand,
 }: {
   rows: DiffRow[];
   format: DiffFormat;
+  /** Lines shown as written instead of in `format`. */
+  literal: ReadonlyMap<DiffLine, DiffFormat>;
   size: "sm" | "md";
   expanded: Set<string>;
   expand: (id: string) => void;
@@ -422,7 +505,7 @@ function SplitBody({
             key={pair.key}
             line={row.line}
             words={row.words}
-            format={format}
+            format={literal.get(row.line) ?? format}
             size={size}
             side={side}
           />
@@ -597,6 +680,10 @@ export function DiffView({
     return all.filter((line) => line.kind !== "context" || !isBlank(line.text));
   }, [after, before, format, linesProp, variant]);
   const rows = useMemo(() => buildDiffRows(lines, context), [context, lines]);
+  const literal = useMemo(
+    () => (format === "markdown" ? literalLines(lines) : new Map<DiffLine, DiffFormat>()),
+    [format, lines],
+  );
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const expand = (id: string) => setExpanded((current) => new Set(current).add(id));
   const stats = diffStats(lines);
@@ -675,9 +762,23 @@ export function DiffView({
       ) : variant === "prose" ? (
         <ProseBody lines={lines} format={format} size={size} />
       ) : variant === "split" ? (
-        <SplitBody rows={rows} format={format} size={size} expanded={expanded} expand={expand} />
+        <SplitBody
+          rows={rows}
+          format={format}
+          literal={literal}
+          size={size}
+          expanded={expanded}
+          expand={expand}
+        />
       ) : (
-        <InlineBody rows={rows} format={format} size={size} expanded={expanded} expand={expand} />
+        <InlineBody
+          rows={rows}
+          format={format}
+          literal={literal}
+          size={size}
+          expanded={expanded}
+          expand={expand}
+        />
       )}
     </figure>
   );

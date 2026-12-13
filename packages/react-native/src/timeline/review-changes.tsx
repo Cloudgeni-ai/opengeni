@@ -6,10 +6,14 @@ import { Pressable, Text, View, type TextStyle } from "react-native";
 import { Icon } from "./icon";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 
-/** One change; `note` is a quiet line by its title ("New file"), `code` reads it in the mono face. */
+/**
+ * One change; `note` is a quiet line by its title ("New file"), `code` reads
+ * it in the mono face, `empty` says what changes when no line does.
+ */
 export type NativeReviewChange = NonNullable<ToolActionReview["changes"]>[number] & {
   note?: string | undefined;
   code?: boolean | undefined;
+  empty?: string | undefined;
 };
 type ReviewChange = NativeReviewChange;
 
@@ -186,35 +190,39 @@ function NativeDiff({ change }: { change: ReviewChange }) {
           </Text>
         ) : null}
       </View>
-      <View style={{ paddingVertical: 6, gap: 1 }}>
-        {rows.map((row, index) =>
-          row.type === "line" ? (
-            line(row.line, `line-${index}`)
-          ) : expanded.has(row.id) ? (
-            row.lines.map((each, at) => line(each, `${row.id}-${at}`))
-          ) : (
-            <Pressable
-              key={row.id}
-              accessibilityRole="button"
-              onPress={() => setExpanded((current) => new Set(current).add(row.id))}
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                minHeight: 32,
-                paddingHorizontal: 10,
-              }}
-            >
-              <Icon name="chevrons-up-down" size={14} color={c["fg-muted"]} />
-              <Text style={{ ...small, color: c["fg-muted"] }}>
-                {row.lines.length === 1
-                  ? t("reviewChanges.showOneUnchangedLine")
-                  : t("reviewChanges.showUnchangedLines", { count: row.lines.length })}
-              </Text>
-            </Pressable>
-          ),
-        )}
-      </View>
+      {stats.added === 0 && stats.removed === 0 && change.empty ? (
+        <Text style={{ ...small, color: c["fg-muted"], padding: 10 }}>{change.empty}</Text>
+      ) : (
+        <View style={{ paddingVertical: 6, gap: 1 }}>
+          {rows.map((row, index) =>
+            row.type === "line" ? (
+              line(row.line, `line-${index}`)
+            ) : expanded.has(row.id) ? (
+              row.lines.map((each, at) => line(each, `${row.id}-${at}`))
+            ) : (
+              <Pressable
+                key={row.id}
+                accessibilityRole="button"
+                onPress={() => setExpanded((current) => new Set(current).add(row.id))}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  minHeight: 32,
+                  paddingHorizontal: 10,
+                }}
+              >
+                <Icon name="chevrons-up-down" size={14} color={c["fg-muted"]} />
+                <Text style={{ ...small, color: c["fg-muted"] }}>
+                  {row.lines.length === 1
+                    ? t("reviewChanges.showOneUnchangedLine")
+                    : t("reviewChanges.showUnchangedLines", { count: row.lines.length })}
+                </Text>
+              </Pressable>
+            ),
+          )}
+        </View>
+      )}
     </View>
   );
 }

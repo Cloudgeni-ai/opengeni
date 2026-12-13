@@ -182,6 +182,54 @@ describe("DiffView rows", () => {
     expect(html).toContain("The text doesn&#x27;t change.");
   });
 
+  test("markdown shows lines inside a fence as written, indentation and markers included", () => {
+    const before = [
+      "Example:",
+      "```yaml",
+      "jobs:",
+      "  - name: build",
+      "    steps:",
+      "      - name: verify",
+      "```",
+    ].join("\n");
+    const after = [
+      "Example:",
+      "```yaml",
+      "jobs:",
+      "  - name: build",
+      "    steps: []",
+      "  - name: verify",
+      "    timeout: 5",
+      "```",
+    ].join("\n");
+    const html = renderToStaticMarkup(
+      <DiffView before={before} after={after} format="markdown" context={Infinity} bare />,
+    );
+    // The removed and added `name: verify` lines keep their different indents and dashes.
+    expect(html).toContain("      - name: verify");
+    expect(html).toContain("  - name: verify");
+    expect(html).toContain("```yaml");
+    // Prose outside the fence still reads as text.
+    expect(html).not.toContain('font-mono text-xs leading-5">Example:');
+  });
+
+  test("a change markdown would render the same, like a heading's level, shows as written", () => {
+    const html = renderToStaticMarkup(
+      <DiffView before={"## Rules\nKeep it short."} after={"### Rules\nKeep it short."} bare />,
+    );
+    expect(html).toContain("Removed: </span>## Rules");
+    // The added line reads "### Rules", the extra # highlighted.
+    expect(html).toMatch(/Added: <\/span>##<ins[^>]*>#<\/ins> Rules/u);
+  });
+
+  test("a nested bullet keeps its indent", () => {
+    const html = renderToStaticMarkup(
+      <DiffView before={"- One"} after={"- One\n  - Under one"} format="markdown" bare />,
+    );
+    expect(html).toContain("margin-left:2ch");
+    expect(html).toContain("Under one");
+  });
+
   test("code keeps its blank lines", () => {
     const html = renderToStaticMarkup(
       <DiffView before="" after={"a = 1\n\nb = 2"} format="code" bare />,

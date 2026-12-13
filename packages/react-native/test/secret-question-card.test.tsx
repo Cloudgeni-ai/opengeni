@@ -583,6 +583,33 @@ describe('"Save this Skill?" on React Native', () => {
     await view.unmount();
   });
 
+  test("an update that only changes line endings says so", async () => {
+    const view = await renderComponent(
+      <SkillCard
+        requests={[request([question])]}
+        onSubmit={async () => {}}
+        loadSkillReview={async (ref) => {
+          const live = skill("live", "Rule 12.", "Same description.");
+          if (ref.revisionId === "live") return live;
+          const proposed = skill("revision", "Rule 12.", "Same description.");
+          return {
+            ...proposed,
+            files: proposed.files.map((file) => ({
+              ...file,
+              content: file.content.replace(/\n/gu, "\r\n"),
+            })),
+          };
+        }}
+      />,
+    );
+    await act(async () => {});
+    await act(async () => {});
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("Line endings change to CRLF");
+    expect(text).toContain("Only the line endings change.");
+    await view.unmount();
+  });
+
   test("a revision other than the one asked for is never shown, and Save fails closed", async () => {
     const submitted: SubmitHumanInputResponseRequest[] = [];
     const view = await renderComponent(

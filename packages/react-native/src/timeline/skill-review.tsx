@@ -101,7 +101,10 @@ export function NativeSkillReview({
           ? t("skillReview.newFile")
           : change.file === "removed"
             ? t("skillReview.removedFile")
-            : undefined,
+            : change.lineEndings
+              ? t("skillReview.lineEndingsChange", { endings: change.lineEndings })
+              : undefined,
+      empty: change.lineEndings ? t("skillReview.onlyLineEndingsChange") : undefined,
     }));
   }, [loaded, base, t]);
   const retry = () => setAttempt((value) => value + 1);

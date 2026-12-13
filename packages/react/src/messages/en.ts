@@ -5615,9 +5615,11 @@ export const englishMessages = {
   "skillDiscovery.viewAllSkills": "View all skills",
   "skillReview.compareUnavailable":
     "Couldn't load the current version to compare. These are the proposed files.",
+  "skillReview.lineEndingsChange": "Line endings change to {endings}",
   "skillReview.loadingChanges": "Loading changes…",
   "skillReview.newFile": "New file",
   "skillReview.noChanges": "Nothing in its files changes.",
+  "skillReview.onlyLineEndingsChange": "Only the line endings change.",
   "skillReview.removedFile": "Removed",
   "skillReview.retry": "Retry",
   "thisComputer.title": "Use this computer",

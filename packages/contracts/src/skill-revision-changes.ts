@@ -19,6 +19,12 @@ export type SkillRevisionChange = ToolReviewChange & {
   file?: "added" | "removed" | "changed" | undefined;
   /** A file that isn't markdown reads in the mono face, lines as they are. */
   code?: boolean | undefined;
+  /**
+   * Set on a changed file whose line endings change, to what they become
+   * ("CRLF", "LF", "CRLF and LF"). The line diff reads past line endings, so
+   * without this a script turned to CRLF would look unchanged.
+   */
+  lineEndings?: string | undefined;
 };
 
 /** Text past this many characters (or with a line break) reads as a line diff. */
@@ -107,6 +113,28 @@ function valueChange(
   return { key, label, format: long ? "text" : "value", before: now, after: next };
 }
 
+/** The line endings a text uses, such as "LF" or "CRLF and LF"; null with no line break. */
+function lineEndingsOf(text: string): string | null {
+  const kinds = [
+    /\r\n/u.test(text) && "CRLF",
+    /\r(?!\n)/u.test(text) && "CR",
+    /(?<!\r)\n/u.test(text) && "LF",
+  ].filter((kind): kind is string => Boolean(kind));
+  return kinds.length > 0 ? kinds.join(" and ") : null;
+}
+
+/** What a file's line endings become, when that's a change the line diff can't show. */
+function lineEndingsChange(old: string, next: string): string | undefined {
+  if (old === next) return undefined;
+  const was = lineEndingsOf(old);
+  const now = lineEndingsOf(next);
+  const normalized = (text: string) => text.replace(/\r\n?/gu, "\n");
+  if (was !== null && now !== null && was !== now) return now;
+  // The same kinds, moved between lines: the text reads the same, the bytes don't.
+  if (normalized(old) === normalized(next)) return now ?? "LF";
+  return undefined;
+}
+
 /**
  * The rows of what `after` changes against `before`, in reading order:
  * Name, Description, then one row per added, removed or changed file.
@@ -137,8 +165,10 @@ export function skillRevisionChanges(
     if (old === next) continue;
     const shownOld = old === undefined ? null : skillReviewText(path, old);
     const shownNext = next === undefined ? null : skillReviewText(path, next);
+    const lineEndings =
+      old === undefined || next === undefined ? undefined : lineEndingsChange(old, next);
     // Only the name or description changed in it: their own rows say so.
-    if (shownOld === shownNext) continue;
+    if (shownOld === shownNext && lineEndings === undefined) continue;
     changes.push({
       key: `file:${path}`,
       label: path,
@@ -147,6 +177,7 @@ export function skillRevisionChanges(
       after: shownNext,
       file: old === undefined ? "added" : next === undefined ? "removed" : "changed",
       code: !MARKDOWN_PATH.test(path),
+      ...(lineEndings ? { lineEndings } : {}),
     });
   }
   return changes;

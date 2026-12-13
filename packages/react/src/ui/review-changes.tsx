@@ -6,7 +6,8 @@ type ToolReviewChange = NonNullable<ToolActionReview["changes"]>[number];
 
 /**
  * One change an approval shows. `note` is a quiet line under a diff's title
- * ("New file"); `code` reads a diff in the mono face with lines as they are.
+ * ("New file"); `code` reads a diff in the mono face with lines as they are;
+ * `empty` says what changes when no line does ("Only the line endings change.").
  */
 export type ReviewChange = Pick<
   ToolReviewChange,
@@ -14,6 +15,7 @@ export type ReviewChange = Pick<
 > & {
   note?: string | undefined;
   code?: boolean | undefined;
+  empty?: string | undefined;
 };
 
 /**
@@ -65,6 +67,7 @@ export function ReviewChanges({ changes }: { changes: readonly ReviewChange[] })
           after={change.after ?? ""}
           format={change.code ? "code" : change.format === "text" ? "markdown" : "text"}
           size="sm"
+          emptyMessage={change.empty}
           // A list's unchanged items stay folded; text keeps lines around each change.
           context={change.format === "list" ? 0 : 2}
         />
