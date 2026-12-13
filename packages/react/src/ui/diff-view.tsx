@@ -408,8 +408,8 @@ function InlineBody({
         row.type === "collapsed" ? (
           expanded.has(row.id) ? (
             row.lines.map((line, at) => (
-              // oxlint-disable-next-line react/no-array-index-key -- lines never reorder
               <LineRow
+                // oxlint-disable-next-line react/no-array-index-key -- lines never reorder
                 key={`${row.id}-${at}`}
                 line={line}
                 format={literal.get(line) ?? format}
@@ -425,8 +425,8 @@ function InlineBody({
             />
           )
         ) : (
-          // oxlint-disable-next-line react/no-array-index-key -- rows never reorder
           <LineRow
+            // oxlint-disable-next-line react/no-array-index-key -- rows never reorder
             key={index}
             line={row.line}
             words={row.words}
