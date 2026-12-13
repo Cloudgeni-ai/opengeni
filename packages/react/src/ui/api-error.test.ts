@@ -202,8 +202,7 @@ describe("api errors in product words", () => {
     expect(apiErrorAdvice(failure(503, "scheduled_task_scheduler_refused", false))).toBe(
       "Opengeni couldn't finish the request. Try again in a moment.",
     );
-    const checkFirst =
-      "It may have gone through. Reload the page and check before trying again.";
+    const checkFirst = "It may have gone through. Reload the page and check before trying again.";
     for (const status of [500, 503])
       expect(apiErrorAdvice(failure(status, "The schedule could not be registered.", true))).toBe(
         checkFirst,
