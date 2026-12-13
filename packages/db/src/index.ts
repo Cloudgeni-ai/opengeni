@@ -38724,6 +38724,7 @@ export async function sessionTreeStatsForSessions(
           input_wait_until,
           input_wait_turn_id,
           awaiting_connection_since,
+          admission_blocked,
           last_sequence,
           effective_pause_revision,
           depth
@@ -38736,6 +38737,7 @@ export async function sessionTreeStatsForSessions(
             root.input_wait_until,
             root.input_wait_turn_id,
             root.awaiting_connection_since,
+            root.admission_block is not null,
             root_cursor.last_meaningful_sequence,
             greatest(
               case
@@ -38766,6 +38768,7 @@ export async function sessionTreeStatsForSessions(
             child.input_wait_until,
             child.input_wait_turn_id,
             child.awaiting_connection_since,
+            child.admission_block is not null,
             child_cursor.last_meaningful_sequence,
             greatest(
               case
@@ -38800,7 +38803,7 @@ export async function sessionTreeStatsForSessions(
           -- PostgreSQL evaluates the recursive producer only as far as this
           -- unsorted LIMIT is consumed. One extra descendant is lookahead.
           select id, parent_session_id, status, active_turn_id, input_wait_until,
-            input_wait_turn_id, awaiting_connection_since, last_sequence,
+            input_wait_turn_id, awaiting_connection_since, admission_blocked, last_sequence,
             effective_pause_revision, depth
           from descendants
           limit ${SESSION_TREE_STATS_MAX_DESCENDANTS + 2}
@@ -38835,7 +38838,9 @@ export async function sessionTreeStatsForSessions(
                 sql`numbered.id`,
                 sql`numbered.parent_session_id`,
               )} else false end as failure_handled,
-            case when numbered.status = 'requires_action' then not ${sessionQuestionsWithAgentSql(
+            -- An admission block reads as Stuck with its own Retry, not as a
+            -- question for the person (the client's awaitsPerson).
+            case when numbered.status = 'requires_action' and not numbered.admission_blocked then not ${sessionQuestionsWithAgentSql(
               workspaceId,
               sql`numbered.id`,
             )} else false end as awaits_person
@@ -38886,12 +38891,15 @@ export async function sessionTreeStatsForSessions(
               or ${sessionAwaitsConnectionSql(sql`status`, sql`awaiting_connection_since`)}
           )::int as "attentionDescendants",
           count(*) filter (where effective_pause_revision is not null)::int as "pausedDescendants",
+          -- A prompt an admission block holds under Pause is paused work, as
+          -- sessionActivity() reads it.
           count(*) filter (
             where effective_pause_revision is not null
-              and status not in ('requires_action', 'cancelled', 'failed')
+              and status not in ('cancelled', 'failed')
+              and (status <> 'requires_action' or admission_blocked)
               and (
                 active_turn_id is not null
-                or status in ('running', 'recovering', 'queued', 'waiting_capacity')
+                or status in ('running', 'recovering', 'queued', 'waiting_capacity', 'requires_action')
               )
           )::int as "pausedWorkDescendants",
           count(*) filter (where status = 'failed')::int as "failedDescendants",
