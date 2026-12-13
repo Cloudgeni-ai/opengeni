@@ -90,6 +90,44 @@ describe("server searches", () => {
     await view.unmount();
   });
 
+  test("a busy or failed workspace cannot hide the tail, and cancellation stops queued work", async () => {
+    const requests: string[] = [];
+    const pending: Array<() => void> = [];
+    const ids = Array.from({ length: 14 }, (_, index) => `w${index}`);
+    const loadPage: ChatSearchPageLoader<Row> = (id) => {
+      requests.push(id);
+      return new Promise((resolve, reject) =>
+        pending.push(() => {
+          if (id === "w1") reject(new Error("unavailable"));
+          else resolve({ sessions: [{ id, parentSessionId: null }] });
+        }),
+      );
+    };
+    const view = await renderHook<ReturnType<typeof useServerChatSearch<Row>>, string>(
+      (query) => useServerChatSearch(loadPage, ids, query),
+      "notes",
+    );
+    await flush(180);
+    expect(requests).toEqual(["w0", ...ids.slice(0, 10)]);
+    // Leave both reads of the current workspace hanging. The last workspace
+    // should already be visible when its page arrives.
+    pending.slice(2, 6).forEach((done) => done());
+    await flush();
+    expect(requests).toEqual(["w0", ...ids]);
+    pending.at(-1)!();
+    await flush();
+    expect(view.result.current.matches.some((match) => match.workspaceId === "w13")).toBe(true);
+    expect(view.result.current.loading).toBe(true);
+    await view.rerender("second");
+    await flush(180);
+    await view.rerender("");
+    pending.forEach((done) => done());
+    await flush();
+    expect(requests).toHaveLength(15 + 11);
+    expect(view.result.current).toEqual({ query: "", loading: false, matches: [] });
+    await view.unmount();
+  });
+
   test("a new query aborts the last one's searches and an empty one asks nothing", async () => {
     const signals: AbortSignal[] = [];
     const loadPage: ChatSearchPageLoader<Row> = (_workspaceId, options) => {

@@ -23,6 +23,8 @@ import { createExpoOpenGeniAdapters, expoStreamingFetch } from "@opengeni/react-
 import { forgetAccountRecordings, prepareAccountRecordingsForSignOut } from "@/sign-out-recordings";
 import { forgetArtifactPreviews } from "@/site-preview-store";
 import { forgetAccountUnsentMessages } from "@/sign-out-unsent";
+import { createSessionListCache } from "@/session-list-cache";
+import { RECENT_CHATS_KEY } from "@/chat-directory";
 import {
   createContext,
   type ReactNode,
@@ -78,6 +80,7 @@ interface AccountState {
   account: StoredAccount | null;
   client: ChatClient<OpenGeniClient>;
   adapters: OpenGeniReactNativeAdapters;
+  chatLists: ReturnType<typeof createSessionListCache>;
   accessContext: AccessContext | null;
   workspaces: Workspace[];
   /** Organizations of the account, default first (shared web rules). */
@@ -227,6 +230,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     }),
     [accountId],
   );
+  const chatLists = useMemo(() => createSessionListCache(adapters.persistence), [adapters]);
   // The storage the signed-in account is writing to right now, so signing it
   // out can stop those writes before deleting what they left.
   const liveStorageRef = useRef({ accountId, persistence: adapters.persistence });
@@ -643,6 +647,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         });
       }
       await forgetAccountUnsentMessages(AsyncStorage, id);
+      // Also when signing out an inactive account with no live adapter.
+      await AsyncStorage.removeItem(`opengeni:native:${id}:${RECENT_CHATS_KEY}`).catch(
+        () => undefined,
+      );
       // Nor pictures of its apps.
       forgetArtifactPreviews();
       return true;
@@ -676,6 +684,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       account,
       client,
       adapters,
+      chatLists,
       accessContext,
       workspaces,
       organizations,
@@ -702,6 +711,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       account,
       client,
       adapters,
+      chatLists,
       accessContext,
       workspaces,
       organizations,
@@ -744,7 +754,8 @@ export function AccountLabOverride({
   children: ReactNode;
 }) {
   const real = useAccount();
-  const value = useMemo(() => ({ ...real, ...patch }), [real, patch]);
+  const [chatLists] = useState(() => createSessionListCache());
+  const value = useMemo(() => ({ ...real, chatLists, ...patch }), [real, chatLists, patch]);
   return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }
 
