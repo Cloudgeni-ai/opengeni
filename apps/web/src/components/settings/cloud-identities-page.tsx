@@ -461,7 +461,6 @@ function CloudIdentityList({
     );
   }
   const identities = state.value;
-  const perIdentity = listsIdentities(identities);
   // One section per cloud, the same whether it has no, one or several
   // identities: its identities as rows, one Add on the title line.
   return (
@@ -469,8 +468,11 @@ function CloudIdentityList({
       {CLOUD_IDS.map((cloud) => {
         const entries = entriesOf(identities, cloud);
         const title = `${CLOUDS[cloud].name} identities`;
-        // A server from before several identities per cloud adds only the first.
-        const canAdd = perIdentity || entries.length === 0;
+        // Each cloud takes only its first identity for now: the one-per-cloud
+        // unique indexes stay until a later release's migration drops them, so
+        // saving a second one would fail. Add returns for a cloud that already
+        // has an identity once that migration ships.
+        const canAdd = entries.length === 0;
         return (
           <Section
             key={cloud}
