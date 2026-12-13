@@ -41,7 +41,7 @@ import {
   projectKeyOf,
   projectMore,
   projectsToPreview,
-  projectWindowQuery,
+  readProjectWindow,
   serialReads,
   withProjectChats,
   type ProjectChatCounts,
@@ -163,6 +163,13 @@ export function SessionsMenu(props: SessionsMenuProps) {
   // Show more and pins count here, so a load that began before them reads
   // again instead of putting back what they changed.
   const changes = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [pulling, setPulling] = useState(false);
   const [query, setQuery] = useState("");
   // The sidebar's links, per account and workspace (they include the person's own).
@@ -212,9 +219,11 @@ export function SessionsMenu(props: SessionsMenuProps) {
       client.listChannels(workspaceId).catch(() => null),
       Promise.all(
         expanded.map((key) =>
-          client
-            .listSessionPage(workspaceId, projectWindowQuery(projectChannelOf(key), shownIn(key)))
-            .catch(() => null),
+          readProjectWindow(
+            (options) => client.listSessionPage(workspaceId, options),
+            projectChannelOf(key),
+            shownIn(key),
+          ).catch(() => null),
         ),
       ),
     ]);
@@ -238,9 +247,11 @@ export function SessionsMenu(props: SessionsMenuProps) {
     );
     const previewed = await Promise.all(
       previews.map((section) =>
-        client
-          .listSessionPage(workspaceId, projectWindowQuery(section.channelId, PROJECT_PREVIEW))
-          .catch(() => null),
+        readProjectWindow(
+          (options) => client.listSessionPage(workspaceId, options),
+          section.channelId,
+          PROJECT_PREVIEW,
+        ).catch(() => null),
       ),
     );
     if (superseded()) return workspaceRef.current !== workspaceId;
@@ -314,11 +325,14 @@ export function SessionsMenu(props: SessionsMenuProps) {
           workspaceId,
           projectChatsQuery(section.channelId, section.listed, cursor),
         );
-        if (workspaceRef.current !== workspaceId) return;
+        // A menu closed meanwhile keeps neither these rows nor their cursor,
+        // so the cached cursor still follows the cached rows.
+        if (!mounted.current || workspaceRef.current !== workspaceId) return;
         setLists((previous) => withProjectChats(previous, page.sessions));
         settle({ cursor: page.nextCursor, loading: false, failed: false });
       } catch {
-        if (workspaceRef.current === workspaceId) settle({ cursor, loading: false, failed: true });
+        if (mounted.current && workspaceRef.current === workspaceId)
+          settle({ cursor, loading: false, failed: true });
       }
     },
     [client, updatePages, workspaceId],

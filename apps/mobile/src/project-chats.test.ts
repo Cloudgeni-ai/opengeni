@@ -9,7 +9,7 @@ import {
   projectKeyOf,
   projectMore,
   projectsToPreview,
-  projectWindowQuery,
+  readProjectWindow,
   serialReads,
   withProjectChats,
 } from "./project-chats";
@@ -134,10 +134,55 @@ test("a project's reads stay inside that project's top-level, unpinned chats", (
     cursor: "next",
     limit: PROJECT_CHATS_STEP,
   });
-  expect(projectWindowQuery("research", 60).limit).toBe(60);
-  expect(projectWindowQuery("research", 0).limit).toBe(1);
-  expect(projectWindowQuery("research", 9000).limit).toBe(500);
   expect(projectChatsQuery("research", 9000, undefined).limit).toBe(500);
+});
+
+test("a refresh rereads every chat a long project shows, past one 500-row page", async () => {
+  const chats = Array.from({ length: 600 }, (_, index) =>
+    row(`r${index}`, { channelId: "research" }),
+  );
+  const reads: Array<Record<string, unknown>> = [];
+  const list = async (options: Record<string, unknown>) => {
+    reads.push(options);
+    const from = options.cursor ? Number(options.cursor) : 0;
+    const to = from + (options.limit as number);
+    return { sessions: chats.slice(from, to), nextCursor: to < chats.length ? String(to) : null };
+  };
+  const window = await readProjectWindow(list, "research", 525);
+  expect(window.sessions).toHaveLength(525);
+  // The cursor continues after the last chat shown, not after the first page.
+  expect(window.nextCursor).toBe("525");
+  expect(reads.map((read) => [read.limit, read.cursor])).toEqual([
+    [500, undefined],
+    [25, "500"],
+  ]);
+  for (const read of reads)
+    expect(read).toMatchObject({
+      channelId: "research",
+      parentSessionId: null,
+      includePinned: false,
+    });
+  // A short project ends with no cursor; nothing shown still reads one.
+  const short = await readProjectWindow(list, "research", 0);
+  expect(short.sessions).toHaveLength(1);
+  const whole = await readProjectWindow(
+    async () => ({ sessions: chats.slice(0, 3), nextCursor: null }),
+    "research",
+    25,
+  );
+  expect(whole).toEqual({ sessions: chats.slice(0, 3), nextCursor: null });
+});
+
+test("an older server's truncated page still offers Default, so unfiled chats stay reachable", () => {
+  // The newest page held only project chats, and the server counts nothing.
+  const sessions = [row("r", { channelId: "research" }), row("u", { channelId: "ui" })];
+  const partial = projectChatSections({ sessions, projects, counts: null, complete: false });
+  const fallback = partial.find((section) => section.key === "default")!;
+  expect(fallback.count).toBeUndefined();
+  expect(projectMore(fallback, undefined, true)).toEqual({ reveal: undefined });
+  // A complete page proves there are none.
+  const whole = projectChatSections({ sessions, projects, counts: null, complete: true });
+  expect(whole.some((section) => section.key === "default")).toBe(false);
 });
 
 test("chats read from a project join the lists once, newest row kept, pins left alone", () => {

@@ -71,7 +71,10 @@ export function projectChatSections(input: {
   for (const [channelId, chats] of counts ?? [])
     if (channelId !== null && !known.has(channelId)) unknown += chats;
   const sections = groupSessionsByProject(input.sessions, input.projects, { keepEmpty: true });
-  if (!sections.some((section) => section.key === "default") && (counts?.get(null) ?? 0) > 0)
+  // Default shows when it has chats, or may have (an older server counts
+  // nothing and the newest page didn't hold every chat), so Show more reaches them.
+  const defaultMayHaveChats = counts ? (counts.get(null) ?? 0) > 0 : !complete;
+  if (!sections.some((section) => section.key === "default") && defaultMayHaveChats)
     sections.push({ key: "default", channelId: null, name: "Default", sessions: [] });
   return sections.map((section) => {
     const listed =
@@ -144,17 +147,34 @@ export function projectChatsQuery(
   };
 }
 
-/** A refresh's read of the rows a project already shows. */
-export function projectWindowQuery(
+type ProjectRead = { sessions: Session[]; nextCursor: string | null };
+
+/**
+ * A refresh's read of a project's newest `shown` chats, the rows it already
+ * shows, in as many pages as the server needs (it reads at most 500 at once).
+ * The cursor continues after the last of them.
+ */
+export async function readProjectWindow(
+  list: (options: SessionListPageOptions) => Promise<ProjectRead>,
   channelId: string | null,
   shown: number,
-): SessionListPageOptions {
-  return {
-    channelId,
-    parentSessionId: null,
-    includePinned: false,
-    limit: Math.min(MAX_PAGE, Math.max(1, shown)),
-  };
+): Promise<ProjectRead> {
+  const wanted = Math.max(1, shown);
+  const sessions: Session[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: ProjectRead = await list({
+      channelId,
+      parentSessionId: null,
+      includePinned: false,
+      limit: Math.min(MAX_PAGE, wanted - sessions.length),
+      ...(cursor ? { cursor } : {}),
+    });
+    sessions.push(...page.sessions);
+    cursor = page.nextCursor;
+    if (page.sessions.length === 0) break;
+  } while (cursor && sessions.length < wanted);
+  return { sessions, nextCursor: cursor };
 }
 
 /** The section a listed chat belongs to: its project, or Default for none or an unknown one. */
