@@ -105,6 +105,9 @@ mock.module("@react-native-async-storage/async-storage", () => ({
   default: {
     getItem: async () => null,
     setItem: async () => undefined,
+    removeItem: async (key: string) => {
+      deviceKeys.delete(key);
+    },
     getAllKeys: async () => [...deviceKeys],
     multiRemove: async (keys: readonly string[]) => {
       for (const key of keys) deviceKeys.delete(key);
@@ -120,7 +123,10 @@ mock.module("@opengeni/react/organization-model", () => ({
   organizationLandingWorkspaceId: () => null,
   organizationsForSubject: () => [],
 }));
+// Preserve the list and title helpers used by the account's chat directory.
+const sdk = await import("@opengeni/sdk");
 mock.module("@opengeni/sdk", () => ({
+  ...sdk,
   OpenGeniApiError: class extends Error {},
   OpenGeniClient: class {
     apiKey?: string;
@@ -797,7 +803,7 @@ test("signing out asks about recordings still uploading: waiting keeps the accou
   }
 });
 
-test("signing out still deletes unsent messages and app pictures when the storage fails to stop", async () => {
+test("signing out still deletes unsent messages, chat titles and app pictures when storage fails to stop", async () => {
   const { probe, view } = await mount(
     { accounts: [work, personal], activeId: "work" },
     { work: "ogapp_work", personal: "ogapp_personal" },
@@ -806,6 +812,8 @@ test("signing out still deletes unsent messages and app pictures when the storag
     invalidateFails = true;
     deviceKeys.add("opengeni:native:work:opengeni.optimistic-sends.v1:w%00s");
     deviceKeys.add("opengeni:native:personal:opengeni.optimistic-sends.v1:w%00s");
+    deviceKeys.add("opengeni:native:work:opengeni.recent-chats.v1");
+    deviceKeys.add("opengeni:native:personal:opengeni.recent-chats.v1");
     let result: boolean | undefined;
     await act(async () => {
       result = await probe.state.signOut("work");
@@ -816,6 +824,7 @@ test("signing out still deletes unsent messages and app pictures when the storag
     expect(probe.state.accounts.map((each) => each.id)).toEqual(["personal"]);
     expect([...deviceKeys]).toEqual([
       "opengeni:native:personal:opengeni.optimistic-sends.v1:w%00s",
+      "opengeni:native:personal:opengeni.recent-chats.v1",
     ]);
     expect(artifactPreviewsForgotten).toBe(1);
   } finally {
