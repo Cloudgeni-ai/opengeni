@@ -1052,6 +1052,12 @@ export function MessageTimeline({
   const disclosureKeepsUnpinnedRef = useRef(false);
   /** The in-place disclosure the reader last toggled while that fence holds. */
   const disclosureToggleRef = useRef<Element | null>(null);
+  /**
+   * Whether that toggle was open when the reader pressed it. The click's
+   * capture-phase unpin commits before the disclosure's own state, so a toggle
+   * still reading closed may be mid-open, not closed again.
+   */
+  const disclosureToggleClosingRef = useRef(false);
   /** Distance from the end measured on the DOM right before this commit. */
   const tipGapBeforeCommitRef = useRef<number | null>(null);
   /**
@@ -2210,6 +2216,7 @@ export function MessageTimeline({
       tipGapBeforeCommit !== null &&
       tipGapBeforeCommit <= 1 &&
       disclosureToggleRef.current?.isConnected === true &&
+      disclosureToggleClosingRef.current &&
       disclosureToggleRef.current.getAttribute("aria-expanded") === "false" &&
       !timelineHasSelection(node)
     ) {
@@ -2967,6 +2974,8 @@ export function MessageTimeline({
                               releasePinFromReader();
                               disclosureKeepsUnpinnedRef.current = true;
                               disclosureToggleRef.current = target;
+                              disclosureToggleClosingRef.current =
+                                target.getAttribute("aria-expanded") === "true";
                             }
                           }}
                           onFocusCapture={(event) => {
