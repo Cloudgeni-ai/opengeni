@@ -1,5 +1,14 @@
 # @opengeni/config
 
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/codex@6.55.0
+  - @opengeni/xai-subscription@6.55.0
+
 ## 6.54.0
 
 ### Minor Changes

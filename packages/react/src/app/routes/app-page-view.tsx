@@ -1,11 +1,15 @@
 // The app on screen or kept open behind another page (see app-page.tsx).
 import { MessageSquareIcon } from "lucide-react";
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 
 import { SiteView } from "../../components/artifacts/site-view";
 import { Button } from "../../ui/button";
 import { useAppContext } from "../app-context";
-import { SiteActionsMenu, SiteTitleMenu } from "../components/artifacts/site-header-controls";
+import {
+  SiteActionsMenu,
+  SiteTitleMenu,
+  useSiteFullScreen,
+} from "../components/artifacts/site-header-controls";
 import {
   SitePublicationControl,
   useSitePublicationLink,
@@ -61,13 +65,16 @@ export function AppPage({
   const publication = useSitePublicationLink({ client, workspaceId, siteId: appId });
   const [reloadToken, setReloadToken] = useState(0);
   const reload = useCallback(() => setReloadToken((value) => value + 1), []);
+  const screen = useSiteFullScreen(active && artifact?.status === "active");
+  const { fullScreen, setFullScreen } = screen;
   const openPublishing = useCallback(() => {
+    setFullScreen(false);
     void navigate({
       to: "/workspaces/$workspaceId/sites/$siteId",
       params: { workspaceId, siteId: appId },
       search: { publishing: true },
     });
-  }, [appId, navigate, workspaceId]);
+  }, [appId, navigate, setFullScreen, workspaceId]);
   // The app's chat, for people who can start one with a live app: one icon
   // button opens it beside the app (under it on a narrow screen), where it
   // can be hidden again. The button is never drawn over the app, so it can't
@@ -162,20 +169,20 @@ export function AppPage({
         <MessageSquareIcon aria-hidden="true" className="size-4" />
       </Button>
     ) : null;
-  // The same header wherever the app is opened from: title, version,
-  // publication and "…" (settings, pin, archive), then the chat button.
-  const controls =
+  // The frame carries the header in full screen. Chat stays on the page.
+  const versionMenu =
+    live.detail && !archived ? (
+      <SiteVersionMenu
+        workspaceId={workspaceId}
+        siteId={appId}
+        detail={live.detail}
+        canPublish={canPublish}
+        onRestored={live.check}
+      />
+    ) : null;
+  const siteControls =
     artifact && !archived ? (
       <>
-        {live.detail ? (
-          <SiteVersionMenu
-            workspaceId={workspaceId}
-            siteId={appId}
-            detail={live.detail}
-            canPublish={canPublish}
-            onRestored={live.check}
-          />
-        ) : null}
         <span data-site-publication-slot="" className="contents">
           <SitePublicationControl
             load={publication.load}
@@ -188,12 +195,24 @@ export function AppPage({
           origin={{ siteId: appId, title: artifact.title }}
           hasVersion={Boolean(artifact.currentVersion)}
           onReload={reload}
+          screen={screen}
         />
-        {chatButton}
       </>
-    ) : (
-      chatButton
-    );
+    ) : null;
+  const controls = siteControls ? (
+    <>
+      {versionMenu}
+      {siteControls}
+      {chatButton}
+    </>
+  ) : null;
+  const renderTitle = artifact
+    ? (title: ReactElement) => (
+        <SiteTitleMenu workspaceId={workspaceId} origin={{ siteId: appId, title: artifact.title }}>
+          {title}
+        </SiteTitleMenu>
+      )
+    : undefined;
   // Only the app on screen places its header in the window bar.
   const inBar = active && inWindowBar;
   return (
@@ -209,28 +228,27 @@ export function AppPage({
       {active ? <RecordAppOpened workspaceId={workspaceId} appId={appId} /> : null}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Kept while the chat is open, so opening it doesn't resize the app. */}
-        {!inBar && artifact ? (
+        {!fullScreen && !inBar && artifact ? (
           <div
             data-app-page-header=""
             className="flex h-10 shrink-0 items-center gap-1 bg-canvas px-3"
           >
-            <SiteTitleMenu
-              workspaceId={workspaceId}
-              origin={{ siteId: appId, title: artifact.title }}
-            >
-              {/* Focusable, so the menu key or Shift+F10 opens its menu. */}
+            {/* Focusable, so the menu key or Shift+F10 opens its menu. */}
+            {renderTitle?.(
               <span
                 tabIndex={0}
                 className="min-w-0 truncate rounded-sm text-sm font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden"
                 title={artifact.title}
               >
                 {artifact.title}
-              </span>
-            </SiteTitleMenu>
+              </span>,
+            )}
             <span className="ml-auto flex shrink-0 items-center gap-1">{controls}</span>
           </div>
         ) : null}
-        {inBar && controls ? <WindowBarEndControls>{controls}</WindowBarEndControls> : null}
+        {!fullScreen && inBar && controls ? (
+          <WindowBarEndControls>{controls}</WindowBarEndControls>
+        ) : null}
         <SiteView
           client={client}
           workspaceId={workspaceId}
@@ -241,6 +259,11 @@ export function AppPage({
           onSiteLocationChange={onSiteLocationChange}
           theme={resolvedTheme}
           showToolbar={false}
+          renderTitle={fullScreen ? renderTitle : undefined}
+          liveStatus={fullScreen ? siteControls : null}
+          versionControl={fullScreen ? versionMenu : null}
+          fullScreen={fullScreen}
+          onFullScreenChange={setFullScreen}
           reloadToken={reloadToken}
           versionId={artifact ? (artifact.currentVersion?.id ?? null) : undefined}
           watch={live.watch}

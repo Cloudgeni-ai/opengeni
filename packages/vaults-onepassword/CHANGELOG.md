@@ -1,5 +1,13 @@
 # @opengeni/vaults-onepassword
 
+## 6.55.0
+
+### Patch Changes
+
+- Updated dependencies [daead38]
+  - @opengeni/contracts@6.55.0
+  - @opengeni/vaults@6.55.0
+
 ## 6.54.0
 
 ### Patch Changes

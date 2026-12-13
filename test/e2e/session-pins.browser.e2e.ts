@@ -3794,12 +3794,14 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       });
       const mobilePage = await mobile.newPage();
       await mobilePage.goto(deepChildUrl);
-      const mobileAncestry = mobilePage.getByRole("navigation", {
-        name: "Session ancestry",
-      });
-      await mobileAncestry.waitFor();
-      expect(await mobileAncestry.getByRole("link").count()).toBe(1);
-      await expectContainedInViewport(mobileAncestry, 390);
+      // A phone's way back is one 44px back icon in the title row.
+      const mobileBack = mobilePage.locator("header [data-session-back]");
+      await mobileBack.waitFor();
+      expect(await mobileBack.getAttribute("aria-label")).toMatch(/^Back to /);
+      expect(
+        await mobilePage.getByRole("navigation", { name: "Session ancestry" }).isVisible(),
+      ).toBe(false);
+      await expectContainedInViewport(mobileBack, 390);
       await expectNoPageOverflow(mobilePage);
       await mobilePage.goto(managerUrl);
       await mobilePage.getByTestId("session-chrome").waitFor();
@@ -4123,9 +4125,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     await context.close();
   }, 90_000);
 
-  test("a child chat from a Site keeps its header controls tappable under the breadcrumb", async () => {
+  test("on a touch tablet a child chat from a Site keeps its header controls tappable under the breadcrumb", async () => {
     const context = await configuredContext(browser, {
-      viewport: { width: 390, height: 844 },
+      viewport: { width: 768, height: 1024 },
       hasTouch: true,
       isMobile: true,
       extraHTTPHeaders: ownerHeaders,
@@ -4137,12 +4139,12 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       has: page.getByRole("button", { name: "More session actions" }),
     });
     const crumb = header.getByRole("navigation", { name: "Session ancestry" });
-    // The breadcrumb line sits above the title row, and the row's 44px
-    // controls reach up into it. A tap on the breadcrumb's words (its links
-    // and its menu button) is theirs; everything else in a control's box is
-    // the control's: under the line's empty space (a short parent name) and
-    // beside its words (a long parent name that runs over the controls). The
-    // breadcrumb keeps its length.
+    // Above phone width the breadcrumb line sits above the title row, and on
+    // touch the row's 44px controls reach up into it. A tap on the
+    // breadcrumb's words (its links and its menu button) is theirs;
+    // everything else in a control's box is the control's: under the line's
+    // empty space (a short parent name) and beside its words (a long parent
+    // name that runs over the controls). The breadcrumb keeps its length.
     // The boxes also end 2.5px below the header (it keeps the height of a
     // chat without a breadcrumb), and the conversation takes those 2.5px.
     for (const shape of [
@@ -4170,8 +4172,11 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await shared.admin`
         update sessions set metadata = metadata || ${shared.admin.json(origin)} where id = ${child.id}`;
       await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/sessions/${child.id}`);
-      // The resolved parent link, not the placeholder shown while ancestry loads.
-      const back = crumb.getByRole("link", { name: `Back to ${shape.parent}`, exact: true });
+      // The resolved parent link, not the placeholder shown while ancestry
+      // loads: "‹ Parent" in a narrow header, the parent's name in a wide one.
+      const back = crumb
+        .getByRole("link", { name: `Back to ${shape.parent}`, exact: true })
+        .or(crumb.getByRole("link", { name: shape.parent, exact: true }));
       await back.waitFor();
       const site = header.getByRole("link", { name: /^Created through Launch tracker/ });
       await site.waitFor();
@@ -4205,20 +4210,18 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         );
       });
       expect(backMisses).toEqual([]);
-      // Only the breadcrumb's own link is small: a 16px line can't hold a
-      // 44px box without covering the title row's controls.
-      const isBack = (entry: { label?: string | null }) =>
-        entry.label?.startsWith("Back to Site parent") ?? false;
-      // The composer's model pill grows to its 44px box for a moment after
-      // it appears, so the probe retries like the other phone probes here.
+      // Nothing else on the page is small: on a tablet the breadcrumb's own
+      // link is the one small item.
       await waitFor(
         async () => {
           const undersized = await page.evaluate(findUndersizedTouchTargets);
-          const others = undersized.filter((entry) => !isBack(entry));
-          const backs = undersized.filter(isBack);
-          if (others.length > 0 || backs.length !== 1) {
-            throw new Error(`undersized touch targets: ${JSON.stringify(undersized)}`);
-          }
+          // The probe cuts labels to 60 characters.
+          const crumbLink = (entry: (typeof undersized)[number]) =>
+            Boolean(entry.label) &&
+            (`Back to ${shape.parent}`.startsWith(entry.label!) ||
+              shape.parent.startsWith(entry.label!));
+          expect(undersized.filter((entry) => !crumbLink(entry))).toEqual([]);
+          expect(undersized.filter(crumbLink)).toHaveLength(1);
           return true;
         },
         { timeoutMs: 5_000 },
@@ -4227,6 +4230,227 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
     expect(browserPageErrors.get(context)).toEqual([]);
     await context.close();
   }, 90_000);
+
+  test("on phones a child chat's way back is a 44px back icon and the workbench probe passes", async () => {
+    // The breadcrumb's 16px line can't hold a 44px touch target without
+    // covering the title row, so phones show a back icon at the row's start
+    // instead. Every other part that may leave the row goes to "…" first;
+    // when pinned controls (an agent, a subscription's account) leave the
+    // title too little room, "Back to <parent>" is the first item in "…".
+    // Either way the line stays hidden and the production workbench probe
+    // finds nothing small, with no exemption.
+    const context = await configuredContext(browser, {
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      extraHTTPHeaders: ownerHeaders,
+    });
+    // An account list that can't be read still offers the account picker,
+    // so a subscription chat's top right holds a real 44px control.
+    await context.route(/\/codex-accounts(\?.*)?$/, (route) =>
+      route.fulfill({ status: 503, json: { message: "unavailable" } }),
+    );
+    const page = await context.newPage();
+    await page.goto(webBaseUrl);
+    const workspaceId = await workspaceFromPage(page, null);
+    const agent = await page.evaluate(
+      async ({ apiUrl, ws }) => {
+        const response = await fetch(`${apiUrl}/v1/workspaces/${ws}/agents`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: "Release manager" }),
+        });
+        if (!response.ok) throw new Error(`agent create failed: ${response.status}`);
+        return (await response.json()) as { id?: string; agent?: { id: string } };
+      },
+      { apiUrl: apiBaseUrl, ws: workspaceId },
+    );
+    const agentId = agent.id ?? agent.agent!.id;
+    const header = page.locator("header", {
+      has: page.getByRole("button", { name: "More session actions" }),
+    });
+    const longParent = `Site parent ${"with a long name ".repeat(4)}`.trim();
+    type Shape = {
+      width: number;
+      parent: string;
+      title: string;
+      site?: boolean;
+      agent?: "plain" | "subscription";
+      /** Where the way back is: the row's icon, or the first item in "…". */
+      back: "icon" | "menu";
+    };
+    const shapes: Shape[] = [
+      ...[320, 375, 390].flatMap((width) =>
+        ["Site parent", longParent].map(
+          (parent): Shape => ({ width, parent, title: "Site child", site: true, back: "icon" }),
+        ),
+      ),
+      // A title shorter than the icon's floor: the Site link goes to "…".
+      // (A title this short is itself a tap target narrower than 44px, in
+      // any chat; the probe below allows that one item for these shapes.)
+      { width: 330, parent: "Site parent", title: "Hi", site: true, back: "icon" },
+      { width: 340, parent: "Site parent", title: "Fix", site: true, back: "icon" },
+      // An agent chat's agent stays in the row; at 320 that leaves no room.
+      { width: 320, parent: "Agent parent", title: "Agent child", agent: "plain", back: "menu" },
+      { width: 375, parent: "Agent parent", title: "Agent child", agent: "plain", back: "icon" },
+      // A 320px phone at 200% zoom: the pinned controls alone fill the row,
+      // the title runs under "…", and "…" (with the way back) stays tappable.
+      { width: 160, parent: "Site parent", title: "Site child", site: true, back: "menu" },
+      // There a subscription chat's panel button moves into "…" too, so the
+      // account control and "…" both fit. (Its title may shrink below 44px
+      // there, as on a 320px subscription agent chat; the probe allows that.)
+      {
+        width: 160,
+        parent: "Subscription parent",
+        title: "Subscription child",
+        agent: "subscription",
+        back: "menu",
+      },
+      // A subscription agent chat also keeps its account control.
+      {
+        width: 375,
+        parent: longParent,
+        title: "Subscription child",
+        agent: "subscription",
+        back: "menu",
+      },
+    ];
+    for (const shape of shapes) {
+      await page.setViewportSize({ width: shape.width, height: 844 });
+      const parent = await createSessionThroughApi(page, apiBaseUrl, workspaceId, shape.parent);
+      const child = await createTitledSession(dbClient.db, {
+        accountId: parent.accountId,
+        workspaceId,
+        parentSessionId: parent.id,
+        initialMessage: shape.title,
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+        createdBy: { kind: "subject", subjectId: "sessionpin-owner" },
+        ...(shape.agent ? { agent: { id: agentId, subjectId: "sessionpin-owner" } } : {}),
+      });
+      if (shape.site) {
+        // Only the header's Site link matters here, not a real Site's runtime.
+        const origin = {
+          _opengeniSiteOrigin: { siteId: crypto.randomUUID(), title: "Launch tracker" },
+        };
+        await shared.admin`
+          update sessions set metadata = metadata || ${shared.admin.json(origin)} where id = ${child.id}`;
+      }
+      if (shape.agent === "subscription") {
+        // The harness catalog lists no subscription models: move the chat to
+        // a ChatGPT subscription model in place.
+        await shared.admin`update sessions set model = 'codex/gpt-5.6-sol' where id = ${child.id}`;
+      }
+      await page.goto(`${webBaseUrl}/workspaces/${workspaceId}/sessions/${child.id}`);
+      if (shape.agent === "subscription") {
+        await header.locator("[data-session-header-account] button").waitFor();
+      }
+      if (shape.agent) {
+        await header.getByRole("link", { name: "Open Release manager" }).waitFor();
+      }
+      const titleButton = header.getByRole("button", { name: new RegExp(`^${shape.title}`) });
+      await titleButton.waitFor();
+      const label = `Back to ${shape.parent}`;
+      const icon = header.locator("[data-session-back]");
+      // The resolved parent, not the placeholder shown while ancestry loads.
+      // The row settles once the ancestry and every part have their size.
+      await waitFor(
+        async () => {
+          if (shape.back === "icon") {
+            expect(await icon.getAttribute("aria-label")).toBe(label);
+            expect(await icon.isVisible()).toBe(true);
+          } else {
+            expect(await icon.count()).toBe(0);
+          }
+          return true;
+        },
+        { timeoutMs: 5_000 },
+      );
+      expect(
+        await header.getByRole("navigation", { name: "Session ancestry" }).isVisible(),
+        `${shape.width}px ${shape.title}`,
+      ).toBe(false);
+      // The composer's model pill grows to its 44px box for a moment after
+      // it appears, so the probe retries like the other phone probes here.
+      await waitFor(
+        async () => {
+          const undersized = (await page.evaluate(findUndersizedTouchTargets)).filter(
+            (entry) =>
+              !(
+                entry.label === shape.title &&
+                (shape.title.length < 4 || (shape.agent === "subscription" && shape.width < 320))
+              ),
+          );
+          if (undersized.length > 0) {
+            throw new Error(`undersized touch targets: ${JSON.stringify(undersized)}`);
+          }
+          return true;
+        },
+        { timeoutMs: 5_000 },
+      );
+      // At 160px the title row runs under the right-hand controls.
+      for (const control of shape.width < 320
+        ? []
+        : [
+            icon,
+            header.locator("[data-session-visibility]"),
+            header.getByRole("link", { name: /^Created through Launch tracker/ }),
+            header.getByRole("link", { name: "Open Release manager" }),
+          ]) {
+        if (await control.isVisible()) await expectWholeTapBox(control);
+      }
+      if (shape.back === "icon") {
+        expect(await icon.getAttribute("title")).toBe(shape.parent);
+        // The icon sits before the title, on the title's own line, and the
+        // title keeps a readable width.
+        const [backBox, titleBox] = await Promise.all([
+          icon.boundingBox(),
+          titleButton.boundingBox(),
+        ]);
+        expect(backBox!.x + backBox!.width).toBeLessThanOrEqual(titleBox!.x);
+        expect(
+          Math.abs(backBox!.y + backBox!.height / 2 - (titleBox!.y + titleBox!.height / 2)),
+        ).toBeLessThan(2);
+        expect(titleBox!.width).toBeGreaterThanOrEqual(shape.title.length < 4 ? 10 : 36);
+        if (shape.parent === "Site parent" && shape.width === 320) {
+          await icon.tap();
+          await page.waitForURL(`**/sessions/${parent.id}`);
+        }
+      } else {
+        // "…" is the way back here, so all of it stays on screen.
+        const more = header.getByRole("button", { name: "More session actions" });
+        const moreBox = await more.boundingBox();
+        expect(moreBox!.x).toBeGreaterThanOrEqual(0);
+        expect(moreBox!.x + moreBox!.width, `${shape.width}px ${shape.title}`).toBeLessThanOrEqual(
+          shape.width,
+        );
+        await more.tap();
+        const item = page.getByRole("menuitem", { name: label, exact: true });
+        await item.waitFor();
+        // The first item in the menu.
+        const first = page.getByRole("menu").getByRole("menuitem").first();
+        expect(await first.getAttribute("aria-label")).toBe(label);
+        // Below 13rem the panel button's item is in "…"; wider, the item
+        // isn't mounted at all, so it can't catch the menu's type-ahead.
+        const workspaceItem = page.getByRole("menuitem", { name: /^Open workspace/ });
+        if (shape.agent === "subscription" && shape.width < 208) {
+          await workspaceItem.waitFor();
+        } else {
+          expect(
+            await page.locator('[role="menuitem"]', { hasText: "Open workspace" }).count(),
+          ).toBe(0);
+        }
+        await item.tap();
+        await page.waitForURL(`**/sessions/${parent.id}`);
+      }
+    }
+    expect(browserPageErrors.get(context)).toEqual([]);
+    await context.close();
+  }, 180_000);
 
   test("keeps token-carried listing alive when removal wins, with personal state cleaned", async () => {
     const context = await configuredContext(browser, {

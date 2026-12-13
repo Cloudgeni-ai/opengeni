@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import type { RetainedArtifactMetadata, Session, SessionAvatar } from "@opengeni/sdk";
+import { sessionListEntry } from "@opengeni/sdk";
 import {
   sessionAvatarFallbackHue,
   sessionAvatarTileHex,
@@ -333,6 +334,38 @@ test("an ordinary chat header shows the chat's own avatar and no agent", async (
   await flush();
   expect(tile(view.container)).toMatchObject({ kind: "letters", text: "WR" });
   expect(view.container.querySelector("[data-testid='session-header-agent']")).toBeNull();
+  await view.unmount();
+});
+
+test("a restored search title and a summary without resources or a model both name their workspace", async () => {
+  const title = {
+    id: SESSION_ID,
+    workspaceId: WORKSPACE_ID,
+    displayTitle: "Garden project",
+    updatedAt: "2026-11-08T10:00:00.000Z",
+  };
+  const view = await renderComponent(
+    createElement(SessionRow, {
+      session: title,
+      workspaceName: "Design",
+      models: [],
+      onPress: () => {},
+    }),
+  );
+  expect(view.container.querySelector("button")?.getAttribute("aria-label")).toBe(
+    "Garden project, Design",
+  );
+  await view.rerender(
+    createElement(SessionRow, {
+      session: sessionListEntry(session({ title: "Garden plans", model: "", archived: true })),
+      workspaceName: "Design",
+      models: [],
+      onPress: () => {},
+    }),
+  );
+  expect(view.container.querySelector("button")?.getAttribute("aria-label")).toBe(
+    "Garden plans, Archived, Design",
+  );
   await view.unmount();
 });
 
