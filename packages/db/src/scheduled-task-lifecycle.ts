@@ -103,6 +103,35 @@ export async function enqueueScheduledTaskScheduleReconciliation(
   if (rows.length !== 1) throw new Error("Scheduled task not found for schedule reconciliation");
 }
 
+/** The task's pending reconciliation entry id, or null when none is queued. */
+export async function pendingScheduledTaskScheduleReconciliationId(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+): Promise<string | null> {
+  const [row] = await withWorkspaceRls(db, workspaceId, (scopedDb) =>
+    rawRows<{ id: string }>(
+      scopedDb,
+      sql`select id::text from scheduled_task_schedule_outbox
+        where workspace_id = ${workspaceId} and task_id = ${taskId}`,
+    ),
+  );
+  return row?.id ?? null;
+}
+
+/** Drop every reconciliation entry of a task whose creation was undone. */
+export async function discardScheduledTaskScheduleReconciliation(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+): Promise<void> {
+  await withWorkspaceRls(db, workspaceId, (scopedDb) =>
+    scopedDb.execute(
+      sql`delete from scheduled_task_schedule_outbox where workspace_id = ${workspaceId} and task_id = ${taskId}`,
+    ),
+  );
+}
+
 export async function acknowledgeScheduledTaskScheduleReconciliation(
   db: Database,
   workspaceId: string,

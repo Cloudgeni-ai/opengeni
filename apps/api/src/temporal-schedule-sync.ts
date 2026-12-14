@@ -1,5 +1,9 @@
 import type { ScheduledTask } from "@opengeni/contracts";
-import { ScheduledTaskScheduleUnavailableError, ScheduledTaskSyncError } from "@opengeni/core";
+import {
+  ScheduledTaskScheduleRefusedError,
+  ScheduledTaskScheduleUnavailableError,
+  ScheduledTaskSyncError,
+} from "@opengeni/core";
 import {
   acknowledgeScheduledTaskScheduleReconciliation,
   getScheduledTaskForTemporalSync,
@@ -15,13 +19,25 @@ const WRITE_TIMEOUT_MS = 5_000;
 
 // gRPC statuses that say Temporal did not (or could not) handle the request
 // right now, rather than that it refused it: unreachable frontend, request
-// deadline, server overload, and aborted transactions.
+// deadline and aborted transactions. Their outcome is unknown or transient,
+// so the saved write stands and is reconciled.
 const UNAVAILABLE_GRPC_STATUS_CODES = new Set([
   4, // DEADLINE_EXCEEDED
-  8, // RESOURCE_EXHAUSTED
   10, // ABORTED
   14, // UNAVAILABLE
 ]);
+
+// RESOURCE_EXHAUSTED: Temporal answered and applied nothing (a rate,
+// capacity or schedule-count limit). A limit can refuse every retry, so this
+// is a definite rejection the caller is told about, never a silent retry.
+const REFUSED_GRPC_STATUS_CODE = 8;
+
+function temporalGrpcStatus(error: unknown): number | null {
+  for (const record of nestedErrorRecords(error)) {
+    if (isGrpcServiceError(record)) return record.code;
+  }
+  return null;
+}
 
 /**
  * True when a Temporal call failed because the service was unreachable or did
@@ -30,10 +46,23 @@ const UNAVAILABLE_GRPC_STATUS_CODES = new Set([
  * the gRPC status is read from the cause chain.
  */
 export function isTemporalUnavailableError(error: unknown): boolean {
-  for (const record of nestedErrorRecords(error)) {
-    if (isGrpcServiceError(record)) return UNAVAILABLE_GRPC_STATUS_CODES.has(record.code);
-  }
-  return false;
+  const code = temporalGrpcStatus(error);
+  return code !== null && UNAVAILABLE_GRPC_STATUS_CODES.has(code);
+}
+
+/** True when Temporal refused the call for a limit (RESOURCE_EXHAUSTED). */
+export function isTemporalRefusedError(error: unknown): boolean {
+  return temporalGrpcStatus(error) === REFUSED_GRPC_STATUS_CODE;
+}
+
+/**
+ * The schedule-write failure callers act on: unavailable (keep the saved
+ * write and reconcile), refused (undo and tell the caller), or the error as is.
+ */
+export function temporalScheduleWriteFailure(error: unknown): unknown {
+  if (isTemporalUnavailableError(error)) return new ScheduledTaskScheduleUnavailableError(error);
+  if (isTemporalRefusedError(error)) return new ScheduledTaskScheduleRefusedError(error);
+  return error;
 }
 
 type TemporalScheduleSyncDependencies = {
@@ -57,6 +86,7 @@ type TemporalScheduleSyncDependencies = {
  * survives a crash, an uncertain commit or a lost Temporal acknowledgement.
  * An unreachable Temporal is reported as ScheduledTaskScheduleUnavailableError
  * so callers can keep their saved write and queue reconciliation instead.
+ * A limit refusal is reported as ScheduledTaskScheduleRefusedError.
  */
 export function createTemporalScheduleSynchronizer(deps: TemporalScheduleSyncDependencies) {
   const write = async <T>(
@@ -103,9 +133,7 @@ export function createTemporalScheduleSynchronizer(deps: TemporalScheduleSyncDep
             }).catch(() => undefined);
           });
         } catch (error) {
-          const failure = isTemporalUnavailableError(error)
-            ? new ScheduledTaskScheduleUnavailableError(error)
-            : error;
+          const failure = temporalScheduleWriteFailure(error);
           if (!onFailure) return { error: failure };
           rejected = await onFailure(tx, failure);
           // A compensated create has a deletion receipt instead. Restoring

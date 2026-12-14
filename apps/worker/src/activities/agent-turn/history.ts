@@ -156,23 +156,9 @@ export function pendingToolCallFromSdkEvent(event: unknown): {
     return null;
   }
   const raw = item.rawItem as Record<string, unknown>;
-  // Provider-executed search/image calls carry their outcome in this item,
-  // not a later function result, whether they succeeded or failed.
-  // Registering them as pending leaves an impossible receipt behind even
-  // after the turn completes. Hosted MCP approval requests are different:
-  // they still require a response.
-  const providerData = raw.providerData as Record<string, unknown> | undefined;
-  if (
-    raw.type === "hosted_tool_call" &&
-    raw.name !== "mcp_approval_request" &&
-    providerData?.type !== "mcp_approval_request" &&
-    (raw.status === "completed" ||
-      raw.status === "failed" ||
-      raw.name === "image_generation_call" ||
-      raw.name === "web_search_call" ||
-      providerData?.type === "web_search_call")
-  )
-    return null;
+  // Registering a provider-settled call as pending leaves an impossible
+  // receipt behind even after the turn completes.
+  if (isProviderSettledHostedCall(raw)) return null;
   const callId = toolCallIdFromSdkItem(raw) ?? raw.id;
   const callType = raw.type;
   if (typeof callId !== "string" || callId.length === 0 || typeof callType !== "string") {
@@ -185,6 +171,29 @@ export function pendingToolCallFromSdkEvent(event: unknown): {
     callName: typeof raw.name === "string" ? raw.name : null,
     callItem,
   };
+}
+
+/**
+ * Whether a raw response item is a call the provider ran and settled within
+ * the response (web search, image generation, any completed or failed hosted
+ * call). It carries its outcome itself, whether it succeeded or failed: no
+ * result of ours follows it. Hosted MCP approval requests are different: they
+ * still require a response.
+ */
+export function isProviderSettledHostedCall(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const call = raw as Record<string, unknown>;
+  const providerData = call.providerData as Record<string, unknown> | null | undefined;
+  return (
+    call.type === "hosted_tool_call" &&
+    call.name !== "mcp_approval_request" &&
+    providerData?.type !== "mcp_approval_request" &&
+    (call.status === "completed" ||
+      call.status === "failed" ||
+      call.name === "image_generation_call" ||
+      call.name === "web_search_call" ||
+      providerData?.type === "web_search_call")
+  );
 }
 
 /** Tools whose intentional visual result must survive inline-media sanitization. */
