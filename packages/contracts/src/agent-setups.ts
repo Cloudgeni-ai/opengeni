@@ -46,10 +46,12 @@ export const AGENT_SETUP_PLAN_MAX_LENGTH = 1_000;
 /**
  * Plain text the person sees exactly as the agent will read it: `\n` line
  * breaks and tabs, and no other control, format (zero-width, bidi, tag),
- * private-use, unassigned or lone surrogate characters, or line separators.
- * Checked in code, not as a schema `pattern`.
+ * private-use, unassigned or lone surrogate characters, line separators, or
+ * variation selectors other than text and emoji style (U+FE0E, U+FE0F),
+ * which could carry hidden bytes. Checked in code, not as a schema `pattern`.
  */
-export const AGENT_SETUP_PLAN_TEXT = /^(?:[\n\t]|[^\p{C}\p{Zl}\p{Zp}])*$/u;
+export const AGENT_SETUP_PLAN_TEXT =
+  /^(?:[\n\t]|(?![\uFE00-\uFE0D\u{E0100}-\u{E01EF}])[^\p{C}\p{Zl}\p{Zp}])*$/u;
 const agentSetupPlanText = () =>
   z
     .string()

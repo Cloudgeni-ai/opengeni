@@ -201,6 +201,8 @@ describe("agent setup records", () => {
       "\u{e0041}\u{e006c}",
       "\ud800",
       "\ue000",
+      "\ufe00",
+      "\u{e0100}\u{e01ef}",
     ];
     for (const control of hidden) {
       expect(
@@ -211,7 +213,9 @@ describe("agent setup records", () => {
       ).toBe(false);
       expect(read(`a${control}b`)).toBeNull();
     }
-    expect(read("Café, naïve — 日本語 ✅")).toBe("Café, naïve — 日本語 ✅");
+    expect(read("Café, naïve — 日本語 ✅ ❤\ufe0f ✔\ufe0e")).toBe(
+      "Café, naïve — 日本語 ✅ ❤\ufe0f ✔\ufe0e",
+    );
     // Turn on names the plan the person saw.
     expect(ActivateAgentSetupRequest.parse({ expectedRevision: 3, plan: " A plan. " }).plan).toBe(
       "A plan.",
