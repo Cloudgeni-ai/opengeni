@@ -143,10 +143,12 @@ import {
 import { MACHINES_SESSION_POLL_MS } from "../../machines";
 import {
   ApprovalSurface,
+  approvalCardTitle,
   ToolActionReviewDetails,
   MessageTimeline,
   ToolReviewHistoryProvider,
   SessionChrome,
+  type SessionChromeNeedsYou,
   KnowledgeActivityProvider,
   LearningRefusalActionsProvider,
   OpenGeniLinkProvider,
@@ -3229,6 +3231,61 @@ function SessionChatPane(props: {
     },
     [approvalPending, approvalSettled, props],
   );
+  // What the chat waits on the person for, in the composer's status row: the
+  // first waiting approval's card title (or the open question), which opens
+  // that card. The sidebar and inbox say the same from `waitingOn.reason`.
+  const timelineNodeRef = useRef<HTMLElement | null>(null);
+  const timelineRef = useCallback(
+    (node: HTMLElement | null) => {
+      timelineNodeRef.current = node;
+      timelineBoxRef(node);
+    },
+    [timelineBoxRef],
+  );
+  const waitingApprovals = approvalsDecidable(props.session.status)
+    ? props.approvals.filter((approval) => !approvalSettled[approvalDecisionKey(approval)])
+    : [];
+  const firstWaitingApproval = waitingApprovals[0];
+  const firstQuestion =
+    props.session.status === "requires_action"
+      ? props.humanInput.requests[0]?.questions[0]
+      : undefined;
+  const needsYouTitle = firstWaitingApproval
+    ? approvalCardTitle(t, firstWaitingApproval)
+    : firstQuestion
+      ? (firstQuestion.label ?? firstQuestion.prompt)
+      : null;
+  const needsYouKind: SessionChromeNeedsYou["kind"] | null = firstWaitingApproval
+    ? "approval"
+    : firstQuestion
+      ? "question"
+      : null;
+  const needsYouCount = firstWaitingApproval
+    ? waitingApprovals.length
+    : props.humanInput.requests.length;
+  const needsYou = useMemo(
+    () =>
+      needsYouKind && needsYouTitle !== null
+        ? {
+            kind: needsYouKind,
+            title: needsYouTitle,
+            count: needsYouCount,
+            onOpen: () => {
+              const card = timelineNodeRef.current?.querySelector<HTMLElement>(
+                needsYouKind === "approval"
+                  ? "[data-og-approval-surface]"
+                  : "[data-human-input-timeline-surface]",
+              );
+              if (!card) return;
+              card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+              card.querySelector<HTMLElement>("h3, [role=heading], button")?.focus({
+                preventScroll: true,
+              });
+            },
+          }
+        : null,
+    [needsYouKind, needsYouTitle, needsYouCount],
+  );
   // Workspace-scoped: the provider (mounted on the workspace route) supplies
   // the workspaceId, so the hook needs no positional argument.
   const attachments = useFileAttachments({
@@ -5008,7 +5065,7 @@ function SessionChatPane(props: {
           {
             <>
               <div
-                ref={timelineBoxRef}
+                ref={timelineRef}
                 data-testid="session-timeline"
                 className="min-h-0 min-w-0 flex-1"
               >
@@ -5394,6 +5451,7 @@ function SessionChatPane(props: {
               ) : null}
               <SessionChrome
                 sessionStatus={props.session.status}
+                needsYou={needsYou}
                 // Same rule as the header's Waiting badge, plus the merged admission control.
                 wait={admissionControl.state === "active" ? sessionInputWait(props.session) : null}
                 onOpenSession={props.onOpenSession}

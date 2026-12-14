@@ -72,6 +72,22 @@ export const defaultApprovalSurfaceMessages = (t: OpenGeniText): ApprovalSurface
   showDetails: t("approvalSurface.viewFullDetails"),
   hideDetails: t("approvalSurface.backToReview"),
 });
+
+/** The title an approval's card shows before its review loads. */
+export function approvalCardTitle(
+  t: OpenGeniText,
+  approval: PendingApproval,
+  messages: Pick<
+    ApprovalSurfaceMessages,
+    "formatToolName" | "approve"
+  > = defaultApprovalSurfaceMessages(t),
+): string {
+  const review = pendingApprovalReview(approval, {
+    formatToolName: messages.formatToolName,
+    approveLabel: messages.approve,
+  });
+  return toolActionTitle(t, review.toolName) ?? review.title;
+}
 export type ApprovalSurfaceProps = {
   approvals: PendingApproval[];
   /**
@@ -497,13 +513,10 @@ export function ApprovalSurface({
   }
   const titleOf = (approval: PendingApproval) => {
     const read = outcomes[approval.id];
-    const review =
-      read?.outcome.kind === "review" && dequal(read.approval, approval)
-        ? read.outcome.review
-        : pendingApprovalReview(approval, {
-            formatToolName: messages.formatToolName,
-            approveLabel: messages.approve,
-          });
+    if (read?.outcome.kind !== "review" || !dequal(read.approval, approval)) {
+      return approvalCardTitle(t, approval, messages);
+    }
+    const review = read.outcome.review;
     return toolActionTitle(t, review.toolName) ?? review.title;
   };
   const decideAll = async (decision: "approve" | "reject") => {

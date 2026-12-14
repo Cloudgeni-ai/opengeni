@@ -21,7 +21,7 @@ export type {
   SecretReferenceLabel,
 } from "./components/secret-ref-chip";
 export { SecretsUiProvider } from "./secrets-ui";
-export { ApprovalSurface } from "./components/approval-surface";
+export { ApprovalSurface, approvalCardTitle } from "./components/approval-surface";
 export { McpElicitationRequest } from "./components/mcp-elicitation-request";
 export { ToolActionReviewCard, ToolActionReviewDetails } from "./components/tool-action-review";
 export type { ToolReviewDetailsLoader } from "./components/tool-action-review";
@@ -128,6 +128,7 @@ export {
 } from "./components/session-chrome";
 export type {
   SessionChromeAgentsSignal,
+  SessionChromeNeedsYou,
   SessionChromeProps,
   SessionChromeSignalId,
   SessionChromeSignalTone,

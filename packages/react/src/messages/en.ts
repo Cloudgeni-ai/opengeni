@@ -5226,6 +5226,10 @@ export const englishMessages = {
   "sessionChrome.moveQueuedPromptIndexUp": "Move queued prompt {index} up",
   "sessionChrome.moveUp": "Move up",
   "sessionChrome.needsAttention": "Needs attention",
+  "sessionChrome.needsYouAnswer": "Needs your answer",
+  "sessionChrome.needsYouApproval": "Needs your approval",
+  "sessionChrome.needsYouApprovals": "{count} approvals need you",
+  "sessionChrome.needsYouLabel": "{label}: {title}",
   "sessionChrome.noAgentDetails": "No agent details.",
   "sessionChrome.noConnectedPlanIncludesThisGoalModel":
     "No connected account's plan includes this goal's model. Choose another model or account, then resume.",

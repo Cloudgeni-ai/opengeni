@@ -238,6 +238,7 @@ export {
 } from "./components/session-chrome";
 export type {
   SessionChromeAgentsSignal,
+  SessionChromeNeedsYou,
   SessionChromeProps,
   SessionChromeSignalId,
   SessionChromeSignalTone,
