@@ -28,6 +28,13 @@
 --    listing delay after it); 2011's states are cleared at one, so
 --    failures sent to the App's former receiver are not repeated. NULL
 --    (an App with no pass yet) reads all three days GitHub keeps.
+--    When the release before's last pass recorded a receiver change
+--    (settled_before within 150 seconds of last_success_at, where an
+--    ordinary pass sets it at least five minutes before), the scan
+--    boundary is set a listing delay after it too, as this release's own
+--    receiver reset does: its first scan then doesn't release deliveries
+--    seen only through later redeliveries, whose first attempt went to the
+--    former receiver, also when the change is older than GitHub keeps.
 --    A receiver change a replica of an earlier release records later (it
 --    sets settled_before to the moment it saw the App's webhooks go
 --    elsewhere) moves it on too, when this release next claims a pass;
@@ -58,6 +65,10 @@ ALTER TABLE github_webhook_reconciliations NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE github_webhook_delivery_states NO FORCE ROW LEVEL SECURITY;
 UPDATE github_webhook_reconciliations reconciliation
 SET redelivery_settled_before = reconciliation.settled_before,
+  redelivery_scanned_through_at = CASE
+    WHEN reconciliation.settled_before > reconciliation.last_success_at - interval '150 seconds'
+    THEN reconciliation.settled_before + interval '5 minutes'
+  END,
   redelivery_scan_from = least(
   reconciliation.settled_before,
   reconciliation.scanned_through_at - interval '5 minutes',

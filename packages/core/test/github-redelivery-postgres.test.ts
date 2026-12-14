@@ -749,6 +749,16 @@ describe("GitHub webhook reconciler", () => {
     await shared!.admin`insert into github_webhook_reconciliations
         (app_id, next_run_at, settled_before, last_success_at)
       values (${quiet.port.appId}, now(), ${changedAt}, ${changedAt})`;
+    // An App whose receiver changed longer ago than GitHub keeps, and whose
+    // passes failed since: a delivery first sent to the former receiver,
+    // redelivered here by hand within what GitHub keeps, failing.
+    const stale = fakeGitHub();
+    const staleChange = new Date(now - 84 * 60 * MINUTE);
+    stale.add("former", 85 * 60 * MINUTE, 502);
+    stale.add("former", 5 * MINUTE, 502, true);
+    await shared!.admin`insert into github_webhook_reconciliations
+        (app_id, next_run_at, settled_before, last_success_at)
+      values (${stale.port.appId}, now(), ${staleChange}, ${staleChange})`;
 
     // Replay 2019 on this database as it was before it.
     const drizzle = new URL("../../db/drizzle/", import.meta.url).pathname;
@@ -818,6 +828,11 @@ describe("GitHub webhook reconciler", () => {
       quiet.advance(5 * MINUTE);
     }
     expect(quiet.redeliverCalls).toEqual([]);
+    for (let round = 0; round < 2; round += 1) {
+      expect(await pass(stale)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 0 });
+      stale.advance(5 * MINUTE);
+    }
+    expect(stale.redeliverCalls).toEqual([]);
   });
 
   test("a receiver change a replica of the release before records is this release's cutoff too", async () => {
