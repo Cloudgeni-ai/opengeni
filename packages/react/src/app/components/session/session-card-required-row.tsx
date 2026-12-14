@@ -49,6 +49,9 @@ export function SessionCardRequiredRow(props: {
   // Raised each time this page hears a card was verified, so the row looks
   // again for its own checkout's return even when its status did not change.
   const [heard, setHeard] = useState(0);
+  // This chat's own checkout returned verified: that is the card being there,
+  // whatever the status read below answers, or even if it fails.
+  const [verifiedHere, setVerifiedHere] = useState(() => pendingCardContinue(sessionId) !== null);
   useEffect(() => {
     if (!client || !accountId) return;
     // Only the newest read counts: one started before the card was confirmed
@@ -68,6 +71,7 @@ export function SessionCardRequiredRow(props: {
     };
     const verified = () => {
       setHeard((count) => count + 1);
+      if (pendingCardContinue(sessionId)) setVerifiedHere(true);
       load();
     };
     load();
@@ -76,7 +80,7 @@ export function SessionCardRequiredRow(props: {
       active = false;
       window.removeEventListener(CARD_VERIFIED_EVENT, verified);
     };
-  }, [client, accountId]);
+  }, [client, accountId, sessionId]);
 
   // The one message this row sends, kept whole (here and across a reload)
   // until the server takes it: a retry after an unclear failure repeats the
@@ -125,8 +129,8 @@ export function SessionCardRequiredRow(props: {
     }
   }, [client, sendContext, sessionId, workspaceId]);
 
-  const done = status !== null && (status.verified || !status.required);
-  const verified = status?.verified === true;
+  const verified = verifiedHere || status?.verified === true;
+  const done = verified || (status !== null && !status.required);
   useEffect(() => {
     // Only a verified card continues the chat, and only after the checkout
     // this chat started returned verified.

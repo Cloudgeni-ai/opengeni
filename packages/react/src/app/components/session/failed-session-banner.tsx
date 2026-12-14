@@ -29,6 +29,7 @@ import { useShowPurchasePrompts } from "../../lib/purchase-presentation";
 import { useOptionalAppContext } from "../../app-context";
 import {
   CARD_VERIFIED_EVENT,
+  pendingCardContinue,
   SANDBOX_CARD_REQUIRED_CODE,
   takeCardContinue,
   type CardVerificationClient,
@@ -156,13 +157,20 @@ export function FailedSessionBanner({
   const cardAccountId = cardRequired
     ? (workspaces.find((workspace) => workspace.id === workspaceId)?.accountId ?? null)
     : null;
-  useContinueAfterCard(showPurchasePrompts && cardRequired, sessionId, actions?.onRetry);
+  const cardVerifiedHere = useContinueAfterCard(
+    showPurchasePrompts && cardRequired,
+    sessionId,
+    actions?.onRetry,
+  );
   // Once the card is there (added from here, from Billing, or no longer
   // needed) the turn is still failed: Retry takes the place of Add a card.
-  const cardSettled = useCardSettled(
+  const cardStatus = useCardSettled(
     showPurchasePrompts && cardRequired ? appContext?.client : null,
     cardAccountId,
   );
+  // This chat's own verified checkout is the card being there, even when the
+  // status read fails.
+  const cardSettled = cardVerifiedHere ? "verified" : cardStatus;
   // Offer the switch until the composer selects a model that can run. An
   // own-key or API stop has one fix, never another model.
   const switchTo =
@@ -362,24 +370,27 @@ export function FailedSessionBanner({
 /**
  * Retries the refused turn once, after the card checkout this chat started
  * returned verified. A card verified from Billing or another chat retries
- * nothing here.
+ * nothing here. Returns whether this chat's own checkout returned verified.
  */
 function useContinueAfterCard(
   cardRequired: boolean,
   sessionId: string | undefined,
   onRetry: (() => Promise<boolean>) | undefined,
-): void {
+): boolean {
   const retry = useRef(onRetry);
   retry.current = onRetry;
+  const [verifiedHere, setVerifiedHere] = useState(false);
   useEffect(() => {
     if (!cardRequired || !sessionId) return;
     const continueIfVerified = () => {
+      if (pendingCardContinue(sessionId)) setVerifiedHere(true);
       if (retry.current && takeCardContinue(sessionId)) void retry.current();
     };
     continueIfVerified();
     window.addEventListener(CARD_VERIFIED_EVENT, continueIfVerified);
     return () => window.removeEventListener(CARD_VERIFIED_EVENT, continueIfVerified);
   }, [cardRequired, sessionId]);
+  return verifiedHere;
 }
 
 /**

@@ -138,6 +138,43 @@ test("a status that already read verified still continues when the return is con
   await act(async () => root.unmount());
 });
 
+test("a status read that fails after the verified return still continues the chat", async () => {
+  const { host, root } = await render();
+  expect(host.textContent).toContain("Add a card to continue");
+  const attempt = await chatCheckout(sessionId, true);
+  // The read the verified return starts fails; this chat's own return is enough.
+  getBillingCardVerification.mockImplementation(async () => {
+    throw new Error("offline");
+  });
+  try {
+    await act(async () => window.dispatchEvent(new Event(CARD_VERIFIED_EVENT)));
+    expect(host.textContent).toContain("Card added");
+    expect(host.textContent).not.toContain("Add a card to continue");
+    expect(sendMessage.mock.calls).toEqual([
+      [workspaceId, sessionId, { text: CARD_ADDED_MESSAGE, model: "m", clientEventId: attempt }],
+    ]);
+  } finally {
+    getBillingCardVerification.mockImplementation(async () => status);
+  }
+  await act(async () => root.unmount());
+});
+
+test("a failed status read with another chat's verified return leaves this chat as it is", async () => {
+  const { host, root } = await render();
+  await chatCheckout("44444444-4444-4444-8444-444444444444", true);
+  getBillingCardVerification.mockImplementation(async () => {
+    throw new Error("offline");
+  });
+  try {
+    await act(async () => window.dispatchEvent(new Event(CARD_VERIFIED_EVENT)));
+    expect(host.textContent).toContain("Add a card to continue");
+    expect(sendMessage).not.toHaveBeenCalled();
+  } finally {
+    getBillingCardVerification.mockImplementation(async () => status);
+  }
+  await act(async () => root.unmount());
+});
+
 test("a cancelled checkout never continues the chat, even once the card is verified elsewhere", async () => {
   await chatCheckout(sessionId, false);
   // The owner then verifies the card from Billing, in the same tab.
@@ -423,11 +460,12 @@ test("a status read that failed for another reason still offers Add a card", asy
 });
 
 test("someone who cannot write in the chat never sends, and another member asks the owner", async () => {
-  await chatCheckout(sessionId, true);
   status = { ...status, canVerify: false };
   const member = await render(false);
   expect(member.host.textContent).toContain("Ask the organization owner to add a card.");
   await act(async () => member.root.unmount());
+  // The owner added the card from this chat; someone who only reads it sends nothing.
+  await chatCheckout(sessionId, true);
   status = { ...status, verified: true };
   const reader = await render(false);
   expect(reader.host.textContent).toContain("Card added");

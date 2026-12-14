@@ -575,7 +575,9 @@ the tab, apart from the checkout marker, until the server takes it: however
 long that takes and whatever other card checkout starts meanwhile, after a
 failed send or a reload the chat offers Continue with that same request
 instead of losing it or sending a second one. A verified checkout nobody
-acted on lapses half an hour after it was verified. A host that shows no purchase prompts only says the sandbox is
+acted on lapses half an hour after it was verified. The chat's own verified
+return is enough for it to continue: a card status read that fails
+afterwards changes nothing. A host that shows no purchase prompts only says the sandbox is
 unavailable.
 
 An agent acting as the owner (an app action the owner approves in a chat, or
