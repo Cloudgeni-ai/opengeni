@@ -551,7 +551,27 @@ for an older SetupIntent never replaces a newer card.
 `GET /v1/billing/card-verification` says whether an organization needs one
 and whether the caller (its owner) can add it. The console shows one Add a
 card action where a box was refused and continues the refused chat once the
-card is added; other members are asked to have the owner add it.
+card is added; other members are asked to have the owner add it. Billing
+shows the same action (Verify your card) while the organization still needs
+one, because a card saved under Payment details, in Stripe's portal, is not a
+verified card.
+
+When an agent's own tool is refused for the card (opening a browser or a
+computer, for example), the chat shows Add a card at that step right away.
+The tool result keeps the code `sandbox_card_required` and tells the agent to
+point to that prompt, not to start card setup itself or send the person to
+payment settings. Back from Stripe the card is confirmed without another
+step, and the chat the person added it from continues by itself (it sends
+"I added a card. Please continue." once; a chat waiting on the person's own
+answer offers Continue instead). A host that shows no purchase prompts only
+says the sandbox is unavailable.
+
+An agent acting as the owner (an app action the owner approves in a chat, or
+a connected agent with billing access) may start the setup too: it gets the
+Stripe page to hand to the person, who enters the card there. The person's
+live owner role is checked exactly as for the browser. A caller that names no
+return page is returned to `/billing` with the query the console confirms the
+card from.
 
 One Free grant per card and per person: the first organization whose verified
 card reaches Free issuance claims the card's fingerprint and the owner who

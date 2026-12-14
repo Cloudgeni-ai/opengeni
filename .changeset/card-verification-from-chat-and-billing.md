@@ -1,0 +1,10 @@
+---
+"@opengeni/api-router": patch
+"@opengeni/contracts": patch
+"@opengeni/react": patch
+"@opengeni/runtime": patch
+---
+
+When an agent is refused for a missing card (opening a browser or a computer on the Free plan), the chat now shows Add a card at that step right away. Back from adding the card it is verified without another step, and the chat it was added from continues by itself. The agent is told to point to that prompt instead of starting card setup itself or sending the person to payment settings.
+
+Verifying a card for the Free plan now works from a chat and from Billing. An agent acting as the organization's owner can start card verification and hand over the Stripe page; before, its call was refused with "Only the organization owner can add its card" even for the owner. Billing shows Verify your card while the organization still needs one, since a card saved under Payment details does not count.

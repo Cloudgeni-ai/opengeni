@@ -5,6 +5,34 @@ import * as primitives from "./primitives";
 export const SANDBOX_CARD_REQUIRED_CODE = "sandbox_card_required";
 
 /**
+ * What the agent reads when one of its tools is refused for a missing card.
+ * The chat shows the person an Add a card prompt at that step, the card is
+ * verified when they return from adding it, and the chat then continues by
+ * itself, so the agent only points to the prompt: it neither starts card setup
+ * nor sends the person to billing settings, where a saved card does not count.
+ */
+export const SANDBOX_CARD_REQUIRED_AGENT_MESSAGE =
+  "Sandboxes and browsers on the Free plan need a card that the organization's owner has verified, and none is verified yet. " +
+  "Nothing is charged for it. This chat now shows the person an Add a card prompt at this step. " +
+  "Tell them in one short, plain sentence to add a card there, then stop. " +
+  "Do not start card setup yourself, do not send them to billing or payment settings (a card saved there does not count), and do not retry: " +
+  "once the card is added it is verified automatically and this chat continues by itself. " +
+  "Only if they say they see no prompt, tell them the organization's owner can verify a card on the Billing page.";
+
+/**
+ * The query Stripe Checkout returns to the app with after a card verification:
+ * the outcome (`success` or `cancelled`), the organization and, on success,
+ * the checkout session the page then confirms. The app reads it on whichever
+ * page Checkout returns to; the API writes it when a caller names no return
+ * page.
+ */
+export const CARD_VERIFICATION_RETURN_QUERY = {
+  outcome: "cardVerification",
+  account: "cardAccount",
+  session: "cardSession",
+} as const;
+
+/**
  * An organization's card verification (docs/signup-abuse-protection.md, "Card
  * verification"). `required`: the gate is on and this unpaid organization
  * needs a verified card before it starts a sandbox or gets Free credit.

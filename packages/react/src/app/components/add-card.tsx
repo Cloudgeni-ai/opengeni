@@ -5,8 +5,10 @@ import { useAppContext } from "../app-context";
 import {
   CARD_REQUIRED_EVENT,
   CARD_RETURN_QUERY,
+  forgetCardVerificationReturn,
   noteCardVerified,
   readCardVerificationReturn,
+  rememberedCardVerificationReturn,
   type CardRequiredDetail,
 } from "../lib/card-verification";
 import { usePage } from "../lib/navigation";
@@ -55,13 +57,23 @@ export function CardRequiredGate() {
 function useCardVerificationReturn(): void {
   const page = usePage();
   const client = useAppContext().client;
-  const [query] = useState(() => page.readQuery());
+  // Read on the first render; when a route already rewrote the address (a
+  // return to /billing is redirected), the return remembered at launch.
+  const [query] = useState(() => {
+    const current = page.readQuery();
+    return current.has(CARD_RETURN_QUERY.outcome)
+      ? current
+      : (rememberedCardVerificationReturn() ?? current);
+  });
   useEffect(() => {
     if (!query.has(CARD_RETURN_QUERY.outcome)) return;
+    forgetCardVerificationReturn();
     const returned = readCardVerificationReturn(query);
     const current = page.readQuery();
-    for (const key of Object.values(CARD_RETURN_QUERY)) current.delete(key);
-    page.replaceQuery(current, { keepHistoryState: true });
+    if (current.has(CARD_RETURN_QUERY.outcome)) {
+      for (const key of Object.values(CARD_RETURN_QUERY)) current.delete(key);
+      page.replaceQuery(current, { keepHistoryState: true });
+    }
     if (returned?.outcome !== "success") return;
     client
       .confirmBillingCardVerification({

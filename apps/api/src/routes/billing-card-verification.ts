@@ -3,6 +3,7 @@ import { HTTPException } from "hono/http-exception";
 import type Stripe from "stripe";
 import {
   BillingCardVerificationStatus,
+  CARD_VERIFICATION_RETURN_QUERY,
   ConfirmBillingCardVerificationRequest,
   CreateBillingCardVerificationSessionRequest,
   CreateBillingCardVerificationSessionResponse,
@@ -15,6 +16,7 @@ import {
   recordCardVerification,
   resolveSandboxComputeStanding,
 } from "@opengeni/db";
+import { agentActingAsPerson } from "../http/acting-person";
 import { parseRequestBody } from "../http/request-body";
 import { managedCookieHuman } from "./codex";
 import {
@@ -73,14 +75,41 @@ async function ownsOrganization(
   );
 }
 
+/**
+ * The organization's owner: in their browser, or an agent acting as them (an
+ * app action this server runs for the person carries no cookie). Either way
+ * the person's live owner role is checked, and the card itself is entered by
+ * a person on Stripe's page.
+ */
 async function requireOwner(c: Context, deps: ApiRouteDeps, accountId: string): Promise<string> {
-  const human = await managedCookieHuman(c, deps);
-  if (!human || !(await ownsOrganization(deps, human.subjectId, accountId))) {
+  const person =
+    agentActingAsPerson(c, accountId, "billing:manage") ?? (await managedCookieHuman(c, deps));
+  if (
+    !person?.subjectId.startsWith("user:") ||
+    !(await ownsOrganization(deps, person.subjectId, accountId))
+  ) {
     throw new HTTPException(403, {
       message: "Only the organization owner can add its card.",
     });
   }
-  return human.subjectId;
+  return person.subjectId;
+}
+
+/**
+ * Where Checkout returns when the caller names no page (an agent, an API
+ * client): Billing, with the query the app confirms the card from, so the
+ * person sees it recorded without waiting for the webhook.
+ */
+function billingReturnPath(accountId: string, outcome: "success" | "cancelled"): string {
+  const query = new URLSearchParams({
+    [CARD_VERIFICATION_RETURN_QUERY.outcome]: outcome,
+    [CARD_VERIFICATION_RETURN_QUERY.account]: accountId,
+  });
+  // Stripe's placeholder is appended raw: encoding it would stop Stripe from
+  // filling in the session id.
+  return outcome === "success"
+    ? `/billing?${query}&${CARD_VERIFICATION_RETURN_QUERY.session}={CHECKOUT_SESSION_ID}`
+    : `/billing?${query}`;
 }
 
 /**
@@ -225,7 +254,7 @@ export function registerBillingCardVerificationRoutes(app: Hono, deps: ApiRouteD
       deps.settings.publicBaseUrl,
       deps.settings.webBaseUrl,
       request.successUrl,
-      "/billing",
+      billingReturnPath(accountId, "success"),
       "successUrl",
       origins,
     );
@@ -233,7 +262,7 @@ export function registerBillingCardVerificationRoutes(app: Hono, deps: ApiRouteD
       deps.settings.publicBaseUrl,
       deps.settings.webBaseUrl,
       request.cancelUrl,
-      "/billing",
+      billingReturnPath(accountId, "cancelled"),
       "cancelUrl",
       origins,
     );

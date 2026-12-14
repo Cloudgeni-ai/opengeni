@@ -12,6 +12,8 @@ export function AddCardButton(props: {
   client: CardVerificationClient | null | undefined;
   accountId: string | null | undefined;
   variant?: "default" | "outline";
+  /** Called right before the page leaves for the card page. */
+  onStart?: (() => void) | undefined;
 }) {
   const client = props.client;
   const [busy, setBusy] = useState(false);
@@ -46,6 +48,7 @@ export function AddCardButton(props: {
       disabled={busy || !known}
       onClick={() => {
         setBusy(true);
+        props.onStart?.();
         startCardVerification(client, accountId).catch((error: unknown) => {
           setBusy(false);
           toast.error("Couldn't add a card", { description: userErrorText(error) });

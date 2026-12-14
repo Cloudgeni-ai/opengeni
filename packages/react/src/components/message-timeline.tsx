@@ -229,6 +229,7 @@ import {
 } from "../timeline/allowance-exhausted-row";
 import { SessionUsageLimitRow } from "../timeline/session-usage-limit-row";
 import { LearningRefusalRow } from "../timeline/learning-refusal-row";
+import { CardRequiredRow } from "../timeline/card-required-row";
 import type { AllowanceLabels } from "../usage/allowance-copy";
 import { SeenActivityIdsProvider } from "../timeline/seen-activity-ids";
 import { TimelineAnnotationCards } from "./timeline-annotations";
@@ -5691,6 +5692,7 @@ function NoticeRow({ item }: { item: NoticeItem }) {
   if (item.allowance) return <AllowanceExhaustedRow refusal={item.allowance} />;
   if (item.sessionUsageLimit) return <SessionUsageLimitRow stop={item.sessionUsageLimit} />;
   if (item.learningRefusal) return <LearningRefusalRow refusal={item.learningRefusal} />;
+  if (item.cardRequired) return <CardRequiredRow item={item} />;
   if (item.retriedAttempt) {
     // The turn's final outcome carries the failure that still matters; this
     // retried attempt stays one quiet step, its recorded text a click away.

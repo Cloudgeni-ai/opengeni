@@ -6,6 +6,8 @@ import {
   cuaDesktopToolVariants,
   AttemptToolResult,
   ComputerNativeReceipt,
+  SANDBOX_CARD_REQUIRED_AGENT_MESSAGE,
+  SANDBOX_CARD_REQUIRED_CODE,
   type UserSetupBlocker,
   userSetupBlocker,
   type SetupCardReader,
@@ -5309,6 +5311,8 @@ async function withUserSetupCard(
   installUrl: string,
 ): Promise<unknown> {
   if (!(error instanceof OpenGeniApiError)) return error;
+  const cardRequired = sandboxCardRequiredRefusal(error);
+  if (cardRequired) return cardRequired;
   const blocker = userSetupBlocker(error.code);
   if (!blocker) return error;
   let posted: Awaited<ReturnType<UserSetupCardPoster>> = null;
@@ -5336,6 +5340,32 @@ async function withUserSetupCard(
     // repeats the refusal. The reference ID stays for support.
     { code: blocker.code, retryable: false, correlationId: error.correlationId },
   );
+}
+
+/**
+ * A tool was refused because the organization has no verified card (the API
+ * answers 403 with `details.code` `sandbox_card_required`). The chat shows the
+ * person an Add a card prompt at the refused step and continues by itself once
+ * the card is verified, so the result keeps that code for the chat to read and
+ * tells the model to point to the prompt instead of working around it. Null
+ * for every other error.
+ */
+export function sandboxCardRequiredRefusal(error: unknown): OpenGeniApiError | null {
+  if (!(error instanceof OpenGeniApiError)) return null;
+  if (
+    error.code !== SANDBOX_CARD_REQUIRED_CODE &&
+    error.details?.code !== SANDBOX_CARD_REQUIRED_CODE
+  ) {
+    return null;
+  }
+  return new OpenGeniApiError(403, SANDBOX_CARD_REQUIRED_AGENT_MESSAGE, {
+    code: SANDBOX_CARD_REQUIRED_CODE,
+    // Not retryable: nothing starts until the card is added, and the chat
+    // continues by itself then. The reference ID stays for support.
+    retryable: false,
+    correlationId: error.correlationId,
+    displayMessage: SANDBOX_CARD_REQUIRED_AGENT_MESSAGE,
+  });
 }
 
 function agentAttachedProfile(
@@ -7130,13 +7160,14 @@ function refusedNativeCallResult(error: unknown): AttemptToolResultValue | null 
   if (!(error instanceof OpenGeniApiError) || error.outcomeUnknown || error.status >= 500) {
     return null;
   }
+  const refusal = sandboxCardRequiredRefusal(error) ?? error;
   return (
-    interactionToolErrorOutput(error) ??
+    interactionToolErrorOutput(refusal) ??
     interactionErrorResult(
-      error.code ?? `http_${error.status}`,
-      boundedErrorMessage(error.message),
-      error.retryable,
-      error.correlationId,
+      refusal.code ?? `http_${refusal.status}`,
+      boundedErrorMessage(refusal.message),
+      refusal.retryable,
+      refusal.correlationId,
     )
   );
 }
