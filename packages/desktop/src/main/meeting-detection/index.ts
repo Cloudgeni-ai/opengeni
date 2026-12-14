@@ -450,11 +450,6 @@ export class MeetingPrompter {
      * Without it the question stays until answered.
      */
     private readonly unanswered: UnansweredStop | null = null,
-    /**
-     * A call came back on the microphone while asking whether the meeting is
-     * over, so the question was taken back: the person is in a call again.
-     */
-    private readonly rejoined: (() => void) | null = null,
   ) {}
 
   setEnabled(enabled: boolean, now: number): void {
@@ -557,7 +552,6 @@ export class MeetingPrompter {
       [...this.calls.values()].some((call) => call.active && now - call.since >= PROMPT_AFTER_MS)
     ) {
       this.close();
-      this.rejoined?.();
     }
     if (
       shown?.kind === "stop" &&
@@ -645,6 +639,13 @@ export class MeetingPrompter {
   /** The call apps holding the microphone now. */
   activeCalls(): string[] {
     return [...this.calls.values()].filter((call) => call.active).map((call) => call.app.id);
+  }
+
+  /** Whether a call has held the microphone for a few seconds (not a blip). */
+  inCall(now: number): boolean {
+    return [...this.calls.values()].some(
+      (call) => call.active && now - call.since >= PROMPT_AFTER_MS,
+    );
   }
 
   private stillDeclined(id: string, now: number): boolean {
@@ -1114,8 +1115,6 @@ export class MeetingDetection {
           this.deliver(promptRequest({ kind: "stop", app }), { quiet: true });
         },
       },
-      // Back in a call: a reminder that gave way to the question isn't offered again.
-      () => this.reminders?.callResumed(),
     );
     const calendar = options.calendar;
     this.reminders = calendar
@@ -1128,6 +1127,7 @@ export class MeetingDetection {
           recordingSince: () => (this.targetRecords() ? this.recordingSince : null),
           // A meeting whose call the person turned down isn't offered while it goes on.
           callState: (appId) => this.prompter.callState(appId, this.now()),
+          inCall: () => this.prompter.inCall(this.now()),
           // A call that just started, or one that ended, is asked about first.
           // The calendar's question gives way: the reminder offers to switch.
           busy: () => {

@@ -874,14 +874,14 @@ describe("the reminder waits for the person", () => {
     run.microphone([zoom], START + 2 * MINUTE);
     run.microphone([zoom], START + 2 * MINUTE + PROMPT_AFTER_MS);
     expect(run.stop.closed).toBe(true);
-    expect(run.log).toContain(
-      "Meeting reminders: back in a call; the reminder that gave way is over.",
-    );
     // Offering to join, and switch the recording, would open the meeting twice.
     for (let time = START + 3 * MINUTE; time <= START + 15 * MINUTE; time += MINUTE) {
       await run.at(time);
     }
     expect(joinCards(run)).toHaveLength(1);
+    expect(run.log).toContain(
+      "Meeting reminders: back in a call; the reminder that gave way is over.",
+    );
     expect(run.opened).toEqual([]);
     run.subject.shutdown();
   });
@@ -903,6 +903,61 @@ describe("the reminder waits for the person", () => {
     await run.at(stoppedAt + 2 * REMINDER_TICK_MS);
     expect(joinCards(run)).toHaveLength(2);
     expect(promptText(joinCards(run)[1]!.prompt).action).toBe("Join and start recording");
+    run.subject.shutdown();
+  });
+
+  test("Keep recording, then the meeting joined by hand before the reminder is back: it stays gone", async () => {
+    const run = await backToBack();
+    run.stop.done("dismissed");
+    run.microphone([zoom], START + 2 * MINUTE);
+    run.microphone([zoom], START + 2 * MINUTE + PROMPT_AFTER_MS);
+    for (
+      let time = START + 2 * MINUTE + REMINDER_TICK_MS;
+      time <= START + 15 * MINUTE;
+      time += MINUTE
+    ) {
+      await run.at(time);
+    }
+    expect(joinCards(run)).toHaveLength(1);
+    expect(run.log).toContain(
+      "Meeting reminders: back in a call; the reminder that gave way is over.",
+    );
+    expect(run.opened).toEqual([]);
+    run.subject.shutdown();
+  });
+
+  test("a new link while the card waits: Join opens the new one", async () => {
+    const run = reminders();
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    run.setBody({
+      calendar: "connected",
+      meetings: [wire({ joinUrl: "https://meet.google.com/new-link-abc" })],
+    });
+    for (let time = START; time <= START + 7 * MINUTE; time += MINUTE) await run.at(time);
+    // The same card: nothing it says changed.
+    expect(card.closed).toBe(false);
+    expect(joinCards(run)).toHaveLength(1);
+    card.done("chosen");
+    expect(run.opened).toEqual(["https://meet.google.com/new-link-abc"]);
+    run.subject.shutdown();
+  });
+
+  test("renamed while the card waits: the card says the new name", async () => {
+    const run = reminders();
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    run.setBody({ calendar: "connected", meetings: [wire({ title: "Design review" })] });
+    for (let time = START; time <= START + 3 * MINUTE; time += MINUTE) await run.at(time);
+    expect(card.closed).toBe(true);
+    expect(joinCards(run)).toHaveLength(2);
+    const renamed = joinCards(run)[1]!;
+    expect(renamed.closed).toBe(false);
+    expect(promptText(renamed.prompt).question).toBe("Design review");
+    // Its time is still until 15 minutes in.
+    const { shownAt, timeoutMs } = (renamed.prompt as Extract<MeetingPrompt, { kind: "join" }>)
+      .reminder;
+    expect(shownAt + timeoutMs).toBe(START + JOIN_LATE_MS);
     run.subject.shutdown();
   });
 });

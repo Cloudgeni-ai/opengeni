@@ -134,6 +134,16 @@ function key(accountId: string, meeting: CalendarMeeting): string {
   return `${accountId}|${meeting.provider}|${meeting.id}|${meeting.startsAt}`;
 }
 
+/** Whether the card for `shown` still says, and lasts, what `listed` would. */
+function sameShown(listed: CalendarMeeting, shown: CalendarMeeting): boolean {
+  return (
+    listed.title === shown.title &&
+    listed.private === shown.private &&
+    listed.service === shown.service &&
+    listed.endsAt === shown.endsAt
+  );
+}
+
 /** Until when `meeting` is offered: {@link JOIN_LATE_MS} after its start, or its end if sooner. */
 export function joinableUntil(meeting: CalendarMeeting): number {
   return Math.min(meeting.startsAt + JOIN_LATE_MS, meeting.endsAt);
@@ -179,6 +189,12 @@ export interface CalendarReminderOptions {
    * recording is offered only once that call has ended.
    */
   callState?(appId: string): "on" | "away" | "ended";
+  /**
+   * Whether a call holds the microphone now (for a few seconds, not a blip).
+   * A reminder that gave way to the question about the call before isn't
+   * offered again once the person is back in a call.
+   */
+  inCall?(): boolean;
   /** Another question is on the card that a reminder must not replace (a call just started). */
   busy(): boolean;
   /** Put a reminder on the card; `done` runs once when the person acts or it times out. */
@@ -313,11 +329,29 @@ export class CalendarReminders {
         this.close();
         return;
       }
-      // Cancelled or moved: its card goes.
-      if (!meetings.some((listed) => key(accountId, listed) === this.shown?.key)) this.close();
-      return;
+      const listed = meetings.find((meeting) => key(accountId, meeting) === this.shown?.key);
+      // Cancelled: its card goes.
+      if (!listed) {
+        this.close();
+        return;
+      }
+      const shown = this.shown.reminder.meeting;
+      if (listed.joinUrl !== shown.joinUrl) {
+        // A new link: Join opens that one.
+        this.shown.reminder = { ...this.shown.reminder, meeting: listed };
+      }
+      // Renamed or moved: offered again as it is now, or not, if no longer due.
+      if (!sameShown(listed, shown)) this.close({ offered: false });
+      else return;
     }
     if (this.options.busy()) return;
+    // Back in a call since a reminder gave way to the question about the one
+    // before (maybe this meeting's, joined by hand): it isn't offered again.
+    if (this.aside.size > 0 && this.options.inCall?.()) {
+      for (const asideKey of this.aside) this.remember(asideKey);
+      this.aside.clear();
+      this.options.log("Meeting reminders: back in a call; the reminder that gave way is over.");
+    }
     const since = this.options.recordingSince();
     const waiting = new Set<string>();
     for (const meeting of meetings) {
@@ -359,6 +393,8 @@ export class CalendarReminders {
     const handle = this.options.present(reminder, (outcome) => {
       if (!open) return;
       open = false;
+      // The meeting as last read: its link may have changed since it showed.
+      const latest = this.shown?.key === shownKey ? this.shown.reminder : reminder;
       if (this.shown?.key === shownKey) this.shown = null;
       if (outcome === "set-aside") {
         // Not answered: it comes back once the card is free, while it can be used.
@@ -380,7 +416,7 @@ export class CalendarReminders {
           this.options.log("Meeting reminders: the account changed; not joining.");
           return;
         }
-        this.options.join(reminder);
+        this.options.join(latest);
       }
     });
     this.shown = {
@@ -401,18 +437,6 @@ export class CalendarReminders {
   /** The reminder on the card, if any. */
   showing(): JoinReminder | null {
     return this.shown?.reminder ?? null;
-  }
-
-  /**
-   * A call came back on the microphone while a question about the call
-   * before was up: the person is in a call (maybe this meeting's, joined by
-   * hand), so a reminder that gave way to that question isn't offered again.
-   */
-  callResumed(): void {
-    if (this.aside.size === 0) return;
-    for (const asideKey of this.aside) this.remember(asideKey);
-    this.aside.clear();
-    this.options.log("Meeting reminders: back in a call; the reminder that gave way is over.");
   }
 
   /**
