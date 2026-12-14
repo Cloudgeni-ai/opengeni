@@ -3,6 +3,7 @@ import {
   addTurnAttachedRepository,
   replaceAgentGitCredentials,
   runAgentRepositoryClone,
+  turnAttachedRepositoryStatus,
   type GitCredentialTokenWriterSession,
   type SandboxLifecycleHookContext,
   type ToolResultFollowUp,
@@ -113,11 +114,27 @@ export type SameTurnRepositoryAttachDeps = {
  * attach result then says so; when this can't be done it keeps the API's
  * "from the next turn" text, which stays true (the API attached it).
  *
+ * The turn changes only once credentials covering the repository exist: mint,
+ * then add it to the turn, install those credentials, clone and renew. A mint
+ * that fails or returns nothing changes nothing, so a later attach of the
+ * same repository can still do all of it. A clone that fails after that says
+ * so; the next turn clones it.
+ *
  * Only the tool result changes: the instructions and tools stay as they are.
+ *
+ * The SDK runs approved calls in parallel, so two attaches approved together
+ * take turns: each reads live membership, mints, installs and clones after
+ * the other finished, and the later mint (covering both) is the one kept.
  */
 export function createSameTurnRepositoryAttach(
   deps: SameTurnRepositoryAttachDeps,
 ): ToolResultFollowUp {
+  let tail: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = tail.then(work, work);
+    tail = run.catch(() => undefined);
+    return run;
+  };
   return async ({ toolName, output }) => {
     if (!ATTACH_TOOL_NAMES.has(toolName)) return output;
     const result = resultText(output);
@@ -126,66 +143,81 @@ export function createSameTurnRepositoryAttach(
     if (!result || !outcome || !agent) return output;
     const withMessage = (message: string) =>
       result.replace(JSON.stringify({ ...JSON.parse(result.text), message }));
-    try {
-      const key = repositoryMembershipKey(`https://github.com/${outcome.repository}.git`);
-      const live = await deps.liveResources();
-      const resource = live?.find(
-        (candidate): candidate is RepositoryResource =>
-          candidate.kind === "repository" &&
-          key !== null &&
-          repositoryMembershipKey(candidate.uri) === key,
+    const attached =
+      outcome.status === "attached"
+        ? `Attached ${outcome.repository} (branch ${outcome.ref})`
+        : `${outcome.repository} is already attached to this chat (branch ${outcome.ref})`;
+    const notCloned = () =>
+      withMessage(
+        `${attached}, but it could not be cloned at ${outcome.mountPath} in this turn (the folder is in the way or the repository is unreachable). The next turn tries again.`,
       );
-      if (!resource) return output;
-      const sandbox = deps.sandbox();
-      // A Connected Machine keeps its own Git setup; the platform never clones there.
-      if (sandbox?.established.backendId === "selfhosted") return output;
-      const added = addTurnAttachedRepository(agent, resource);
-      if (added === "unsupported") return output;
-      if (added === "present") return output;
-      const credentials = await deps.mintGitCredentials(resource);
-      if (credentials) replaceAgentGitCredentials(agent, credentials);
-      const attached =
-        outcome.status === "attached"
-          ? `Attached ${outcome.repository} (branch ${outcome.ref})`
-          : `${outcome.repository} is already attached to this chat (branch ${outcome.ref})`;
-      if (!sandbox) {
-        return withMessage(
-          `${attached}. The sandbox clones it at ${outcome.mountPath} when this turn first uses it; git push works in this turn.`,
+    return await inTurn(async () => {
+      let added = false;
+      try {
+        const key = repositoryMembershipKey(`https://github.com/${outcome.repository}.git`);
+        const live = await deps.liveResources();
+        const resource = live?.find(
+          (candidate): candidate is RepositoryResource =>
+            candidate.kind === "repository" &&
+            key !== null &&
+            repositoryMembershipKey(candidate.uri) === key,
         );
-      }
-      const session = deps.setupSession(sandbox);
-      const fence = deps.commandFence();
-      const { skippedMountPaths } = await deps.runWorkspaceMutationForSandbox(
-        sandbox,
-        "sameTurnRepositoryAttach",
-        async () =>
-          await runAgentRepositoryClone(agent, session as never, {
-            environment: deps.sandboxEnvironment,
-            onRuntimeEvent: deps.publish,
-            ...(fence ? { commandRunner: fence.runSandboxCommand.bind(fence) } : {}),
-          }),
-        undefined,
-        fence ? { commandFence: fence } : {},
-      );
-      await deps.attachGitCredentialRenewal(
-        session as GitCredentialTokenWriterSession,
-        credentials,
-        sandbox,
-      );
-      if (skippedMountPaths.length > 0) {
-        return withMessage(
-          `${attached}, but it could not be cloned at ${outcome.mountPath} in this turn (the folder is in the way or the repository is unreachable). The next turn tries again.`,
+        if (!resource) return output;
+        const sandbox = deps.sandbox();
+        // A Connected Machine keeps its own Git setup; the platform never clones there.
+        if (sandbox?.established.backendId === "selfhosted") return output;
+        if (turnAttachedRepositoryStatus(agent, resource) !== "absent") return output;
+        const credentials = await deps.mintGitCredentials(resource);
+        if (!credentials) return output;
+        if (addTurnAttachedRepository(agent, resource) !== "added") return output;
+        added = true;
+        replaceAgentGitCredentials(agent, credentials);
+        if (!sandbox) {
+          return withMessage(
+            `${attached}. The sandbox clones it at ${outcome.mountPath} when this turn first uses it; Git can use it in this turn.`,
+          );
+        }
+        const session = deps.setupSession(sandbox);
+        const fence = deps.commandFence();
+        const { skippedMountPaths } = await deps.runWorkspaceMutationForSandbox(
+          sandbox,
+          "sameTurnRepositoryAttach",
+          async () =>
+            await runAgentRepositoryClone(agent, session as never, {
+              environment: deps.sandboxEnvironment,
+              onRuntimeEvent: deps.publish,
+              ...(fence ? { commandRunner: fence.runSandboxCommand.bind(fence) } : {}),
+            }),
+          undefined,
+          fence ? { commandFence: fence } : {},
         );
+        // The clone's outcome stands whether or not renewal could be set up.
+        await deps
+          .attachGitCredentialRenewal(
+            session as GitCredentialTokenWriterSession,
+            credentials,
+            sandbox,
+          )
+          .catch((error: unknown) =>
+            deps.warn("Git credential renewal for a repository attached mid-turn failed", {
+              sessionId: deps.sessionId,
+              errorClass: error instanceof Error ? error.name : typeof error,
+            }),
+          );
+        if (skippedMountPaths.length > 0) {
+          return notCloned();
+        }
+        return withMessage(
+          `${attached} and cloned at ${outcome.mountPath}; Git can use it in this turn.`,
+        );
+      } catch (error) {
+        deps.warn("A repository attached mid-turn could not be cloned in the same turn", {
+          sessionId: deps.sessionId,
+          errorClass: error instanceof Error ? error.name : typeof error,
+        });
+        // Before the turn changed, the API's next-turn text is still exact.
+        return added ? notCloned() : output;
       }
-      return withMessage(
-        `${attached} and cloned at ${outcome.mountPath}; git push works in this turn.`,
-      );
-    } catch (error) {
-      deps.warn("A repository attached mid-turn could not be cloned in the same turn", {
-        sessionId: deps.sessionId,
-        errorClass: error instanceof Error ? error.name : typeof error,
-      });
-      return output;
-    }
+    });
   };
 }

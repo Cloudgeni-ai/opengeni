@@ -19,6 +19,9 @@ import {
   listWorkspaceGitHubRepositoryBranchNames,
 } from "./github-access";
 
+/** At most this many names of the workspace's owners are looked up per message. */
+const MESSAGE_NAMED_REPOSITORY_LOOKUP_LIMIT = 20;
+
 /**
  * The branch a `/tree/<rest>` link names. A branch may hold `/`, so `rest`
  * can be a branch followed by a folder: the longest prefix that is one of the
@@ -28,12 +31,20 @@ async function treeLinkRef(
   deps: ApiRouteDeps,
   repository: GitHubRepository,
   tree: string | null,
+  signal: AbortSignal | undefined,
 ): Promise<string | null> {
   if (!tree) return null;
   if (!tree.includes("/")) return tree;
-  const branches = await listWorkspaceGitHubRepositoryBranchNames(deps, repository).catch(
-    () => null,
-  );
+  if (signal?.aborted) return null;
+  const lookup = listWorkspaceGitHubRepositoryBranchNames(deps, repository).catch(() => null);
+  const branches = signal
+    ? await Promise.race([
+        lookup,
+        new Promise<null>((resolve) =>
+          signal.addEventListener("abort", () => resolve(null), { once: true }),
+        ),
+      ])
+    : await lookup;
   if (!branches) return null;
   const segments = tree.split("/");
   for (let length = segments.length; length > 0; length -= 1) {
@@ -65,7 +76,7 @@ export function createMessageNamedRepositoryResolver(
     listCatalog: listWorkspaceGitHubRepositories,
   },
 ): MessageNamedRepositoryResolver {
-  return async ({ grant, workspaceId, references, attached }) => {
+  return async ({ grant, workspaceId, references, attached, signal }) => {
     if (!hasPermission(grant.permissions, "github:use")) return [];
     const deps = routeDeps();
     // An installation's repositories all belong to its account, so a name
@@ -76,19 +87,27 @@ export function createMessageNamedRepositoryResolver(
         installation.accountLogin ? [installation.accountLogin.toLowerCase()] : [],
       ),
     );
-    const candidates = references.filter((reference) => owners.has(reference.owner.toLowerCase()));
+    const candidates = references
+      .filter((reference) => owners.has(reference.owner.toLowerCase()))
+      .slice(0, MESSAGE_NAMED_REPOSITORY_LOOKUP_LIMIT);
     if (candidates.length === 0) return [];
     const catalog = await services.listCatalog(deps, workspaceId);
     if (catalog.length === 0) return [];
-    return await selectMessageNamedRepositories(deps, catalog, candidates, attached);
+    return await selectMessageNamedRepositories(deps, catalog, candidates, attached, signal);
   };
 }
 
+/**
+ * The repositories to attach, in message order. The `/tree/` branch lookups
+ * run at once, so a message naming several branches waits for the slowest
+ * one, not their sum; `signal` (the send's timeout) stops waiting for them.
+ */
 export async function selectMessageNamedRepositories(
   deps: ApiRouteDeps,
   catalog: readonly GitHubRepository[],
   references: readonly GitHubRepositoryReference[],
   attached: readonly ResourceRef[],
+  signal?: AbortSignal,
 ): Promise<RepositoryResourceRef[]> {
   const byName = new Map<string, GitHubRepository>();
   for (const repository of [...catalog].sort(
@@ -100,7 +119,11 @@ export async function selectMessageNamedRepositories(
   const mountKeys = new Set(
     attached.map((resource) => resourceMountPathCollisionKey(resourceMountPath(resource))),
   );
-  const resources: RepositoryResourceRef[] = [];
+  const selected: Array<{
+    resource: RepositoryResourceRef;
+    repository: GitHubRepository;
+    tree: string | null;
+  }> = [];
   for (const reference of references) {
     const repository = byName.get(reference.key);
     if (!repository || repository.archived === true) continue;
@@ -110,12 +133,23 @@ export async function selectMessageNamedRepositories(
     } catch {
       continue;
     }
-    if (resourcesIncludeRepository([...attached, ...resources], resource.uri)) continue;
+    if (
+      resourcesIncludeRepository(
+        [...attached, ...selected.map((entry) => entry.resource)],
+        resource.uri,
+      )
+    ) {
+      continue;
+    }
     const mountKey = resourceMountPathCollisionKey(resourceMountPath(resource));
     if (mountKeys.has(mountKey)) continue;
-    const ref = await treeLinkRef(deps, repository, reference.tree);
     mountKeys.add(mountKey);
-    resources.push(ref ? { ...resource, ref } : resource);
+    selected.push({ resource, repository, tree: reference.tree });
   }
-  return resources;
+  return await Promise.all(
+    selected.map(async ({ resource, repository, tree }) => {
+      const ref = await treeLinkRef(deps, repository, tree, signal);
+      return ref ? { ...resource, ref } : resource;
+    }),
+  );
 }

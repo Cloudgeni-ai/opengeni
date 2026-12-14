@@ -530,9 +530,11 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
     existing rows).
   - A turn the harness stopped because its tool calls kept failing (see
     "Failing tool-call loops" in `docs/run-lifecycle.md`) completes with the
-    harness's notice and pauses an active goal the same way (reason
-    `continuation_failed`, the notice as rationale), whether or not the turn
-    was a continuation, unless directed input is already waiting.
+    harness's notice. An active goal keeps going on its paced continuations;
+    the third such turn in a row (`TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS`) pauses
+    it the same way (reason `continuation_failed`, the notice as rationale),
+    whether or not the turns were continuations, unless directed input is
+    already waiting.
   - A failure with a `resetsAt` (a usage limit, a capacity reset) keeps the
     goal active; the materializer's next wake waits until that time (bounded
     to 8 days) instead of the idle backoff's 5-minute polling.

@@ -230,6 +230,32 @@ describe("repositories a message names", () => {
     expect(await repositoryUris(sessionId)).toHaveLength(2);
   });
 
+  test("naming a repository removed from the chat earlier does not attach it again", async () => {
+    if (!available) return;
+    const { grant, workspaceId, deps, newChat, repositoryUris } = await fixture();
+    const sessionId = await newChat();
+    const removed = [
+      {
+        id: crypto.randomUUID(),
+        resource: covered.get("codefreezefi/registration")!,
+        removedAt: new Date().toISOString(),
+        sandboxCleanupPending: false,
+      },
+    ];
+    await shared!.admin`
+      update sessions set removed_repositories = ${shared!.admin.json(removed)}
+      where id = ${sessionId}
+    `;
+    await acceptSessionUserMessage(deps, grant, workspaceId, sessionId, {
+      text: "I removed codefreezefi/registration, leave it alone; work in codefreezefi/codefreeze.fi",
+      resources: [],
+      clientEventId: crypto.randomUUID(),
+    });
+    expect(await repositoryUris(sessionId)).toEqual([
+      "https://github.com/codefreezefi/codefreeze.fi.git",
+    ]);
+  });
+
   test("only a person's own message attaches; a failing lookup still sends the message", async () => {
     if (!available) return;
     const agent = await fixture();
@@ -237,7 +263,9 @@ describe("repositories a message names", () => {
     const { messageNamedRepositoryResources } =
       await import("../src/domain/message-named-repositories");
     // An agent, a schedule or trigger (service), an API key, a grant of unknown
-    // provenance, and a host acting for someone through a service initiator.
+    // provenance, a host acting for someone through a service initiator, a
+    // worker-delegated token for the person, and an outside agent connected
+    // over the organization MCP server.
     const programs = [
       { ...agent.grant, principalKind: "agent_attempt" },
       { ...agent.grant, principalKind: "service" },
@@ -245,6 +273,11 @@ describe("repositories a message names", () => {
       { ...agent.grant, principalKind: "configured_key" },
       { ...agent.grant, principalKind: undefined },
       { ...agent.grant, serviceInitiator: { kind: "service", serviceId: "host" } },
+      { ...agent.grant, metadata: { ...agent.grant.metadata, delegated: true } },
+      {
+        ...agent.grant,
+        metadata: { ...agent.grant.metadata, outsideAgent: { appData: "viewer" } },
+      },
     ] as unknown as AccessGrant[];
     for (const grant of programs) {
       await expect(

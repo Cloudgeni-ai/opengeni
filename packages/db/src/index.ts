@@ -51462,6 +51462,67 @@ export async function getSessionTurnHistoryTail(
   });
 }
 
+/**
+ * How many of the session's newest finished turns other than `excludeTurnId`,
+ * in a row, sent an agent message whose `messageId` starts with
+ * `messageIdPrefix` and a colon. Reads at most `limit` turns, through the
+ * session_events (workspace, turn, type) index.
+ */
+export async function countLatestTurnsWithMessagePrefix(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    excludeTurnId: string;
+    messageIdPrefix: string;
+    limit: number;
+  },
+): Promise<number> {
+  const limit = Math.max(0, Math.floor(input.limit));
+  if (limit === 0) return 0;
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const turns = await scopedDb
+      .select({ id: schema.sessionTurns.id })
+      .from(schema.sessionTurns)
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, input.workspaceId),
+          eq(schema.sessionTurns.sessionId, input.sessionId),
+          ne(schema.sessionTurns.id, input.excludeTurnId),
+          sql`${schema.sessionTurns.finishedAt} is not null`,
+        ),
+      )
+      .orderBy(
+        desc(schema.sessionTurns.finishedAt),
+        desc(schema.sessionTurns.position),
+        desc(schema.sessionTurns.createdAt),
+      )
+      .limit(limit);
+    if (turns.length === 0) return 0;
+    const matched = await scopedDb
+      .selectDistinct({ turnId: schema.sessionEvents.turnId })
+      .from(schema.sessionEvents)
+      .where(
+        and(
+          eq(schema.sessionEvents.workspaceId, input.workspaceId),
+          inArray(
+            schema.sessionEvents.turnId,
+            turns.map((turn) => turn.id),
+          ),
+          eq(schema.sessionEvents.type, "agent.message.completed"),
+          sql`starts_with(${schema.sessionEvents.payload} ->> 'messageId', ${`${input.messageIdPrefix}:`})`,
+        ),
+      );
+    const ids = new Set(matched.map((row) => row.turnId));
+    let count = 0;
+    for (const turn of turns) {
+      if (!ids.has(turn.id)) break;
+      count += 1;
+    }
+    return count;
+  });
+}
+
 /** Persist socket refusal before HTTP dispatch, under the current attempt fence.
  * Every recovery path and worker replacement then inherits the same turn policy. */
 export async function markSessionTurnModelTransportHttpOnly(

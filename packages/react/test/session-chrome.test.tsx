@@ -3081,21 +3081,18 @@ describe("SessionChrome needs you", () => {
   });
 
   test("names several approvals and an open question in their own words", () => {
-    expect(
-      sessionChromeNeedsYouPresentation(englishText, {
-        kind: "approval",
-        title: "Send a message",
-        count: 3,
-      }),
-    ).toMatchObject({ title: "Send a message" });
+    // Worded as the session list's waiting reason, not as if all were the first.
     const several = sessionChromeNeedsYouPresentation(englishText, {
       kind: "approval",
       title: "Send a message",
       count: 3,
     });
-    expect(several.label).toBe(englishText("sessionChrome.needsYouApprovals", { count: 3 }));
-    expect(several.label).toContain("approvals need you");
-    expect(several.accessibleLabel).toBe(`${several.label}: Send a message`);
+    expect(several.label).toBe("Needs your approval");
+    expect(several.title).toBe(
+      englishText("sessionChrome.needsYouMore", { title: "Send a message", count: 2 }),
+    );
+    expect(several.title).toMatch(/^Send a message \(\+2\smore\)$/u);
+    expect(several.accessibleLabel).toBe(`Needs your approval: ${several.title}`);
     expect(
       sessionChromeNeedsYouPresentation(englishText, {
         kind: "question",

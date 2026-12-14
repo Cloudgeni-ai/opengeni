@@ -10,6 +10,7 @@ import {
 } from "@opengeni/observability";
 import {
   appendSessionHistoryItems,
+  countLatestTurnsWithMessagePrefix,
   getSessionTurnHistoryTail,
   sessionTurnFinalReplyFacts,
   sessionTurnHasFinalReplyNudge,
@@ -91,6 +92,7 @@ import {
   softSetupFailureNotice,
   type SoftSetupFailure,
   CONSECUTIVE_TOOL_FAILURE_LIMIT,
+  TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS,
   seedToolFailureLoopGuard,
   toolFailureStopMessage,
   withoutAppendedCommandCompletions,
@@ -268,6 +270,7 @@ import {
   inputWaitReplyRefusal,
   latestDurableTurnMessageText,
   isToolFailureStopHistoryItem,
+  TOOL_FAILURE_STOP_MESSAGE_ID,
   toolFailureStopHistoryItem,
   toolFailureStopReplyMessage,
 } from "./input-wait-reply";
@@ -3124,8 +3127,9 @@ export async function runTurnStreamAttempt(
     // boundary like a wait, but that reply is the turn's final answer: it
     // settles exactly like an answered turn, never as a wait.
     // So does a turn the harness stopped because its tool calls kept
-    // failing: its notice is the final answer, and an active goal pauses
-    // so a continuation does not start the same loop again.
+    // failing: its notice is the final answer. An active goal keeps going on
+    // its paced continuations, and pauses only when this is the
+    // TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS-th stopped turn in a row.
     const toolFailureStop =
       eventing.preparedTools?.inputWaitYield?.yielded === true
         ? eventing.preparedTools.inputWaitYield.toolFailureStop
@@ -3146,6 +3150,16 @@ export async function runTurnStreamAttempt(
         failures: toolFailureStop.failures,
       });
     }
+    const pauseGoalForToolFailures =
+      toolFailureStop !== null &&
+      (await countLatestTurnsWithMessagePrefix(db, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        excludeTurnId: activeTurnId,
+        messageIdPrefix: TOOL_FAILURE_STOP_MESSAGE_ID,
+        limit: TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS - 1,
+      }).catch(() => 0)) >=
+        TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS - 1;
     const inputWaitYielded =
       eventing.preparedTools?.inputWaitYield?.yielded === true && completionReply === null;
     const streamFinalOutput =
@@ -3311,7 +3325,7 @@ export async function runTurnStreamAttempt(
         turnStatus: "completed",
         sessionStatus: "idle",
         activeTurnId: null,
-        ...(toolFailureStop
+        ...(pauseGoalForToolFailures
           ? {
               allowanceGoalPause: {
                 reason: CONTINUATION_FAILED_GOAL_PAUSED_REASON,

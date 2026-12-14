@@ -157,4 +157,46 @@ describe("repositories a message names", () => {
     expect(named?.uri).toBe("https://github.com/codefreezefi/registration.git");
     expect(catalogReads).toEqual(["w"]);
   });
+
+  test("branch lookups run at once and stop being waited for when the send gives up", async () => {
+    const text =
+      "https://github.com/codefreezefi/registration/tree/feature/signup/src and " +
+      "https://github.com/codefreezefi/codefreeze.fi/tree/feature/signup/docs";
+    let inFlight = 0;
+    let mostAtOnce = 0;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const slow = {
+      githubAppApi: {
+        listRepositoryBranches: async (input: { installationId: number; repositoryId: number }) => {
+          inFlight += 1;
+          mostAtOnce = Math.max(mostAtOnce, inFlight);
+          await held;
+          inFlight -= 1;
+          return { ...input, defaultBranch: "main", branches: ["feature/signup"], nextPage: null };
+        },
+      },
+    } as unknown as ApiRouteDeps;
+
+    const together = select(text, [], slow);
+    await Bun.sleep(5);
+    expect(mostAtOnce).toBe(2);
+    release();
+    expect((await together).map((r) => r.ref)).toEqual(["feature/signup", "feature/signup"]);
+
+    // A lookup that never answers: the abort ends the wait with the default branch.
+    const never = {
+      githubAppApi: { listRepositoryBranches: () => new Promise(() => {}) },
+    } as unknown as ApiRouteDeps;
+    const abort = new AbortController();
+    const pending = selectMessageNamedRepositories(
+      never,
+      catalog,
+      githubRepositoryReferencesInText(text, 20),
+      [],
+      abort.signal,
+    );
+    abort.abort();
+    expect((await pending).map((r) => r.ref)).toEqual(["main", "saga"]);
+  });
 });

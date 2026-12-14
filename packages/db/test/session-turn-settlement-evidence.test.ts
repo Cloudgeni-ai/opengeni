@@ -280,7 +280,7 @@ describe("atomic turn settlement retained-output evidence", () => {
 
   test("a turn stopped for failing tool calls pauses the goal unless a prompt is already waiting", async () => {
     const notice =
-      "Opengeni stopped this turn because the model kept calling the sandbox file publish tool and all 10 calls failed.";
+      "Opengeni stopped this turn because the model kept calling the sandbox file publish tool and it failed 10 times in a row.";
     const settle = async (value: Awaited<ReturnType<typeof fixture>>) =>
       await applySessionTurnSettlement(client.db, value.grant.workspaceId!, {
         ...settlementInput(value, { type: "turn.completed", payload: { output: notice } }),

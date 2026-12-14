@@ -195,7 +195,7 @@ describe("open suffix resume helpers", () => {
         sandboxEnvironment: { HOME: "/workspace" },
         toolResultFollowUp: async ({ toolName, output }) => {
           seen.push(toolName);
-          return output === "from the next turn" ? "cloned; git push works in this turn" : output;
+          return output === "from the next turn" ? "cloned; Git can use it in this turn" : output;
         },
       },
     );
@@ -235,8 +235,8 @@ describe("open suffix resume helpers", () => {
     });
     expect(seen).toEqual(["opengeni__github_repository_attach"]);
     expect(outcome).toMatchObject({
-      eventOutput: "cloned; git push works in this turn",
-      resultItem: { output: { type: "text", text: "cloned; git push works in this turn" } },
+      eventOutput: "cloned; Git can use it in this turn",
+      resultItem: { output: { type: "text", text: "cloned; Git can use it in this turn" } },
     });
   });
 

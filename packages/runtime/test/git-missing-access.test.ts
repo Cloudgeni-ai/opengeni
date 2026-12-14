@@ -143,14 +143,35 @@ describe("Git without access to a github.com repository", () => {
     expect(own.status).toBe(0);
     expect(own.stdout).toContain("password=ghs-attached\n");
     expect(own.stderr).toBe("");
-    // The legacy GitHub token still answers through askpass, as before.
-    expect(fill(target, "acme/other.git", env).stderr).not.toContain("opengeni:");
+    // The legacy GitHub token still answers through askpass, as before; it
+    // covers only the chat's repositories, so Git is told what to do if refused.
+    const legacy = fill(target, "acme/other.git", env);
+    expect(legacy.stderr).toBe(
+      "opengeni: acme/other is not attached to this chat. If Git is refused access to it, attach it with github_repository_attach.\n",
+    );
     // Without it (brokered access only), Git hears why.
     rmSync(env.OPENGENI_GIT_TOKEN_FILE);
     const other = fill(target, "acme/other.git/", env);
     expect(other.stderr).toContain("opengeni: acme/other is not attached to this chat");
     expect(other.stderr).not.toContain("could not read Username");
+    expect(other.stderr).not.toContain("names it in a message");
     expect(other.status).toBe(128);
+  });
+
+  test("a credential helper the image or the person set up answers, with nothing said", () => {
+    // The image's system helper first, then the person's own `store` helper.
+    const target = box();
+    const store = join(target.root, "stored-credentials");
+    writeFileSync(store, "https://me:theirs@github.com\n", { mode: 0o600 });
+    const system = join(target.root, "system.gitconfig");
+    writeFileSync(
+      system,
+      `[credential "https://github.com"]\n\thelper = ${IMAGE_HELPER}\n[credential]\n\thelper = store --file ${store}\n`,
+    );
+    const result = fill(target, "acme/private.git", { GIT_CONFIG_SYSTEM: system });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("password=theirs\n");
+    expect(result.stderr).not.toContain("opengeni:");
   });
 
   test("another helper, an askpass or a token file still gets its turn", () => {
@@ -169,16 +190,42 @@ describe("Git without access to a github.com repository", () => {
     });
     expect(later.status).toBe(0);
     expect(later.stdout).toContain("password=theirs\n");
+    // The push will work, so nothing may say the repository has no access.
+    expect(later.stderr).not.toContain("opengeni:");
 
     const tokenFile = join(target.root, "git-token");
     writeFileSync(tokenFile, "ghs-legacy");
-    const legacy = fill(target, "", { ...env, OPENGENI_GIT_TOKEN_FILE: tokenFile });
-    expect(legacy.stderr).not.toContain("opengeni:");
+    // A token file only answers through the chat's askpass, resolved as it does.
+    const chatAskpass = join(target.home, ".opengeni", "askpass");
+    mkdirSync(join(target.home, ".opengeni"), { recursive: true });
+    writeFileSync(
+      chatAskpass,
+      readFileSync(join(import.meta.dir, "../../../docker/opengeni-git-askpass"), "utf8"),
+      { mode: 0o755 },
+    );
+    const legacy = fill(target, "", {
+      ...env,
+      GIT_ASKPASS: chatAskpass,
+      OPENGENI_GIT_TOKEN_FILE: tokenFile,
+    });
+    expect(legacy.status).toBe(0);
+    expect(legacy.stdout).toContain("password=ghs-legacy\n");
+    expect(legacy.stderr).not.toContain("so Git has no access");
+    // Without OPENGENI_GIT_TOKEN_FILE both read ~/.opengeni/git-token.
+    writeFileSync(join(target.home, ".opengeni", "git-token"), "ghs-default");
+    const byDefault = fill(target, "", { ...env, GIT_ASKPASS: chatAskpass });
+    expect(byDefault.status).toBe(0);
+    expect(byDefault.stdout).toContain("password=ghs-default\n");
+    expect(byDefault.stderr).not.toContain("so Git has no access");
+    const unreadable = fill(target, "", { ...env, OPENGENI_GIT_TOKEN_FILE: tokenFile });
+    expect(unreadable.status).toBe(128);
+    expect(unreadable.stderr).toContain("so Git has no access to it here");
 
     const askpass = join(target.root, "askpass");
     writeFileSync(askpass, "#!/bin/sh\nprintf 'from-askpass\\n'\n", { mode: 0o755 });
     const asked = fill(target, "", { ...env, GIT_ASKPASS: askpass });
     expect(asked.status).toBe(0);
     expect(asked.stdout).toContain("password=from-askpass\n");
+    expect(asked.stderr).not.toContain("opengeni:");
   });
 });

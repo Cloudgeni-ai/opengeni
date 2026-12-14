@@ -176,39 +176,56 @@ describe("2012 one phone push per approval", () => {
   test("a pause raised again for the same approvals alerts once", async () => {
     if (!client) return;
     const owner = await person("again");
-    await pause(owner, [approval("call_a"), approval("call_b")]);
+    const current = await turn(owner);
+    await pause(owner, [approval("call_a"), approval("call_b")], current);
     expect(await bodies(owner)).toEqual(["Needs your approval: Send message (Messages)"]);
     // A resumed or retried attempt pauses again for the same calls.
-    await pause(owner, [approval("call_a"), approval("call_b")]);
+    await pause(owner, [approval("call_a"), approval("call_b")], current);
     // One was decided; the turn re-freezes for the other, without display.
-    await pause(owner, [{ id: "call_b", name: "send_message", arguments: "{}" }]);
+    await pause(owner, [{ id: "call_b", name: "send_message", arguments: "{}" }], current);
     expect(await bodies(owner)).toHaveLength(1);
   });
 
   test("a pause for a new approval alerts, and a server's question still does", async () => {
     if (!client) return;
     const owner = await person("new");
-    await pause(owner, [approval("call_c")]);
-    await pause(owner, [approval("call_c"), approval("call_d")]);
-    await pause(owner, [
-      approval("call_d", {
-        elicitation: {
-          server: "Messages",
-          round: 1,
-          requests: [
-            {
-              id: "confirm",
-              message: "Send it to Design team?",
-              requestedSchema: { type: "object", properties: {} },
-            },
-          ],
-        },
-      }),
-    ]);
+    const current = await turn(owner);
+    await pause(owner, [approval("call_c")], current);
+    await pause(owner, [approval("call_c"), approval("call_d")], current);
+    await pause(
+      owner,
+      [
+        approval("call_d", {
+          elicitation: {
+            server: "Messages",
+            round: 1,
+            requests: [
+              {
+                id: "confirm",
+                message: "Send it to Design team?",
+                requestedSchema: { type: "object", properties: {} },
+              },
+            ],
+          },
+        }),
+      ],
+      current,
+    );
     expect(await bodies(owner)).toEqual([
       "Needs your approval: Send message (Messages)",
       "Needs your approval: Send message (Messages)",
       "Messages asks: Send it to Design team?",
+    ]);
+  });
+
+  test("a pause with no turn always alerts", async () => {
+    if (!client) return;
+    const owner = await person("turnless");
+    await pause(owner, [approval("call_e")]);
+    await pause(owner, [approval("call_e")]);
+    expect(await bodies(owner)).toEqual([
+      "Needs your approval: Send message (Messages)",
+      "Needs your approval: Send message (Messages)",
     ]);
   });
 

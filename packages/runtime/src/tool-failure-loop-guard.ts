@@ -5,24 +5,31 @@
  * when a provider rewrites its tool calls into arguments for another schema:
  * one production turn made 371 failing calls to one tool. The model never
  * recovers on its own, and every call resends the whole conversation. This
- * guard counts failed tool calls since the last successful one and, at a
- * limit, ends the turn at the next tool boundary with a plain notice the
- * harness writes (see `toolFailureStopMessage`); the model gets no further
- * request in that turn, so it cannot answer over the notice.
+ * guard counts model responses whose calls failed since the last successful
+ * call and, at a limit, ends the turn at the next tool boundary with a plain
+ * notice the harness writes (see `toolFailureStopMessage`); the model gets no
+ * further request in that turn, so it cannot answer over the notice. A count
+ * grows at most once per model response, so one response with many parallel
+ * failing calls (guessed paths, link checks) counts once and the model always
+ * sees those results first.
  *
  * Any successful tool call resets every count, so retries that succeed and
  * ordinary exploration never reach a limit. Only a structural failure counts:
  * an error result the runtime or an MCP server marked as one, the SDK's
- * thrown-tool error, rejected arguments, the repeat guard's notice, a
- * `tool_invoke` that ran nothing, or a call to a tool that does not exist. A
+ * thrown-tool error, rejected arguments (including an input guardrail's
+ * rejection of arguments that do not match the schema), the repeat guard's
+ * notice, a `tool_invoke` that ran nothing, or a call to a tool that does not
+ * exist. A
  * shell command that exits non-zero, a read of a failed command and an approval
  * refusal are results, not failures. A polling tool's failure (a timeout or
  * "still running" from `command_read`, `session_wait` and the like) never
  * counts; its success still resets.
  *
- * Each agent instance is one turn's attempt; its clones share the counts. A
- * new attempt of the same turn first replays the turn's durable tool results
- * (`seedToolFailureLoopGuard`), so a retried or resumed attempt keeps them.
+ * Each agent instance is one turn's attempt; its clones share the counts. The
+ * SDK lists the agent's tools once per model step (`getAllTools`), which
+ * starts a new response for the counts. A new attempt of the same turn first
+ * replays the turn's durable tool results (`seedToolFailureLoopGuard`), so a
+ * retried or resumed attempt keeps them.
  */
 import type { Tool } from "@openai/agents";
 import { registerAgentToolDecorator } from "./agent-tool-view";
@@ -30,14 +37,22 @@ import { MCP_ERROR_RESULT_MARKER } from "./mcp-result-custom-data";
 import { REPEATED_CALL_NOTICE } from "./repeated-tool-call-guard";
 
 /**
- * Failed calls of one tool since the last successful tool call that end the
- * turn. Above REPEATED_CALL_LIMIT, so an identical repeated call first gets
- * the repeat guard's notice and a chance to change course.
+ * Model responses in a row with a failed call of one tool, and no successful
+ * tool call since, that end the turn. Above REPEATED_CALL_LIMIT, so an
+ * identical repeated call first gets the repeat guard's notice and a chance to
+ * change course.
  */
 export const SAME_TOOL_FAILURE_LIMIT = 10;
 
-/** Failed tool calls in a row, across all tools, that end the turn. */
+/** Model responses in a row with only failed tool calls, across all tools, that end the turn. */
 export const CONSECUTIVE_TOOL_FAILURE_LIMIT = 20;
+
+/**
+ * Stopped turns in a row that pause an active goal. A single stop (a short
+ * outage of one tool, say) leaves the goal running on its paced continuations;
+ * a goal whose every turn keeps stopping waits for a person instead.
+ */
+export const TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS = 3;
 
 /** Why a turn was stopped: the limit reached and the tool whose failure reached it. */
 export type ToolFailureStop = {
@@ -49,6 +64,12 @@ export type ToolFailureStop = {
 export type ToolFailureLoopGuard = {
   consecutive: number;
   byTool: Map<string, number>;
+  /** The current model response; each count grows at most once per response. */
+  step: number;
+  /** The response `consecutive` last grew in. */
+  consecutiveStep: number;
+  /** The response each `byTool` count last grew in. */
+  byToolStep: Map<string, number>;
   stopped: ToolFailureStop | null;
   /** Set once results were counted, so durable history is replayed at most once. */
   seeded: boolean;
@@ -58,7 +79,21 @@ export type ToolFailureLoopGuard = {
 export function createToolFailureLoopGuard(
   onStop: (stop: ToolFailureStop) => void,
 ): ToolFailureLoopGuard {
-  return { consecutive: 0, byTool: new Map(), stopped: null, seeded: false, onStop };
+  return {
+    consecutive: 0,
+    byTool: new Map(),
+    step: 0,
+    consecutiveStep: -1,
+    byToolStep: new Map(),
+    stopped: null,
+    seeded: false,
+    onStop,
+  };
+}
+
+/** Start counting the results of the model's next response. */
+export function beginToolStep(guard: ToolFailureLoopGuard): void {
+  guard.step += 1;
 }
 
 /** Tools that wait on or read other work: their failures are timeouts or "not yet", never a loop. */
@@ -121,8 +156,19 @@ export function isFailedToolResult(toolName: string, output: unknown): boolean {
   if (text.startsWith(`The ${toolName} tool was not called because its arguments do not match`)) {
     return true;
   }
-  // The SDK's result for a call to a tool that does not exist.
+  // An input guardrail's rejection of arguments that do not match the schema
+  // (`request_human_input` and the like): the SDK returns it to the model as
+  // the call's result without running the tool.
+  const leaf = toolLeafName(toolName);
+  if (text.startsWith(`Nothing was asked: the ${leaf} arguments do not match its schema`)) {
+    return true;
+  }
+  if (text.startsWith(`Invalid ${leaf} arguments.`)) return true;
+  // A call to a tool that does not exist: the SDK's error, and the result it
+  // stores when it returns that error to the model (`return_error_to_model`),
+  // which is what a retried or resumed attempt replays from history.
   if (text.startsWith(`Tool ${toolName} not found in agent `)) return true;
+  if (text === `Tool '${toolName}' not found.`) return true;
   if (text.startsWith('{"isError":true')) return parsedObject(text)?.isError === true;
   if (toolName === TOOL_INVOKE_NAME && text.startsWith('{"ok":false')) {
     return parsedObject(text)?.ok === false;
@@ -145,8 +191,9 @@ function countedToolName(toolName: string, input: unknown): string {
 }
 
 /**
- * Record one tool result, and stop the turn when it reaches a limit. A polling
- * tool's failure changes nothing.
+ * Record one tool result of the current response, and stop the turn when it
+ * reaches a limit. A polling tool's failure changes nothing; further failures
+ * in the same response add nothing.
  */
 export function recordToolResult(
   guard: ToolFailureLoopGuard,
@@ -157,12 +204,21 @@ export function recordToolResult(
   if (failed && POLLING_TOOLS.has(toolLeafName(toolName))) return;
   if (!failed) {
     guard.consecutive = 0;
+    guard.consecutiveStep = -1;
     guard.byTool.clear();
+    guard.byToolStep.clear();
     return;
   }
-  guard.consecutive += 1;
-  const sameTool = (guard.byTool.get(toolName) ?? 0) + 1;
-  guard.byTool.set(toolName, sameTool);
+  if (guard.consecutiveStep !== guard.step) {
+    guard.consecutive += 1;
+    guard.consecutiveStep = guard.step;
+  }
+  let sameTool = guard.byTool.get(toolName) ?? 0;
+  if (guard.byToolStep.get(toolName) !== guard.step) {
+    sameTool += 1;
+    guard.byTool.set(toolName, sameTool);
+    guard.byToolStep.set(toolName, guard.step);
+  }
   if (guard.stopped) return;
   const stop: ToolFailureStop | null =
     sameTool >= SAME_TOOL_FAILURE_LIMIT
@@ -177,7 +233,19 @@ export function recordToolResult(
 
 const guardedTools = new WeakMap<ToolFailureLoopGuard, WeakMap<object, Tool<any>>>();
 
-/** The same function tool, with its result recorded by the guard. Stable per tool. */
+type RunnableGuardrail = { run: (args: any) => Promise<unknown> };
+
+function rejectedContent(output: unknown): string | null {
+  if (!isRecord(output) || !isRecord(output.behavior)) return null;
+  const { type, message } = output.behavior;
+  return type === "rejectContent" && typeof message === "string" ? message : null;
+}
+
+/**
+ * The same function tool, with its result recorded by the guard. An input
+ * guardrail's rejection is recorded too: the SDK returns it as the call's
+ * result without invoking the tool. Stable per tool.
+ */
 export function failureGuardedTool<T extends Tool<any>>(tool: T, guard: ToolFailureLoopGuard): T {
   if (tool.type !== "function") return tool;
   let cache = guardedTools.get(guard);
@@ -188,8 +256,28 @@ export function failureGuardedTool<T extends Tool<any>>(tool: T, guard: ToolFail
   const existing = cache.get(tool);
   if (existing) return existing as T;
   const invoke = tool.invoke.bind(tool);
+  const inputGuardrails = (tool as { inputGuardrails?: RunnableGuardrail[] }).inputGuardrails;
   const next = {
     ...tool,
+    ...(inputGuardrails?.length
+      ? {
+          inputGuardrails: inputGuardrails.map((guardrail) => ({
+            ...guardrail,
+            run: async (args: any) => {
+              const output = await guardrail.run(args);
+              const message = rejectedContent(output);
+              if (message !== null && isFailedToolResult(tool.name, message)) {
+                recordToolResult(
+                  guard,
+                  countedToolName(tool.name, args?.toolCall?.arguments),
+                  true,
+                );
+              }
+              return output;
+            },
+          })),
+        }
+      : {}),
     invoke: async (...args: Parameters<typeof invoke>) => {
       const output = await invoke(...args);
       recordToolResult(
@@ -229,8 +317,12 @@ export function installToolFailureLoopGuard(
   agentGuards.set(agent, guard);
   registerAgentToolDecorator(agent, (tool) => failureGuardedTool(tool, guard));
   const getAllTools = agent.getAllTools.bind(agent);
-  agent.getAllTools = async (runContext: unknown) =>
-    (await getAllTools(runContext)).map((tool) => failureGuardedTool(tool, guard));
+  // The SDK lists tools once per model step, so each listing starts the
+  // results of a new response.
+  agent.getAllTools = async (runContext: unknown) => {
+    beginToolStep(guard);
+    return (await getAllTools(runContext)).map((tool) => failureGuardedTool(tool, guard));
+  };
   const clone = agent.clone?.bind(agent);
   if (clone) {
     agent.clone = (config: unknown) => {
@@ -245,8 +337,9 @@ export function installToolFailureLoopGuard(
  * Count the turn's tool results from durable history before this attempt's
  * first result, so a retried or resumed attempt keeps the counts. `items` are
  * the turn's newest `function_call` and `function_call_result` history items,
- * oldest first. Replays at most once per attempt; a limit reached here stops
- * the turn before the model's next request.
+ * oldest first; a call after a result starts a new response. Replays at most
+ * once per attempt; a limit reached here stops the turn before the model's
+ * next request.
  */
 export function seedToolFailureLoopGuard(
   agent: object,
@@ -256,13 +349,17 @@ export function seedToolFailureLoopGuard(
   if (!guard || guard.seeded) return;
   guard.seeded = true;
   const callArguments = new Map<string, unknown>();
+  let afterResult = true;
   for (const item of items) {
     const callId = typeof item.callId === "string" ? item.callId : null;
     if (item.type === "function_call") {
+      if (afterResult) beginToolStep(guard);
+      afterResult = false;
       if (callId) callArguments.set(callId, item.arguments);
       continue;
     }
     if (item.type !== "function_call_result" || typeof item.name !== "string") continue;
+    afterResult = true;
     recordToolResult(
       guard,
       countedToolName(item.name, callId ? callArguments.get(callId) : undefined),
@@ -289,7 +386,7 @@ export function toolFailureStopMessage(
   const tool = plainToolName(stop.toolName);
   const what =
     stop.rule === "same_tool"
-      ? `Opengeni stopped this turn because the model kept calling the ${tool} tool and all ${stop.failures} calls failed.`
-      : `Opengeni stopped this turn because the model's last ${stop.failures} tool calls all failed. The last one called the ${tool} tool.`;
+      ? `Opengeni stopped this turn because the model kept calling the ${tool} tool and it failed ${stop.failures} times in a row.`
+      : `Opengeni stopped this turn because the model's tool calls failed ${stop.failures} times in a row. The last one called the ${tool} tool.`;
   return options.suggestAnotherModel ? `${what} Try another model for this chat.` : what;
 }

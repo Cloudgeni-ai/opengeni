@@ -41,6 +41,13 @@ describe("parseGitHubRepositoryReference", () => {
     expect(parseGitHubRepositoryReference("https://github.com/Acme/App")?.key).toBe("acme/app");
   });
 
+  test("names an enterprise managed user's repository (name_shortcode owner)", () => {
+    expect(parseGitHubRepositoryReference("jdoe_acme/tools")?.key).toBe("jdoe_acme/tools");
+    expect(parseGitHubRepositoryReference("https://github.com/jdoe_acme/tools")?.owner).toBe(
+      "jdoe_acme",
+    );
+  });
+
   test("names nothing for other hosts, GitHub's own pages or malformed names", () => {
     for (const value of [
       "",
@@ -97,9 +104,35 @@ describe("githubRepositoryReferencesInText", () => {
 
   test("bare words with owner/name shape are only candidates", () => {
     // The caller checks every candidate against what is installed.
+    expect(githubRepositoryReferencesInText("use and/or, see acme/app").map((r) => r.key)).toEqual([
+      "and/or",
+      "acme/app",
+    ]);
+  });
+
+  test("bare names in code or quotes are not requests; links there still are", () => {
+    const text = [
+      "push this to acme/api",
+      "> earlier: use acme/quoted",
+      "run `git clone acme/inline` and",
+      "```",
+      "error: acme/fenced not found",
+      "see https://github.com/acme/linked",
+      "```",
+      "```",
+      "unclosed acme/pasted",
+    ].join("\n");
+    expect(githubRepositoryReferencesInText(text, 10).map((r) => r.key)).toEqual([
+      "acme/api",
+      "acme/linked",
+    ]);
+  });
+
+  test("a bare owner with `_` is not a candidate, but a link or explicit name with one is", () => {
+    expect(githubRepositoryReferencesInText("see my_dir/file and jdoe_acme/app")).toEqual([]);
     expect(
-      githubRepositoryReferencesInText("use and/or, see `acme/app`").map((r) => r.key),
-    ).toEqual(["and/or", "acme/app"]);
+      githubRepositoryReferencesInText("https://github.com/jdoe_acme/app").map((r) => r.key),
+    ).toEqual(["jdoe_acme/app"]);
   });
 
   test("stops at the limit", () => {
@@ -110,6 +143,21 @@ describe("githubRepositoryReferencesInText", () => {
       "r0",
       "r1",
       "r2",
+    ]);
+  });
+
+  test("finds SSH remotes and a trailing slash, but not other hosts that end in github.com", () => {
+    const text = [
+      "origin  git@github.com:acme/api.git (push)",
+      "clone ssh://git@github.com/acme/tools.git",
+      "and look at acme/web/ too",
+      "not notgithub.com/acme/fake or mygithub.com/acme/fake2",
+      "nor gist.github.com/acme/0123abcd",
+    ].join("\n");
+    expect(githubRepositoryReferencesInText(text, 10).map((r) => r.key)).toEqual([
+      "acme/api",
+      "acme/tools",
+      "acme/web",
     ]);
   });
 });

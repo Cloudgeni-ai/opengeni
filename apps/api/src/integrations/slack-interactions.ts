@@ -229,6 +229,7 @@ import {
   slackAgentAddressMayMoveThread,
   slackRequestTextForAnotherAgent,
   slackRoutedRequestText,
+  slackTextAuthoredByInvoker,
   type SlackRouteResolution,
   type SlackRouteTenancy,
   type SlackRoutingAgent,
@@ -1585,10 +1586,17 @@ export function registerSlackInteractionRoutes(app: Hono, deps: ApiRouteDeps): v
 async function withCatalogSettings(
   deps: ApiRouteDeps,
   grant: Pick<AccessGrant, "accountId" | "workspaceId">,
+  /** The Slack entry whose text the message carries, when it sends one. */
+  entry?: { triggerKind: string },
 ): Promise<ApiRouteDeps> {
   const catalogSourceSettings = deps.catalogSourceSettings ?? deps.settings;
   return {
     ...deps,
+    // Repositories named in text the invoking person didn't write (a reaction
+    // or message shortcut on someone else's message) attach nothing.
+    ...(entry && !slackTextAuthoredByInvoker(entry.triggerKind)
+      ? { messageRepositories: null }
+      : {}),
     catalogSourceSettings,
     settings: (
       await resolveWorkspaceCatalogSettings(deps.db, catalogSourceSettings, {
@@ -3657,7 +3665,7 @@ async function processSlackInboxEntry(deps: ApiRouteDeps, entry: SlackInteractio
     const boundAgent = openAgent ?? routedAgent;
     const createSlackSession = async (agentId: string | null) =>
       createSessionForRequest(
-        await withCatalogSettings(deps, grant),
+        await withCatalogSettings(deps, grant, prepared.entry),
         grant,
         interaction.workspaceId,
         {
@@ -5383,7 +5391,7 @@ async function processSlackReactionInboxEntry(
       `slack-interaction:${interaction.id}`,
     );
     session = await createSessionForRequest(
-      await withCatalogSettings(deps, grant),
+      await withCatalogSettings(deps, grant, preparedEntry),
       grant,
       interaction.workspaceId,
       {
@@ -5947,7 +5955,7 @@ async function acceptSlackReactionTask(
   }
   const modelContext = slackOtherDeploymentModelContext(deps, entry.text);
   await acceptSessionUserMessage(
-    await withCatalogSettings(deps, grant),
+    await withCatalogSettings(deps, grant, entry),
     grant,
     grant.workspaceId,
     sessionId,
@@ -6058,7 +6066,7 @@ async function continueSlackBotDirectMessageThread(
     { slackChannelId: entry.slackChannelId, slackThreadTs: entry.slackThreadTs },
     async () => {
       await acceptSessionUserMessage(
-        await withCatalogSettings(deps, grant),
+        await withCatalogSettings(deps, grant, prepared.entry),
         grant,
         sent.sessionWorkspaceId,
         sent.sessionId,
@@ -6214,7 +6222,7 @@ async function continueSlackSession(
     await reopenSlackInteractionDelivery(deps.db, interaction);
     await withSlackAllowanceAdmissionNotice(deps, entry, interaction, async () => {
       await acceptSessionUserMessage(
-        await withCatalogSettings(deps, grant),
+        await withCatalogSettings(deps, grant, entry),
         grant,
         interaction.workspaceId,
         interaction.sessionId!,
@@ -6330,7 +6338,7 @@ async function continueSlackSession(
   }
   await withSlackAllowanceAdmissionNotice(deps, entry, interaction, async () => {
     await acceptSessionUserMessage(
-      await withCatalogSettings(deps, grant),
+      await withCatalogSettings(deps, grant, entry),
       grant,
       interaction.workspaceId,
       sessionId,

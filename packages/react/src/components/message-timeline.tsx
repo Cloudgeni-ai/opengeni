@@ -39,6 +39,7 @@ import { compactionPresentation } from "../timeline/compaction-copy";
 import type {
   DraftTimelineAnnotation,
   MediaGenerationResult,
+  ResourceRef,
   SessionEvent,
   SessionStatus,
 } from "@opengeni/sdk";
@@ -56,6 +57,7 @@ import {
   ChevronRightIcon,
   ClockIcon,
   CornerDownRightIcon,
+  FolderGit2Icon,
   PauseCircleIcon,
   PauseIcon,
   MessageCircleQuestionIcon,
@@ -4767,6 +4769,58 @@ function UserMessageVoiceContext({ context }: { context: string }) {
   );
 }
 
+/** `owner/name` for a repository a message attached, from its clone URL. */
+function attachedRepositoryName(uri: string): string {
+  try {
+    const url = new URL(uri);
+    const path = url.pathname.replace(/^\/+/u, "").replace(/\.git$/u, "");
+    return url.hostname === "github.com" || url.hostname === "www.github.com"
+      ? path
+      : `${url.hostname}/${path}`;
+  } catch {
+    return uri;
+  }
+}
+
+/**
+ * The repositories a message attached to the chat (picked in the composer or
+ * named in its text), so the person sees what the agent was given with it.
+ */
+function MessageRepositories({ resources }: { resources: readonly ResourceRef[] }) {
+  const t = useOpenGeniText();
+  // One chip per repository, however often the message carries it.
+  const names = [
+    ...new Set(
+      resources.flatMap((resource) =>
+        resource.kind === "repository" ? [attachedRepositoryName(resource.uri)] : [],
+      ),
+    ),
+  ];
+  if (names.length === 0) return null;
+  return (
+    <ul
+      data-og-message-repositories=""
+      className="m-0 flex max-w-full list-none flex-wrap justify-end gap-1.5 p-0"
+    >
+      {names.map((name) => (
+        <li
+          key={name}
+          title={t("messageTimeline.attachedRepository", { repository: name })}
+          className="inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-og-md border border-og-border bg-og-surface-2 px-2 text-og-xs text-og-fg-muted"
+        >
+          <FolderGit2Icon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="sr-only">
+            {t("messageTimeline.attachedRepository", { repository: name })}
+          </span>
+          <span aria-hidden="true" className="truncate">
+            {name}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function UserMessageRow({
   item,
   renderMessageActions,
@@ -4794,6 +4848,7 @@ function UserMessageRow({
         {resources.some((resource) => resource.kind === "file") ? (
           <MessageAttachments resources={resources} className="justify-end" />
         ) : null}
+        <MessageRepositories resources={resources} />
         <CopyHoverFrame
           copyText={
             text ||

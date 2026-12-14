@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import {
   Agent,
+  RunContext,
   Runner,
   tool,
   type Model,
@@ -20,7 +21,8 @@ import {
 } from "../src/lazy-tool-transport";
 import { isArgumentSchemaFailure, showsMisroutedCall } from "../src/argument-schema-failure";
 import { parseArgumentMarkup, parseArgumentText } from "../src/tool-call-markup";
-import { mcpToolErrorOutput } from "../src/index";
+import { buildOpenGeniAgent, mcpToolErrorOutput } from "../src/index";
+import { testSettings } from "@opengeni/testing/settings";
 
 const SERVER_ID = "connected_tools";
 const ISSUE_TOOL = `${SERVER_ID}__create_issue`;
@@ -104,6 +106,8 @@ async function run(tools: Tool[], outputs: ModelResponse["output"][]) {
     stream: true,
     historyOwnership: "external",
     maxTurns: 8,
+    // As turns run it, so request_human_input's guardrail answers before any pause.
+    toolExecution: { preApprovalInputGuardrails: true },
     toolNotFoundBehavior: "return_error_to_model",
     resolveMissingFunctionTool: createResolveMissingFunctionTool(runtime),
   });
@@ -202,6 +206,11 @@ describe("tool_invoke markup recovery", () => {
       "invalid_tool_invoke",
     ],
     [
+      "whole-call markup that may be cut off: no closing tag after its last value",
+      `<arg_key>name</arg_key><arg_value>${ISSUE_TOOL}</arg_value><arg_key>arguments</arg_key><arg_value>{"title":"Bug"}`,
+      "parsing tool arguments",
+    ],
+    [
       "a tool that is not available",
       JSON.stringify({
         name: `${SERVER_ID}__missing<arg_key>arguments</arg_key><arg_value>{}</arg_value>`,
@@ -240,6 +249,12 @@ describe("tool_invoke markup recovery", () => {
     expect(parseArgumentMarkup("<arg_key>a</arg_key><arg_value>1</arg_value> trailing")).toBeNull();
     expect(parseArgumentMarkup("<arg_key></arg_key><arg_value>1</arg_value>")).toBeNull();
     expect(parseArgumentMarkup("plain text")).toBeNull();
+    // A last value without its closing tag needs a known end.
+    expect(parseArgumentMarkup("<arg_key>a</arg_key><arg_value>1")).toBeNull();
+    expect(parseArgumentMarkup("<arg_key>a</arg_key><arg_value>1</tool_call>")).toEqual({ a: "1" });
+    expect(parseArgumentMarkup("<arg_key>a</arg_key><arg_value>1", { bounded: true })).toEqual({
+      a: "1",
+    });
     expect(parseArgumentText('{"a":1}')).toEqual({ a: 1 });
     expect(parseArgumentText("[1]")).toBeNull();
   });
@@ -291,6 +306,31 @@ describe("misrouted call hint on a tool_invoke route", () => {
     expect(output).not.toContain(LOADED_TOOL_CALL_HINT);
   });
 
+  test("the real request_human_input's guardrail rejection gets the hint too", async () => {
+    const real = (
+      await buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), [], {
+        skillCatalog: [],
+      }).getAllTools(new RunContext())
+    ).find((candidate) => candidate.name === "request_human_input");
+    if (!real) throw new Error("request_human_input is not attached");
+    const { model } = await run(
+      [real, issueTool([])],
+      [
+        [call("s1", "tool_search", JSON.stringify({ query: "create issue" }))],
+        [call("c1", "request_human_input", JSON.stringify({ title: "Bug" }))],
+        // Not another tool's arguments: the rejection is left as it is.
+        [call("c2", "request_human_input", JSON.stringify({ questions: "Which repo?" }))],
+        [done],
+      ],
+    );
+    const misrouted = resultOf(model.requests[2]!, "c1");
+    expect(misrouted).toContain("Nothing was asked: the request_human_input arguments");
+    expect(misrouted).toContain(LOADED_TOOL_CALL_HINT);
+    const ordinary = resultOf(model.requests[3]!, "c2");
+    expect(ordinary).toContain("Nothing was asked: the request_human_input arguments");
+    expect(ordinary).not.toContain(LOADED_TOOL_CALL_HINT);
+  });
+
   test("other routes and sessions without searchable tools are unchanged", async () => {
     const { model } = await run(
       [listedTool([])],
@@ -310,11 +350,16 @@ describe("misrouted call hint on a tool_invoke route", () => {
         "The skill_read tool was not called because its arguments do not match its input schema. Correct the arguments and call the tool again.",
       ),
     ).toBe(true);
+    expect(
+      isArgumentSchemaFailure(
+        "Nothing was asked: the request_human_input arguments do not match its schema. Fix this and call request_human_input again: questions: Required.",
+      ),
+    ).toBe(true);
     expect(isArgumentSchemaFailure(mcpToolErrorOutput(new Error("boom")) as unknown)).toBe(false);
     expect(isArgumentSchemaFailure("ok")).toBe(false);
   });
 
-  test("evidence is a missing required property or an exact fit to a loaded tool", () => {
+  test("evidence is arguments that fail this tool and exactly fit a loaded tool", () => {
     const called = {
       type: "object",
       properties: { question: { type: "string" }, note: { type: "string" } },
@@ -325,6 +370,10 @@ describe("misrouted call hint on a tool_invoke route", () => {
       { type: "object", properties: { title: { type: "string" } }, required: ["title"] },
     ];
     expect(showsMisroutedCall('{"title":"x"}', called, loaded)).toBe(true);
+    // A missing required property alone is an ordinary mistake, not a remap.
+    expect(showsMisroutedCall('{"note":"n"}', called, loaded)).toBe(false);
+    expect(showsMisroutedCall("{}", called, loaded)).toBe(false);
+    expect(showsMisroutedCall('{"title":"x"}', called, [])).toBe(false);
     expect(showsMisroutedCall('{"question":5}', called, loaded)).toBe(false);
     expect(showsMisroutedCall('{"question":"q","title":"x"}', called, loaded)).toBe(false);
     expect(

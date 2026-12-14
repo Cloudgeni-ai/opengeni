@@ -2,12 +2,13 @@
  * Recognizes a tool result that says the call's arguments did not match the
  * tool's input schema, in each shape the runtime renders one: an MCP tool's
  * `isError` content (mcpToolErrorOutput), a built-in tool's text
- * (invalidToolInputOnlyErrorFunction), and the Agents SDK default for a
- * function tool's InvalidToolInputError.
+ * (invalidToolInputOnlyErrorFunction), the Agents SDK default for a function
+ * tool's InvalidToolInputError, and an input guardrail's rejection
+ * (`request_human_input`'s humanInputArgumentsRejection).
  */
 
 const SCHEMA_FAILURE =
-  /^(?:The (?:\S+ )?tool was not called because its arguments do not match (?:the tool's|its) input schema|An error occurred while running the tool\. Please try again\. Error: InvalidToolInputError\b)/u;
+  /^(?:The (?:\S+ )?tool was not called because its arguments do not match (?:the tool's|its) input schema|An error occurred while running the tool\. Please try again\. Error: InvalidToolInputError\b|Nothing was asked: the \S+ arguments do not match its schema)/u;
 
 type TextPart = { type: "text"; text: string };
 
@@ -71,10 +72,11 @@ function objectSchema(parameters: unknown): ObjectSchema | null {
 
 /**
  * Positive evidence that a call meant for another tool reached this one: a
- * required property is missing, or the arguments name properties this tool
- * does not accept and exactly fit one of `loaded` (every key declared, every
- * required key present). A wrong type or an accepted extra property is not
- * evidence. False whenever the arguments or schemas cannot be read.
+ * required property is missing or the arguments name properties this tool
+ * does not accept, and they exactly fit one of `loaded` (every key declared,
+ * every required key present). A wrong type, an accepted extra property or a
+ * missing property alone is not evidence. False whenever the arguments or
+ * schemas cannot be read.
  */
 export function showsMisroutedCall(
   input: unknown,
@@ -87,13 +89,14 @@ export function showsMisroutedCall(
     const called = objectSchema(parameters);
     if (!called) return false;
     const keys = Object.keys(args);
-    if (called.required.some((key) => !keys.includes(key))) return true;
-    if (!called.closed || keys.every((key) => Object.hasOwn(called.properties, key))) return false;
+    const missingRequired = called.required.some((key) => !keys.includes(key));
+    const unknownToClosed =
+      called.closed && keys.some((key) => !Object.hasOwn(called.properties, key));
+    if ((!missingRequired && !unknownToClosed) || keys.length === 0) return false;
     for (const candidate of loaded) {
       const schema = objectSchema(candidate);
       if (
         schema &&
-        keys.length > 0 &&
         keys.every((key) => Object.hasOwn(schema.properties, key)) &&
         schema.required.every((key) => keys.includes(key))
       )

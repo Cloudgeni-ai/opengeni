@@ -6,7 +6,8 @@ import { rawRows, withRlsContext, type Database } from "./database";
  * What an open approval or question asks of the person, in one plain line,
  * from the pause's own card: the approval's display title (the review card's
  * title, as the inbox and the phone push show it) and where it runs, or the
- * question's first prompt. It becomes `waitingOn.reason` while the chat waits
+ * question's first label, else its prompt, as its card titles it. It becomes
+ * `waitingOn.reason` while the chat waits
  * on that person, so every surface that already shows who a chat waits on
  * (the chat, the session list, its hover card) also says what for.
  */
@@ -222,7 +223,10 @@ export async function sessionInputWaitFacts(
         select event.sequence,
           case when jsonb_typeof(event.payload #> '{request,questions}') = 'array'
             then jsonb_array_length(event.payload #> '{request,questions}') else 1 end as count,
-          event.payload #>> '{request,questions,0,prompt}' as prompt
+          coalesce(
+            nullif(btrim(event.payload #>> '{request,questions,0,label}'), ''),
+            event.payload #>> '{request,questions,0,prompt}'
+          ) as prompt
         from session_events event
         where event.workspace_id = turn.workspace_id
           and event.turn_id = turn.id

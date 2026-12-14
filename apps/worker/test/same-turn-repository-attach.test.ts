@@ -27,7 +27,15 @@ const credentials = {
   expiresAt: {},
 };
 
-function setup(options: { sandbox: "live" | "lazy" | "machine"; mintFails?: boolean }) {
+function setup(options: {
+  sandbox: "live" | "lazy" | "machine";
+  mintFails?: boolean;
+  /** Each mint's outcome, by call number from 1; overrides `mintFails`. */
+  mint?: (call: number) => "fail" | "none" | "ok";
+  cloneFails?: boolean;
+  resources?: (typeof resource)[];
+  mintDelayMs?: (uri: string) => number;
+}) {
   const settings = testSettings({ sandboxBackend: "modal", webSearchEnabled: false });
   const agent = buildOpenGeniAgent(settings, [], {
     model: new ScriptedModel([]),
@@ -38,6 +46,7 @@ function setup(options: { sandbox: "live" | "lazy" | "machine"; mintFails?: bool
     state: { manifest: buildManifest(settings, [], environment) },
     exec: async ({ cmd }: { cmd: string }) => {
       sent.push(cmd);
+      if (options.cloneFails) throw new Error("sandbox unreachable");
       return { exitCode: 0, output: "" };
     },
     createEditor: () => ({
@@ -55,18 +64,28 @@ function setup(options: { sandbox: "live" | "lazy" | "machine"; mintFails?: bool
   const minted: unknown[] = [];
   const renewed: unknown[] = [];
   const mutations: string[] = [];
+  const concurrency = { active: 0, max: 0 };
+  let mints = 0;
   const followUp = createSameTurnRepositoryAttach({
     sessionId: "session-1",
-    liveResources: async () => [resource],
+    liveResources: async () => options.resources ?? [resource],
     agent: () => agent,
     sandbox: () => (options.sandbox === "lazy" ? null : (sandbox as never)),
     setupSession: (live) => live.established.session,
     sandboxEnvironment: environment,
     commandFence: () => null,
     mintGitCredentials: async (repository) => {
-      if (options.mintFails) throw new Error("mint refused");
+      mints += 1;
+      const planned = options.mint?.(mints) ?? (options.mintFails ? "fail" : "ok");
+      if (planned === "fail") throw new Error("mint refused");
+      if (planned === "none") return undefined;
+      concurrency.active += 1;
+      concurrency.max = Math.max(concurrency.max, concurrency.active);
+      const delay = options.mintDelayMs?.(repository.uri) ?? 0;
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
       minted.push(repository);
-      return credentials;
+      concurrency.active -= 1;
+      return { ...credentials, gitTokens: { github: `token-for-${repository.uri}` } };
     },
     attachGitCredentialRenewal: async (_session, renewedCredentials) => {
       renewed.push(renewedCredentials);
@@ -80,7 +99,7 @@ function setup(options: { sandbox: "live" | "lazy" | "machine"; mintFails?: bool
   });
   const call = async (output: unknown, toolName = "opengeni__github_repository_attach") =>
     await followUp({ toolName, input: "{}", output });
-  return { call, sent, minted, renewed, mutations };
+  return { call, sent, minted, renewed, mutations, concurrency };
 }
 
 const mcpText = (value: unknown) => ({ type: "text", text: JSON.stringify(value) });
@@ -92,7 +111,7 @@ describe("same-turn repository attach", () => {
     const { call, sent, minted, renewed, mutations } = setup({ sandbox: "live" });
     const output = await call(mcpText(apiResult));
     expect(messageOf(output)).toBe(
-      "Attached codefreezefi/registration (branch main) and cloned at repos/github.com/codefreezefi/registration; git push works in this turn.",
+      "Attached codefreezefi/registration (branch main) and cloned at repos/github.com/codefreezefi/registration; Git can use it in this turn.",
     );
     // Everything else in the result stays as the API returned it.
     expect({ ...JSON.parse((output as { text: string }).text), message: "" }).toEqual({
@@ -100,9 +119,39 @@ describe("same-turn repository attach", () => {
       message: "",
     });
     expect(minted).toEqual([resource]);
-    expect(renewed).toEqual([credentials]);
+    expect(renewed).toEqual([
+      { ...credentials, gitTokens: { github: `token-for-${resource.uri}` } },
+    ]);
     expect(mutations).toEqual(["sameTurnRepositoryAttach"]);
     expect(sent.length).toBeGreaterThan(0);
+  });
+
+  test("two attaches approved together take turns, so the later mint is the one kept", async () => {
+    const second = {
+      ...resource,
+      uri: "https://github.com/codefreezefi/codefreeze.fi.git",
+    };
+    const { call, minted, renewed, concurrency } = setup({
+      sandbox: "live",
+      resources: [resource, second],
+      // The first mint is the slow one: run in parallel, it would finish last.
+      mintDelayMs: (uri) => (uri === resource.uri ? 40 : 0),
+    });
+    await Promise.all([
+      call(mcpText(apiResult)),
+      call(
+        mcpText({
+          ...apiResult,
+          repository: "codefreezefi/codefreeze.fi",
+          mountPath: "repos/github.com/codefreezefi/codefreeze.fi",
+        }),
+      ),
+    ]);
+    expect(concurrency.max).toBe(1);
+    expect(minted).toEqual([resource, second]);
+    expect(
+      renewed.map((entry) => (entry as { gitTokens: { github: string } }).gitTokens.github),
+    ).toEqual([`token-for-${resource.uri}`, `token-for-${second.uri}`]);
   });
 
   test("a lazy turn without a box yet clones it when the box starts", async () => {
@@ -118,9 +167,34 @@ describe("same-turn repository attach", () => {
     const original = mcpText(apiResult);
     const failing = setup({ sandbox: "live", mintFails: true });
     expect(await failing.call(original)).toBe(original);
+    expect(failing.sent).toEqual([]);
     const machine = setup({ sandbox: "machine" });
     expect(await machine.call(original)).toBe(original);
     expect(machine.minted).toEqual([]);
+  });
+
+  test("a mint that fails or returns nothing changes nothing, so a later attach still works", async () => {
+    for (const first of ["fail", "none"] as const) {
+      const original = mcpText(apiResult);
+      const { call, sent, minted, renewed } = setup({
+        sandbox: "live",
+        mint: (count) => (count === 1 ? first : "ok"),
+      });
+      expect(await call(original)).toBe(original);
+      expect(sent).toEqual([]);
+      expect(renewed).toEqual([]);
+      // Not left half-added: the retry mints, clones and says so.
+      expect(messageOf(await call(original))).toEndWith("; Git can use it in this turn.");
+      expect(minted).toEqual([resource]);
+      expect(sent.length).toBeGreaterThan(0);
+    }
+  });
+
+  test("a clone that fails after the mint tells the model", async () => {
+    const { call } = setup({ sandbox: "live", cloneFails: true });
+    expect(messageOf(await call(mcpText(apiResult)))).toBe(
+      "Attached codefreezefi/registration (branch main), but it could not be cloned at repos/github.com/codefreezefi/registration in this turn (the folder is in the way or the repository is unreachable). The next turn tries again.",
+    );
   });
 
   test("leaves other tools and refusals alone", async () => {

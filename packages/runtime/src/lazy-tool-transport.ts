@@ -2872,7 +2872,9 @@ export class LazyToolRuntime {
    * The tool runs and validates as before; only that failure's text changes.
    * Its name, description and schema are its own, so the request's tool block
    * stays byte-identical. A call that tool_invoke dispatched keeps its result
-   * unchanged. Stable per tool.
+   * unchanged. An input guardrail's schema rejection (`request_human_input`,
+   * which the SDK returns without invoking the tool) gets the same hint.
+   * Stable per tool.
    */
   withLoadedToolCallHint(tool: Tool): Tool {
     if (
@@ -2884,17 +2886,47 @@ export class LazyToolRuntime {
     const existing = this.hintedTools.get(tool);
     if (existing) return existing;
     const invoke = tool.invoke.bind(tool);
+    const misrouted = (input: unknown, providerData: unknown) =>
+      this.catalog.searchableToolNames.size > 0 &&
+      !this.isDeferredFunctionTool(tool.name) &&
+      !(isRecord(providerData) && DISPATCH_MARKER_KEY in providerData) &&
+      showsMisroutedCall(input, tool.parameters, this.searchableToolParameters());
+    const inputGuardrails = (
+      tool as { inputGuardrails?: Array<{ run: (args: any) => Promise<unknown> }> }
+    ).inputGuardrails;
     const next = {
       ...tool,
+      ...(inputGuardrails?.length
+        ? {
+            inputGuardrails: inputGuardrails.map((guardrail) => ({
+              ...guardrail,
+              run: async (args: any) => {
+                const output = await guardrail.run(args);
+                const behavior = isRecord(output) ? output.behavior : undefined;
+                if (
+                  !isRecord(behavior) ||
+                  behavior.type !== "rejectContent" ||
+                  typeof behavior.message !== "string" ||
+                  !isArgumentSchemaFailure(behavior.message) ||
+                  !misrouted(args?.toolCall?.arguments, args?.toolCall?.providerData)
+                )
+                  return output;
+                return {
+                  ...(output as object),
+                  behavior: {
+                    ...behavior,
+                    message: withAppendedSentence(behavior.message, LOADED_TOOL_CALL_HINT),
+                  },
+                };
+              },
+            })),
+          }
+        : {}),
       invoke: async (...args: Parameters<typeof invoke>) => {
         const output = await invoke(...args);
-        const providerData = args[2]?.toolCall?.providerData;
         if (
-          this.catalog.searchableToolNames.size === 0 ||
-          this.isDeferredFunctionTool(tool.name) ||
-          (isRecord(providerData) && DISPATCH_MARKER_KEY in providerData) ||
           !isArgumentSchemaFailure(output) ||
-          !showsMisroutedCall(args[1], tool.parameters, this.searchableToolParameters())
+          !misrouted(args[1], args[2]?.toolCall?.providerData)
         )
           return output;
         return withAppendedSentence(output, LOADED_TOOL_CALL_HINT) as typeof output;
@@ -3258,16 +3290,20 @@ function recoveredDispatch(
   const dispatch = parseArgumentText(argumentsText);
   if (!dispatch || typeof dispatch.name !== "string") return null;
   if (Object.keys(dispatch).some((key) => key !== "name" && key !== "arguments")) return null;
+  // Every value the outer parse returned has a known end (a JSON string, or
+  // markup that closed it or ended with the call's closing tag), so a nested
+  // value may leave its own last closing tag out.
+  const nested = { bounded: true };
   let args: unknown =
     typeof dispatch.arguments === "string"
-      ? parseArgumentText(dispatch.arguments)
+      ? parseArgumentText(dispatch.arguments, nested)
       : (dispatch.arguments ?? {});
   if (!isRecord(args)) return null;
   const split = splitNameAndArgumentText(dispatch.name);
   const target = runtime.dispatchTarget(split ? split.base : dispatch.name.trim());
   if (!target || !isFunctionTool(target.tool)) return null;
   if (split) {
-    const carried = parseArgumentText(split.rest);
+    const carried = parseArgumentText(split.rest, nested);
     if (!carried || Object.keys(args).length > 0) return null;
     if (Object.hasOwn(carried, "arguments")) {
       // The rest of a tool_invoke call, unless the tool has its own `arguments`.
@@ -3278,7 +3314,7 @@ function recoveredDispatch(
       if (isRecord(properties) && Object.hasOwn(properties, "arguments")) return null;
       args =
         typeof carried.arguments === "string"
-          ? parseArgumentText(carried.arguments)
+          ? parseArgumentText(carried.arguments, nested)
           : carried.arguments;
       if (!isRecord(args)) return null;
     } else {

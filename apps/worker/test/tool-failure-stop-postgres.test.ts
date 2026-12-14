@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  appendSessionEvents,
   bootstrapWorkspace,
   createDb,
   createSession,
@@ -8,12 +9,15 @@ import {
   getSessionTurn,
   initializeSessionStartAtomically,
   listSessionEvents,
+  withSessionRlsActorContext,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { CONTINUATION_FAILED_GOAL_PAUSED_REASON } from "@opengeni/contracts";
 import {
   createProductionAgentRuntime,
   prepareAgentTools,
   SAME_TOOL_FAILURE_LIMIT,
+  TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS,
 } from "@opengeni/runtime";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { turnContentEvents } from "@opengeni/testing/assertions";
@@ -25,13 +29,14 @@ import { TOOL_FAILURE_STOP_MESSAGE_ID } from "../src/activities/agent-turn/input
 
 // A turn whose tool calls keep failing, through the production worker turn
 // (real PostgreSQL): the harness ends it with its own notice as the final
-// answer, the model gets no further request, and the active goal pauses so a
-// continuation does not start the same loop again. A turn whose failures are
-// followed by a success runs to the model's own answer.
+// answer and the model gets no further request. The active goal keeps going
+// on its paced continuations, and pauses only after
+// TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS stopped turns in a row. A turn whose
+// failures are followed by a success runs to the model's own answer.
 
 const FIRST_PARTY_URL = "http://127.0.0.1:8000/v1/workspaces/{workspaceId}/mcp";
 const NOTICE =
-  "Opengeni stopped this turn because the model kept calling the sandbox file publish tool and all 10 calls failed.";
+  "Opengeni stopped this turn because the model kept calling the sandbox file publish tool and it failed 10 times in a row.";
 
 describe("repeated failing tool calls stop the turn (production worker, PostgreSQL)", () => {
   let shared: SharedTestDatabase;
@@ -172,7 +177,33 @@ describe("repeated failing tool calls stop the turn (production worker, PostgreS
         ),
       };
     };
-    return { ...(await attempt()), retry: attempt };
+    // Another message from the person, as a new turn of the same session.
+    const next = async () => {
+      const [trigger] = await appendSessionEvents(client.db, workspaceId, session.id, [
+        { type: "user.message", payload: { text: "Try again." } },
+      ]);
+      await withSessionRlsActorContext({ subjectId: grant.subjectId }, () =>
+        enqueueSessionTurnForTest(client.db, {
+          accountId: grant.accountId,
+          workspaceId,
+          sessionId: session.id,
+          triggerEventId: trigger!.id,
+          temporalWorkflowId: `session-${session.id}`,
+          source: "user",
+          prompt: "Try again.",
+          resources: [],
+          tools: [],
+          model: "scripted-model",
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          sandboxBackend: "none",
+          metadata: {},
+          initiator: { kind: "subject", subjectId: grant.subjectId },
+        }),
+      );
+      return await attempt();
+    };
+    return { ...(await attempt()), retry: attempt, next };
   }
 
   const failed = () => ({
@@ -180,14 +211,21 @@ describe("repeated failing tool calls stop the turn (production worker, PostgreS
     isError: true,
   });
 
-  test("the harness's notice is the turn's answer and the goal pauses", async () => {
+  const publishSteps = (count: number, prefix: string) =>
+    Array.from({ length: count }, (_, index) => ({
+      output: [
+        functionCall(
+          "opengeni__sandbox_file_publish",
+          { path: `r${index}.md` },
+          `${prefix}${index}`,
+        ),
+      ],
+    }));
+
+  test("the harness's notice is the turn's answer and the goal keeps going", async () => {
     const actual = await run(
       [
-        ...Array.from({ length: SAME_TOOL_FAILURE_LIMIT }, (_, index) => ({
-          output: [
-            functionCall("opengeni__sandbox_file_publish", { path: `r${index}.md` }, `c${index}`),
-          ],
-        })),
+        ...publishSteps(SAME_TOOL_FAILURE_LIMIT, "c"),
         { error: new Error("a stopped turn must never request another model step") },
       ],
       failed,
@@ -206,11 +244,9 @@ describe("repeated failing tool calls stop the turn (production worker, PostgreS
     expect(
       actual.events.filter((event) => event.type === "turn.completed").map((e) => e.payload),
     ).toEqual([{ output: NOTICE }]);
-    expect(actual.goal?.status).toBe("paused");
-    expect(actual.goal?.pausedReason).toBe(CONTINUATION_FAILED_GOAL_PAUSED_REASON);
-    expect(actual.goal?.rationale).toStartWith(NOTICE);
-    const paused = actual.events.filter((event) => event.type === "goal.paused");
-    expect(paused.map((event) => (event.payload as { actor?: string }).actor)).toEqual(["system"]);
+    // One stop (a short outage of one tool, say) does not pause the goal.
+    expect(actual.goal?.status).toBe("active");
+    expect(actual.events.filter((event) => event.type === "goal.paused")).toEqual([]);
     // The notice ends the turn in history too, so the next turn's model sees it.
     expect(actual.history.at(-1)).toMatchObject({
       type: "message",
@@ -218,6 +254,51 @@ describe("repeated failing tool calls stop the turn (production worker, PostgreS
       content: [{ type: "output_text", text: NOTICE }],
     });
   }, 60_000);
+
+  test(`the goal pauses after ${TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS} stopped turns in a row`, async () => {
+    const turns = TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS;
+    const actual = await run(
+      Array.from({ length: turns }, (_, turn) => publishSteps(SAME_TOOL_FAILURE_LIMIT, `t${turn}-`))
+        .flat()
+        .concat([{ error: new Error("a stopped turn must never request another model step") }]),
+      failed,
+    );
+    expect(actual.goal?.status).toBe("active");
+    let latest = actual;
+    for (let turn = 1; turn < turns; turn += 1) {
+      latest = { ...(await actual.next()), retry: actual.retry, next: actual.next };
+      expect(latest.turn?.status).toBe("completed");
+      expect(latest.result.turnId).not.toBe(actual.result.turnId);
+      expect(latest.goal?.status).toBe(turn === turns - 1 ? "paused" : "active");
+    }
+    expect(latest.model.calls).toBe(turns * SAME_TOOL_FAILURE_LIMIT);
+    expect(latest.goal?.pausedReason).toBe(CONTINUATION_FAILED_GOAL_PAUSED_REASON);
+    expect(latest.goal?.rationale).toStartWith(NOTICE);
+    const paused = latest.events.filter((event) => event.type === "goal.paused");
+    expect(paused.map((event) => (event.payload as { actor?: string }).actor)).toEqual(["system"]);
+  }, 120_000);
+
+  test("a turn that ends normally restarts the count", async () => {
+    // Stopped, answered, stopped, stopped: three stops, but not in a row.
+    const actual = await run(
+      [
+        ...publishSteps(SAME_TOOL_FAILURE_LIMIT, "a"),
+        { output: [assistantMessage("Nothing to publish.")] },
+        ...publishSteps(SAME_TOOL_FAILURE_LIMIT, "b"),
+        ...publishSteps(SAME_TOOL_FAILURE_LIMIT, "c"),
+        { error: new Error("a stopped turn must never request another model step") },
+      ],
+      failed,
+    );
+    const answered = await actual.next();
+    expect(answered.turn?.status).toBe("completed");
+    expect(answered.goal?.status).toBe("active");
+    await actual.next();
+    const stopped = await actual.next();
+    expect(stopped.turn?.status).toBe("completed");
+    expect(stopped.model.calls).toBe(3 * SAME_TOOL_FAILURE_LIMIT + 1);
+    expect(stopped.goal?.status).toBe("active");
+  }, 120_000);
 
   test("a replacement attempt keeps the failed calls its predecessor made", async () => {
     const firstAttemptFailures = 6;
@@ -247,7 +328,7 @@ describe("repeated failing tool calls stop the turn (production worker, PostgreS
     expect(
       retried.events.filter((event) => event.type === "turn.completed").map((e) => e.payload),
     ).toEqual([{ output: NOTICE }]);
-    expect(retried.goal?.status).toBe("paused");
+    expect(retried.goal?.status).toBe("active");
   }, 60_000);
 
   test("polling and failures followed by a success run to the model's own answer", async () => {

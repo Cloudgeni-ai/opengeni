@@ -141,7 +141,7 @@ describe("a repository attached during the turn", () => {
       model: new ScriptedModel([]),
       sandboxEnvironment: environment,
       activeSandboxBackend: "selfhosted",
-      sandboxWorkspaceRoot: "/Users/someone/work",
+      sandboxWorkspaceRoot: "/Users/user/work",
     });
     expect(api.addTurnAttachedRepository(agent, attached)).toBe("unsupported");
   });

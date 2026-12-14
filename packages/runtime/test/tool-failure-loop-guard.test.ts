@@ -6,6 +6,7 @@ import { REPEATED_CALL_LIMIT, REPEATED_CALL_NOTICE } from "../src/repeated-tool-
 import {
   CONSECUTIVE_TOOL_FAILURE_LIMIT,
   SAME_TOOL_FAILURE_LIMIT,
+  beginToolStep,
   createToolFailureLoopGuard,
   installToolFailureLoopGuard,
   isFailedToolResult,
@@ -13,6 +14,7 @@ import {
   recordToolResult,
   seedToolFailureLoopGuard,
   toolFailureStopMessage,
+  type ToolFailureLoopGuard,
   type ToolFailureStop,
 } from "../src/tool-failure-loop-guard";
 
@@ -22,14 +24,20 @@ function counting() {
   return { guard, stops };
 }
 
+/** One model response with one call, and its result. */
+function respond(guard: ToolFailureLoopGuard, toolName: string, failed: boolean) {
+  beginToolStep(guard);
+  recordToolResult(guard, toolName, failed);
+}
+
 describe("tool failure loop guard: counting", () => {
-  test(`stops after ${SAME_TOOL_FAILURE_LIMIT} failed calls of one tool since the last success`, () => {
+  test(`stops after ${SAME_TOOL_FAILURE_LIMIT} responses with a failed call of one tool since the last success`, () => {
     const { guard, stops } = counting();
     for (let index = 1; index < SAME_TOOL_FAILURE_LIMIT; index += 1) {
-      recordToolResult(guard, "opengeni__sandbox_file_publish", true);
+      respond(guard, "opengeni__sandbox_file_publish", true);
     }
     expect(stops).toEqual([]);
-    recordToolResult(guard, "opengeni__sandbox_file_publish", true);
+    respond(guard, "opengeni__sandbox_file_publish", true);
     expect(stops).toEqual([
       {
         rule: "same_tool",
@@ -38,17 +46,49 @@ describe("tool failure loop guard: counting", () => {
       },
     ]);
     // Stops once.
-    recordToolResult(guard, "opengeni__sandbox_file_publish", true);
+    respond(guard, "opengeni__sandbox_file_publish", true);
     expect(stops).toHaveLength(1);
+  });
+
+  test("one response with many failing calls counts once, so the model sees their results", () => {
+    const { guard, stops } = counting();
+    beginToolStep(guard);
+    for (let index = 0; index < 3 * CONSECUTIVE_TOOL_FAILURE_LIMIT; index += 1) {
+      recordToolResult(guard, "github_get_file", true);
+      recordToolResult(guard, `link_check_${index}`, true);
+    }
+    expect(stops).toEqual([]);
+    expect(guard.consecutive).toBe(1);
+    expect(guard.byTool.get("github_get_file")).toBe(1);
+    // The next responses keep counting from there.
+    for (let index = 1; index < SAME_TOOL_FAILURE_LIMIT; index += 1) {
+      beginToolStep(guard);
+      recordToolResult(guard, "github_get_file", true);
+      recordToolResult(guard, "github_get_file", true);
+    }
+    expect(stops).toEqual([
+      { rule: "same_tool", toolName: "github_get_file", failures: SAME_TOOL_FAILURE_LIMIT },
+    ]);
+  });
+
+  test("a success in the same response still resets", () => {
+    const { guard, stops } = counting();
+    for (let round = 0; round < 3 * SAME_TOOL_FAILURE_LIMIT; round += 1) {
+      beginToolStep(guard);
+      recordToolResult(guard, "flaky", true);
+      recordToolResult(guard, "flaky", false);
+    }
+    expect(stops).toEqual([]);
+    expect(guard.consecutive).toBe(0);
   });
 
   test("any successful call resets every count: retries that succeed never stop the turn", () => {
     const { guard, stops } = counting();
     for (let round = 0; round < 50; round += 1) {
       for (let index = 1; index < SAME_TOOL_FAILURE_LIMIT; index += 1) {
-        recordToolResult(guard, "flaky", true);
+        respond(guard, "flaky", true);
       }
-      recordToolResult(guard, round % 2 ? "flaky" : "exec_command", false);
+      respond(guard, round % 2 ? "flaky" : "exec_command", false);
     }
     expect(stops).toEqual([]);
   });
@@ -56,11 +96,7 @@ describe("tool failure loop guard: counting", () => {
   test("polling that keeps succeeding never stops the turn", () => {
     const { guard, stops } = counting();
     for (let index = 0; index < 1_000; index += 1) {
-      recordToolResult(
-        guard,
-        index % 2 ? "opengeni__command_read" : "opengeni__command_wait",
-        false,
-      );
+      respond(guard, index % 2 ? "opengeni__command_read" : "opengeni__command_wait", false);
     }
     expect(stops).toEqual([]);
   });
@@ -68,7 +104,7 @@ describe("tool failure loop guard: counting", () => {
   test("a polling tool's failures never count, and do not reset the counts either", () => {
     const { guard, stops } = counting();
     for (let index = 1; index < SAME_TOOL_FAILURE_LIMIT; index += 1) {
-      recordToolResult(guard, "opengeni__sandbox_file_publish", true);
+      respond(guard, "opengeni__sandbox_file_publish", true);
     }
     for (let index = 0; index < 1_000; index += 1) {
       for (const name of [
@@ -78,20 +114,20 @@ describe("tool failure loop guard: counting", () => {
         "opengeni__wait_for_input",
         "write_stdin",
       ]) {
-        recordToolResult(guard, name, true);
+        respond(guard, name, true);
       }
     }
     expect(stops).toEqual([]);
     expect(guard.consecutive).toBe(SAME_TOOL_FAILURE_LIMIT - 1);
-    recordToolResult(guard, "opengeni__sandbox_file_publish", true);
+    respond(guard, "opengeni__sandbox_file_publish", true);
     expect(stops.map((stop) => stop.toolName)).toEqual(["opengeni__sandbox_file_publish"]);
   });
 
-  test(`stops after ${CONSECUTIVE_TOOL_FAILURE_LIMIT} failed calls in a row across tools`, () => {
+  test(`stops after ${CONSECUTIVE_TOOL_FAILURE_LIMIT} failed responses in a row across tools`, () => {
     const { guard, stops } = counting();
     const tools = ["a", "b", "c"];
     for (let index = 0; index < CONSECUTIVE_TOOL_FAILURE_LIMIT; index += 1) {
-      recordToolResult(guard, tools[index % tools.length]!, true);
+      respond(guard, tools[index % tools.length]!, true);
     }
     expect(stops).toEqual([
       { rule: "consecutive", toolName: "b", failures: CONSECUTIVE_TOOL_FAILURE_LIMIT },
@@ -102,10 +138,10 @@ describe("tool failure loop guard: counting", () => {
     const { guard, stops } = counting();
     for (let round = 0; round < 20; round += 1) {
       for (const name of ["github_get_file", "slack_search", "gmail_search"]) {
-        recordToolResult(guard, name, true);
-        recordToolResult(guard, name, true);
+        respond(guard, name, true);
+        respond(guard, name, true);
       }
-      recordToolResult(guard, "web_fetch", false);
+      respond(guard, "web_fetch", false);
     }
     expect(stops).toEqual([]);
   });
@@ -136,6 +172,19 @@ describe("tool failure loop guard: what counts as a failure", () => {
       ),
     ).toBe(true);
     expect(isFailedToolResult("t", REPEATED_CALL_NOTICE)).toBe(true);
+    // request_human_input's guardrail rejections, as the SDK returns them.
+    expect(
+      isFailedToolResult(
+        "request_human_input",
+        "Nothing was asked: the request_human_input arguments do not match its schema. Fix this and call request_human_input again: questions: Invalid input.",
+      ),
+    ).toBe(true);
+    expect(
+      isFailedToolResult(
+        "request_human_input",
+        "Invalid request_human_input arguments. Call the tool again with valid JSON matching its schema.",
+      ),
+    ).toBe(true);
     expect(
       isFailedToolResult(
         "tool_invoke",
@@ -150,6 +199,10 @@ describe("tool failure loop guard: what counts as a failure", () => {
       isFailedToolResult("exec_command", "Process exited with code 1\nOutput:\nerror: x"),
     ).toBe(false);
     expect(isFailedToolResult("t", "Tool execution was not approved.")).toBe(false);
+    // The person's own refusal through the question tool is an answer.
+    expect(isFailedToolResult("request_human_input", "Nothing was asked. The person was")).toBe(
+      false,
+    );
     expect(isFailedToolResult("t", [{ type: "text", text: "ok" }])).toBe(false);
     // `{"ok":false}` is a failure only for tool_invoke, which ran nothing.
     expect(isFailedToolResult("other", JSON.stringify({ ok: false }))).toBe(false);
@@ -174,6 +227,9 @@ describe("tool failure loop guard: what counts as a failure", () => {
     expect(isFailedToolResult(publish, schemaError)).toBe(true);
     expect(isFailedToolResult(publish, { type: "text", text: REPEATED_CALL_NOTICE })).toBe(true);
     expect(isFailedToolResult(publish, `Tool ${publish} not found in agent Opengeni.`)).toBe(true);
+    // What the SDK stores for it on generic routes, as a replayed attempt reads it.
+    expect(isFailedToolResult(publish, `Tool '${publish}' not found.`)).toBe(true);
+    expect(isFailedToolResult(publish, `Tool 'other_tool' not found.`)).toBe(false);
     expect(
       isFailedToolResult(publish, [
         { type: "input_text", text: "The tool reported an error." },
@@ -202,15 +258,15 @@ describe("tool failure loop guard: the notice", () => {
       failures: 10,
     };
     expect(toolFailureStopMessage(sameTool)).toBe(
-      "Opengeni stopped this turn because the model kept calling the sandbox file publish tool and all 10 calls failed.",
+      "Opengeni stopped this turn because the model kept calling the sandbox file publish tool and it failed 10 times in a row.",
     );
     expect(toolFailureStopMessage(sameTool, { suggestAnotherModel: true })).toBe(
-      "Opengeni stopped this turn because the model kept calling the sandbox file publish tool and all 10 calls failed. Try another model for this chat.",
+      "Opengeni stopped this turn because the model kept calling the sandbox file publish tool and it failed 10 times in a row. Try another model for this chat.",
     );
     expect(
       toolFailureStopMessage({ rule: "consecutive", toolName: "web_fetch", failures: 20 }),
     ).toBe(
-      "Opengeni stopped this turn because the model's last 20 tool calls all failed. The last one called the web fetch tool.",
+      "Opengeni stopped this turn because the model's tool calls failed 20 times in a row. The last one called the web fetch tool.",
     );
   });
 });
@@ -369,6 +425,49 @@ function failedPublishHistory(count: number, prefix = "h") {
 }
 
 describe("tool failure loop guard: durable history", () => {
+  test("a replayed call to a tool that does not exist counts as the live one does", () => {
+    const { guard } = counting();
+    const seeded = { getAllTools: async () => [] } as {
+      getAllTools: (context: unknown) => Promise<never[]>;
+    };
+    installToolFailureLoopGuard(seeded, guard);
+    seedToolFailureLoopGuard(
+      seeded,
+      Array.from({ length: 12 }, (_, index) => [
+        historyCall("ghost", `g${index}`),
+        historyResult("ghost", `g${index}`, "Tool 'ghost' not found."),
+      ]).flat(),
+    );
+    expect(guard.consecutive).toBe(12);
+    expect(guard.byTool.get("ghost")).toBe(12);
+  });
+
+  test("calls of one response replay as one response", () => {
+    const { guard, stops } = counting();
+    const seeded = { getAllTools: async () => [] } as {
+      getAllTools: (context: unknown) => Promise<never[]>;
+    };
+    installToolFailureLoopGuard(seeded, guard);
+    // Two responses of five parallel failing publishes each.
+    const response = (round: number) => {
+      const ids = [0, 1, 2, 3, 4].map((index) => `p${round}-${index}`);
+      return [
+        ...ids.map((id) => historyCall("opengeni__sandbox_file_publish", id, { path: "" })),
+        ...ids.map((id) =>
+          historyResult(
+            "opengeni__sandbox_file_publish",
+            id,
+            JSON.stringify({ isError: true, content: [{ type: "text", text: "bad path" }] }),
+          ),
+        ),
+      ];
+    };
+    seedToolFailureLoopGuard(seeded, [...response(0), ...response(1)]);
+    expect(guard.consecutive).toBe(2);
+    expect(guard.byTool.get("opengeni__sandbox_file_publish")).toBe(2);
+    expect(stops).toEqual([]);
+  });
+
   test("replays the turn's results once, with tool_invoke counted for the tool it named", () => {
     const { guard, stops } = counting();
     const history = [
@@ -439,28 +538,54 @@ describe("tool failure loop guard: a real turn", () => {
     }
   });
 
-  test("arguments that do not match the schema, in parallel batches, stop the turn too", async () => {
+  test("arguments that do not match the schema, in parallel batches, stop the turn once per response", async () => {
     const f = await fixture(() => {
       throw new Error("rejected arguments must not reach the server");
     });
     try {
-      // The incident's shape: arguments written for another tool's schema.
+      // The incident's shape: arguments written for another tool's schema. A
+      // response of many failing calls counts once.
       const batch = (round: number) => ({
-        output: [0, 1, 2, 3].map((index) =>
+        output: Array.from({ length: SAME_TOOL_FAILURE_LIMIT + 2 }, (_, index) =>
           functionCall("opengeni__sandbox_file_publish", { path: "" }, `c${round}-${index}`),
         ),
       });
       const model = new ScriptedModel([
-        batch(0),
-        batch(1),
-        batch(2),
+        ...Array.from({ length: SAME_TOOL_FAILURE_LIMIT }, (_, round) => batch(round)),
         { error: new Error("a stopped turn must never request another model step") },
       ]);
       const stream = await run(f, model);
       expect(stream.error).toBeNull();
-      expect(model.calls).toBe(3);
+      expect(model.calls).toBe(SAME_TOOL_FAILURE_LIMIT);
       expect(f.calls).toEqual([]);
-      expect(f.prepared.inputWaitYield!.toolFailureStop?.rule).toBe("same_tool");
+      expect(f.prepared.inputWaitYield!.toolFailureStop).toEqual({
+        rule: "same_tool",
+        toolName: "opengeni__sandbox_file_publish",
+        failures: SAME_TOOL_FAILURE_LIMIT,
+      });
+    } finally {
+      await f.prepared.close();
+    }
+  });
+
+  test("request_human_input arguments its guardrail rejects count as failed calls", async () => {
+    const f = await fixture(() => publishError);
+    try {
+      const model = new ScriptedModel([
+        ...Array.from({ length: SAME_TOOL_FAILURE_LIMIT }, (_, index) => ({
+          // What a provider sends when it rewrote another tool's call.
+          output: [functionCall("request_human_input", { path: `r${index}.md` }, `q${index}`)],
+        })),
+        { error: new Error("a stopped turn must never request another model step") },
+      ]);
+      const stream = await run(f, model);
+      expect(stream.error).toBeNull();
+      expect(model.calls).toBe(SAME_TOOL_FAILURE_LIMIT);
+      expect(f.prepared.inputWaitYield!.toolFailureStop).toEqual({
+        rule: "same_tool",
+        toolName: "request_human_input",
+        failures: SAME_TOOL_FAILURE_LIMIT,
+      });
     } finally {
       await f.prepared.close();
     }

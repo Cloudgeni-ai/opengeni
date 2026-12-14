@@ -43,6 +43,7 @@ import {
 export {
   CONSECUTIVE_TOOL_FAILURE_LIMIT,
   SAME_TOOL_FAILURE_LIMIT,
+  TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS,
   seedToolFailureLoopGuard,
   toolFailureStopMessage,
   type ToolFailureStop,
@@ -308,6 +309,7 @@ import {
   resolveAgentToolFamilies,
   resolveAgentMediaToolSurface,
   rarelyUsedRuntimeToolsSearchable,
+  repositorySkillReaderInEveryRequest,
   toolResultReaderInEveryRequest,
   type ResolvedAgentConfig,
   AttemptToolResult,
@@ -4693,6 +4695,9 @@ export function buildOpenGeniAgent(
       ...(editableArtifactToolsAvailable ? { editableArtifactToolsAvailable: true } : {}),
       ...(options.videoGeneration ? { videoGenerationAvailable: true } : {}),
       ...repositoryWorkspaceSkillPathsOption(resources),
+      ...(repositorySkillReaderInEveryRequest(options.firstRequestToolsRevision ?? 0)
+        ? { repositorySkillReaderListed: true }
+        : {}),
       ...(options.deferRepositorySkillIndex ? { deferRepositorySkillIndex: true } : {}),
       publishRepositorySkills: async (index) => {
         // Without a publisher nothing is stored, so nothing is shown: an
@@ -6492,6 +6497,8 @@ function buildAgentCapabilitiesFromComposition(
     videoGenerationAvailable?: boolean;
     workspaceSkillPaths?: readonly WorkspaceSkillSearchPath[];
     deferRepositorySkillIndex?: boolean;
+    /** List `repository_skill_read` even before the chat has a repository (revision 3). */
+    repositorySkillReaderListed?: boolean;
     publishRepositorySkills?: (index: RepositorySkillsIndex | null) => Promise<void>;
     structuredToolTransport?: boolean;
     supportsImageInput?: boolean;
@@ -6601,10 +6608,13 @@ function buildAgentCapabilitiesFromComposition(
       ...(toolCancellation ? {} : { configureTools: withExecOpCorrelation }),
     }),
   ];
-  if (options.workspaceSkillPaths?.length) {
+  if (options.workspaceSkillPaths?.length || options.repositorySkillReaderListed) {
+    // Without repositories it has no folders: no notice, no index, and a read
+    // says so without touching the sandbox. The same tool in the same place
+    // either way, so the chat's first repository leaves the tool list as is.
     caps.push(
       workspaceSkills(
-        options.workspaceSkillPaths,
+        options.workspaceSkillPaths ?? [],
         skillComposition.configuredNames,
         skillComposition.nativeToolNames,
         {
@@ -16246,6 +16256,21 @@ function sandboxRepositoryCloneHooks(
 }
 
 /**
+ * What addTurnAttachedRepository would do, changing nothing: `absent` (it
+ * would add it), `present` or `unsupported`.
+ */
+export function turnAttachedRepositoryStatus(
+  agent: Agent<any, any>,
+  resource: Extract<ResourceRef, { kind: "repository" }>,
+): "absent" | "present" | "unsupported" {
+  const inputs = agentCloneInputs.get(agent);
+  if (!inputs) return "unsupported";
+  const backend = inputs.activeSandboxBackend ?? inputs.settings.sandboxBackend;
+  if (!repositoryUsesSandboxClone(inputs.settings, resource, backend)) return "unsupported";
+  return resourcesIncludeRepository(inputs.resources, resource.uri) ? "present" : "absent";
+}
+
+/**
  * Add a repository attached to the chat during this turn to the agent's
  * repository-clone hook, so every later setup of the attempt clones it with
  * the turn's own repositories (one credential helper covers them all). The
@@ -16257,11 +16282,9 @@ export function addTurnAttachedRepository(
   agent: Agent<any, any>,
   resource: Extract<ResourceRef, { kind: "repository" }>,
 ): "added" | "present" | "unsupported" {
-  const inputs = agentCloneInputs.get(agent);
-  if (!inputs) return "unsupported";
-  const backend = inputs.activeSandboxBackend ?? inputs.settings.sandboxBackend;
-  if (!repositoryUsesSandboxClone(inputs.settings, resource, backend)) return "unsupported";
-  if (resourcesIncludeRepository(inputs.resources, resource.uri)) return "present";
+  const status = turnAttachedRepositoryStatus(agent, resource);
+  if (status !== "absent") return status;
+  const inputs = agentCloneInputs.get(agent)!;
   inputs.resources = [...inputs.resources, resource];
   agentRepositoryCloneHooks.set(agent, [
     ...(agentRepositoryCloneHooks.get(agent) ?? []).filter(

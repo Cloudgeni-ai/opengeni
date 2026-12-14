@@ -5313,6 +5313,7 @@ async function acceptSessionUserMessageInFileScope(
       workspaceId,
       text: input.text,
       attached: [...existingSession.resources, ...requestedResources],
+      removed: existingSession.removedRepositories,
     });
     const admittedResources = messageNamedResources.length
       ? normalizeResources([...requestedResources, ...messageNamedResources])

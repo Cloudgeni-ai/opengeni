@@ -269,4 +269,30 @@ describe("waitingOn says what the open card asks", () => {
     ]);
     expect((await waitingOn(started))?.reason).toBe("Which region should I deploy to?");
   });
+
+  test("a question with a label is named by its label, as its card titles it", async () => {
+    if (!client) return;
+    const started = await startTurn();
+    await pause(started, [
+      {
+        type: "session.humanInput.requested",
+        payload: {
+          request: {
+            id: crypto.randomUUID(),
+            questions: [
+              {
+                id: "branch",
+                kind: "text",
+                label: "Which branch?",
+                prompt: "Which branch should I open the pull request against?",
+              },
+            ],
+            allowSkip: false,
+            expiresAt: null,
+          },
+        },
+      },
+    ]);
+    expect((await waitingOn(started))?.reason).toBe("Which branch?");
+  });
 });

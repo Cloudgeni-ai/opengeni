@@ -460,6 +460,13 @@ export class WorkspaceSkillsCapability extends Capability {
               "invalid_request",
               "listFiles:true cannot be combined with paths.",
             );
+          // Listed before the chat has a repository (first-request tools
+          // revision 3): nothing to read, and nothing touches the sandbox.
+          if (this.searchPaths.length === 0)
+            throw new SkillFileError(
+              "missing_file",
+              "This chat has no repository attached, so it has no repository skills.",
+            );
           const discovery = await this.discover();
           const skill = discovery.skills.find(
             (entry) => repositorySkillId(entry) === request.skill,
@@ -512,6 +519,7 @@ export class WorkspaceSkillsCapability extends Capability {
    * Repository skills history item instead.
    */
   override async instructions(): Promise<string | null> {
+    if (this.searchPaths.length === 0) return null;
     await this.publish();
     return repositorySkillsNotice(this.searchPaths);
   }

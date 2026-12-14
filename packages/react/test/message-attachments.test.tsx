@@ -275,3 +275,32 @@ describe("a sent message's attachments", () => {
     expect(container.querySelector("[data-og-message-attachments]")).toBeNull();
   });
 });
+
+describe("a sent message's repositories", () => {
+  // Regression (December 2026): naming a repository attached it with nothing on
+  // screen, so the person could not tell the agent had been given it.
+  test("each repository the message attached shows as a chip above it", async () => {
+    const container = await renderTimeline(
+      historyMessage([
+        {
+          kind: "repository",
+          uri: "https://github.com/acme/api.git",
+          ref: "main",
+          provider: "github",
+          mountPath: "repos/github.com/acme/api",
+        } as ResourceRef,
+      ]),
+    );
+    const chips = container.querySelector("[data-og-message-repositories]");
+    expect(chips?.querySelectorAll("li")).toHaveLength(1);
+    expect(chips?.querySelector("li")?.getAttribute("title")).toBe(
+      t("messageTimeline.attachedRepository", { repository: "acme/api" }),
+    );
+    expect(chips?.textContent).toContain("acme/api");
+  });
+
+  test("a message with no repository shows none", async () => {
+    const container = await renderTimeline(historyMessage([pdf]));
+    expect(container.querySelector("[data-og-message-repositories]")).toBeNull();
+  });
+});

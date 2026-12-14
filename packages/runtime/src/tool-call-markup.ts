@@ -17,10 +17,17 @@ type Pair = [key: string, value: string];
 
 /**
  * Key/value pairs in one markup style, consuming the whole text. A missing
- * closing tag is accepted only on the last value; a value holding the next
- * key's opening tag is ambiguous.
+ * closing tag is accepted only on the last value and only when `openLast`
+ * says that value's end is known; a value holding the next key's opening tag
+ * is ambiguous.
  */
-function parsePairs(text: string, open: RegExp, close: string, nextOpen: string): Pair[] | null {
+function parsePairs(
+  text: string,
+  open: RegExp,
+  close: string,
+  nextOpen: string,
+  openLast: boolean,
+): Pair[] | null {
   const pairs: Pair[] = [];
   let rest = text;
   while (rest.trim() !== "") {
@@ -30,6 +37,7 @@ function parsePairs(text: string, open: RegExp, close: string, nextOpen: string)
     if (!key) return null;
     rest = rest.slice(opened[0].length);
     const end = rest.indexOf(close);
+    if (end < 0 && !openLast) return null;
     const value = end < 0 ? rest.trimEnd() : rest.slice(0, end);
     if (value.includes(nextOpen)) return null;
     pairs.push([key, value]);
@@ -39,8 +47,20 @@ function parsePairs(text: string, open: RegExp, close: string, nextOpen: string)
   return pairs.length > 0 ? pairs : null;
 }
 
+/**
+ * How a text's end is known. A last value without its closing tag is read
+ * only when its end is known: the text is a complete JSON string the provider
+ * parsed (`bounded`), or it ends with the call's own closing tag. Otherwise a
+ * cut-off generation could run with a truncated value.
+ */
+export type ArgumentTextOptions = { bounded?: boolean };
+
 /** GLM `<arg_key>` / `<arg_value>` or Qwen `<parameter=…>` pairs, as strings. */
-export function parseArgumentMarkup(text: string): Record<string, string> | null {
+export function parseArgumentMarkup(
+  text: string,
+  options: ArgumentTextOptions = {},
+): Record<string, string> | null {
+  const openLast = options.bounded === true || CALL_END.test(text);
   const body = text.replace(CALL_END, "");
   const pairs = /^\s*<arg_key>/u.test(body)
     ? parsePairs(
@@ -48,11 +68,16 @@ export function parseArgumentMarkup(text: string): Record<string, string> | null
         /^\s*<arg_key>([\s\S]*?)<\/arg_key>\s*<arg_value>/u,
         "</arg_value>",
         "<arg_key>",
+        openLast,
       )
     : /^\s*<parameter=/u.test(body)
-      ? (parsePairs(body, /^\s*<parameter=([^>]*)>\n?/u, "</parameter>", "<parameter=")?.map(
-          ([key, value]): Pair => [key, value.replace(/\n$/u, "")],
-        ) ?? null)
+      ? (parsePairs(
+          body,
+          /^\s*<parameter=([^>]*)>\n?/u,
+          "</parameter>",
+          "<parameter=",
+          openLast,
+        )?.map(([key, value]): Pair => [key, value.replace(/\n$/u, "")]) ?? null)
       : null;
   if (!pairs) return null;
   const result: Record<string, string> = {};
@@ -64,7 +89,11 @@ export function parseArgumentMarkup(text: string): Record<string, string> | null
 }
 
 /** A JSON object, or argument markup, written as text; otherwise null. */
-export function parseArgumentText(text: string): Record<string, unknown> | null {
+export function parseArgumentText(
+  text: string,
+  options: ArgumentTextOptions = {},
+): Record<string, unknown> | null {
+  if (CALL_END.test(text) && !options.bounded) return parseCallText(text);
   const trimmed = text.replace(CALL_END, "").trim();
   if (trimmed.startsWith("{")) {
     try {
@@ -74,7 +103,14 @@ export function parseArgumentText(text: string): Record<string, unknown> | null 
       return null;
     }
   }
-  return parseArgumentMarkup(trimmed);
+  return parseArgumentMarkup(trimmed, options);
+}
+
+function parseCallText(text: string): Record<string, unknown> | null {
+  const trimmed = text.replace(CALL_END, "").trim();
+  if (trimmed.startsWith("{")) return parseArgumentText(trimmed, { bounded: true });
+  // It ended with the call's closing tag, so its last value is complete.
+  return parseArgumentMarkup(trimmed, { bounded: true });
 }
 
 const LEADING_CLOSE = /^\s*<\/(?:arg_value|parameter|arg_key)>/u;

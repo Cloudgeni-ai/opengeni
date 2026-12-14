@@ -76,8 +76,10 @@ BEGIN
     END IF;
     -- 2012: approvals every one of which an earlier pause of this turn
     -- already named were pushed then. Per turn: a provider may reuse call ids
-    -- across turns.
+    -- across turns, and a pause without a turn always pushes. Reads the
+    -- (workspace_id, turn_id, type) index.
     IF NEW.type = 'session.requiresAction' AND v_question_kind IS NULL
+      AND NEW.turn_id IS NOT NULL
       AND jsonb_typeof(NEW.payload -> 'approvals') = 'array'
       AND jsonb_array_length(NEW.payload -> 'approvals') > 0
       AND NOT EXISTS (
@@ -85,10 +87,10 @@ BEGIN
         WHERE NOT EXISTS (
           SELECT 1 FROM session_events earlier
           WHERE earlier.workspace_id = NEW.workspace_id
-            AND earlier.session_id = NEW.session_id
+            AND earlier.turn_id = NEW.turn_id
             AND earlier.type = 'session.requiresAction'
+            AND earlier.session_id = NEW.session_id
             AND earlier.sequence < NEW.sequence
-            AND earlier.turn_id IS NOT DISTINCT FROM NEW.turn_id
             AND jsonb_typeof(earlier.payload -> 'approvals') = 'array'
             AND earlier.payload -> 'approvals' @> jsonb_build_array(
               jsonb_build_object('id', approval.value ->> 'id'))

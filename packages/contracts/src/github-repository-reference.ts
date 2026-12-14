@@ -17,8 +17,9 @@ export type GitHubRepositoryReference = {
   tree: string | null;
 };
 
-// GitHub logins: letters, digits and single hyphens, at most 39 characters.
-const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/u;
+// GitHub logins: letters, digits and single hyphens, at most 39 characters,
+// plus `_` for enterprise managed users (`name_shortcode`).
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9_]|-(?=[A-Za-z0-9_])){0,38}$/u;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/u;
 // First path segments of github.com pages that are not an owner.
 const RESERVED_OWNERS = new Set([
@@ -85,14 +86,25 @@ export function parseGitHubRepositoryReference(value: string): GitHubRepositoryR
   return bare ? reference(bare[1]!, bare[2]!, null) : null;
 }
 
-const LINK_IN_TEXT = /(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s<>()[\]{}"'`|]+/giu;
+// Not part of another host (`notgithub.com`, `gist.github.com`) or word.
+const LINK_IN_TEXT = /(?<![\w.@-])(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s<>()[\]{}"'`|]+/giu;
+// A Git SSH remote, as `git remote -v` prints it: git@github.com:owner/name.git.
+const SSH_IN_TEXT =
+  /(?<![\w.-])(?:ssh:\/\/)?git@github\.com[:/]([A-Za-z0-9][A-Za-z0-9_-]{0,38}\/[A-Za-z0-9_.-]{1,100})/giu;
+// Bare owners take the strict login pattern (no `_`): in free text a name
+// like `my_dir/file` is far likelier a path than an enterprise login.
 const BARE_IN_TEXT =
-  /(?<![\w.@/:-])([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100})(?![\w/-]|\.[\w])/gu;
+  /(?<![\w.@/:-])([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100})\/?(?![\w/-]|\.[\w])/gu;
+// Code and quotes: fenced blocks (closed or running to the end), inline code
+// and `>` quoted lines. A bare name there is something pasted or quoted, not
+// a request; a full link there still counts.
+const CODE_OR_QUOTE = /```[\s\S]*?(?:```|(?![\s\S]))|`[^`\n]+`|^[ \t]*>[^\n]*/gmu;
 
 /**
  * The repositories a person names in `text`, in the order they first appear,
- * at most `limit`: github.com links, and bare `owner/name` words (not part of
- * a path, an address or a link). Names are only candidates: the caller
+ * at most `limit`: github.com links, Git SSH remotes, and bare `owner/name`
+ * words (not part of a path, an address or a link, nor in code or a quote).
+ * Names are only candidates: the caller
  * attaches one only where an installation or the person's own selection
  * covers it, so `and/or` or `src/app` attach nothing.
  */
@@ -115,9 +127,20 @@ export function githubRepositoryReferencesInText(
     // Trailing sentence punctuation is not part of the link.
     add(at, parseGitHubRepositoryReference(match[0].replace(/[.,;:!?]+$/u, "")));
   }
+  for (const match of text.matchAll(SSH_IN_TEXT)) {
+    const at = match.index ?? 0;
+    links.push([at, at + match[0].length]);
+    add(at, parseGitHubRepositoryReference(match[1]!.replace(/[.,;:!?]+$/u, "")));
+  }
+  const quoted: Array<[number, number]> = [];
+  for (const match of text.matchAll(CODE_OR_QUOTE)) {
+    const at = match.index ?? 0;
+    quoted.push([at, at + match[0].length]);
+  }
   for (const match of text.matchAll(BARE_IN_TEXT)) {
     const at = match.index ?? 0;
     if (links.some(([start, end]) => at >= start && at < end)) continue;
+    if (quoted.some(([start, end]) => at >= start && at < end)) continue;
     add(at, parseGitHubRepositoryReference(match[1]!.replace(/[.,;:!?]+$/u, "")));
   }
   return [...found.values()]

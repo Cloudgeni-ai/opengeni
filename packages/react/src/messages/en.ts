@@ -3612,6 +3612,7 @@ export const englishMessages = {
     "Conversation history compacted · ~{before} → ~{after} estimated history tokens",
   "messageTimeline.copyAnswer": "Copy answer",
   "messageTimeline.copyMessage": "Copy message",
+  "messageTimeline.attachedRepository": "Attached {repository}",
   "messageTimeline.couldnTLoadLaterActivity": "Couldn’t load later activity. {message}",
   "messageTimeline.couldnTStart": "Couldn't start",
   "messageTimeline.details": "Details",
@@ -5245,7 +5246,7 @@ export const englishMessages = {
   "sessionChrome.needsAttention": "Needs attention",
   "sessionChrome.needsYouAnswer": "Needs your answer",
   "sessionChrome.needsYouApproval": "Needs your approval",
-  "sessionChrome.needsYouApprovals": "{count} approvals need you",
+  "sessionChrome.needsYouMore": "{title} (+{count} more)",
   "sessionChrome.needsYouLabel": "{label}: {title}",
   "sessionChrome.noAgentDetails": "No agent details.",
   "sessionChrome.noConnectedPlanIncludesThisGoalModel":

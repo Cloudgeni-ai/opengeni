@@ -3339,7 +3339,9 @@ function SessionChatPane(props: {
               if (!card) return;
               // Centered, so its buttons clear the composer below the list.
               card.scrollIntoView({ block: "center", behavior: "smooth" });
-              card.querySelector<HTMLElement>("h3, [role=heading], button")?.focus({
+              // The card's title (an approval's h3, a question's h2), never
+              // one of its buttons, so Enter can't decide or collapse it.
+              card.querySelector<HTMLElement>("h2[tabindex], h3[tabindex]")?.focus({
                 preventScroll: true,
               });
             },

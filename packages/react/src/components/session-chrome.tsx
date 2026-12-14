@@ -359,10 +359,13 @@ export function sessionChromeNeedsYouPresentation(
   const label =
     needs.kind === "question"
       ? t("sessionChrome.needsYouAnswer")
-      : needs.count > 1
-        ? t("sessionChrome.needsYouApprovals", { count: needs.count })
-        : t("sessionChrome.needsYouApproval");
-  const title = needs.title.replace(/\s+/gu, " ").trim();
+      : t("sessionChrome.needsYouApproval");
+  const first = needs.title.replace(/\s+/gu, " ").trim();
+  // Worded as the session list's waiting reason: "Attach acme/api (+2 more)".
+  const title =
+    first && needs.count > 1
+      ? t("sessionChrome.needsYouMore", { title: first, count: needs.count - 1 })
+      : first;
   return {
     label,
     title,
