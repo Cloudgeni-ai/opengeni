@@ -86,11 +86,20 @@ export const ARTIFACT_ORIGIN_KEY = "opengeni.artifact_origin.v1";
 const TOOL_DISCLOSURE_TEXT_WITH_INVOKE =
   "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:";
 const TOOL_DISCLOSURE_TEXT_BY_NAME = "These tools are now available: ";
+/**
+ * A generic route's request never declares these tools. A provider that only
+ * accepts declared tool names turns a call by the tool's own name into a call
+ * to a tool the request did declare, with that tool's arguments, and the model
+ * cannot tell. tool_invoke is declared on every generic request.
+ */
+const TOOL_DISCLOSURE_TEXT_INVOKE_ONLY =
+  "These tools are now available through tool_invoke: pass the tool's exact name and a nested arguments object. Do not call one by its own name, which may run a different tool. Definitions:";
 
 /** Whether a developer message's text is a tool disclosure (see `toolDisclosureItem`). */
 export function isToolDisclosureText(text: string): boolean {
   return (
     text.startsWith(TOOL_DISCLOSURE_TEXT_WITH_INVOKE) ||
+    text.startsWith(TOOL_DISCLOSURE_TEXT_INVOKE_ONLY) ||
     text.startsWith(TOOL_DISCLOSURE_TEXT_BY_NAME)
   );
 }
@@ -126,18 +135,20 @@ export function responsesRouteDeclaresAdditionalTools(providerKind: string): boo
  * item where the route accepts it, otherwise a developer or system message
  * as text. Generic routes carry definitions and call through tool_invoke;
  * native routes retain native search and direct calls. Preserve the originating
- * viaToolInvoke value on replay rather than rewriting earlier instructions.
+ * viaToolInvoke and invokeOnly values on replay rather than rewriting earlier
+ * instructions: a disclosure recorded before invokeOnly existed keeps the text
+ * that also offered a call by name.
  */
 export function toolDisclosureItem(
   tools: Record<string, unknown>[],
-  options: { viaToolInvoke: boolean },
+  options: { viaToolInvoke: boolean; invokeOnly?: boolean },
 ): Record<string, unknown> {
   const names = tools.map((tool) => String(tool.name));
   return {
     type: "message",
     role: "developer",
     content: options.viaToolInvoke
-      ? `${TOOL_DISCLOSURE_TEXT_WITH_INVOKE}\n${JSON.stringify({ tools })}`
+      ? `${options.invokeOnly ? TOOL_DISCLOSURE_TEXT_INVOKE_ONLY : TOOL_DISCLOSURE_TEXT_WITH_INVOKE}\n${JSON.stringify({ tools })}`
       : `${TOOL_DISCLOSURE_TEXT_BY_NAME}${names.join(", ")}. Load them with tool_search using names ${JSON.stringify(names)}, then call them by name.`,
     providerData: { [TOOL_DISCLOSURE_KEY]: { tools } },
   };

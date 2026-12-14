@@ -457,6 +457,42 @@ describe("compact candidates and exact schema loading", () => {
       expect(JSON.stringify(after.slice(0, before.length))).toBe(JSON.stringify(before));
     }
   });
+  test("a generic search declares its tools through tool_invoke alone; an earlier receipt keeps its text", () => {
+    const runtime = new LazyToolRuntime("generic_dispatch", new Set());
+    runtime.refresh([candidate("tasks__get", "Get task")]);
+    const args = { query: "", names: ["tasks__get"] };
+    const marked = transformGenericDispatchResponse(
+      { usage: new Usage(), output: [call("load", "tool_search", args)] },
+      runtime,
+    ).output[0] as unknown as { providerData: Record<string, Record<string, unknown>> };
+    const marker = marked.providerData["opengeni.lazy_search.v1"]!;
+    expect(marker.invokeOnly).toBe(true);
+    const result = {
+      type: "function_call_result",
+      callId: "load",
+      name: "tool_search",
+      output: runtime.genericSearchOutput(args),
+    };
+    const text = (search: unknown) =>
+      String(
+        (
+          expandInteractionFamilyDisclosures([search, result] as Record<string, unknown>[]).at(
+            -1,
+          ) as { content: unknown }
+        ).content,
+      );
+    // A provider that only accepts declared tool names turns a call by the
+    // tool's own name into a call to a tool the request did declare.
+    expect(text(marked)).toStartWith(
+      "These tools are now available through tool_invoke: pass the tool's exact name and a nested arguments object. Do not call one by its own name, which may run a different tool. Definitions:\n",
+    );
+    expect(text(marked)).toContain('"name":"tasks__get"');
+    // A search recorded before invokeOnly existed replays the bytes it was sent with.
+    const { invokeOnly: _invokeOnly, ...earlier } = marker;
+    expect(text({ ...marked, providerData: { "opengeni.lazy_search.v1": earlier } })).toStartWith(
+      "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:\n",
+    );
+  });
   test("compact hits do not suppress a subsequent full disclosure", () => {
     const selected = candidate("tasks__get", "Get task");
     const runtime = new LazyToolRuntime("generic_dispatch", new Set());

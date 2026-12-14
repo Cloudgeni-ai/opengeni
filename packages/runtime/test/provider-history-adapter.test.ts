@@ -12,6 +12,7 @@ import { anthropicMessages } from "../src/anthropic-messages";
 import { TURN_OPERATIONAL_NOTICE_PREFIX } from "../src/context-compaction";
 import {
   chatRouteHoistsSystemMessages,
+  isToolDisclosureText,
   MACHINE_CONTINUATION_TEXT,
   projectHistoryForProvider,
   ProviderHistoryIncompatibleError,
@@ -91,6 +92,14 @@ describe("tool disclosure projection", () => {
     expect(String(disclosure.content)).toStartWith(
       "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:\n",
     );
+    // A generic disclosure recorded since invokeOnly existed: a provider that
+    // only accepts declared tool names turns a call by the tool's own name into
+    // a call to another tool, so the text offers tool_invoke alone.
+    const invokeOnly = toolDisclosureItem([OBSERVE], { viaToolInvoke: true, invokeOnly: true });
+    expect(String(invokeOnly.content)).toBe(
+      `These tools are now available through tool_invoke: pass the tool's exact name and a nested arguments object. Do not call one by its own name, which may run a different tool. Definitions:\n${JSON.stringify({ tools: [OBSERVE] })}`,
+    );
+    expect(isToolDisclosureText(String(invokeOnly.content))).toBe(true);
     const native = toolDisclosureItem([OBSERVE], { viaToolInvoke: false });
     expect(String(native.content)).toBe(
       'These tools are now available: interaction__browser_observe. Load them with tool_search using names ["interaction__browser_observe"], then call them by name.',
