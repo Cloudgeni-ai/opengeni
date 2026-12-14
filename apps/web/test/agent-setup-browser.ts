@@ -580,6 +580,12 @@ try {
             (await page.locator("[data-agent-setup-done]").innerText()).includes("is on."),
           `${what}: its Turn on adds the agent and its trigger together, once`,
         );
+        const openAgent = page.locator("[data-agent-setup-open]");
+        check(
+          (await openAgent.innerText()).trim() === "Open" &&
+            (await openAgent.getAttribute("aria-label")) === "Open Incident responder",
+          `${what}: the done card's Open is short and named in full`,
+        );
         await page.context().close();
 
         // A workspace that already has a webhook: the dialog goes straight to Turn on.
@@ -603,6 +609,12 @@ try {
             "https://hooks.example.com/source-hook" &&
             (await dialog.innerText()).includes("Alerts"),
           `${what}: with a webhook in place its source and URL show before Turn on`,
+        );
+        check(
+          (await dialog.innerText()).includes(
+            "Each run starts a new chat with Incident responder",
+          ) && !(await dialog.innerText()).includes("New chat each run"),
+          `${what}: the setup's trigger step says each run starts a new chat, with no Chat choice`,
         );
         await page.context().close();
       }

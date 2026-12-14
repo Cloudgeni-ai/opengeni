@@ -156,6 +156,11 @@ export interface AgentTriggerDialogProps {
    */
   webhookHere?: boolean | undefined;
   /**
+   * Each run starts a new chat with the agent (a guided setup's trigger,
+   * which the server saves that way): it offers no Chat choice.
+   */
+  newChatEachRun?: boolean | undefined;
+  /**
    * The full New automation form, for settings this dialog doesn't show,
    * starting at the source picked here when there is one, with the note,
    * chat choice and chosen repositories.
@@ -226,6 +231,7 @@ function AgentTriggerDialogBody({
   createTask,
   turnsOn,
   webhookHere,
+  newChatEachRun,
   onOpenFullForm,
   onAddSource,
 }: AgentTriggerDialogProps) {
@@ -980,7 +986,7 @@ function AgentTriggerDialogBody({
             />
           </Field>
         ) : null}
-        {picked && ready && advanced ? (
+        {picked && ready && advanced && !newChatEachRun ? (
           <AgentTriggerChatField
             agent={agent}
             workspaceId={workspaceId}

@@ -798,8 +798,10 @@ function AgentSetupReviewBody({
           size="sm"
           className="pointer-coarse:h-11"
           onClick={() => openAgent(agentId)}
+          aria-label={`Open ${shown}`}
+          data-agent-setup-open=""
         >
-          Open {shown}
+          Open
         </Button>
       </section>
     );
@@ -1350,6 +1352,7 @@ function AgentSetupReviewBody({
           keepWhileClosed={pendingTrigger.turnsOn !== null}
           turnsOn={pendingTrigger.turnsOn !== null}
           webhookHere
+          newChatEachRun
           onOpenChange={(open) => {
             if (open || triggerSaved.current) return;
             setPendingTrigger(null);

@@ -1126,7 +1126,8 @@ should do" box, then the Ready-made cards). Code:
   button is **Set up its trigger**: it opens the trigger dialog first (every
   source, event type, filter and webhook, starting from the chosen suggestion;
   **Another event** starts empty; no "full form" link, so it can't go around
-  the setup), and nothing is added until that dialog's last button, **Turn
+  the setup; no Chat choice, since each run starts a new chat with the
+  agent), and nothing is added until that dialog's last button, **Turn
   on**, sends the trigger with activate at the revision and plan the review
   showed, so the agent and its trigger are added together and a setup adds at
   most one trigger. Closing the dialog adds nothing and keeps the review. A

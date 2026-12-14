@@ -440,8 +440,10 @@ function AgentSetupSubject({
                     params: { workspaceId, agentId: addedId },
                   })
                 }
+                aria-label={`Open ${name}`}
+                data-agent-setup-open=""
               >
-                Open {name}
+                Open
               </Button>
             }
           >

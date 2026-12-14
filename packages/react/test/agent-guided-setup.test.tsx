@@ -379,6 +379,27 @@ test("New agent features PR reviewer, Optimizer and Incident responder; another 
   expect(linked.querySelector("h1")?.textContent).toContain("Triage");
 });
 
+test("a ready-made agent already here offers one short Open, named in full for assistive tech", async () => {
+  const client = fakeAgentsClient(
+    [makeAgent({ id: "agent-optimizer" as never, templateKey: "optimizer", name: "Optimizer" })],
+    { templates: [optimizer] },
+  );
+  const container = await render(
+    <AgentsTestHost context={setupContext(client)}>
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey="optimizer"
+        startChat={async () => true}
+      />
+    </AgentsTestHost>,
+  );
+  await flush();
+  await flush();
+  const open = container.querySelector<HTMLElement>("[data-agent-setup-open]")!;
+  expect(open.textContent).toBe("Open");
+  expect(open.getAttribute("aria-label")).toBe("Open Optimizer");
+});
+
 test("setup asks when it runs in one sentence and what it has access to, with more one + away", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   const starts: unknown[] = [];
@@ -1804,6 +1825,67 @@ test("an alert setup with a webhook already in the workspace shows its URL befor
   expect(dialog.textContent).toContain("Alerts");
   expect(button(dialog, "Turn on")).toBeTruthy();
   expect(client.calls.filter((call) => call[0] === "createEventSource")).toHaveLength(0);
+});
+
+test("a setup's trigger step offers no Chat choice, says each run starts a new chat, and keeps its Note", async () => {
+  const alert = { ...WEEKLY, when: { kind: "event", key: "template:0" } };
+  const client = fakeAgentsClient([], {
+    templates: [incident],
+    eventSources: [
+      {
+        id: "source-hook",
+        name: "Alerts",
+        kind: "webhook",
+        status: "active",
+        webhookUrl: "https://hooks.example.com/source-hook",
+      },
+    ],
+  } as never);
+  const server = withSetupServer(client, alert, "incident-responder");
+  const container = await render(
+    <AgentsTestHost
+      context={setupContext(client, {
+        ...GITHUB_ON,
+        clientConfig: { eventTriggers: { enabled: true } },
+      })}
+    >
+      <AgentSetupReview
+        session={setupSession(alert, {}, "incident-responder")}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Set up its trigger").click());
+  await flush();
+  await flush();
+  const dialog = document.querySelector<HTMLElement>("[role='dialog']")!;
+  // The server saves a setup's trigger as a new chat each run: no choice that wouldn't hold.
+  expect(dialog.textContent).toContain("Each run starts a new chat with Incident responder");
+  expect(
+    [...dialog.querySelectorAll("label")].some((label) => label.textContent?.trim() === "Chat"),
+  ).toBe(false);
+  expect(dialog.textContent).not.toContain("New chat each run");
+  const note = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    setValue.call(note, "Start with the payments service.");
+    note.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button(dialog, "Turn on").click());
+  await flush();
+  await flush();
+  const activation = client.calls.find((call) => call[0] === "activateAgentSetup")!;
+  const trigger = (activation[3] as { trigger: Record<string, unknown> }).trigger;
+  expect(trigger.runMode).toBe("new_session_per_run");
+  expect(trigger.targetSessionId).toBeUndefined();
+  expect(JSON.stringify(trigger.agentConfig)).toContain("Start with the payments service.");
+  expect(server.state.triggerAdded).toBe(true);
+  // Done: one short Open, named in full for assistive tech.
+  const open = container.querySelector<HTMLElement>("[data-agent-setup-open]")!;
+  expect(open.textContent).toBe("Open");
+  expect(open.getAttribute("aria-label")).toBe("Open Incident responder");
 });
 
 test("someone else's setup chat shows no review", async () => {
