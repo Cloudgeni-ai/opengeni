@@ -43,6 +43,7 @@ import { CONNECTION_LABEL_MAX_LENGTH } from "./connection-account-label";
 import { SessionAvatar, SessionDescription } from "./bots";
 import { secretValue } from "./secret-value";
 export * from "./session-target";
+export * from "./github-repository-reference";
 export * from "./session-links";
 export {
   SESSION_ACTIVITIES,

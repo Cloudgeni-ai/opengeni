@@ -706,6 +706,30 @@ function normalizedRepositoryUri(value: string): string {
   return `https://${url.host.toLowerCase()}/${path}.git`;
 }
 
+/**
+ * The names on the first page (up to 100) of a workspace App repository's
+ * branches, or null when the provider can't list them.
+ */
+export async function listWorkspaceGitHubRepositoryBranchNames(
+  deps: ApiRouteDeps,
+  repository: Pick<GitHubRepository, "id" | "installationId">,
+): Promise<Set<string> | null> {
+  const page = await workspaceGitHubRepositoryBranchServices.listProviderBranches(deps, {
+    installationId: repository.installationId,
+    repositoryId: repository.id,
+    page: 1,
+    limit: 100,
+  });
+  if (
+    !page ||
+    page.installationId !== repository.installationId ||
+    page.repositoryId !== repository.id
+  ) {
+    return null;
+  }
+  return new Set(page.branches);
+}
+
 export async function listWorkspaceGitHubRepositoryBranches(
   deps: ApiRouteDeps,
   input: {

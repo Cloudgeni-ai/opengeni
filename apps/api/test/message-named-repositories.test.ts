@@ -1,0 +1,132 @@
+import { describe, expect, test } from "bun:test";
+import {
+  githubRepositoryReferencesInText,
+  type AccessGrant,
+  type GitHubRepository,
+  type ResourceRef,
+} from "@opengeni/contracts";
+import type { ApiRouteDeps } from "@opengeni/core";
+import {
+  createMessageNamedRepositoryResolver,
+  selectMessageNamedRepositories,
+} from "../src/message-named-repositories";
+
+function repository(
+  id: number,
+  fullName: string,
+  extra: Partial<GitHubRepository> = {},
+): GitHubRepository {
+  const [owner, name] = fullName.split("/") as [string, string];
+  return {
+    id,
+    installationId: 71,
+    fullName,
+    name,
+    private: false,
+    htmlUrl: `https://github.com/${fullName}`,
+    cloneUrl: `https://github.com/${fullName}.git`,
+    defaultBranch: "main",
+    accountLogin: owner,
+    accountType: "Organization",
+    ...extra,
+  };
+}
+
+const catalog = [
+  repository(1, "codefreezefi/registration"),
+  repository(2, "codefreezefi/codefreeze.fi", { defaultBranch: "saga" }),
+  repository(3, "codefreezefi/old-site", { archived: true }),
+  // The same repository through a second installation: the lowest one is used.
+  repository(1, "codefreezefi/registration", { installationId: 70 }),
+  repository(4, "other/registration"),
+];
+
+function deps(branches: string[] = ["main", "feature/signup"]): ApiRouteDeps {
+  return {
+    githubAppApi: {
+      listRepositoryBranches: async (input: { installationId: number; repositoryId: number }) => ({
+        ...input,
+        defaultBranch: "main",
+        branches,
+        nextPage: null,
+      }),
+    },
+  } as unknown as ApiRouteDeps;
+}
+
+const select = (text: string, attached: ResourceRef[] = [], routeDeps = deps()) =>
+  selectMessageNamedRepositories(
+    routeDeps,
+    catalog,
+    githubRepositoryReferencesInText(text, 20),
+    attached,
+  );
+
+describe("repositories a message names", () => {
+  test("a link or owner/name the App covers attaches as a picker selection would", async () => {
+    const [resource, ...rest] = await select(
+      "Fix it in http://github.com/codefreezefi/registration/pull/3, please",
+    );
+    expect(rest).toEqual([]);
+    expect(resource).toEqual({
+      kind: "repository",
+      uri: "https://github.com/codefreezefi/registration.git",
+      ref: "main",
+      provider: "github",
+      mountPath: "repos/github.com/codefreezefi/registration",
+      githubInstallationId: 70,
+      githubRepositoryId: 1,
+      optional: true,
+    });
+    expect((await select("look at CodeFreezeFi/Codefreeze.fi")).map((r) => r.ref)).toEqual([
+      "saga",
+    ]);
+  });
+
+  test("uncovered, archived and already attached repositories attach nothing", async () => {
+    expect(await select("see codefreezefi/old-site and nobody/else, and/or src/app")).toEqual([]);
+    const [attached] = await select("codefreezefi/registration");
+    expect(await select("codefreezefi/registration again", [attached!])).toEqual([]);
+  });
+
+  test("a repository whose folder the chat already uses is skipped", async () => {
+    const clashing: ResourceRef = {
+      kind: "repository",
+      uri: "https://example.test/mirror.git",
+      ref: "main",
+      mountPath: "repos/github.com/codefreezefi/registration",
+    };
+    expect(await select("codefreezefi/registration", [clashing])).toEqual([]);
+  });
+
+  test("a branch link uses that branch; a branch with a slash is found among the branches", async () => {
+    expect(
+      (await select("https://github.com/codefreezefi/registration/tree/dev")).map((r) => r.ref),
+    ).toEqual(["dev"]);
+    expect(
+      (await select("https://github.com/codefreezefi/registration/tree/feature/signup/src")).map(
+        (r) => r.ref,
+      ),
+    ).toEqual(["feature/signup"]);
+    // Not a branch it can find: the default branch.
+    expect(
+      (
+        await select("https://github.com/codefreezefi/registration/tree/nope/src", [], deps([]))
+      ).map((r) => r.ref),
+    ).toEqual(["main"]);
+  });
+
+  test("without github:use nothing is looked up", async () => {
+    const resolve = createMessageNamedRepositoryResolver(() => {
+      throw new Error("must not read the catalog");
+    });
+    expect(
+      await resolve({
+        grant: { permissions: ["sessions:create"] } as unknown as AccessGrant,
+        workspaceId: "w",
+        references: githubRepositoryReferencesInText("codefreezefi/registration"),
+        attached: [],
+      }),
+    ).toEqual([]);
+  });
+});

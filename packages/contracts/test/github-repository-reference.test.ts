@@ -1,0 +1,115 @@
+import { describe, expect, test } from "bun:test";
+import {
+  githubRepositoryReferencesInText,
+  parseGitHubRepositoryReference,
+} from "../src/github-repository-reference";
+
+describe("parseGitHubRepositoryReference", () => {
+  test("names a repository by owner/name or by any github.com link into it", () => {
+    for (const value of [
+      "codefreezefi/registration",
+      "codefreezefi/registration.git",
+      "codefreezefi/registration/",
+      "https://github.com/codefreezefi/registration",
+      "http://github.com/codefreezefi/registration",
+      "https://www.github.com/codefreezefi/registration.git",
+      "github.com/codefreezefi/registration",
+      "https://github.com/codefreezefi/registration/pull/3",
+      "https://github.com/codefreezefi/registration/issues/12#issuecomment-1",
+      "https://github.com/codefreezefi/registration/blob/main/README.md",
+      "https://github.com/codefreezefi/registration?tab=readme-ov-file",
+    ]) {
+      expect(parseGitHubRepositoryReference(value)).toEqual({
+        owner: "codefreezefi",
+        name: "registration",
+        key: "codefreezefi/registration",
+        tree: null,
+      });
+    }
+  });
+
+  test("keeps what a branch link names after /tree/", () => {
+    expect(parseGitHubRepositoryReference("https://github.com/Acme/App/tree/main")?.tree).toBe(
+      "main",
+    );
+    expect(
+      parseGitHubRepositoryReference("https://github.com/Acme/App/tree/feature/login-form/")?.tree,
+    ).toBe("feature/login-form");
+    expect(parseGitHubRepositoryReference("https://github.com/Acme/App/tree/a%2Fb")?.tree).toBe(
+      "a/b",
+    );
+    expect(parseGitHubRepositoryReference("https://github.com/Acme/App")?.key).toBe("acme/app");
+  });
+
+  test("names nothing for other hosts, GitHub's own pages or malformed names", () => {
+    for (const value of [
+      "",
+      "registration",
+      "https://gitlab.com/codefreezefi/registration",
+      "https://github.com/codefreezefi",
+      "https://github.com/orgs/codefreezefi/repositories",
+      "https://github.com/settings/installations",
+      "see https://github.com/a/b",
+      "https://github.com/a/b and more",
+      "-bad/name",
+      "owner/..",
+      "a/b/c",
+      "notgithub.com/a/b",
+    ]) {
+      expect(parseGitHubRepositoryReference(value)).toBeNull();
+    }
+  });
+});
+
+describe("githubRepositoryReferencesInText", () => {
+  test("finds the repositories a message names, in order, once each", () => {
+    const text =
+      "Fix the date bug in http://github.com/codefreezefi/registration. Also look at " +
+      "codefreezefi/codefreeze.fi, and https://github.com/codefreezefi/registration/pull/3 again.";
+    expect(githubRepositoryReferencesInText(text).map((reference) => reference.key)).toEqual([
+      "codefreezefi/registration",
+      "codefreezefi/codefreeze.fi",
+    ]);
+  });
+
+  test("a branch link wins over an earlier plain mention", () => {
+    const [reference] = githubRepositoryReferencesInText(
+      "acme/app: push to https://github.com/acme/app/tree/release-2",
+    );
+    expect(reference).toEqual({
+      owner: "acme",
+      name: "app",
+      key: "acme/app",
+      tree: "release-2",
+    });
+  });
+
+  test("ignores paths, addresses and links that are not github.com repositories", () => {
+    const text = [
+      "edit apps/api/src/index.ts and ./scripts/run.sh",
+      "mail me@example.com/x",
+      "https://example.com/acme/app",
+      "https://github.com/orgs/acme",
+      "C:/Users/me",
+    ].join("\n");
+    expect(githubRepositoryReferencesInText(text)).toEqual([]);
+  });
+
+  test("bare words with owner/name shape are only candidates", () => {
+    // The caller checks every candidate against what is installed.
+    expect(
+      githubRepositoryReferencesInText("use and/or, see `acme/app`").map((r) => r.key),
+    ).toEqual(["and/or", "acme/app"]);
+  });
+
+  test("stops at the limit", () => {
+    const text = Array.from({ length: 9 }, (_, index) => `https://github.com/o/r${index}`).join(
+      " ",
+    );
+    expect(githubRepositoryReferencesInText(text, 3).map((r) => r.name)).toEqual([
+      "r0",
+      "r1",
+      "r2",
+    ]);
+  });
+});

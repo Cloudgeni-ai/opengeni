@@ -577,6 +577,7 @@ import { registerTeamsBotRoutes } from "./integrations/teams-bot";
 import { registerSlackInteractionRoutes } from "./integrations/slack-interactions";
 import { resolveSignedStateSecret } from "./signed-state-secret";
 import { githubAppBoundReader } from "./github-access";
+import { createMessageNamedRepositoryResolver } from "./message-named-repositories";
 
 export { allowedCorsOrigin } from "./http/cors";
 
@@ -913,6 +914,11 @@ export function createAppComposition(
         : deps.decisions,
     ...(sandboxClient ? { sandboxClient } : {}),
     resumeBoxById,
+    // Repositories a person's message names are attached with it.
+    messageRepositories:
+      deps.messageRepositories !== undefined
+        ? deps.messageRepositories
+        : createMessageNamedRepositoryResolver(() => routeDeps),
   };
   // Every readiness check (routes, Opengeni's own tools, app sync, an admin's
   // resume) reads the GitHub App as the GitHub integration page does.
