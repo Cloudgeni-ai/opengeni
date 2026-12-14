@@ -14,6 +14,7 @@ export {
   MeetingDetection,
   MeetingDetectionStore,
   promptText,
+  QUIET_CALL_MS,
   STOP_UNANSWERED_MS,
   type MeetingDetectionOptions,
   type MeetingNotice,
