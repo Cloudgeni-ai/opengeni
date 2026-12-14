@@ -542,6 +542,10 @@ try {
             ).startsWith("https://hooks.example.com/"),
           `${what}: its webhook URL shows in the dialog, with nothing else added`,
         );
+        check(
+          (await dialog.locator("[data-agent-trigger-webhook-page]").count()) === 0,
+          `${what}: a webhook made here shows its secret, with no rotate link`,
+        );
         // Closed and opened again: the webhook it made is used, not made twice.
         await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
         await dialog.waitFor({ state: "detached", timeout: 3000 }).catch(() => undefined);
@@ -561,6 +565,15 @@ try {
           ).startsWith("https://hooks.example.com/") &&
             !(await dialog.innerText()).includes("Signing secret"),
           `${what}: reopened, it shows that webhook's URL but not its secret again`,
+        );
+        const webhookPage = dialog.locator("[data-agent-trigger-webhook-page]");
+        check(
+          (await webhookPage.count()) === 1 &&
+            (await webhookPage.getAttribute("target")) === "_blank" &&
+            /^\/workspaces\/[^/]+\/automations\/sources\/[^/]+$/.test(
+              (await webhookPage.getAttribute("href")) ?? "",
+            ),
+          `${what}: without its secret, the URL links to its page in a new tab to rotate it`,
         );
         await shot(page, "reopened");
         await dialog.getByRole("button", { name: "Turn on", exact: true }).dblclick();
