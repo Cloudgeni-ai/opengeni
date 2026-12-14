@@ -430,6 +430,7 @@ const PUBLIC_STARTUP_DEPENDENCIES = new Set([
   "Modal private-registry image",
   "NATS",
   "PostgreSQL runtime posture",
+  "Postgres orchestrator",
   "Temporal",
   "Temporal client",
   "Temporal schedule (file upload reaper)",

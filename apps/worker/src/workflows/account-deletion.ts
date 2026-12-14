@@ -1,11 +1,11 @@
 import { continueAsNew, proxyActivities, sleep, workflowInfo } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type { AccountDeletionWorkHandle } from "../activities/account-deletion";
 import type { advanceAccountDeletion } from "../activities";
 
-const activities = proxyActivities<{ advanceAccountDeletion: typeof advanceAccountDeletion }>({
-  startToCloseTimeout: "90 seconds",
-  retry: { initialInterval: "10 seconds", maximumInterval: "5 minutes" },
-});
+const activities = proxyActivities<{ advanceAccountDeletion: typeof advanceAccountDeletion }>(
+  WORKFLOW_ACTIVITY_OPTIONS.advanceAccountDeletion,
+);
 
 export async function accountDeletionWorkflow(input: AccountDeletionWorkHandle): Promise<void> {
   for (let step = 0; step < 100; step++) {

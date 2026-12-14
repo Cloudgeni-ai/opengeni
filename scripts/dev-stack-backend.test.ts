@@ -379,3 +379,59 @@ describe("development network exposure", () => {
     expect(native).toContain("--dynamic-config-value matching.numTaskqueueWritePartitions=1");
   });
 });
+
+async function localTemporalEnabled(environment: Record<string, string>) {
+  const env: Record<string, string | undefined> = { ...Bun.env };
+  delete env.OPENGENI_ORCHESTRATOR;
+  delete env.OPENGENI_ORCHESTRATOR_DRAIN;
+  Object.assign(env, environment);
+  const child = Bun.spawn(
+    [
+      "bash",
+      "-c",
+      'set -eu; source "$1"; if opengeni_dev_temporal_enabled; then echo on; else echo off; fi',
+      "bash",
+      backendPath,
+    ],
+    { env, stdout: "pipe", stderr: "pipe" },
+  );
+  const [exitCode, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+  expect(exitCode).toBe(0);
+  return stdout.trim();
+}
+
+describe("Postgres orchestrator local stack", () => {
+  test("starts local Temporal for the default engine and only explicit Postgres drains", async () => {
+    expect(await localTemporalEnabled({})).toBe("on");
+    expect(await localTemporalEnabled({ OPENGENI_ORCHESTRATOR: "temporal" })).toBe("on");
+    expect(await localTemporalEnabled({ OPENGENI_ORCHESTRATOR: "postgres" })).toBe("off");
+    expect(
+      await localTemporalEnabled({
+        OPENGENI_ORCHESTRATOR: "postgres",
+        OPENGENI_ORCHESTRATOR_DRAIN: "auto",
+      }),
+    ).toBe("off");
+    expect(
+      await localTemporalEnabled({
+        OPENGENI_ORCHESTRATOR: "postgres",
+        OPENGENI_ORCHESTRATOR_DRAIN: "true",
+      }),
+    ).toBe("on");
+  });
+
+  test("Docker and native infrastructure start Temporal only when it is enabled", async () => {
+    const launcher = await Bun.file(devStackPath).text();
+    expect(launcher).toContain('docker compose up -d "${dev_infrastructure_services[@]}" garage');
+    expect(launcher).toContain("dev_infrastructure_services=(postgres nats temporal)");
+    expect(launcher).toContain("dev_infrastructure_services=(postgres nats)");
+    // A copied loopback host must not make a Postgres-only engine drain a
+    // Temporal that this stack never started.
+    expect(launcher).toContain(
+      '"" | 127.0.0.1:* | localhost:*) export OPENGENI_TEMPORAL_HOST="" ;;',
+    );
+    const native = await Bun.file(nativeInfraPath).text();
+    expect(native).toContain("if opengeni_dev_temporal_enabled; then");
+    expect(native).toContain('INFRA_SERVICES=(postgres nats "$OPENGENI_OBJECT_STORAGE_FIXTURE")');
+    expect(native).toContain('{ [ "$TEMPORAL_ENABLED" = 0 ] || service_running temporal; }');
+  });
+});
