@@ -379,7 +379,9 @@ has.
     three passes in a row failed on it, since a 422 can mean throttling.
     A delivery's wait is one minute after the latest attempt, doubling with
     each redelivery asked for, and it is asked for again only once a
-    finished scan has read past the last request. At most 40 per pass;
+    finished scan has read past the last request. At most 40 per pass,
+    never-asked deliveries first (oldest first), then the ones asked for
+    longest ago;
     when 40 were due the next pass follows a minute later, so a delivery
     lost while Opengeni was down arrives soon after it is back, and stored
     deliveries skip a redelivery by its id. A refused redelivery (400 or

@@ -35,9 +35,10 @@ import { inboundWebhookBaseUrl } from "./webhook-url";
  * attempt failed in a way that asking again can't fix (the receiver refused
  * it). Otherwise (no response, 408, 429 or a 5xx) it is redelivered once its
  * wait is over: one minute after its latest attempt, doubling with each
- * redelivery asked for. At most MAX_REDELIVERIES_PER_PASS per pass, oldest
- * first; when that many were due the next pass follows a minute later, so a
- * long outage is caught up steadily without tripping GitHub's limits.
+ * redelivery asked for. At most MAX_REDELIVERIES_PER_PASS per pass: those
+ * never asked for first, oldest first, then those asked for longest ago.
+ * When that many were due the next pass follows a minute later, so a long
+ * outage is caught up steadily without tripping GitHub's limits.
  *
  * Only this deployment's own App, and only while it sends its webhooks here:
  * another receiver's failures are not ours to repeat. Slack offers no

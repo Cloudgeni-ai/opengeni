@@ -219,12 +219,14 @@ export type GitHubWebhookDueRedelivery = { guid: string; attemptId: number };
 
 /**
  * Unsettled deliveries whose latest attempt GitHub still keeps (at or after
- * `keptSince`) and whose wait is over, oldest first: one minute after the
+ * `keptSince`) and whose wait is over: one minute after the
  * later of their latest attempt and the last redelivery asked for, doubling
  * with each redelivery asked for. A delivery already asked for is due again
  * only once a finished scan has read the attempts since (its newest attempt
  * at least `listingDelayMs` after the request), so a redelivery that worked
  * is not asked for again while a long scan is still on older pages.
+ * Deliveries never asked for come first, oldest first, then the ones asked
+ * for longest ago, so one GitHub keeps refusing goes to the back.
  */
 export async function listDueGitHubWebhookRedeliveries(
   db: Database,
@@ -248,7 +250,7 @@ export async function listDueGitHubWebhookRedeliveries(
         and (state.last_requested_at is null
           or state.last_requested_at <= reconciliation.scanned_through_at
             - make_interval(secs => ${Math.max(0, input.listingDelayMs) / 1000}::double precision))
-      order by state.first_at, state.guid
+      order by state.last_requested_at nulls first, state.first_at, state.guid
       limit ${Math.max(0, Math.floor(input.limit))}`,
   );
   return rows.map((row) => ({

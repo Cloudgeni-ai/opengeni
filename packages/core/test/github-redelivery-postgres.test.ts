@@ -381,7 +381,7 @@ describe("GitHub webhook reconciler", () => {
     expect(await pass(github)).toMatchObject({ redelivered: 5, unsettled: 5 });
   });
 
-  test("two deliveries GitHub always refuses, side by side, don't hold up the others", async () => {
+  test("two deliveries GitHub always refuses, side by side, don't hold up the others, on a busy App too", async () => {
     const github = fakeGitHub();
     const stuck = [github.add("stuck-0", 10 * MINUTE, 0), github.add("stuck-1", 10 * MINUTE, 0)];
     const fine = [0, 1, 2].map((index) => github.add(`fine-${index}`, 9 * MINUTE, 0));
@@ -390,6 +390,15 @@ describe("GitHub webhook reconciler", () => {
     expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 5 });
     expect(await pass(github)).toMatchObject({ redelivered: 3, unsettled: 5 });
     expect(github.redeliverCalls).toEqual([...stuck, ...fine].map((attempt) => attempt.id));
+    // Busy: new deliveries keep every scan reaching now, so the pair is due
+    // again each pass; failures that arrive later still go first.
+    for (let round = 0; round < 4; round += 1) {
+      github.advance(6 * MINUTE);
+      github.add(`traffic-${round}`, 0, 200);
+      const late = github.add(`late-${round}`, 2 * MINUTE, 502);
+      expect(await pass(github)).toMatchObject({ redelivered: 1 });
+      expect(github.redeliverCalls).toContain(late.id);
+    }
   });
 
   test("a delivery GitHub keeps refusing doesn't hold up the others and is given up after three refusals", async () => {
