@@ -476,7 +476,7 @@ test("setup asks when it runs in one sentence and what it has access to, with mo
   expect(card.querySelector("[data-setup-no-tools]")).not.toBeNull();
   expect(card.textContent).not.toMatch(/paste/iu);
   // Reporting is one switch: it always reports in Opengeni, Slack is the extra.
-  const updates = card.querySelector<HTMLElement>("[data-setup-updates]")!;
+  const updates = card.querySelector<HTMLElement>("[data-setup-updates-switch]")!.closest("li")!;
   expect(updates.querySelector("h3")).toBeNull();
   // Its logo (a letter here, with no image) and the one switch, nothing else.
   expect(updates.textContent?.endsWith("Also post to Slack")).toBe(true);
@@ -668,7 +668,9 @@ test("a job's clouds show the workspace's default identity once, or where to add
   expect(tile(clouds[0]!)?.querySelector("svg")).not.toBeNull();
   expect(clouds[0]!.querySelector("[data-setup-cloud-generic]")).toBeNull();
   expect(clouds[0]!.querySelector("[role='switch']")).toBeNull();
-  expect(container.querySelector("[data-setup-clouds]")?.textContent).not.toContain("Connected");
+  for (const row of container.querySelectorAll("[data-setup-cloud-row]")) {
+    expect(row.textContent).not.toContain("Connected");
+  }
   // Someone who can't add one isn't sent to Settings for the others.
   expect(container.querySelector("[data-setup-cloud-missing]")).toBeNull();
   await unmount();
@@ -677,6 +679,18 @@ test("a job's clouds show the workspace's default identity once, or where to add
   expect(container.querySelector("[data-setup-cloud-missing]")?.textContent).toContain(
     "No Google Cloud or Azure identity yet. Add one in Settings.",
   );
+  // Tools, clouds and Slack are peers in one list, split by its one hairline:
+  // no separate block for the clouds and no section rule above Slack.
+  const access = container.querySelector<HTMLElement>("[data-setup-access]")!;
+  expect(access.querySelectorAll("[data-slot='row-list']")).toHaveLength(1);
+  const list = access.querySelector<HTMLElement>("ul[aria-label='What it has access to']")!;
+  const peers = [...list.children].filter((row) => !row.className.includes("before:hidden"));
+  expect(peers.filter((row) => row.hasAttribute("data-setup-cloud-row"))).toHaveLength(2);
+  expect(peers.at(-1)!.querySelector("[data-setup-updates-switch]")).not.toBeNull();
+  expect(
+    [...list.children].every((row) => row.parentElement === list && row.tagName === "LI"),
+  ).toBe(true);
+  expect(container.querySelector("[data-setup-updates]")).toBeNull();
   // A line about several clouds shows a plain cloud, not one provider's mark.
   const several = container.querySelector("[data-setup-cloud-missing]");
   expect(tile(several)?.getAttribute("data-size")).toBe("sm");
@@ -737,7 +751,7 @@ test("Also post to Slack shows its channel only while on, and needs one before C
     </AgentsTestHost>,
   );
   const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
-  const toggle = () => card.querySelector<HTMLElement>("[data-setup-updates] [role='switch']")!;
+  const toggle = () => card.querySelector<HTMLElement>("[data-setup-updates-switch]")!;
   // On shows the channel; off folds it away and asks for nothing.
   await act(async () => toggle().click());
   expect(card.querySelector("[data-setup-updates-channel]")).not.toBeNull();
@@ -1294,9 +1308,9 @@ test("Change reopens setup with the choices kept, saves them, then tells the cha
   expect(
     card.querySelector<HTMLElement>("[data-setup-tool='github.com']")?.getAttribute("aria-checked"),
   ).toBe("true");
-  expect(
-    card.querySelector("[data-setup-updates] [role='switch']")?.getAttribute("aria-checked"),
-  ).toBe("true");
+  expect(card.querySelector("[data-setup-updates-switch]")?.getAttribute("aria-checked")).toBe(
+    "true",
+  );
   expect(card.querySelector<HTMLInputElement>("[data-setup-updates-channel]")?.value).toBe("#eng");
   await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='github.com']")!.click());
   await act(async () => button(card, "Continue").click());
@@ -1884,10 +1898,10 @@ type AccessContextLike = { workspaceGrants: { permissions: string[] }[] };
 
 /**
  * A review whose first save waits until `release`, then saves, fails, or
- * fails once (later saves go through).
+ * fails once or twice (later saves go through).
  */
 async function focusThenTurnOn(
-  outcome: "saved" | "failed" | "failed-once",
+  outcome: "saved" | "failed" | "failed-once" | "failed-twice",
   initial: Record<string, unknown> = WEEKLY,
   typed = "Payments API",
 ) {
@@ -1900,9 +1914,10 @@ async function focusThenTurnOn(
     release = resolve;
   });
   let failures = 0;
+  const allowed = { saved: 0, failed: Infinity, "failed-once": 1, "failed-twice": 2 }[outcome];
   fake.updateAgentSetup = async (...args: unknown[]) => {
     await gate;
-    if (outcome === "failed" || (outcome === "failed-once" && failures === 0)) {
+    if (failures < allowed) {
       failures += 1;
       client.calls.push(["updateAgentSetup", ...args]);
       throw setupError(503, "unavailable", "The server is busy.");
@@ -1978,13 +1993,34 @@ test("pressing Turn on again after a focus couldn't be saved saves it first, the
 
 test("pressing Turn on again while the focus still can't be saved turns nothing on", async () => {
   const { server, panel, focus, activations, saves } = await focusThenTurnOn("failed");
+  // Every press tries the save once more: a failure already reported never
+  // stops the next press without trying.
+  for (const expected of [2, 3, 4]) {
+    await act(async () => button(panel, "Turn on").click());
+    await flush();
+    await flush();
+    expect(saves()).toHaveLength(expected);
+  }
+  expect(activations()).toHaveLength(0);
+  expect(server.state.agentAdded).toBe(false);
+  expect(focus.querySelector<HTMLInputElement>("input")?.value).toBe("Payments API");
+});
+
+test("a focus whose retry also failed is saved and turned on by the next press", async () => {
+  const { server, panel, activations, saves } = await focusThenTurnOn("failed-twice");
   await act(async () => button(panel, "Turn on").click());
   await flush();
   await flush();
   expect(saves()).toHaveLength(2);
   expect(activations()).toHaveLength(0);
-  expect(server.state.agentAdded).toBe(false);
-  expect(focus.querySelector<HTMLInputElement>("input")?.value).toBe("Payments API");
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  await flush();
+  expect(saves()).toHaveLength(3);
+  expect((server.state.choice as { scope: string | null }).scope).toBe("Payments API");
+  expect(activations()).toHaveLength(1);
+  expect((activations()[0]![3] as { expectedRevision: number }).expectedRevision).toBe(2);
+  expect(server.state.agentAdded).toBe(true);
 });
 
 test("a cleared focus that couldn't be saved is cleared by the next Turn on, not kept", async () => {

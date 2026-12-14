@@ -33,7 +33,11 @@ import { SelectMenu, filterSelectOptions, type SelectOption } from "../../../ui/
 import { StatusBadge } from "../../../ui/status-badge";
 import { Switch } from "../../../ui/switch";
 import { timeZoneLabel } from "../../../ui/time-format";
-import { AgentSetupCloudNotes, useAgentSetupClouds } from "./agent-setup-clouds";
+import {
+  AgentSetupCloudRows,
+  agentSetupCloudLines,
+  useAgentSetupClouds,
+} from "./agent-setup-clouds";
 import {
   AGENT_SETUP_POSTS,
   AGENT_SETUP_GITHUB,
@@ -439,6 +443,48 @@ export function AgentSetupCard({
       )}
     </li>
   ) : null;
+  const cloudLines = agentSetupCloudLines(sourceClouds, clouds);
+  // It always reports in Opengeni: the one choice is whether Slack hears too.
+  const slackRows = runsOnItsOwn ? (
+    <>
+      <ListRow
+        leading={<ToolLogo tool={{ ...slack, name: "Slack" }} />}
+        title="Also post to Slack"
+        status={
+          !updatesOn ? undefined : slack.connected ? (
+            <StatusBadge variant="dot" tone="success">
+              Connected
+            </StatusBadge>
+          ) : (
+            connectStatus({ ...slack, name: "Slack" })
+          )
+        }
+        control={
+          <Switch
+            size="sm"
+            aria-label="Also post to Slack"
+            checked={updatesOn}
+            onCheckedChange={setUpdatesOn}
+            data-setup-updates-switch=""
+          />
+        }
+      />
+      {updatesOn ? (
+        // Its channel belongs to the Slack row, as repositories do to GitHub's.
+        <li className="col-span-full min-w-0 pr-3 pb-2.5 pl-9 before:hidden">
+          <Input
+            aria-label="Slack channel"
+            value={channel}
+            placeholder="#channel"
+            suppressAutofill
+            onChange={(change) => setChannel(change.target.value)}
+            className="h-8 w-full sm:w-64 pointer-coarse:h-11"
+            data-setup-updates-channel=""
+          />
+        </li>
+      ) : null}
+    </>
+  ) : null;
 
   return (
     <section
@@ -570,7 +616,9 @@ export function AgentSetupCard({
             />
           ) : null}
         </div>
-        {shown.length > 0 ? (
+        {shown.length > 0 || cloudLines || slackRows ? (
+          // Tools, clouds and Slack are peers: one list, one hairline between
+          // each; a row's own repositories or channel sit under it without one.
           <RowList label="What it has access to" flush>
             {shown.map((key) => (
               <Fragment key={key}>
@@ -578,9 +626,10 @@ export function AgentSetupCard({
                 {key === AGENT_SETUP_GITHUB ? repositoriesRow : null}
               </Fragment>
             ))}
+            {cloudLines ? <AgentSetupCloudRows lines={cloudLines} state={clouds} /> : null}
+            {slackRows}
           </RowList>
         ) : null}
-        <AgentSetupCloudNotes clouds={sourceClouds} state={clouds} />
         {ordered.length === 0 ? (
           <p className="m-0 py-1 text-xs leading-[18px] text-fg-muted" data-setup-no-tools="">
             No tools: it works from what you share in its chat.
@@ -626,51 +675,6 @@ export function AgentSetupCard({
             </>
           ) : null}
         </Question>
-      ) : null}
-      {runsOnItsOwn ? (
-        // It always reports in Opengeni: the one choice is whether Slack hears too.
-        <div
-          className="flex flex-col gap-1 border-t border-border px-4 pt-2 pb-3"
-          data-setup-updates=""
-        >
-          <RowList label="Slack updates" flush>
-            <ListRow
-              leading={<ToolLogo tool={{ ...slack, name: "Slack" }} />}
-              title="Also post to Slack"
-              status={
-                !updatesOn ? undefined : slack.connected ? (
-                  <StatusBadge variant="dot" tone="success">
-                    Connected
-                  </StatusBadge>
-                ) : (
-                  connectStatus({ ...slack, name: "Slack" })
-                )
-              }
-              control={
-                <Switch
-                  size="sm"
-                  aria-label="Also post to Slack"
-                  checked={updatesOn}
-                  onCheckedChange={setUpdatesOn}
-                  data-setup-updates-switch=""
-                />
-              }
-            />
-            {updatesOn ? (
-              <li className="col-span-full min-w-0 pr-3 pb-1 pl-9 before:hidden">
-                <Input
-                  aria-label="Slack channel"
-                  value={channel}
-                  placeholder="#channel"
-                  suppressAutofill
-                  onChange={(change) => setChannel(change.target.value)}
-                  className="h-8 w-full sm:w-64 pointer-coarse:h-11"
-                  data-setup-updates-channel=""
-                />
-              </li>
-            ) : null}
-          </RowList>
-        </div>
       ) : null}
       <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-4 py-3">
         {blocked ? (

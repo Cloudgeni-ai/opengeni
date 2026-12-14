@@ -901,6 +901,9 @@ function AgentSetupReviewBody({
           if ((confirmedChoice()?.scope ?? null) !== typed) throw new Error("focus not saved");
         }
       } catch {
+        // This message reports the failure, so it doesn't stop the next
+        // press too: that one tries the save again.
+        await settledRevision(setup.revision).catch(() => undefined);
         toast.error(`${name} isn't on yet`, {
           description: "A change couldn't be saved. Check the review, then turn it on.",
         });

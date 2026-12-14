@@ -1,7 +1,8 @@
 // The guided setup in a real browser (agent-setup-fixture.tsx): checks that a
 // press on Turn on right after typing a focus lands, by mouse, touch and
 // keyboard, with a slow, an instant and a failing save, and that a run now
-// starts once, and that cloud lines use the tool rows' 24px tile. Then
+// starts once, that cloud lines use the tool rows' 24px tile, and that every
+// row of the access list (tools, clouds, Slack) has the same hairline. Then
 // screenshots of the card and the review (skipped with
 // OPENGENI_AGENT_SETUP_CHECKS_ONLY=1; OPENGENI_AGENT_SETUP_SCREENSHOTS_ONLY=1
 // skips the Turn on checks).
@@ -165,9 +166,9 @@ try {
   // Cloud lines: the same 24px tile as GitHub's row, in line with it.
   for (const clouds of ["aws", "aws,gcp", "none"]) {
     const page = await open(`view=card&template=optimizer&clouds=${clouds}`, 1280);
-    await page.locator("[data-setup-clouds]").waitFor();
+    await page.locator("[data-setup-cloud-row]").first().waitFor();
     const github = await page.locator("[data-slot='logo-tile']").first().boundingBox();
-    const tiles = page.locator("[data-setup-clouds] [data-slot='logo-tile']");
+    const tiles = page.locator("[data-setup-cloud-row] [data-slot='logo-tile']");
     const count = await tiles.count();
     check(count > 0, `clouds ${clouds}: each line has a tile`);
     for (let index = 0; index < count; index += 1) {
@@ -186,6 +187,99 @@ try {
       `clouds ${clouds}: the right icon for what's missing`,
     );
     await page.context().close();
+  }
+
+  // The access list: GitHub (with its repositories), each cloud row and Slack
+  // are peers, each but the first under the same inset hairline, with no rule
+  // above a row's own repositories or channel and no other rule in the list.
+  const accessRows = (page: Page) =>
+    page.evaluate(() => {
+      const list = document.querySelector(
+        "[data-setup-access] ul[aria-label='What it has access to']",
+      );
+      if (!list) return null;
+      return [...list.children].map((element) => {
+        const row = element as HTMLElement;
+        const line = getComputedStyle(row, "::before");
+        const box = row.getBoundingClientRect();
+        const tile = row.querySelector("[data-slot='logo-tile']")?.getBoundingClientRect();
+        const kind = row.hasAttribute("data-setup-cloud-row")
+          ? "cloud"
+          : row.querySelector("[data-setup-updates-switch]")
+            ? "slack"
+            : row.querySelector("[data-setup-tool]")
+              ? "tool"
+              : "nested";
+        return {
+          kind,
+          line: line.content !== "none" && line.display !== "none" && line.height === "1px",
+          lineX: Math.round(box.left + parseFloat(line.left || "0")),
+          lineWidth: Math.round(parseFloat(line.width || "0")),
+          ruled: getComputedStyle(row).borderTopWidth !== "0px",
+          height: Math.round(box.height),
+          offCenter: tile ? Math.abs((tile.top + tile.bottom) / 2 - (box.top + box.bottom) / 2) : 0,
+        };
+      });
+    });
+  const setSwitch = async (page: Page, selector: string, on: boolean) => {
+    const control = page.locator(selector);
+    if (((await control.getAttribute("aria-checked")) === "true") !== on) await control.click();
+  };
+  for (const width of [1280, 390]) {
+    for (const [name, query, github, slack, cloudRows] of [
+      // Bendik's screen: GitHub and Slack off, no cloud identity.
+      ["off/off/no cloud", "template=incident-responder&clouds=none", false, false, 1],
+      ["mixed, GitHub expanded, Slack on", "template=optimizer&clouds=aws", true, true, 2],
+      ["two clouds", "template=optimizer&clouds=aws,gcp", true, false, 3],
+      ["clouds only", "template=optimizer&clouds=aws", false, false, 2],
+      ["clouds still loading", "template=optimizer&clouds=pending", true, false, 0],
+    ] as const) {
+      const page = await open(`view=card&${query}`, width);
+      await page.locator("[data-setup-access]").waitFor();
+      if (cloudRows > 0) await page.locator("[data-setup-cloud-row]").first().waitFor();
+      else await page.waitForTimeout(500);
+      await setSwitch(page, "[data-setup-tool='github.com']", github);
+      await setSwitch(page, "[data-setup-updates-switch]", slack);
+      const rows = (await accessRows(page)) ?? [];
+      const peers = rows.filter((row) => row.kind !== "nested");
+      const what = `dividers ${name} ${width}`;
+      check(
+        rows.filter((row) => row.kind === "cloud").length === cloudRows,
+        `${what}: ${cloudRows} cloud rows`,
+      );
+      check(peers.at(-1)?.kind === "slack", `${what}: Slack is the last row of the same list`);
+      check(
+        (await page.locator("[data-setup-access] [data-slot='row-list']").count()) === 1,
+        `${what}: one list`,
+      );
+      check(rows[0]?.line === false, `${what}: no hairline above the first row`);
+      check(
+        peers.slice(1).every((row) => row.line) &&
+          rows.every((row) => row.kind !== "nested" || !row.line),
+        `${what}: a hairline above every other row, none above repositories or a channel`,
+      );
+      const lines = rows.filter((row) => row.line);
+      check(
+        lines.every(
+          (row) => row.lineX === lines[0]!.lineX && row.lineWidth === lines[0]!.lineWidth,
+        ),
+        `${what}: every hairline has the same inset and width`,
+      );
+      check(
+        rows.every((row) => !row.ruled),
+        `${what}: no other rule in the list`,
+      );
+      check(
+        peers.every((row) => row.height >= 64 && row.offCenter <= 1),
+        `${what}: every row has the list's height with its tile centred`,
+      );
+      check(
+        (await page.locator("[data-setup-repositories]").count()) === (github ? 1 : 0) &&
+          (await page.locator("[data-setup-updates-channel]").count()) === (slack ? 1 : 0),
+        `${what}: repositories and channel only under rows that are on`,
+      );
+      await page.context().close();
+    }
   }
 
   if (process.env.OPENGENI_AGENT_SETUP_CHECKS_ONLY === "1") throw new Error("checks only");
@@ -215,7 +309,7 @@ try {
           `view=card&template=optimizer&clouds=${clouds}&theme=${theme}`,
           width,
         );
-        await page.locator("[data-setup-clouds]").waitFor();
+        await page.locator("[data-setup-cloud-row]").first().waitFor();
         await page.waitForTimeout(300);
         await page.screenshot({
           path: `${output}/card-clouds-${name}-${width}-${theme}.png`,
@@ -223,9 +317,34 @@ try {
         });
         await page.context().close();
       }
+      // The access list's dividers: Bendik's screen (GitHub and Slack off, no
+      // cloud), GitHub expanded with a cloud and Slack on, and clouds only.
+      for (const [name, query, github, slack] of [
+        ["off-off-nocloud", "template=incident-responder&clouds=none", false, false],
+        ["expanded-slack", "template=optimizer&clouds=aws", true, true],
+        ["clouds-only", "template=optimizer&clouds=aws,gcp", false, false],
+      ] as const) {
+        const page = await open(`view=card&${query}&theme=${theme}`, width);
+        await page.locator("[data-setup-cloud-row]").first().waitFor();
+        for (const [selector, on] of [
+          ["[data-setup-tool='github.com']", github],
+          ["[data-setup-updates-switch]", slack],
+        ] as const) {
+          const control = page.locator(selector);
+          if (((await control.getAttribute("aria-checked")) === "true") !== on)
+            await control.click();
+        }
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(300);
+        await page.screenshot({
+          path: `${output}/card-dividers-${name}-${width}-${theme}.png`,
+          fullPage: true,
+        });
+        await page.context().close();
+      }
       // Slack on, with its channel; an editor open with Done.
       const card = await open(`view=card&template=optimizer&theme=${theme}`, width);
-      await card.locator("[data-setup-updates] [role='switch']").click();
+      await card.locator("[data-setup-updates-switch]").click();
       await card.locator("[aria-label='Change when it runs']").click();
       await card.waitForTimeout(300);
       await card.screenshot({

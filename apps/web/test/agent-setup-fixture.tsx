@@ -39,14 +39,18 @@ const client = fakeAgentsClient([], { templates });
 const clouds = params.get("clouds");
 if (clouds !== null) {
   const on = clouds === "none" ? [] : clouds.split(",");
-  (client as unknown as Record<string, unknown>).listAgentCloudIdentities = async () =>
-    on.map((cloud, index) => ({
-      id: `00000000-0000-4000-8000-00000000000${index}`,
-      cloud,
-      name: `${cloud}-readonly`,
-      default: true,
-      enabled: true,
-    }));
+  // `pending`: the identities never arrive, as while they load.
+  (client as unknown as Record<string, unknown>).listAgentCloudIdentities =
+    clouds === "pending"
+      ? () => new Promise(() => undefined)
+      : async () =>
+          on.map((cloud, index) => ({
+            id: `00000000-0000-4000-8000-00000000000${index}`,
+            cloud,
+            name: `${cloud}-readonly`,
+            default: true,
+            enabled: true,
+          }));
 }
 
 const choice = {

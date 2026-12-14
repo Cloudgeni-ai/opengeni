@@ -105,39 +105,60 @@ function SettingsLink({ workspaceId }: { workspaceId: string }) {
 }
 
 /**
- * The clouds it reads from, as quiet lines (not choices): each cloud whose
- * default identity is on says it uses that identity, inherited from the
- * workspace; when one it reads from has none, one line says where to add it.
- * Nothing until the identities are read.
+ * The clouds it reads from: each cloud whose default identity is on, and the
+ * ones that have none (shown only when there is nothing else to show, or to
+ * someone who can add one). Null until the identities are read, or when there
+ * is no line to show.
  */
-export function AgentSetupCloudNotes({
-  clouds,
-  state,
-}: {
-  clouds: readonly AgentSetupCloud[];
-  state: AgentSetupCloudState;
-}) {
+export function agentSetupCloudLines(
+  clouds: readonly AgentSetupCloud[],
+  state: AgentSetupCloudState,
+): {
+  available: { cloud: AgentSetupCloud; identity: AgentCloudIdentityChoice }[];
+  missing: AgentSetupCloud[];
+} | null {
   if (clouds.length === 0 || state.personal || state.identities === null) return null;
   const defaults = agentSetupCloudDefaults(state.identities, clouds);
   const available = defaults.flatMap((entry) =>
     entry.identity ? [{ cloud: entry.cloud, identity: entry.identity }] : [],
   );
-  const missing = defaults.filter((entry) => !entry.identity).map((entry) => entry.cloud);
-  // Each line has the same 24px tile as the tool rows above it: a cloud's own
-  // mark for a line about that cloud, a plain cloud for one about several.
-  const line = "m-0 flex min-w-0 items-center gap-3 py-1 text-xs leading-[18px] text-fg-muted";
+  const lacking = defaults.filter((entry) => !entry.identity).map((entry) => entry.cloud);
+  const missing = available.length === 0 || state.canManage ? lacking : [];
+  return available.length > 0 || missing.length > 0 ? { available, missing } : null;
+}
+
+/**
+ * The clouds it reads from, as quiet rows of the access list (not choices):
+ * each cloud whose default identity is on says it uses that identity,
+ * inherited from the workspace; one row says where to add the missing ones.
+ * They sit in the same RowList as the tools, so every row is split by the
+ * same hairline.
+ */
+export function AgentSetupCloudRows({
+  lines,
+  state,
+}: {
+  lines: NonNullable<ReturnType<typeof agentSetupCloudLines>>;
+  state: AgentSetupCloudState;
+}) {
+  const { available, missing } = lines;
+  // The list's one row height, and the same 24px tile and text column as the
+  // tool rows: a cloud's own mark for a row about that cloud, a plain cloud
+  // for one about several.
+  const row =
+    "col-span-full flex min-h-16 min-w-0 items-center gap-3 px-3 py-3 text-xs leading-[18px] text-fg-muted";
   return (
-    <div className="flex flex-col pt-1" data-setup-clouds="">
+    <>
       {available.map(({ cloud, identity }) => (
-        <p key={cloud} className={line} data-setup-cloud={cloud}>
+        <li key={cloud} className={row} data-setup-cloud-row="" data-setup-cloud={cloud}>
           <LogoTile size="sm" icon={<CloudMark cloud={cloud} />} />
           <span className="min-w-0 truncate">
             {`${AGENT_SETUP_CLOUD_NAMES[cloud]} through the workspace's default identity, ${identity.name}`}
           </span>
-        </p>
+        </li>
       ))}
-      {missing.length > 0 && (available.length === 0 || state.canManage) ? (
-        <p className={line} data-setup-cloud-missing="">
+      {missing.length > 0 ? (
+        <li className={row} data-setup-cloud-row="" data-setup-cloud-missing="">
           <LogoTile
             size="sm"
             icon={
@@ -158,9 +179,9 @@ export function AgentSetupCloudNotes({
               "An admin adds one in Settings."
             )}
           </span>
-        </p>
+        </li>
       ) : null}
-    </div>
+    </>
   );
 }
 
