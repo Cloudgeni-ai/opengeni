@@ -1877,8 +1877,12 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       "skill_read",
     ],
     codeSearchAvailable: codeSearchTools.length > 0,
+    // The router is absent when nothing is deferred, and also when something
+    // is but no router can be installed (search off and none in history): the
+    // deferred tools are then attached directly. The runtime decides the same
+    // for the system prompt; the workspace layout reads this view as given.
     promptToolAvailability:
-      promptToolAvailability && !toolRouterExpected
+      promptToolAvailability && !searchRouterPresent
         ? { ...promptToolAvailability, toolSearchAbsent: true as const }
         : promptToolAvailability,
     toolRouterInHistory,

@@ -46,6 +46,7 @@ import {
   prepareAgentTools,
   resolveTurnModel,
   runAgentStream,
+  workspaceFilesystemLayout,
   type BuildAgentOptions,
   type OpenGeniRuntime,
   type PrepareToolsOptions,
@@ -700,6 +701,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
         video: buildOptions?.videoGeneration !== undefined,
       } satisfies AgentMediaAttachment,
       skillCatalog: toolRuntime.skillCatalog,
+      promptToolAvailability: toolRuntime.promptToolAvailability,
       mcpAvailabilityNote: toolRuntime.mcpAvailabilityNote,
       modelVisibleSkillCatalogText: built.modelVisibleSkillCatalogText,
       skillCatalogWrites,
@@ -1881,6 +1883,33 @@ test("direct runtime construction removes Skill catalog guidance when Skills are
     skillCatalog: [{ id: "hidden-skill", name: "hidden-skill", description: SKILL_SENTINEL }],
   });
   expect(String(agent.instructions)).not.toContain(SKILL_SENTINEL);
+});
+
+test("a chat that moved into a managed sandbox is told to search for tools only when the turn has a search router", async () => {
+  // The layout a configured chat created on a Connected Machine receives in
+  // a managed sandbox, rendered from the tool view the worker froze.
+  const movedLayout = (turn: Awaited<ReturnType<typeof captureWorkerRequest>>) =>
+    workspaceFilesystemLayout(testSettings({ sandboxBackend: "docker" }), [], {
+      homeSandboxBackend: "selfhosted",
+      activeSandboxBackend: "docker",
+      agentConfig: turn.session.agent,
+      ...(turn.promptToolAvailability
+        ? { agentPromptToolAvailability: turn.promptToolAvailability }
+        : {}),
+    });
+  // Search off and no router in history: tools that would be deferred are
+  // attached directly, so the worker's view says there is no router.
+  const withoutRouter = await captureWorkerRequest({ agent: agentConfig("all") });
+  expect(withoutRouter.names).not.toContain("tool_search");
+  expect(withoutRouter.promptToolAvailability?.toolSearchAbsent).toBe(true);
+  expect(movedLayout(withoutRouter)).toContain("github_repository_attach");
+  expect(movedLayout(withoutRouter)).not.toContain("tool_search");
+  // The system prompt of the same turn has no tool discovery section either.
+  expect(String(withoutRouter.request.systemInstructions)).not.toContain("## Tool discovery");
+  const withRouter = await captureWorkerRequest({ agent: agentConfig("all"), lazy: true });
+  expect(withRouter.names).toContain("tool_search");
+  expect(withRouter.promptToolAvailability?.toolSearchAbsent).toBeUndefined();
+  expect(movedLayout(withRouter)).toContain("Load both with `tool_search`");
 });
 
 test("a configured retained router survives deployment search disabled", async () => {
