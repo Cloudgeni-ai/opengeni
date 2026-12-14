@@ -1190,6 +1190,15 @@ export async function listGitHubAppRepositoryBranches(
 /** At most this many candidate branch names are checked per lookup. */
 const GITHUB_BRANCH_CANDIDATE_LIMIT = 10;
 
+/** Whether git accepts `name` as a branch name (the rules of `git check-ref-format --branch`). */
+export function isGitBranchName(name: string): boolean {
+  if (name.length === 0 || name === "@" || name.startsWith("-")) return false;
+  if (name.startsWith("/") || name.endsWith("/") || name.endsWith(".")) return false;
+  if (name.includes("..") || name.includes("//") || name.includes("@{")) return false;
+  if (/[\u0000-\u0020\u007f~^:?*[\\]/u.test(name)) return false;
+  return name.split("/").every((part) => !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
 /**
  * The longest of `candidates` that is a branch of one exact repository, or
  * null when none is. Each candidate is checked by name (no listing), so a
@@ -1206,20 +1215,24 @@ export async function findGitHubAppRepositoryBranch(
     signal?: AbortSignal | undefined;
   },
 ): Promise<string | null> {
-  const candidates = [...new Set(input.candidates)];
+  const requested = [...new Set(input.candidates)];
   if (
     !Number.isSafeInteger(input.installationId) ||
     input.installationId <= 0 ||
     !Number.isSafeInteger(input.repositoryId) ||
     input.repositoryId <= 0 ||
-    candidates.length === 0 ||
-    candidates.length > GITHUB_BRANCH_CANDIDATE_LIMIT ||
-    candidates.some(
+    requested.length === 0 ||
+    requested.length > GITHUB_BRANCH_CANDIDATE_LIMIT ||
+    requested.some(
       (name) => name.length === 0 || name.length > 1024 || /[\u0000-\u001f\u007f]/u.test(name),
     )
   ) {
     throw new GitHubAppApiError("GitHub branch lookup requires bounded exact repository input");
   }
+  // Only names git accepts as a branch reach a request URL: a `.` or `..`
+  // part would resolve to another GitHub API path that receives the token.
+  const candidates = requested.filter(isGitBranchName);
+  if (candidates.length === 0) return null;
   if (input.signal?.aborted) throw new GitHubAppApiError("GitHub branch lookup was stopped");
   const minted = await createGitHubAppInstallationTokenWithSigningSettings(settings, {
     installationId: input.installationId,

@@ -445,7 +445,7 @@ export class WorkspaceSkillsCapability extends Capability {
   override tools(): Tool<unknown>[] {
     // Not offered this turn (`files`): the tool list stays as the chat's
     // epoch began, and the index says to read SKILL.md with file tools.
-    if (this.options.reader === "files") return [];
+    if (repositorySkillReaderOf(this.options.reader) === "files") return [];
     return [
       tool({
         name: "repository_skill_read",
@@ -523,7 +523,7 @@ export class WorkspaceSkillsCapability extends Capability {
   async index(): Promise<RepositorySkillsIndex | null> {
     if (this.options.deferred) return null;
     return renderRepositorySkillsIndex(await this.discover(), {
-      reader: this.options.reader ?? "listed",
+      reader: repositorySkillReaderOf(this.options.reader),
       genericToolDispatch: this.options.genericToolDispatch === true,
     });
   }
@@ -568,7 +568,7 @@ export type WorkspaceSkillsOptions = Readonly<{
    */
   publish?: (index: RepositorySkillsIndex | null) => Promise<void>;
   /** How the run offers `repository_skill_read` (RepositorySkillReaderMode); default listed. */
-  reader?: RepositorySkillReaderMode;
+  reader?: RepositorySkillReaderOption;
   /** Loaded tools are called through tool_invoke (generic routes). */
   genericToolDispatch?: boolean;
 }>;
@@ -580,6 +580,20 @@ export type WorkspaceSkillsOptions = Readonly<{
  * began without the reader keeps its tool list rather than add it mid-epoch.
  */
 export type RepositorySkillReaderMode = "listed" | "searchable" | "files";
+
+/**
+ * A fixed mode, or one read at the start of each run: a compaction inside a
+ * turn starts a new epoch, whose first request can list the reader for free.
+ */
+export type RepositorySkillReaderOption =
+  | RepositorySkillReaderMode
+  | (() => RepositorySkillReaderMode);
+
+export function repositorySkillReaderOf(
+  option: RepositorySkillReaderOption | undefined,
+): RepositorySkillReaderMode {
+  return (typeof option === "function" ? option() : option) ?? "listed";
+}
 
 const REPOSITORY_SKILL_READ_DESCRIPTION =
   "Read current repository Skill files from the bound workspace. Name a skill by its exact repository: identifier, which is repository: followed by its SKILL.md path from the workspace root. Omit paths for SKILL.md; explicit relative paths read only those files. Set listFiles:true without paths for a bounded file inventory. This reads live files through the sandbox, including Connected Machines.";

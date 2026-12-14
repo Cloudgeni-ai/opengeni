@@ -1002,7 +1002,8 @@ export class LazyToolRuntime {
   private routerWasExposed: boolean;
   /** `list_models` and `privacy_facts` are searchable rather than in every request. */
   private readonly rarelyUsedToolsSearchable: boolean;
-  private readonly repositorySkillReaderSearchable: boolean;
+  /** Read at each refresh: a compaction inside a turn may list it again. */
+  private readonly repositorySkillReaderSearchable: () => boolean;
   /** Whether a search this turn already named the person's connected accounts. */
   private connectedAccountsNamed = false;
   /**
@@ -1080,12 +1081,15 @@ export class LazyToolRuntime {
      * Only while the host expects the router for other tools, like the
      * rarely used tools, so it never brings the router on its own.
      */
-    repositorySkillReaderSearchable = false,
+    repositorySkillReaderSearchable: boolean | (() => boolean) = false,
   ) {
     this.routerWasExposed = routerInHistory;
     this.rarelyUsedToolsSearchable = searchableRarelyUsedTools && pendingPreparationDefers;
-    this.repositorySkillReaderSearchable =
-      repositorySkillReaderSearchable && pendingPreparationDefers;
+    this.repositorySkillReaderSearchable = () =>
+      pendingPreparationDefers &&
+      (typeof repositorySkillReaderSearchable === "function"
+        ? repositorySkillReaderSearchable()
+        : repositorySkillReaderSearchable);
     this.controlTools =
       transport !== "generic_dispatch"
         ? [this.buildNativeSearchTool(), this.buildListTool()]
@@ -1334,12 +1338,13 @@ export class LazyToolRuntime {
     const searchableToolNames = new Set<string>();
     const modelServerIds = this.modelMcpServerIds();
     const firstRequestMcpToolNames = this.firstRequestMcpToolNames();
+    const repositorySkillReaderSearchable = this.repositorySkillReaderSearchable();
     for (const tool of tools) {
       if (!isFunctionTool(tool)) continue;
       functionTools.set(tool.name, tool);
       if (
         ALWAYS_VISIBLE_BASE_TOOL_NAMES.has(tool.name) &&
-        !(this.repositorySkillReaderSearchable && tool.name === REPOSITORY_SKILL_READ_TOOL_NAME)
+        !(repositorySkillReaderSearchable && tool.name === REPOSITORY_SKILL_READ_TOOL_NAME)
       )
         continue;
       if (!this.rarelyUsedToolsSearchable && isRarelyUsedRuntimeToolName(tool.name)) continue;
@@ -3032,7 +3037,7 @@ export function installLazyToolRuntime(
   connectCardRequest?: ConnectCardRequest,
   searchableRarelyUsedTools = false,
   toolResultReaderListed = false,
-  repositorySkillReaderSearchable = false,
+  repositorySkillReaderSearchable: boolean | (() => boolean) = false,
 ): LazyToolRuntime {
   const runtime = new LazyToolRuntime(
     transport,

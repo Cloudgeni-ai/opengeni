@@ -14,6 +14,7 @@ import {
 } from "@opengeni/db";
 import { subscriptionCoreVideoGenerationCredentialLease } from "../video-generation-subscription-core";
 import { recoveryAwareSessionInstructions } from "./recovery-warning";
+import type { RepositorySkillReaderState } from "./repository-skill-reader";
 import { openSuffixApprovedCallIds } from "../open-suffix-resume";
 import {
   formatSkillCatalog,
@@ -26,7 +27,6 @@ import {
   modelToolTextBudgetBytes,
   type ModelToolResultStore,
   promptSandboxBackend,
-  type RepositorySkillReaderMode,
   type RepositorySkillsIndex,
   type SandboxFileDownload,
   type TurnSandboxCommandSession,
@@ -210,8 +210,8 @@ export type BuildTurnAgentDeps = {
   toolRouterExpected: boolean;
   /** The session's frozen first-request tools revision (settleSessionFirstRequestToolsRevision). */
   firstRequestToolsRevision: number;
-  /** How `repository_skill_read` is offered, from the chat's prompt epoch (epoch-tool-holdbacks.ts). */
-  repositorySkillReader: RepositorySkillReaderMode;
+  /** How `repository_skill_read` is offered, from the chat's prompt epoch (repository-skill-reader.ts). */
+  repositorySkillReader: RepositorySkillReaderState;
   videoGenerationAcceptancesByCallId: Map<string, { operationId: string; requestDigest: string }>;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
   groupBoxBackend: Settings["sandboxBackend"];
@@ -1055,7 +1055,10 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...(deps.deferRepositorySkillIndex || turn.source === "compaction"
           ? { deferRepositorySkillIndex: true }
           : {}),
-        ...(repositorySkillReader !== "listed" ? { repositorySkillReader } : {}),
+        // Read at the start of each run: a compaction inside the turn lists it.
+        ...(repositorySkillReader.current() !== "listed"
+          ? { repositorySkillReader: repositorySkillReader.current }
+          : {}),
         ...(turn.source === "compaction"
           ? { publishRepositorySkills: async () => null }
           : {

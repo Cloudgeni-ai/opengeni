@@ -29,8 +29,8 @@ const credentials = {
 };
 
 function setup(options: {
-  /** `starting`: a lazy box another call starts while this attach mints. */
-  sandbox: "live" | "lazy" | "machine" | "starting";
+  /** `starting`: a lazy box another call starts while this attach mints; `startFails`: that start fails. */
+  sandbox: "live" | "lazy" | "machine" | "starting" | "startFails";
   mintFails?: boolean;
   /** Each mint's outcome, by call number from 1; overrides `mintFails`. */
   mint?: (call: number) => "fail" | "none" | "ok";
@@ -76,7 +76,9 @@ function setup(options: {
   const concurrency = { active: 0, max: 0 };
   let mints = 0;
   let liveBox: unknown =
-    options.sandbox === "lazy" || options.sandbox === "starting" ? null : sandbox;
+    options.sandbox === "lazy" || options.sandbox === "starting" || options.sandbox === "startFails"
+      ? null
+      : sandbox;
   let starting: Promise<unknown> | null = null;
   const followUp = createSameTurnRepositoryAttach({
     sessionId: "session-1",
@@ -97,6 +99,10 @@ function setup(options: {
             resolve(sandbox);
           }, 20),
         );
+      }
+      if (options.sandbox === "startFails" && !starting) {
+        // Another call's box start fails; the turn remembers it and starts no other.
+        starting = new Promise((resolve) => setTimeout(() => resolve(null), 20));
       }
       const planned = options.mint?.(mints) ?? (options.mintFails ? "fail" : "ok");
       if (planned === "fail") throw new Error("mint refused");
@@ -192,6 +198,16 @@ describe("same-turn repository attach", () => {
     );
     expect(mutations).toEqual(["sameTurnRepositoryAttach"]);
     expect(sent.length).toBeGreaterThan(0);
+  });
+
+  // Regression (round-3 review): the reply said the repository is cloned on
+  // first use although the failed start meant no box this turn.
+  test("a box start already under way that fails says the repository wasn't cloned", async () => {
+    const { call, sent } = setup({ sandbox: "startFails" });
+    expect(messageOf(await call(mcpText(apiResult)))).toContain(
+      "could not be cloned at repos/github.com/codefreezefi/registration in this turn",
+    );
+    expect(sent).toEqual([]);
   });
 
   test("another optional repository the clone skips again does not fail this attach", async () => {

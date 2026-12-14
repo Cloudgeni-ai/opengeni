@@ -50,11 +50,6 @@ export type SessionUiFeatures = Readonly<{
    * the model, machine, Find and status, and the panel has a tab strip.
    */
   workbench: boolean;
-  /**
-   * A chip above each of the person's messages for every repository that
-   * message attached to the chat (picked in the composer or named in its text).
-   */
-  messageRepositories: boolean;
 }>;
 
 export type SessionUiPreset = "app" | "companion" | "embed";
@@ -71,7 +66,6 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: true,
     addCredits: true,
     workbench: true,
-    messageRepositories: true,
   },
   /**
    * First-party side panes (the Excel add-in): everything but admin access,
@@ -87,7 +81,6 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: true,
     addCredits: false,
     workbench: true,
-    messageRepositories: true,
   },
   /**
    * A customer product page (the default): the chat list, chats and composer,
@@ -105,17 +98,29 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     shareLinks: false,
     addCredits: true,
     workbench: false,
-    messageRepositories: false,
   },
 };
-
-const SessionUiFeaturesContext = createContext<SessionUiFeatures>(SESSION_UI_PRESETS.app);
 
 /** Feature switches a host may pass, including names from earlier releases. */
 export type SessionUiFeatureOverrides = Partial<SessionUiFeatures> & {
   /** @deprecated Use `keyboardShortcuts`. */
   newChatShortcut?: boolean | undefined;
+  /**
+   * A chip above each of the person's messages for every repository that
+   * message attached to the chat (picked in the composer or named in its
+   * text). Default on, except in the `embed` preset. Not in the preset table,
+   * so the shared page code stays small; the chat route resolves it.
+   */
+  messageRepositories?: boolean | undefined;
 };
+
+/** The surface's features, its preset and the switches the chat route resolves. */
+type SessionUiSurface = SessionUiFeatures & {
+  preset?: SessionUiPreset;
+  messageRepositories?: boolean | undefined;
+};
+
+export const SessionUiFeaturesContext = createContext<SessionUiSurface>(SESSION_UI_PRESETS.app);
 
 export function SessionUiFeaturesProvider(props: {
   preset?: SessionUiPreset | undefined;
@@ -129,7 +134,7 @@ export function SessionUiFeaturesProvider(props: {
       ? current
       : { ...current, keyboardShortcuts: newChatShortcut };
   const value = useMemo(
-    () => ({ ...SESSION_UI_PRESETS[preset], ...overrides }),
+    () => ({ ...SESSION_UI_PRESETS[preset], ...overrides, preset }),
     // Hosts often pass an inline object; compare by content.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [preset, JSON.stringify(overrides)],

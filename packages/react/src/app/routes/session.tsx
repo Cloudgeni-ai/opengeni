@@ -236,6 +236,7 @@ import {
 import { LoadingPanel, ProblemPanel } from "../components/common";
 import { useHostMessageContext, useReportSessionState } from "../lib/app-host";
 import { useSessionUiFeature } from "../lib/session-ui-features";
+import { useMessageRepositoriesShown } from "../lib/message-repositories-shown";
 import { sessionViewReady, useSessionOpening } from "../lib/session-opening";
 import { creationHandoffReconciled, useCreationHandoffSeed } from "../lib/session-creation-handoff";
 import { keepSessionOpenReads } from "../lib/session-open-prefetch";
@@ -2821,7 +2822,7 @@ function SessionChatPane(props: {
   connectionState: ReturnType<typeof useSessionEvents>["connectionState"];
 }) {
   const chatPaneNavigate = useNavigate();
-  const showMessageRepositories = useSessionUiFeature("messageRepositories");
+  const showMessageRepositories = useMessageRepositoriesShown();
   const findEvents = useUiEventTarget("document");
   // Beside another chat, the page's key events reach this chat only while
   // it is the pane the person works in (lib/ui-events.tsx).

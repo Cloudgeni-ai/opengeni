@@ -19,6 +19,7 @@ import {
   githubOAuthAuthorizeUrl,
   listGitHubAppRepositories,
   findGitHubAppRepositoryBranch,
+  isGitBranchName,
   listGitHubAppRepositoryBranches,
   normalizeGitHubAppPrivateKey,
   openPersonalGitHubGitBrokerClaims,
@@ -1064,6 +1065,75 @@ describe("GitHub App installation repository lookup", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  // Regression (round-3 review): a `/tree/a/../../../../user` link resolved
+  // to another GitHub API path, which received the installation token.
+  test("a candidate git does not accept as a branch never reaches a request", async () => {
+    const originalFetch = globalThis.fetch;
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      urls.push(url);
+      if (url.endsWith("/app/installations/123/access_tokens")) {
+        return Response.json(
+          { token: "ghs_branch", expires_at: "2026-09-01T13:00:00Z" },
+          { status: 201 },
+        );
+      }
+      if (url.endsWith("/repositories/456")) {
+        return Response.json({ id: 456, full_name: "acme/app", default_branch: "main" });
+      }
+      if (url === "https://api.github.com/repos/acme/app/branches/a")
+        return Response.json({ name: "a" });
+      return Response.json({ message: "Not Found" }, { status: 404 });
+    }) as typeof fetch;
+    try {
+      const find = (candidates: string[]) =>
+        findGitHubAppRepositoryBranch(signingSettings(), {
+          installationId: 123,
+          repositoryId: 456,
+          candidates,
+        });
+      await expect(find(["a", "a/../../../../user", "a/./b", "a/.hidden"])).resolves.toBe("a");
+      // Only invalid names: no token is minted and nothing is requested.
+      const before = urls.length;
+      await expect(find(["..", "a/..", "x.lock", "a/b.lock/c"])).resolves.toBeNull();
+      expect(urls).toHaveLength(before);
+      for (const url of urls) expect(new URL(url).pathname).not.toMatch(/^\/users?(\/|$)/);
+      expect(urls.filter((url) => url.includes("/branches/"))).toEqual([
+        "https://api.github.com/repos/acme/app/branches/a",
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("git branch names", () => {
+    for (const name of ["main", "release/2026", "feature/a.b", "v1.2", "jdoe_acme/fix"])
+      expect(isGitBranchName(name)).toBe(true);
+    for (const name of [
+      ".",
+      "..",
+      "a/../b",
+      "a/./b",
+      ".hidden",
+      "a/.hidden",
+      "a..b",
+      "x.lock",
+      "a/b.lock/c",
+      "a//b",
+      "/a",
+      "a/",
+      "a.",
+      "@",
+      "a@{1}",
+      "a b",
+      "a:b",
+      "a\\b",
+      "-a",
+    ])
+      expect(isGitBranchName(name)).toBe(false);
   });
 
   test("bounds branch-provider error bodies before surfacing a stable failure", async () => {

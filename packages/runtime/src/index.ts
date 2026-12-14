@@ -849,7 +849,9 @@ import {
 } from "./model-provider";
 import {
   workspaceSkills,
+  repositorySkillReaderOf,
   type RepositorySkillReaderMode,
+  type RepositorySkillReaderOption,
   type RepositorySkillsIndex,
   type WorkspaceSkillSearchPath,
 } from "./workspace-skills";
@@ -860,7 +862,11 @@ import {
   type RepositorySkillsContextState,
 } from "./repository-skills-context";
 export { REPOSITORY_SKILL_DISCOVERY_ERROR_CLASSES } from "./workspace-skills";
-export type { RepositorySkillReaderMode, RepositorySkillsIndex } from "./workspace-skills";
+export type {
+  RepositorySkillReaderMode,
+  RepositorySkillReaderOption,
+  RepositorySkillsIndex,
+} from "./workspace-skills";
 export type {
   HistoryWithRepositorySkills,
   PublishRepositorySkills,
@@ -2892,7 +2898,7 @@ export type BuildAgentOptions = {
    * search this turn) leaves it out, so the index says to read SKILL.md with
    * file tools. See docs/prompt-epochs.md.
    */
-  repositorySkillReader?: RepositorySkillReaderMode;
+  repositorySkillReader?: RepositorySkillReaderOption;
   /** Live authority fence for intrinsic sandbox tools outside the MCP gateway. */
   authorizeAttemptExecution?: () => Promise<void> | void;
   /** Trusted attempt-local wait receipt shared with prepared tools. */
@@ -4705,7 +4711,7 @@ export function buildOpenGeniAgent(
       ...(editableArtifactToolsAvailable ? { editableArtifactToolsAvailable: true } : {}),
       ...(options.videoGeneration ? { videoGenerationAvailable: true } : {}),
       ...repositoryWorkspaceSkillPathsOption(resources),
-      ...(options.repositorySkillReader && options.repositorySkillReader !== "listed"
+      ...(options.repositorySkillReader !== undefined && options.repositorySkillReader !== "listed"
         ? { repositorySkillReader: options.repositorySkillReader }
         : {}),
       ...(lazyToolTransportFor(settings, options) === "generic_dispatch"
@@ -5027,7 +5033,7 @@ function maybeInstallLazyToolTransport(
     harnessControlServer ? catalogConnectCardRequest(harnessControlServer) : undefined,
     rarelyUsedRuntimeToolsSearchable(options.firstRequestToolsRevision ?? 0),
     toolResultReaderInEveryRequest(options.firstRequestToolsRevision ?? 0),
-    options.repositorySkillReader === "searchable",
+    () => repositorySkillReaderOf(options.repositorySkillReader) === "searchable",
   );
   const attemptTools = mcpServers.find(
     (server): server is AttemptDefinitionMcpServer => server instanceof AttemptDefinitionMcpServer,
@@ -6512,7 +6518,7 @@ function buildAgentCapabilitiesFromComposition(
     workspaceSkillPaths?: readonly WorkspaceSkillSearchPath[];
     deferRepositorySkillIndex?: boolean;
     /** How `repository_skill_read` is offered (BuildAgentOptions.repositorySkillReader). */
-    repositorySkillReader?: RepositorySkillReaderMode;
+    repositorySkillReader?: RepositorySkillReaderOption;
     /** Loaded tools are called through tool_invoke (generic routes). */
     genericToolDispatch?: boolean;
     publishRepositorySkills?: (index: RepositorySkillsIndex | null) => Promise<void>;
@@ -6632,7 +6638,8 @@ function buildAgentCapabilitiesFromComposition(
         skillComposition.nativeToolNames,
         {
           ...(options.deferRepositorySkillIndex ? { deferred: true } : {}),
-          ...(options.repositorySkillReader && options.repositorySkillReader !== "listed"
+          ...(options.repositorySkillReader !== undefined &&
+          options.repositorySkillReader !== "listed"
             ? { reader: options.repositorySkillReader }
             : {}),
           ...(options.genericToolDispatch ? { genericToolDispatch: true } : {}),
