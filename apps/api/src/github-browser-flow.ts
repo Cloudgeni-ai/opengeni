@@ -61,11 +61,24 @@ export function githubSessionReturnPath(
   const parsed = new URL(value, "https://opengeni.local");
   const workspacePrefix = `/workspaces/${encodeURIComponent(workspaceId)}`;
   const sessionPrefix = `${workspacePrefix}/sessions/`;
-  const setupPages = [`${workspacePrefix}/get-started`, `${workspacePrefix}/enable`];
+  const setupPages = [
+    `${workspacePrefix}/get-started`,
+    `${workspacePrefix}/enable`,
+    `${workspacePrefix}/agents/setup`,
+  ];
+  const agentPrefix = `${workspacePrefix}/agents/`;
+  const agentId = parsed.pathname.startsWith(agentPrefix)
+    ? parsed.pathname.slice(agentPrefix.length)
+    : "";
+  const isAgentPage = agentId.length > 0 && !agentId.includes("/");
   if (
     parsed.origin !== "https://opengeni.local" ||
     parsed.pathname.startsWith("//") ||
-    !(parsed.pathname.startsWith(sessionPrefix) || setupPages.includes(parsed.pathname))
+    !(
+      parsed.pathname.startsWith(sessionPrefix) ||
+      setupPages.includes(parsed.pathname) ||
+      isAgentPage
+    )
   ) {
     return null;
   }
