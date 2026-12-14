@@ -361,23 +361,27 @@ async function redeliverDue(
   let redelivered = 0;
   let failures = 0;
   let stopped = false;
-  // A delivery GitHub refused (400 or 422), held until the next request
-  // tells whether GitHub refuses that one delivery or everything (throttling).
-  let refused: string | null = null;
-  const countRefusal = async () => {
-    if (refused === null) return;
-    const outcome = await recordGitHubWebhookRedelivery(db, github.appId, generation, {
-      guid: refused,
-      outcome: "refused",
-      giveUpAfter: REDELIVERY_REFUSALS_TO_GIVE_UP,
-      at: clock(),
-    });
-    refused = null;
-    if (outcome.settled) {
-      deps.observability?.warn(
-        "GitHub keeps refusing to redeliver a webhook delivery; giving it up",
-        { op: "github_webhook_redelivery" },
-      );
+  // Deliveries GitHub refused (400 or 422) since it last took one. GitHub
+  // also answers 422 when it throttles, so a refusal starts the delivery's
+  // wait at once (the others go first) but counts toward giving it up only
+  // when GitHub then takes a later request, or when the batch ended without
+  // another one to tell by.
+  const refused: string[] = [];
+  const countRefusals = async () => {
+    for (const guid of refused.splice(0)) {
+      const outcome = await recordGitHubWebhookRedelivery(db, github.appId, generation, {
+        guid,
+        outcome: "refused",
+        counted: true,
+        giveUpAfter: REDELIVERY_REFUSALS_TO_GIVE_UP,
+        at: clock(),
+      });
+      if (outcome.settled) {
+        deps.observability?.warn(
+          "GitHub keeps refusing to redeliver a webhook delivery; giving it up",
+          { op: "github_webhook_redelivery" },
+        );
+      }
     }
   };
   for (const delivery of due) {
@@ -410,14 +414,18 @@ async function redeliverDue(
         attributes,
       );
       if (status === 400 || status === 422) {
-        // GitHub also answers 422 when it throttles: ask for the next one
-        // to tell which it is.
-        if (refused === null) {
-          refused = delivery.guid;
-          continue;
-        }
-        // Refused too: throttling, most likely. Neither counts; stop for this pass.
-        refused = null;
+        await recordGitHubWebhookRedelivery(db, github.appId, generation, {
+          guid: delivery.guid,
+          outcome: "refused",
+          counted: false,
+          giveUpAfter: REDELIVERY_REFUSALS_TO_GIVE_UP,
+          at: clock(),
+        });
+        refused.push(delivery.guid);
+        // Ask for the next one to tell a refused delivery from throttling.
+        if (refused.length < 2) continue;
+        // Refused again: throttling, most likely. Nothing counts; stop for this pass.
+        refused.length = 0;
         stopped = true;
         break;
       }
@@ -433,8 +441,8 @@ async function redeliverDue(
       }
       continue;
     }
-    // GitHub took this one, so the refusal before it was about that delivery.
-    await countRefusal();
+    // GitHub took this one, so a refusal before it was about that delivery.
+    await countRefusals();
     redelivered += 1;
     await recordGitHubWebhookRedelivery(db, github.appId, generation, {
       guid: delivery.guid,
@@ -442,7 +450,8 @@ async function redeliverDue(
       at: clock(),
     });
   }
-  // Nothing after the refused delivery to tell by: count the refusal.
-  if (!stopped) await countRefusal();
+  // Nothing after a refused delivery to tell by. A full batch may have run
+  // into GitHub's limit; a short one, most likely not.
+  if (!stopped && due.length < MAX_REDELIVERIES_PER_PASS) await countRefusals();
   return { redelivered, more: !stopped && due.length >= MAX_REDELIVERIES_PER_PASS };
 }

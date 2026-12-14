@@ -373,12 +373,23 @@ describe("GitHub webhook reconciler", () => {
     for (let round = 0; round < 4; round += 1) {
       expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 5 });
     }
-    // Each pass asked for two: the oldest, and the next one to tell why.
-    expect(github.redeliverCalls).toEqual(
-      Array.from({ length: 4 }, () => [deliveries[0]!.id, deliveries[1]!.id]).flat(),
-    );
+    // Two refusals in a row stop a pass, and a refused delivery waits like a
+    // requested one, so each pass asked for the next ones.
+    expect(github.redeliverCalls).toEqual(deliveries.map((delivery) => delivery.id));
     github.hooks.redeliver = () => null;
+    github.advance(11 * MINUTE);
     expect(await pass(github)).toMatchObject({ redelivered: 5, unsettled: 5 });
+  });
+
+  test("two deliveries GitHub always refuses, side by side, don't hold up the others", async () => {
+    const github = fakeGitHub();
+    const stuck = [github.add("stuck-0", 10 * MINUTE, 0), github.add("stuck-1", 10 * MINUTE, 0)];
+    const fine = [0, 1, 2].map((index) => github.add(`fine-${index}`, 9 * MINUTE, 0));
+    github.hooks.redeliver = (attempt) =>
+      attempt.guid.startsWith("stuck") ? new FakeGitHubError(400) : null;
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 5 });
+    expect(await pass(github)).toMatchObject({ redelivered: 3, unsettled: 5 });
+    expect(github.redeliverCalls).toEqual([...stuck, ...fine].map((attempt) => attempt.id));
   });
 
   test("a delivery GitHub keeps refusing doesn't hold up the others and is given up after three refusals", async () => {

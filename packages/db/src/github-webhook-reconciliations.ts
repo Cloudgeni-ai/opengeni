@@ -259,8 +259,8 @@ export async function listDueGitHubWebhookRedeliveries(
 
 /**
  * Record what came of asking GitHub to redeliver a delivery, while this pass
- * still holds its claim: `requested` (its wait doubles), `refused` (counted,
- * and its wait starts; given up at the `giveUpAfter`th refusal) or `gone`
+ * still holds its claim: `requested` (its wait doubles), `refused` (its wait
+ * starts; when `counted`, given up at the `giveUpAfter`th refusal) or `gone`
  * (GitHub no longer has it; given up). `settled` tells whether it is given up
  * or settled now.
  */
@@ -270,11 +270,11 @@ export async function recordGitHubWebhookRedelivery(
   generation: number,
   input:
     | { guid: string; outcome: "requested"; at: Date }
-    | { guid: string; outcome: "refused"; giveUpAfter: number; at: Date }
+    | { guid: string; outcome: "refused"; counted: boolean; giveUpAfter: number; at: Date }
     | { guid: string; outcome: "gone" },
 ): Promise<{ recorded: boolean; settled: boolean }> {
   const requested = input.outcome === "requested";
-  const refused = input.outcome === "refused";
+  const refused = input.outcome === "refused" && input.counted;
   // A refusal also starts the delivery's wait, so the next ones are asked for first.
   const at =
     input.outcome === "requested" || input.outcome === "refused" ? input.at.toISOString() : null;
