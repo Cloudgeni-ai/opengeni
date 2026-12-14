@@ -373,13 +373,20 @@ has.
     records tens of thousands of attempts a day, so the first scan can be
     hundreds of pages: each page is saved as it is read (the scan position,
     and per failed or redelivered delivery what its attempts say, in
-    `github_webhook_delivery_states`, migration 2011), a pass reads for at
+    `github_webhook_redelivery_states`, migration 2013), a pass reads for at
     most two minutes, and the next pass continues a minute later. A page
     that fails loses nothing read before it, and the pass still asks for
     the redeliveries due, unless it hasn't read the scan's newest page (a
     delivery may have succeeded since). A saved position GitHub refuses is kept until
     GitHub refused it on three passes in a row, since a 422 can mean
     throttling.
+    GitHub's attempt ids are past 2^53, so they are kept as exact decimal
+    text from GitHub's response to the redelivery request; a JavaScript
+    number would round them to an attempt GitHub doesn't have (404). The
+    release that added migration 2011's state saved rounded ids, so 2013
+    gives this release state of its own, which that release's replicas
+    never touch; its first scan reads back to where that release had
+    settled everything (or all three days).
     A delivery's wait is one minute after the latest attempt, doubling with
     each redelivery asked for, and it is asked for again only once a
     finished scan has read past the last request. At most 40 per pass,

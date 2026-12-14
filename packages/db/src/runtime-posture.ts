@@ -2387,6 +2387,8 @@ export const FORCE_RLS_TABLES = [
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
+  // 2013_github_webhook_redelivery_states: the GitHub webhook reconciler's per-delivery state, with exact attempt ids.
+  "github_webhook_redelivery_states",
   "governed_learning_activation_receipts",
   "governed_learning_activation_undo_receipts",
   "governed_learning_decision_receipts",
@@ -2993,6 +2995,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
+  // 2013_github_webhook_redelivery_states: the GitHub webhook reconciler's per-delivery state, with exact attempt ids.
+  "github_webhook_redelivery_states",
   "host_mcp_bindings",
   "host_mcp_delegations",
   "image_generation_operations",

@@ -48,25 +48,39 @@ class FakeGitHubError extends Error {
   }
 }
 
-/** A fake GitHub App delivery record with a controllable clock. */
-function fakeGitHub(startMs = Date.now()) {
-  let nowMs = startMs;
+/** An attempt as the fake records it: `id` is its exact id in decimal. */
+type FakeAttempt = {
+  id: string;
+  guid: string;
+  deliveredAt: Date;
+  statusCode: number;
+  redelivery: boolean;
+};
+
+/**
+ * A fake GitHub App delivery record with a controllable clock. A `legacy`
+ * port is shaped like one written before exact ids: it gives no `attemptId`
+ * and redelivers by number only.
+ */
+function fakeGitHub({ legacy = false, firstId }: { legacy?: boolean; firstId?: bigint } = {}) {
+  let nowMs = Date.now();
   // GitHub's attempt ids are past 2^53, where a JavaScript number rounds them.
-  let nextId = 3_859_604_931_728_113_737n;
-  const attempts: GitHubWebhookAttempt[] = [];
+  let nextId = firstId ?? 3_859_604_931_728_113_737n;
+  const attempts: FakeAttempt[] = [];
   const listCalls: Array<string | null> = [];
   const redeliverCalls: string[] = [];
+  const numberRedeliverCalls: number[] = [];
   const hooks = {
     /** Milliseconds the clock moves per page read. */
     pageMs: 1_000,
     /** Throw instead of answering this page. */
     failList: (_call: number, _cursor: string | null): unknown | Promise<unknown> => null,
     /** Throw instead of redelivering; otherwise the delivery's new attempt gets this status. */
-    redeliver: (_attempt: GitHubWebhookAttempt): unknown => null,
-    redeliveryStatus: (_attempt: GitHubWebhookAttempt): number => 200,
+    redeliver: (_attempt: FakeAttempt): unknown => null,
+    redeliveryStatus: (_attempt: FakeAttempt): number => 200,
   };
   const add = (guid: string, ageMs: number, statusCode: number, redelivery = false) => {
-    const attempt = {
+    const attempt: FakeAttempt = {
       id: String(nextId++),
       guid,
       deliveredAt: new Date(nowMs - ageMs),
@@ -75,6 +89,15 @@ function fakeGitHub(startMs = Date.now()) {
     };
     attempts.push(attempt);
     return attempt;
+  };
+  const redeliver = (attemptId: string) => {
+    redeliverCalls.push(attemptId);
+    // GitHub has no attempt by a rounded id.
+    const attempt = attempts.find((candidate) => candidate.id === attemptId);
+    if (!attempt) throw new FakeGitHubError(404);
+    const failure = hooks.redeliver(attempt);
+    if (failure) throw failure;
+    add(attempt.guid, 0, hooks.redeliveryStatus(attempt), true);
   };
   const port: GitHubWebhookRedeliveryPort = {
     appId: `app-${crypto.randomUUID().slice(0, 8)}`,
@@ -89,23 +112,30 @@ function fakeGitHub(startMs = Date.now()) {
       const from = cursor === null ? 0 : ordered.findIndex((a) => BigInt(a.id) <= BigInt(cursor));
       const page = from < 0 ? [] : ordered.slice(from, from + 100);
       const next = from < 0 ? undefined : ordered[from + 100];
-      return { attempts: page, nextCursor: next ? next.id : null };
+      return {
+        attempts: page.map(
+          ({ id, ...attempt }): GitHubWebhookAttempt => ({
+            ...attempt,
+            // Parsed as `response.json()` does: rounded past 2^53.
+            id: Number(id),
+            ...(legacy ? {} : { attemptId: id }),
+          }),
+        ),
+        nextCursor: next ? next.id : null,
+      };
     },
     redeliver: async (attemptId) => {
-      redeliverCalls.push(attemptId);
-      // GitHub has no attempt by a rounded id.
-      const attempt = attempts.find((candidate) => candidate.id === attemptId);
-      if (!attempt) throw new FakeGitHubError(404);
-      const failure = hooks.redeliver(attempt);
-      if (failure) throw failure;
-      add(attempt.guid, 0, hooks.redeliveryStatus(attempt), true);
+      numberRedeliverCalls.push(attemptId);
+      redeliver(BigInt(attemptId).toString());
     },
+    ...(legacy ? {} : { redeliverExact: async (attemptId: string) => redeliver(attemptId) }),
   };
   return {
     port,
     attempts,
     listCalls,
     redeliverCalls,
+    numberRedeliverCalls,
     hooks,
     add,
     now: () => new Date(nowMs),
@@ -145,7 +175,8 @@ async function reconciliation(github: Fake) {
       last_error: string | null;
       lease_until: Date | null;
     }[]
-  >`select next_run_at, scan_cursor, scanned_through_at, last_error, lease_until
+  >`select next_run_at, redelivery_scan_cursor as scan_cursor,
+      redelivery_scanned_through_at as scanned_through_at, last_error, lease_until
     from github_webhook_reconciliations where app_id = ${github.port.appId}`;
   return row!;
 }
@@ -341,7 +372,7 @@ describe("GitHub webhook reconciler", () => {
     expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 1 });
     expect(github.listCalls.length).toBe(3);
     const [state] = await shared!.admin<{ latest: string }[]>`
-      select latest_attempt_id::text as latest from github_webhook_delivery_states
+      select latest_attempt_id::text as latest from github_webhook_redelivery_states
       where app_id = ${github.port.appId} and guid = 'failing'`;
     expect(state!.latest).toBe(redelivery.id);
     expect(BigInt(first.id)).toBeLessThan(BigInt(redelivery.id));
@@ -631,35 +662,74 @@ describe("GitHub webhook reconciler", () => {
     expect(github.redeliverCalls).toEqual([pending.id]);
   });
 
-  test("the exact-id migration drops ids the previous release rounded, and the next scan redelivers with exact ones", async () => {
+  test("a port without exact ids is called with numbers, and attempts it can only give rounded are skipped", async () => {
+    const github = fakeGitHub({ legacy: true, firstId: 1_000n });
+    const failed = github.add("failing", 10 * MINUTE, 502);
+    expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 1 });
+    expect(github.numberRedeliverCalls).toEqual([Number(failed.id)]);
+
+    // Ids past 2^53 given only as numbers: already rounded, so not saved.
+    const rounded = fakeGitHub({ legacy: true });
+    rounded.add("failing", 10 * MINUTE, 502);
+    expect(await pass(rounded)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 0 });
+    expect(rounded.redeliverCalls).toEqual([]);
+  });
+
+  test("migration 2013 starts from where the release before had settled everything, and that release's rounded state can't reach this one", async () => {
     const github = fakeGitHub();
-    github.add("earlier", 30 * MINUTE, 200);
-    expect(await pass(github)).toMatchObject({ caughtUp: true });
-    github.advance(5 * MINUTE);
-    const failed = github.add("rounded", 30_000, 502);
-    expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 0, unsettled: 1 });
-    // What the previous release saved: the id parsed as a JavaScript number.
+    const appId = github.port.appId;
+    const now = github.now().getTime();
+    // Where the release before had settled everything: the App's receiver
+    // changed then, so the failure before it went to the former receiver.
+    const settledBefore = new Date(now - 60 * MINUTE);
+    github.add("elsewhere", 90 * MINUTE, 502);
+    const failed = github.add("failing", 10 * MINUTE, 502);
+    // The release before (with 2011's state) saved the failure's id rounded
+    // and had finished a scan.
     const rounded = BigInt(Number(failed.id)).toString();
     expect(rounded).not.toBe(failed.id);
-    await shared!.admin`update github_webhook_delivery_states
-      set latest_attempt_id = ${rounded}::bigint
-      where app_id = ${github.port.appId} and guid = 'rounded'`;
+    await shared!.admin`insert into github_webhook_reconciliations
+        (app_id, next_run_at, settled_before, scanned_through_at)
+      values (${appId}, now(), ${settledBefore}, ${new Date(now - MINUTE)})`;
+    await shared!.admin`insert into github_webhook_delivery_states
+        (app_id, guid, first_at, latest_attempt_id, latest_at, latest_status)
+      values (${appId}, 'failing', ${failed.deliveredAt}, ${rounded}::bigint,
+        ${failed.deliveredAt}, 502)`;
 
+    // Replay 2013 on this database as it was before it.
     const drizzle = new URL("../../db/drizzle/", import.meta.url).pathname;
     const [file] = [
-      ...new Bun.Glob("*_github_webhook_exact_attempt_ids.sql").scanSync({ cwd: drizzle }),
+      ...new Bun.Glob("*_github_webhook_redelivery_states.sql").scanSync({ cwd: drizzle }),
     ];
     const migration = await Bun.file(`${drizzle}${file}`).text();
     await shared!.admin.begin(async (tx) => {
+      await tx.unsafe(`drop table github_webhook_redelivery_states;
+        alter table github_webhook_reconciliations
+          drop constraint github_webhook_reconciliations_redelivery_scan_cursor_chk,
+          drop column redelivery_scan_from,
+          drop column redelivery_scanned_through_at,
+          drop column redelivery_scan_cursor,
+          drop column redelivery_scan_top_at,
+          drop column redelivery_scan_failures`);
       await tx.unsafe(migration);
     });
-    expect(await reconciliation(github)).toMatchObject({
-      scanned_through_at: null,
-      scan_cursor: null,
-    });
+    const [migrated] = await shared!.admin<{ scan_from: Date | null }[]>`
+      select redelivery_scan_from as scan_from
+      from github_webhook_reconciliations where app_id = ${appId}`;
+    expect(migrated!.scan_from).toEqual(settledBefore);
 
-    github.advance(5 * MINUTE);
-    expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 1 });
+    // A replica of the release before, still running, moves its own state on.
+    await shared!.admin`update github_webhook_reconciliations
+      set scanned_through_at = now() + interval '1 hour', scan_cursor = 'stale',
+        scan_top_at = now(), settled_before = now()
+      where app_id = ${appId}`;
+    await shared!.admin`update github_webhook_delivery_states set settled = true
+      where app_id = ${appId}`;
+
+    // This release reads from the snapshot: the failure after it is
+    // redelivered by its exact id; the one before it isn't.
+    expect(await pass(github)).toMatchObject({ caughtUp: true, redelivered: 1, unsettled: 1 });
+    expect(github.listCalls).toEqual([null]);
     expect(github.redeliverCalls).toEqual([failed.id]);
   });
 
@@ -698,7 +768,7 @@ describe("GitHub webhook reconciler", () => {
     const states = async (appId: string) =>
       await shared!.admin`select guid, first_at, latest_attempt_id::text as latest, latest_status,
         settled, awaiting_first_attempt as awaiting
-        from github_webhook_delivery_states where app_id = ${appId} order by guid`;
+        from github_webhook_redelivery_states where app_id = ${appId} order by guid`;
     const fold = async (pages: (typeof attempts)[]) => {
       const appId = `app-${crypto.randomUUID().slice(0, 8)}`;
       const claim = await claimGitHubWebhookReconciliation(client.db, appId, 60_000);

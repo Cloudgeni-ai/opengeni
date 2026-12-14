@@ -1407,8 +1407,11 @@ export type GitHubAppWebhookDeliveryAttempt = {
    * another attempt's id; use `attemptId`.
    */
   id: number;
-  /** The attempt's exact id in decimal, which a redelivery request names. */
-  attemptId: string;
+  /**
+   * The attempt's exact id in decimal, which a redelivery request names; set
+   * on every attempt `listGitHubAppWebhookDeliveries` returns.
+   */
+  attemptId?: string;
   /** The delivery's id (`X-GitHub-Delivery`), the same for every attempt of it. */
   guid: string;
   deliveredAt: Date;
@@ -1416,6 +1419,11 @@ export type GitHubAppWebhookDeliveryAttempt = {
   /** The receiver's HTTP status; 0 when GitHub got no response. */
   statusCode: number;
   event: string;
+};
+
+/** An attempt as `listGitHubAppWebhookDeliveries` returns it: with its exact id. */
+export type ListedGitHubAppWebhookDeliveryAttempt = GitHubAppWebhookDeliveryAttempt & {
+  attemptId: string;
 };
 
 /**
@@ -1428,7 +1436,7 @@ export async function listGitHubAppWebhookDeliveries(
   settings: GitHubAppSigningSettings,
   input: { cursor?: string | null } = {},
   fetchImpl: GitHubAppFetch = fetch,
-): Promise<{ attempts: GitHubAppWebhookDeliveryAttempt[]; nextCursor: string | null }> {
+): Promise<{ attempts: ListedGitHubAppWebhookDeliveryAttempt[]; nextCursor: string | null }> {
   const query = new URLSearchParams({ per_page: "100" });
   if (input.cursor) query.set("cursor", input.cursor);
   const response = await githubAppRequest(
@@ -1443,7 +1451,7 @@ export async function listGitHubAppWebhookDeliveries(
   if (!Array.isArray(payload)) {
     throw new GitHubAppApiError("GitHub returned an invalid webhook deliveries payload");
   }
-  const attempts: GitHubAppWebhookDeliveryAttempt[] = [];
+  const attempts: ListedGitHubAppWebhookDeliveryAttempt[] = [];
   for (const item of payload as Array<Record<string, unknown> | null>) {
     if (!item || typeof item !== "object") continue;
     const deliveredAt = typeof item.delivered_at === "string" ? new Date(item.delivered_at) : null;

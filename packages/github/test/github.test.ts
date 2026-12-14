@@ -27,6 +27,7 @@ import {
   sealPersonalGitHubGitBrokerClaims,
   verifyPublicGitHubRepositoryRef,
   verifySignedState,
+  type GitHubAppWebhookDeliveryAttempt,
 } from "../src";
 
 const pkcs8PrivateKeyHeader = `-----BEGIN ${"PRIVATE KEY"}-----`;
@@ -557,6 +558,17 @@ describe("GitHub app manifest helpers", () => {
     await expect(
       redeliverGitHubAppWebhookDelivery(settings as any, Number("3859604931728113737"), github),
     ).rejects.toMatchObject({ name: "GitHubAppApiError" });
+    expect(requested.at(-1)).toBe("POST /app/hook/deliveries/42/attempts");
+    // An attempt built without `attemptId`, as before it existed, still type-checks.
+    const built: GitHubAppWebhookDeliveryAttempt = {
+      id: 42,
+      guid: "0b1d",
+      deliveredAt: new Date(),
+      redelivery: false,
+      statusCode: 502,
+      event: "push",
+    };
+    await redeliverGitHubAppWebhookDelivery(settings as any, built.attemptId ?? built.id, github);
     expect(requested.at(-1)).toBe("POST /app/hook/deliveries/42/attempts");
   });
 
