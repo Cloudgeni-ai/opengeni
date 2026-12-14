@@ -114,6 +114,103 @@ async function pendingReconciliations(taskId: string) {
   );
 }
 
+test("a crash before either immediate sync leaves the saved clock for the pump", async () => {
+  if (!available) return;
+  const original = await task();
+  const writes: Array<[string, number]> = [];
+  const removals: string[] = [];
+  const sync = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async (saved, revision) => {
+      writes.push([saved.id, revision]);
+    },
+    remove: async (id) => {
+      removals.push(id);
+    },
+  });
+  const repair = () =>
+    reconcileExhaustedScheduledTasks({ db: client.db, sync: (saved) => sync.sync(saved) });
+  expect(await pendingReconciliations(original.id)).toHaveLength(1);
+  await repair();
+  expect(writes).toEqual([[original.id, 0]]);
+  await updateScheduledTask(client.db, original.workspaceId, original.id, {
+    schedule: { type: "interval", everySeconds: 7200 },
+  });
+  await repair();
+  expect(writes.at(-1)).toEqual([original.id, 1]);
+  await updateScheduledTask(client.db, original.workspaceId, original.id, {
+    schedule: { type: "manual" },
+  });
+  await repair();
+  expect(removals).toEqual([original.temporalScheduleId]);
+  expect(await pendingReconciliations(original.id)).toEqual([]);
+}, 180_000);
+
+test("a previous API cannot acknowledge its unversioned overwrite of a revised timer", async () => {
+  if (!available) return;
+  const saved = await task();
+  const revisions: number[] = [];
+  const sync = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async (_, revision) => {
+      revisions.push(revision);
+    },
+    remove: async () => undefined,
+  });
+  await sync.sync(saved);
+  // A previous API commits the edit but never invokes the direct writer.
+  await shared.admin`update scheduled_tasks set schedule = '{"type":"interval","everySeconds":7200}'::jsonb where id = ${saved.id}`;
+  const [pending] = await pendingReconciliations(saved.id);
+  expect(pending).toBeDefined();
+  const previousWrite = () => shared.admin`update scheduled_task_fire_state set
+    temporal_spec_synced_at = statement_timestamp(), updated_at = statement_timestamp()
+    where task_id = ${saved.id}`;
+  await previousWrite();
+  await shared.admin`delete from scheduled_task_schedule_outbox where id = ${pending!.id}`;
+  const repair = () =>
+    reconcileExhaustedScheduledTasks({ db: client.db, sync: (current) => sync.sync(current) });
+  await repair();
+  expect(revisions).toEqual([0, 1]);
+  expect(await pendingReconciliations(saved.id)).toEqual([]);
+  // An older writer can also arrive last, after a new writer cleared the receipt.
+  await previousWrite();
+  await repair();
+  expect(revisions).toEqual([0, 1, 1]);
+  expect(await pendingReconciliations(saved.id)).toEqual([]);
+}, 180_000);
+
+test("an in-flight sync acknowledges only its own save, even across a timing ABA", async () => {
+  if (!available) return;
+  const saved = await task();
+  const revisions: number[] = [];
+  const edit = (change: Parameters<typeof updateScheduledTask>[3]) =>
+    updateScheduledTask(client.db, saved.workspaceId, saved.id, change);
+  const sync = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async (_task, revision) => {
+      revisions.push(revision);
+      if (revisions.length === 1) {
+        await edit({ status: "paused" });
+        await edit({ status: "active" });
+      }
+      if (revisions.length === 2) await edit({ name: "Renamed" });
+    },
+    remove: async () => {
+      throw new Error("Unexpected removal");
+    },
+  });
+  await sync.sync(saved);
+  expect(await pendingReconciliations(saved.id)).toHaveLength(1);
+  await sync.sync(saved);
+  expect(await pendingReconciliations(saved.id)).toHaveLength(1);
+  await sync.sync(saved);
+  expect(revisions).toEqual([0, 2, 2]);
+  expect(await pendingReconciliations(saved.id)).toEqual([]);
+}, 180_000);
+
 async function waitForScheduleLockWaiter(temporalScheduleId: string) {
   const key = `scheduled-task-temporal:${temporalScheduleId}`;
   for (let attempt = 0; attempt < 200; attempt++) {
