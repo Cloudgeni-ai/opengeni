@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
 -- online-safety-exception: constraint-validation: github_webhook_reconciliations holds one row per GitHub App and redelivery_scan_cursor is new and null in every row, so validating this check here is instant.
--- online-safety-exception: unbatched-data: github_webhook_reconciliations holds one row per GitHub App, so copying settled_before into the new column in one statement is instant.
+-- online-safety-exception: unbatched-data: github_webhook_reconciliations holds one row per GitHub App and github_webhook_delivery_states a few hundred rows per App, so setting the new column in one statement is instant.
 -- The GitHub webhook reconciler gets state of its own, with exact attempt ids.
 --
 -- GitHub's webhook delivery attempt ids are past 2^53. The release that
@@ -17,9 +17,12 @@
 -- 1. github_webhook_reconciliations gains the same scan position under new
 --    names, and redelivery_scan_from: how far back this release's first
 --    scan reads. It is where the release before had settled everything
---    (settled_before) when this migration ran, copied so that release's
---    replicas moving settled_before on can't move it past a delivery they
---    gave up after a 404. It also keeps the cutoff from a receiver change:
+--    (settled_before) when this migration ran, or the first attempt of the
+--    oldest delivery that release gave up, if earlier: its give-ups were
+--    mostly 404s for a rounded id, which this release can redeliver while
+--    GitHub still keeps them. Copied, so that release's replicas moving
+--    settled_before on during a rolling update can't move it. It keeps the
+--    cutoff from a receiver change: 2011's states are cleared at one, so
 --    failures sent to the App's former receiver are not repeated. NULL
 --    (an App with no pass yet) reads all three days GitHub keeps.
 -- 2. github_webhook_redelivery_states: like github_webhook_delivery_states.
@@ -40,12 +43,23 @@ ALTER TABLE github_webhook_reconciliations
     redelivery_scan_cursor IS NULL OR char_length(redelivery_scan_cursor) <= 2048
   );
 
--- The table forces row security; NO FORCE lets this owner see its rows (the
--- application role stays policy-bound) within this transaction.
+-- The tables force row security; NO FORCE lets this owner see their rows
+-- (the application role stays policy-bound) within this transaction.
 ALTER TABLE github_webhook_reconciliations NO FORCE ROW LEVEL SECURITY;
-UPDATE github_webhook_reconciliations
-SET redelivery_scan_from = settled_before
-WHERE settled_before IS NOT NULL;
+ALTER TABLE github_webhook_delivery_states NO FORCE ROW LEVEL SECURITY;
+UPDATE github_webhook_reconciliations reconciliation
+SET redelivery_scan_from = least(
+  reconciliation.settled_before,
+  (
+    SELECT min(state.first_at)
+    FROM github_webhook_delivery_states state
+    WHERE state.app_id = reconciliation.app_id
+      AND state.settled
+      AND (state.latest_status IN (0, 408, 429) OR state.latest_status >= 500)
+  )
+)
+WHERE reconciliation.settled_before IS NOT NULL;
+ALTER TABLE github_webhook_delivery_states FORCE ROW LEVEL SECURITY;
 ALTER TABLE github_webhook_reconciliations FORCE ROW LEVEL SECURITY;
 
 CREATE TABLE github_webhook_redelivery_states (

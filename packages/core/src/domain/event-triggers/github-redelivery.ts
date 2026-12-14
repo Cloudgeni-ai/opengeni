@@ -101,12 +101,20 @@ export type GitHubWebhookRedeliveryPort = {
   redeliverExact?(attemptId: string): Promise<void>;
 };
 
-/** The attempt's exact id in decimal, or null when the port gave none it can be sure of. */
-function exactAttemptId(attempt: GitHubWebhookAttempt): string | null {
-  if (attempt.attemptId !== undefined) {
-    return /^\d{1,19}$/u.test(attempt.attemptId) ? attempt.attemptId : null;
-  }
-  return Number.isSafeInteger(attempt.id) && attempt.id >= 0 ? String(attempt.id) : null;
+/**
+ * The attempt's exact id in decimal, or null when the port gave none it can
+ * be sure of, or (redelivering by number only) can't name.
+ */
+function exactAttemptId(attempt: GitHubWebhookAttempt, exactCapable: boolean): string | null {
+  const id =
+    attempt.attemptId !== undefined
+      ? /^\d{1,19}$/u.test(attempt.attemptId)
+        ? attempt.attemptId
+        : null
+      : Number.isSafeInteger(attempt.id) && attempt.id >= 0
+        ? String(attempt.id)
+        : null;
+  return id !== null && (exactCapable || Number.isSafeInteger(Number(id))) ? id : null;
 }
 
 export type GitHubWebhookReconcilerDeps = {
@@ -239,13 +247,16 @@ export async function reconcileGitHubWebhookDeliveries(
     }
 
     const keptSince = started - GITHUB_DELIVERY_RETENTION_MS;
-    // The newest attempt the last finished scan covered; before the first
-    // one, where the release before had settled everything when this
-    // release's state was added.
     const scannedThrough = claim.scannedThroughAt ?? claim.scanFrom;
+    // A listing delay before the newest attempt the last finished scan
+    // covered. Before the first one, where the release before had settled
+    // everything when this release's state was added: that already allows
+    // for the delay, and after a receiver change it is that moment exactly.
     const floor = Math.max(
       keptSince,
-      scannedThrough ? scannedThrough.getTime() - LISTING_DELAY_MS : keptSince,
+      claim.scannedThroughAt
+        ? claim.scannedThroughAt.getTime() - LISTING_DELAY_MS
+        : (claim.scanFrom?.getTime() ?? keptSince),
     );
     let scan = claim.scan;
     let restarted = false;
@@ -292,7 +303,7 @@ export async function reconcileGitHubWebhookDeliveries(
           // Only attempts with an exact id are saved: a rounded one would
           // name another attempt.
           attempts: inRange.flatMap((attempt) => {
-            const id = exactAttemptId(attempt);
+            const id = exactAttemptId(attempt, github.redeliverExact !== undefined);
             return id === null
               ? []
               : [
@@ -433,9 +444,23 @@ async function redeliverDue(
       break;
     }
     try {
-      // A port without `redeliverExact` only ever had safe-integer ids saved.
-      if (github.redeliverExact) await github.redeliverExact(delivery.attemptId);
-      else await github.redeliver(Number(delivery.attemptId));
+      if (github.redeliverExact) {
+        await github.redeliverExact(delivery.attemptId);
+      } else if (Number.isSafeInteger(Number(delivery.attemptId))) {
+        await github.redeliver(Number(delivery.attemptId));
+      } else {
+        // Saved by a port that names exact ids; as a number it would name
+        // another attempt.
+        deps.observability?.warn(
+          "This GitHub port redelivers by number and can't name a webhook delivery attempt past 2^53; giving it up",
+          { op: "github_webhook_redelivery" },
+        );
+        await recordGitHubWebhookRedelivery(db, github.appId, generation, {
+          guid: delivery.guid,
+          outcome: "gone",
+        });
+        continue;
+      }
     } catch (error) {
       const status = httpStatus(error);
       const attributes = {
