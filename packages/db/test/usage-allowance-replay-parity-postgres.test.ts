@@ -5,6 +5,7 @@ import {
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
+import postgres from "postgres";
 import {
   bootstrapWorkspace,
   createDb,
@@ -23,6 +24,9 @@ import {
 // usage of the earlier period with and without a member) must equal the same
 // read after folding the queue for real in the same transaction, field for
 // field; the fold is then rolled back so the sequence goes on.
+// At the expiry, a grant held open across it races debits and unbilled usage
+// that settle while it is open and commit after it, so the rows count no
+// earlier than the grant's commit (round 9).
 
 setDefaultTimeout(240_000);
 const SEEDS = Array.from({ length: 12 }, (_, index) => index + 1);
@@ -257,6 +261,49 @@ async function apply(run: Run, op: Op) {
 
 const rollback = new Error("roll the fold back");
 
+/**
+ * Opens a grant expiring at `expiresAt` and holds it open, then settles a
+ * debit and unbilled usage in a transaction of `racer` held open too. Returns
+ * the commit: the grant first, then the usage.
+ */
+async function grantOpenAcross(run: Run, expiresAt: Date, racer: postgres.Sql) {
+  const { scope } = run;
+  const opened = Promise.withResolvers<void>();
+  const releaseGrant = Promise.withResolvers<void>();
+  const grant = withRlsContext(app.db, scope, async (tx) => {
+    await grantWorkspaceCredits(tx, {
+      ...scope,
+      operationId: `g${(run.grants += 1)}`,
+      credits: 60,
+      expiresAt: expiresAt.toISOString(),
+    });
+    opened.resolve();
+    await releaseGrant.promise;
+  });
+  grant.catch(opened.reject);
+  await opened.promise;
+  const settled = Promise.withResolvers<void>();
+  const releaseUsage = Promise.withResolvers<void>();
+  const usage = racer.begin(async (tx) => {
+    await tx`select count_unbilled_allowance_usage(${scope.accountId}::uuid,${scope.workspaceId}::uuid,
+      ${scope.subjectId},25,'public')`;
+    await tx`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+        source_type,source_id,idempotency_key)
+      values (${scope.accountId},${scope.workspaceId},'model_usage_debit',-30,'test',
+        ${crypto.randomUUID()},${crypto.randomUUID()})`;
+    settled.resolve();
+    await releaseUsage.promise;
+  });
+  usage.catch(settled.reject);
+  await settled.promise;
+  return async () => {
+    releaseGrant.resolve();
+    await grant;
+    releaseUsage.resolve();
+    await usage;
+  };
+}
+
 /** Every read before and after folding the queue in one transaction, which is rolled back. */
 async function parity(run: Run) {
   const { accountId, workspaceId, subjectId } = run.scope;
@@ -338,12 +385,29 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
   await play((plan) => plan.beforeExpiry);
   // Every grant granted to expire in 2090 expires now, after the first
   // phase's debits settled: unfolded debits must still spend them.
-  const expiry = new Date(Date.now() + 300);
-  for (const run of runs) run.quietUntil = expiry.getTime() - 150;
+  const expiry = new Date(Date.now() + 1_500);
+  for (const run of runs) run.quietUntil = expiry.getTime() - 1_350;
   await shared.admin`update opengeni_private.workspace_allowance_grants set expires_at=${expiry}
     where workspace_id in ${shared.admin(runs.map((run) => run.scope.workspaceId))}
       and expires_at='2090-01-01T00:00:00Z'`;
+  // On every other workspace, a grant open across the expiry, with usage
+  // settling while it is open (the grant folds the queue first, so the
+  // others keep their queued rows across the expiry). Every race holds a
+  // connection of its own until it commits.
+  const racing = runs.filter((run) => run.seed % 2 === 0);
+  const racer = postgres(shared.adminUrl, { max: racing.length, onnotice: () => undefined });
+  const races = await Promise.all(racing.map((run) => grantOpenAcross(run, expiry, racer)));
   await Bun.sleep(Math.max(0, expiry.getTime() - Date.now() + 100));
+  for (const commit of races) await commit();
+  await racer.end();
+  // Each race queued its debit and usage without seeing the grant committed.
+  const [raced] = await shared.admin`select count(*)::int as n
+    from opengeni_private.usage_allowance_pending q
+    join opengeni_private.usage_allowance_fold_state s on s.workspace_id=q.workspace_id
+    where q.workspace_id in ${shared.admin(racing.map((run) => run.scope.workspaceId))}
+      and q.edit_xid is distinct from s.edit_xid`;
+  expect(raced!.n).toBeGreaterThanOrEqual(racing.length * 2);
+  await each(runs, parity);
   for (const run of runs) run.quietUntil = Number.POSITIVE_INFINITY;
   await play((plan) => plan.afterExpiry);
   await each(runs, parity);

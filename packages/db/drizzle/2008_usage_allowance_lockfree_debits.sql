@@ -36,6 +36,22 @@
 --   watermark advances past every fold, policy edit, refund and maintenance.
 --   So a row the fold applies after an edit behaves as a debit settled after
 --   that edit, as it would have under the lock.
+--   And no earlier than the commit of an edit it did not see: an edit (set,
+--   clear, member, grant, or a refund that restores grant credit) holds the
+--   lock until it commits, so the next holder of the lock (any fold, edit,
+--   refund or maintenance) records when it first saw the edit, an upper
+--   bound on its commit (usage_allowance_fold_state.edit_seen_at). Each row
+--   records the latest edit its writer saw committed; a row that did not see
+--   the latest edit settled before that edit committed, and counts no
+--   earlier than that bound, as a trigger that waited for the edit's lock
+--   counted after the commit. So usage that settles while a grant is open
+--   across its expiry never spends it, and usage that settles while an edit
+--   is open across a period end counts in the new period. A read replays
+--   with the same bound, taking now for an edit no lock holder has seen yet,
+--   as a fold now would. Only rows that raced an edit move, and only to the
+--   next lock holder after its commit: maintenance visits a workspace after
+--   a policy or grant edit on its next pass, and the queued row's own fold
+--   takes the lock too.
 -- * Readers stay exact against committed debits without the lock. usage and
 --   check (usage_allowance_read) add the unfolded rows in the same snapshot:
 --   the amount to used and to its member, and the included/grant split in
@@ -155,6 +171,11 @@ CREATE TABLE opengeni_private.usage_allowance_pending (
     -- change snapshots the roster the debit saw, as the trigger did when it
     -- counted.
     member_revision bigint NOT NULL DEFAULT 0,
+    -- The latest allowance edit the writer saw committed
+    -- (usage_allowance_fold_state.edit_xid in its snapshot). A row that did
+    -- not see the edit its fold applies it after counts no earlier than that
+    -- edit's commit.
+    edit_xid xid8,
     CHECK ((ledger_id IS NULL) = (video_operation_id IS NULL))
 );
 CREATE INDEX usage_allowance_pending_workspace_idx
@@ -177,6 +198,11 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     -- holds, as its last capture wrote it.
     roster_period_key text,
     roster_revision bigint,
+    -- The latest allowance edit (set, clear, member, grant, refund) and an
+    -- upper bound on its commit: when the next holder of the lock, which the
+    -- edit held until it committed, first saw it (NULL until then).
+    edit_xid xid8,
+    edit_seen_at timestamp with time zone,
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
@@ -462,6 +488,7 @@ DECLARE
   n integer; i integer; j integer; ng integer := 0;
   r_id bigint[]; r_kind text[]; r_amount bigint[]; r_human text[]; r_settled timestamptz[];
   r_txat timestamptz[]; r_ledger uuid[]; r_video uuid[]; r_revision bigint[];
+  r_edit xid8[]; f_edit xid8; f_seen timestamptz;
   k_key text[]; k_inc bigint[]; k_grant bigint[]; k_alloc jsonb[]; k_counted boolean[];
   g_op text[]; g_remaining bigint[]; g_expires timestamptz[]; g_used bigint[];
   saved opengeni_private.workspace_usage_allowances%%ROWTYPE;
@@ -490,11 +517,17 @@ BEGIN
       WHERE workspace_id=p_workspace AND data_schema=v_data_schema;
     RETURN n;
   END IF;
+  -- The latest edit, if another transaction made it, has committed: it held
+  -- the lock this fold holds until then. Now is an upper bound on its commit.
+  UPDATE opengeni_private.usage_allowance_fold_state SET edit_seen_at=clock_timestamp()
+    WHERE workspace_id=p_workspace AND edit_xid IS NOT NULL AND edit_seen_at IS NULL
+      AND edit_xid IS DISTINCT FROM pg_current_xact_id_if_assigned();
   SELECT array_agg(q.id ORDER BY q.id),array_agg(q.kind ORDER BY q.id),array_agg(q.amount ORDER BY q.id),
       array_agg(q.human_subject_id ORDER BY q.id),array_agg(q.settled_at ORDER BY q.id),
       array_agg(q.transaction_at ORDER BY q.id),array_agg(q.ledger_id ORDER BY q.id),
-      array_agg(q.video_operation_id ORDER BY q.id),array_agg(q.member_revision ORDER BY q.id)
-    INTO r_id,r_kind,r_amount,r_human,r_settled,r_txat,r_ledger,r_video,r_revision
+      array_agg(q.video_operation_id ORDER BY q.id),array_agg(q.member_revision ORDER BY q.id),
+      array_agg(q.edit_xid ORDER BY q.id)
+    INTO r_id,r_kind,r_amount,r_human,r_settled,r_txat,r_ledger,r_video,r_revision,r_edit
   FROM (SELECT * FROM opengeni_private.usage_allowance_pending
     WHERE workspace_id=p_workspace AND data_schema=v_data_schema ORDER BY id LIMIT p_limit) q;
   n := coalesce(array_length(r_id,1),0);
@@ -507,7 +540,8 @@ BEGIN
   cfg := saved.config;
   list_price := coalesce(cfg->>'unbilledUsage'='list_price',false);
   cur_key := saved.active_period_key; cur_start := saved.active_start_at; cur_end := saved.active_end_at;
-  SELECT watermark INTO wm FROM opengeni_private.usage_allowance_fold_state WHERE workspace_id=p_workspace;
+  SELECT watermark,edit_xid,edit_seen_at INTO wm,f_edit,f_seen
+    FROM opengeni_private.usage_allowance_fold_state WHERE workspace_id=p_workspace;
   IF cfg IS NOT NULL THEN
     -- Only the fold, under the lock, changes these until it is done.
     SELECT array_agg(operation_id ORDER BY expires_at NULLS LAST,created_at,operation_id),
@@ -523,7 +557,11 @@ BEGIN
   k_counted := array_fill(false,ARRAY[n]);
   FOR i IN 1..n+1 LOOP
     IF i<=n THEN
-      eff := greatest(r_settled[i],wm);
+      -- A row that did not see the latest edit committed settled before the
+      -- edit committed (or the writer's snapshot predates it): it counts no
+      -- earlier than the edit's commit, as the trigger counted a debit that
+      -- waited for the edit's lock.
+      eff := greatest(r_settled[i],wm,CASE WHEN r_edit[i] IS DISTINCT FROM f_edit THEN f_seen END);
       wm := eff;
       CONTINUE WHEN r_kind[i]<>'debit' AND NOT list_price;
       SELECT * INTO p FROM usage_allowance_effective_period_from(cur_key,cur_start,cur_end,cfg,eff);
@@ -726,11 +764,15 @@ BEGIN
   SELECT live.revision INTO v_member_revision FROM live;
   -- Settlement time, not caller-supplied occurred_at, decides pool expiry and
   -- period. Late settlements cannot spend an already expired historical pool.
+  -- The latest edit this snapshot sees committed: the fold counts the row
+  -- no earlier than the commit of a later one (fold_usage_allowance_pending).
   INSERT INTO opengeni_private.usage_allowance_pending
     (data_schema,account_id,workspace_id,kind,amount,human_subject_id,settled_at,transaction_at,
-      ledger_id,video_operation_id,member_revision)
+      ledger_id,video_operation_id,member_revision,edit_xid)
   VALUES (TG_TABLE_SCHEMA,NEW.account_id,NEW.workspace_id,'debit',amount,human,clock_timestamp(),now(),
-    CASE WHEN video THEN NEW.id END,CASE WHEN video THEN NEW.source_id::uuid END,v_member_revision);
+    CASE WHEN video THEN NEW.id END,CASE WHEN video THEN NEW.source_id::uuid END,v_member_revision,
+    (SELECT state.edit_xid FROM opengeni_private.usage_allowance_fold_state state
+      WHERE state.workspace_id=NEW.workspace_id));
   IF opened=1 THEN
     DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
       AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=TG_TABLE_SCHEMA AND workspace_id=NEW.workspace_id;
@@ -771,9 +813,11 @@ BEGIN
       WHERE r.workspace_id=p_workspace_id AND r.revision=live.revision AND r.data_schema=p_data_schema))
   SELECT live.revision INTO v_member_revision FROM live;
   INSERT INTO opengeni_private.usage_allowance_pending
-    (data_schema,account_id,workspace_id,kind,amount,human_subject_id,settled_at,transaction_at,member_revision)
+    (data_schema,account_id,workspace_id,kind,amount,human_subject_id,settled_at,transaction_at,member_revision,
+      edit_xid)
   VALUES (p_data_schema,p_account_id,p_workspace_id,'unbilled',p_amount,p_human,clock_timestamp(),now(),
-    v_member_revision);
+    v_member_revision,(SELECT state.edit_xid FROM opengeni_private.usage_allowance_fold_state state
+      WHERE state.workspace_id=p_workspace_id));
   IF opened=1 THEN
     DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
       AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=p_data_schema AND workspace_id=p_workspace_id;
@@ -816,6 +860,7 @@ DECLARE
   s_seg_used bigint; s_seg_grants bigint; s_used bigint := 0; s_included bigint := 0; s_grants bigint := 0;
   s_inc bigint; s_grant bigint; s_pending bigint; s_take bigint; s_members jsonb := '{}'::jsonb;
   s_g_remaining bigint[]; s_g_expires timestamptz[]; s_grants_remaining bigint;
+  s_edit xid8; s_seen timestamptz;
   spans boolean := false;
   -- The segment being replayed as the fold closes it (capture_usage_allowance_period_at).
   s_seg_at timestamptz; s_seg_txat timestamptz; s_seg_revision bigint;
@@ -896,7 +941,12 @@ BEGIN
     -- and the members its last row saw), so it too reads what the fold
     -- leaves without folding.
     s_cur_key := prior.active_period_key; s_cur_start := prior.active_start_at; s_cur_end := prior.active_end_at;
-    s_wm := (SELECT state.watermark FROM opengeni_private.usage_allowance_fold_state state WHERE state.workspace_id=w);
+    -- The fold's watermark and latest edit; a fold now would see an edit
+    -- another transaction committed now, if no lock holder has yet.
+    SELECT state.watermark,state.edit_xid,coalesce(state.edit_seen_at,CASE WHEN state.edit_xid IS NOT NULL
+        AND state.edit_xid IS DISTINCT FROM pg_current_xact_id_if_assigned() THEN read_at END)
+      INTO s_wm,s_edit,s_seen
+      FROM opengeni_private.usage_allowance_fold_state state WHERE state.workspace_id=w;
     IF prior.config IS NOT NULL THEN
       SELECT array_agg(g.remaining ORDER BY g.expires_at NULLS LAST,g.created_at,g.operation_id),
           array_agg(g.expires_at ORDER BY g.expires_at NULLS LAST,g.created_at,g.operation_id)
@@ -912,14 +962,15 @@ BEGIN
     END IF;
     -- The rows in id order, then one marker row that closes the last segment.
     FOR s_row IN SELECT pending.id,pending.kind,pending.amount,pending.human_subject_id,pending.settled_at,
-        pending.transaction_at,pending.member_revision,false AS last
+        pending.transaction_at,pending.member_revision,pending.edit_xid,false AS last
       FROM opengeni_private.usage_allowance_pending pending
       WHERE pending.workspace_id=w AND pending.data_schema=v_data_schema
-      UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,true
+      UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,true
       ORDER BY last,id
     LOOP
       IF NOT s_row.last THEN
-        s_eff := greatest(s_row.settled_at,s_wm); s_wm := s_eff;
+        s_eff := greatest(s_row.settled_at,s_wm,CASE WHEN s_row.edit_xid IS DISTINCT FROM s_edit THEN s_seen END);
+        s_wm := s_eff;
         CONTINUE WHEN s_row.kind<>'debit' AND NOT list_price;
         -- Inside the current window the period is that window, as the
         -- function would return; only a row past its end needs the call.
@@ -1367,6 +1418,10 @@ BEGIN
   END IF;
   IF action IN ('set','clear','member','grant') THEN
     PERFORM usage_allowance_fold_mark(a,w,clock_timestamp());
+    -- Rows that do not see this edit committed count no earlier than its
+    -- commit, which the next holder of the lock bounds.
+    UPDATE opengeni_private.usage_allowance_fold_state SET edit_xid=pg_current_xact_id(),edit_seen_at=NULL
+      WHERE workspace_id=w;
   END IF;
   IF opened = 1 THEN
     DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
@@ -1485,6 +1540,10 @@ BEGIN
       SELECT config INTO cfg FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=NEW.workspace_id;
       PERFORM capture_usage_allowance_period(NEW.account_id,NEW.workspace_id,cfg,clock_timestamp());
       PERFORM usage_allowance_fold_mark(NEW.account_id,NEW.workspace_id,clock_timestamp());
+      -- Restored grant credit is an edit: rows that do not see it committed
+      -- count no earlier than its commit (fold_usage_allowance_pending).
+      UPDATE opengeni_private.usage_allowance_fold_state SET edit_xid=pg_current_xact_id(),edit_seen_at=NULL
+        WHERE workspace_id=NEW.workspace_id;
     END IF;
   END IF;
   -- No receipt means a pre-recording debit. Never fabricate allocations from
