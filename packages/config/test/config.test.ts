@@ -4535,6 +4535,29 @@ test("existing pause-enabled sessions gain resume without changing unrelated sel
   ]);
 });
 
+test("a setup chat's own tool is never part of a selection or the picker", async () => {
+  const {
+    allowedFirstPartyMcpToolsForSession,
+    resolveFirstPartyMcpToolPolicy,
+    selectableFirstPartyMcpToolPolicy,
+  } = await import("../src/index");
+  const { FIRST_PARTY_MCP_TOOL_NAMES } = await import("@opengeni/contracts");
+  // Still within the deployment's ceiling, which admits it in a setup chat.
+  expect(resolveFirstPartyMcpToolPolicy({}).allowed).toContain("agent_setup_plan_save");
+  expect(selectableFirstPartyMcpToolPolicy({}).allowed).not.toContain("agent_setup_plan_save");
+  expect(allowedFirstPartyMcpToolsForSession({}, ["session_get", "agent_setup_plan_save"])).toEqual(
+    ["session_get"],
+  );
+  expect(allowedFirstPartyMcpToolsForSession({}, [...FIRST_PARTY_MCP_TOOL_NAMES])).not.toContain(
+    "agent_setup_plan_save",
+  );
+  expect(
+    selectableFirstPartyMcpToolPolicy({
+      defaultFirstPartyMcpTools: ["session_get", "agent_setup_plan_save"],
+    }).default,
+  ).toEqual(["session_get"]);
+});
+
 describe("managed auth email verification switch", () => {
   test("keeps the environment default unless explicitly overridden", () => {
     expect(withEnv({}, () => getSettings()).managedAuthRequireEmailVerification).toBeUndefined();

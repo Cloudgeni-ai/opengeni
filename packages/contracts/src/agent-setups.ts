@@ -43,14 +43,19 @@ export const AGENT_SETUP_SCOPE_MAX_LENGTH = 500;
 export const AGENT_SETUP_DESCRIBE_MAX_LENGTH = 2_000;
 /** The plan the setup chat proposes, which the person approves with Turn on. */
 export const AGENT_SETUP_PLAN_MAX_LENGTH = 1_000;
-/** Plain text: line breaks and tabs, no other control characters. */
-export const AGENT_SETUP_PLAN_TEXT = /^[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]*$/u;
+/**
+ * Plain text the person sees exactly as the agent will read it: `\n` line
+ * breaks and tabs, and no other control, format (zero-width, bidi, tag),
+ * private-use, unassigned or lone surrogate characters, or line separators.
+ * Checked in code, not as a schema `pattern`.
+ */
+export const AGENT_SETUP_PLAN_TEXT = /^(?:[\n\t]|[^\p{C}\p{Zl}\p{Zp}])*$/u;
 const agentSetupPlanText = () =>
   z
     .string()
     .trim()
     .max(AGENT_SETUP_PLAN_MAX_LENGTH)
-    .regex(AGENT_SETUP_PLAN_TEXT, { message: "A plan is plain text." });
+    .refine((plan) => AGENT_SETUP_PLAN_TEXT.test(plan), { message: "A plan is plain text." });
 /** A client's schedule value, kept as it was sent. */
 const AGENT_SETUP_CADENCE_MAX_BYTES = 4_096;
 

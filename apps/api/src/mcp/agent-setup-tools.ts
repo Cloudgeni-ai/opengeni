@@ -24,6 +24,17 @@ export function readyMadeAgentSetup(metadata: { agentSetup: unknown } | null): b
   return !!templateKey && !!agentTemplateByKey(templateKey);
 }
 
+/**
+ * Whether a chat lists the tool: a ready-made agent's setup chat that a
+ * person started. A session an agent created can't make itself one through
+ * its creation metadata.
+ */
+export function isAgentSetupChat(
+  facts: { startedByPerson: boolean; agentSetup: { agentSetup: unknown } | null } | null,
+): boolean {
+  return !!facts?.startedByPerson && readyMadeAgentSetup(facts.agentSetup);
+}
+
 export function registerAgentSetupTools(input: {
   server: McpServer;
   deps: ApiRouteDeps;
@@ -45,7 +56,7 @@ export function registerAgentSetupTools(input: {
           .string()
           .trim()
           .max(AGENT_SETUP_PLAN_MAX_LENGTH)
-          .regex(AGENT_SETUP_PLAN_TEXT, { message: "A plan is plain text." })
+          .refine((text) => AGENT_SETUP_PLAN_TEXT.test(text), { message: "A plan is plain text." })
           .nullable()
           .describe("The plan, in plain text; null removes it."),
       },
@@ -54,11 +65,14 @@ export function registerAgentSetupTools(input: {
       await authorize();
       // Checked as plain text within the limit above; stored trimmed, empty as none.
       const text = plan?.trim() || null;
-      // A save by the person in another view meanwhile: read it again and retry.
+      // A save by the person in another view meanwhile: read it again and
+      // retry, unless they changed the plan itself.
+      let seenPlan: string | null | undefined;
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const record = agentSetupRecordOf((await sessionToolFacts(deps.db, scope)).agentSetup);
+        const facts = await sessionToolFacts(deps.db, scope);
+        const record = agentSetupRecordOf(facts.agentSetup);
         const template = record?.templateKey ? agentTemplateByKey(record.templateKey) : undefined;
-        if (!record || !template) {
+        if (!facts.startedByPerson || !record || !template) {
           throw new ToolRefusal("This chat isn't a ready-made agent's setup.");
         }
         const on =
@@ -74,6 +88,12 @@ export function registerAgentSetupTools(input: {
             "The agent is on, so its setup can't change here. Its own page changes its Instructions.",
           );
         }
+        if (seenPlan !== undefined && record.plan !== seenPlan) {
+          throw new ToolRefusal(
+            "The person changed the plan meanwhile. Ask them what it should be before saving again.",
+          );
+        }
+        seenPlan = record.plan;
         const revision = record.revision + 1;
         const events = await updateSessionAgentSetupWithEvent(deps.db, {
           ...where,

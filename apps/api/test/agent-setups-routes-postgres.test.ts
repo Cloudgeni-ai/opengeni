@@ -25,7 +25,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
-import { readyMadeAgentSetup } from "../src/mcp/agent-setup-tools";
+import { isAgentSetupChat } from "../src/mcp/agent-setup-tools";
 import { callOrganizationAction } from "../src/organization-mcp";
 
 // Guided agent setup through the API (real PostgreSQL): the setup kept on
@@ -688,9 +688,10 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     const first = await call(alice, "GET", path);
     expect(first.json.setup.plan).toBeNull();
 
-    // The setup chat saves the plan as the person, through the app action
-    // admin_action_call runs (after they allow it in the chat), with only the
-    // plan: the choice stays. Someone else can't, that way either.
+    // The person saves a plan with the setup's own PUT, here through an app
+    // action from another of their chats, with only the plan: the choice
+    // stays. Someone else can't, that way either. (The setup chat itself
+    // saves with agent_setup_plan_save, below.)
     const asPerson = async (subjectId: string, body: Record<string, unknown>) => {
       const result = await callOrganizationAction(
         {
@@ -935,11 +936,32 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
 
     // Which chats list it: a ready-made agent's setup only.
     const kind = async (sessionId: string, scope: Workspace = workspace) =>
-      readyMadeAgentSetup((await sessionToolFacts(client.db, { ...scope, sessionId })).agentSetup);
+      isAgentSetupChat(await sessionToolFacts(client.db, { ...scope, sessionId }));
     expect(await kind(chat)).toBe(true);
     expect(await kind(described)).toBe(false);
     expect(await kind(plainChat.json.id)).toBe(false);
     expect(await kind(chat, await freshWorkspace("elsewhere"))).toBe(false);
+    // A chat an agent started, with the same setup record, isn't one.
+    const childChat = (
+      await withSessionRlsActorContext({ subjectId: "user:alice" }, () =>
+        createSession(client.db, {
+          accountId: workspace.accountId,
+          workspaceId: workspace.workspaceId,
+          parentSessionId: chat,
+          initialMessage: "Set up an agent",
+          resources: [],
+          metadata: { agentSetup: { v: 1, templateKey: "triage", choice } },
+          createdBy: { kind: "subject", subjectId: "user:alice" },
+          subjectId: "user:alice",
+          model: "scripted-model",
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          sandboxBackend: "none",
+        }),
+      )
+    ).id;
+    expect(await kind(childChat)).toBe(false);
+    await expect(tool(childChat)("A plan.")).rejects.toThrow("isn't a ready-made agent's setup");
 
     // Saving changes only the plan, at the next revision, and tells open views.
     const reviewed = (await call(alice, "GET", path)).json.setup;
@@ -1035,56 +1057,66 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
       expect(row!.plan).toBeNull();
     }
 
-    // A save by the person between the tool's read and its own: the tool
-    // reads again and saves on top; it never overwrites the newer setup.
-    const racedChat = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
-    const racedPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${racedChat}/agent-setup`;
-    let interleave: (() => Promise<void>) | null = async () => {
-      const put = await call(alice, "PUT", racedPath, {
-        expectedRevision: 0,
-        choice: { ...choice, tools: ["github.com"] },
-      });
-      expect(put.status, JSON.stringify(put.json)).toBe(200);
-    };
-    const racedDeps = {
-      ...deps,
-      db: new Proxy(deps.db, {
-        get(target, property, receiver) {
-          const value = Reflect.get(target, property, receiver);
-          if (property !== "transaction" || typeof value !== "function") return value;
-          return async (...args: unknown[]) => {
-            const result = await value.apply(target, args);
-            // Right after the tool's first read of the setup.
-            if (!result || typeof result !== "object" || !("agentSetup" in result)) return result;
-            const run = interleave;
-            interleave = null;
-            if (run) await run();
-            return result;
-          };
+    // A save by the person between the tool's read and its own.
+    const racedSave = async (putBody: Record<string, unknown>) => {
+      const racedChat = await setupChat(workspace, alice, { v: 1, templateKey: "triage", choice });
+      const racedPath = `/v1/workspaces/${workspace.workspaceId}/sessions/${racedChat}/agent-setup`;
+      let interleave: (() => Promise<void>) | null = async () => {
+        const put = await call(alice, "PUT", racedPath, { expectedRevision: 0, ...putBody });
+        expect(put.status, JSON.stringify(put.json)).toBe(200);
+      };
+      const racedDeps = {
+        ...deps,
+        db: new Proxy(deps.db, {
+          get(target, property, receiver) {
+            const value = Reflect.get(target, property, receiver);
+            if (property !== "transaction" || typeof value !== "function") return value;
+            return async (...args: unknown[]) => {
+              const result = await value.apply(target, args);
+              // Right after the tool's first read of the setup.
+              if (!result || typeof result !== "object" || !("agentSetup" in result)) return result;
+              const run = interleave;
+              interleave = null;
+              if (run) await run();
+              return result;
+            };
+          },
+        }),
+      } as ApiRouteDeps;
+      const racedServer = buildOpenGeniMcpServer(
+        racedDeps,
+        {
+          ...workspace,
+          subjectId: "worker:first-party-mcp",
+          permissions: ["workspace:read", "sessions:create", "sessions:read"],
+          metadata: { delegated: true, sessionId: racedChat, firstPartyMcpTools: [] },
         },
-      }),
-    } as ApiRouteDeps;
-    const racedServer = buildOpenGeniMcpServer(
-      racedDeps,
-      {
-        ...workspace,
-        subjectId: "worker:first-party-mcp",
-        permissions: ["workspace:read", "sessions:create", "sessions:read"],
-        metadata: { delegated: true, sessionId: racedChat, firstPartyMcpTools: [] },
-      },
-      { setupChat: true },
-    ) as unknown as {
-      _registeredTools: Record<
-        string,
-        { handler: (args: unknown, extra: unknown) => Promise<{ content: { text: string }[] }> }
-      >;
+        { setupChat: true },
+      ) as unknown as {
+        _registeredTools: Record<
+          string,
+          { handler: (args: unknown, extra: unknown) => Promise<{ content: { text: string }[] }> }
+        >;
+      };
+      const saved = racedServer._registeredTools
+        .agent_setup_plan_save!.handler({ plan: "Raced." }, {})
+        .then((result) => JSON.parse(result.content[0]!.text) as unknown);
+      return { saved, racedPath, ran: () => interleave === null };
     };
-    const racedSave = JSON.parse(
-      (await racedServer._registeredTools.agent_setup_plan_save!.handler({ plan: "Raced." }, {}))
-        .content[0]!.text,
-    );
-    expect(interleave).toBeNull();
-    expect(racedSave).toEqual({ plan: "Raced.", revision: 2 });
+    // The person changed only the choice: the tool reads again and saves on
+    // top; it never overwrites the newer setup.
+    const choiceRace = await racedSave({ choice: { ...choice, tools: ["github.com"] } });
+    expect(await choiceRace.saved).toEqual({ plan: "Raced.", revision: 2 });
+    expect(choiceRace.ran()).toBe(true);
+    const racedPath = choiceRace.racedPath;
+    // The person changed the plan itself: the tool refuses rather than replace it.
+    const planRace = await racedSave({ plan: "The person's plan." });
+    await expect(planRace.saved).rejects.toThrow("The person changed the plan meanwhile");
+    expect(planRace.ran()).toBe(true);
+    expect((await call(alice, "GET", planRace.racedPath)).json.setup).toMatchObject({
+      revision: 1,
+      plan: "The person's plan.",
+    });
     expect((await call(alice, "GET", racedPath)).json.setup).toMatchObject({
       revision: 2,
       plan: "Raced.",

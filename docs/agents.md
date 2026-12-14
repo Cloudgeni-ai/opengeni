@@ -1176,7 +1176,8 @@ routes in `apps/api/src/routes/agents.ts`.
   saves a change for every view; what it leaves out stays (a choice without
   `posts` keeps the stored one, so older clients don't clear it; null resets
   it). `plan` is the plan the setup chat saved, which the person approves with Turn on
-  (plain text, at most 1,000 characters); null or empty clears it. Only a
+  (plain text: line breaks and tabs, no hidden or control characters, at
+  most 1,000 characters); null or empty clears it. Only a
   ready-made agent's setup keeps one (422 `agent_setup_not_ready_made`
   otherwise), and a save with neither `choice` nor `plan` is 400. A stale revision is 409
   `agent_setup_revision_conflict`, a setup already on 409
@@ -1187,11 +1188,14 @@ routes in `apps/api/src/routes/agents.ts`.
   so open views read the setup again.
 - The setup chat saves its plan itself with the first-party tool
   `agent_setup_plan_save({plan})` (`apps/api/src/mcp/agent-setup-tools.ts`):
-  only a ready-made agent's setup chat lists it, whatever its selection,
-  so every other chat's tool list is unchanged, and it is never passed to a
-  child. It saves the plan alone at the next revision, as a person's `PUT`
-  with only `plan` would, and refuses once the agent is on. It never turns
-  the agent on: the person does, with the plan shown (see `activate`).
+  only a ready-made agent's setup chat that a person started lists it. It
+  is never part of any chat's tool selection, so every other chat's tools
+  are unchanged, and it is never passed to a child; a deployment whose
+  `allowedFirstPartyMcpTools` leaves it out doesn't list it. It saves the
+  plan alone at the next revision, as a person's `PUT` with only `plan`
+  would; it refuses once the agent is on, or when the person changed the
+  plan meanwhile. It never turns the agent on: the person does, with the
+  plan shown (see `activate`).
   A ready-made setup chat's Can use floor doesn't apply to it, since it
   is Opengeni's own tool and changes nothing outside the chat's setup.
 - `POST .../agent-setup/activate` (SDK `activateAgentSetup`) with
