@@ -60,6 +60,7 @@ import {
   AgentEditRefusedError,
   AgentLimitError,
   AgentPrivateOwnerError,
+  AgentSetupTriggerBusyError,
   createAgent,
   deleteAgent,
   getAgent,
@@ -78,6 +79,7 @@ import {
   requestSetupConnection,
   updateAgent,
   updateSessionAgentSetupWithEvent,
+  withSessionAgentSetupTriggerLock,
   type AgentRecord,
   type AgentSlackInstallRecord,
 } from "@opengeni/db";
@@ -850,6 +852,94 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     return true;
   }
 
+  /**
+   * Adds a setup's trigger from `attempt`'s id. Call it only under the setup's
+   * trigger lock (withSessionAgentSetupTriggerLock), so no other Turn on is
+   * saving or registering one. `added` when the task stands: its schedule is
+   * registered, or saved with a registration entry the scheduler completes.
+   * Otherwise nothing of it is left live, and the next Turn on tries again
+   * under the next attempt's id.
+   */
+  async function addSetupTrigger(
+    c: Context,
+    context: RequestContext,
+    input: { sessionId: string; attempt: number; request: Record<string, unknown> },
+  ): Promise<{
+    attempt: number;
+    added: boolean;
+    trigger: ScheduledTask | null;
+    triggerCreated: boolean;
+    triggerError: { message: string; code?: string } | null;
+  }> {
+    const workspaceId = context.home.workspaceId;
+    let attempt = input.attempt;
+    let triggerTaskId = agentSetupTriggerTaskId(input.sessionId, attempt);
+    let existing = await getScheduledTaskIncludingDeleted(db, workspaceId, triggerTaskId);
+    while (existing?.deletedAt) {
+      // An earlier attempt's registration failed, and undoing it left its id
+      // behind: try again under the next attempt's id.
+      const moved = await saveSetup(
+        context,
+        input.sessionId,
+        { triggerAttempt: attempt + 1 },
+        { triggerAttempt: attempt, triggerAdded: false },
+      );
+      if (!moved) {
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: "This setup changed while turning it on. Try again in a moment.",
+          retryable: true,
+        });
+      }
+      attempt += 1;
+      triggerTaskId = agentSetupTriggerTaskId(input.sessionId, attempt);
+      existing = await getScheduledTaskIncludingDeleted(db, workspaceId, triggerTaskId);
+    }
+    if (existing && !existing.deletedAt) {
+      // Saved by a Turn on that stopped before noting it (its process ended,
+      // or its note failed). The registration entry committed with it has
+      // the scheduler register it.
+      return { attempt, added: true, trigger: existing, triggerCreated: false, triggerError: null };
+    }
+    try {
+      const authorization = await requireAccessGrantAuthorization(
+        c,
+        deps,
+        workspaceId,
+        "scheduled_tasks:manage",
+      );
+      const trigger = await createScheduledTaskForRequest(c, deps, authorization, input.request, {
+        id: triggerTaskId,
+      });
+      // Registered, or (the scheduler unreachable) queued for it.
+      return { attempt, added: true, trigger, triggerCreated: true, triggerError: null };
+    } catch (error) {
+      const now = await getScheduledTaskIncludingDeleted(db, workspaceId, triggerTaskId).catch(
+        () => null,
+      );
+      if (now && !now.deletedAt) {
+        // Saved and kept: its sync's lock or commit failed, or undoing it
+        // did, and the registration entry still has the scheduler register it.
+        return {
+          attempt,
+          added: true,
+          trigger: now,
+          triggerCreated: true,
+          triggerError:
+            error instanceof ScheduledTaskSyncError ? agentSetupTriggerError(error) : null,
+        };
+      }
+      const triggerError = agentSetupTriggerError(error);
+      deps.observability?.warn("Agent setup trigger could not be added", {
+        workspaceId,
+        sessionId: input.sessionId,
+        errorName: error instanceof Error ? error.name : typeof error,
+        ...(triggerError.code ? { code: triggerError.code } : {}),
+      });
+      return { attempt, added: false, trigger: null, triggerCreated: false, triggerError };
+    }
+  }
+
   /** The ready-made agent's Can use for a choice, or a 422 past an agent's rule limit. */
   function setupAgentRules(
     template: AgentTemplate,
@@ -1021,7 +1111,6 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
         "Only a ready-made agent's setup turns on here; this chat adds its agent itself.",
       );
     }
-    const workspaceId = context.home.workspaceId;
     if (record.activatedRevision === null) {
       setupAgentRules(template, record.choice);
       // Fix the choice: from here the agent and trigger come from it alone.
@@ -1112,78 +1201,49 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     let triggerCreated = false;
     let triggerError: { message: string; code?: string } | null = null;
     let trigger: ScheduledTask | null | undefined;
-    if (request.trigger && choice.when.kind !== "manual" && !record.triggerAdded) {
-      let triggerTaskId = agentSetupTriggerTaskId(sessionId, record.triggerAttempt);
-      let existing = await getScheduledTaskIncludingDeleted(db, workspaceId, triggerTaskId);
-      if (existing?.deletedAt) {
-        // An earlier attempt's schedule couldn't be saved, and undoing it left
-        // its id behind: try again under the next attempt's id.
-        await saveSetup(
-          context,
-          sessionId,
-          { triggerAttempt: record.triggerAttempt + 1 },
-          { triggerAttempt: record.triggerAttempt },
-        );
-        const current = (await requireSetupChat(c, context, true)).record;
-        record = { ...record, triggerAttempt: current.triggerAttempt };
-        triggerTaskId = agentSetupTriggerTaskId(sessionId, record.triggerAttempt);
-        existing = current.triggerAdded
-          ? null
-          : await getScheduledTaskIncludingDeleted(db, workspaceId, triggerTaskId);
-        if (current.triggerAdded) record = { ...record, triggerAdded: true };
-      }
-      if (record.triggerAdded) {
-        // Another view added it meanwhile.
-      } else if (existing && !existing.deletedAt) {
-        // Another view added it and hasn't noted it yet.
-        marks.triggerAdded = true;
-        trigger = existing;
-      } else if (!existing) {
-        try {
-          const authorization = await requireAccessGrantAuthorization(
-            c,
-            deps,
-            workspaceId,
-            "scheduled_tasks:manage",
-          );
-          trigger = await createScheduledTaskForRequest(
-            c,
-            deps,
-            authorization,
-            agentSetupTriggerRequest(request.trigger, { agent, sessionId, choice }),
-            { id: triggerTaskId },
-          );
-          triggerCreated = true;
-          marks.triggerAdded = true;
-        } catch (error) {
-          const now = await getScheduledTaskIncludingDeleted(db, workspaceId, triggerTaskId).catch(
-            () => null,
-          );
-          if (now && !now.deletedAt) {
-            // It exists: this call's own row whose schedule sync failed (kept
-            // for the scheduler to retry), or another view's at the same moment.
-            marks.triggerAdded = true;
-            trigger = now;
-            if (error instanceof ScheduledTaskSyncError) {
-              triggerCreated = true;
-              triggerError = agentSetupTriggerError(error);
-            }
-          } else {
-            triggerError = agentSetupTriggerError(error);
-            trigger = null;
-            deps.observability?.warn("Agent setup trigger could not be added", {
-              workspaceId,
-              sessionId,
-              errorName: error instanceof Error ? error.name : typeof error,
-              ...(triggerError.code ? { code: triggerError.code } : {}),
-            });
-          }
-        }
-      }
-    }
-    if (Object.keys(marks).length > 0) {
+    const noteMarks = async () => {
+      if (Object.keys(marks).length === 0) return;
       await saveSetup(context, sessionId, marks);
       record = { ...record, ...marks };
+    };
+    const triggerRequest = choice.when.kind !== "manual" ? request.trigger : null;
+    if (triggerRequest && !record.triggerAdded) {
+      // One Turn on at a time adds the trigger and notes how it went. A task
+      // another view has just saved may still be registering its schedule,
+      // and a registration that fails removes the task again, so it is never
+      // noted as added from outside: under the lock, every earlier Turn on
+      // has finished, and what the setup notes is settled.
+      try {
+        await withSessionAgentSetupTriggerLock(db, sessionId, async () => {
+          const current = (await requireSetupChat(c, context, true)).record;
+          record = {
+            ...record,
+            triggerAdded: current.triggerAdded,
+            triggerAttempt: current.triggerAttempt,
+          };
+          if (!record.triggerAdded) {
+            const added = await addSetupTrigger(c, context, {
+              sessionId,
+              attempt: record.triggerAttempt,
+              request: agentSetupTriggerRequest(triggerRequest, { agent, sessionId, choice }),
+            });
+            record = { ...record, triggerAttempt: added.attempt };
+            ({ trigger, triggerCreated, triggerError } = added);
+            if (added.added) marks.triggerAdded = true;
+          }
+          await noteMarks();
+        });
+      } catch (error) {
+        if (!(error instanceof AgentSetupTriggerBusyError)) throw error;
+        await noteMarks();
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: "This agent is still being turned on in another window. Try again in a moment.",
+          retryable: true,
+        });
+      }
+    } else {
+      await noteMarks();
     }
     return c.json(
       ActivateAgentSetupResponse.parse({

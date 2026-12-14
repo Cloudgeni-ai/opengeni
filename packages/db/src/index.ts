@@ -83547,6 +83547,41 @@ export async function updateSessionAgentSetupWithEvent(
   return saved ? events : null;
 }
 
+/** Another Turn on of the same setup still held its trigger lock after the wait. */
+export class AgentSetupTriggerBusyError extends Error {
+  constructor(cause: unknown) {
+    super("Another Turn on of this setup is still adding its trigger", { cause });
+    this.name = "AgentSetupTriggerBusyError";
+  }
+}
+
+/**
+ * Runs `work` while a guided setup chat's trigger lock is held, so one Turn on
+ * at a time adds the setup's trigger and notes the outcome. Another Turn on
+ * waits (up to 30 seconds, then AgentSetupTriggerBusyError) instead of
+ * reading a trigger whose schedule another one is still registering and may
+ * yet undo. The lock is held on its own idle transaction; `work` uses its own
+ * connections and never this lock, so it can't wait on itself.
+ */
+export async function withSessionAgentSetupTriggerLock<T>(
+  db: Database,
+  sessionId: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  return await db.transaction(async (tx) => {
+    try {
+      await tx.execute(sql`select set_config('lock_timeout', '30s', true)`);
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`agent-setup-trigger:${sessionId}`}, 0))`,
+      );
+    } catch (error) {
+      if (nestedPostgresSqlState(error) === "55P03") throw new AgentSetupTriggerBusyError(error);
+      throw error;
+    }
+    return await work();
+  });
+}
+
 /** Read-only admission at a locked paused-to-active transition. */
 export type SessionGoalResumeValidation = (
   tx: Database,
