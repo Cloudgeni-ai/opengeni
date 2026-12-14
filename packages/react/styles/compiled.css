@@ -5505,6 +5505,10 @@
     --tw-leading: 21px;
     line-height: 21px;
   }
+:where(.og-root).leading-\[22px\],:where(.og-root) .leading-\[22px\] {
+    --tw-leading: 22px;
+    line-height: 22px;
+  }
 :where(.og-root).leading-none,:where(.og-root) .leading-none {
     --tw-leading: 1;
     line-height: 1;

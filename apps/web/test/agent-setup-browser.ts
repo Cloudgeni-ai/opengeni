@@ -1,5 +1,7 @@
 // The guided setup in a real browser (agent-setup-fixture.tsx): checks that
 // Turn on lands by mouse, touch and keyboard with no focus in the review,
+// that the chat's saved plan shows once above the review and Turn on approves
+// the plan shown,
 // that Incident responder's Alerts / Schedule / When asked stay in view and
 // keep their details, that a run now
 // starts once, that cloud lines use the tool rows' 24px tile, and that every
@@ -89,9 +91,74 @@ async function turnOnBy(input: Input, width: number) {
   await page.context().close();
 }
 
+const PLAN = "Rank the biggest cost savings first\nFlag slow CI jobs with their numbers";
+const NEW_PLAN = "Rank the biggest cost savings first\nList unused databases";
+
+/**
+ * The chat's saved plan shows once, above the review. A plan the chat saves
+ * after the review loaded stops Turn on, which then shows it; the next press
+ * approves the plan now shown.
+ */
+async function planTurnOnBy(input: Input, width: number) {
+  const label = `plan, ${input}, ${width}px`;
+  const page = await open(`view=review&plan=${encodeURIComponent(PLAN)}`, width, input === "touch");
+  const plan = page.locator("[data-review-plan]");
+  await plan.waitFor();
+  const review = page.locator("[data-agent-setup-review]");
+  const [planBox, reviewBox] = [await plan.boundingBox(), await review.boundingBox()];
+  check(
+    (await plan.count()) === 1 &&
+      (await plan.innerText()).includes("Flag slow CI jobs") &&
+      !(await review.innerText()).includes("Flag slow CI jobs"),
+    `${label}: the plan shows once, outside the review`,
+  );
+  check(
+    planBox !== null && reviewBox !== null && planBox.y + planBox.height <= reviewBox.y,
+    `${label}: the plan is above the review`,
+  );
+  await page.evaluate(
+    (next) => (window as unknown as { __savePlan: (plan: string) => void }).__savePlan(next),
+    NEW_PLAN,
+  );
+  await press(page, input);
+  await page
+    .locator("[data-review-plan]", { hasText: "List unused databases" })
+    .waitFor({ timeout: 5000 })
+    .catch(() => undefined);
+  check(
+    (await calls(page, "activateAgentSetup")) === 1 &&
+      (await page.locator("[data-agent-setup-done]").count()) === 0,
+    `${label}: a plan saved since stops Turn on`,
+  );
+  check(
+    (await plan.innerText()).includes("List unused databases"),
+    `${label}: the review then shows the new plan`,
+  );
+  await press(page, input);
+  await page
+    .locator("[data-agent-setup-done]")
+    .waitFor({ timeout: 5000 })
+    .catch(() => undefined);
+  const sent = await page.evaluate(() =>
+    (window as unknown as { __setupCalls: unknown[][] }).__setupCalls
+      .filter((call) => call[0] === "activateAgentSetup")
+      .map((call) => (call[1] as { plan?: string }).plan ?? null),
+  );
+  check(
+    sent.length === 2 &&
+      sent[1] === NEW_PLAN &&
+      (await page.locator("[data-agent-setup-done]").count()) === 1,
+    `${label}: the next press turns it on with the plan shown`,
+  );
+  await page.context().close();
+}
+
 try {
   for (const width of process.env.OPENGENI_AGENT_SETUP_SCREENSHOTS_ONLY === "1" ? [] : [900, 390]) {
-    for (const input of ["mouse", "touch", "keyboard"] as const) await turnOnBy(input, width);
+    for (const input of ["mouse", "touch", "keyboard"] as const) {
+      await turnOnBy(input, width);
+      await planTurnOnBy(input, width);
+    }
   }
 
   // Incident responder: Alerts, Schedule and When asked stay in view. Each
@@ -460,6 +527,17 @@ try {
         fullPage: true,
       });
       await alertReview.context().close();
+      const planned = await open(
+        `view=review&plan=${encodeURIComponent(PLAN)}&theme=${theme}`,
+        width,
+      );
+      await planned.locator("[data-review-plan]").waitFor();
+      await planned.waitForTimeout(300);
+      await planned.screenshot({
+        path: `${output}/review-plan-${width}-${theme}.png`,
+        fullPage: true,
+      });
+      await planned.context().close();
       const review = await open(`view=review&tools=none&theme=${theme}`, width);
       await review.locator("[data-turn-on-run-now]").click();
       await review.waitForTimeout(300);

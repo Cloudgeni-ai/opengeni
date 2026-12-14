@@ -1080,16 +1080,18 @@ should do" box, then the Ready-made cards). Code:
   and only its instructions ask it to change nothing there. The chat doesn't ask
   about scope or priorities: the review is where repositories are chosen.
   After its first look (or, without tools, saying there was nothing to look
-  at) it proposes its plan, three to five concrete things it will do on its
-  runs, and refines it with the person in the chat; it never says a change
-  made only in the chat is saved. A
+  at) it saves its plan, the concrete things it will do on its runs, with
+  `agent_setup_plan_save` (one line each, not repeated in its message), and
+  saves it again after each change the person agrees to in the chat; it never
+  says a change is saved unless it was. A
   described agent follows the bundled `agents` Skill with exactly the chosen
   trigger; it is saved when the person confirms there, as before. Its tools
   reach that Skill as words: only the setup chat itself runs under the
   enforced limits, and the saved agent's Can use is whatever the person
   confirms there.
 - A ready-made agent's chat never creates anything. When its turn ends, its
-  creator sees a review under the chat: **How <agent> runs**, when it runs,
+  creator sees the saved plan once as **Its plan**, directly above a review
+  under the chat: **How <agent> runs**, when it runs,
   what it uses (Connected or Not connected, Slack updates as their own row),
   **Repositories it looks at** when it uses GitHub, **What it posts** for PR
   reviewer, its
@@ -1098,7 +1100,9 @@ should do" box, then the Ready-made cards). Code:
   guardrail), and **Turn on**. Each change there is saved on the server.
   A view's saves run one after another, each on the revision its last save
   returned; **Turn on** waits for a change still saving and turns nothing on
-  if it couldn't be saved. There is no Focus: a `scope` saved by an older
+  if it couldn't be saved. **Turn on** sends the plan it shows (`plan`), so a
+  plan the chat saved since gets a 409: the review then shows the new plan and
+  turns nothing on until the next press. There is no Focus: a `scope` saved by an older
   setup is kept and still written as "What to look at" at Turn on.
   For a schedule, **Also run it now** (off by default) turns the button into
   **Turn on and run now**: once the agent and its schedule are on, it calls

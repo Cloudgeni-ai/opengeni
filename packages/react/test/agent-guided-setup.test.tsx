@@ -974,6 +974,8 @@ function withSetupServer(
     agentAdded: false,
     triggerAdded: false,
     triggerTaskId: null as string | null,
+    /** The plan the setup chat saved; Turn on must name the same one. */
+    plan: null as string | null,
     /** Turn on refused (the agent route's own error); the choice stays open. */
     refuse: null as null | ((request: { name?: string }) => Error | null),
   };
@@ -988,6 +990,7 @@ function withSetupServer(
     agentAdded: state.agentAdded,
     triggerAdded: state.triggerAdded,
     triggerTaskId: state.triggerTaskId,
+    plan: state.plan,
   });
   const fake = client as typeof client & Record<string, unknown>;
   fake.getAgentSetup = async (workspaceId: string, id: string) => {
@@ -1012,6 +1015,7 @@ function withSetupServer(
     request: {
       expectedRevision: number;
       name?: string;
+      plan?: string;
       trigger: Record<string, unknown> | null;
     },
   ) => {
@@ -1024,6 +1028,7 @@ function withSetupServer(
     const agentCreated = !state.agentAdded;
     if (agentCreated) {
       if (request.expectedRevision !== state.revision) throw revisionConflict();
+      if ((request.plan ?? null) !== state.plan) throw revisionConflict();
       const added = (await client.createAgentFromTemplate(workspaceId, templateKey)) as {
         id: string;
       };
@@ -1697,8 +1702,11 @@ test("the setup chat asks nothing about scope, looks first and proposes its plan
   expect(instructions).toContain("Don't ask about its scope or priorities");
   expect(instructions).toContain("The review under this chat is where they pick its repositories");
   expect(instructions).toContain("take a first look as this agent. Read only");
-  expect(instructions).toContain("propose its plan: three to five concrete things it will do");
-  expect(instructions).toContain("Never say a change made only in this chat is saved.");
+  expect(instructions).toContain("save its plan with agent_setup_plan_save");
+  expect(instructions).toContain("Don't repeat the plan in your message");
+  expect(instructions).toContain("save the whole plan again after each change they agree to");
+  expect(instructions).toContain("Never say a change is saved unless it was saved.");
+  expect(instructions).not.toMatch(/three to five/iu);
   // No focus anywhere.
   expect(instructions).not.toMatch(/focus/iu);
   // A scope saved before (an older setup) is still said, and kept.
@@ -1718,7 +1726,7 @@ test("the setup chat asks nothing about scope, looks first and proposes its plan
     tools: [],
   });
   expect(none).toContain("They chose no tools, so there is nothing to look at");
-  expect(none).toContain("(or that there was nothing to look at) and propose its plan");
+  expect(none).toContain("(or that there was nothing to look at), and save its plan");
   expect(none).not.toContain("take a first look");
   expect(none).not.toMatch(/focus/iu);
   // A reviewer's posting level is said once.
@@ -1914,6 +1922,88 @@ test("a change from another view stops Turn on, which then shows the latest", as
   expect(activation.expectedRevision).toBe(1);
   expect(server.state.agentAdded).toBe(false);
   expect(container.querySelector("[data-review-when]")?.textContent).toBe("Only when you ask");
+});
+
+/** A weekly setup's review whose chat saved `plan`. */
+async function planReview(plan: string | null) {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  server.state.plan = plan;
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  const activations = () =>
+    client.calls
+      .filter((call) => call[0] === "activateAgentSetup")
+      .map((call) => call[3] as { expectedRevision: number; plan?: string });
+  return { client, server, container, panel, activations };
+}
+
+test("the chat's saved plan shows once, above the review, and Turn on approves exactly it", async () => {
+  const plan = "Rank the biggest cost savings first\nFlag slow CI jobs with their numbers";
+  const { container, panel, server, activations } = await planReview(plan);
+  const shown = container.querySelectorAll<HTMLElement>("[data-review-plan]");
+  expect(shown).toHaveLength(1);
+  expect(shown[0]!.textContent).toBe(`Its plan${plan}`);
+  // Above the review, not one of its rows; the review keeps its own sections.
+  expect(shown[0]!.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(panel.textContent).not.toContain("Rank the biggest");
+  // Two presses before it renders still turn it on once.
+  await act(async () => {
+    button(panel, "Turn on").click();
+    button(panel, "Turn on").click();
+  });
+  await flush();
+  await flush();
+  expect(activations()).toHaveLength(1);
+  expect(activations()[0]!.plan).toBe(plan);
+  expect(server.state.agentAdded).toBe(true);
+});
+
+test("without a saved plan nothing shows above the review, and Turn on sends none", async () => {
+  const { container, panel, server, activations } = await planReview(null);
+  expect(container.querySelector("[data-review-plan]")).toBeNull();
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  await flush();
+  expect(activations()).toHaveLength(1);
+  expect("plan" in activations()[0]!).toBe(false);
+  expect(server.state.agentAdded).toBe(true);
+});
+
+test("a plan the chat saves after the review loaded stops Turn on, which then shows it", async () => {
+  for (const before of ["Check the logs", null]) {
+    const { container, panel, server, activations } = await planReview(before);
+    // The chat saves a new plan; this view hasn't heard of it yet.
+    server.state.plan = "Check the logs\nList noisy alerts";
+    server.state.revision = 2;
+    await act(async () => button(panel, "Turn on").click());
+    await flush();
+    await flush();
+    expect(activations()).toHaveLength(1);
+    expect(activations()[0]!.plan ?? null).toBe(before);
+    expect(server.state.agentAdded).toBe(false);
+    const shown = container.querySelector<HTMLElement>("[data-review-plan]")!;
+    expect(shown.textContent).toBe("Its planCheck the logs\nList noisy alerts");
+    // The next press approves the plan now shown.
+    await act(async () => button(panel, "Turn on").click());
+    await flush();
+    await flush();
+    expect(activations()).toHaveLength(2);
+    expect(activations()[1]).toMatchObject({
+      expectedRevision: 2,
+      plan: "Check the logs\nList noisy alerts",
+    });
+    expect(server.state.agentAdded).toBe(true);
+    container.remove();
+  }
 });
 
 test("tools that fit a source only by a word in their name are suggested, never chosen", () => {

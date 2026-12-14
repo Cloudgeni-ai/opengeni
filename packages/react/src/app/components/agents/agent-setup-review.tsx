@@ -853,6 +853,9 @@ function AgentSetupReviewBody({
   const turnOn = async () => {
     const setupAgentId = setup?.agentId;
     if (busy || turning.current || !setup || !setupAgentId) return;
+    // The plan shown above the review is the one Turn on approves; the
+    // server refuses it if the chat saved a different one since.
+    const shownPlan = setup.plan ?? null;
     turning.current = true;
     setBusy(true);
     try {
@@ -895,6 +898,7 @@ function AgentSetupReviewBody({
         activated = await client.activateAgentSetup(workspaceId, session.id, {
           expectedRevision,
           ...(nameIssue !== null && nameDraft.trim() ? { name: nameDraft.trim() } : {}),
+          ...(shownPlan !== null ? { plan: shownPlan } : {}),
           trigger,
         });
       } catch (error) {
@@ -902,9 +906,15 @@ function AgentSetupReviewBody({
           // Changed in another view: show that before turning anything on.
           const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
           if (latest) onSetup(latest);
-          toast.error(`${name} changed in another view`, {
-            description: "Check the review, then turn it on.",
-          });
+          if (latest && (latest.plan ?? null) !== shownPlan) {
+            toast.error(`${name}'s plan changed`, {
+              description: "Check its plan, then turn it on.",
+            });
+          } else {
+            toast.error(`${name} changed in another view`, {
+              description: "Check the review, then turn it on.",
+            });
+          }
           return;
         }
         const code = setupErrorCode(error);
@@ -983,8 +993,15 @@ function AgentSetupReviewBody({
 
   const usesGitHub = choice.tools.includes(AGENT_SETUP_GITHUB);
   const slack = toolOf(AGENT_SETUP_SLACK);
+  const plan = setup?.plan ?? null;
   return (
     <>
+      {plan ? (
+        <section aria-label="Its plan" data-review-plan="" className="mb-3 px-1">
+          <h2 className="m-0 text-xs font-medium text-fg-muted">Its plan</h2>
+          <p className="m-0 pt-1 text-sm leading-[22px] whitespace-pre-wrap text-fg">{plan}</p>
+        </section>
+      ) : null}
       <section
         aria-label="Review before turning on"
         data-agent-setup-review=""

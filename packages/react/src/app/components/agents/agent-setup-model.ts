@@ -513,8 +513,8 @@ function connectLines(missing: readonly AgentSetupTool[]): string[] {
  * The setup chat's hidden instructions for a ready-made agent: connect only
  * what is missing, ask nothing about scope or priorities, take a read-only
  * first look with only the chosen tools (or say there is nothing to look at),
- * then propose its plan to refine together, and leave turning it on to the
- * review. Nothing the chat says is claimed as saved.
+ * then save its plan (shown above the review) and refine it together, and
+ * leave turning it on to the review. Nothing unsaved is claimed as saved.
  */
 export function agentSetupTemplateInstructions(input: {
   template: Pick<AgentTemplate, "name" | "instructions">;
@@ -550,8 +550,8 @@ export function agentSetupTemplateInstructions(input: {
           "- Then take a first look as this agent. Read only: open no pull requests or issues, post no messages and change nothing, even where its job says it does; it does that once it's turned on.",
         ]
       : []),
-    "- Then, in one short message, say what you found (or that there was nothing to look at) and propose its plan: three to five concrete things it will do on its runs here, from what you found and its job. Ask whether that sounds right, and refine it with them in this chat.",
-    "- Its runs follow its own instructions and the choices in the review under this chat. Never say a change made only in this chat is saved.",
+    "- Then say in one short message what you found (or that there was nothing to look at), and save its plan with agent_setup_plan_save: the concrete things it will do on its runs here, from what you found and its job, one per line. Don't repeat the plan in your message: the app shows it above Turn on. Ask what to change, and save the whole plan again after each change they agree to.",
+    "- Its runs follow its own instructions, the choices in the review under this chat and its saved plan. Never say a change is saved unless it was saved.",
     "- Don't create agents, automations, schedules or triggers, and don't turn anything on: the app shows the person a review with Turn on when you finish.",
     "- If they change their choices later in this chat, connect only what is newly missing, and take a new look only when the tools changed.",
   ]

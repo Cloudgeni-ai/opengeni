@@ -81,6 +81,8 @@ const state = {
   agentAdded: false,
   taskId: null as string | null,
   failedOnce: false,
+  // `plan=`: the plan the setup chat saved; Turn on must name the same one.
+  plan: params.get("plan"),
 };
 const setupView = () => ({
   sessionId: SESSION_ID,
@@ -93,9 +95,15 @@ const setupView = () => ({
   agentAdded: state.agentAdded,
   triggerAdded: state.taskId !== null,
   triggerTaskId: state.taskId,
+  plan: state.plan,
 });
 const fake = client as typeof client & Record<string, unknown>;
 fake.getAgentSetup = async () => setupView();
+// The chat saves another plan, as agent_setup_plan_save does, without this view hearing of it.
+(window as unknown as { __savePlan: (plan: string | null) => void }).__savePlan = (plan) => {
+  state.plan = plan;
+  state.revision += 1;
+};
 fake.updateAgentSetup = async (
   _workspaceId: string,
   _id: string,
@@ -130,9 +138,21 @@ fake.updateAgentSetup = async (
 fake.activateAgentSetup = async (
   _workspaceId: string,
   _id: string,
-  request: { expectedRevision: number; trigger: unknown },
+  request: { expectedRevision: number; plan?: string; trigger: unknown },
 ) => {
   client.calls.push(["activateAgentSetup", request]);
+  if (request.expectedRevision !== state.revision || (request.plan ?? null) !== state.plan) {
+    throw new OpenGeniApiError(
+      409,
+      JSON.stringify({
+        error: {
+          code: "conflict",
+          message: "The setup changed.",
+          details: { code: "agent_setup_revision_conflict" },
+        },
+      }),
+    );
+  }
   state.agentAdded = true;
   if (request.trigger) state.taskId = "task-of-setup";
   return {
