@@ -496,11 +496,13 @@ calendar: {
 meetings from their connected Google Calendar or Outlook Calendar that start
 within twenty minutes (or started up to fifteen minutes ago) and have a Google
 Meet, Zoom, Microsoft Teams or Webex link, skipping declined, cancelled and
-all-day events: `{ calendar: "connected" | "none", complete, meetings: [{ id,
+all-day events: `{ calendar: "connected" | "none", complete, unread?, meetings: [{ id,
 provider, title, private, startsAt, endsAt, joinUrl, service, unanswered }] }`.
 `complete` is false when a calendar couldn't be read in time, so the list may
-miss meetings; the desktop then keeps the ones it knew. 30 seconds before
-one starts, the card says "<title> · Starting now · Google Meet" with Join
+miss meetings, and `unread` names those calendars (`google`, `microsoft`); the
+desktop then keeps the ones it knew from them. 30 seconds before
+one starts, the card says "<title> · Starting now · Google Meet" (a private
+event's title is "Private meeting": the card may float over a shared screen) with Join
 and start recording and Not now. The card waits for a person who joins a few
 minutes in: its line becomes "Started 3 min ago", and it stays until they
 choose, a call starts, or the meeting is fifteen minutes under way or ends.

@@ -36944,7 +36944,9 @@
         "$.calendar": "enum!=[\"\\\"connected\\\"\",\"\\\"none\\\"\"]",
         "$.complete": "boolean?",
         "$.meetings": "array!",
-        "$.meetings[]": "ref(UpcomingMeeting)"
+        "$.meetings[]": "ref(UpcomingMeeting)",
+        "$.unread": "array?",
+        "$.unread[]": "enum=[\"\\\"google\\\"\",\"\\\"microsoft\\\"\"]"
       }
     },
     "UpdateAgentRequest": {

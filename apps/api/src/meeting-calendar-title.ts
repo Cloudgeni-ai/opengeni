@@ -413,7 +413,13 @@ function eventsRequest(
 async function readMeetingCalendars(
   lookup: MeetingCalendarLookup,
   input: { subjectId: string; from: Date; to: Date; join: boolean },
-): Promise<{ connected: boolean; complete: boolean; events: MeetingCalendarEvent[] } | null> {
+): Promise<{
+  connected: boolean;
+  complete: boolean;
+  /** The calendars that couldn't be read. */
+  unread: Array<"google" | "microsoft">;
+  events: MeetingCalendarEvent[];
+} | null> {
   const timeout = AbortSignal.timeout(lookup.timeoutMs ?? MEETING_CALENDAR_LOOKUP_TIMEOUT_MS);
   let settled = false;
   const problem = (providerDomain: string, reason: string) => {
@@ -429,20 +435,29 @@ async function readMeetingCalendars(
       subjectId: input.subjectId,
       googleCalendarEnabled: lookup.googleCalendarEnabled,
     });
-    if (connections.length === 0) return { connected: false, complete: true, events: [] };
-    let complete = true;
+    if (connections.length === 0) {
+      return { connected: false, complete: true, unread: [], events: [] };
+    }
+    const unread = new Set<"google" | "microsoft">();
     const found = await Promise.all(
       connections.map(async (connection) => {
+        const failed = () => {
+          unread.add(
+            connection.providerDomain.toLowerCase() === GOOGLE_CALENDAR_PROVIDER_DOMAIN
+              ? "google"
+              : "microsoft",
+          );
+        };
         try {
           const request = eventsRequest(connection, input);
           const credential = await lookup.credentialHeaders(connection, request.url);
           if (!credential) {
-            complete = false;
+            failed();
             problem(connection.providerDomain, "credential unavailable");
             return [];
           }
           if (timeout.aborted) {
-            complete = false;
+            failed();
             return [];
           }
           const response = await lookup.fetch(request.url, {
@@ -451,13 +466,13 @@ async function readMeetingCalendars(
             signal: timeout,
           });
           if (!response.ok) {
-            complete = false;
+            failed();
             problem(connection.providerDomain, `HTTP ${response.status}`);
             return [];
           }
           return request.parse(await response.json());
         } catch (error) {
-          complete = false;
+          failed();
           // A lookup cut off by the time limit is reported once, below.
           if (!timeout.aborted) {
             problem(connection.providerDomain, error instanceof Error ? error.name : "failed");
@@ -466,7 +481,12 @@ async function readMeetingCalendars(
         }
       }),
     );
-    return { connected: true, complete, events: found.flat() };
+    return {
+      connected: true,
+      complete: unread.size === 0,
+      unread: [...unread],
+      events: found.flat(),
+    };
   };
   const expired = new Promise<null>((resolve) => {
     timeout.addEventListener(
@@ -620,7 +640,12 @@ export function upcomingMeetingsAt(
 export async function upcomingMeetings(
   lookup: MeetingCalendarLookup,
   input: { subjectId: string; now: Date },
-): Promise<{ calendar: "connected" | "none"; complete: boolean; meetings: UpcomingMeeting[] }> {
+): Promise<{
+  calendar: "connected" | "none";
+  complete: boolean;
+  unread?: Array<"google" | "microsoft">;
+  meetings: UpcomingMeeting[];
+}> {
   const read = await readMeetingCalendars(lookup, {
     subjectId: input.subjectId,
     from: input.now,
@@ -631,6 +656,7 @@ export async function upcomingMeetings(
   return {
     calendar: read.connected ? "connected" : "none",
     complete: read.complete,
+    ...(read.complete ? {} : { unread: read.unread }),
     meetings: upcomingMeetingsAt(read.events, input.now),
   };
 }

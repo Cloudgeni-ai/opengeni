@@ -713,7 +713,9 @@ export function promptText(
     const { meeting, replace, shownAt } = prompt.reminder;
     const english = ENGLISH_MEETING_WORDS;
     return {
-      question: meeting.title || (words.untitledMeeting ?? english.untitledMeeting),
+      question: meeting.private
+        ? (words.privateMeeting ?? english.privateMeeting)
+        : meeting.title || (words.untitledMeeting ?? english.untitledMeeting),
       reason: `${startsWhen(meeting, at ?? shownAt, words)} · ${meeting.service}`,
       action: replace
         ? (words.joinAndSwitch ?? english.joinAndSwitch)

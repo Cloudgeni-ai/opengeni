@@ -130,6 +130,11 @@ describe("the reminder's card", () => {
     expect(promptText(joinPrompt(reminder({ meeting: meeting({ title: "" }) }))).question).toBe(
       "Meeting",
     );
+    // The card floats over a screen being shared: a private event isn't named.
+    expect(
+      promptText(joinPrompt(reminder({ meeting: meeting({ private: true, title: "Doctor" }) })))
+        .question,
+    ).toBe("Private meeting");
   });
 
   test("joining records that calendar event; a private one isn't named after it", () => {
@@ -983,6 +988,36 @@ describe("the reminder waits for the person", () => {
     expect(joinCards(run)).toHaveLength(1);
     expect(run.opened).toEqual([]);
     run.subject.shutdown();
+  });
+
+  test("moved out of the list, Google read and Outlook not: the Google card goes, Outlook's stay", async () => {
+    const outlook = wire({
+      id: "evt-outlook",
+      provider: "microsoft",
+      title: "Outlook sync",
+      startsAt: new Date(START + 10 * MINUTE).toISOString(),
+      endsAt: new Date(START + 40 * MINUTE).toISOString(),
+    });
+    const run = reminders({ meetings: [wire(), outlook] });
+    await run.at(START - REMIND_BEFORE_MS);
+    const card = run.shown()[0]!;
+    expect(promptText(card.prompt).question).toBe("Weekly sync");
+    // Google moved the event beyond the listed window; Outlook couldn't be read.
+    run.setBody({ calendar: "connected", complete: false, unread: ["microsoft"], meetings: [] });
+    for (let time = START; time <= START + 7 * MINUTE; time += MINUTE) await run.at(time);
+    expect(card.closed).toBe(true);
+    expect(run.opened).toEqual([]);
+    // Outlook's meeting, known before, is still offered when due.
+    await run.at(START + 10 * MINUTE);
+    expect(promptText(joinCards(run).at(-1)!.prompt).question).toBe("Outlook sync");
+    // A server that doesn't say which calendar failed keeps every known meeting, as before.
+    const older = reminders();
+    await older.at(START - REMIND_BEFORE_MS);
+    older.setBody({ calendar: "connected", complete: false, meetings: [] });
+    for (let time = START; time <= START + 7 * MINUTE; time += MINUTE) await older.at(time);
+    expect(older.shown()[0]!.closed).toBe(false);
+    run.subject.shutdown();
+    older.subject.shutdown();
   });
 
   test("Join pressed as the card runs out after a short meeting's end: not joined", async () => {

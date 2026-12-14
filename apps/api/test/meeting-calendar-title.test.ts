@@ -613,8 +613,10 @@ describe("meetings about to start", () => {
       { subjectId: owner, now },
     );
     expect(none).toEqual({ calendar: "none", complete: true, meetings: [] });
+    expect(result).not.toHaveProperty("unread");
 
-    // One calendar failing leaves the others' meetings, and says the list may miss some.
+    // One calendar failing leaves the others' meetings, and says the list may
+    // miss some: that calendar's.
     const failing = await upcomingMeetings(
       {
         ...value,
@@ -626,6 +628,7 @@ describe("meetings about to start", () => {
       { subjectId: owner, now },
     );
     expect(failing.complete).toBe(false);
+    expect(failing.unread).toEqual(["microsoft"]);
     expect(failing.meetings.map((meeting) => meeting.title)).toEqual(["Weekly sync"]);
   });
 });

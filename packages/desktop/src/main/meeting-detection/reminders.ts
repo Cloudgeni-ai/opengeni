@@ -33,6 +33,8 @@ export interface UpcomingMeetings {
   calendar: "connected" | "none";
   /** False when a calendar couldn't be read: meetings may be missing, not cancelled. */
   complete: boolean;
+  /** When not complete, the calendars that couldn't be read, if the server says. */
+  unread?: Array<"google" | "microsoft">;
   meetings: CalendarMeeting[];
 }
 
@@ -93,7 +95,12 @@ function time(value: unknown): number | null {
 /** The server's answer as upcoming meetings, leniently; null when it isn't one. */
 export function parseUpcomingMeetings(body: unknown): UpcomingMeetings | null {
   if (!body || typeof body !== "object") return null;
-  const value = body as { calendar?: unknown; complete?: unknown; meetings?: unknown };
+  const value = body as {
+    calendar?: unknown;
+    complete?: unknown;
+    unread?: unknown;
+    meetings?: unknown;
+  };
   if (value.calendar !== "connected" && value.calendar !== "none") return null;
   const meetings: CalendarMeeting[] = [];
   for (const entry of Array.isArray(value.meetings) ? value.meetings : []) {
@@ -126,7 +133,19 @@ export function parseUpcomingMeetings(body: unknown): UpcomingMeetings | null {
     });
   }
   meetings.sort((a, b) => a.startsAt - b.startsAt);
-  return { calendar: value.calendar, complete: value.complete !== false, meetings };
+  const complete = value.complete !== false;
+  const unread = Array.isArray(value.unread)
+    ? value.unread.filter(
+        (provider): provider is "google" | "microsoft" =>
+          provider === "google" || provider === "microsoft",
+      )
+    : null;
+  return {
+    calendar: value.calendar,
+    complete,
+    ...(!complete && unread ? { unread } : {}),
+    meetings,
+  };
 }
 
 function key(accountId: string, meeting: CalendarMeeting): string {
@@ -557,14 +576,19 @@ export class CalendarReminders {
       }
       if (generation !== this.generation || upcoming === null) return;
       const before = this.upcoming?.calendar ?? null;
-      // A calendar that couldn't be read now: meetings known before stay, so a
-      // card already showing isn't taken for cancelled.
+      // A calendar that couldn't be read now: its meetings known before stay,
+      // so a card already showing isn't taken for cancelled. Those of a
+      // calendar that was read are as it says (a moved one goes).
       const known = this.upcoming;
       if (!upcoming.complete && known) {
-        // An event read again replaces what was known of it, moved or not.
         const event = (meeting: CalendarMeeting) => `${meeting.provider}|${meeting.id}`;
         const listed = new Set(upcoming.meetings.map(event));
-        const kept = known.meetings.filter((meeting) => !listed.has(event(meeting)));
+        const unread = upcoming.unread;
+        const kept = known.meetings.filter(
+          (meeting) =>
+            // An event read again replaces what was known of it, moved or not.
+            !listed.has(event(meeting)) && (!unread || unread.includes(meeting.provider)),
+        );
         upcoming = {
           ...upcoming,
           meetings: [...upcoming.meetings, ...kept].sort((a, b) => a.startsAt - b.startsAt),

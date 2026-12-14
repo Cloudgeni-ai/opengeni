@@ -588,6 +588,11 @@ export const UpcomingMeetingsResponse = /* @__PURE__ */ defineSchema(() =>
      * missing meetings, so a reminder already showing stays.
      */
     complete: z.boolean().optional(),
+    /**
+     * With `complete: false`, the calendars that couldn't be read; the others'
+     * meetings are all listed. Absent: any of them may be missing meetings.
+     */
+    unread: z.array(z.enum(["google", "microsoft"])).optional(),
     meetings: z.array(UpcomingMeeting),
   }),
 );
