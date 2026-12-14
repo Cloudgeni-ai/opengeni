@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, createElement, forwardRef, useImperativeHandle, useRef, type ReactNode } from "react";
 import { OpenGeniApiError, type ToolActionReview } from "@opengeni/sdk";
 import type { PendingApproval } from "@opengeni/react/session";
+import { OpenGeniMessagesProvider } from "@opengeni/react/messages";
 import {
   flush,
   registerDom,
@@ -265,6 +266,64 @@ describe("ApprovalStrip loadReview", () => {
     expect(button("Move card")?.disabled).toBe(false);
     await act(async () => button("Decline")!.click());
     expect(decided).toEqual(["call-move:reject"]);
+  });
+
+  test.each(["catalog", "formatter"])(
+    "a compact card prefers the host %s to the supplied title",
+    async (source) => {
+      const catalog = source === "catalog";
+      mounted = await renderComponent(
+        <OpenGeniMessagesProvider
+          messages={catalog ? { "toolAction.move_card.title": "Flytt kort" } : {}}
+        >
+          <ApprovalStrip
+            approvals={[approval]}
+            messages={{ formatToolName: () => "Flytt oppgave" }}
+            loadReview={() => new Promise<ToolActionReview>(() => {})}
+            showArgumentsWhileLoading={false}
+            onDecide={() => undefined}
+          />
+        </OpenGeniMessagesProvider>,
+      );
+      expect(text()).toContain(catalog ? "Flytt kort" : "Flytt oppgave");
+      expect(text()).not.toContain("Move Card");
+      expect(text()).not.toContain("crd_7Q2x9");
+    },
+  );
+
+  test("a compact read hides identifiers even on a retry with Details open", async () => {
+    const pending = deferred<ToolActionReview>();
+    const retry = deferred<ToolActionReview>();
+    const seen: PendingApproval[] = [];
+    mounted = await renderComponent(
+      createElement(ApprovalStrip, {
+        approvals: [approval],
+        showArgumentsWhileLoading: false,
+        loadReview: (value) => {
+          seen.push(value);
+          return seen.length === 1 ? pending.promise : retry.promise;
+        },
+        onDecide: () => undefined,
+      }),
+    );
+    expect(text()).toContain("Move Card");
+    expect(text()).toContain("Loading action details");
+    expect(text()).not.toContain("crd_7Q2x9");
+    expect(button("Approve")?.disabled).toBe(true);
+    expect(button("Decline")?.disabled).toBe(false);
+    await act(async () => pending.reject(new Error("offline")));
+    await flush();
+    expect(text()).toContain("crd_7Q2x9");
+    await act(async () => button("Details")!.click());
+    await act(async () => button("Try again")!.click());
+    expect(text()).not.toContain("crd_7Q2x9");
+    expect(button("Approve")?.disabled).toBe(true);
+    await act(async () => retry.resolve(hostReview({ detailsAvailable: false })));
+    await flush();
+    expect(seen).toEqual([approval, approval]);
+    expect(text()).toContain("Fix the login page");
+    expect(text()).not.toContain("crd_7Q2x9");
+    expect(button("Move card")?.disabled).toBe(false);
   });
 
   const keepsStandardCard: Array<[string, () => Promise<ToolActionReview | null>]> = [

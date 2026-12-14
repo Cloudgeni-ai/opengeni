@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, createElement } from "react";
 import type { ToolActionReview } from "@opengeni/sdk";
-import { ApprovalSurface } from "../src";
+import { ApprovalSurface, OpenGeniMessagesProvider } from "../src";
 import type { PendingApproval } from "../src/approvals";
 import { reviewFacts } from "../src/approval-review-model";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
@@ -292,6 +292,32 @@ describe("the standard approval card", () => {
     await settle();
     expect(decided).toEqual(["a"]);
   });
+
+  test.each(["catalog", "formatter"])(
+    "a compact card prefers the host %s to the supplied title",
+    async (source) => {
+      const catalog = source === "catalog";
+      mounted = await renderComponent(
+        <OpenGeniMessagesProvider
+          messages={catalog ? { "toolAction.move_card.title": "Flytt kort" } : {}}
+        >
+          <ApprovalSurface
+            approvals={[
+              { ...item("a"), display: { toolName: "boards__move_card", title: "Move card" } },
+            ]}
+            messages={{ formatToolName: () => "Flytt oppgave" }}
+            loadReview={() => new Promise<ToolActionReview>(() => {})}
+            showArgumentsWhileLoading={false}
+            onApprove={noDecision}
+            onReject={noDecision}
+          />
+        </OpenGeniMessagesProvider>,
+      );
+      expect(root().querySelector("h3")?.textContent).toBe(
+        catalog ? "Flytt kort" : "Flytt oppgave",
+      );
+    },
+  );
 
   test("approving shows a spinner in the button; a failed send offers the same decision again", async () => {
     const sent: string[] = [];
