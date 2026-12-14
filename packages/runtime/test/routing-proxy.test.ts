@@ -484,7 +484,8 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
       onRoutedOperation: (observation) => routed.push(observation),
     });
 
-    await runToolCallWithSandboxTiming("call-a", async () => {
+    const run = {};
+    await runToolCallWithSandboxTiming(run, "call-a", async () => {
       await proxy.exec({ cmd: "first" });
       await proxy.exec({ cmd: "second" });
     });
@@ -497,6 +498,7 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
     for (const observation of routed) {
       expect(observation).toMatchObject({
         outcome: "completed",
+        backend: "modal",
         phases: {
           resolution: { outcome: "completed" },
           mutationAdmission: { outcome: "completed" },
@@ -508,15 +510,122 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
       expect(observation.phases.mutationSettlement!.durationMs).toBeGreaterThanOrEqual(4);
     }
 
-    const call = takeToolCallSandboxTiming("call-a");
+    const call = takeToolCallSandboxTiming(run, "call-a");
     expect(call?.operations).toBe(2);
-    expect(call!.routedMs).toBeCloseTo(routed[0]!.durationMs + routed[1]!.durationMs, 5);
+    const operationsMs = routed[0]!.durationMs + routed[1]!.durationMs;
+    // Sequential operations: busy time is their wall time.
+    expect(call!.routedMs).toBeGreaterThanOrEqual(operationsMs);
+    expect(call!.routedMs).toBeLessThan(operationsMs + 5);
     expect(call!.phasesMs.admission).toBeGreaterThanOrEqual(8);
     expect(call!.phasesMs.settlement).toBeGreaterThanOrEqual(8);
     const named = Object.values(call!.phasesMs).reduce((total, ms) => total + (ms ?? 0), 0);
-    expect(named).toBeCloseTo(call!.routedMs, 5);
+    expect(named).toBeCloseTo(operationsMs, 5);
     // Taken once; the operation outside any call was attributed to none.
-    expect(takeToolCallSandboxTiming("call-a")).toBeUndefined();
+    expect(takeToolCallSandboxTiming(run, "call-a")).toBeUndefined();
+  });
+
+  test("a tool call's routed time is busy time: overlapping operations count once and nested ones not at all", async () => {
+    const routed: Parameters<NonNullable<RoutingSandboxSessionDeps["onRoutedOperation"]>>[0][] = [];
+    let proxy!: RoutingSandboxSession;
+    const backend: RoutableBackendSession = {
+      state: { manifest: { root: "/workspace" } },
+      exec: async (args: unknown) => {
+        const cmd = (args as { cmd?: string }).cmd;
+        // An operation that runs another routed operation as its own work.
+        if (cmd === "outer") await proxy.exec({ cmd: "inner" });
+        await Bun.sleep(40);
+        return { stdout: "ran", exitCode: 0 };
+      },
+    };
+    proxy = new RoutingSandboxSession({
+      readPointer: async () => ({ activeSandboxId: null, activeEpoch: 0 }),
+      resolveActiveBackend: async () => ({ session: backend, sandboxId: null, kind: "modal" }),
+      onRoutedOperation: (observation) => routed.push(observation),
+    });
+
+    const run = {};
+    const startedAt = performance.now();
+    await runToolCallWithSandboxTiming(run, "parallel", async () => {
+      await Promise.all([
+        proxy.exec({ cmd: "a" }),
+        proxy.exec({ cmd: "b" }),
+        proxy.exec({ cmd: "c" }),
+      ]);
+    });
+    const wallMs = performance.now() - startedAt;
+    const parallel = takeToolCallSandboxTiming(run, "parallel")!;
+    expect(parallel.operations).toBe(3);
+    expect(parallel.routedMs).toBeGreaterThanOrEqual(39);
+    expect(parallel.routedMs).toBeLessThanOrEqual(wallMs);
+    // Phases stay per operation.
+    expect(parallel.phasesMs.provider).toBeGreaterThanOrEqual(3 * 39);
+
+    routed.length = 0;
+    await runToolCallWithSandboxTiming(run, "nested", async () => {
+      await proxy.exec({ cmd: "outer" });
+    });
+    const nested = takeToolCallSandboxTiming(run, "nested")!;
+    expect(nested.operations).toBe(1);
+    expect(nested.phasesMs.provider).toBeGreaterThanOrEqual(79);
+    expect(nested.phasesMs.provider).toBeLessThan(2 * 79);
+    // The routed-operation metric still sees both operations.
+    expect(routed.map((observation) => observation.op)).toEqual(["exec", "exec"]);
+  });
+
+  test("retained-process stdin and reads are timed like every routed operation", async () => {
+    const routed: Parameters<NonNullable<RoutingSandboxSessionDeps["onRoutedOperation"]>>[0][] = [];
+    const backend: RoutableBackendSession = {
+      async execCommand() {
+        return "Process running with session ID 91\n\nOutput:\nstarted";
+      },
+      async writeStdin() {
+        await Bun.sleep(10);
+        return "Process running with session ID 91\n\nOutput:\nrunning";
+      },
+    };
+    const proxy = new RoutingSandboxSession({
+      readPointer: async () => ({ activeSandboxId: null, activeEpoch: 0 }),
+      resolveActiveBackend: async () => ({ session: backend, sandboxId: null, kind: "modal" }),
+      beforeMutation: async () => "parent",
+      afterMutation: async () => undefined,
+      beforeProcessMutation: async () => {
+        await Bun.sleep(5);
+        return "stdin-admission";
+      },
+      afterProcessMutation: async () => {
+        await Bun.sleep(5);
+      },
+      onRoutedOperation: (observation) => routed.push(observation),
+    });
+
+    await proxy.execCommand({ cmd: "start" });
+    const run = {};
+    await runToolCallWithSandboxTiming(run, "stdin", async () => {
+      await proxy.writeStdin({ sessionId: 91, chars: "input" });
+    });
+    await runToolCallWithSandboxTiming(run, "poll", async () => {
+      await proxy.writeStdinForProcessRead({ sessionId: 91, chars: "" });
+    });
+
+    expect(routed.map((observation) => [observation.op, observation.backend])).toEqual([
+      ["execCommand", "modal"],
+      ["writeStdin", "modal"],
+      ["writeStdin", "modal"],
+    ]);
+    const stdin = routed[1]!;
+    expect(stdin.outcome).toBe("completed");
+    expect(stdin.phases.mutationAdmission!.durationMs).toBeGreaterThanOrEqual(4);
+    expect(stdin.phases.providerOperation!.durationMs).toBeGreaterThanOrEqual(9);
+    expect(stdin.phases.mutationSettlement!.durationMs).toBeGreaterThanOrEqual(4);
+    expect(routed[2]!.phases.providerOperation!.durationMs).toBeGreaterThanOrEqual(9);
+    expect(routed[2]!.phases.mutationAdmission).toBeUndefined();
+
+    const stdinCall = takeToolCallSandboxTiming(run, "stdin")!;
+    expect(stdinCall.operations).toBe(1);
+    expect(stdinCall.phasesMs.admission).toBeGreaterThanOrEqual(4);
+    expect(stdinCall.phasesMs.provider).toBeGreaterThanOrEqual(9);
+    expect(stdinCall.phasesMs.settlement).toBeGreaterThanOrEqual(4);
+    expect(takeToolCallSandboxTiming(run, "poll")?.phasesMs.provider).toBeGreaterThanOrEqual(9);
   });
 
   test("observes capture admission waits after startup without counting them as provider calls", async () => {

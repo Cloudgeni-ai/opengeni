@@ -9,6 +9,7 @@ import {
   type RoutableBackendSession,
 } from "../src/sandbox";
 import {
+  resetApplyPatchSandboxTiming,
   runToolCallWithSandboxTiming,
   takeToolCallSandboxTiming,
 } from "../src/sandbox/routing/tool-call-sandbox-timing";
@@ -45,6 +46,7 @@ function sandbox(providerMs: number) {
 describe("tool call sandbox timing", () => {
   test("concurrent calls of one response each keep their own routed operations", async () => {
     const proxy = sandbox(15);
+    const run = {};
     const controller = createTurnToolCancellationController();
     const [one, two] = controller.wrapTools([
       functionTool("view_image", async () => {
@@ -61,14 +63,14 @@ describe("tool call sandbox timing", () => {
       functionTool("view_image", async () => await proxy.exec({ cmd: "c" })),
     ]);
     await Promise.all([
-      one!.invoke({}, "{}", call("call-two-ops") as never),
-      two!.invoke({}, "{}", call("call-no-ops") as never),
-      third!.invoke({}, "{}", call("call-one-op") as never),
+      one!.invoke(run, "{}", call("call-two-ops") as never),
+      two!.invoke(run, "{}", call("call-no-ops") as never),
+      third!.invoke(run, "{}", call("call-one-op") as never),
     ]);
 
-    const twoOps = takeToolCallSandboxTiming("call-two-ops");
-    const oneOp = takeToolCallSandboxTiming("call-one-op");
-    const noOps = takeToolCallSandboxTiming("call-no-ops");
+    const twoOps = takeToolCallSandboxTiming(run, "call-two-ops");
+    const oneOp = takeToolCallSandboxTiming(run, "call-one-op");
+    const noOps = takeToolCallSandboxTiming(run, "call-no-ops");
     expect(twoOps?.operations).toBe(2);
     expect(oneOp?.operations).toBe(1);
     expect(noOps?.operations ?? 0).toBe(0);
@@ -79,11 +81,74 @@ describe("tool call sandbox timing", () => {
 
   test("a nested invocation adds to the enclosing call", async () => {
     const proxy = sandbox(1);
-    await runToolCallWithSandboxTiming("outer", async () => {
+    const run = {};
+    await runToolCallWithSandboxTiming(run, "outer", async () => {
       await proxy.exec({ cmd: "outer" });
-      await runToolCallWithSandboxTiming("inner", async () => await proxy.exec({ cmd: "inner" }));
+      await runToolCallWithSandboxTiming(
+        run,
+        "inner",
+        async () => await proxy.exec({ cmd: "inner" }),
+      );
     });
-    expect(takeToolCallSandboxTiming("outer")?.operations).toBe(2);
-    expect(takeToolCallSandboxTiming("inner")).toBeUndefined();
+    expect(takeToolCallSandboxTiming(run, "outer")?.operations).toBe(2);
+    expect(takeToolCallSandboxTiming(run, "inner")).toBeUndefined();
+  });
+
+  test("two runs reusing one call id keep their own operations", async () => {
+    const proxy = sandbox(5);
+    const runA = {};
+    const runB = {};
+    const controller = createTurnToolCancellationController();
+    const [a, b] = controller.wrapTools([
+      functionTool("view_image", async () => await proxy.exec({ cmd: "a" })),
+      functionTool("view_image", async () => {
+        await proxy.exec({ cmd: "b1" });
+        await proxy.exec({ cmd: "b2" });
+        return "ok";
+      }),
+    ]);
+    await Promise.all([
+      a!.invoke(runA, "{}", call("call_0") as never),
+      b!.invoke(runB, "{}", call("call_0") as never),
+    ]);
+    expect(takeToolCallSandboxTiming(runA, "call_0")?.operations).toBe(1);
+    expect(takeToolCallSandboxTiming(runB, "call_0")?.operations).toBe(2);
+    // No run context: nothing is kept.
+    expect(takeToolCallSandboxTiming(undefined, "call_0")).toBeUndefined();
+  });
+
+  test("a hosted apply_patch call's editor operations go to its run's current scope", async () => {
+    const proxy = sandbox(5);
+    const controller = createTurnToolCancellationController();
+    const applyPatch = {
+      type: "apply_patch" as const,
+      name: "apply_patch",
+      editor: {
+        createFile: async () => await proxy.exec({ cmd: "create" }),
+        updateFile: async () => {
+          await proxy.exec({ cmd: "read" });
+          await proxy.exec({ cmd: "write" });
+        },
+        deleteFile: async () => undefined,
+      },
+    };
+    const [wrapped] = controller.wrapTools([applyPatch as never]) as unknown as Array<
+      typeof applyPatch
+    >;
+    const run = {};
+    const other = {};
+    // A stale scope from an earlier call is reset when the next call starts.
+    await wrapped!.editor.createFile({ type: "create_file" }, { runContext: run });
+    resetApplyPatchSandboxTiming(run);
+    await Promise.all([
+      wrapped!.editor.updateFile({ type: "update_file" }, { runContext: run }),
+      wrapped!.editor.createFile({ type: "create_file" }, { runContext: other }),
+    ]);
+    expect(takeToolCallSandboxTiming(run, "patch-call", { applyPatch: true })?.operations).toBe(2);
+    expect(takeToolCallSandboxTiming(other, "patch-call", { applyPatch: true })?.operations).toBe(
+      1,
+    );
+    // Taken once.
+    expect(takeToolCallSandboxTiming(run, "patch-call", { applyPatch: true })).toBeUndefined();
   });
 });

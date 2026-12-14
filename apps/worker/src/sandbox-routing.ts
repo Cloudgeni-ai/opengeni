@@ -169,7 +169,10 @@ export type RoutingWiringServices = {
    * Absent: the periodic wake dispatcher delivers the committed wake. */
   wakeSessionWorkflow?: WakeSessionWorkflowSignal | null | undefined;
   /** Logs a refused Connected Machine authority check with the database's own
-   * reason. Absent: the refusal is still thrown unchanged, just not logged. */
+   * reason. Absent: the refusal is still thrown unchanged, just not logged.
+   * When it can observe histograms, every routed operation's phases are also
+   * recorded (`opengeni_sandbox_routed_operation_phase_seconds`); without it
+   * the routing session records none. */
   observability?: Pick<Observability, "warn"> & Partial<Pick<Observability, "observeHistogram">>;
 };
 

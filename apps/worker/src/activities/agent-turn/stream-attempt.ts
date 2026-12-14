@@ -2379,17 +2379,17 @@ export async function runTurnStreamAttempt(
               toolFamily?: unknown;
             };
             if (typeof created.id === "string") {
-              toolCallMetricStarts.set(created.id, {
-                family: agentToolMetricFamily(
-                  typeof created.toolFamily === "string" ? created.toolFamily : null,
-                  typeof created.name === "string"
-                    ? created.name
-                    : typeof created.toolName === "string"
-                      ? created.toolName
-                      : null,
-                ),
-                startedAtMs: performance.now(),
-              });
+              const family = agentToolMetricFamily(
+                typeof created.toolFamily === "string" ? created.toolFamily : null,
+                typeof created.name === "string"
+                  ? created.name
+                  : typeof created.toolName === "string"
+                    ? created.toolName
+                    : null,
+              );
+              toolCallMetricStarts.set(created.id, { family, startedAtMs: performance.now() });
+              // The payload id is the SDK call id: one family per call.
+              stepTiming.noteToolCallFamily(created.id, family);
             }
           }
           if (event.type === "agent.toolCall.output") {

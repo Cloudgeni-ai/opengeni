@@ -29,10 +29,15 @@ import type { AgentToolCallTimingEvent } from "@opengeni/runtime";
  * `wait` (gate release to its start), `run` (its start to its end), the
  * routed sandbox phases inside the run (`sandbox_route`, `sandbox_admission`,
  * `sandbox_snapshot_wait`, `sandbox_provider`, `sandbox_settlement`,
- * `sandbox_other`, summed over its operations), `wrapper` (the run minus its
- * routed sandbox time, for calls that used the sandbox), `sibling_wait` (its
- * end to the step's last tool end) and, on the consumer side,
- * `output_persistence`.
+ * `sandbox_other`, each summed per operation, so overlapping operations can
+ * add up to more than the run), `wrapper` (the run minus the wall time in
+ * which any of its routed operations was running, for calls that used the
+ * sandbox), `sibling_wait` (its end to the step's last tool end) and, on the
+ * consumer side, `output_persistence`.
+ *
+ * A call's `family` is the one the consumer derives from the stored call
+ * (`noteToolCallFamily`), so every phase of one call carries one label;
+ * before that note, it falls back to the tool name alone.
  *
  * Diagnostics only: no method throws, and nothing here waits.
  */
@@ -61,17 +66,28 @@ type OpenStep = {
   resolving: number;
   resolvingSince: number;
   catalogWaitMs: number;
-  families: Set<AgentToolMetricFamily>;
   calls: Map<string, OpenCall>;
 };
 
+/** Bound on calls kept open and families noted; the oldest goes first. */
 const MAX_OPEN_CALLS = 512;
+
+function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  if (map.size >= MAX_OPEN_CALLS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 export class AgentStepTiming {
   private readonly now: () => number;
   private step: OpenStep | null = null;
   /** Calls started and not yet ended, inside or outside a step. */
   private readonly calls = new Map<string, OpenCall>();
+  /** The consumer's family for calls of the stream, by call id. */
+  private readonly families = new Map<string, AgentToolMetricFamily>();
 
   constructor(
     private readonly observability: Pick<Observability, "observeHistogram">,
@@ -93,9 +109,17 @@ export class AgentStepTiming {
         resolving: 0,
         resolvingSince: 0,
         catalogWaitMs: 0,
-        families: new Set(),
         calls: new Map(),
       };
+    });
+  }
+
+  /** Consumer: a stored tool call's metric family (its id is the SDK call id). */
+  noteToolCallFamily(callId: string, family: AgentToolMetricFamily): void {
+    this.guard(() => {
+      setBounded(this.families, callId, family);
+      const open = this.calls.get(callId);
+      if (open) open.family = family;
     });
   }
 
@@ -132,16 +156,14 @@ export class AgentStepTiming {
       }
       if (event.kind === "start") {
         const call: OpenCall = {
-          family: agentToolMetricFamily(null, event.toolName),
+          family: this.families.get(event.callId) ?? agentToolMetricFamily(null, event.toolName),
           startedAt: at,
           endedAt: null,
         };
-        if (this.calls.size >= MAX_OPEN_CALLS) this.calls.clear();
-        this.calls.set(event.callId, call);
+        setBounded(this.calls, event.callId, call);
         const step = this.step;
         if (step && step.modelEntryAt === null) {
           step.firstToolStartAt ??= at;
-          step.families.add(call.family);
           step.calls.set(event.callId, call);
           if (step.gateReleasedAt !== null)
             this.observeCall(call.family, "wait", at - step.gateReleasedAt);
@@ -151,6 +173,7 @@ export class AgentStepTiming {
       const call = this.calls.get(event.callId);
       if (!call) return;
       this.calls.delete(event.callId);
+      this.families.delete(event.callId);
       call.endedAt = at;
       const runMs = at - call.startedAt;
       this.observeCall(call.family, "run", runMs);
@@ -183,7 +206,7 @@ export class AgentStepTiming {
       if (!step || step.modelEntryAt === null) return;
       this.step = null;
       const at = this.now();
-      const tools = stepTools(step.families);
+      const tools = stepTools(new Set([...step.calls.values()].map((call) => call.family)));
       const marks: Array<[number | null, AgentStepPhase]> = [
         [step.responseAt, "response_processing"],
         [step.gateEnteredAt, "call_durability"],
@@ -236,7 +259,7 @@ export class AgentStepTiming {
     if (!Number.isFinite(ms)) return;
     this.observability.observeHistogram({
       name: "opengeni_agent_tool_call_phase_seconds",
-      help: "Seconds of one agent tool call by phase: wait, run, the routed sandbox phases inside the run (sandbox_*), wrapper (run minus routed sandbox time), sibling_wait and output_persistence.",
+      help: "Seconds of one agent tool call by phase: wait, run, the routed sandbox phases inside the run (sandbox_*, summed per operation), wrapper (run minus the time routed operations were running), sibling_wait and output_persistence.",
       buckets: AGENT_STEP_PHASE_BUCKETS,
       labels: { family, phase },
       value: Math.max(0, ms) / 1_000,

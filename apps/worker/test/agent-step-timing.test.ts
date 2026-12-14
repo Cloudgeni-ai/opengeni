@@ -169,6 +169,55 @@ describe("AgentStepTiming", () => {
     expect(observed).toEqual([]);
   });
 
+  test("every phase of a call carries the family the consumer noted for it", () => {
+    const { timing, at, step, observed } = harness();
+    at(0);
+    timing.onModelResponse();
+    // The consumer stores the call (and its family) before the gate opens.
+    timing.noteToolCallFamily("m", "integration");
+    at(5);
+    timing.onToolGateEnter();
+    at(10);
+    timing.onToolGateRelease();
+    at(20);
+    timing.onToolCall({ kind: "start", callId: "m", toolName: "linear__get_issue" });
+    // A note after the start still applies to the rest of the call.
+    timing.onToolCall({ kind: "start", callId: "late", toolName: "linear__list_issues" });
+    timing.noteToolCallFamily("late", "integration");
+    at(60);
+    timing.onToolCall({ kind: "end", callId: "m", toolName: "linear__get_issue" });
+    timing.onToolCall({ kind: "end", callId: "late", toolName: "linear__list_issues" });
+    timing.onOutputPersisted("integration", 4);
+    at(70);
+    timing.onModelEntry();
+    timing.onDispatch();
+    const familiesBesidesWait = new Set(
+      observed
+        .filter((entry) => entry.name === "opengeni_agent_tool_call_phase_seconds")
+        .filter((entry) => entry.labels.phase !== "wait")
+        .map((entry) => entry.labels.family),
+    );
+    expect(familiesBesidesWait).toEqual(new Set(["integration"]));
+    // Only the late call's wait, observed before its note, fell back.
+    expect(
+      observed.filter((entry) => entry.labels.phase === "wait").map((entry) => entry.labels.family),
+    ).toEqual(["integration", "other"]);
+    expect(step("total")).toEqual([{ tools: "other", seconds: 0.07 }]);
+  });
+
+  test("open calls beyond the bound drop the oldest, not every call", () => {
+    const { timing, at, call } = harness();
+    at(0);
+    for (let i = 0; i <= 512; i += 1)
+      timing.onToolCall({ kind: "start", callId: `c${i}`, toolName: "exec_command" });
+    at(10);
+    timing.onToolCall({ kind: "end", callId: "c0", toolName: "exec_command" });
+    timing.onToolCall({ kind: "end", callId: "c1", toolName: "exec_command" });
+    timing.onToolCall({ kind: "end", callId: "c512", toolName: "exec_command" });
+    // c0 was evicted; the others kept their starts.
+    expect(call("shell", "run")).toEqual([0.01, 0.01]);
+  });
+
   test("telemetry failures never reach the caller", () => {
     const timing = new AgentStepTiming({
       observeHistogram: () => {

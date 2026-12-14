@@ -179,6 +179,7 @@ export {
 } from "./aws-sts";
 export * from "./cloud-identity";
 import {
+  resetApplyPatchSandboxTiming,
   takeToolCallSandboxTiming,
   type ToolCallSandboxTiming,
 } from "./sandbox/routing/tool-call-sandbox-timing";
@@ -14361,19 +14362,26 @@ export function observeAgentToolCallTiming(
       ? { callId, toolName: typeof toolName === "string" ? toolName : "" }
       : null;
   };
-  runner.on("agent_tool_start", (_context, _agent, tool, details) => {
+  const isHostedApplyPatch = (tool: unknown) =>
+    (tool as { type?: unknown } | undefined)?.type === "apply_patch";
+  runner.on("agent_tool_start", (context, _agent, tool, details) => {
     try {
+      // A hosted apply_patch call's sandbox scope is its run's current one.
+      if (isHostedApplyPatch(tool)) resetApplyPatchSandboxTiming(context);
       const call = callOf(tool, details);
       if (call) observe({ kind: "start", ...call });
     } catch {
       // Timing diagnostics never affect a tool call.
     }
   });
-  runner.on("agent_tool_end", (_context, _agent, tool, _output, details) => {
+  runner.on("agent_tool_end", (context, _agent, tool, _output, details) => {
     try {
       const call = callOf(tool, details);
       if (!call) return;
-      const sandbox = takeToolCallSandboxTiming(call.callId);
+      // Scopes are kept per run: call ids are only unique within a response.
+      const sandbox = takeToolCallSandboxTiming(context, call.callId, {
+        applyPatch: isHostedApplyPatch(tool),
+      });
       observe({ kind: "end", ...call, ...(sandbox ? { sandbox } : {}) });
     } catch {
       // Timing diagnostics never affect a tool call.

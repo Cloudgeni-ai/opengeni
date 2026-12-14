@@ -24,7 +24,10 @@ import {
   settleRoutedCallNotStarted,
   type RoutedCallScope,
 } from "./routing/routed-call-scope";
-import { runToolCallWithSandboxTiming } from "./routing/tool-call-sandbox-timing";
+import {
+  runApplyPatchWithSandboxTiming,
+  runToolCallWithSandboxTiming,
+} from "./routing/tool-call-sandbox-timing";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { sendCommandInput } from "./command-input";
@@ -1235,7 +1238,7 @@ function withRouteMoveContainment(
   return {
     ...tool,
     invoke: (runContext, input, details) =>
-      runToolCallWithSandboxTiming(details?.toolCall?.callId, () =>
+      runToolCallWithSandboxTiming(runContext, details?.toolCall?.callId, () =>
         runRoutedToolCall(
           () => tool.invoke(runContext, input, details),
           isRouteMoveRefusal,
@@ -2738,13 +2741,24 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
       await this.leakGuard?.flush(secretLedgerWriter(cancellationSession));
       return resolved === null ? operation : { ...(operation as object), diff: resolved };
     };
+    // The SDK gives the editor only `{ runContext }`; the run's tool-end hook
+    // takes this scope for the apply_patch call.
+    const timed = <T>(context: unknown, operation: () => Promise<T>): Promise<T> =>
+      runApplyPatchWithSandboxTiming(
+        (context as { runContext?: unknown } | null | undefined)?.runContext,
+        operation,
+      );
     const wrappedEditor: ApplyPatchEditor = {
       createFile: (operation, context) =>
-        this.track(async () => await editor.createFile(await resolveDiff(operation), context)),
+        timed(context, () =>
+          this.track(async () => await editor.createFile(await resolveDiff(operation), context)),
+        ),
       updateFile: (operation, context) =>
-        this.track(async () => await editor.updateFile(await resolveDiff(operation), context)),
+        timed(context, () =>
+          this.track(async () => await editor.updateFile(await resolveDiff(operation), context)),
+        ),
       deleteFile: (operation, context) =>
-        this.track(async () => await editor.deleteFile(operation, context)),
+        timed(context, () => this.track(async () => await editor.deleteFile(operation, context))),
     };
     return { ...tool, editor: wrappedEditor };
   }
