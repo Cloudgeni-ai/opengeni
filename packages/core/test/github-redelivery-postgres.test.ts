@@ -540,6 +540,23 @@ describe("GitHub webhook reconciler", () => {
     );
   });
 
+  test("a pass that can't read the newest page asks for no redeliveries, since one may have succeeded since", async () => {
+    const github = fakeGitHub();
+    const failed = github.add("failed", 30_000, 502);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    // Someone redelivers it, and it arrives; the next pass can't list it.
+    github.add("failed", 0, 200, true);
+    github.advance(2 * MINUTE);
+    const calls = github.listCalls.length;
+    github.hooks.failList = (call) =>
+      call === calls + 1 ? new DOMException("The operation timed out.", "TimeoutError") : null;
+    await expect(pass(github)).rejects.toThrow("list_deliveries: The operation timed out.");
+    expect(github.redeliverCalls).toEqual([]);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    expect(github.redeliverCalls).toEqual([]);
+    expect(failed.statusCode).toBe(502);
+  });
+
   test("when a full batch of redeliveries was due, the next pass follows at once", async () => {
     const github = fakeGitHub();
     for (let index = 0; index < 45; index += 1) {

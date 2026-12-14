@@ -29,7 +29,8 @@ import { inboundWebhookBaseUrl } from "./webhook-url";
  * be hundreds of pages; a pass reads for at most SCAN_BUDGET_MS and the next
  * one, a minute later, continues where it stopped. A page that fails loses
  * nothing read before it, and the pass still asks for the redeliveries that
- * are due from what earlier pages said.
+ * are due from what earlier pages said, unless the scan had not read its
+ * newest page yet (a delivery may have succeeded since).
  *
  * A delivery is settled once an attempt of it succeeded, or its latest
  * attempt failed in a way that asking again can't fix (the receiver refused
@@ -282,13 +283,17 @@ export async function reconcileGitHubWebhookDeliveries(
       }
     } catch (error) {
       // GitHub failed to list a page: what earlier pages said is saved, so
-      // the deliveries due are still asked for before the pass fails.
+      // the deliveries due are still asked for before the pass fails, once
+      // the scan has read its newest page.
       if (step !== "list_deliveries") throw error;
       listFailure = error;
     }
 
     step = "database";
-    const batch = await redeliverDue(deps, claim.generation, new Date(keptSince), elapsed);
+    const batch =
+      listFailure === null || topAt !== null
+        ? await redeliverDue(deps, claim.generation, new Date(keptSince), elapsed)
+        : { redelivered: 0, more: false };
     redelivered = batch.redelivered;
     if (listFailure !== null) {
       step = "list_deliveries";
