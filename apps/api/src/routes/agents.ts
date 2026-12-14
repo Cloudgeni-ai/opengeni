@@ -810,6 +810,16 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
     });
   }
 
+  /** Another Turn on of the setup is adding its trigger: worth trying again in a moment. */
+  function setupTriggerBusy(message: string): ApiHttpError {
+    return new ApiHttpError(409, {
+      code: "conflict",
+      message,
+      retryable: true,
+      details: { code: "agent_setup_trigger_busy" satisfies AgentSetupErrorCode },
+    });
+  }
+
   async function requireSetupChat(
     c: Context,
     context: RequestContext,
@@ -884,13 +894,8 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
         { triggerAttempt: attempt + 1 },
         { triggerAttempt: attempt, triggerAdded: false },
       );
-      if (!moved) {
-        throw new ApiHttpError(409, {
-          code: "conflict",
-          message: "This setup changed while turning it on. Try again in a moment.",
-          retryable: true,
-        });
-      }
+      if (!moved)
+        throw setupTriggerBusy("This setup changed while turning it on. Try again in a moment.");
       attempt += 1;
       triggerTaskId = agentSetupTriggerTaskId(input.sessionId, attempt);
       existing = await getScheduledTaskIncludingDeleted(db, workspaceId, triggerTaskId);
@@ -930,6 +935,15 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
         };
       }
       const triggerError = agentSetupTriggerError(error);
+      // Its task is gone. Should another Turn on have noted it meanwhile
+      // (possible only if this one lost its lock), take the note back, so the
+      // next Turn on adds the trigger again.
+      await saveSetup(
+        context,
+        input.sessionId,
+        { triggerAdded: false },
+        { triggerAttempt: attempt, triggerAdded: true },
+      ).catch(() => false);
       deps.observability?.warn("Agent setup trigger could not be added", {
         workspaceId,
         sessionId: input.sessionId,
@@ -1236,11 +1250,9 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       } catch (error) {
         if (!(error instanceof AgentSetupTriggerBusyError)) throw error;
         await noteMarks();
-        throw new ApiHttpError(409, {
-          code: "conflict",
-          message: "This agent is still being turned on in another window. Try again in a moment.",
-          retryable: true,
-        });
+        throw setupTriggerBusy(
+          "This agent is still being turned on in another window. Try again in a moment.",
+        );
       }
     } else {
       await noteMarks();

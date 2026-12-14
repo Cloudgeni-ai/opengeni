@@ -1264,7 +1264,11 @@ routes in `apps/api/src/routes/agents.ts`.
   `agent_setup_agent_removed` for the agent); without `trigger` it adds the
   agent only. If only the trigger fails, the agent stays, `triggerError`
   says why, and calling again retries it (under a new id when a schedule
-  that couldn't be saved spent the first). If the agent can't be added (for
+  that couldn't be saved spent the first). Calls for one setup add its
+  trigger one at a time, and it is noted as added only once its schedule is
+  registered or queued for the scheduler, so a failed registration always
+  leaves it to the next call; a call that waited 20 seconds for another is
+  409 `agent_setup_trigger_busy` (retryable). If the agent can't be added (for
   example a repository the person can't use, or a shared agent with the
   same name in Slack), the error says why and the choice stays open to
   change and turn on again.

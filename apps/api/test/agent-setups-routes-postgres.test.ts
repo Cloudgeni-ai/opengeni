@@ -14,11 +14,13 @@ import {
 } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
 import {
+  AgentSetupTriggerBusyError,
   createAgent,
   createDb,
   createSession,
   getSessionCanUseChain,
   sessionToolFacts,
+  withSessionAgentSetupTriggerLock,
   withSessionRlsActorContext,
   type DbClient,
 } from "@opengeni/db";
@@ -829,6 +831,116 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     });
     expect(scheduleSyncs).toHaveLength(syncs);
     expect(await savedTask(added)).toEqual(saved);
+  });
+
+  test("a Turn on waits for another's trigger without holding a connection, then gives up retryably", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup trigger lock");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const chat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    // Another Turn on (here, a held transaction) is adding the trigger.
+    let release!: () => void;
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    const holder = shared.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${`agent-setup-trigger:${chat}`}, 0))`;
+      locked();
+      await new Promise<void>((resolve) => (release = resolve));
+    });
+    await isLocked;
+    const waiting = turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
+    let blocked: number;
+    try {
+      await Bun.sleep(1_500);
+      // While it waits, no connection is blocked on the lock.
+      const [waits] = await shared.admin<{ count: number }[]>`
+        select count(*)::int as count from pg_stat_activity
+        where wait_event_type = 'Lock' and wait_event = 'advisory'`;
+      blocked = waits!.count;
+      expect(await liveTasks(workspace)).toEqual([]);
+    } finally {
+      release();
+      await holder;
+    }
+    expect(blocked).toBe(0);
+    const turnedOn = await waiting;
+    expect(turnedOn.json).toMatchObject({
+      triggerCreated: true,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: agentSetupTriggerTaskId(chat) },
+    });
+
+    // Held past the wait, it gives up without running the work.
+    let ran = false;
+    let releaseAgain!: () => void;
+    let lockedAgain!: () => void;
+    const isLockedAgain = new Promise<void>((resolve) => (lockedAgain = resolve));
+    const holderAgain = shared.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${`agent-setup-trigger:${chat}`}, 0))`;
+      lockedAgain();
+      await new Promise<void>((resolve) => (releaseAgain = resolve));
+    });
+    await isLockedAgain;
+    let gaveUp: unknown;
+    try {
+      gaveUp = await withSessionAgentSetupTriggerLock(
+        client.db,
+        chat,
+        async () => {
+          ran = true;
+        },
+        { waitMs: 300, pollMs: 50 },
+      ).catch((error: unknown) => error);
+    } finally {
+      releaseAgain();
+      await holderAgain;
+    }
+    expect(gaveUp).toBeInstanceOf(AgentSetupTriggerBusyError);
+    expect(ran).toBe(false);
+  });
+
+  test("a registration that fails takes back a note another Turn on made of its task", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agent setup trigger note taken back");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice");
+    const chat = await setupChat(workspace, alice, {
+      v: 1,
+      templateKey: "triage",
+      choice: { when: schedule, tools: ["linear.app"] },
+    });
+    const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
+    scheduleSyncPlan.length = 0;
+    const held = holdNextScheduleSync();
+    const first = turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
+    await held.started;
+    // A Turn on that lost its lock (its connection dropped) notes the saved task.
+    await shared.admin`
+      update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerAdded}', 'true')
+      where id = ${chat}`;
+    held.settle("rejected");
+    const failed = await first;
+    expect(failed.json).toMatchObject({
+      triggerError: { code: "schedule_sync_failed" },
+      setup: { triggerAdded: false, triggerTaskId: null },
+    });
+    expect((await call(alice, "GET", path)).json.setup).toMatchObject({
+      triggerAdded: false,
+      triggerTaskId: null,
+    });
+    const retried = await turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
+    const added = agentSetupTriggerTaskId(chat, 1);
+    expect(retried.json).toMatchObject({
+      triggerCreated: true,
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: added },
+    });
+    expect(await liveTasks(workspace)).toEqual([added]);
   });
 
   test("a Turn on whose agent can't be added leaves the choice open to change", async () => {
