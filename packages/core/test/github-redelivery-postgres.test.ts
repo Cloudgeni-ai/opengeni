@@ -5,10 +5,7 @@ import {
   saveGitHubWebhookScanPage,
   type DbClient,
 } from "@opengeni/db";
-import {
-  acquireSharedTestDatabase,
-  type SharedTestDatabase,
-} from "@opengeni/testing/shared-pg";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   GitHubWebhookReconcileError,
   githubWebhookReconcileFailureAttributes,
@@ -35,8 +32,7 @@ let client: DbClient;
 
 beforeAll(async () => {
   shared = await acquireSharedTestDatabase("github-redelivery");
-  if (!shared)
-    throw new Error("the GitHub webhook reconciler tests require PostgreSQL");
+  if (!shared) throw new Error("the GitHub webhook reconciler tests require PostgreSQL");
   client = createDb(shared.appUrl);
 }, 180_000);
 
@@ -63,20 +59,12 @@ function fakeGitHub(startMs = Date.now()) {
     /** Milliseconds the clock moves per page read. */
     pageMs: 1_000,
     /** Throw instead of answering this page. */
-    failList: (
-      _call: number,
-      _cursor: string | null,
-    ): unknown | Promise<unknown> => null,
+    failList: (_call: number, _cursor: string | null): unknown | Promise<unknown> => null,
     /** Throw instead of redelivering; otherwise the delivery's new attempt gets this status. */
     redeliver: (_attempt: GitHubWebhookAttempt): unknown => null,
     redeliveryStatus: (_attempt: GitHubWebhookAttempt): number => 200,
   };
-  const add = (
-    guid: string,
-    ageMs: number,
-    statusCode: number,
-    redelivery = false,
-  ) => {
+  const add = (guid: string, ageMs: number, statusCode: number, redelivery = false) => {
     const attempt = {
       id: nextId++,
       guid,
@@ -97,8 +85,7 @@ function fakeGitHub(startMs = Date.now()) {
       if (failure) throw failure;
       // Newest first by id, like GitHub; a cursor names the first id of its page.
       const ordered = [...attempts].sort((a, b) => b.id - a.id);
-      const from =
-        cursor === null ? 0 : ordered.findIndex((a) => a.id <= Number(cursor));
+      const from = cursor === null ? 0 : ordered.findIndex((a) => a.id <= Number(cursor));
       const page = from < 0 ? [] : ordered.slice(from, from + 100);
       const next = from < 0 ? undefined : ordered[from + 100];
       return { attempts: page, nextCursor: next ? String(next.id) : null };
@@ -174,16 +161,10 @@ describe("GitHub webhook reconciler", () => {
     // GitHub's deliveries API is slow deep into a busy record: every eighth
     // request times out, the way production's passes failed.
     github.hooks.failList = (call) =>
-      call % 8 === 0
-        ? new DOMException("The operation timed out.", "TimeoutError")
-        : null;
+      call % 8 === 0 ? new DOMException("The operation timed out.", "TimeoutError") : null;
 
     const failures: unknown[] = [];
-    for (
-      let round = 0;
-      round < 12 && github.redeliverCalls.length === 0;
-      round += 1
-    ) {
+    for (let round = 0; round < 12 && github.redeliverCalls.length === 0; round += 1) {
       try {
         await pass(github);
       } catch (error) {
@@ -198,9 +179,7 @@ describe("GitHub webhook reconciler", () => {
     expect(failures.length).toBeGreaterThan(0);
     const failure = failures[0];
     expect(failure).toBeInstanceOf(GitHubWebhookReconcileError);
-    expect((failure as Error).message).toBe(
-      "list_deliveries: The operation timed out.",
-    );
+    expect((failure as Error).message).toBe("list_deliveries: The operation timed out.");
     expect(githubWebhookReconcileFailureAttributes(failure)).toMatchObject({
       op: "github_webhook_reconcile",
       dependency: "list_deliveries",
@@ -212,12 +191,8 @@ describe("GitHub webhook reconciler", () => {
   test("a failed pass stores which step failed, and the next pass resumes where it stopped", async () => {
     const github = busyApp(5);
     github.hooks.failList = (call) =>
-      call === 3
-        ? new DOMException("The operation timed out.", "TimeoutError")
-        : null;
-    await expect(pass(github)).rejects.toThrow(
-      "list_deliveries: The operation timed out.",
-    );
+      call === 3 ? new DOMException("The operation timed out.", "TimeoutError") : null;
+    await expect(pass(github)).rejects.toThrow("list_deliveries: The operation timed out.");
     const failed = await reconciliation(github);
     expect(failed.last_error).toBe("list_deliveries: The operation timed out.");
     expect(failed.lease_until).toBeNull();
@@ -229,28 +204,29 @@ describe("GitHub webhook reconciler", () => {
       redelivered: 0,
       unsettled: 0,
       caughtUp: true,
+      examined: 300,
     });
     // The failed page again, then the rest; never the first two again.
-    expect(github.listCalls.slice(3)).toEqual([
-      github.listCalls[2]!,
-      ...github.listCalls.slice(4),
-    ]);
+    expect(github.listCalls.slice(3)).toEqual([github.listCalls[2]!, ...github.listCalls.slice(4)]);
     expect(github.listCalls.length).toBe(6);
     const finished = await reconciliation(github);
     expect(finished.last_error).toBeNull();
     expect(finished.scan_cursor).toBeNull();
   });
 
-  test("a pass reads for a bounded time and the next one continues at once; later passes read only what is new", async () => {
+  test("a pass reads for a bounded time and the next one continues at once; later passes read only what is new; nothing is asked for twice mid-scan", async () => {
     const github = busyApp(30);
+    // The newest delivery got no answer.
+    github.attempts.at(-1)!.statusCode = 0;
     // GitHub takes 10 seconds a page: a pass gets through 12 of them.
     github.hooks.pageMs = 10_000;
     const first = await pass(github);
     expect(first).toEqual({
       ran: true,
-      redelivered: 0,
-      unsettled: 0,
+      redelivered: 1,
+      unsettled: 1,
       caughtUp: false,
+      examined: 1200,
     });
     expect(github.listCalls.length).toBe(12);
     const paused = await reconciliation(github);
@@ -259,41 +235,58 @@ describe("GitHub webhook reconciler", () => {
     expect(paused.next_run_at.getTime()).toBe(github.now().getTime());
 
     const second = await pass(github);
-    expect(second).toMatchObject({ ran: true, caughtUp: false });
+    // The redelivery worked, but only a finished scan can tell: not asked again meanwhile.
+    expect(second).toMatchObject({ ran: true, caughtUp: false, redelivered: 0 });
     expect(github.listCalls[12]).toBe(paused.scan_cursor);
-    expect(await pass(github)).toMatchObject({ ran: true, caughtUp: true });
+    expect(await pass(github)).toMatchObject({ ran: true, caughtUp: true, redelivered: 0 });
     expect(github.listCalls.length).toBe(30);
     expect(new Set(github.listCalls).size).toBe(30);
     const done = await reconciliation(github);
     expect(done.scan_cursor).toBeNull();
-    expect(done.next_run_at.getTime()).toBe(
-      github.now().getTime() + 5 * MINUTE,
-    );
+    expect(done.next_run_at.getTime()).toBe(github.now().getTime() + 5 * MINUTE);
 
     // Five minutes on, 50 new deliveries: one page covers them and the overlap.
     github.advance(5 * MINUTE);
-    for (let index = 0; index < 50; index += 1)
-      github.add(crypto.randomUUID(), MINUTE, 200);
+    for (let index = 0; index < 50; index += 1) github.add(crypto.randomUUID(), MINUTE, 200);
     github.hooks.pageMs = 1_000;
     const callsBefore = github.listCalls.length;
-    expect(await pass(github)).toMatchObject({ ran: true, caughtUp: true });
+    expect(await pass(github)).toMatchObject({
+      ran: true,
+      caughtUp: true,
+      redelivered: 0,
+      unsettled: 0,
+    });
     expect(github.listCalls.slice(callsBefore)).toEqual([null]);
+    expect(github.redeliverCalls.length).toBe(1);
   });
 
-  test("a saved cursor GitHub no longer accepts restarts the scan from the newest page", async () => {
+  test("a saved cursor GitHub refuses is kept, and dropped for a scan from the newest page only when passes keep failing on it", async () => {
     const github = busyApp(5);
     github.hooks.pageMs = 60_000;
     expect(await pass(github)).toMatchObject({ caughtUp: false });
     const stale = (await reconciliation(github)).scan_cursor;
     expect(stale).not.toBeNull();
     github.hooks.pageMs = 1_000;
-    // GitHub refuses the saved cursor; the cursors it hands out now work.
-    github.hooks.failList = (call, cursor) =>
-      call === 3 && cursor === stale ? new FakeGitHubError(422) : null;
+    // GitHub refuses the saved cursor; the cursors it hands out after a fresh start work.
+    let refusing = true;
+    github.hooks.failList = (_call, cursor) => {
+      if (cursor === null) refusing = false;
+      return refusing && cursor === stale ? new FakeGitHubError(422) : null;
+    };
+    // Once or twice may be GitHub throttling: the pass fails and the cursor stays.
+    for (let round = 0; round < 2; round += 1) {
+      await expect(pass(github)).rejects.toThrow("list_deliveries: GitHub answered 422");
+      const failed = await reconciliation(github);
+      expect(failed.scan_cursor).toBe(stale);
+      expect(failed.last_error).toBe("list_deliveries: GitHub answered 422");
+    }
+    expect(github.listCalls.slice(2)).toEqual([stale, stale]);
+    // The third pass in a row starts over from the newest page and finishes.
     expect(await pass(github)).toMatchObject({ ran: true, caughtUp: true });
-    const calls = github.listCalls.slice(2);
+    const calls = github.listCalls.slice(4);
     expect(calls[0]).toBe(stale);
     expect(calls[1]).toBeNull();
+    expect((await reconciliation(github)).last_error).toBeNull();
   });
 
   test("a pass that lost its lease to another replica saves nothing more", async () => {
@@ -310,7 +303,7 @@ describe("GitHub webhook reconciler", () => {
     expect((error as GitHubWebhookReconcileError).step).toBe("lease");
   });
 
-  test("failed deliveries are redelivered with doubling waits until one succeeds; refusals are not repeated", async () => {
+  test("failed deliveries are redelivered until one succeeds, asked again only once a scan read past the request; receiver refusals and deliveries GitHub lost are not repeated", async () => {
     const github = fakeGitHub();
     const healed = github.add("healed", 12 * MINUTE, 0);
     const goneOnGitHub = github.add("gone", 11 * MINUTE, 502);
@@ -321,8 +314,7 @@ describe("GitHub webhook reconciler", () => {
     github.add("fixed", 8 * MINUTE, 200, true);
     github.hooks.redeliver = (attempt) =>
       attempt.guid === "gone" ? new FakeGitHubError(404) : null;
-    github.hooks.redeliveryStatus = (attempt) =>
-      attempt.guid === "flaky" ? 503 : 200;
+    github.hooks.redeliveryStatus = (attempt) => (attempt.guid === "flaky" ? 503 : 200);
 
     // Unsettled until a later pass reads the redeliveries' attempts.
     expect(await pass(github)).toEqual({
@@ -330,35 +322,47 @@ describe("GitHub webhook reconciler", () => {
       redelivered: 2,
       unsettled: 2,
       caughtUp: true,
+      examined: 6,
     });
-    expect(github.redeliverCalls).toEqual([
-      healed.id,
-      goneOnGitHub.id,
-      flaky.id,
-    ]);
+    expect(github.redeliverCalls).toEqual([healed.id, goneOnGitHub.id, flaky.id]);
 
-    // A minute on: the flaky one failed again, and its wait has doubled.
+    // A minute on: the healed one is settled; the flaky one failed again,
+    // but isn't asked for again until a finished scan read past the request.
     github.advance(MINUTE);
-    expect(await pass(github)).toEqual({
-      ran: true,
-      redelivered: 0,
-      unsettled: 1,
-      caughtUp: true,
-    });
-    github.advance(MINUTE + 1_000);
-    const latestFlaky = github.attempts
-      .filter((attempt) => attempt.guid === "flaky")
-      .at(-1)!;
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    github.advance(5 * MINUTE);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    github.advance(5 * MINUTE);
+    const latestFlaky = github.attempts.filter((attempt) => attempt.guid === "flaky").at(-1)!;
     expect(latestFlaky.id).not.toBe(flaky.id);
     expect(await pass(github)).toMatchObject({ redelivered: 1, unsettled: 1 });
     expect(github.redeliverCalls.slice(3)).toEqual([latestFlaky.id]);
 
     // It heals: the next redelivery succeeds and nothing is left.
     github.hooks.redeliveryStatus = () => 200;
-    github.advance(4 * MINUTE + 1_000);
+    github.advance(11 * MINUTE);
     expect(await pass(github)).toMatchObject({ redelivered: 1, unsettled: 1 });
     github.advance(MINUTE);
     expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    expect(github.redeliverCalls.length).toBe(5);
+  });
+
+  test("a 422 on a redelivery stops the pass's redeliveries; a delivery is given up only when GitHub keeps refusing it", async () => {
+    const github = fakeGitHub();
+    const refused = github.add("refused", 10 * MINUTE, 0);
+    const second = github.add("second", 9 * MINUTE, 0);
+    // "Validation failed, or the endpoint has been spammed": throttling for everyone.
+    github.hooks.redeliver = () => new FakeGitHubError(422);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 2 });
+    expect(github.redeliverCalls).toEqual([refused.id]);
+    // GitHub keeps refusing only the first one.
+    github.hooks.redeliver = (attempt) =>
+      attempt.guid === "refused" ? new FakeGitHubError(422) : null;
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 2 });
+    // The third refusal gives it up.
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    expect(await pass(github)).toMatchObject({ redelivered: 1, unsettled: 1 });
+    expect(github.redeliverCalls).toEqual([refused.id, refused.id, refused.id, second.id]);
   });
 
   test("a rate-limited redelivery stops the pass's redeliveries", async () => {
@@ -372,6 +376,40 @@ describe("GitHub webhook reconciler", () => {
     expect(await pass(github)).toMatchObject({ redelivered: 2, unsettled: 2 });
   });
 
+  test("a pass whose page listing fails still asks for the redeliveries earlier pages found", async () => {
+    const github = busyApp(3);
+    const lost = github.attempts.at(-1)!;
+    lost.statusCode = 0;
+    github.hooks.failList = (call) =>
+      call === 2 ? new DOMException("The operation timed out.", "TimeoutError") : null;
+    const error = await pass(github).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(GitHubWebhookReconcileError);
+    expect(githubWebhookReconcileFailureAttributes(error)).toMatchObject({
+      dependency: "list_deliveries",
+      "error.type": "TimeoutError",
+      examined: 100,
+      redelivered: 1,
+    });
+    expect(github.redeliverCalls).toEqual([lost.id]);
+    expect((await reconciliation(github)).last_error).toBe(
+      "list_deliveries: The operation timed out.",
+    );
+  });
+
+  test("when a full batch of redeliveries was due, the next pass follows at once", async () => {
+    const github = fakeGitHub();
+    for (let index = 0; index < 45; index += 1) {
+      github.add(`lost-${index}`, 10 * MINUTE, 502);
+    }
+    expect(await pass(github)).toMatchObject({ redelivered: 40, caughtUp: true });
+    expect((await reconciliation(github)).next_run_at.getTime()).toBe(github.now().getTime());
+    expect(await pass(github)).toMatchObject({ redelivered: 5, caughtUp: true });
+    expect((await reconciliation(github)).next_run_at.getTime()).toBe(
+      github.now().getTime() + 5 * MINUTE,
+    );
+    expect(new Set(github.redeliverCalls).size).toBe(45);
+  });
+
   test("an App that sends its webhooks elsewhere is left alone", async () => {
     const github = fakeGitHub();
     github.add("elsewhere", 10 * MINUTE, 502);
@@ -381,6 +419,7 @@ describe("GitHub webhook reconciler", () => {
       redelivered: 0,
       unsettled: 0,
       caughtUp: true,
+      examined: 0,
     });
     expect(github.listCalls).toEqual([]);
     // Pointed here later: only what came after is looked at.
@@ -422,16 +461,11 @@ describe("GitHub webhook reconciler", () => {
       },
     ];
     const states = async (appId: string) =>
-      await shared!
-        .admin`select guid, first_at, latest_attempt_id::int as latest, latest_status,
+      await shared!.admin`select guid, first_at, latest_attempt_id::int as latest, latest_status,
         settled from github_webhook_delivery_states where app_id = ${appId} order by guid`;
     const fold = async (pages: (typeof attempts)[]) => {
       const appId = `app-${crypto.randomUUID().slice(0, 8)}`;
-      const claim = await claimGitHubWebhookReconciliation(
-        client.db,
-        appId,
-        60_000,
-      );
+      const claim = await claimGitHubWebhookReconciliation(client.db, appId, 60_000);
       for (const page of pages) {
         expect(
           await saveGitHubWebhookScanPage(client.db, appId, claim!.generation, {
@@ -443,25 +477,12 @@ describe("GitHub webhook reconciler", () => {
       return await states(appId);
     };
     const together = await fold([attempts]);
-    expect(
-      together.map((row) => [
-        row.guid,
-        row.latest,
-        row.latest_status,
-        row.settled,
-      ]),
-    ).toEqual([
+    expect(together.map((row) => [row.guid, row.latest, row.latest_status, row.settled])).toEqual([
       ["a", 3, 200, true],
       ["b", 2, 502, false],
     ]);
-    expect(await fold([attempts.slice(2), attempts.slice(0, 2)])).toEqual(
-      together,
-    );
-    expect(await fold(attempts.map((attempt) => [attempt]).reverse())).toEqual(
-      together,
-    );
-    expect(await fold([attempts, attempts.slice(1), attempts])).toEqual(
-      together,
-    );
+    expect(await fold([attempts.slice(2), attempts.slice(0, 2)])).toEqual(together);
+    expect(await fold(attempts.map((attempt) => [attempt]).reverse())).toEqual(together);
+    expect(await fold([attempts, attempts.slice(1), attempts])).toEqual(together);
   });
 });

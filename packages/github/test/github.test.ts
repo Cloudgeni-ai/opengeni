@@ -22,6 +22,7 @@ import {
   normalizeGitHubAppPrivateKey,
   openPersonalGitHubGitBrokerClaims,
   personalGitHubGitBrokerRouteId,
+  redeliverGitHubAppWebhookDelivery,
   sealPersonalGitHubGitBrokerClaims,
   verifyPublicGitHubRepositoryRef,
   verifySignedState,
@@ -499,6 +500,22 @@ describe("GitHub app manifest helpers", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  test("a refused webhook redelivery names its error kind and HTTP status", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const settings = {
+      githubAppId: "98765",
+      githubAppPrivateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    };
+    const refusing = (async () =>
+      new Response(JSON.stringify({ message: "Validation Failed" }), {
+        status: 422,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+    await expect(
+      redeliverGitHubAppWebhookDelivery(settings as any, 42, refusing),
+    ).rejects.toMatchObject({ name: "GitHubAppApiError", status: 422 });
   });
 
   test("keeps platform-App configuration strict while allowing a separate signing-only App", async () => {

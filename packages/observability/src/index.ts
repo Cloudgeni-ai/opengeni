@@ -8,17 +8,8 @@ export {
   type ProviderAccountRefusal,
 } from "./failure-attribution";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  collectDefaultMetrics,
-  Counter,
-  Gauge,
-  Histogram,
-  Registry,
-} from "prom-client";
-import {
-  INTERACTION_DESTINATION_FAILURE_REASONS,
-  SandboxBackend,
-} from "@opengeni/contracts";
+import { collectDefaultMetrics, Counter, Gauge, Histogram, Registry } from "prom-client";
+import { INTERACTION_DESTINATION_FAILURE_REASONS, SandboxBackend } from "@opengeni/contracts";
 import {
   CLIENT_DESKTOP_APP_VERSION_PATTERN,
   CLIENT_ERROR_REVISION_PATTERN,
@@ -36,14 +27,8 @@ import {
   type TraceContext,
 } from "./trace-context";
 import { ExportQueue } from "./export-queue";
-import {
-  failureDiagnostic,
-  type FailureDiagnosticInput,
-} from "./failure-diagnostic";
-import {
-  projectErrorCauseAttributes,
-  projectErrorCauseMessage,
-} from "./error-cause";
+import { failureDiagnostic, type FailureDiagnosticInput } from "./failure-diagnostic";
+import { projectErrorCauseAttributes, projectErrorCauseMessage } from "./error-cause";
 import { MESSAGE_FINGERPRINT_PATTERN } from "./message-fingerprint";
 import { operationalErrorDiagnostic } from "./operational-error";
 export {
@@ -56,10 +41,7 @@ export {
   PUBLIC_SANDBOX_FENCE_CODES,
   type ErrorCauseAttributes,
 } from "./error-cause";
-export {
-  messageFingerprint,
-  normalizeFingerprintMessage,
-} from "./message-fingerprint";
+export { messageFingerprint, normalizeFingerprintMessage } from "./message-fingerprint";
 export type { FailureDiagnosticInput } from "./failure-diagnostic";
 export {
   AGENT_TOOL_CALL_OUTCOMES,
@@ -123,11 +105,7 @@ export {
   type SpanKind,
   type TraceContext,
 } from "./trace-context";
-export {
-  traceClientCalls,
-  traceFetch,
-  tracedFetchTarget,
-} from "./client-spans";
+export { traceClientCalls, traceFetch, tracedFetchTarget } from "./client-spans";
 export {
   measureRecordingTiming,
   recordActiveRecordingTiming,
@@ -171,11 +149,7 @@ export type ObservabilitySettings = {
 export type ObservabilityOptions = {
   component: string;
   now?: () => number;
-  exporter?: (
-    url: string,
-    body: unknown,
-    headers: Record<string, string>,
-  ) => Promise<void>;
+  exporter?: (url: string, body: unknown, headers: Record<string, string>) => Promise<void>;
 };
 
 export type Span = {
@@ -197,10 +171,7 @@ export type MetricLabels = Record<string, AttributeValue>;
  * either UUID. The domain separator prevents reuse as a generic identifier
  * digest.
  */
-export function sandboxLeaseTelemetryKey(
-  workspaceId: string,
-  sandboxGroupId: string,
-): string {
+export function sandboxLeaseTelemetryKey(workspaceId: string, sandboxGroupId: string): string {
   return `slk_${createHash("sha256")
     .update("opengeni:sandbox-lease-telemetry:v1\0")
     .update(workspaceId)
@@ -246,17 +217,12 @@ export const OPENGENI_OBSERVABILITY_DISTRIBUTION = {
 // inside a bucket, so a threshold between bounds measures where in the bucket
 // the quantile lands, not how many requests exceed it. 2s is the core read
 // alert's threshold (OpenGeniCoreReadLatencyHigh).
-const httpHistogramBuckets = [
-  0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 2.5, 5, 10,
-];
+const httpHistogramBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 2.5, 5, 10];
 const durationHistogramBuckets = [
   0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 900, 1800, 3600,
 ];
 
-const SANDBOX_OPERATION_BACKENDS = new Set<string>([
-  ...SandboxBackend.options,
-  "unprovisioned",
-]);
+const SANDBOX_OPERATION_BACKENDS = new Set<string>([...SandboxBackend.options, "unprovisioned"]);
 
 const SANDBOX_OPERATION_NAMES = new Set([
   "desktopInput",
@@ -313,12 +279,9 @@ export const TENANCY_COMPATIBILITY_LANES = [
    */
   "workspace_writer_unattributed",
 ] as const;
-export type TenancyCompatibilityLane =
-  (typeof TENANCY_COMPATIBILITY_LANES)[number];
+export type TenancyCompatibilityLane = (typeof TENANCY_COMPATIBILITY_LANES)[number];
 
-const TENANCY_COMPATIBILITY_LANE_SET = new Set<string>(
-  TENANCY_COMPATIBILITY_LANES,
-);
+const TENANCY_COMPATIBILITY_LANE_SET = new Set<string>(TENANCY_COMPATIBILITY_LANES);
 
 const TENANCY_COMPATIBILITY_LANE_METRIC = {
   name: "opengeni_tenancy_compatibility_lane_uses_total",
@@ -338,10 +301,7 @@ export function recordTenancyCompatibilityLaneUse(
   // An unreviewed lane name must not silently mint a new series.
   if (!TENANCY_COMPATIBILITY_LANE_SET.has(lane)) return;
   try {
-    observability.incrementCounter({
-      ...TENANCY_COMPATIBILITY_LANE_METRIC,
-      labels: { lane },
-    });
+    observability.incrementCounter({ ...TENANCY_COMPATIBILITY_LANE_METRIC, labels: { lane } });
   } catch {
     recordObserverFailure(observability, "tenancy_compatibility_lane");
   }
@@ -465,9 +425,7 @@ const INTERACTION_INTERVENTION_OUTCOMES = new Set([
 ]);
 const WORKSPACE_INSIGHTS_RANGES = new Set(["today", "week", "month", "ytd"]);
 const WORKSPACE_INSIGHTS_OUTCOMES = new Set(["completed", "failed"]);
-const workspaceInsightsDurationHistogramBuckets = [
-  0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 5, 10, 30,
-];
+const workspaceInsightsDurationHistogramBuckets = [0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 5, 10, 30];
 const PUBLIC_STARTUP_DEPENDENCIES = new Set([
   "Modal private-registry image",
   "NATS",
@@ -567,11 +525,6 @@ const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   "streamEvents",
   "streamProgressEvents",
   "msSinceProgress",
-  // GitHub webhook redelivery passes (packages/core github-redelivery.ts):
-  // how many deliveries a pass asked GitHub for again and how many are still
-  // unsettled. Counts only.
-  "redelivered",
-  "unsettled",
 ]);
 
 /** Opaque correlation fields require both a reviewed name and a closed value
@@ -581,8 +534,7 @@ const HTTP_REJECTION_CODE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
 const CPU_PROFILE_FRAMES_PATTERN = /^[\w$<>()[\]:./@ |#*,-]{0,2000}$/;
 const HTTP_REJECTION_REASON_PATTERN =
   /^(?:permission:[a-z][a-z0-9-]*:[a-z][a-z0-9-]*|control:[a-z][a-z0-9_]{0,31}|[A-Za-z][A-Za-z0-9_.-]{0,63})$/;
-const REALTIME_PROVIDER_ERROR_TOKEN_PATTERN =
-  /^[A-Za-z0-9][A-Za-z0-9 _.:-]{0,63}$/;
+const REALTIME_PROVIDER_ERROR_TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 _.:-]{0,63}$/;
 const REALTIME_PROVIDER_VALUE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/i;
 
 const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
@@ -593,18 +545,12 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   // the new account's user id, the organization it landed in (or "none"), and
   // a closed "how". Operators read these to see who signed up and where they
   // went. Never an email address or name. Log only, never a metric label.
-  [
-    "managedAuthUserId",
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
-  ],
+  ["managedAuthUserId", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/],
   [
     "placementOrganizationId",
     /^(?:none|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/,
   ],
-  [
-    "placementVia",
-    /^(?:default_organization|invitation|entra_sso|self_created|onboarding)$/,
-  ],
+  ["placementVia", /^(?:default_organization|invitation|entra_sso|self_created|onboarding)$/],
   [
     "writerKinds",
     /^(?:tool_call|shell_session|pending_shell_start|remote_operation)(?:,(?:tool_call|shell_session|pending_shell_start|remote_operation)){0,3}$/,
@@ -624,10 +570,7 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   // identifier or credential. Log only, never a metric label.
   ["callerCorrelationId", /^turn_[0-9a-f]{32}$/],
   ["callerCredentialKey", /^cred_[0-9a-f]{32}$/],
-  [
-    "callerAgent",
-    /^[A-Za-z][A-Za-z0-9._-]{0,47}(?:\/[0-9A-Za-z][0-9A-Za-z.+_-]{0,31})?$/,
-  ],
+  ["callerAgent", /^[A-Za-z][A-Za-z0-9._-]{0,47}(?:\/[0-9A-Za-z][0-9A-Za-z.+_-]{0,31})?$/],
   // A request's delegated bearer (apps/api delegatedRequestLogAttributes): its
   // signed principal kind, which Opengeni minter's subject prefix it carries,
   // its envelope, and which delegation secret verified it (current or one
@@ -654,22 +597,13 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["clientRevision", CLIENT_ERROR_REVISION_PATTERN],
   // Desktop bridge-missing signal: the desktop app's version from its user
   // agent (digits, dots and a short prerelease tag), or `unknown`.
-  [
-    "clientAppVersion",
-    new RegExp(`(?:${CLIENT_DESKTOP_APP_VERSION_PATTERN.source})|^unknown$`),
-  ],
+  ["clientAppVersion", new RegExp(`(?:${CLIENT_DESKTOP_APP_VERSION_PATTERN.source})|^unknown$`)],
   // Temporal SDK records (temporal-sdk-logger.ts): the SDK's closed component
   // enum and a code-registered workflow type name, never an identifier.
   ["sdkComponent", TEMPORAL_SDK_COMPONENT_PATTERN],
   // Optional package-version diagnostics from SDK requests. Never metric labels.
-  [
-    "sdkVersion",
-    /^(?=.{1,80}$)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/,
-  ],
-  [
-    "opengeni.sdk.version",
-    /^(?=.{1,80}$)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/,
-  ],
+  ["sdkVersion", /^(?=.{1,80}$)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/],
+  ["opengeni.sdk.version", /^(?=.{1,80}$)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/],
   ["workflowType", TEMPORAL_TYPE_NAME_PATTERN],
   // CPU profile summaries: the report file under the temp directory, and
   // sampled code locations (function names and bundle file:line:column,
@@ -704,14 +638,8 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   // Model requests that ended without a response: the closed timeout class,
   // the closed transport label, and the provider protocol's last stream event
   // type name (for example `response.output_item.added`). Never event data.
-  [
-    "timeoutClass",
-    /^(?:connect|headers|idle_stream|progress_stream|whole_request)$/,
-  ],
-  [
-    "transport",
-    /^(?:http|websocket_new|websocket_reused|websocket_incremental)$/,
-  ],
+  ["timeoutClass", /^(?:connect|headers|idle_stream|progress_stream|whole_request)$/],
+  ["transport", /^(?:http|websocket_new|websocket_reused|websocket_incremental)$/],
   ["lastStreamEventType", /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$|^\[DONE\]$/],
   [
     "realtimeSetupPhase",
@@ -792,6 +720,11 @@ const PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS = new Set([
   "concurrentActivities",
 ]);
 
+/** GitHub webhook redelivery passes (packages/core github-redelivery.ts):
+ * how many deliveries a pass asked GitHub for again and how many are still
+ * unsettled. Non-negative numbers only. */
+const PUBLIC_GITHUB_REDELIVERY_NUMBER_FIELDS = new Set(["redelivered", "unsettled"]);
+
 /**
  * A failed provider request's own error message, the one other free-text
  * field, reviewed as a deliberate exception so a failed speech-to-text call
@@ -800,9 +733,7 @@ const PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS = new Set([
  * error projection produces: scrubbed of credentials and URL query strings
  * and within the message byte bound.
  */
-const PUBLIC_TELEMETRY_PROVIDER_ERROR_TEXT_ATTRIBUTES = new Set([
-  "providerErrorMessage",
-]);
+const PUBLIC_TELEMETRY_PROVIDER_ERROR_TEXT_ATTRIBUTES = new Set(["providerErrorMessage"]);
 
 /**
  * Web client error diagnostics: the only free-text fields allowed across the
@@ -814,10 +745,7 @@ const PUBLIC_TELEMETRY_PROVIDER_ERROR_TEXT_ATTRIBUTES = new Set([
  * byte bound), so a caller that passes raw text under one of these names
  * publishes nothing. No other caller uses these names.
  */
-const PUBLIC_TELEMETRY_CLIENT_ERROR_TEXT_ATTRIBUTES = new Map<
-  string,
-  ClientErrorDetailField
->([
+const PUBLIC_TELEMETRY_CLIENT_ERROR_TEXT_ATTRIBUTES = new Map<string, ClientErrorDetailField>([
   ["clientErrorName", "name"],
   ["clientErrorMessage", "message"],
   ["clientErrorStack", "stack"],
@@ -1033,10 +961,7 @@ const PUBLIC_TELEMETRY_ERROR_CODES = new Set([
 // Human-readable descriptions come only from the reviewed protocol vocabulary,
 // never an exception message or a caller-supplied errorMessage attribute.
 const PUBLIC_TELEMETRY_ERROR_MESSAGES = new Map(
-  [...PUBLIC_TELEMETRY_ERROR_CODES].map((code) => [
-    code,
-    code.replaceAll("_", " "),
-  ]),
+  [...PUBLIC_TELEMETRY_ERROR_CODES].map((code) => [code, code.replaceAll("_", " ")]),
 );
 
 const PUBLIC_TELEMETRY_ERROR_ORIGINS = new Set([
@@ -1141,10 +1066,7 @@ export function dropBunUnsuitableDefaultMetrics(
   runtime: { bun?: string | undefined } = process.versions,
 ): void {
   if (!runtime.bun) return;
-  for (const name of [
-    ...FULL_HEAP_WALK_DEFAULT_METRICS,
-    ...BUN_UNMEASURED_DEFAULT_METRICS,
-  ]) {
+  for (const name of [...FULL_HEAP_WALK_DEFAULT_METRICS, ...BUN_UNMEASURED_DEFAULT_METRICS]) {
     registry.removeSingleMetric(`${prefix}${name}`);
   }
   for (const { name, help, read } of KEPT_DEFAULT_HEAP_SERIES) {
@@ -1214,8 +1136,7 @@ export class Observability {
     const exporter = options.exporter ?? defaultExporter;
     // Export runs outside the trace that produced the data, or an outbound-call
     // span would record (and then export) the export request itself.
-    this.exporter = (url, body, headers) =>
-      withoutTraceContext(() => exporter(url, body, headers));
+    this.exporter = (url, body, headers) => withoutTraceContext(() => exporter(url, body, headers));
     this.resourceAttributes = {
       "service.name": settings.serviceName,
       "service.instance.id": serviceInstanceId,
@@ -1243,18 +1164,11 @@ export class Observability {
       });
       this.registerSandboxRolloutConfig();
       this.registerTenancyCompatibilityLanes();
-      if (
-        ["worker", "worker-control", "worker-turn", "api"].includes(
-          options.component,
-        )
-      ) {
+      if (["worker", "worker-control", "worker-turn", "api"].includes(options.component)) {
         // Publish the finite series at startup so a first failure has a zero
         // baseline and healthy zeroes differ from a missing instrumentation path.
         for (const backend of [...SANDBOX_OPERATION_BACKENDS, "unknown"]) {
-          for (const reason of [
-            ...MATERIALIZATION_FAILURE_REASONS,
-            "unknown",
-          ]) {
+          for (const reason of [...MATERIALIZATION_FAILURE_REASONS, "unknown"]) {
             this.incrementCounter({
               ...MATERIALIZATION_FAILURE_METRIC,
               labels: { backend, reason },
@@ -1263,23 +1177,12 @@ export class Observability {
           }
         }
       }
-      if (
-        options.component === "worker" ||
-        options.component === "worker-control"
-      ) {
+      if (options.component === "worker" || options.component === "worker-control") {
         for (const outcome of WORKFLOW_WAKE_OUTCOMES) {
-          this.incrementCounter({
-            ...WORKFLOW_WAKE_METRIC,
-            labels: { outcome },
-            amount: 0,
-          });
+          this.incrementCounter({ ...WORKFLOW_WAKE_METRIC, labels: { outcome }, amount: 0 });
         }
         for (const reason of [...WORKFLOW_WAKE_ADMISSION_BLOCKERS, "unknown"]) {
-          this.incrementCounter({
-            ...WORKFLOW_WAKE_BLOCKER_METRIC,
-            labels: { reason },
-            amount: 0,
-          });
+          this.incrementCounter({ ...WORKFLOW_WAKE_BLOCKER_METRIC, labels: { reason }, amount: 0 });
         }
       }
     }
@@ -1293,11 +1196,7 @@ export class Observability {
    */
   private registerTenancyCompatibilityLanes(): void {
     for (const lane of TENANCY_COMPATIBILITY_LANES) {
-      this.incrementCounter({
-        ...TENANCY_COMPATIBILITY_LANE_METRIC,
-        labels: { lane },
-        amount: 0,
-      });
+      this.incrementCounter({ ...TENANCY_COMPATIBILITY_LANE_METRIC, labels: { lane }, amount: 0 });
     }
   }
 
@@ -1348,8 +1247,7 @@ export class Observability {
       Object.entries(attributes).filter(
         ([key, value]) =>
           key !== "error" &&
-          (value == null ||
-            ["string", "number", "boolean"].includes(typeof value)),
+          (value == null || ["string", "number", "boolean"].includes(typeof value)),
       ),
     ) as Attributes;
     if (attributes.error === undefined) {
@@ -1357,10 +1255,7 @@ export class Observability {
       return;
     }
     const error = attributes.error;
-    const sessionId =
-      context.childSessionId ??
-      context.sessionId ??
-      context["opengeni.session_id"];
+    const sessionId = context.childSessionId ?? context.sessionId ?? context["opengeni.session_id"];
     const attemptId = context.attemptId ?? context["opengeni.attempt_id"];
     const input: FailureDiagnosticInput = {
       code: "operational_failure",
@@ -1375,10 +1270,7 @@ export class Observability {
     };
     const projected = operationalErrorDiagnostic(input);
     try {
-      this.recordFailureDiagnostic({
-        ...input,
-        diagnosticId: projected.diagnostic.diagnosticId,
-      });
+      this.recordFailureDiagnostic({ ...input, diagnosticId: projected.diagnostic.diagnosticId });
     } catch {
       // An unavailable diagnostic exporter must not suppress the local failure.
     }
@@ -1491,9 +1383,7 @@ export class Observability {
     return {
       traceId,
       spanId,
-      ...(parent?.traceFlags === undefined
-        ? {}
-        : { traceFlags: parent.traceFlags }),
+      ...(parent?.traceFlags === undefined ? {} : { traceFlags: parent.traceFlags }),
       ...(childSpans ? { childSpans } : {}),
       addLink: (context) => {
         const valid = validTraceContext(context);
@@ -1501,10 +1391,7 @@ export class Observability {
           !ended &&
           valid &&
           links.length < 8 &&
-          !links.some(
-            (link) =>
-              link.traceId === valid.traceId && link.spanId === valid.spanId,
-          )
+          !links.some((link) => link.traceId === valid.traceId && link.spanId === valid.spanId)
         )
           links.push(valid);
       },
@@ -1517,9 +1404,7 @@ export class Observability {
           input.error !== undefined && input.error !== null
             ? projectSpanErrorForTelemetry(input.error)
             : undefined;
-        const errorAttributes = telemetryError
-          ? errorToAttributes(telemetryError)
-          : {};
+        const errorAttributes = telemetryError ? errorToAttributes(telemetryError) : {};
         this.exportSpan({
           traceId,
           spanId,
@@ -1572,9 +1457,7 @@ export class Observability {
         // Keep successful latency separate from fast denials without adding
         // one histogram family per exact status code.
         status_class:
-          Number.isInteger(input.status) &&
-          input.status >= 100 &&
-          input.status < 600
+          Number.isInteger(input.status) && input.status >= 100 && input.status < 600
             ? `${Math.floor(input.status / 100)}xx`
             : "unknown",
         component: this.options.component,
@@ -1602,22 +1485,14 @@ export class Observability {
         method: input.method,
         route: input.route,
         status: String(input.status),
-        code: HTTP_REJECTION_CODE_PATTERN.test(input.code)
-          ? input.code
-          : "other",
-        reason: HTTP_REJECTION_REASON_PATTERN.test(input.reason)
-          ? input.reason
-          : "other",
+        code: HTTP_REJECTION_CODE_PATTERN.test(input.code) ? input.code : "other",
+        reason: HTTP_REJECTION_REASON_PATTERN.test(input.reason) ? input.reason : "other",
         component: this.options.component,
       },
     });
   }
 
-  recordWorkerActivity(input: {
-    activity: string;
-    status: string;
-    durationSeconds: number;
-  }): void {
+  recordWorkerActivity(input: { activity: string; status: string; durationSeconds: number }): void {
     this.incrementCounter({
       name: "opengeni_worker_activity_runs_total",
       help: "Total worker activity executions.",
@@ -1657,21 +1532,12 @@ export class Observability {
     counter.inc(labels as never, input.amount ?? 1);
   }
 
-  setGauge(input: {
-    name: string;
-    help?: string;
-    labels?: MetricLabels;
-    value: number;
-  }): void {
+  setGauge(input: { name: string; help?: string; labels?: MetricLabels; value: number }): void {
     if (!this.settings.observabilityMetricsEnabled) {
       return;
     }
     const labels = normalizeLabels(input.labels);
-    const gauge = this.gauge(
-      input.name,
-      input.help ?? `${input.name} gauge.`,
-      Object.keys(labels),
-    );
+    const gauge = this.gauge(input.name, input.help ?? `${input.name} gauge.`, Object.keys(labels));
     gauge.set(labels as never, input.value);
   }
 
@@ -1685,11 +1551,7 @@ export class Observability {
       return;
     }
     const labels = normalizeLabels(input.labels);
-    const gauge = this.gauge(
-      input.name,
-      input.help ?? `${input.name} gauge.`,
-      Object.keys(labels),
-    );
+    const gauge = this.gauge(input.name, input.help ?? `${input.name} gauge.`, Object.keys(labels));
     gauge.inc(labels as never, input.amount ?? 1);
   }
 
@@ -1755,18 +1617,13 @@ export class Observability {
           resource: { attributes: otlpAttributes(this.resourceAttributes) },
           scopeLogs: [
             {
-              scope: {
-                name: "@opengeni/observability/diagnostics",
-                version: "1",
-              },
+              scope: { name: "@opengeni/observability/diagnostics", version: "1" },
               logRecords: [
                 {
                   timeUnixNano: millisToNanos(this.now()),
                   severityNumber: 17,
                   severityText: "ERROR",
-                  ...(context
-                    ? { traceId: context.traceId, spanId: context.spanId }
-                    : {}),
+                  ...(context ? { traceId: context.traceId, spanId: context.spanId } : {}),
                   body: { stringValue: JSON.stringify(record) },
                 },
               ],
@@ -1788,50 +1645,29 @@ export class Observability {
   /** Best-effort bounded drain, including when a custom transport never settles. */
   async flush(timeoutMs = 1_000): Promise<void> {
     this.submitSpanBatch();
-    await Promise.all([
-      this.exportQueue.flush(timeoutMs),
-      this.diagnosticQueue.flush(timeoutMs),
-    ]);
+    await Promise.all([this.exportQueue.flush(timeoutMs), this.diagnosticQueue.flush(timeoutMs)]);
   }
 
-  private counter(
-    name: string,
-    help: string,
-    labelNames: string[],
-  ): Counter<string> {
+  private counter(name: string, help: string, labelNames: string[]): Counter<string> {
     const existing = this.counters.get(name);
     if (existing) {
       this.assertRegistration(name, "counter", labelNames);
       return existing;
     }
     this.register(name, "counter", labelNames);
-    const metric = new Counter({
-      name,
-      help,
-      labelNames,
-      registers: [this.registry],
-    });
+    const metric = new Counter({ name, help, labelNames, registers: [this.registry] });
     this.counters.set(name, metric);
     return metric;
   }
 
-  private gauge(
-    name: string,
-    help: string,
-    labelNames: string[],
-  ): Gauge<string> {
+  private gauge(name: string, help: string, labelNames: string[]): Gauge<string> {
     const existing = this.gauges.get(name);
     if (existing) {
       this.assertRegistration(name, "gauge", labelNames);
       return existing;
     }
     this.register(name, "gauge", labelNames);
-    const metric = new Gauge({
-      name,
-      help,
-      labelNames,
-      registers: [this.registry],
-    });
+    const metric = new Gauge({ name, help, labelNames, registers: [this.registry] });
     this.gauges.set(name, metric);
     return metric;
   }
@@ -1848,22 +1684,12 @@ export class Observability {
       return existing;
     }
     this.register(name, "histogram", labelNames);
-    const metric = new Histogram({
-      name,
-      help,
-      labelNames,
-      buckets,
-      registers: [this.registry],
-    });
+    const metric = new Histogram({ name, help, labelNames, buckets, registers: [this.registry] });
     this.histograms.set(name, metric);
     return metric;
   }
 
-  private register(
-    name: string,
-    kind: MetricRegistration["kind"],
-    labelNames: string[],
-  ): void {
+  private register(name: string, kind: MetricRegistration["kind"], labelNames: string[]): void {
     const sorted = [...labelNames].sort();
     this.registrations.set(name, { kind, labelNames: sorted });
   }
@@ -1919,21 +1745,14 @@ export class Observability {
                 {
                   traceId: span.traceId,
                   spanId: span.spanId,
-                  ...(span.parentSpanId
-                    ? { parentSpanId: span.parentSpanId }
-                    : {}),
-                  links: span.links.map(({ traceId, spanId }) => ({
-                    traceId,
-                    spanId,
-                  })),
+                  ...(span.parentSpanId ? { parentSpanId: span.parentSpanId } : {}),
+                  links: span.links.map(({ traceId, spanId }) => ({ traceId, spanId })),
                   name: span.name,
                   kind: OTLP_SPAN_KIND[span.kind ?? "internal"],
                   startTimeUnixNano: millisToNanos(span.startMs),
                   endTimeUnixNano: millisToNanos(span.endMs),
                   attributes: otlpAttributes(span.attributes),
-                  status: span.error
-                    ? { code: 2, message: span.error.statusMessage }
-                    : { code: 1 },
+                  status: span.error ? { code: 2, message: span.error.statusMessage } : { code: 1 },
                 },
               ],
             },
@@ -1957,8 +1776,7 @@ export class Observability {
   }
 
   private submitSpanBatch(): void {
-    if (!this.spanBatch.length || !this.settings.observabilityOtlpEndpoint)
-      return;
+    if (!this.spanBatch.length || !this.settings.observabilityOtlpEndpoint) return;
     const resourceSpans = this.spanBatch;
     this.spanBatch = [];
     const endpoint = `${this.settings.observabilityOtlpEndpoint.replace(/\/$/, "")}/v1/traces`;
@@ -1975,11 +1793,7 @@ export class Observability {
 /** Spans buffered before one OTLP request; bounded well under the collector's request body cap. */
 const SPAN_BATCH_MAX_SPANS = 256;
 /** OTLP SpanKind numbers (opentelemetry-proto trace.proto). */
-const OTLP_SPAN_KIND: Record<SpanKind, number> = {
-  internal: 1,
-  server: 2,
-  client: 3,
-};
+const OTLP_SPAN_KIND: Record<SpanKind, number> = { internal: 1, server: 2, client: 3 };
 /** Longest a span waits in the batch before export. */
 const SPAN_BATCH_WINDOW_MS = 250;
 
@@ -2001,9 +1815,7 @@ export function sandboxOperationMetricObserver(
     const backend = SANDBOX_OPERATION_BACKENDS.has(observation.backend)
       ? observation.backend
       : "unknown";
-    const op = SANDBOX_OPERATION_NAMES.has(observation.op)
-      ? observation.op
-      : "unknown";
+    const op = SANDBOX_OPERATION_NAMES.has(observation.op) ? observation.op : "unknown";
     try {
       observability.incrementCounter({
         name: "opengeni_sandbox_operations_total",
@@ -2021,9 +1833,7 @@ export function sandboxOperationMetricObserver(
         observation.outcome === "failed" &&
         observation.materializationFailureReason
       ) {
-        const reason = MATERIALIZATION_FAILURE_REASONS.has(
-          observation.materializationFailureReason,
-        )
+        const reason = MATERIALIZATION_FAILURE_REASONS.has(observation.materializationFailureReason)
           ? observation.materializationFailureReason
           : "unknown";
         observability.incrementCounter({
@@ -2057,14 +1867,11 @@ export function sandboxCaptureWaitMetricObserver(observability: Observability) {
   }): void => {
     const stage = observation.captureWaitStage;
     if (stage !== "admission" && stage !== "provider") return;
-    if (!Number.isFinite(observation.durationMs) || observation.durationMs < 0)
-      return;
+    if (!Number.isFinite(observation.durationMs) || observation.durationMs < 0) return;
     const backend = SANDBOX_OPERATION_BACKENDS.has(observation.backend)
       ? observation.backend
       : "unknown";
-    const op = SANDBOX_OPERATION_NAMES.has(observation.op)
-      ? observation.op
-      : "unknown";
+    const op = SANDBOX_OPERATION_NAMES.has(observation.op) ? observation.op : "unknown";
     const outcome = observation.outcome === "ok" ? "completed" : "failed";
     try {
       observability.observeHistogram({
@@ -2108,23 +1915,11 @@ export function interactionOperationMetricObserver(
   if (!observability) return () => undefined;
   return (observation) => {
     if (observation.replayed) return;
-    const resource = boundedMetricEnum(
-      INTERACTION_RESOURCES,
-      observation.resource,
-    );
-    const operation = boundedMetricEnum(
-      INTERACTION_OPERATIONS,
-      observation.operation,
-    );
-    const outcome = boundedMetricEnum(
-      INTERACTION_OUTCOMES,
-      observation.outcome,
-    );
+    const resource = boundedMetricEnum(INTERACTION_RESOURCES, observation.resource);
+    const operation = boundedMetricEnum(INTERACTION_OPERATIONS, observation.operation);
+    const outcome = boundedMetricEnum(INTERACTION_OUTCOMES, observation.outcome);
     const mode = boundedMetricEnum(INTERACTION_MODES, observation.mode);
-    const reason = boundedMetricEnum(
-      INTERACTION_OPERATION_REASONS,
-      observation.reason ?? "none",
-    );
+    const reason = boundedMetricEnum(INTERACTION_OPERATION_REASONS, observation.reason ?? "none");
     try {
       observability.incrementCounter({
         name: "opengeni_interaction_operations_total",
@@ -2187,14 +1982,8 @@ export function interactionInterventionMetricObserver(
   if (!observability) return () => undefined;
   return (observation) => {
     if (observation.replayed) return;
-    const kind = boundedMetricEnum(
-      INTERACTION_INTERVENTION_KINDS,
-      observation.kind,
-    );
-    const outcome = boundedMetricEnum(
-      INTERACTION_INTERVENTION_OUTCOMES,
-      observation.outcome,
-    );
+    const kind = boundedMetricEnum(INTERACTION_INTERVENTION_KINDS, observation.kind);
+    const outcome = boundedMetricEnum(INTERACTION_INTERVENTION_OUTCOMES, observation.outcome);
     try {
       observability.incrementCounter({
         name: "opengeni_interaction_interventions_total",
@@ -2233,14 +2022,8 @@ export function workspaceInsightsMetricObserver(
 ): (observation: WorkspaceInsightsMetricObservation) => void {
   if (!observability) return () => undefined;
   return (observation) => {
-    const range = boundedMetricEnum(
-      WORKSPACE_INSIGHTS_RANGES,
-      observation.range,
-    );
-    const outcome = boundedMetricEnum(
-      WORKSPACE_INSIGHTS_OUTCOMES,
-      observation.outcome,
-    );
+    const range = boundedMetricEnum(WORKSPACE_INSIGHTS_RANGES, observation.range);
+    const outcome = boundedMetricEnum(WORKSPACE_INSIGHTS_OUTCOMES, observation.outcome);
     const providerFilter = observation.providerFiltered ? "filtered" : "all";
     const modelFilter = observation.modelFiltered ? "filtered" : "all";
     const durationSeconds = boundedMetricDuration(observation.durationMs);
@@ -2270,10 +2053,7 @@ export function workspaceInsightsMetricObserver(
   };
 }
 
-function boundedMetricEnum(
-  allowed: ReadonlySet<string>,
-  value: string,
-): string {
+function boundedMetricEnum(allowed: ReadonlySet<string>, value: string): string {
   return allowed.has(value) ? value : "unknown";
 }
 
@@ -2317,9 +2097,7 @@ export function recordWorkflowWakeReconciliation(
   },
 ): void {
   const count = (value: number | undefined) =>
-    typeof value === "number" && Number.isSafeInteger(value) && value >= 0
-      ? value
-      : 0;
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
   try {
     for (const [outcome, amount] of [
       ["signal_accepted", result.signaled],
@@ -2343,14 +2121,9 @@ export function recordWorkflowWakeReconciliation(
         });
       }
     }
-    for (const [blocker, amount] of Object.entries(
-      result.pendingAdmissionBlockers,
-    )) {
+    for (const [blocker, amount] of Object.entries(result.pendingAdmissionBlockers)) {
       if (count(amount) === 0) continue;
-      const reason = boundedMetricEnum(
-        WORKFLOW_WAKE_ADMISSION_BLOCKERS,
-        blocker,
-      );
+      const reason = boundedMetricEnum(WORKFLOW_WAKE_ADMISSION_BLOCKERS, blocker);
       observability.incrementCounter({
         ...WORKFLOW_WAKE_BLOCKER_METRIC,
         labels: { reason },
@@ -2372,10 +2145,7 @@ function boundedMetricDuration(durationMs: number): number {
   return Number.isFinite(durationMs) ? Math.max(0, durationMs) / 1_000 : 0;
 }
 
-function recordObserverFailure(
-  observability: Observability,
-  observer: string,
-): void {
+function recordObserverFailure(observability: Observability, observer: string): void {
   try {
     observability.incrementCounter({
       name: "opengeni_observability_observer_errors_total",
@@ -2400,9 +2170,7 @@ export function logStartupDependencyRetry(
   observability: Observability,
   event: StartupDependencyRetryEvent,
 ): void {
-  const dependency = PUBLIC_STARTUP_DEPENDENCIES.has(event.label)
-    ? event.label
-    : "Dependency";
+  const dependency = PUBLIC_STARTUP_DEPENDENCIES.has(event.label) ? event.label : "Dependency";
   observability.warn(
     `Startup dependency ${dependency} check failed; retrying (${event.attempt}/${event.attempts} in ${event.delayMs}ms)`,
     {
@@ -2427,14 +2195,10 @@ function normalizeLabels(labels: MetricLabels = {}): Record<string, string> {
 }
 
 function buildVersion(): string {
-  return (
-    process.env.OPENGENI_VERSION ?? process.env.npm_package_version ?? "dev"
-  );
+  return process.env.OPENGENI_VERSION ?? process.env.npm_package_version ?? "dev";
 }
 
-function cleanAttributes(
-  attributes: Attributes,
-): Record<string, string | number | boolean | null> {
+function cleanAttributes(attributes: Attributes): Record<string, string | number | boolean | null> {
   return Object.fromEntries(
     Object.entries(attributes).filter(([, value]) => value !== undefined),
   ) as Record<string, string | number | boolean | null>;
@@ -2465,26 +2229,18 @@ function projectPublicTelemetryAttributes(attributes: Attributes): Attributes {
         if (value === undefined) return false;
         if (PUBLIC_TELEMETRY_ATTRIBUTE_KEYS.has(key)) return true;
         if (key === "interactionReason") {
-          return (
-            typeof value === "string" &&
-            INTERACTION_OPERATION_REASONS.has(value)
-          );
+          return typeof value === "string" && INTERACTION_OPERATION_REASONS.has(value);
         }
         if (
           PUBLIC_RECORDING_NUMBER_FIELDS.has(key) ||
-          PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS.has(key)
+          PUBLIC_PROCESS_MEMORY_NUMBER_FIELDS.has(key) ||
+          PUBLIC_GITHUB_REDELIVERY_NUMBER_FIELDS.has(key)
         ) {
-          return (
-            typeof value === "number" && Number.isFinite(value) && value >= 0
-          );
+          return typeof value === "number" && Number.isFinite(value) && value >= 0;
         }
-        const clientErrorField =
-          PUBLIC_TELEMETRY_CLIENT_ERROR_TEXT_ATTRIBUTES.get(key);
+        const clientErrorField = PUBLIC_TELEMETRY_CLIENT_ERROR_TEXT_ATTRIBUTES.get(key);
         if (clientErrorField) {
-          return (
-            typeof value === "string" &&
-            isProjectedClientErrorText(value, clientErrorField)
-          );
+          return typeof value === "string" && isProjectedClientErrorText(value, clientErrorField);
         }
         if (PUBLIC_TELEMETRY_PROVIDER_ERROR_TEXT_ATTRIBUTES.has(key)) {
           return (
@@ -2500,9 +2256,7 @@ function projectPublicTelemetryAttributes(attributes: Attributes): Attributes {
   };
 }
 
-function projectContextCompactionAttributes(
-  attributes: Attributes,
-): Attributes {
+function projectContextCompactionAttributes(attributes: Attributes): Attributes {
   if (attributes.op !== "context_compaction") return {};
   const projected: Attributes = { op: "context_compaction" };
   for (const [key, values] of [
@@ -2514,10 +2268,7 @@ function projectContextCompactionAttributes(
     ],
   ] as const) {
     const value = attributes[key];
-    if (
-      typeof value === "string" &&
-      (values as readonly string[]).includes(value)
-    )
+    if (typeof value === "string" && (values as readonly string[]).includes(value))
       projected[key] = value;
   }
   for (const key of [
@@ -2544,11 +2295,8 @@ function projectContextCompactionAttributes(
  * receipt, not an HTTP failure, so this is where its reviewed cause (driver
  * error class and code frame, never text from the machine) is logged.
  */
-function projectInteractionControllerDiagnosticAttributes(
-  attributes: Attributes,
-): Attributes {
-  if (attributes.errorClass !== "InteractionControllerOperationError")
-    return {};
+function projectInteractionControllerDiagnosticAttributes(attributes: Attributes): Attributes {
+  if (attributes.errorClass !== "InteractionControllerOperationError") return {};
   const op = attributes.op;
   return {
     ...(op === "browser.create" || op === "computer.create" ? { op } : {}),
@@ -2557,18 +2305,13 @@ function projectInteractionControllerDiagnosticAttributes(
   };
 }
 
-function projectApiFatalDiagnosticAttributes(
-  attributes: Attributes,
-): Attributes {
+function projectApiFatalDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "ApiFatalOperationError") return {};
   const phase = attributes.phase;
   const reasonKind = attributes.reasonKind;
   return {
-    ...(typeof phase === "string" && PUBLIC_API_FATAL_PHASES.has(phase)
-      ? { phase }
-      : {}),
-    ...(typeof reasonKind === "string" &&
-    PUBLIC_API_FATAL_REASON_KINDS.has(reasonKind)
+    ...(typeof phase === "string" && PUBLIC_API_FATAL_PHASES.has(phase) ? { phase } : {}),
+    ...(typeof reasonKind === "string" && PUBLIC_API_FATAL_REASON_KINDS.has(reasonKind)
       ? { reasonKind }
       : {}),
   };
@@ -2582,9 +2325,7 @@ function projectHttpDiagnosticAttributes(attributes: Attributes): Attributes {
   const diagnosticId = attributes.diagnosticId;
   return {
     ...(typeof method === "string" &&
-    ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(
-      method,
-    )
+    ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(method)
       ? { method }
       : {}),
     // Callers supply routeLabel(), not a URL, query, or concrete tenant path.
@@ -2610,22 +2351,16 @@ function projectHttpDiagnosticAttributes(attributes: Attributes): Attributes {
       ? { reasonKind }
       : {}),
     ...(typeof diagnosticId === "string" &&
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-      diagnosticId,
-    )
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(diagnosticId)
       ? { diagnosticId }
       : {}),
     ...projectErrorCauseAttributes(attributes),
     // Only an unclassified internal error logs its scrubbed cause message.
-    ...(attributes.errorCode === "internal_error"
-      ? projectErrorCauseMessage(attributes)
-      : {}),
+    ...(attributes.errorCode === "internal_error" ? projectErrorCauseMessage(attributes) : {}),
   };
 }
 
-function projectStartupDependencyAttributes(
-  attributes: Attributes,
-): Attributes {
+function projectStartupDependencyAttributes(attributes: Attributes): Attributes {
   if (
     attributes.errorClass !== "StartupDependencyError" ||
     attributes.errorCode !== "startup_dependency_retry"
@@ -2637,27 +2372,18 @@ function projectStartupDependencyAttributes(
   const attempts = attributes.attempts;
   const delayMs = attributes.delayMs;
   return {
-    ...(typeof dependency === "string" &&
-    PUBLIC_STARTUP_DEPENDENCIES.has(dependency)
+    ...(typeof dependency === "string" && PUBLIC_STARTUP_DEPENDENCIES.has(dependency)
       ? { dependency }
       : {}),
-    ...(typeof attempt === "number" && Number.isInteger(attempt) && attempt > 0
-      ? { attempt }
-      : {}),
-    ...(typeof attempts === "number" &&
-    Number.isInteger(attempts) &&
-    attempts > 0
+    ...(typeof attempt === "number" && Number.isInteger(attempt) && attempt > 0 ? { attempt } : {}),
+    ...(typeof attempts === "number" && Number.isInteger(attempts) && attempts > 0
       ? { attempts }
       : {}),
-    ...(typeof delayMs === "number" && Number.isFinite(delayMs) && delayMs >= 0
-      ? { delayMs }
-      : {}),
+    ...(typeof delayMs === "number" && Number.isFinite(delayMs) && delayMs >= 0 ? { delayMs } : {}),
   };
 }
 
-function projectPublicChannelADiagnosticAttributes(
-  attributes: Attributes,
-): Attributes {
+function projectPublicChannelADiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "SandboxChannelAOperationError") return {};
   const backend = attributes.backend;
   const op = attributes.op;
@@ -2666,26 +2392,17 @@ function projectPublicChannelADiagnosticAttributes(
   const durationMs = attributes.durationMs;
   const sandboxLeaseKey = attributes.sandboxLeaseKey;
   return {
-    ...(typeof backend === "string" && SANDBOX_OPERATION_BACKENDS.has(backend)
-      ? { backend }
-      : {}),
-    ...(typeof op === "string" && PUBLIC_CHANNEL_A_OPERATIONS.has(op)
-      ? { op }
-      : {}),
+    ...(typeof backend === "string" && SANDBOX_OPERATION_BACKENDS.has(backend) ? { backend } : {}),
+    ...(typeof op === "string" && PUBLIC_CHANNEL_A_OPERATIONS.has(op) ? { op } : {}),
     ...(outcome === "failed" ? { outcome } : {}),
-    ...(typeof reason === "string" &&
-    PUBLIC_CHANNEL_A_FAILURE_REASONS.has(reason)
+    ...(typeof reason === "string" && PUBLIC_CHANNEL_A_FAILURE_REASONS.has(reason)
       ? { reason }
       : {}),
-    ...(typeof durationMs === "number" &&
-    Number.isFinite(durationMs) &&
-    durationMs >= 0
+    ...(typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs >= 0
       ? { durationMs }
       : {}),
     ...(typeof sandboxLeaseKey === "string" &&
-    PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS.get("sandboxLeaseKey")?.test(
-      sandboxLeaseKey,
-    )
+    PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS.get("sandboxLeaseKey")?.test(sandboxLeaseKey)
       ? { sandboxLeaseKey }
       : {}),
     ...projectErrorCauseAttributes(attributes),
@@ -2746,19 +2463,14 @@ export const SNAPSHOT_ARCHIVE_REASONS = [
 ] as const;
 export type SnapshotArchiveReason = (typeof SNAPSHOT_ARCHIVE_REASONS)[number];
 
-function projectSnapshotDiagnosticAttributes(
-  attributes: Attributes,
-): Attributes {
+function projectSnapshotDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "SnapshotOperationError") return {};
   const projected: Attributes = {};
   const causeName = attributes.causeName;
   if (typeof causeName === "string" && SNAPSHOT_CAUSE_NAMES.has(causeName))
     projected.causeName = causeName;
   const integrityCode = attributes.integrityCode;
-  if (
-    typeof integrityCode === "string" &&
-    SNAPSHOT_INTEGRITY_CODES.has(integrityCode)
-  )
+  if (typeof integrityCode === "string" && SNAPSHOT_INTEGRITY_CODES.has(integrityCode))
     projected.integrityCode = integrityCode;
   const archiveReason = attributes.archiveReason;
   if (
@@ -2799,12 +2511,7 @@ function projectSnapshotDiagnosticAttributes(
   )
     projected.providerGrpcCode = grpc;
   const http = attributes.providerHttpStatus;
-  if (
-    typeof http === "number" &&
-    Number.isInteger(http) &&
-    http >= 100 &&
-    http <= 599
-  )
+  if (typeof http === "number" && Number.isInteger(http) && http >= 100 && http <= 599)
     projected.providerHttpStatus = http;
   if (typeof attributes.providerRetryable === "boolean")
     projected.providerRetryable = attributes.providerRetryable;
@@ -2826,34 +2533,23 @@ const SANDBOX_REAPER_CAUSE_CLASS_PATTERN = /^[A-Z][A-Za-z0-9]{0,63}$/;
  * a one-way fingerprint of the cause's message. Never message text or IDs;
  * the protected diagnostic named by `correlationId` holds the throw site.
  */
-function projectSandboxReaperDiagnosticAttributes(
-  attributes: Attributes,
-): Attributes {
+function projectSandboxReaperDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "SandboxReaperOperationError") return {};
-  const { backend, leaseEpoch, sandboxLeaseKey, causeFingerprint, causeClass } =
-    attributes;
+  const { backend, leaseEpoch, sandboxLeaseKey, causeFingerprint, causeClass } = attributes;
   return {
-    ...(typeof backend === "string" && SANDBOX_OPERATION_BACKENDS.has(backend)
-      ? { backend }
-      : {}),
-    ...(typeof leaseEpoch === "number" &&
-    Number.isSafeInteger(leaseEpoch) &&
-    leaseEpoch >= 0
+    ...(typeof backend === "string" && SANDBOX_OPERATION_BACKENDS.has(backend) ? { backend } : {}),
+    ...(typeof leaseEpoch === "number" && Number.isSafeInteger(leaseEpoch) && leaseEpoch >= 0
       ? { leaseEpoch }
       : {}),
     ...(typeof sandboxLeaseKey === "string" &&
-    PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS.get("sandboxLeaseKey")?.test(
-      sandboxLeaseKey,
-    )
+    PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS.get("sandboxLeaseKey")?.test(sandboxLeaseKey)
       ? { sandboxLeaseKey }
       : {}),
-    ...(typeof causeFingerprint === "string" &&
-    MESSAGE_FINGERPRINT_PATTERN.test(causeFingerprint)
+    ...(typeof causeFingerprint === "string" && MESSAGE_FINGERPRINT_PATTERN.test(causeFingerprint)
       ? { causeFingerprint }
       : {}),
     // The thrown error's class name (a code identifier, never message text).
-    ...(typeof causeClass === "string" &&
-    SANDBOX_REAPER_CAUSE_CLASS_PATTERN.test(causeClass)
+    ...(typeof causeClass === "string" && SANDBOX_REAPER_CAUSE_CLASS_PATTERN.test(causeClass)
       ? { causeClass }
       : {}),
     ...projectErrorCauseAttributes(attributes),
@@ -2866,9 +2562,7 @@ const SQLSTATE_DIAGNOSTIC_ERROR_CLASSES = new Set([
   "SessionArchiveOperationError",
 ]);
 
-function projectSqlStateDiagnosticAttributes(
-  attributes: Attributes,
-): Attributes {
+function projectSqlStateDiagnosticAttributes(attributes: Attributes): Attributes {
   if (
     typeof attributes.errorClass !== "string" ||
     !SQLSTATE_DIAGNOSTIC_ERROR_CLASSES.has(attributes.errorClass)
@@ -2876,21 +2570,16 @@ function projectSqlStateDiagnosticAttributes(
     return {};
   const sqlState = attributes.sqlState;
   // A SQLSTATE is a five-character protocol code, never message or SQL text.
-  return typeof sqlState === "string" && /^[0-9A-Z]{5}$/.test(sqlState)
-    ? { sqlState }
-    : {};
+  return typeof sqlState === "string" && /^[0-9A-Z]{5}$/.test(sqlState) ? { sqlState } : {};
 }
 
 const SESSION_TITLE_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
-function projectIndependentSessionTitleDiagnosticAttributes(
-  attributes: Attributes,
-): Attributes {
+function projectIndependentSessionTitleDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "IndependentSessionTitleError") return {};
   // The failing error's class name and the provider's identifier-shaped error
   // code and type (worker independent-session-title.ts). Never message text.
-  const { sessionTitleErrorName, providerErrorCode, providerErrorType } =
-    attributes;
+  const { sessionTitleErrorName, providerErrorCode, providerErrorType } = attributes;
   return {
     ...(typeof sessionTitleErrorName === "string" &&
     SESSION_TITLE_ERROR_NAME_PATTERN.test(sessionTitleErrorName)
@@ -2917,18 +2606,14 @@ const MANAGED_EMAIL_KINDS = new Set([
   "site_abuse_notice",
 ]);
 const MANAGED_EMAIL_ERROR_CLASS_PATTERN = /^[a-z0-9_-]{1,64}$/;
-const MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN =
-  /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 // The SMTP transport's own Message-ID: a digest of the delivery key at the
 // deployment's sender domain, never a recipient or provider-supplied value.
-const MANAGED_EMAIL_MESSAGE_ID_PATTERN =
-  /^<og\.[0-9a-f]{40}@[a-z0-9.-]{1,253}>$/;
+const MANAGED_EMAIL_MESSAGE_ID_PATTERN = /^<og\.[0-9a-f]{40}@[a-z0-9.-]{1,253}>$/;
 const MANAGED_EMAIL_SENDER_DOMAIN_PATTERN =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
-function projectManagedEmailDeliveryDiagnosticAttributes(
-  attributes: Attributes,
-): Attributes {
+function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "ManagedEmailDeliveryError") return {};
   // The delivery's bounded outcome, the provider's identifier-shaped error name
   // (its HTTP status or SMTP reply code travels as `status`), the deployment's
@@ -2952,9 +2637,7 @@ function projectManagedEmailDeliveryDiagnosticAttributes(
     MANAGED_EMAIL_ERROR_CLASS_PATTERN.test(deliveryErrorClass)
       ? { deliveryErrorClass }
       : {}),
-    ...(typeof emailKind === "string" && MANAGED_EMAIL_KINDS.has(emailKind)
-      ? { emailKind }
-      : {}),
+    ...(typeof emailKind === "string" && MANAGED_EMAIL_KINDS.has(emailKind) ? { emailKind } : {}),
     ...(emailProvider === "resend" ||
     emailProvider === "ses" ||
     emailProvider === "smtp" ||
@@ -2965,45 +2648,33 @@ function projectManagedEmailDeliveryDiagnosticAttributes(
     MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN.test(providerErrorName)
       ? { providerErrorName }
       : {}),
-    ...(typeof senderDomain === "string" &&
-    MANAGED_EMAIL_SENDER_DOMAIN_PATTERN.test(senderDomain)
+    ...(typeof senderDomain === "string" && MANAGED_EMAIL_SENDER_DOMAIN_PATTERN.test(senderDomain)
       ? { senderDomain }
       : {}),
-    ...(typeof emailMessageId === "string" &&
-    MANAGED_EMAIL_MESSAGE_ID_PATTERN.test(emailMessageId)
+    ...(typeof emailMessageId === "string" && MANAGED_EMAIL_MESSAGE_ID_PATTERN.test(emailMessageId)
       ? { emailMessageId }
       : {}),
     ...(typeof builtInSender === "boolean" ? { builtInSender } : {}),
   };
 }
 
-function projectTemporalSdkDiagnosticAttributes(
-  attributes: Attributes,
-): Attributes {
+function projectTemporalSdkDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "TemporalSdkOperationError") return {};
-  const { sdkComponent, activity, workflowType, attempt, durationMs } =
-    attributes;
+  const { sdkComponent, activity, workflowType, attempt, durationMs } = attributes;
   // Code-registered type names and the SDK's component enum only; task
   // tokens, workflow/run identifiers and the cause never cross this boundary.
   return {
-    ...(typeof sdkComponent === "string" &&
-    TEMPORAL_SDK_COMPONENT_PATTERN.test(sdkComponent)
+    ...(typeof sdkComponent === "string" && TEMPORAL_SDK_COMPONENT_PATTERN.test(sdkComponent)
       ? { sdkComponent }
       : {}),
-    ...(typeof activity === "string" &&
-    TEMPORAL_TYPE_NAME_PATTERN.test(activity)
+    ...(typeof activity === "string" && TEMPORAL_TYPE_NAME_PATTERN.test(activity)
       ? { activity }
       : {}),
-    ...(typeof workflowType === "string" &&
-    TEMPORAL_TYPE_NAME_PATTERN.test(workflowType)
+    ...(typeof workflowType === "string" && TEMPORAL_TYPE_NAME_PATTERN.test(workflowType)
       ? { workflowType }
       : {}),
-    ...(typeof attempt === "number" && Number.isInteger(attempt) && attempt > 0
-      ? { attempt }
-      : {}),
-    ...(typeof durationMs === "number" &&
-    Number.isFinite(durationMs) &&
-    durationMs >= 0
+    ...(typeof attempt === "number" && Number.isInteger(attempt) && attempt > 0 ? { attempt } : {}),
+    ...(typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs >= 0
       ? { durationMs }
       : {}),
     ...projectTemporalFailureFacts(attributes),
@@ -3018,30 +2689,18 @@ function projectPublicDiagnosticAttributes(attributes: Attributes): Attributes {
   const correlationId = attributes.correlationId;
   return {
     errorClass:
-      typeof errorClass === "string" &&
-      PUBLIC_TELEMETRY_ERROR_CLASSES.has(errorClass)
+      typeof errorClass === "string" && PUBLIC_TELEMETRY_ERROR_CLASSES.has(errorClass)
         ? errorClass
         : "OperationError",
-    ...(typeof errorCode === "string" &&
-    PUBLIC_TELEMETRY_ERROR_CODES.has(errorCode)
-      ? {
-          errorCode,
-          errorMessage: PUBLIC_TELEMETRY_ERROR_MESSAGES.get(errorCode)!,
-        }
+    ...(typeof errorCode === "string" && PUBLIC_TELEMETRY_ERROR_CODES.has(errorCode)
+      ? { errorCode, errorMessage: PUBLIC_TELEMETRY_ERROR_MESSAGES.get(errorCode)! }
       : {}),
-    ...(typeof status === "number" &&
-    Number.isInteger(status) &&
-    status >= 100 &&
-    status <= 599
+    ...(typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599
       ? { status }
       : {}),
-    ...(typeof origin === "string" && PUBLIC_TELEMETRY_ERROR_ORIGINS.has(origin)
-      ? { origin }
-      : {}),
+    ...(typeof origin === "string" && PUBLIC_TELEMETRY_ERROR_ORIGINS.has(origin) ? { origin } : {}),
     ...(typeof correlationId === "string" &&
-    PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS.get("correlationId")?.test(
-      correlationId,
-    )
+    PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS.get("correlationId")?.test(correlationId)
       ? { correlationId }
       : {}),
   };
@@ -3062,8 +2721,7 @@ function projectSpanErrorForTelemetry(error: unknown): TelemetrySpanError {
   return {
     type: "OperationError",
     ...(statusCode === undefined ? {} : { statusCode }),
-    statusMessage:
-      statusCode === undefined ? "operation failed" : `HTTP ${statusCode}`,
+    statusMessage: statusCode === undefined ? "operation failed" : `HTTP ${statusCode}`,
   };
 }
 
@@ -3090,9 +2748,7 @@ function errorStatusCode(error: unknown): number | undefined {
 function errorToAttributes(error: TelemetrySpanError): Attributes {
   return {
     "error.type": error.type,
-    ...(error.statusCode === undefined
-      ? {}
-      : { "error.status_code": error.statusCode }),
+    ...(error.statusCode === undefined ? {} : { "error.status_code": error.statusCode }),
   };
 }
 
@@ -3109,9 +2765,7 @@ function otlpValue(
   value: string | number | boolean | null,
 ): Record<string, string | number | boolean> {
   if (typeof value === "number") {
-    return Number.isInteger(value)
-      ? { intValue: value }
-      : { doubleValue: value };
+    return Number.isInteger(value) ? { intValue: value } : { doubleValue: value };
   }
   if (typeof value === "boolean") {
     return { boolValue: value };
@@ -3131,9 +2785,7 @@ function millisToNanos(ms: number): string {
 
 function randomHex(bytes: number): string {
   const values = crypto.getRandomValues(new Uint8Array(bytes));
-  return Array.from(values, (value) =>
-    value.toString(16).padStart(2, "0"),
-  ).join("");
+  return Array.from(values, (value) => value.toString(16).padStart(2, "0")).join("");
 }
 
 export function parseHeaders(value: string): Record<string, string> {
@@ -3147,10 +2799,7 @@ export function parseHeaders(value: string): Record<string, string> {
       if (separator === -1) {
         return [pair.trim(), ""];
       }
-      return [
-        pair.slice(0, separator).trim(),
-        pair.slice(separator + 1).trim(),
-      ];
+      return [pair.slice(0, separator).trim(), pair.slice(separator + 1).trim()];
     })
     .filter(([key]) => key.length > 0);
   return Object.fromEntries(entries);

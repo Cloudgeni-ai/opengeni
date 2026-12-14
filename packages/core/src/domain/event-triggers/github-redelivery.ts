@@ -28,14 +28,16 @@ import { inboundWebhookBaseUrl } from "./webhook-url";
  * busy App records tens of thousands of attempts a day, so a first scan can
  * be hundreds of pages; a pass reads for at most SCAN_BUDGET_MS and the next
  * one, a minute later, continues where it stopped. A page that fails loses
- * nothing read before it.
+ * nothing read before it, and the pass still asks for the redeliveries that
+ * are due from what earlier pages said.
  *
  * A delivery is settled once an attempt of it succeeded, or its latest
  * attempt failed in a way that asking again can't fix (the receiver refused
  * it). Otherwise (no response, 408, 429 or a 5xx) it is redelivered once its
  * wait is over: one minute after its latest attempt, doubling with each
  * redelivery asked for. At most MAX_REDELIVERIES_PER_PASS per pass, oldest
- * first, so a long outage is caught up without tripping GitHub's limits.
+ * first; when that many were due the next pass follows a minute later, so a
+ * long outage is caught up steadily without tripping GitHub's limits.
  *
  * Only this deployment's own App, and only while it sends its webhooks here:
  * another receiver's failures are not ours to repeat. Slack offers no
@@ -55,6 +57,10 @@ const PASS_BUDGET_MS = 4 * 60_000;
 const MAX_REDELIVERIES_PER_PASS = 40;
 /** Failed redelivery requests (no answer, 5xx) after which a pass stops asking. */
 const MAX_REDELIVERY_FAILURES_PER_PASS = 3;
+/** Passes in which GitHub refused (400 or 422) to redeliver a delivery before it is given up. */
+const REDELIVERY_REFUSALS_TO_GIVE_UP = 3;
+/** Passes in a row that failed before a saved cursor GitHub refuses is dropped. */
+const SCAN_FAILURES_TO_RESTART = 3;
 /** Delivery states are kept this long after GitHub stops keeping their attempts. */
 const FORGET_MARGIN_MS = 60 * 60_000;
 
@@ -84,7 +90,7 @@ export type GitHubWebhookReconcilerDeps = {
   db: Database;
   settings: Pick<Settings, "publicBaseUrl" | "webhookBaseUrl">;
   github: GitHubWebhookRedeliveryPort;
-  observability?: Pick<Observability, "warn" | "error"> | undefined;
+  observability?: Pick<Observability, "info" | "warn" | "error"> | undefined;
   now?: () => Date;
 };
 
@@ -97,11 +103,16 @@ export type GitHubWebhookReconcileResult =
       unsettled: number;
       /** False when the scan has more pages, which the next pass reads. */
       caughtUp: boolean;
+      /** Attempts this pass read. */
+      examined: number;
     };
 
 /** What a pass was doing when it failed. */
 export type GitHubWebhookReconcileStep =
-  "webhook_config" | "list_deliveries" | "database" | "lease";
+  | "webhook_config"
+  | "list_deliveries"
+  | "database"
+  | "lease";
 
 /**
  * A failed pass: its step, how far it got and the underlying error (`cause`).
@@ -114,7 +125,7 @@ export class GitHubWebhookReconcileError extends Error {
   constructor(
     readonly step: GitHubWebhookReconcileStep,
     cause: unknown,
-    readonly progress: { attemptsRead: number; elapsedMs: number },
+    readonly progress: { attemptsRead: number; redelivered: number; elapsedMs: number },
   ) {
     super(`${step}: ${errorMessage(cause)}`, { cause });
   }
@@ -134,7 +145,8 @@ function errorType(error: unknown): string {
 /**
  * Log attributes for a failed pass: the step, the underlying error's kind
  * (`TimeoutError`, `GitHubAppApiError`, ...) and HTTP status, how many
- * attempts it read and how long it ran. No messages, ids or URLs.
+ * attempts it read, how many redeliveries it still asked for and how long it
+ * ran. No messages, ids or URLs.
  */
 export function githubWebhookReconcileFailureAttributes(
   error: unknown,
@@ -149,30 +161,20 @@ export function githubWebhookReconcileFailureAttributes(
     "error.type": errorType(error.cause),
     ...(status === null ? {} : { "error.status_code": status }),
     examined: error.progress.attemptsRead,
+    redelivered: error.progress.redelivered,
     durationMs: error.progress.elapsedMs,
   };
 }
 
 function sameUrl(left: string, right: string): boolean {
-  const normalize = (value: string) =>
-    value.trim().replace(/\/+$/u, "").toLowerCase();
+  const normalize = (value: string) => value.trim().replace(/\/+$/u, "").toLowerCase();
   return normalize(left) === normalize(right);
 }
 
-/** GitHub no longer accepts a saved cursor (its page is gone or the cursor changed form). */
-function staleCursor(error: unknown): boolean {
+/** GitHub refused a request outright: a 4xx other than a timeout or rate limit. */
+function refusedRequest(error: unknown): boolean {
   const status = httpStatus(error);
   return status === 400 || status === 404 || status === 410 || status === 422;
-}
-
-/** GitHub refused to redeliver this delivery, and asking again won't change that. */
-function redeliveryRefused(status: number | null): boolean {
-  return status === 400 || status === 404 || status === 410 || status === 422;
-}
-
-/** GitHub won't take more requests now (rate limited) or doesn't accept the App's credentials. */
-function redeliveryBlocked(status: number | null): boolean {
-  return status !== null && status >= 400 && status < 500 && status !== 408;
 }
 
 /** One reconciler pass, if one is due and no other replica runs it. */
@@ -182,16 +184,13 @@ export async function reconcileGitHubWebhookDeliveries(
   const { github, db } = deps;
   const appId = github.appId;
   const clock = () => deps.now?.() ?? new Date();
-  const claim = await claimGitHubWebhookReconciliation(
-    db,
-    appId,
-    RECONCILE_LEASE_MS,
-  );
+  const claim = await claimGitHubWebhookReconciliation(db, appId, RECONCILE_LEASE_MS);
   if (!claim) return { ran: false };
   const started = clock().getTime();
   const elapsed = () => clock().getTime() - started;
   let step: GitHubWebhookReconcileStep = "webhook_config";
   let attemptsRead = 0;
+  let redelivered = 0;
   try {
     const baseUrl = inboundWebhookBaseUrl(deps.settings);
     const receiver = baseUrl ? githubWebhookUrl(baseUrl) : null;
@@ -208,7 +207,7 @@ export async function reconcileGitHubWebhookDeliveries(
           restartScanThrough: now,
         },
       });
-      return { ran: true, redelivered: 0, unsettled: 0, caughtUp: true };
+      return { ran: true, redelivered: 0, unsettled: 0, caughtUp: true, examined: 0 };
     }
 
     const keptSince = started - GITHUB_DELIVERY_RETENTION_MS;
@@ -222,66 +221,73 @@ export async function reconcileGitHubWebhookDeliveries(
     let scan = claim.scan;
     let restarted = false;
     let caughtUp = false;
-    for (;;) {
-      step = "list_deliveries";
-      let page: Awaited<
-        ReturnType<GitHubWebhookRedeliveryPort["listAttempts"]>
-      >;
-      try {
-        page = await github.listAttempts(scan?.cursor ?? null);
-      } catch (error) {
-        if (scan === null || restarted || !staleCursor(error)) throw error;
-        // The saved cursor no longer works: scan again from the newest page,
-        // back to the same place. Pages already folded in fold in again unchanged.
-        scan = null;
-        restarted = true;
-        continue;
-      }
-      attemptsRead += page.attempts.length;
-      const topAt =
-        scan?.topAt ??
-        page.attempts.reduce<Date | null>(
-          (newest, attempt) =>
-            !newest || attempt.deliveredAt > newest
-              ? attempt.deliveredAt
-              : newest,
-          null,
-        ) ??
-        clock();
-      const inRange = page.attempts.filter(
-        (attempt) => attempt.deliveredAt.getTime() >= floor,
-      );
-      caughtUp =
-        page.nextCursor === null || inRange.length < page.attempts.length;
-      step = "database";
-      const saved = await saveGitHubWebhookScanPage(
-        db,
-        appId,
-        claim.generation,
-        {
+    let pagesSaved = 0;
+    let topAt: Date | null = scan?.topAt ?? null;
+    let listFailure: unknown = null;
+    try {
+      for (;;) {
+        step = "list_deliveries";
+        let page: Awaited<ReturnType<GitHubWebhookRedeliveryPort["listAttempts"]>>;
+        try {
+          page = await github.listAttempts(scan?.cursor ?? null);
+        } catch (error) {
+          // GitHub refused the saved cursor. Once is no proof it went stale (a
+          // 422 can be throttling), so the pass fails and keeps it; when the
+          // passes before failed on it too, scan again from the newest page,
+          // back to the same place. Pages already folded in fold in again unchanged.
+          const staleCursor =
+            scan !== null &&
+            !restarted &&
+            pagesSaved === 0 &&
+            refusedRequest(error) &&
+            claim.scanFailures >= SCAN_FAILURES_TO_RESTART - 1;
+          if (!staleCursor) throw error;
+          scan = null;
+          topAt = null;
+          restarted = true;
+          continue;
+        }
+        attemptsRead += page.attempts.length;
+        // A new scan covers up to its newest attempt, or to what GitHub surely
+        // lists by now when that is later, so a quiet App's scans move on too.
+        topAt ??= new Date(
+          Math.max(
+            clock().getTime() - LISTING_DELAY_MS,
+            ...page.attempts.map((attempt) => attempt.deliveredAt.getTime()),
+          ),
+        );
+        const inRange = page.attempts.filter((attempt) => attempt.deliveredAt.getTime() >= floor);
+        caughtUp = page.nextCursor === null || inRange.length < page.attempts.length;
+        step = "database";
+        const saved = await saveGitHubWebhookScanPage(db, appId, claim.generation, {
           attempts: inRange,
           position: caughtUp
             ? { kind: "finished", through: topAt }
             : { kind: "continue", cursor: page.nextCursor!, topAt },
-        },
-      );
-      if (!saved) {
-        step = "lease";
-        throw new Error(
-          "Another replica took over the pass after its lease ran out",
-        );
+        });
+        if (!saved) {
+          step = "lease";
+          throw new Error("Another replica took over the pass after its lease ran out");
+        }
+        pagesSaved += 1;
+        if (caughtUp) break;
+        scan = { cursor: page.nextCursor!, topAt };
+        if (elapsed() >= SCAN_BUDGET_MS) break;
       }
-      if (caughtUp) break;
-      scan = { cursor: page.nextCursor!, topAt };
-      if (elapsed() >= SCAN_BUDGET_MS) break;
+    } catch (error) {
+      // GitHub failed to list a page: what earlier pages said is saved, so
+      // the deliveries due are still asked for before the pass fails.
+      if (step !== "list_deliveries") throw error;
+      listFailure = error;
     }
 
-    const redelivered = await redeliverDue(
-      deps,
-      claim.generation,
-      new Date(keptSince),
-      elapsed,
-    );
+    step = "database";
+    const batch = await redeliverDue(deps, claim.generation, new Date(keptSince), elapsed);
+    redelivered = batch.redelivered;
+    if (listFailure !== null) {
+      step = "list_deliveries";
+      throw listFailure;
+    }
 
     step = "database";
     const unsettled = await summarizeUnsettledGitHubWebhookDeliveries(
@@ -291,34 +297,32 @@ export async function reconcileGitHubWebhookDeliveries(
     );
     const now = clock();
     // For the previous release during a rolling update: everything before
-    // this is settled or already in the scanned range.
+    // this is settled or in the range a finished scan read.
     const settledBefore = new Date(
       Math.min(
         now.getTime() - LISTING_DELAY_MS,
         unsettled.oldestFirstAt?.getTime() ?? Number.POSITIVE_INFINITY,
-        caughtUp
-          ? Number.POSITIVE_INFINITY
-          : (scannedThrough?.getTime() ?? keptSince),
+        caughtUp && topAt ? topAt.getTime() : (scannedThrough?.getTime() ?? keptSince),
       ),
     );
     await finishGitHubWebhookReconciliation(db, appId, claim.generation, {
-      // More pages to read: the next tick continues.
-      nextRunAt: caughtUp
-        ? new Date(now.getTime() + GITHUB_RECONCILE_INTERVAL_MS)
-        : now,
+      // More pages to read or more redeliveries due: the next tick continues.
+      nextRunAt:
+        caughtUp && !batch.more ? new Date(now.getTime() + GITHUB_RECONCILE_INTERVAL_MS) : now,
       outcome: {
         kind: "success",
         settledBefore,
         forgetBefore: new Date(keptSince - FORGET_MARGIN_MS),
       },
     });
-    return { ran: true, redelivered, unsettled: unsettled.count, caughtUp };
+    return { ran: true, redelivered, unsettled: unsettled.count, caughtUp, examined: attemptsRead };
   } catch (error) {
     const failure =
       error instanceof GitHubWebhookReconcileError
         ? error
         : new GitHubWebhookReconcileError(step, error, {
             attemptsRead,
+            redelivered,
             elapsedMs: elapsed(),
           });
     try {
@@ -333,43 +337,49 @@ export async function reconcileGitHubWebhookDeliveries(
   }
 }
 
-/** Ask GitHub again for the deliveries whose wait is over; how many it took. */
+/**
+ * Ask GitHub again for the deliveries whose wait is over: how many it took,
+ * and whether a full batch went through, so more may be due.
+ */
 async function redeliverDue(
   deps: GitHubWebhookReconcilerDeps,
   generation: number,
   keptSince: Date,
   elapsed: () => number,
-): Promise<number> {
+): Promise<{ redelivered: number; more: boolean }> {
   const { db, github } = deps;
   const clock = () => deps.now?.() ?? new Date();
   const due = await listDueGitHubWebhookRedeliveries(db, github.appId, {
     now: clock(),
     keptSince,
     limit: MAX_REDELIVERIES_PER_PASS,
+    listingDelayMs: LISTING_DELAY_MS,
   });
   let redelivered = 0;
   let failures = 0;
+  let stopped = false;
   for (const delivery of due) {
-    if (elapsed() >= PASS_BUDGET_MS) break;
-    let status: number | null = null;
+    if (elapsed() >= PASS_BUDGET_MS) {
+      stopped = true;
+      break;
+    }
     try {
       await github.redeliver(delivery.attemptId);
     } catch (error) {
-      status = httpStatus(error);
+      const status = httpStatus(error);
       const attributes = {
         op: "github_webhook_redelivery",
         "error.type": errorType(error),
         ...(status === null ? {} : { "error.status_code": status }),
       };
-      if (redeliveryRefused(status)) {
+      if (status === 404 || status === 410) {
         deps.observability?.warn(
-          "GitHub refused to redeliver a webhook delivery; giving it up",
+          "GitHub no longer has a webhook delivery to redeliver; giving it up",
           attributes,
         );
         await recordGitHubWebhookRedelivery(db, github.appId, generation, {
           guid: delivery.guid,
-          outcome: "given_up",
-          at: clock(),
+          outcome: "gone",
         });
         continue;
       }
@@ -377,10 +387,27 @@ async function redeliverDue(
         "GitHub webhook redelivery request failed; it will retry",
         attributes,
       );
+      if (status === 400 || status === 422) {
+        // Refused, which can also mean too many requests: stop for this pass,
+        // and give the delivery up only when GitHub keeps refusing it.
+        await recordGitHubWebhookRedelivery(db, github.appId, generation, {
+          guid: delivery.guid,
+          outcome: "refused",
+          giveUpAfter: REDELIVERY_REFUSALS_TO_GIVE_UP,
+        });
+        stopped = true;
+        break;
+      }
       // Rate limited or not authorized: more requests now won't do better.
-      if (redeliveryBlocked(status)) break;
+      if (status !== null && status >= 400 && status < 500 && status !== 408) {
+        stopped = true;
+        break;
+      }
       failures += 1;
-      if (failures >= MAX_REDELIVERY_FAILURES_PER_PASS) break;
+      if (failures >= MAX_REDELIVERY_FAILURES_PER_PASS) {
+        stopped = true;
+        break;
+      }
       continue;
     }
     redelivered += 1;
@@ -390,5 +417,5 @@ async function redeliverDue(
       at: clock(),
     });
   }
-  return redelivered;
+  return { redelivered, more: !stopped && due.length >= MAX_REDELIVERIES_PER_PASS };
 }

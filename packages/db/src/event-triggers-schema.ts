@@ -58,18 +58,11 @@ export const eventSources = pgTable(
     connectionId: uuid("connection_id"),
     lastDeliveryAt: timestamp("last_delivery_at", { withTimezone: true }),
     createdBySubjectId: text("created_by_subject_id").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
-    workspaceId: uniqueIndex("event_sources_workspace_id_uq").on(
-      table.workspaceId,
-      table.id,
-    ),
+    workspaceId: uniqueIndex("event_sources_workspace_id_uq").on(table.workspaceId, table.id),
   }),
 );
 
@@ -90,9 +83,7 @@ export const eventIngressRoutes = pgTable(
       .references(() => eventSources.id, { onDelete: "cascade" }),
     kind: text("kind").notNull(),
     externalKey: text("external_key"),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     source: index("event_ingress_routes_source_idx").on(table.sourceId),
@@ -111,19 +102,14 @@ export const eventDeliveries = pgTable(
     sourceId: uuid("source_id")
       .notNull()
       .references(() => eventSources.id, { onDelete: "cascade" }),
-    receivedAt: timestamp("received_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
     status: text("status").notNull(),
     reason: text("reason"),
     dedupeKey: text("dedupe_key").notNull(),
     body: bytea("body"),
     bodyBytes: integer("body_bytes").notNull(),
     bodySha256: text("body_sha256").notNull(),
-    headers: jsonb("headers")
-      .$type<Record<string, string>>()
-      .notNull()
-      .default({}),
+    headers: jsonb("headers").$type<Record<string, string>>().notNull().default({}),
     eventCount: integer("event_count").notNull().default(0),
     duplicateCount: integer("duplicate_count").notNull().default(0),
     lastDuplicateAt: timestamp("last_duplicate_at", { withTimezone: true }),
@@ -160,9 +146,7 @@ export const inboundEvents = pgTable(
     streamKey: text("stream_key").notNull().default(""),
     type: text("type").notNull(),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
-    receivedAt: timestamp("received_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
     subject: text("subject"),
     summary: text("summary").notNull(),
     url: text("url"),
@@ -209,51 +193,33 @@ export const eventTriggers = pgTable(
     // Migration 0960: the reason as a code clients word, and what the app said.
     statusReasonCode: text("status_reason_code"),
     statusReasonDetail: text("status_reason_detail"),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
-    position: unique("event_triggers_position_uq").on(
-      table.taskId,
-      table.position,
-    ),
+    position: unique("event_triggers_position_uq").on(table.taskId, table.position),
   }),
 );
 
-export const scheduledTaskEventSettings = pgTable(
-  "scheduled_task_event_settings",
-  {
-    taskId: uuid("task_id").primaryKey(),
-    accountId: uuid("account_id").notNull(),
-    workspaceId: uuid("workspace_id").notNull(),
-    maxRunsPerHour: integer("max_runs_per_hour").notNull().default(30),
-    once: boolean("once").notNull().default(false),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-    armedAt: timestamp("armed_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    dispatchDueAt: timestamp("dispatch_due_at", { withTimezone: true }),
-    // Migration 1916: when a claim's runs must have started by, else it is claimed again.
-    dispatchStartDeadlineAt: timestamp("dispatch_start_deadline_at", {
-      withTimezone: true,
-    }),
-    throttledSince: timestamp("throttled_since", { withTimezone: true }),
-    throttleNotified: boolean("throttle_notified").notNull().default(false),
-    // Migration 1873: one run per subject, and a quiet period before each run.
-    runPerSubject: boolean("run_per_subject").notNull().default(false),
-    quietSeconds: integer("quiet_seconds"),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-  },
-);
+export const scheduledTaskEventSettings = pgTable("scheduled_task_event_settings", {
+  taskId: uuid("task_id").primaryKey(),
+  accountId: uuid("account_id").notNull(),
+  workspaceId: uuid("workspace_id").notNull(),
+  maxRunsPerHour: integer("max_runs_per_hour").notNull().default(30),
+  once: boolean("once").notNull().default(false),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  armedAt: timestamp("armed_at", { withTimezone: true }).notNull().defaultNow(),
+  dispatchDueAt: timestamp("dispatch_due_at", { withTimezone: true }),
+  // Migration 1916: when a claim's runs must have started by, else it is claimed again.
+  dispatchStartDeadlineAt: timestamp("dispatch_start_deadline_at", { withTimezone: true }),
+  throttledSince: timestamp("throttled_since", { withTimezone: true }),
+  throttleNotified: boolean("throttle_notified").notNull().default(false),
+  // Migration 1873: one run per subject, and a quiet period before each run.
+  runPerSubject: boolean("run_per_subject").notNull().default(false),
+  quietSeconds: integer("quiet_seconds"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 // Migration 1105: what happens in Opengeni itself (chats finishing, failing,
 // waiting; usage thresholds), written by database triggers and kept 24 hours
@@ -273,9 +239,7 @@ export const workspaceActivityEvents = pgTable(
     automationRunId: uuid("automation_run_id"),
     chainDepth: smallint("chain_depth").notNull().default(0),
     data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     // Migration 1912: the writing transaction, the feed's commit-safe position.
     writerXactId: bigint("writer_xact_id", { mode: "bigint" }).default(
       sql`(pg_current_xact_id()::text)::bigint`,
@@ -297,27 +261,22 @@ export const workspaceActivityEvents = pgTable(
   }),
 );
 
-export const scheduledTaskEventOccurrences = pgTable(
-  "scheduled_task_event_occurrences",
-  {
-    id: uuid("id").primaryKey().defaultRandom(),
-    accountId: uuid("account_id").notNull(),
-    workspaceId: uuid("workspace_id").notNull(),
-    taskId: uuid("task_id").notNull(),
-    triggerIds: uuid("trigger_ids").array().notNull(),
-    eventCount: integer("event_count").notNull(),
-    eventIds: uuid("event_ids").array().notNull(),
-    events: jsonb("events").$type<unknown[]>().notNull(),
-    gapBefore: boolean("gap_before").notNull().default(false),
-    status: text("status").notNull().default("pending"),
-    startAttempts: integer("start_attempts").notNull().default(0),
-    lastError: text("last_error"),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    startedAt: timestamp("started_at", { withTimezone: true }),
-  },
-);
+export const scheduledTaskEventOccurrences = pgTable("scheduled_task_event_occurrences", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  accountId: uuid("account_id").notNull(),
+  workspaceId: uuid("workspace_id").notNull(),
+  taskId: uuid("task_id").notNull(),
+  triggerIds: uuid("trigger_ids").array().notNull(),
+  eventCount: integer("event_count").notNull(),
+  eventIds: uuid("event_ids").array().notNull(),
+  events: jsonb("events").$type<unknown[]>().notNull(),
+  gapBefore: boolean("gap_before").notNull().default(false),
+  status: text("status").notNull().default("pending"),
+  startAttempts: integer("start_attempts").notNull().default(0),
+  lastError: text("last_error"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+});
 
 export const scheduledTaskEventInbox = pgTable(
   "scheduled_task_event_inbox",
@@ -331,22 +290,14 @@ export const scheduledTaskEventInbox = pgTable(
       .references(() => inboundEvents.id, { onDelete: "cascade" }),
     triggerIds: uuid("trigger_ids").array().notNull(),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     status: text("status").notNull().default("pending"),
-    occurrenceId: uuid("occurrence_id").references(
-      () => scheduledTaskEventOccurrences.id,
-      {
-        onDelete: "set null",
-      },
-    ),
+    occurrenceId: uuid("occurrence_id").references(() => scheduledTaskEventOccurrences.id, {
+      onDelete: "set null",
+    }),
   },
   (table) => ({
-    event: unique("scheduled_task_event_inbox_event_uq").on(
-      table.taskId,
-      table.eventId,
-    ),
+    event: unique("scheduled_task_event_inbox_event_uq").on(table.taskId, table.eventId),
   }),
 );
 
@@ -363,10 +314,7 @@ export const mcpEventSubscriptions = pgTable(
       .references(() => eventSources.id, { onDelete: "cascade" }),
     streamKey: text("stream_key").notNull(),
     eventName: text("event_name").notNull(),
-    arguments: jsonb("arguments")
-      .$type<Record<string, unknown>>()
-      .notNull()
-      .default({}),
+    arguments: jsonb("arguments").$type<Record<string, unknown>>().notNull().default({}),
     mode: text("mode"),
     // Migration 1296: why the subscription polls, and since when.
     pollReason: text("poll_reason"),
@@ -377,33 +325,20 @@ export const mcpEventSubscriptions = pgTable(
     secretEncrypted: text("secret_encrypted"),
     serverSubscriptionId: text("server_subscription_id"),
     refreshBefore: timestamp("refresh_before", { withTimezone: true }),
-    nextActionAt: timestamp("next_action_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    nextActionAt: timestamp("next_action_at", { withTimezone: true }).notNull().defaultNow(),
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
     // Migration 1910: counted up by every claim; a step writes only under the latest.
-    claimGeneration: bigint("claim_generation", { mode: "number" })
-      .notNull()
-      .default(0),
+    claimGeneration: bigint("claim_generation", { mode: "number" }).notNull().default(0),
     failures: integer("failures").notNull().default(0),
     failingSince: timestamp("failing_since", { withTimezone: true }),
     lastError: text("last_error"),
     lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
-    stream: unique("mcp_event_subscriptions_stream_uq").on(
-      table.sourceId,
-      table.streamKey,
-    ),
-    route: uniqueIndex("mcp_event_subscriptions_route_id_key").on(
-      table.routeId,
-    ),
+    stream: unique("mcp_event_subscriptions_stream_uq").on(table.sourceId, table.streamKey),
+    route: uniqueIndex("mcp_event_subscriptions_route_id_key").on(table.routeId),
   }),
 );
 
@@ -415,52 +350,36 @@ export const eventSourceFeeds = pgTable("event_source_feeds", {
   workspaceId: uuid("workspace_id").notNull(),
   cursor: text("cursor"),
   gapPending: boolean("gap_pending").notNull().default(false),
-  nextActionAt: timestamp("next_action_at", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
+  nextActionAt: timestamp("next_action_at", { withTimezone: true }).notNull().defaultNow(),
   leaseUntil: timestamp("lease_until", { withTimezone: true }),
   // Migration 1909: counted up by every claim; a read writes only under the latest.
-  claimGeneration: bigint("claim_generation", { mode: "number" })
-    .notNull()
-    .default(0),
+  claimGeneration: bigint("claim_generation", { mode: "number" }).notNull().default(0),
   failures: integer("failures").notNull().default(0),
   failingSince: timestamp("failing_since", { withTimezone: true }),
   lastError: text("last_error"),
   lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true })
-    .notNull()
-    .defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 // Migration 1915: how far the GitHub webhook reconciler has settled the
 // App's failed deliveries, one row per App, deployment-wide.
-export const githubWebhookReconciliations = pgTable(
-  "github_webhook_reconciliations",
-  {
-    appId: text("app_id").primaryKey(),
-    nextRunAt: timestamp("next_run_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-    leaseUntil: timestamp("lease_until", { withTimezone: true }),
-    claimGeneration: bigint("claim_generation", { mode: "number" })
-      .notNull()
-      .default(0),
-    settledBefore: timestamp("settled_before", { withTimezone: true }),
-    lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
-    lastError: text("last_error"),
-    scannedThroughAt: timestamp("scanned_through_at", { withTimezone: true }),
-    scanCursor: text("scan_cursor"),
-    scanTopAt: timestamp("scan_top_at", { withTimezone: true }),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
-  },
-);
+export const githubWebhookReconciliations = pgTable("github_webhook_reconciliations", {
+  appId: text("app_id").primaryKey(),
+  nextRunAt: timestamp("next_run_at", { withTimezone: true }).notNull().defaultNow(),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  claimGeneration: bigint("claim_generation", { mode: "number" }).notNull().default(0),
+  settledBefore: timestamp("settled_before", { withTimezone: true }),
+  lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+  lastError: text("last_error"),
+  scannedThroughAt: timestamp("scanned_through_at", { withTimezone: true }),
+  scanCursor: text("scan_cursor"),
+  scanTopAt: timestamp("scan_top_at", { withTimezone: true }),
+  scanFailures: integer("scan_failures").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
-// Migration 2008: per delivery that failed or was redelivered, what the
+// Migration 2009: per delivery that failed or was redelivered, what the
 // GitHub webhook reconciler has read of its attempts, deployment-wide.
 export const githubWebhookDeliveryStates = pgTable(
   "github_webhook_delivery_states",
@@ -473,19 +392,15 @@ export const githubWebhookDeliveryStates = pgTable(
     latestStatus: integer("latest_status").notNull(),
     settled: boolean("settled").notNull().default(false),
     redeliveries: integer("redeliveries").notNull().default(0),
+    refusals: integer("refusals").notNull().default(0),
     lastRequestedAt: timestamp("last_requested_at", { withTimezone: true }),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .notNull()
-      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
     pk: primaryKey({
       name: "github_webhook_delivery_states_pkey",
       columns: [table.appId, table.guid],
     }),
-    latest: index("github_webhook_delivery_states_latest_idx").on(
-      table.appId,
-      table.latestAt,
-    ),
+    latest: index("github_webhook_delivery_states_latest_idx").on(table.appId, table.latestAt),
   }),
 );

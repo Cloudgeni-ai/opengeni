@@ -368,16 +368,24 @@ has.
     attempts, newest first, back to a little before the newest attempt its
     last finished scan covered, and asks again for each delivery none of
     whose attempts succeeded and whose latest one got no answer, a 408, a
-    429 or a 5xx; a refusal (another 4xx) is not repeated. A busy App
+    429 or a 5xx; a receiver's refusal (another 4xx) is not repeated. A busy App
     records tens of thousands of attempts a day, so the first scan can be
     hundreds of pages: each page is saved as it is read (the scan position,
     and per failed or redelivered delivery what its attempts say, in
-    `github_webhook_delivery_states`, migration 2008), a pass reads for at
+    `github_webhook_delivery_states`, migration 2009), a pass reads for at
     most two minutes, and the next pass continues a minute later. A page
-    that fails loses nothing read before it. Its wait is one minute after
-    the latest attempt, doubling with each redelivery asked for, at most 40
-    per pass, so a delivery lost while Opengeni was down arrives soon after
-    it is back, and stored deliveries skip a redelivery by its id. A failed
+    that fails loses nothing read before it, and the pass still asks for
+    the redeliveries due. A saved position GitHub refuses is kept until
+    three passes in a row failed on it, since a 422 can mean throttling.
+    A delivery's wait is one minute after the latest attempt, doubling with
+    each redelivery asked for, and it is asked for again only once a
+    finished scan has read past the last request. At most 40 per pass;
+    when 40 were due the next pass follows a minute later, so a delivery
+    lost while Opengeni was down arrives soon after it is back, and stored
+    deliveries skip a redelivery by its id. GitHub refusing a redelivery
+    (400 or 422) stops the pass's redeliveries; the delivery is given up
+    after three such refusals, or at once when GitHub no longer has it
+    (404 or 410). A failed
     pass logs its step (`dependency`), the error kind and HTTP status, and
     keeps the step and message in the row's `last_error`. Only the
     deployment's own App, and only

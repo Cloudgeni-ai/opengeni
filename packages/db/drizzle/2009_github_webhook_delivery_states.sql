@@ -12,12 +12,14 @@
 --    attempt a finished scan covered (scanned_through_at), and the GitHub
 --    cursor and starting point of the scan in progress (scan_cursor,
 --    scan_top_at). A pass resumes there, and the next scan reads back only to
---    the last finished one.
+--    the last finished one. scan_failures counts passes in a row that failed,
+--    so a cursor GitHub keeps refusing is given up only after several.
 -- 2. github_webhook_delivery_states keeps, per delivery that failed or was
 --    redelivered, what the attempts read so far say: the latest attempt and
---    its status, whether one succeeded, and the redeliveries asked for. A
---    delivery whose only attempt succeeded gets no row. Rows go once GitHub no
---    longer keeps the attempts.
+--    its status, whether one succeeded, the redeliveries asked for and how
+--    many passes GitHub refused to redeliver it. A delivery whose only
+--    attempt succeeded gets no row. Rows go once GitHub no longer keeps the
+--    attempts.
 --
 -- Deployment-wide like github_webhook_reconciliations: only the App's id,
 -- delivery ids, attempt ids, HTTP statuses and timestamps, no workspace data
@@ -25,8 +27,8 @@
 -- still forced so the previous release's readiness check accepts the table
 -- it does not know.
 --
--- Rolling: nullable columns and a new table that the previous release never
--- reads. Its claim and finish name their columns, and it keeps writing
+-- Rolling: new columns (nullable, or with a constant default) and a new
+-- table that the previous release never reads. Its claim and finish name their columns, and it keeps writing
 -- settled_before, which this release still writes for it.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
@@ -34,7 +36,8 @@ SET LOCAL statement_timeout = '1min';
 ALTER TABLE github_webhook_reconciliations
   ADD COLUMN IF NOT EXISTS scanned_through_at timestamptz,
   ADD COLUMN IF NOT EXISTS scan_cursor text,
-  ADD COLUMN IF NOT EXISTS scan_top_at timestamptz;
+  ADD COLUMN IF NOT EXISTS scan_top_at timestamptz,
+  ADD COLUMN IF NOT EXISTS scan_failures integer NOT NULL DEFAULT 0;
 
 ALTER TABLE github_webhook_reconciliations
   ADD CONSTRAINT github_webhook_reconciliations_scan_cursor_chk CHECK (
@@ -50,12 +53,13 @@ CREATE TABLE github_webhook_delivery_states (
   latest_status integer NOT NULL,
   settled boolean NOT NULL DEFAULT false,
   redeliveries integer NOT NULL DEFAULT 0,
+  refusals integer NOT NULL DEFAULT 0,
   last_requested_at timestamptz,
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT github_webhook_delivery_states_pkey PRIMARY KEY (app_id, guid),
   CONSTRAINT github_webhook_delivery_states_app_id_chk CHECK (char_length(app_id) BETWEEN 1 AND 64),
   CONSTRAINT github_webhook_delivery_states_guid_chk CHECK (char_length(guid) BETWEEN 1 AND 128),
-  CONSTRAINT github_webhook_delivery_states_redeliveries_chk CHECK (redeliveries >= 0)
+  CONSTRAINT github_webhook_delivery_states_counts_chk CHECK (redeliveries >= 0 AND refusals >= 0)
 );
 CREATE INDEX github_webhook_delivery_states_latest_idx
   ON github_webhook_delivery_states (app_id, latest_at);

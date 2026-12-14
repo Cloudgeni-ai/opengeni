@@ -67,23 +67,16 @@ export function githubAppWebhookPort(
   const host = deps.githubAppApi;
   if (host) {
     const { getWebhookSetup, setWebhookUrl } = host;
-    return getWebhookSetup && setWebhookUrl
-      ? { getWebhookSetup, setWebhookUrl }
-      : null;
+    return getWebhookSetup && setWebhookUrl ? { getWebhookSetup, setWebhookUrl } : null;
   }
   const { settings } = deps;
   const secret = settings.githubWebhookSecret?.trim();
-  if (
-    !settings.githubAppId?.trim() ||
-    !settings.githubAppPrivateKey?.trim() ||
-    !secret
-  ) {
+  if (!settings.githubAppId?.trim() || !settings.githubAppPrivateKey?.trim() || !secret) {
     return null;
   }
   return {
     getWebhookSetup: async () => await getGitHubAppWebhookSetup(settings),
-    setWebhookUrl: async ({ url }) =>
-      await setGitHubAppWebhookUrl(settings, { url, secret }),
+    setWebhookUrl: async ({ url }) => await setGitHubAppWebhookUrl(settings, { url, secret }),
   };
 }
 
@@ -98,39 +91,30 @@ export function githubWebhookRedeliveryPort(
   if (deps.githubAppApi) return null;
   const { settings } = deps;
   const appId = settings.githubAppId?.trim();
-  if (
-    !appId ||
-    !settings.githubAppPrivateKey?.trim() ||
-    !settings.githubWebhookSecret?.trim()
-  ) {
+  if (!appId || !settings.githubAppPrivateKey?.trim() || !settings.githubWebhookSecret?.trim()) {
     return null;
   }
   return {
     appId,
-    getWebhookUrl: async () =>
-      (await getGitHubAppWebhookSetup(settings)).webhookUrl,
+    getWebhookUrl: async () => (await getGitHubAppWebhookSetup(settings)).webhookUrl,
     listAttempts: async (cursor) => {
       const page = await listGitHubAppWebhookDeliveries(settings, { cursor });
       return {
-        attempts: page.attempts.map(
-          ({ id, guid, deliveredAt, statusCode, redelivery }) => ({
-            id,
-            guid,
-            deliveredAt,
-            statusCode,
-            redelivery,
-          }),
-        ),
+        attempts: page.attempts.map(({ id, guid, deliveredAt, statusCode, redelivery }) => ({
+          id,
+          guid,
+          deliveredAt,
+          statusCode,
+          redelivery,
+        })),
         nextCursor: page.nextCursor,
       };
     },
-    redeliver: async (attemptId) =>
-      await redeliverGitHubAppWebhookDelivery(settings, attemptId),
+    redeliver: async (attemptId) => await redeliverGitHubAppWebhookDelivery(settings, attemptId),
   };
 }
 
-export type GitHubRepositoryBranchAuthorityErrorCode =
-  "changed" | "not_authorized";
+export type GitHubRepositoryBranchAuthorityErrorCode = "changed" | "not_authorized";
 
 export class GitHubRepositoryBranchAuthorityError extends Error {
   constructor(readonly code: GitHubRepositoryBranchAuthorityErrorCode) {
@@ -153,17 +137,16 @@ export type WorkspaceGitHubRepositoryBranchServices = {
   ) => Promise<GitHubAppRepositoryBranchPage | null>;
 };
 
-const workspaceGitHubRepositoryBranchServices: WorkspaceGitHubRepositoryBranchServices =
-  {
-    listInstallationAccess: listGitHubInstallationAccessForWorkspace,
-    areRepositoriesAllowed: areGitHubRepositoriesAllowedForWorkspace,
-    listProviderBranches: async (deps, input) =>
-      deps.githubAppApi?.listRepositoryBranches
-        ? await deps.githubAppApi.listRepositoryBranches(input)
-        : deps.githubAppApi
-          ? null
-          : await listGitHubAppRepositoryBranches(deps.settings, input),
-  };
+const workspaceGitHubRepositoryBranchServices: WorkspaceGitHubRepositoryBranchServices = {
+  listInstallationAccess: listGitHubInstallationAccessForWorkspace,
+  areRepositoriesAllowed: areGitHubRepositoriesAllowedForWorkspace,
+  listProviderBranches: async (deps, input) =>
+    deps.githubAppApi?.listRepositoryBranches
+      ? await deps.githubAppApi.listRepositoryBranches(input)
+      : deps.githubAppApi
+        ? null
+        : await listGitHubAppRepositoryBranches(deps.settings, input),
+};
 
 /**
  * Whether the workspace's GitHub App binding is active, as the GitHub
@@ -178,8 +161,10 @@ export function githubAppBoundReader(
 ): (workspaceId: string) => Promise<boolean | null> {
   return async (workspaceId) => {
     if (githubAppMissingSettings(deps.settings).length > 0) return false;
-    const { installations, liveById, lifecycleVerified } =
-      await readWorkspaceGitHubInstallations(deps, workspaceId);
+    const { installations, liveById, lifecycleVerified } = await readWorkspaceGitHubInstallations(
+      deps,
+      workspaceId,
+    );
     if (installations.length === 0) return false;
     if (!lifecycleVerified) return null;
     return installations.some(
@@ -198,27 +183,21 @@ export async function listWorkspaceGitHubInstallationBindings(
   deps: ApiRouteDeps,
   workspaceId: string,
 ): Promise<GitHubInstallationBinding[]> {
-  const { installations, liveById, lifecycleVerified } =
-    await readWorkspaceGitHubInstallations(deps, workspaceId);
+  const { installations, liveById, lifecycleVerified } = await readWorkspaceGitHubInstallations(
+    deps,
+    workspaceId,
+  );
   for (const installation of installations) {
     // GitHub left this binding with no repositories. If the installation
     // shares some again and its webhook was missed, read them now so the
     // workspace recovers by itself.
     if (
       installation.repositoryIds.length === 0 &&
-      githubInstallationLiveLifecycle(
-        installation,
-        liveById,
-        lifecycleVerified,
-      ) === "active"
+      githubInstallationLiveLifecycle(installation, liveById, lifecycleVerified) === "active"
     ) {
-      void requestGitHubInstallationRepositorySync(
-        deps,
-        installation.installationId,
-        {
-          minIntervalMs: GITHUB_BACKGROUND_SYNC_INTERVAL_MS,
-        },
-      );
+      void requestGitHubInstallationRepositorySync(deps, installation.installationId, {
+        minIntervalMs: GITHUB_BACKGROUND_SYNC_INTERVAL_MS,
+      });
     }
   }
   return installations.map((installation) => ({
@@ -255,10 +234,7 @@ async function readWorkspaceGitHubInstallations(
   liveById: Map<number, LiveGitHubInstallation | null>;
   lifecycleVerified: boolean;
 }> {
-  const installations = await listGitHubInstallationAccessForWorkspace(
-    deps.db,
-    workspaceId,
-  );
+  const installations = await listGitHubInstallationAccessForWorkspace(deps.db, workspaceId);
   if (installations.length === 0) {
     return { installations, liveById: new Map(), lifecycleVerified: false };
   }
@@ -289,10 +265,7 @@ async function readWorkspaceGitHubInstallations(
             async (installation) =>
               [
                 installation.installationId,
-                await getGitHubAppInstallationSummary(
-                  deps.settings,
-                  installation.installationId,
-                ),
+                await getGitHubAppInstallationSummary(deps.settings, installation.installationId),
               ] as const,
           ),
         ),
@@ -327,9 +300,9 @@ export async function readGitHubInstallationForRepair(
   live: LiveGitHubInstallation | null | undefined;
   unreachable: boolean;
 } | null> {
-  const stored = (
-    await listGitHubInstallationAccessForWorkspace(deps.db, workspaceId)
-  ).find((installation) => installation.installationId === installationId);
+  const stored = (await listGitHubInstallationAccessForWorkspace(deps.db, workspaceId)).find(
+    (installation) => installation.installationId === installationId,
+  );
   if (!stored) {
     return null;
   }
@@ -383,19 +356,11 @@ function isGitHubOutage(error: unknown): boolean {
   if (!candidate || typeof candidate !== "object") return false;
   if (typeof candidate.status === "number") {
     if (candidate.status === 403) {
-      return (
-        typeof candidate.message === "string" &&
-        /rate limit/i.test(candidate.message)
-      );
+      return typeof candidate.message === "string" && /rate limit/i.test(candidate.message);
     }
-    return (
-      candidate.status === 408 ||
-      candidate.status === 429 ||
-      candidate.status >= 500
-    );
+    return candidate.status === 408 || candidate.status === 429 || candidate.status >= 500;
   }
-  if (candidate.name === "AbortError" || candidate.name === "TimeoutError")
-    return true;
+  if (candidate.name === "AbortError" || candidate.name === "TimeoutError") return true;
   if (error instanceof TypeError) return true;
   return [candidate.code, candidate.cause?.code].some(
     (code) => typeof code === "string" && networkErrorCodes.has(code),
@@ -409,9 +374,7 @@ export function githubBindingStatus(
   if (!configured) {
     return "disabled";
   }
-  return installations.some(
-    (installation) => installation.lifecycle === "active",
-  )
+  return installations.some((installation) => installation.lifecycle === "active")
     ? "bound"
     : "unbound";
 }
@@ -423,9 +386,7 @@ export type LiveGitHubInstallation = {
 };
 
 export function githubInstallationBindingLifecycle(
-  stored: Awaited<
-    ReturnType<typeof listGitHubInstallationAccessForWorkspace>
-  >[number],
+  stored: Awaited<ReturnType<typeof listGitHubInstallationAccessForWorkspace>>[number],
   liveById: Map<number, LiveGitHubInstallation | null>,
   installationId: number,
   lifecycleVerified: boolean,
@@ -448,20 +409,14 @@ export function githubInstallationBindingLifecycle(
  * repositories are also missing (an uninstall clears both).
  */
 export function githubInstallationBindingIssue(
-  stored: Awaited<
-    ReturnType<typeof listGitHubInstallationAccessForWorkspace>
-  >[number],
+  stored: Awaited<ReturnType<typeof listGitHubInstallationAccessForWorkspace>>[number],
   liveById: Map<number, LiveGitHubInstallation | null>,
   installationId: number,
   lifecycleVerified: boolean,
 ): GitHubInstallationIssue | null {
   if (
-    githubInstallationBindingLifecycle(
-      stored,
-      liveById,
-      installationId,
-      lifecycleVerified,
-    ) === "active"
+    githubInstallationBindingLifecycle(stored, liveById, installationId, lifecycleVerified) ===
+    "active"
   ) {
     return null;
   }
@@ -479,8 +434,7 @@ export function githubInstallationBindingIssue(
     // unconfirmed, not moved.
     if (
       live.installationId !== installationId ||
-      (stored.githubAccountId !== null &&
-        stored.githubAccountId !== live.accountId)
+      (stored.githubAccountId !== null && stored.githubAccountId !== live.accountId)
     ) {
       return "account_changed";
     }
@@ -493,9 +447,7 @@ export function githubInstallationBindingIssue(
   }
   // Owner proof and GitHub agree; the only gap left is the auditable
   // repository allowlist (hasAuditableGitHubInstallationAuthority).
-  return stored.repositoryIds.length === 0
-    ? "no_repositories"
-    : "owner_unconfirmed";
+  return stored.repositoryIds.length === 0 ? "no_repositories" : "owner_unconfirmed";
 }
 
 /**
@@ -525,10 +477,7 @@ function githubInstallationLiveLifecycle(
   if (live.suspended) {
     return "suspended";
   }
-  if (
-    live.installationId !== installationId ||
-    stored.githubAccountId !== live.accountId
-  ) {
+  if (live.installationId !== installationId || stored.githubAccountId !== live.accountId) {
     return "unverified";
   }
   return "active";
@@ -542,9 +491,7 @@ const repositoryCatalogs = new WeakMap<object, GitHubRepositoryCatalog>();
  * answered with the last good list. Missing configuration or an installation
  * GitHub no longer grants (401, 403, 404) is reported as it happens.
  */
-export function isTransientGitHubRepositoryListFailure(
-  error: unknown,
-): boolean {
+export function isTransientGitHubRepositoryListFailure(error: unknown): boolean {
   if (error instanceof GitHubAppConfigurationError) return false;
   if (error instanceof GitHubAppApiError && error.status !== null) {
     if (error.status === 403) return /rate limit/i.test(error.message);
@@ -561,19 +508,12 @@ export function isTransientGitHubRepositoryListFailure(
 export function githubRepositoryListRouteError(error: unknown): HTTPException {
   if (error instanceof GitHubAppConfigurationError) {
     return new HTTPException(409, {
-      message: JSON.stringify({
-        message: error.message,
-        missing: error.missing,
-      }),
+      message: JSON.stringify({ message: error.message, missing: error.missing }),
     });
   }
-  if (
-    error instanceof GitHubAppApiError &&
-    !isTransientGitHubRepositoryListFailure(error)
-  ) {
+  if (error instanceof GitHubAppApiError && !isTransientGitHubRepositoryListFailure(error)) {
     return new HTTPException(409, {
-      message:
-        "GitHub no longer grants access to this installation; reconnect GitHub",
+      message: "GitHub no longer grants access to this installation; reconnect GitHub",
     });
   }
   return new HTTPException(502, { message: errorMessage(error) });
@@ -608,28 +548,22 @@ export async function listWorkspaceGitHubRepositories(
   workspaceId: string,
   options: { fresh?: boolean } = {},
 ): Promise<GitHubRepository[]> {
-  const { installations, liveById, lifecycleVerified } =
-    await readWorkspaceGitHubInstallations(deps, workspaceId);
+  const { installations, liveById, lifecycleVerified } = await readWorkspaceGitHubInstallations(
+    deps,
+    workspaceId,
+  );
   const authorizedAccess = installations.filter(
     (installation) =>
-      githubInstallationLiveLifecycle(
-        installation,
-        liveById,
-        lifecycleVerified,
-      ) === "active",
+      githubInstallationLiveLifecycle(installation, liveById, lifecycleVerified) === "active",
   );
   if (authorizedAccess.length === 0) {
     return [];
   }
-  const installationIds = authorizedAccess.map(
-    (installation) => installation.installationId,
-  );
+  const installationIds = authorizedAccess.map((installation) => installation.installationId);
   // A (re)connect on any API replica rewrites the binding: a list fetched
   // before that may miss repositories the person just shared.
   const boundAt = Math.max(
-    ...authorizedAccess.map(
-      (installation) => Date.parse(installation.updatedAt) || 0,
-    ),
+    ...authorizedAccess.map((installation) => Date.parse(installation.updatedAt) || 0),
   );
   const host = deps.githubAppApi;
   const observed = await repositoryCatalogFor(deps).readObserved(
@@ -647,33 +581,20 @@ export async function listWorkspaceGitHubRepositories(
     ]),
   );
   if (!observed.stale) {
-    await followGitHubRepositoryLists(
-      deps,
-      authorizedAccess,
-      observed,
-      allowed,
-    );
+    await followGitHubRepositoryLists(deps, authorizedAccess, observed, allowed);
   } else if (observed.pending) {
     // GitHub is slow: this read used the last good list; apply GitHub's
     // answer when it arrives so the next read has it.
-    const pendingAllowed = new Map(
-      [...allowed].map(([id, ids]) => [id, new Set(ids)]),
-    );
+    const pendingAllowed = new Map([...allowed].map(([id, ids]) => [id, new Set(ids)]));
     void observed.pending
       .then(async (answer) => {
         if (answer)
-          await followGitHubRepositoryLists(
-            deps,
-            authorizedAccess,
-            answer,
-            pendingAllowed,
-          );
+          await followGitHubRepositoryLists(deps, authorizedAccess, answer, pendingAllowed);
       })
       .catch(() => undefined);
   }
   return observed.repositories.filter(
-    (repository) =>
-      allowed.get(repository.installationId)?.has(repository.id) === true,
+    (repository) => allowed.get(repository.installationId)?.has(repository.id) === true,
   );
 }
 
@@ -699,31 +620,22 @@ async function followGitHubRepositoryLists(
     // GitHub also lists nothing for an installation suspended or removed
     // since the lifecycle check above; its webhook says which it was.
     if (live.size === 0) continue;
-    if (live.size === stored.size && [...live].every((id) => stored.has(id)))
-      continue;
+    if (live.size === stored.size && [...live].every((id) => stored.has(id))) continue;
     try {
-      const result = await applyGitHubInstallationRepositoryObservation(
-        deps.db,
-        {
-          accountId: binding.accountId,
-          workspaceId: binding.workspaceId,
-          installationId: binding.installationId,
-          observation: {
-            kind: "mirror",
-            repositoryIds: [...live],
-            observedAt: new Date(observed.fetchedAt),
-          },
+      const result = await applyGitHubInstallationRepositoryObservation(deps.db, {
+        accountId: binding.accountId,
+        workspaceId: binding.workspaceId,
+        installationId: binding.installationId,
+        observation: {
+          kind: "mirror",
+          repositoryIds: [...live],
+          observedAt: new Date(observed.fetchedAt),
         },
-      );
-      if (result)
-        allowed.set(binding.installationId, new Set(result.repositoryIds));
+      });
+      if (result) allowed.set(binding.installationId, new Set(result.repositoryIds));
       else allowed.delete(binding.installationId);
       if (result?.heldUntil) {
-        scheduleGitHubInstallationRepositoryResync(
-          deps,
-          binding.installationId,
-          result.heldUntil,
-        );
+        scheduleGitHubInstallationRepositoryResync(deps, binding.installationId, result.heldUntil);
       }
     } catch (error) {
       console.warn(
@@ -753,13 +665,12 @@ export async function isGitHubRepositoryProvenEmpty(
   repository: Pick<GitHubRepository, "id" | "installationId">,
 ): Promise<boolean> {
   try {
-    const page =
-      await workspaceGitHubRepositoryBranchServices.listProviderBranches(deps, {
-        installationId: repository.installationId,
-        repositoryId: repository.id,
-        page: 1,
-        limit: 1,
-      });
+    const page = await workspaceGitHubRepositoryBranchServices.listProviderBranches(deps, {
+      installationId: repository.installationId,
+      repositoryId: repository.id,
+      page: 1,
+      limit: 1,
+    });
     return (
       page !== null &&
       page.installationId === repository.installationId &&
@@ -785,9 +696,7 @@ export async function isGitHubRepositoryProvenEmpty(
  * repository: its default branch, a canonical clone URI, and the installation
  * identity that platform-brokered Git auth and create-time validation check.
  */
-export function githubRepositoryResourceRef(
-  repository: GitHubRepository,
-): RepositoryResourceRef {
+export function githubRepositoryResourceRef(repository: GitHubRepository): RepositoryResourceRef {
   const uri = normalizedRepositoryUri(repository.cloneUrl);
   return {
     kind: "repository",
@@ -817,10 +726,7 @@ export async function listWorkspaceGitHubRepositoryBranches(
   },
   services: WorkspaceGitHubRepositoryBranchServices = workspaceGitHubRepositoryBranchServices,
 ): Promise<GitHubRepositoryBranchesResponse> {
-  const installations = await services.listInstallationAccess(
-    deps.db,
-    input.workspaceId,
-  );
+  const installations = await services.listInstallationAccess(deps.db, input.workspaceId);
   const installation = installations.find(
     (candidate) => candidate.installationId === input.installationId,
   );
@@ -833,12 +739,9 @@ export async function listWorkspaceGitHubRepositoryBranches(
     throw new GitHubRepositoryBranchAuthorityError("not_authorized");
   }
   if (
-    !(await services.areRepositoriesAllowed(
-      deps.db,
-      input.workspaceId,
-      input.installationId,
-      [input.repositoryId],
-    ))
+    !(await services.areRepositoriesAllowed(deps.db, input.workspaceId, input.installationId, [
+      input.repositoryId,
+    ]))
   ) {
     throw new GitHubRepositoryBranchAuthorityError("changed");
   }
@@ -860,9 +763,7 @@ export async function listWorkspaceGitHubRepositoryBranches(
     (page.nextPage !== null && page.nextPage !== input.query.cursor + 1) ||
     (page.branches.length < input.query.limit && page.nextPage !== null)
   ) {
-    throw new GitHubAppApiError(
-      "GitHub returned an invalid repository branches page",
-    );
+    throw new GitHubAppApiError("GitHub returned an invalid repository branches page");
   }
   const response = GitHubRepositoryBranchesResponseSchema.safeParse({
     branches: page.branches.map((name) => ({
@@ -872,17 +773,12 @@ export async function listWorkspaceGitHubRepositoryBranches(
     nextCursor: page.nextPage,
   });
   if (!response.success) {
-    throw new GitHubAppApiError(
-      "GitHub returned an invalid repository branches page",
-    );
+    throw new GitHubAppApiError("GitHub returned an invalid repository branches page");
   }
   if (
-    !(await services.areRepositoriesAllowed(
-      deps.db,
-      input.workspaceId,
-      input.installationId,
-      [input.repositoryId],
-    ))
+    !(await services.areRepositoriesAllowed(deps.db, input.workspaceId, input.installationId, [
+      input.repositoryId,
+    ]))
   ) {
     throw new GitHubRepositoryBranchAuthorityError("changed");
   }
