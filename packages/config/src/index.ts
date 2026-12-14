@@ -12252,7 +12252,9 @@ function buildPolicyPredecessorGraph(settings: Settings): ReadonlyMap<string, re
   const models = configuredModels(graphSettings);
   const byProvider = new Map<string, ConfiguredModel[]>();
   for (const model of models) {
-    byProvider.set(model.providerId, [...(byProvider.get(model.providerId) ?? []), model]);
+    const group = byProvider.get(model.providerId);
+    if (group) group.push(model);
+    else byProvider.set(model.providerId, [model]);
   }
   // A reference names the model on the same provider by id, then alias, then
   // a unique upstream id. Anything else is ignored.

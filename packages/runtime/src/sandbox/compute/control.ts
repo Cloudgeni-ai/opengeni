@@ -23,6 +23,9 @@ export type ComputeControlErrorKind =
   | "unavailable"
   | "unknown_outcome"
   | "internal"
+  /** The answer was larger than COMPUTE_CONTROL_RESPONSE_MAX_BYTES. Not
+   * retried: the same request would answer the same size again. */
+  | "response_too_large"
   | "transport";
 
 const RETRYABLE_KINDS: ReadonlySet<ComputeControlErrorKind> = new Set([
@@ -35,6 +38,42 @@ const RETRYABLE_KINDS: ReadonlySet<ComputeControlErrorKind> = new Set([
   "internal",
   "transport",
 ]);
+
+/** The most bytes one compute control answer may carry. The largest answer,
+ * the sandbox list, is about 1 KB per sandbox (about 4.6 MB for 5,400). A
+ * larger answer fails with a clear error instead of being read whole into
+ * the worker's memory. */
+export const COMPUTE_CONTROL_RESPONSE_MAX_BYTES = 64 * 1024 * 1024;
+
+/** The body as text, reading at most `maxBytes`; a longer body is cancelled
+ * as soon as it passes the bound. */
+async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+  tooLarge: () => Error,
+): Promise<string> {
+  const declared = Number(response.headers.get("content-length") ?? Number.NaN);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw tooLarge();
+  }
+  if (!response.body) return await response.text();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
+}
 
 export class ComputeControlError extends Error {
   readonly name = "ComputeControlError";
@@ -170,6 +209,9 @@ export type ComputeControlClientOptions = {
   /** Ends every request of this client: an aborted signal fails the request
    * in flight at once and stops further attempts. */
   signal?: AbortSignal;
+  /** The most bytes one answer may carry (default
+   * COMPUTE_CONTROL_RESPONSE_MAX_BYTES). */
+  responseMaxBytes?: number;
 };
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
@@ -235,6 +277,7 @@ export class ComputeControlClient {
   private readonly maxAttempts: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly signal: AbortSignal | undefined;
+  private readonly responseMaxBytes: number;
 
   constructor(options: ComputeControlClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/u, "");
@@ -244,6 +287,10 @@ export class ComputeControlClient {
     this.maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.signal = options.signal;
+    this.responseMaxBytes = Math.max(
+      1,
+      options.responseMaxBytes ?? COMPUTE_CONTROL_RESPONSE_MAX_BYTES,
+    );
   }
 
   /** Create (or, for a repeated request_id and body, return and wake) one
@@ -473,7 +520,19 @@ export class ComputeControlClient {
     });
     ended.catch(() => {});
     const readText = (response: Response): Promise<string> =>
-      Promise.race([response.text(), ended]);
+      Promise.race([
+        readBoundedText(
+          response,
+          this.responseMaxBytes,
+          () =>
+            new ComputeControlError({
+              kind: "response_too_large",
+              status: response.status,
+              message: `compute control service ${method} ${route} answered more than ${this.responseMaxBytes} bytes`,
+            }),
+        ),
+        ended,
+      ]);
     try {
       let response: Response;
       try {
