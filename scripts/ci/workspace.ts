@@ -22,6 +22,7 @@ export const INTEGRATION_TEST_PATTERN = /(?:^|\/)\S+\.integration\.ts$/;
 export const E2E_TEST_PATTERN = /(?:^|\/)\S+\.e2e\.ts$/;
 export const INTEGRATION_SHARD_PROFILE = "scripts/ci/integration-shard-profile.json";
 export const E2E_SHARD_PROFILE = "scripts/ci/e2e-shard-profile.json";
+export const UNIT_SHARD_PROFILE = "scripts/ci/unit-shard-profile.gen.json";
 const TEST_SOURCE_DIRECTORIES = ["apps", "examples", "packages", "scripts", "test"];
 
 export type ShardWeightResolution = {
@@ -307,9 +308,16 @@ export function e2eShardWeights(
   return testShardWeights(root, "e2e", profilePath);
 }
 
+export function unitShardWeights(
+  root = process.cwd(),
+  profilePath = join(root, UNIT_SHARD_PROFILE),
+): ShardWeightResolution {
+  return testShardWeights(root, "unit", profilePath);
+}
+
 function testShardWeights(
   root: string,
-  tier: "integration" | "e2e",
+  tier: "integration" | "e2e" | "unit",
   profilePath: string,
 ): ShardWeightResolution {
   try {
@@ -365,7 +373,7 @@ function testShardWeights(
       if (hashFile(environment.serviceImagesPath) !== environment.serviceImagesSha256) {
         drift.push("service images");
       }
-    } else {
+    } else if (tier === "e2e") {
       if (
         typeof environment.dependencyLockSha256 !== "string" ||
         typeof environment.browserRunnerSha256 !== "string"
@@ -376,6 +384,11 @@ function testShardWeights(
       if (hashFile("scripts/run-browser-e2e.ts") !== environment.browserRunnerSha256) {
         drift.push("browser runner");
       }
+    } else {
+      if (typeof environment.dependencyLockSha256 !== "string") {
+        throw new Error("profile dependency fence is missing");
+      }
+      if (hashFile("bun.lock") !== environment.dependencyLockSha256) drift.push("dependency lock");
     }
     if (!parsed.entries || Array.isArray(parsed.entries))
       throw new Error("entries must be an object");
