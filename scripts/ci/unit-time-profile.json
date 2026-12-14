@@ -1,0 +1,2153 @@
+{
+  "schemaVersion": 1,
+  "tier": "unit",
+  "units": "milliseconds",
+  "evidence": {
+    "repository": "Cloudgeni-ai/opengeni",
+    "targetSha": "af1094270fa0ffc783e533ad260c3d64a7e9f2bd",
+    "measurement": "Each single-file Bun process's own `Ran ... [T]` duration in a successful Batch CI unit shard job, matched to the process that started T before it (unit-time-profile.ts). Files whose lower-median time is under the minimum are left to the source estimate.",
+    "minimumMilliseconds": 10000,
+    "sources": [
+      {
+        "runId": 49088174765,
+        "attempt": 1,
+        "sourceSha": "9aa6d32a30bd87a09103b2dd2324bffec1e13949"
+      },
+      {
+        "runId": 49091571549,
+        "attempt": 1,
+        "sourceSha": "ff9c8f831e6bb66934ecf36a114e8d65d2dd5e67"
+      },
+      {
+        "runId": 49093254795,
+        "attempt": 1,
+        "sourceSha": "af1094270fa0ffc783e533ad260c3d64a7e9f2bd"
+      }
+    ]
+  },
+  "environment": {
+    "platform": "linux",
+    "architecture": "x64",
+    "bunVersion": "1.4.5",
+    "bunVersionFileSha256": "f43a0292c674542a2d676a0f4f588a7ffbe1cbac25090df344b12ff1279f7820",
+    "dependencyLockSha256": "b76a30f3899b1c1a34cf9d013d9ee57035b3cb9301cc7e5b6b9035ad7e1e3142"
+  },
+  "entries": {
+    "apps/api/src/auth/apple-sign-in.test.ts": {
+      "sha256": "f84e9cc6476a4bbda2cc1f9aba012e2684a5b81f65a2a63df612db1796fff658",
+      "planningWeight": 40190
+    },
+    "apps/api/src/auth/entra-sso-recheck.test.ts": {
+      "sha256": "c49db13f842a9be45c9ba89dee5e598b034e6def8d8f9168b76353fbbddf2deb",
+      "planningWeight": 52560
+    },
+    "apps/api/src/auth/first-account-setup.test.ts": {
+      "sha256": "35aeb0e2ed7858979b5e483dcba4dbbcac447291cce94c8c5096efa93bfa0ec2",
+      "planningWeight": 22660
+    },
+    "apps/api/src/auth/managed-auth-secret-rotation.test.ts": {
+      "sha256": "5a163a39a85ad0348d1dae09b4f62c52202e82746ac08019ed556f751409c4d9",
+      "planningWeight": 11950
+    },
+    "apps/api/test/access-grant-rls.test.ts": {
+      "sha256": "0213c4fc8fb333764040fa5e5e4db4321dc4fd79d584e8f6c23326839a04da1c",
+      "planningWeight": 25110
+    },
+    "apps/api/test/account-deletion.integration.test.ts": {
+      "sha256": "c68b7aae8501897a9288aad0205502ac916461341f4bc0415864fc8beec2fdc2",
+      "planningWeight": 56160
+    },
+    "apps/api/test/action-schema-imports.test.ts": {
+      "sha256": "abf3aff0d6cee5a9185c729799bc81aa2c4b24f230bd7bf83ae129cad05b5226",
+      "planningWeight": 36490
+    },
+    "apps/api/test/admin-step-up-routes.test.ts": {
+      "sha256": "d2421312591611a077039f5c76ffd54ffdc82c7708ae4b06ba54a3bf958a8bd4",
+      "planningWeight": 35750
+    },
+    "apps/api/test/agent-personal-github-session-create.test.ts": {
+      "sha256": "64a5eb0cb7dc7f1aed58024bfb0af7d39c00e2b45224d67036d2c6d85991232c",
+      "planningWeight": 11650
+    },
+    "apps/api/test/agent-setup-readiness-postgres.test.ts": {
+      "sha256": "1e2527cd3a560a153538c5499b63f3b23553a27148ce321166e2ad2b1acbea67",
+      "planningWeight": 23840
+    },
+    "apps/api/test/agent-token-organization-powers.test.ts": {
+      "sha256": "c4a2673db1852ce4e46785199fd57272bacfd1d801640f55a871b5efca3717db",
+      "planningWeight": 23320
+    },
+    "apps/api/test/agent-update-policy.test.ts": {
+      "sha256": "98031e0804130a746a55ea1e8f1a73ef8afc24df1ff35fb8b094a6dd0094ac26",
+      "planningWeight": 34550
+    },
+    "apps/api/test/api-integration-connection-references.test.ts": {
+      "sha256": "1fc2593244f6efed09a13526f674d87330857d3bbc7c64b6323b5faa58d2c212",
+      "planningWeight": 31590
+    },
+    "apps/api/test/api-integration-provider-oauth.test.ts": {
+      "sha256": "7315ec97675e1b384a2d663273245712d2ece55d238136b126a79d295f1b3c0e",
+      "planningWeight": 18190
+    },
+    "apps/api/test/app-packages-postgres.test.ts": {
+      "sha256": "4acd5eb0b322e1071ba37473bc1df396830716aec710d30caa4058512b537c39",
+      "planningWeight": 14360
+    },
+    "apps/api/test/app-server-postgres.test.ts": {
+      "sha256": "bfc964b7a448c82ae9a5c277d0c83e2408cc63c93376a7489729612690bb2b56",
+      "planningWeight": 11960
+    },
+    "apps/api/test/app-sync-postgres.test.ts": {
+      "sha256": "e9d8b434e5af51ddc40ee424e50f3a90176337ad4d21cfc677536b75c0d65f41",
+      "planningWeight": 14480
+    },
+    "apps/api/test/app-sync-sql-postgres.test.ts": {
+      "sha256": "54c641f62191038b17b21a9cc1bd4f1f4057a344a13a5c5e0d2762f3e1e03c7a",
+      "planningWeight": 32650
+    },
+    "apps/api/test/app.test.ts": {
+      "sha256": "8743598335fd5ffb06c594bfd748fdd6436e65580a0aede0e01d413762f38832",
+      "planningWeight": 13620
+    },
+    "apps/api/test/appearance.integration.test.ts": {
+      "sha256": "830a1b628a6a97bab91c46c416289e08f1ac257d94c9650d6d684e09adfd5b3e",
+      "planningWeight": 21190
+    },
+    "apps/api/test/artifact-catalog-editable-postgres.test.ts": {
+      "sha256": "5be81eff51cc8fe53d08621eee4450c02cf811ecd00b67650fe129f1ec0fe47c",
+      "planningWeight": 32050
+    },
+    "apps/api/test/artifact-catalog-provenance-postgres.test.ts": {
+      "sha256": "6f11fd3292f7f8ef7bd686e150b12d93b5b5f07d5ae51b333c5fbc3939486cdd",
+      "planningWeight": 10270
+    },
+    "apps/api/test/artifact-catalog-session-tree-postgres.test.ts": {
+      "sha256": "73ae327d8c50105c7b0e38eeab7129c98ef7396abd6136eb90a3f359f04c9130",
+      "planningWeight": 12020
+    },
+    "apps/api/test/better-auth-log.test.ts": {
+      "sha256": "141b316d6bec9f29df1429ac64b58ce4f0c4c9fc01fec873f000b501a5481e78",
+      "planningWeight": 32450
+    },
+    "apps/api/test/billing-auto-top-up-adjustments-postgres.test.ts": {
+      "sha256": "7b1a96fc6c6aecc6f87b334bcf6726c5c589eff54d16bc2e1fd0600320c93dfa",
+      "planningWeight": 21090
+    },
+    "apps/api/test/billing-auto-top-up-integration-postgres.test.ts": {
+      "sha256": "78502f6783d07330b958b725fdc5ae383614839e1877260e3d2244476c09ed66",
+      "planningWeight": 20170
+    },
+    "apps/api/test/billing-credit-notifications-postgres.test.ts": {
+      "sha256": "584b3ebfcb8f44fd996a6942c0a2216d2c6c2c32d92754f1e583f99b0527584c",
+      "planningWeight": 23870
+    },
+    "apps/api/test/billing-origin-e2e-pg.test.ts": {
+      "sha256": "8c237e518923cadfe4d0d79c015bd35e0fdbdec0b02b307700ff54ca085c144f",
+      "planningWeight": 11130
+    },
+    "apps/api/test/billing-subscriptions-review-postgres.test.ts": {
+      "sha256": "ebf80badfce26d82a4896b5c08537d79743ccd805c33ebc2a29d0a28be36a036",
+      "planningWeight": 28510
+    },
+    "apps/api/test/capability-continuation-routes-postgres.test.ts": {
+      "sha256": "cff390e0323d416e957db7f9cdfe2e66046340bf8efd5e2ae30e42801d7cb388",
+      "planningWeight": 66350
+    },
+    "apps/api/test/capability-discovery-mcp.test.ts": {
+      "sha256": "f36c9d078d2144beaeb418bbdf3a0860e16c98cd815a7baf103521cbd9af8cfa",
+      "planningWeight": 21200
+    },
+    "apps/api/test/channels-routes.test.ts": {
+      "sha256": "0318025798a8db541a7177dc122cca18660e6c4a5f8f87758394d98d26c1feaa",
+      "planningWeight": 26430
+    },
+    "apps/api/test/chat-read-budgets-postgres.test.ts": {
+      "sha256": "e1842354f7b25357f33e1a0ce49a395d606a895623b69f26fe635725adf180df",
+      "planningWeight": 36470
+    },
+    "apps/api/test/child-read-mcp.test.ts": {
+      "sha256": "8e5e3b64c401541b9107051bbaef4b18aa12d2bd5ee3a717d4439078c3df17e6",
+      "planningWeight": 23550
+    },
+    "apps/api/test/claude-core-usage-routes-postgres.test.ts": {
+      "sha256": "d424b804d7e848ee371b448021999b936342a9ab44fded3704e3719b10ae9bf8",
+      "planningWeight": 23000
+    },
+    "apps/api/test/client-model-admission-pg.test.ts": {
+      "sha256": "3cddf8ad358eba98d47941a54525f0b2b15163964c72362f203e37f442ff5c96",
+      "planningWeight": 45860
+    },
+    "apps/api/test/cloud-identity-organization-admin.test.ts": {
+      "sha256": "3316c7fe8c8fb72a6314427a7c84c36a7c0a0099243b6b5d7265ab9657e03461",
+      "planningWeight": 27610
+    },
+    "apps/api/test/codex-redemption-routes.test.ts": {
+      "sha256": "a4b78ad2113ac5d3d312d1e1567299108e1201a6fe8a938071f8ba8544d537e6",
+      "planningWeight": 14580
+    },
+    "apps/api/test/command-causal-authority.test.ts": {
+      "sha256": "b555f721b04f96af4a8c49662a112f3dcac5ad8c3e13badcf2d214d568272770",
+      "planningWeight": 24890
+    },
+    "apps/api/test/company-profile.test.ts": {
+      "sha256": "f5953b52350e217eb4c072dc63880bd1f21a61812c745657eb7edb114951cdf0",
+      "planningWeight": 19070
+    },
+    "apps/api/test/connect-personal-workspace-oauth.test.ts": {
+      "sha256": "c65f679730bca7e73c6686fbc08bc76ca1296b4a493aa467c8dca260603e3f21",
+      "planningWeight": 12330
+    },
+    "apps/api/test/connect-popup-finished.test.ts": {
+      "sha256": "ab44ec11d1e392679d4ad84018085b8952e95a15fb62089f77dd258e138ff9e5",
+      "planningWeight": 31650
+    },
+    "apps/api/test/connected-command-completion.test.ts": {
+      "sha256": "e1361befbadccf377725892f0f749709df24f52e3f23e6099497791d1fe2b4c6",
+      "planningWeight": 25180
+    },
+    "apps/api/test/connections-routes.test.ts": {
+      "sha256": "7cebcaa94bd54f72934e1d80d956fc83045c76e931b0aaddde7948ca97d800e0",
+      "planningWeight": 29280
+    },
+    "apps/api/test/console-roles-routes.test.ts": {
+      "sha256": "399da1f3323e6adaca44f37c5c1ba31336f4f5fc85d53fbb6441b3de304f2722",
+      "planningWeight": 11840
+    },
+    "apps/api/test/console-sign-in.integration.test.ts": {
+      "sha256": "f450691a32216970cdb345ed1ee046d7600e3ccc956516ecd67c24a7cabcec69",
+      "planningWeight": 26090
+    },
+    "apps/api/test/database-password-rotation.integration.test.ts": {
+      "sha256": "fb9de491445f2e5195c57a0a9db5377da3bdb6adc781b77710d2cac1c02f92cd",
+      "planningWeight": 35780
+    },
+    "apps/api/test/default-organization-postgres.test.ts": {
+      "sha256": "54441ff23d1d2235c6259a08227e7bb71a6bd45999a4188937f72c1c84cb7a4f",
+      "planningWeight": 15300
+    },
+    "apps/api/test/direct-model-api-origin-postgres.test.ts": {
+      "sha256": "4c87ae580bb22a5574441dc906359d380e87e65e1b4bec927f8404a0d006bb38",
+      "planningWeight": 12070
+    },
+    "apps/api/test/disconnect-audit-postgres.test.ts": {
+      "sha256": "01948a717e185f391975c528cf5c286e7faebeb6e4d69007aa40c8d8c205e839",
+      "planningWeight": 28040
+    },
+    "apps/api/test/draft-save-then-send-every-field-pg.test.ts": {
+      "sha256": "88e0e049f55ede6c28242df206e6177d326df111502e7187dbd7c804cb25e438",
+      "planningWeight": 16570
+    },
+    "apps/api/test/editable-artifact-archive-postgres.test.ts": {
+      "sha256": "e3ec951a40bdedec543e9e3ac707b34a0dc78bf7ef8977f06078febfffbede00",
+      "planningWeight": 27100
+    },
+    "apps/api/test/editable-artifact-kernel-pool.test.ts": {
+      "sha256": "58aa7b1bac8f7f92ae429429e1ce2e6a46359df6d194e9936a06657ec91e2ba6",
+      "planningWeight": 10340
+    },
+    "apps/api/test/editable-artifact-list-postgres.test.ts": {
+      "sha256": "c2ca3a4657afb1c6f41247e738e14bcbe7230e8baace3d6711c6d6a1a8cead73",
+      "planningWeight": 30180
+    },
+    "apps/api/test/embedded-drive-connect.test.ts": {
+      "sha256": "8e117fbcc4ea6cddbae8ec945bfb202644f96982ec382be153e82e2a003ddfb1",
+      "planningWeight": 32380
+    },
+    "apps/api/test/embedded-github-app-connect.test.ts": {
+      "sha256": "21912053a7e5f32ddbda839b6a01aa7eeb41d108bfe3de468484aa5d86c428fe",
+      "planningWeight": 31530
+    },
+    "apps/api/test/embedded-gmail-connect.test.ts": {
+      "sha256": "5be7212ed5cb0198a43f356fab69995885f9c888efb49079d00e12094e321fc0",
+      "planningWeight": 23020
+    },
+    "apps/api/test/enrollment-routes.test.ts": {
+      "sha256": "e1fbb4598cde85ce1de8a37438e8710a11165a773722a46d45f5a1a1ed0d7dc3",
+      "planningWeight": 30990
+    },
+    "apps/api/test/entra-sso-sign-in-postgres.test.ts": {
+      "sha256": "661fbd47843e9381524a290c0c6c3763b881335dc457a13c848cb789597e0074",
+      "planningWeight": 20450
+    },
+    "apps/api/test/event-sources.test.ts": {
+      "sha256": "7951efd681cb181256c364f50e0e5681c5f20e48e665d6f657a99f2a838890af",
+      "planningWeight": 53480
+    },
+    "apps/api/test/external-actor-membership-fence.test.ts": {
+      "sha256": "d387f2cee3974cbadd1743eacada120d0edf77f55b4857118f345983f4da9de1",
+      "planningWeight": 32090
+    },
+    "apps/api/test/external-first-use-membership.test.ts": {
+      "sha256": "b4e80e89b030c525c00bee4677b2c314393769b9bc04a3d5d7dffd46206d8e2c",
+      "planningWeight": 14270
+    },
+    "apps/api/test/external-membership-operations.test.ts": {
+      "sha256": "bf4b2bf6cee8a8c5e9e4140775c0399a456ff516e6ede7eaef2f47bcf3e40eac",
+      "planningWeight": 11320
+    },
+    "apps/api/test/external-stated-membership.test.ts": {
+      "sha256": "ea3a69052b16da3c5bb39b7784eccf3b4010380ed262a64ef64864e4518b5c85",
+      "planningWeight": 12410
+    },
+    "apps/api/test/external-vault-providers.test.ts": {
+      "sha256": "7a13ea59cb12af5b0dd691b503b0ad33a34f459a29bcc5dc135e6e760c34d439",
+      "planningWeight": 16460
+    },
+    "apps/api/test/feedback-routes.test.ts": {
+      "sha256": "7c8aac8670451afe8159aa475b4363573a2756e9ec389464d8cebe90c189a20a",
+      "planningWeight": 20990
+    },
+    "apps/api/test/fiken.test.ts": {
+      "sha256": "bcd49fda376faf59bb1fae782386c80fbbdbc4d7951c8e79110022fdd1af5c4d",
+      "planningWeight": 32960
+    },
+    "apps/api/test/first-party-mcp-preparation-postgres.test.ts": {
+      "sha256": "0f3591749540e3820e103d78de9f0cc0ace0790f650ac40eb65aefed3212cf87",
+      "planningWeight": 43140
+    },
+    "apps/api/test/first-party-mcp-stale-attempt-postgres.test.ts": {
+      "sha256": "9fa142832b837de90cdb526d6eef5919fbe787c538e3a906a354d892264c92b4",
+      "planningWeight": 23320
+    },
+    "apps/api/test/gateway-custom-models.test.ts": {
+      "sha256": "e793bd6377e45e89ad6e852c26e4749cce195e87eb924b368bc8b8d89eed8bd7",
+      "planningWeight": 16800
+    },
+    "apps/api/test/github-app-manifest-self-host-postgres.test.ts": {
+      "sha256": "a503f47ce2cd6e8129d37d52a8d1afd5209db6c8dda7a138747dbba2222c01fe",
+      "planningWeight": 14780
+    },
+    "apps/api/test/github-branches.test.ts": {
+      "sha256": "2e5338083a628860205d6812cd40871968cd6d0fe3209188d0807ebf059f7090",
+      "planningWeight": 34240
+    },
+    "apps/api/test/github-repositories-route.test.ts": {
+      "sha256": "8cf1e848de660f94f59a729a1db04f4f4fea1ec0d96452829cd707a81b471e2c",
+      "planningWeight": 18750
+    },
+    "apps/api/test/idle-pump-wakes-postgres.test.ts": {
+      "sha256": "2d7d9670f498485b1891a4e4c707d9a64bd890a3fc84904429902bac2e740b52",
+      "planningWeight": 69190
+    },
+    "apps/api/test/insights-usage-postgres.test.ts": {
+      "sha256": "bf6e9672db526da0473d95e855a8b81c0a71664db3a29aee302f33ba17b629d1",
+      "planningWeight": 27800
+    },
+    "apps/api/test/knowledge-file-preparation.test.ts": {
+      "sha256": "a0a66e59df59bb75cbfc177137b4926b42bca1b849538490d01794e511fb33eb",
+      "planningWeight": 11480
+    },
+    "apps/api/test/knowledge-preparation-postgres.test.ts": {
+      "sha256": "3745dc54ad767382fe2f98ad1821ede1ee6c469ce97e48978b6f24362cc1a109",
+      "planningWeight": 20370
+    },
+    "apps/api/test/learning-refusal-meta-postgres.test.ts": {
+      "sha256": "c13e5c42bf7e80018e4c6d7dba727c9e18b3901c2c141e1e5268a4c4b2c38556",
+      "planningWeight": 10260
+    },
+    "apps/api/test/machine-home-backend.test.ts": {
+      "sha256": "30ca0af7b5c235f2080caa4a934d2d752797cbbb5656b6102d6c0434f02df4ac",
+      "planningWeight": 23640
+    },
+    "apps/api/test/machines-routes.test.ts": {
+      "sha256": "c7c89b78412eab9bbefe31c6f948104bc039ec1c88278b38f6f62f4106f630bf",
+      "planningWeight": 15590
+    },
+    "apps/api/test/managed-auth-rate-limits.integration.test.ts": {
+      "sha256": "0e7d5d50b0907f97d6fe346f49a46f6a9aa0e858ea8f2b5b945111dadafe8aea",
+      "planningWeight": 15310
+    },
+    "apps/api/test/managed-auth-sign-in-email-not-allowed.integration.test.ts": {
+      "sha256": "a6701b6a4ae7c2b7f02afba3b311408bb1ad4c9bd635fd1bfabe0af9f2a265c5",
+      "planningWeight": 10540
+    },
+    "apps/api/test/managed-auth-sign-up-verification.integration.test.ts": {
+      "sha256": "dfaa5d0d154f325395ce089603d8263e693b9dd108edf1b75b3a226b89bc3b0d",
+      "planningWeight": 20700
+    },
+    "apps/api/test/managed-sign-in-methods.integration.test.ts": {
+      "sha256": "426fd1c7799bc428357d52501c96cd2c63929eef80f718b28d42bea3596640d6",
+      "planningWeight": 17290
+    },
+    "apps/api/test/mcp-allowance-refusal-postgres.test.ts": {
+      "sha256": "97913d90ecc206e7dcf4b73e9960d2abe2f8171dcde0e6b81a29146ea584a132",
+      "planningWeight": 15530
+    },
+    "apps/api/test/mcp-auto-connect.test.ts": {
+      "sha256": "ad73f9e2c2bb582066f84d4e78fe170e37f4dff21eeee66cf4bcd9bff310b4e9",
+      "planningWeight": 15410
+    },
+    "apps/api/test/mcp-session-full-detail-postgres.test.ts": {
+      "sha256": "8b1ccc115e9e28e14f4002a72b4ea2d76255c72b5bc8c9280d90a555ec567346",
+      "planningWeight": 26850
+    },
+    "apps/api/test/meeting-tools-postgres.test.ts": {
+      "sha256": "b7a519fe17e8fcdc1bd1d1b54fb9f920a79dcd3d03af2ee7482a6477a24051ce",
+      "planningWeight": 29870
+    },
+    "apps/api/test/microsoft-dynamics-oauth.test.ts": {
+      "sha256": "6dfc5385ce16ddc38cf0009f2941e2845d2fa91a3b95fc0654c8768e28e02776",
+      "planningWeight": 11380
+    },
+    "apps/api/test/model-account-choice-routes-postgres.test.ts": {
+      "sha256": "ad8ab5a9a25c4a6132aff7f549f205bd714337a475fd7d196df530caa934102e",
+      "planningWeight": 12060
+    },
+    "apps/api/test/model-account-settings-routes-postgres.test.ts": {
+      "sha256": "dc60e2e8ec0201ac8d7ec60f8ea8af4943c26e1f16447c7dcec53eb1f0101924",
+      "planningWeight": 10270
+    },
+    "apps/api/test/model-call-promotion-hold-postgres.test.ts": {
+      "sha256": "e8b37f4f89ab6d4adbbc728cb72104d266b28938f30c26b20ffc5e95698ced82",
+      "planningWeight": 20430
+    },
+    "apps/api/test/model-call-session-usage-custody-postgres.test.ts": {
+      "sha256": "217685165f25c95ed2e39c55254ede873bc665ae6e28d99ba7cd1b654eaaf04c",
+      "planningWeight": 24870
+    },
+    "apps/api/test/model-catalog-session-prompt-replay.test.ts": {
+      "sha256": "7eaf9458ae3b06dd2b3d0c44aa649e26b554335b4f15b15afdaa983d8749c179",
+      "planningWeight": 10600
+    },
+    "apps/api/test/nango-postgres.test.ts": {
+      "sha256": "749463f83500e93905a99ccbb8f66700188701fede93ef6b41ff5e58aa499999",
+      "planningWeight": 16140
+    },
+    "apps/api/test/native-app-desktop-sign-in.integration.test.ts": {
+      "sha256": "9e78f72d94494998917a99c3cef2b8685b3b840946e422d5fa87103ac16f8635",
+      "planningWeight": 10030
+    },
+    "apps/api/test/native-mcp-shared-admission.test.ts": {
+      "sha256": "df25279c0616ae0408fe8d478159a7f83522a2ce645ff7ee259cfb909d0beba6",
+      "planningWeight": 27570
+    },
+    "apps/api/test/oauth-account-deduplication.test.ts": {
+      "sha256": "3a3be775c73c59913f420f240911d6042b07542ceb37ed80cb7c5b77610ed049",
+      "planningWeight": 90590
+    },
+    "apps/api/test/oauth-browser-binding.test.ts": {
+      "sha256": "9e723b3be2d49d732ec56d7955e383dbf3dba73dc5b8631da3886b70d5f0433a",
+      "planningWeight": 14240
+    },
+    "apps/api/test/oauth-grant-disconnect-postgres.test.ts": {
+      "sha256": "03252cf11d74738f070b015701071d099f0115ca913bf33944f30918593acd15",
+      "planningWeight": 12310
+    },
+    "apps/api/test/operation-inventory.test.ts": {
+      "sha256": "f30fa9b8aa5d32ea97d57dfaa2383542b25bce10c67af5b4b37b03e612e24163",
+      "planningWeight": 21600
+    },
+    "apps/api/test/organization-admin-connected-agents.test.ts": {
+      "sha256": "11a1f45640edfe17db19dae1b5acb5fd3cb00eaf8b77e511bdd25b6e3c81e558",
+      "planningWeight": 11940
+    },
+    "apps/api/test/organization-admin-integration-administration.test.ts": {
+      "sha256": "93190c3d4839ff0a83c38b424db64f12917ac13e84bc38470ed6283536c054d1",
+      "planningWeight": 10730
+    },
+    "apps/api/test/organization-admin-knowledge-administration.test.ts": {
+      "sha256": "6b83d51336b2318b0b09a55dc98ed8d0df82cbf9754fd6b8a061a5abb54eeeeb",
+      "planningWeight": 11240
+    },
+    "apps/api/test/organization-agent-session-create-postgres.test.ts": {
+      "sha256": "4728f4ad44a5b29c2e69911f2cf6996dcebeba767c3d77dd082af34c43f099bd",
+      "planningWeight": 21900
+    },
+    "apps/api/test/organization-api-key-creator-ceiling.test.ts": {
+      "sha256": "bd7e0e2afcac671daebf92250c2f2284dd7e5e8dcb4aad9085830de17c5bb755",
+      "planningWeight": 11980
+    },
+    "apps/api/test/organization-service-accounts-e2e.test.ts": {
+      "sha256": "2d73944754983953e40365c8d9a3ece03ecd467d4e4d6a082aab47699128a819",
+      "planningWeight": 18460
+    },
+    "apps/api/test/organization-sessions.test.ts": {
+      "sha256": "9a2d1efefe988ce3969220561e9769a8fd846e87322377b8b9c5e6a77f2530b8",
+      "planningWeight": 12040
+    },
+    "apps/api/test/owner-rls-pumps-postgres.test.ts": {
+      "sha256": "be40df7fbec4c2d50f6b352fc68b4d2efea61dcfe6a0249b2824efadda99e744",
+      "planningWeight": 53470
+    },
+    "apps/api/test/personal-github-git-broker.test.ts": {
+      "sha256": "087c77818219d125e4585712be6bbcd5e1c1eb5a366465deb1cf8039c2f84376",
+      "planningWeight": 15460
+    },
+    "apps/api/test/personal-github-oauth.test.ts": {
+      "sha256": "9b4fbf74353b17aa79d22a6ed523e74a968ded66598bc37a21d89aad864037e5",
+      "planningWeight": 15510
+    },
+    "apps/api/test/personal-owner-chat-settings.test.ts": {
+      "sha256": "9b89eb6e9f13320bbffcc0294a1e98beb81bdc92a3e005974bb30f6e012d741c",
+      "planningWeight": 10340
+    },
+    "apps/api/test/personal-workspace-session-surface.test.ts": {
+      "sha256": "c6fc737ffb40acce7f475739d67685b40f27ff7414ce0321139fd60d211aaafb",
+      "planningWeight": 21900
+    },
+    "apps/api/test/private-session-denial.test.ts": {
+      "sha256": "d22c1c7f045b4c458daddb7de8adc6c616d5850fa373599f3be5ae5fba655c10",
+      "planningWeight": 11500
+    },
+    "apps/api/test/provider-initiator-context.test.ts": {
+      "sha256": "f15a647daf69f3ec0897f9f2552220d478189a59487000c95239582c7845dcc0",
+      "planningWeight": 13800
+    },
+    "apps/api/test/provider-mcp-followups.test.ts": {
+      "sha256": "122cac450d01eb7c5300bc13aba0498901d7d150dd3a812a4ea96ce164b9068a",
+      "planningWeight": 11160
+    },
+    "apps/api/test/published-sites-postgres.test.ts": {
+      "sha256": "7f232d938ed034fcfaceebd501275026e1fc13888d1e8ff3f485281ed695e611",
+      "planningWeight": 67050
+    },
+    "apps/api/test/queue-wake-postgres.test.ts": {
+      "sha256": "ecf545dd1b2d58c3f5501320c933b5810c799a8d79675d8b11ddbc31509fb12f",
+      "planningWeight": 18600
+    },
+    "apps/api/test/realtime-personal-github-voice-start.test.ts": {
+      "sha256": "da45f5fd89b8e0182a5c542b162874313b0dfd5db8b69a4a15e1febd809a060d",
+      "planningWeight": 10930
+    },
+    "apps/api/test/realtime-voice-billing-postgres.test.ts": {
+      "sha256": "8a026f2cc3f04a42b239828b8095953629446302087c24554e08a42a75354c57",
+      "planningWeight": 14270
+    },
+    "apps/api/test/recordings-routes.test.ts": {
+      "sha256": "dd5937eb1a12e5aef3ccd07b810ede6d76c9003e635988b0328e3919a63f736e",
+      "planningWeight": 11860
+    },
+    "apps/api/test/request-idle-timeout.test.ts": {
+      "sha256": "e4eb370cb22f98bd1e91f4201f970431551fcbdd0c1fb2b4017cf12eaa9acb42",
+      "planningWeight": 10030
+    },
+    "apps/api/test/rig-session-binding.test.ts": {
+      "sha256": "9630d77ede3021cca6a25f9adaf9a3311d1eaf28b3af73e79317b74c5a8e7646",
+      "planningWeight": 12760
+    },
+    "apps/api/test/rigs-routes.test.ts": {
+      "sha256": "fc3441d3adbe5410671a9b82b7886856b8411b7b06a0805a3a47b8e967104cb6",
+      "planningWeight": 10650
+    },
+    "apps/api/test/sandbox-consent-gate.test.ts": {
+      "sha256": "f5f318f05051b35a080abdfa5bed742ea68bda89cf22f76c63aa0fdb6510e4b1",
+      "planningWeight": 11790
+    },
+    "apps/api/test/sandbox-shared-and-viewer.test.ts": {
+      "sha256": "e09a3b744bc45d8e060c97c27e9ae3c208945a52fc7f544cfdac80c4be89b46b",
+      "planningWeight": 109090
+    },
+    "apps/api/test/scheduled-task-audience.test.ts": {
+      "sha256": "fa6c6b81f74a48a95e0c407d82c17dd29545cd48ce55a465c16e380f7c913ea4",
+      "planningWeight": 16080
+    },
+    "apps/api/test/scheduled-task-inline-skills.test.ts": {
+      "sha256": "bd690c53cee549cec0500209c24ca0a8bed1bdf88ebf0406875461ab4d826074",
+      "planningWeight": 11120
+    },
+    "apps/api/test/scheduled-task-mcp-connection-authorities.test.ts": {
+      "sha256": "a6366a7cc1bc28d132433afca08d44ca866aad5397f54f13e9c4e0412b3034e6",
+      "planningWeight": 13380
+    },
+    "apps/api/test/scoped-credits-postgres.test.ts": {
+      "sha256": "3b62f3fc90578febc978b32255fec2274dd27b0ebefcf9837421282d9b493836",
+      "planningWeight": 12430
+    },
+    "apps/api/test/secret-handoff-postgres.test.ts": {
+      "sha256": "721b80f5b1e51008d68fdaa22f20c818ca9264ef3d9c96f1e044d77e5e1566f8",
+      "planningWeight": 10780
+    },
+    "apps/api/test/secret-redactions-postgres.test.ts": {
+      "sha256": "255ba54efc95b18d5db1b446c9a3066606125ad2c08c5a813417ae4a7623c82f",
+      "planningWeight": 10130
+    },
+    "apps/api/test/send-wins-drafts-pg.test.ts": {
+      "sha256": "8d6e579d3c4fd597136648d6e0eb493e70255818ff704e1714226ee0375ca70e",
+      "planningWeight": 13240
+    },
+    "apps/api/test/session-agent-access.test.ts": {
+      "sha256": "fd5ce86b8304e91dd0c4f66906dd776d683cddf0aa590cb9d9f8cc7fdb040d65",
+      "planningWeight": 21000
+    },
+    "apps/api/test/session-agent-routes.test.ts": {
+      "sha256": "34b28c7cc9c921f727eb75dd5715cef571d4b15e723bdbc73c7440677fe18ede",
+      "planningWeight": 32650
+    },
+    "apps/api/test/session-archive-action.test.ts": {
+      "sha256": "030d470aa0292039314efcf89ebf08844296d3e457222066ac7191ed3213b545",
+      "planningWeight": 17020
+    },
+    "apps/api/test/session-attach-scoped-sandbox-environment.test.ts": {
+      "sha256": "3298d0c82a97e7aa34a95b323c13bef86e3597e4661da1e1a371a1bfcb307dc9",
+      "planningWeight": 11700
+    },
+    "apps/api/test/session-authorization-routes.test.ts": {
+      "sha256": "7623237b2b26def81adee06e692f553dbe0ce13c27b77cafe97fb5d2c66ec224",
+      "planningWeight": 28430
+    },
+    "apps/api/test/session-bots-routes-postgres.test.ts": {
+      "sha256": "f0e4adbfac832147842491cb48a709d519b048000e5935a65e781d876a3ee7bb",
+      "planningWeight": 11150
+    },
+    "apps/api/test/session-create-attachment-rejection-postgres.test.ts": {
+      "sha256": "36c844d6bdb90930845db0bec0a33c9c5c90fe7bf2d5d7ae65eab384dd6d3976",
+      "planningWeight": 10610
+    },
+    "apps/api/test/session-create-golden-postgres.test.ts": {
+      "sha256": "b6d17afb736b3356805b1e95d77b78d8a66ebaf091d2603f4092896cad1f5438",
+      "planningWeight": 11830
+    },
+    "apps/api/test/session-depth-policy.test.ts": {
+      "sha256": "73b0dd6bad3a51ddab8749d90a76c7346c6488bdc8a03e868eea07a7cf6fd537",
+      "planningWeight": 13480
+    },
+    "apps/api/test/session-human-input-routes.test.ts": {
+      "sha256": "54c01d5f257171cd959e4f2f51713c143014b2929c35b863068c8bd7141fc9ca",
+      "planningWeight": 12200
+    },
+    "apps/api/test/session-list-burst-postgres.test.ts": {
+      "sha256": "e73b0d8c8239da6b774631f57ebe87af1da0cdab7d1e172ec47bdd688d2c2837",
+      "planningWeight": 82480
+    },
+    "apps/api/test/session-mcp-compact-postgres.test.ts": {
+      "sha256": "1848623c8a161676a1b6beda08b15245990ff271595abb91d6c2a6a419d82a13",
+      "planningWeight": 11810
+    },
+    "apps/api/test/session-model-settings.test.ts": {
+      "sha256": "d82d066e91aa2fefcf9e899e3d86c5a208607408e7779a5f3e352f4a93abf1f2",
+      "planningWeight": 17110
+    },
+    "apps/api/test/session-opening-search-postgres.test.ts": {
+      "sha256": "2cb557b36183c4f71ae23d4363923075ed0c2095ca70163e456682214f1b5064",
+      "planningWeight": 42430
+    },
+    "apps/api/test/session-proxy-chats.test.ts": {
+      "sha256": "9a4e177b4f525dc8d0ef02a341bfd1abbd70251288ec8a68557e48a4f6983751",
+      "planningWeight": 15490
+    },
+    "apps/api/test/session-realtime-routes.test.ts": {
+      "sha256": "0adf0a3c076976f6dde01f75385f160fdede7ae3b22c705306dce119b0c42df7",
+      "planningWeight": 11820
+    },
+    "apps/api/test/session-replay-pages-postgres.test.ts": {
+      "sha256": "338c6a6a1980d8800c9da1e00a0dbb10ac353f745df1070a925c4cef5ec2bd8e",
+      "planningWeight": 19080
+    },
+    "apps/api/test/session-repository-attach-postgres.test.ts": {
+      "sha256": "fa6bfa84025dccf29aafb565d791ba929f7e2c022ac21a79841c3a2269ec39e6",
+      "planningWeight": 12960
+    },
+    "apps/api/test/session-resource-removal-route.test.ts": {
+      "sha256": "2560380760f4b72368068acfbf154ef44e53dbaf6c121288e8d7a0151277cf2f",
+      "planningWeight": 17370
+    },
+    "apps/api/test/session-response-mcp-credentials.test.ts": {
+      "sha256": "bec8e393d50d8e95d9505bf3bb47686558d5d3688735863d707f6cc4d19c59b3",
+      "planningWeight": 17270
+    },
+    "apps/api/test/session-target-mcp.test.ts": {
+      "sha256": "c249bfcd659f9edb11e2ab91e1e617ab20bf2648256bcc40006eb7a5cdb79307",
+      "planningWeight": 11180
+    },
+    "apps/api/test/session-tools-other-workspace.test.ts": {
+      "sha256": "1836ab2aeef182d462478b28374dd3362b4a98a892d6cc8253292f5bee3e33ec",
+      "planningWeight": 10520
+    },
+    "apps/api/test/session-unattended-goal-postgres.test.ts": {
+      "sha256": "88c86a6d70588ba6ccda0f57c53773e8b673c9f3999fd8a899131fc363c7b973",
+      "planningWeight": 13920
+    },
+    "apps/api/test/session-unattended-postgres.test.ts": {
+      "sha256": "6e638f42f47b023800ddd52e3125c39b37bc4f757547a5a4d1843c576e022fc0",
+      "planningWeight": 12610
+    },
+    "apps/api/test/session-usage-limit-routes-postgres.test.ts": {
+      "sha256": "92bacc4b98bb8e197721a9f53b473b1ddc6c645e6cb33a202cd98c58a40246c5",
+      "planningWeight": 13610
+    },
+    "apps/api/test/session-wait-consumed-child-result.test.ts": {
+      "sha256": "491939e3796160d01d41d07c2af9ebb22dd438bea6203986fde4dd087afaa122",
+      "planningWeight": 23050
+    },
+    "apps/api/test/session-wait-mcp.test.ts": {
+      "sha256": "42df6a6247d7497d782bc34bfa32e51bbd46c4c027d7b56765ff5a30af7061dd",
+      "planningWeight": 15650
+    },
+    "apps/api/test/signup-network-onboarding.test.ts": {
+      "sha256": "b43c13c50b7b08b6d89479e3623fbc7b0ef7df454af44b47ed0d7cb9d84b9ecb",
+      "planningWeight": 18100
+    },
+    "apps/api/test/site-audience-postgres.test.ts": {
+      "sha256": "ec9db5f5b6d58018252bcd3f334a2780d96edeedec294e41cf8381523682d7cd",
+      "planningWeight": 11250
+    },
+    "apps/api/test/site-data-postgres.test.ts": {
+      "sha256": "f0372e1df7a00944250b931196c6e1a68cb37dca0055ceb4882d8b73c960e941",
+      "planningWeight": 33740
+    },
+    "apps/api/test/site-frame-boundary-postgres.test.ts": {
+      "sha256": "160b5706e033dfa0e352038002db008fb3dd000c5e832746f23ef20e2d7ffa36",
+      "planningWeight": 19790
+    },
+    "apps/api/test/site-lifecycle-cancellation-postgres.test.ts": {
+      "sha256": "12c100d03f874f2cb080db1b8abba67032d7b986e43a1a5c78b9f0f92f3a6e16",
+      "planningWeight": 27710
+    },
+    "apps/api/test/site-sql-postgres.test.ts": {
+      "sha256": "5ebdd98c93327e3e3cd43c10bf031d88da8fc3af8d76e0f80ac2a56dab7ee45c",
+      "planningWeight": 35280
+    },
+    "apps/api/test/slack-agents-admin.test.ts": {
+      "sha256": "c9ae59c327f67741e7c37169e234ac89a7bd2e364aecf9bb85dc2a45e8e7a126",
+      "planningWeight": 11240
+    },
+    "apps/api/test/slack-bot.test.ts": {
+      "sha256": "4b2ee378fc641c06a0bd0361de2da5a930340f2253aedafcd593533a516c0fe6",
+      "planningWeight": 32720
+    },
+    "apps/api/test/slack-channel-routes.test.ts": {
+      "sha256": "7dd40963790c1196f6adb22b38c5775627b2d219176dc052b48584282e711252",
+      "planningWeight": 10070
+    },
+    "apps/api/test/slack-interactions-integration.test.ts": {
+      "sha256": "7a9aa3223f7aa434c8ba843c784460afb5806dc3c351b0ded944d2828b025e48",
+      "planningWeight": 74300
+    },
+    "apps/api/test/slack-private-session-authorization.test.ts": {
+      "sha256": "bd683f52d340190712049488ff42e338ab59e8975aa54581227407f8f1a64319",
+      "planningWeight": 11130
+    },
+    "apps/api/test/supergrok-core-routes.test.ts": {
+      "sha256": "c39d1a5a71ba6b8026987e7f84abd6d0d093fb725121ccfac6270c9672cc47b9",
+      "planningWeight": 19890
+    },
+    "apps/api/test/supergrok-routes.test.ts": {
+      "sha256": "50fa9b361e831a28a681a6d48fa750259ef4a7cd21ffd13b95476db2169e65fd",
+      "planningWeight": 10220
+    },
+    "apps/api/test/teams-bot-postgres.test.ts": {
+      "sha256": "ef5ec49dd5f9b24723845baaf60f9a775da287e4aff8d02e9d587424d04eda02",
+      "planningWeight": 27800
+    },
+    "apps/api/test/teams-routing-postgres.test.ts": {
+      "sha256": "65e9a8ad4781548a1b34f4f5d3ae28de68d51ae8b8e72b764b68aa36882f22de",
+      "planningWeight": 28650
+    },
+    "apps/api/test/unconnectable-capability-setup.test.ts": {
+      "sha256": "6cb2778465209005ff841460320a5c61547b5110b6da9793ce450faae5a2eeab",
+      "planningWeight": 11290
+    },
+    "apps/api/test/vault-providers.test.ts": {
+      "sha256": "374be5f5aed989adcd011d6e9769427bd41434cb71760aa25b4fe20ae66a8ad3",
+      "planningWeight": 12610
+    },
+    "apps/api/test/workspace-artifacts.test.ts": {
+      "sha256": "e456629a58562ed462c19a4b9f1756937d1e52ace49733f9e551fdba45f169b2",
+      "planningWeight": 10300
+    },
+    "apps/api/test/workspace-content-flow-e2e.test.ts": {
+      "sha256": "262a8005edea7e61e12670fdf3790f42f2ac0fd48d80407c5c3669afc68e5a72",
+      "planningWeight": 17320
+    },
+    "apps/api/test/workspace-content-flow-mcp.test.ts": {
+      "sha256": "77890ebed6fb3ee401ea415f74fefd8464c2e528c165fe63a7deb3617e5169d7",
+      "planningWeight": 10960
+    },
+    "apps/api/test/workspace-tool-target-fence-postgres.test.ts": {
+      "sha256": "1bb70be3f2fc08ffcbc114daab101980b5600db32114771956167ba26fbd4d2e",
+      "planningWeight": 31190
+    },
+    "apps/api/test/xai-core-personal-status-postgres.test.ts": {
+      "sha256": "9de3c2f4a39a2e898fc525b265a350dd6363cd51af24281694f424c4cc231bb2",
+      "planningWeight": 13960
+    },
+    "apps/site-gateway/test/frame-stream.test.ts": {
+      "sha256": "eaf12960c31bb2a9d5d36b88f9ce86f68fbb6d4adf697fc29da267104706b74e",
+      "planningWeight": 11070
+    },
+    "apps/web/src/components/playground/recorded-client.test.ts": {
+      "sha256": "8bd475f4993756c28be10bf876f7b0d48b0f7c211df92cd6c44dcccfbd88e4a6",
+      "planningWeight": 10160
+    },
+    "apps/web/src/components/settings/appearance-section.test.tsx": {
+      "sha256": "58cd5b974b10859313f18ae51e96ab4aa963e3ecdf0ed7be83fb9e0933e772fe",
+      "planningWeight": 15080
+    },
+    "apps/web/src/lib/this-computer-link.test.ts": {
+      "sha256": "5009d7b08f3703746437e97dd730be3ba28bc6adad0bee1d9b72ac984c108cc5",
+      "planningWeight": 16730
+    },
+    "apps/web/src/lib/use-new-session-draft-outage.test.tsx": {
+      "sha256": "c059025c3b71deb0f30ed2cd9e7ea861cf6af770aa45ed1c7f07b520a458fb3d",
+      "planningWeight": 12370
+    },
+    "apps/worker/test/agent-config-enforcement.test.ts": {
+      "sha256": "005a8560c693ec1690068bba3c50d37a991559e6750ca5fc3fbe882820a198ea",
+      "planningWeight": 85500
+    },
+    "apps/worker/test/api-key-capacity-wait-postgres.test.ts": {
+      "sha256": "342a8b38e81acc671bb9df433806f5f00dbb5c837a050ad419e7eeafbc56d683",
+      "planningWeight": 16760
+    },
+    "apps/worker/test/assistant-message-events.test.ts": {
+      "sha256": "aef9e2f77a10108946da0d2593a249718d9f6da7c5a0560ea87b0fcdf90b0679",
+      "planningWeight": 28490
+    },
+    "apps/worker/test/automation-inventory-gauge-postgres.test.ts": {
+      "sha256": "155e737ee7ca87ab1bd651aee0233a54a03499ec4d8dfb92c152c5037d8dd02c",
+      "planningWeight": 11610
+    },
+    "apps/worker/test/automation-steer-postgres.test.ts": {
+      "sha256": "23b5f5221133d9b7df3625880c560c934b9849e1a482b952d62ed346f492e185",
+      "planningWeight": 64930
+    },
+    "apps/worker/test/capacity-waiting-turns-gauge-postgres.test.ts": {
+      "sha256": "928ebabdf5a5eaa1ecd916488a1bd227dd51f351ecde5b8ca429c768ae4ce4c1",
+      "planningWeight": 18030
+    },
+    "apps/worker/test/child-terminal-result-answer.test.ts": {
+      "sha256": "f4764d032985e617efdfcb57fb623c84babf9899acbd22e026bd483608d59c4a",
+      "planningWeight": 18630
+    },
+    "apps/worker/test/claim-credits-refusal-postgres.test.ts": {
+      "sha256": "a6a3ece5d7c651c81af5d228d89f04cf5918f59c645fd963f1fad52d5c923fbb",
+      "planningWeight": 25010
+    },
+    "apps/worker/test/claim-warm-pool-postgres.test.ts": {
+      "sha256": "eae3a478a0896277f28ad86f3701afddb305cc1cc0c9d63ca626846856bdb25f",
+      "planningWeight": 19760
+    },
+    "apps/worker/test/claude-core-failure.test.ts": {
+      "sha256": "3d33f47d1dfd95b3b7b5c9e825e4c97f65e05dd8d27178b1af961312940b99f6",
+      "planningWeight": 32120
+    },
+    "apps/worker/test/codemode-dispatcher.test.ts": {
+      "sha256": "9b810939bb73769909a8dfd2d5ed4148d62682018a6e91a084d81a0336997635",
+      "planningWeight": 30090
+    },
+    "apps/worker/test/connected-command-cleanup-integration.test.ts": {
+      "sha256": "90af82d506aa84681971f95870f8763379844101a14deb46e8671372eaef84ac",
+      "planningWeight": 26320
+    },
+    "apps/worker/test/context-compaction-activity.test.ts": {
+      "sha256": "d658ae8b196dbd981f7cbc443503bd57138a6eb2dba4d531b2feae8ea610e656",
+      "planningWeight": 29430
+    },
+    "apps/worker/test/crashed-worker-orphan-requests.test.ts": {
+      "sha256": "b1dedd36b6b9bad922b1b4cb8829e42949408f22f7db1e319da57e6e74cad026",
+      "planningWeight": 10440
+    },
+    "apps/worker/test/customer-mcp-server-origin-postgres.test.ts": {
+      "sha256": "5134b6ce4a3d57bd73a37f22904e134647cc39d7b820a2ea4a4321ee41981a2f",
+      "planningWeight": 27000
+    },
+    "apps/worker/test/drain-snapshot-fallback.test.ts": {
+      "sha256": "a7a715118e862debe4e2cac0fd605e536a020afad8239fe845debadb182038f4",
+      "planningWeight": 46600
+    },
+    "apps/worker/test/drain-snapshot-observability.test.ts": {
+      "sha256": "ceb67891243d29ab0ab0f6e8024ba55f2d5cb2e3d46d43614fed87536bc84072",
+      "planningWeight": 11050
+    },
+    "apps/worker/test/eager-tool-list-join-postgres.test.ts": {
+      "sha256": "7df195428663eb5fffe60031fb1f8021966dc2d0312ad934e6d8c28acf642dc2",
+      "planningWeight": 11560
+    },
+    "apps/worker/test/ended-epoch-blockers.test.ts": {
+      "sha256": "d9b6ac09ee27a0029193c3734880ed8ccb7106be270ca3d37977aae14c8a7b6c",
+      "planningWeight": 24250
+    },
+    "apps/worker/test/ended-epoch-setup-uncertainty.test.ts": {
+      "sha256": "b8472328475c1dd35c52282f86efe8d4b477088ea4946ae71661efebb7070bde",
+      "planningWeight": 13940
+    },
+    "apps/worker/test/eu-only-turn-postgres.test.ts": {
+      "sha256": "f71a652756da171dd236006e2fc0b2b2923508fbeb8baff0690320c639ec788c",
+      "planningWeight": 16220
+    },
+    "apps/worker/test/final-reply-postgres.test.ts": {
+      "sha256": "14e449a9377401ecaa91be251246929a4550c868eab034aa794cc8bdb98c6eb9",
+      "planningWeight": 36820
+    },
+    "apps/worker/test/goal-complete-reply-postgres.test.ts": {
+      "sha256": "6031137e94de27c9df30c74b7ca2016c8a40c4e5bb34316b99eaf8d9a6014a88",
+      "planningWeight": 12380
+    },
+    "apps/worker/test/home-client-repair.test.ts": {
+      "sha256": "7722dfb354785535325b6dd10e02e40570d7f6f12e078cd505370eb5d24ddce4",
+      "planningWeight": 30110
+    },
+    "apps/worker/test/idle-command-containment.test.ts": {
+      "sha256": "729b9b40dd4ab9b02802ed6b8448a5a005618a05382a141d737f1106f8cff08a",
+      "planningWeight": 37860
+    },
+    "apps/worker/test/idle-interaction-release.test.ts": {
+      "sha256": "a5765c40a5abdff0ff251d70837f7d211e8d8c4b20694d1dff07d14d43a78007",
+      "planningWeight": 16670
+    },
+    "apps/worker/test/idle-sandbox-checkpoint.test.ts": {
+      "sha256": "cb01ab750e1e78c01c793384b507b447a99e4bfa8584fcda2e3401118c6d040b",
+      "planningWeight": 28820
+    },
+    "apps/worker/test/initialized-native-worker.test.ts": {
+      "sha256": "7aac8556d527e9b1104ec36f8c4d31d4013a07478280584b4bbe93b079f05777",
+      "planningWeight": 10700
+    },
+    "apps/worker/test/instruction-updates-prefix-postgres.test.ts": {
+      "sha256": "c377dcdd992a3b6412fec7fb28d53be357d03092f163c7b9d17cb214eeb9a2e1",
+      "planningWeight": 55560
+    },
+    "apps/worker/test/mcp-elicitation-postgres.test.ts": {
+      "sha256": "bc5a962120b70fe55521ae9e58f59ac81b383476f9f2bd67ee4a6c57e39871fb",
+      "planningWeight": 45360
+    },
+    "apps/worker/test/mcp-operation-lifecycle.test.ts": {
+      "sha256": "b3bc9c3475427ca907f45660c45820d83e64996b5ee827ead8e40bb6d6044cc9",
+      "planningWeight": 10750
+    },
+    "apps/worker/test/meeting-summary-postgres.test.ts": {
+      "sha256": "8b1dc070f91c48a2a0305b76fd3cdb6f8ad4fbed81106187463b618ce683a231",
+      "planningWeight": 22070
+    },
+    "apps/worker/test/modal-internal-mutation-retention.test.ts": {
+      "sha256": "2e0195e6f9b4c5de4a2c28f2acf2ce8d93fb0759830aa4e48ecc2b5aaf36fc77",
+      "planningWeight": 23520
+    },
+    "apps/worker/test/model-call-processing-residency-postgres.test.ts": {
+      "sha256": "5e741a6e83a269939f2551d137d6a80d658b5db690b7660089e9d06bd222b072",
+      "planningWeight": 11270
+    },
+    "apps/worker/test/optional-repository-access-loss.test.ts": {
+      "sha256": "ae949b16586913bbefa9d4cc33ab213349d67a7c4b0816e79fe8c322be128460",
+      "planningWeight": 11140
+    },
+    "apps/worker/test/prompt-prefix-invariant.test.ts": {
+      "sha256": "e4045242fccca950aca9d86f269664813e920d65530180971e3da607c91c4202",
+      "planningWeight": 232310
+    },
+    "apps/worker/test/provided-session-changed-recovery.test.ts": {
+      "sha256": "3d62486176e4f6d971be5ecb23683e943fbbc3d47db84f4b432da83c7ef41610",
+      "planningWeight": 12040
+    },
+    "apps/worker/test/provider-answer-text-postgres.test.ts": {
+      "sha256": "bfbc5b69437ebf5bed29cff9500b73a3dd3f262af33e758e7e9547ae71b268e1",
+      "planningWeight": 25500
+    },
+    "apps/worker/test/retained-process-reconciliation.test.ts": {
+      "sha256": "1a59d09757b17cf59c0a87f4bc6573ee5d1b2da51e35e5bf44a230397609eb08",
+      "planningWeight": 60540
+    },
+    "apps/worker/test/sandbox-lease.test.ts": {
+      "sha256": "0529bbc91fb31bdb31a01de429b0376259776b36a4ab2cc9c38a24938bdd3371",
+      "planningWeight": 19780
+    },
+    "apps/worker/test/sandbox-routing.test.ts": {
+      "sha256": "c03fbda0894fa1ff49d3512b53c2fa691d017e61edc9e99c4735ba734bb978a3",
+      "planningWeight": 27580
+    },
+    "apps/worker/test/schedule-default-notifications.test.ts": {
+      "sha256": "79f0942036323f44e0efb25cca38e53d85105db71f6538f02edfe7085eaec2ac",
+      "planningWeight": 10800
+    },
+    "apps/worker/test/scheduled-alert-occurrence.test.ts": {
+      "sha256": "67f70314ad5732821de01c0ad8a0cd7784a206ed27765a3980a7b2209ed4e2d7",
+      "planningWeight": 30840
+    },
+    "apps/worker/test/scheduled-external-link.test.ts": {
+      "sha256": "244cb98054c6989a4ec417fb38691999fe8ade2dd7145e2dd20a43693669a009",
+      "planningWeight": 10490
+    },
+    "apps/worker/test/scheduled-owner-only-event-run.test.ts": {
+      "sha256": "24e2ec728b68acf78d86848d8df942fb5989bfa249704d9547c71a961e7dccbb",
+      "planningWeight": 13160
+    },
+    "apps/worker/test/scheduled-run-creator-selection.test.ts": {
+      "sha256": "c262bc85d2836b65ff2cb49554695e7a4a61e61cc4bab64b820a40989a7aeaa4",
+      "planningWeight": 15580
+    },
+    "apps/worker/test/scheduled-task-access-attention.test.ts": {
+      "sha256": "321b3c8eef23df42eeac8e20038a3bca27383bd2a93aba048aed176cdf021f07",
+      "planningWeight": 12690
+    },
+    "apps/worker/test/scheduled-task-agent-chat.test.ts": {
+      "sha256": "47ce552263f6029acf1ff76b4fe0a49282c865423a5dd4d329c127a7256ffaf9",
+      "planningWeight": 16520
+    },
+    "apps/worker/test/scheduled-task-agent-config.test.ts": {
+      "sha256": "4bc70e57db0f87168cd2f337b447ec253f66fd8a8a44b923cb881cb9f8157460",
+      "planningWeight": 18330
+    },
+    "apps/worker/test/scheduled-task-bundled-skill-selection.test.ts": {
+      "sha256": "bd0468ba7d1af36b13a9fbbef6fcc20b61ea604d44654bbd223e8e1d81fd54f9",
+      "planningWeight": 11660
+    },
+    "apps/worker/test/scheduled-task-creator-policy.test.ts": {
+      "sha256": "897b917ec029119c24a3e6bfeb208e6db818568dcef578ce01ae232f8daf80b3",
+      "planningWeight": 20700
+    },
+    "apps/worker/test/scheduled-task-default-environment.test.ts": {
+      "sha256": "821529c2da16fba61eabbd82d3af503ada8cf8d68ea1e00d893c8717d7c23b27",
+      "planningWeight": 10340
+    },
+    "apps/worker/test/scheduled-task-default-model.test.ts": {
+      "sha256": "876f84dffe7746b0b9afc5638d68e45f18b954aab4ef17b75b678a6befe3e2bd",
+      "planningWeight": 12450
+    },
+    "apps/worker/test/scheduled-task-model-catalog.test.ts": {
+      "sha256": "f108f4e2a7e836f1323875d18dccecfffdde6b18d7ff5ef563a990fc1dda6d56",
+      "planningWeight": 12850
+    },
+    "apps/worker/test/scheduled-task-personal-authority.test.ts": {
+      "sha256": "f7f0617c300289e633b93ace5d57b81bda2f072973298f5fc058e201da3cb1e4",
+      "planningWeight": 26540
+    },
+    "apps/worker/test/scheduled-task-slack-routing.test.ts": {
+      "sha256": "b39569a100545b83ba6899cbda60ac1a6f5e0c6515102dc53a31de76ceab761f",
+      "planningWeight": 13560
+    },
+    "apps/worker/test/session-archive-postgres.test.ts": {
+      "sha256": "b7f6cd7e80472596317e4736d1c144eac5236fdab7ff30efe2bf483600f23db6",
+      "planningWeight": 14820
+    },
+    "apps/worker/test/session-title-custody-postgres.test.ts": {
+      "sha256": "ec3f8c4f559dc2ecdf2dc98441600951e8e1279c98049497f1f9fb78c06bc732",
+      "planningWeight": 13390
+    },
+    "apps/worker/test/session-usage-limit-postgres.test.ts": {
+      "sha256": "6a694b8106f1d81243c4306db865cd388968853612513a54f35b53b0a2d09f3e",
+      "planningWeight": 72180
+    },
+    "apps/worker/test/session-work-reconcile-postgres.test.ts": {
+      "sha256": "56f738379197d1fa217e1cf4a604cb800f3632834c70c2c8b124222094e6f109",
+      "planningWeight": 24980
+    },
+    "apps/worker/test/site-guest-personal-workspace-postgres.test.ts": {
+      "sha256": "3cb3bf015575d1ba06b0db3b1c5b63ab297a8f570494b81ed78cca0503c644e9",
+      "planningWeight": 17010
+    },
+    "apps/worker/test/skill-save-creation.test.ts": {
+      "sha256": "2ad06cff01ed9de8fc5fbc26a469bdf5d828ed6c49d8d090352f4328df4da548",
+      "planningWeight": 11720
+    },
+    "apps/worker/test/skill-save-refusal.test.ts": {
+      "sha256": "2977154a8664cf296fcca8db5e04250577e5754aa81b00b9634f87124d556d82",
+      "planningWeight": 10160
+    },
+    "apps/worker/test/steer-at-model-step-postgres.test.ts": {
+      "sha256": "2b57ac8e684b8f56ec69b7420dca9518ba54553cd1619c4305151a158103a679",
+      "planningWeight": 31110
+    },
+    "apps/worker/test/tool-call-durable-overlap-postgres.test.ts": {
+      "sha256": "85c2dfd7c95e74311e119acebb59d2138590e5e9f7cd38c1d10ae184784d1b94",
+      "planningWeight": 106950
+    },
+    "apps/worker/test/turn-finalization-containment.test.ts": {
+      "sha256": "1c78dff8ace1eaec51bd6c8d0c181e146bbab0f8180e6cdfe3a00c7d5509d874",
+      "planningWeight": 35170
+    },
+    "apps/worker/test/turn-startup-usage-settlement-cancellation-postgres.test.ts": {
+      "sha256": "22607c36f7f918ec642c066e38e80b7f453996844e3609d2be9c8c1e376fb2d1",
+      "planningWeight": 13660
+    },
+    "apps/worker/test/unserved-host-sandbox-backend-postgres.test.ts": {
+      "sha256": "04e7585262dc8f6fdf01f45d777128eeebe01e904f769a7abeb2ec6d779fff1a",
+      "planningWeight": 34700
+    },
+    "apps/worker/test/usage-allowance-regressions-postgres.test.ts": {
+      "sha256": "682bc3d53f8bd8f129c56ac06e5e58db6f4ed3eb634b3935c7d4a0d099e8ec6d",
+      "planningWeight": 19390
+    },
+    "apps/worker/test/warm-checkpoint-background-commands.test.ts": {
+      "sha256": "ae983dcb2aad0a63b1a17e6224c58220b8bbd263db722a2fa5df9250814c826b",
+      "planningWeight": 10060
+    },
+    "apps/worker/test/worker-shutdown-handoff-postgres.test.ts": {
+      "sha256": "2f65984358d6fbed80a34e4103ce90dc8d41b92e49c9eae1192232c636c91ad5",
+      "planningWeight": 21310
+    },
+    "apps/worker/test/workspace-governance-turn-start-postgres.test.ts": {
+      "sha256": "5bf9ca36d760543770c8f6d642e052507b20f5f4effafc7ded7d6a75e5a765e0",
+      "planningWeight": 19790
+    },
+    "packages/agent-host/test/this-computer-service.test.ts": {
+      "sha256": "82ed5a3b8a17e0f512819f4dc41a9c5025ee85366be737f1eb5786489f33b4bc",
+      "planningWeight": 10550
+    },
+    "packages/browserd/test/attached-capture-bound.test.ts": {
+      "sha256": "dd97e31e48adbe31de1eb7c182c9001dceab4c39661f0adaf6b95b42ea23a3ad",
+      "planningWeight": 57380
+    },
+    "packages/browserd/test/attached-cdp.test.ts": {
+      "sha256": "74a9f589af2068334da815cdc02b9d02adc7c5eb54b2e49f82bf9c1dc7996fee",
+      "planningWeight": 10320
+    },
+    "packages/browserd/test/attached-unreadable-dialog.test.ts": {
+      "sha256": "39f003fff8284626085395d45a0104ec8b7faf455b21859145795105781f2f08",
+      "planningWeight": 17100
+    },
+    "packages/browserd/test/cdp-driver-capture.test.ts": {
+      "sha256": "c012d9a51b828c70ecd60ffe6194f6455a88ebf4d209f0ffb2532a0cd95ecd8c",
+      "planningWeight": 66060
+    },
+    "packages/browserd/test/cdp-navigation-commit.test.ts": {
+      "sha256": "1ae6a9a7ee8a4ab31cfa06c53d710b226b97fab47c43d6f42a67982dbf39f5ff",
+      "planningWeight": 14940
+    },
+    "packages/browserd/test/cua-backend.test.ts": {
+      "sha256": "6c4c32df808cc7167faaab9d0fc7bd4b7181351eb60626615414aa693d7051f9",
+      "planningWeight": 21140
+    },
+    "packages/browserd/test/process-lease.test.ts": {
+      "sha256": "d3bfe161b951f7c9b89ccf588f0b83beb7bb4be52d56b3fc495168c21c5a5b5c",
+      "planningWeight": 65510
+    },
+    "packages/browserd/test/supervisor.test.ts": {
+      "sha256": "04981f5a3ca44ec3c5f3d64164ebbfeaea06cc5a7527e083a047c5a340528a9a",
+      "planningWeight": 56590
+    },
+    "packages/core/test/agent-session-allowance-postgres.test.ts": {
+      "sha256": "5e5b4aa18a1bee6bca2608906cd3b423e3e442c32537fcb1081cce901f2bdd77",
+      "planningWeight": 18050
+    },
+    "packages/core/test/audience-viewer-postgres.test.ts": {
+      "sha256": "5a586291bf7fec6a309eb3854ca0af0da74c2fac870f8d2ae0594ca9c5ba27fe",
+      "planningWeight": 17750
+    },
+    "packages/core/test/continued-connection-accounts-shared-reads.test.ts": {
+      "sha256": "423819489d052232cea058e128243834ee86fd248421ebcaaff7aecb86a26cf3",
+      "planningWeight": 10590
+    },
+    "packages/core/test/continued-connection-accounts.test.ts": {
+      "sha256": "e7d1eded87ccd7b4e5e7eba269ecde74eaeed6196612e62ed8f310859f46da4c",
+      "planningWeight": 11140
+    },
+    "packages/core/test/default-session-model.test.ts": {
+      "sha256": "1a78466e48ef74e5f377e73a28c7b1b3fd5c1831e3884c70a536986d9ea15242",
+      "planningWeight": 14290
+    },
+    "packages/core/test/insights-reconciliation-postgres.test.ts": {
+      "sha256": "2521653b1d65f2fd782e95c3ea585743cdd1ab9b3e25a49c6689e849c7ba0e1b",
+      "planningWeight": 19040
+    },
+    "packages/core/test/model-usage-after-session-delete-postgres.test.ts": {
+      "sha256": "8f5c2e9bf3104d93854c94be052106b99443bc63a3dd0b19739c63ad1a644c39",
+      "planningWeight": 32770
+    },
+    "packages/core/test/model-usage-full-debit-postgres.test.ts": {
+      "sha256": "f58500c4f0625032ef48da059099cdb26c9628aa50a2925e4762a1699c5ca03e",
+      "planningWeight": 22650
+    },
+    "packages/core/test/new-session-drafts.test.ts": {
+      "sha256": "a3db96b3fc8063a8c4e612b4c654f1d1a2982cc56d52af7b50131f624f27101b",
+      "planningWeight": 12940
+    },
+    "packages/core/test/org-agent-placement-postgres.test.ts": {
+      "sha256": "9a88a25ed9a7096bdb0d0268c45fba3c225d1d1be93284dfd741a387277bbdea",
+      "planningWeight": 27780
+    },
+    "packages/core/test/own-resource-reach-postgres.test.ts": {
+      "sha256": "c926d9cecab865c31cd2eb8c5629453549e80f47b3b1f795098ee8622fd0136c",
+      "planningWeight": 13600
+    },
+    "packages/core/test/personal-connection-delegations.test.ts": {
+      "sha256": "259a2ee709b2038c23c553d610ff471ab30d13ebc6eae70a7a9689625d7f07c5",
+      "planningWeight": 25110
+    },
+    "packages/core/test/personal-workspace-connectors-postgres.test.ts": {
+      "sha256": "e2a2780046fc10d8e722b9652f118dd5a9a157ed36919b7fcc76ff64a1b8db51",
+      "planningWeight": 11410
+    },
+    "packages/core/test/send-with-stale-connector-account.test.ts": {
+      "sha256": "55e14f93b9900ea6b31f6cfbe1c6530f5572762a6bf1da5bdd37919c20ec1f45",
+      "planningWeight": 11820
+    },
+    "packages/core/test/session-create-latency-postgres.test.ts": {
+      "sha256": "2042cc635a0ba435d7bccad085311f50d9f4fe1c4b3e3e5232de2e561a8b5f96",
+      "planningWeight": 24730
+    },
+    "packages/core/test/session-tool-policy-update.test.ts": {
+      "sha256": "1c815d3e358a974bc2df5681f5775096ca184dea56a8cfffec4b01885b99bd73",
+      "planningWeight": 13600
+    },
+    "packages/core/test/skill-presence-plan-postgres.test.ts": {
+      "sha256": "99ca393d136152091159269017763e880a5607b44cfe2c11bbe9fd711664cc0a",
+      "planningWeight": 32480
+    },
+    "packages/core/test/skill-search.test.ts": {
+      "sha256": "4b138f92de57f8695c6e32be04f30bfa604e66904e30eeaae8ef4011ca9f3fea",
+      "planningWeight": 10050
+    },
+    "packages/core/test/skills-postgres.test.ts": {
+      "sha256": "97c4c8d949627082b0ac70824f998632e478a8f597f4a2284c2da092407c53fd",
+      "planningWeight": 22160
+    },
+    "packages/db/test/account-denial-postgres.test.ts": {
+      "sha256": "3e8e175a3dea594c55ef699ed8dd492a409a29d54cde8831ecfe771c46d70040",
+      "planningWeight": 19430
+    },
+    "packages/db/test/agent-instructions-context.test.ts": {
+      "sha256": "3ed96d59d9824f68a66f0a6dfcdb1dc7ec93ecbfe9902bfdb2cc2c0ba9948596",
+      "planningWeight": 12260
+    },
+    "packages/db/test/agent-session-commands.test.ts": {
+      "sha256": "06459dd4b38d7dc46dbb7cb678e36090cf3bbdb5e3f6df45887d262243e114f9",
+      "planningWeight": 21600
+    },
+    "packages/db/test/agents-postgres.test.ts": {
+      "sha256": "b3981b3cf5b36358d71f9d637fc7377efe8a75d27cad73961c8493c6fde63d86",
+      "planningWeight": 14120
+    },
+    "packages/db/test/agents-rls-postgres.test.ts": {
+      "sha256": "414ac20dbd0d7d846691c72dfdf39cc38532f64792f1f89a2e6618b6153c1865",
+      "planningWeight": 13320
+    },
+    "packages/db/test/attempt-tool-catalogs.test.ts": {
+      "sha256": "8b1a30fc69374770c5b8c97d9a3426d40a8168ec5feb77742e6dee0484caaf01",
+      "planningWeight": 16170
+    },
+    "packages/db/test/background-command-visibility-plan.test.ts": {
+      "sha256": "ed8d73d292b2358a614db139fc4730a8518852af05fa78fd5503a72694db170e",
+      "planningWeight": 20470
+    },
+    "packages/db/test/batched-knowledge-visibility.test.ts": {
+      "sha256": "1fc4999d070863d5716b2383c46a5b067a883d81beec28863a18568b62bcee4b",
+      "planningWeight": 10970
+    },
+    "packages/db/test/billing-auto-top-up-postgres.test.ts": {
+      "sha256": "1764e318cea14eecaa142a58b369a54d54a14a0050ed871b6e3b0faa1aa02d27",
+      "planningWeight": 14540
+    },
+    "packages/db/test/billing-credit-notifications-postgres.test.ts": {
+      "sha256": "3dc5b73a0d3d345954a0c4ca5fb10c65224eb70a55afaac6a7a56b167962f1d9",
+      "planningWeight": 13980
+    },
+    "packages/db/test/billing-subscription-operations-postgres.test.ts": {
+      "sha256": "7c7384551dc1e33dccc4f69ddb122923c0cbc916816343dd2c37634729ff73f8",
+      "planningWeight": 14330
+    },
+    "packages/db/test/billing-usage-origin-postgres.test.ts": {
+      "sha256": "f1a612cbc006fc0292bfeec70e45aeeadb885b6c1f3c27922d36a024d29af5f6",
+      "planningWeight": 14210
+    },
+    "packages/db/test/billing-usage-recent-postgres.test.ts": {
+      "sha256": "537335571b7e3abfb873a3f9caafcc9df36468368c96496255876da07e6e558b",
+      "planningWeight": 28430
+    },
+    "packages/db/test/browser-deadline-checkpoints.test.ts": {
+      "sha256": "ee874088b04f87f240b58690d0a21e1b821554e6cec7a21936fe08982a04370a",
+      "planningWeight": 11390
+    },
+    "packages/db/test/capacity-waiting-turns-postgres.test.ts": {
+      "sha256": "9d4e39862d3d13722a2c97fd1961f0ed02ac8d5f25308ef761228b4b6e117dcb",
+      "planningWeight": 24020
+    },
+    "packages/db/test/card-verification-free-credit-postgres.test.ts": {
+      "sha256": "f7b32e78582db584719f4bf14f921ff8e3214e642300acbfbd27ce2ddc093a90",
+      "planningWeight": 12120
+    },
+    "packages/db/test/checkpoint-gc-fenced-postgres.test.ts": {
+      "sha256": "b8c057c5915b90af5c1fc6e08384b7435f8ac2101df697e6fe0516820f12405f",
+      "planningWeight": 14500
+    },
+    "packages/db/test/checkpoint-gc-reference-sets-postgres.test.ts": {
+      "sha256": "2b9062e9de8099e52b5e9046f1df0df92200b437781842e9ec64c4c2c7db0b57",
+      "planningWeight": 22230
+    },
+    "packages/db/test/child-lifecycle-notices.test.ts": {
+      "sha256": "e8f9b0bc7610b416668c68654b9abb682b9385f3fdf59cae2ac8cf657dbd7379",
+      "planningWeight": 20460
+    },
+    "packages/db/test/child-meaningful-attention-plan.test.ts": {
+      "sha256": "0b34ff1c5158d019785a4fa37b06c2a68ccd525ddbee7676424942ca1add1fcd",
+      "planningWeight": 15800
+    },
+    "packages/db/test/child-read-acknowledgment.test.ts": {
+      "sha256": "57bb65178d1382c78f2232897cfad426097b5ba7a123d3e10757ff242ff54f09",
+      "planningWeight": 28900
+    },
+    "packages/db/test/connected-machine-audience-postgres.test.ts": {
+      "sha256": "fcdad6c97bcc91e7d2a93654ebae45838343d640a4f875f105e6b24ce0bd5d0a",
+      "planningWeight": 28320
+    },
+    "packages/db/test/connector-action-parallel.test.ts": {
+      "sha256": "02a2e3a856dfe7b47a8b263c9b82266432b9ee3db02f83da1da7b5a291c88b0a",
+      "planningWeight": 16490
+    },
+    "packages/db/test/connector-choices-follow-login-postgres.test.ts": {
+      "sha256": "fb4aa7891df31bc6ffac302e7b417d6ac5dabca3237e6e2cd1d739351ad7ad1b",
+      "planningWeight": 14890
+    },
+    "packages/db/test/console-backfill-postgres.test.ts": {
+      "sha256": "bca5151a44fe7e3c92b3e7e6178b084a05fe8518ce1baf4454743f6f27e01a8e",
+      "planningWeight": 12100
+    },
+    "packages/db/test/continue-waiting-work-postgres.test.ts": {
+      "sha256": "e89ad3329dc5cd4b856cee9d098ffde7ce5a059cac250d529830eb1d415b0aa2",
+      "planningWeight": 15520
+    },
+    "packages/db/test/continued-connection-account-intent.test.ts": {
+      "sha256": "7042d5f78683f0da5dfa69ec8e962eadb3a919cb4978be6c0d03db7d199e260f",
+      "planningWeight": 13890
+    },
+    "packages/db/test/credit-ledger-account-totals-perf-postgres.test.ts": {
+      "sha256": "55cabf9bb8e891bd09a6c2bddede5e9343b1df8a0e8937776512987394110ab1",
+      "planningWeight": 16240
+    },
+    "packages/db/test/credit-spend-source-postgres.test.ts": {
+      "sha256": "d22466db75a9bf66c1232c295fd483c215c81d0718c851023e123fb9583e9ff7",
+      "planningWeight": 24630
+    },
+    "packages/db/test/database-pool-observer-postgres.test.ts": {
+      "sha256": "510204de9a81ba6bf15aff898660fc6243bdc3ae83167091f55ef7bc070dd74c",
+      "planningWeight": 12390
+    },
+    "packages/db/test/database-transaction-provenance.test.ts": {
+      "sha256": "06297621d9ac33976baccfd794397f06711488c49ba65e093e3bdef690b6ad5a",
+      "planningWeight": 17400
+    },
+    "packages/db/test/document-migration-audit-surface.test.ts": {
+      "sha256": "f54ada1725e22aea5bfb32cb486593a8d34bd7538117a9ccb32968d36dee48c1",
+      "planningWeight": 10540
+    },
+    "packages/db/test/durable-goal-wake.test.ts": {
+      "sha256": "bf7513c42897247d5ad94b388b16765ec59d8980044cc2101ca3d07541d4f936",
+      "planningWeight": 29500
+    },
+    "packages/db/test/editable-artifact-audience-postgres.test.ts": {
+      "sha256": "fca1d325e7e13a284bac6f40f4b1bbfc632980679c929bc170225d8ace1d591f",
+      "planningWeight": 21910
+    },
+    "packages/db/test/editable-artifact-personal-workspace-postgres.test.ts": {
+      "sha256": "4da4cc535691386ad235bc08a8c275ff400c6b1426982cee74ccf6b479e5412b",
+      "planningWeight": 10140
+    },
+    "packages/db/test/effective-session-policy-plan.test.ts": {
+      "sha256": "10053b4be374cb6d6e78aa99e5befff06112a80adf085b193d91d7d5f3e2fa4b",
+      "planningWeight": 10660
+    },
+    "packages/db/test/entra-sso-postgres.test.ts": {
+      "sha256": "70b1f65c6b199f17904a60f457e862f613de21d10d540279f33a654e30cf8891",
+      "planningWeight": 12680
+    },
+    "packages/db/test/exited-worker-admission-postgres.test.ts": {
+      "sha256": "0af86cc38cef0eca8fbc78cff1d321dd1ebe8eb01b99337dd15fba69c7c96c7d",
+      "planningWeight": 18520
+    },
+    "packages/db/test/farm-signals-postgres.test.ts": {
+      "sha256": "b5889c572e22a828a07d71ef45ad48a5a20cfd81182c9689ced593244b2a1f65",
+      "planningWeight": 20500
+    },
+    "packages/db/test/free-credit-signup-cutoff-postgres.test.ts": {
+      "sha256": "da8da527d1fe28de55b85f2dfe546b3e399c0f5571dcba79f609f2fa979dd6c3",
+      "planningWeight": 17620
+    },
+    "packages/db/test/free-plan-credits-postgres.test.ts": {
+      "sha256": "12786d3f4f073f23d9530eeb832f67fff09006cad8ae6bad9bb20a814cfb731b",
+      "planningWeight": 21870
+    },
+    "packages/db/test/hot-routine-plans-postgres.test.ts": {
+      "sha256": "65b8d26629d7450f3762678fcbeb656986d334e3cdd452db312106570427a69f",
+      "planningWeight": 18730
+    },
+    "packages/db/test/inbox-causal-authority.test.ts": {
+      "sha256": "0d389e8331767c37818809173ad928721fbbce1e36b797897d529b19292b2201",
+      "planningWeight": 10710
+    },
+    "packages/db/test/inbox-schedule-threads-postgres.test.ts": {
+      "sha256": "5ab25128c7b5036c2fdbf85d2ea00ae6a8287ba21b64ece51a403032399886ef",
+      "planningWeight": 16420
+    },
+    "packages/db/test/insights-model-bundle.test.ts": {
+      "sha256": "c16bc7ce6c39c56104d09c6eb68ddc097dfff9d6e3079f01adb594a738bd69f0",
+      "planningWeight": 17950
+    },
+    "packages/db/test/insights-usage-charge-rollups-day-buckets-postgres.test.ts": {
+      "sha256": "0aefdaf280bc2f8f515947e30638970046567baa2ec96ff3ba74896a3ff76602",
+      "planningWeight": 313720
+    },
+    "packages/db/test/insights-usage-charge-rollups-postgres.test.ts": {
+      "sha256": "b7a60276f9a21b8faaae775a7a2a1194d9ce24ece9331615e5c1e78cf839732f",
+      "planningWeight": 169750
+    },
+    "packages/db/test/insights-usage-charge-rollups-reads-postgres.test.ts": {
+      "sha256": "946e0577f88342740395d2887ed8caefb486ccc7e87938076e2cc184b7796021",
+      "planningWeight": 174700
+    },
+    "packages/db/test/insights-usage-charges-postgres.test.ts": {
+      "sha256": "62de591056875e7b02ae847455e44511109f355fa06034c504605028dc7ef7dc",
+      "planningWeight": 13020
+    },
+    "packages/db/test/knowledge-batch-read-postgres.test.ts": {
+      "sha256": "1602d181df3417671b3ae4a85896b6db7b7f7e7cc881cc0e2e194935a9acdd37",
+      "planningWeight": 20070
+    },
+    "packages/db/test/knowledge-collection-activity-postgres.test.ts": {
+      "sha256": "0bc854cf654bff2da6d3cc416854de96b1347e9c6b3b5b0a0067d70accecbb19",
+      "planningWeight": 296330
+    },
+    "packages/db/test/knowledge-collection-listing-postgres.test.ts": {
+      "sha256": "809b4e5e99630adebc6920a4c8e6478b26129d467f773cb5efefd0d4bdcfa107",
+      "planningWeight": 16730
+    },
+    "packages/db/test/knowledge-visibility-plans-postgres.test.ts": {
+      "sha256": "e7e653e2fa9f36091223bd7985cbee7c760e640331055d16313bfb0305fba20a",
+      "planningWeight": 18650
+    },
+    "packages/db/test/live-personal-machine-consent-postgres.test.ts": {
+      "sha256": "b0c96ecd6fdec52302489edab6576f82cd40a08fd07002b35447753aed3144e8",
+      "planningWeight": 42660
+    },
+    "packages/db/test/maintenance-probe-projections-postgres.test.ts": {
+      "sha256": "236377753e1c511619b9efac48c0b20cb2da0f9ae8ccc79d332730358add2814",
+      "planningWeight": 12900
+    },
+    "packages/db/test/maintenance-work-probes-postgres.test.ts": {
+      "sha256": "65c0000ec11a1786b324701e0c4c35cd6b18fe924e8c2d3fc0199d8ef2bd0ac4",
+      "planningWeight": 24610
+    },
+    "packages/db/test/managed-auth-session-sets.test.ts": {
+      "sha256": "1964a225a11d07bea760864133697f9c8ed1b9c3a4cd4d5dae19e0bf23c0795e",
+      "planningWeight": 10760
+    },
+    "packages/db/test/mcp-operations.test.ts": {
+      "sha256": "6d0a41ee6e698157c5dc77d7ba00dd6fed99888a1838d5b33723752326e462e3",
+      "planningWeight": 19900
+    },
+    "packages/db/test/migrate-ordinary-lock-timeout.test.ts": {
+      "sha256": "8d199999b3e883ed74f506fe3f4bb5db31d78616ae6aeff8fb9405fd0c5dbb20",
+      "planningWeight": 17790
+    },
+    "packages/db/test/migration-1006-signup-use-case-everyday.test.ts": {
+      "sha256": "a44155accb65b68f11d806b2109b293bf0a37183655ca7e204dcd5df96291250",
+      "planningWeight": 10700
+    },
+    "packages/db/test/migration-1107-agent-calls.test.ts": {
+      "sha256": "bcc3edff4a8f9a3c3292075b0355175c2db1d1ba8a33c33ce7578dcb7891da34",
+      "planningWeight": 17810
+    },
+    "packages/db/test/migration-1120-subscription-sql-cutover-gates.test.ts": {
+      "sha256": "f028c671083522ca40439a6579eae5bdff6ce6718ca2dfdcf8f716c4eecd10c9",
+      "planningWeight": 11970
+    },
+    "packages/db/test/migration-1128-billing-usage-origin.test.ts": {
+      "sha256": "339752a30ca4607a3d390b1514494e823cdc149d473aff1f5d6545f525ac15fc",
+      "planningWeight": 10480
+    },
+    "packages/db/test/migration-1212-organization-webhook-agent-calls.test.ts": {
+      "sha256": "953a5efe68d367da9de8a0f5815079a7c455b51c845101da145ecea9fd868ff9",
+      "planningWeight": 10730
+    },
+    "packages/db/test/migration-1273-drop-retired-automation.test.ts": {
+      "sha256": "e826c3aea6769a99d8ee4c0fa3a61f7b847a686bd2bb3ab81aaff249398446ae",
+      "planningWeight": 11730
+    },
+    "packages/db/test/migration-1274-queued-turn-hold-runtime-grant.test.ts": {
+      "sha256": "18f0b038e9ca9ac81cd82329ee99f5d986857894dd86396e3e368beabd64b921",
+      "planningWeight": 10720
+    },
+    "packages/db/test/migration-1282-recording-compact-inventory-grant.test.ts": {
+      "sha256": "c7692be3be41ae3babc665e1852fdc9e178e020cb9c813e7f650fe2f37ff94b8",
+      "planningWeight": 10220
+    },
+    "packages/db/test/migration-1285-drop-retired-provider-waiters.test.ts": {
+      "sha256": "a59bfb66b47c61ef337849f857da40a9a6d73bea66d557c2f3e65ba493db6ce1",
+      "planningWeight": 10360
+    },
+    "packages/db/test/migration-1286-drop-retired-subscription-pools.test.ts": {
+      "sha256": "5502ab15051b1b0c36f66091dcb068dceb264824af72b2bfeb7f2b4970005689",
+      "planningWeight": 12570
+    },
+    "packages/db/test/migration-1289-quiet-replies.test.ts": {
+      "sha256": "9ace0203532baa60a7a39af27403172ad4114b3a5c133fcf89afaf521cf11656",
+      "planningWeight": 11030
+    },
+    "packages/db/test/migration-1302-ultrafast-latency-mode.test.ts": {
+      "sha256": "e63573f0c7337ec10653201b8eb672fdd4cc7b88bd85ed1dd43228182253dc1b",
+      "planningWeight": 11180
+    },
+    "packages/db/test/migration-1437-agents-legacy-drop-postgres.test.ts": {
+      "sha256": "431bdd9ee29131f435884b59cfefda2e73d25ae5f8daf7daba4c6ddeaf371898",
+      "planningWeight": 10750
+    },
+    "packages/db/test/migration-1449-agents-first-message-postgres.test.ts": {
+      "sha256": "19d1adbee8943e068b74c658a19405053388d1713ebcde7fc0b3bd1c3f0a1602",
+      "planningWeight": 10340
+    },
+    "packages/db/test/migration-1479-organization-warm-sandbox-counts-runtime-grant.test.ts": {
+      "sha256": "df7206ae9eb511403aa456b99bb3fbdeb4b77a480cf6582d35443e74dee766d1",
+      "planningWeight": 10310
+    },
+    "packages/db/test/migration-1487-nango-live-connection-owners-postgres.test.ts": {
+      "sha256": "03e0c17956da91f88c40b8a6e14158132191677be56aca00c0c22bc20a7c9bd2",
+      "planningWeight": 10530
+    },
+    "packages/db/test/migration-1490-sandbox-unpaid-fleet-runtime-grant.test.ts": {
+      "sha256": "4384929961f514e50280a510b6bada552853498d737c13c870930db5f2da7543",
+      "planningWeight": 10400
+    },
+    "packages/db/test/migration-1502-sandboxes-of-archived-chats-grant.test.ts": {
+      "sha256": "bee1f34f9cc244fe7610eb0453893bda8a19423b30e90db4a410570c39f94d04",
+      "planningWeight": 10400
+    },
+    "packages/db/test/migration-1576-credit-ledger-account-totals.test.ts": {
+      "sha256": "22010ccc0b1e053212a12c42b7bf9caa03008f3b3f921043737ce5e17ea59931",
+      "planningWeight": 24980
+    },
+    "packages/db/test/migration-1595-account-deletion.test.ts": {
+      "sha256": "629d58625f18e1f3792ca7b54d17ee80afedcd1b9565d7286f396c8758fb3e9d",
+      "planningWeight": 19870
+    },
+    "packages/db/test/migration-1663-session-turn-credit-totals.test.ts": {
+      "sha256": "2da698eff08e6e15e07ff16115d6a2a601e643c6e70e9c25be0141db7b87a8f9",
+      "planningWeight": 104470
+    },
+    "packages/db/test/migration-1679-setup-connection-requests-grant.test.ts": {
+      "sha256": "b8b735775100800b3b0b472f5238de549b6e34b847b53d912f6b1cc45ebbff24",
+      "planningWeight": 10310
+    },
+    "packages/db/test/migration-1698-mcp-destination-errors-stay-active-postgres.test.ts": {
+      "sha256": "b0f3f13aa86838d738102c2c98717f8f8b89985106e408944d58740d088d4037",
+      "planningWeight": 10470
+    },
+    "packages/db/test/migration-1712-notification-webhook-recipient.test.ts": {
+      "sha256": "15ec2df9921beb628b66ee6d13c86def78ed9785d7d7db56b3b0e15a4f4c0f39",
+      "planningWeight": 13020
+    },
+    "packages/db/test/migration-1715-idle-pump-runtime-grants.test.ts": {
+      "sha256": "0f878ca09f876568d96ad4efe34d5534a72ea1ecbd41a5d9f0fa2bf7f0845ebb",
+      "planningWeight": 10870
+    },
+    "packages/db/test/migration-1891-session-opening-search.test.ts": {
+      "sha256": "d97c0919997e10694c2a1f0871a50a4a67d0d254a1500d492a8cb6f73295fb46",
+      "planningWeight": 35780
+    },
+    "packages/db/test/migration-1924-sessions-scheduled-task-id.test.ts": {
+      "sha256": "6a555052183e6c4b0480e207d666488eff6ad0463a68157b2d886f37bfade379",
+      "planningWeight": 17380
+    },
+    "packages/db/test/migration-1934-checkpoint-delete-fenced-backfill-postgres.test.ts": {
+      "sha256": "74e98e97f24f169abe79e08d1008201a3d41aa9a6e7014f03ad8c062c1cc6af4",
+      "planningWeight": 10660
+    },
+    "packages/db/test/migration-1941-live-subscription-authority-backfill-postgres.test.ts": {
+      "sha256": "d635d6a183b4c25b70a62226faca244fc0be2f5c2698ad4987f48fcf176557d0",
+      "planningWeight": 10890
+    },
+    "packages/db/test/migration-1972-charge-rollups-row-locks.test.ts": {
+      "sha256": "b3c64c712546392dadbe1e986e25d4fabdf6db49d9ec726258c42d09477c5ae3",
+      "planningWeight": 12420
+    },
+    "packages/db/test/migration-1972-session-history-tool-call-id.test.ts": {
+      "sha256": "a19fe00fc1b8c45028713517debc8f8f095e8d291ed4eedba2f5d14e0dbd0be5",
+      "planningWeight": 11450
+    },
+    "packages/db/test/migration-1977-day-rollups-row-locks.test.ts": {
+      "sha256": "112280306c3bbf3227cdde81e550734de1aae872a46e251779e4cee3e2245012",
+      "planningWeight": 10880
+    },
+    "packages/db/test/migration-2002-spend-scale-locks.test.ts": {
+      "sha256": "dc7d9803ac78eddfc2442a76e8a06d4b482cb4cef90490f0fd7a1c6bd92bc56d",
+      "planningWeight": 11930
+    },
+    "packages/db/test/modal-native-live-origin-postgres.test.ts": {
+      "sha256": "f6e04dc10744eaa62334acdcbb5d058750c8525095c8bca15b2971c486400f41",
+      "planningWeight": 18170
+    },
+    "packages/db/test/organization-agents-postgres.test.ts": {
+      "sha256": "7330493dd53a541d8211421d2a082654bd0df39fbb3435182259121cffc21aa0",
+      "planningWeight": 24980
+    },
+    "packages/db/test/organization-codex-usage-postgres.test.ts": {
+      "sha256": "bbd8344f92ff9781c967b74ad2252b1220847d67aab9dbaf2d2e4e778b8819dd",
+      "planningWeight": 12960
+    },
+    "packages/db/test/organization-compute-reach-postgres.test.ts": {
+      "sha256": "3d284566c42866b0c6aff5d89d38384c6c8f66fb5ba18ab43cc7a9a2024b50b8",
+      "planningWeight": 23230
+    },
+    "packages/db/test/organization-console-roles-postgres.test.ts": {
+      "sha256": "4fb0c8f33a29f32d06995dee1c727a281ba97f6732fbe7bb19421f96e65c6cdb",
+      "planningWeight": 20270
+    },
+    "packages/db/test/organization-model-keys-personal-reach-postgres.test.ts": {
+      "sha256": "1b021ec85ed6ef951b071fd9648b7597c1ca9dab583ad1c248268ce8a0becd98",
+      "planningWeight": 15840
+    },
+    "packages/db/test/organization-slack-bot-delivery.test.ts": {
+      "sha256": "6277f556e86b67e7f1f5abc47ecf95012b3be8aed7b819066e0d5e72041225a2",
+      "planningWeight": 10940
+    },
+    "packages/db/test/owed-model-usage-settlements-postgres.test.ts": {
+      "sha256": "5b61a640c783b6422f6692ee6e00974bc923643ee4c482ae8b553ceacdf25166",
+      "planningWeight": 21240
+    },
+    "packages/db/test/owner-definer-qualified-types-postgres.test.ts": {
+      "sha256": "74660594f0fcbffcb041d0215e3bb8676442d12b8e5679a69cd80dbc2213f496",
+      "planningWeight": 39120
+    },
+    "packages/db/test/owner-rls-maintenance-definers-postgres.test.ts": {
+      "sha256": "592fce0053ccb7285f00d0b2465e7e055651e8b6a3466662066311328def8ccc",
+      "planningWeight": 36660
+    },
+    "packages/db/test/owner-routine-temp-schema-postgres.test.ts": {
+      "sha256": "37eaf8e3b6b56495e7ed08649ea6015efc9da32c29a217d436a794ba107b3c0d",
+      "planningWeight": 38920
+    },
+    "packages/db/test/owner-trigger-runtime-execute-postgres.test.ts": {
+      "sha256": "f897f2f11695f38810214930c744a10332b1db899d62d1e1a851e12140a33cab",
+      "planningWeight": 38020
+    },
+    "packages/db/test/pending-tool-registration.test.ts": {
+      "sha256": "cce7ebf926b614e6ee699b43e34b1234c6e63ded221d1f3377dd67291a425a74",
+      "planningWeight": 11620
+    },
+    "packages/db/test/perf-budgets-postgres.test.ts": {
+      "sha256": "f3f523fd8d19aa79e6022ac42805ea510f1a8ef081dd44dc067c6c21ec712616",
+      "planningWeight": 47740
+    },
+    "packages/db/test/personal-workspace-learning-scope.test.ts": {
+      "sha256": "3cdcc653931923aef602732c066ab21e485e662e69af9121b80b4ef34fc6aca2",
+      "planningWeight": 19180
+    },
+    "packages/db/test/personal-workspace-owner-membership-backfill.test.ts": {
+      "sha256": "fdf95776c2e5244db525a5ee436c5201352c54c826d8b2aec75c0165c004660f",
+      "planningWeight": 10560
+    },
+    "packages/db/test/personal-workspace-session-tenancy.test.ts": {
+      "sha256": "02042715413b7b0b1414a9b83863bf2e68e295363dbf24f2da3abc5467773e9f",
+      "planningWeight": 12940
+    },
+    "packages/db/test/pg-upgrade-compatibility-postgres.test.ts": {
+      "sha256": "e24b40cf18dae57b03a32c3cbbe3dc7a6654d300444dcd01118c20b9d08ec920",
+      "planningWeight": 20670
+    },
+    "packages/db/test/postgres-role-creator-membership.test.ts": {
+      "sha256": "a1251a499652a79bcb064b4fde0563e2890beb3c4f0907a3faca21e026728e6b",
+      "planningWeight": 17210
+    },
+    "packages/db/test/private-session-visibility-transition-gate.test.ts": {
+      "sha256": "8605ab3ee721d2aa2e4c76055321e8e49ea879e6ce2faa12bb84d900a07e44a1",
+      "planningWeight": 11060
+    },
+    "packages/db/test/product-lifecycle-backfill-postgres.test.ts": {
+      "sha256": "92f5a16eddedaf5e73d0e3492479a8c743e11611adad1d680bc3a8f697fbe006",
+      "planningWeight": 18940
+    },
+    "packages/db/test/product-lifecycle-facts-postgres.test.ts": {
+      "sha256": "20391c2cb25fb72e34b943b2f1ec0c23790b24b0d980b5dea0b47a908fa1c9cc",
+      "planningWeight": 11070
+    },
+    "packages/db/test/project-audience-postgres.test.ts": {
+      "sha256": "ce94b3393d463d8ddb754368c0d1280019cbebc46cf14baab5991d1dbfe1304f",
+      "planningWeight": 19600
+    },
+    "packages/db/test/promotion-abuse-postgres.test.ts": {
+      "sha256": "c1b5356295a669473487a9a5a6a049555f5296938ade2c4548ebbfa196e481a9",
+      "planningWeight": 20630
+    },
+    "packages/db/test/provider-recovery-clock.test.ts": {
+      "sha256": "8d50033ec64261cdd50e617ca326b828fd9abd6acdf4b73d30cb11057e8931af",
+      "planningWeight": 15140
+    },
+    "packages/db/test/published-sites-postgres.test.ts": {
+      "sha256": "6776ff0f13aa88afc576d1dfb5e412f9fd81641b535c40ebcb14969e4e575152",
+      "planningWeight": 12400
+    },
+    "packages/db/test/queue-mutations.test.ts": {
+      "sha256": "6d3df90f26cb419b05ecd9c3cf92013466851beeec8f63538543340839ca8eb9",
+      "planningWeight": 18500
+    },
+    "packages/db/test/queued-steer-batch-postgres.test.ts": {
+      "sha256": "bfb62efe30a21fcb9a33d17057d0945e1183097c20314113614efa9251efca89",
+      "planningWeight": 15760
+    },
+    "packages/db/test/read-only-subscription-admin-postgres.test.ts": {
+      "sha256": "f56e5f904d5de1503c3f2e5b11bd12f353382128a64ffdd3308427aecdfb5fe6",
+      "planningWeight": 11070
+    },
+    "packages/db/test/recording-title-source.test.ts": {
+      "sha256": "4109fb4aeff72c3f9714f166504a6a7747020ec5c884b7a880c39c7b6aef52b4",
+      "planningWeight": 19290
+    },
+    "packages/db/test/recordings-postgres.test.ts": {
+      "sha256": "2c4fe34a3be510f3841c8c19cf572340851a21248e2b7b2040a9addf477ac3d7",
+      "planningWeight": 43680
+    },
+    "packages/db/test/retiring-feature-posture-postgres.test.ts": {
+      "sha256": "821d61e972e5c12ccd8a9120657b9afa9ff0fa2ee08e12af2294d297a48e9542",
+      "planningWeight": 13180
+    },
+    "packages/db/test/rls-dedicated-schema-isolation.test.ts": {
+      "sha256": "9c6ad435e50b414a7fd16e21d577315b4a7b546dfbf95fd2c39a8f56ebc1334c",
+      "planningWeight": 24750
+    },
+    "packages/db/test/runtime-posture-catalog-cache-postgres.test.ts": {
+      "sha256": "1920f5b9bc6c285e5ba82312eb1a4fd8591a85d8bcd87b935f8deba1dd386bdf",
+      "planningWeight": 12320
+    },
+    "packages/db/test/runtime-posture-column-privileges-postgres.test.ts": {
+      "sha256": "8f1300e13cab84088dd8940eb12fe97b014237d53a630bd0b2212aa8e30b1bff",
+      "planningWeight": 19920
+    },
+    "packages/db/test/runtime-posture-compatibility-postgres.test.ts": {
+      "sha256": "26ba77807ecd9ddb51b8e1c71bbd13addcbe2bef2fd94420c212103658f51c68",
+      "planningWeight": 33770
+    },
+    "packages/db/test/runtime-posture-public-acl-postgres.test.ts": {
+      "sha256": "6383da2f5ad4fa360f1dbe8e753d2ac0b3c8cf446f44c15a4914786732a09950",
+      "planningWeight": 27850
+    },
+    "packages/db/test/runtime-posture.test.ts": {
+      "sha256": "1a96a298c79cf6f15d79ecc2faffdbff85bab21ef4ca4da6d854bb8cf749cd2e",
+      "planningWeight": 18920
+    },
+    "packages/db/test/sandbox-leases.test.ts": {
+      "sha256": "f20dcbaab2893581a0a130bbeee130f374bd2c97a00c45b8120ef331e9bbd868",
+      "planningWeight": 21210
+    },
+    "packages/db/test/sandbox-public-recovery.test.ts": {
+      "sha256": "442b44d83b1567a64ae74bef0096ea0e4bf9227efd8ce47d13caa5169a21d23d",
+      "planningWeight": 24020
+    },
+    "packages/db/test/sandbox-recovery-provisioning.test.ts": {
+      "sha256": "9bb772bb8bca4d7fe3920b0e87928f1dc04e4cb958a73fa1f0806b752cf4182f",
+      "planningWeight": 10680
+    },
+    "packages/db/test/scheduled-shared-slack.test.ts": {
+      "sha256": "effbff1343fc9c174f45f8f7276e1940825557c00f639d9670ff2ed5c4f78958",
+      "planningWeight": 11440
+    },
+    "packages/db/test/schema-isolation.test.ts": {
+      "sha256": "36ad3905f9cb0cab0abb2f139a5ba6f8b60aa24598e4aaf665016e1fc6ceb2c0",
+      "planningWeight": 14760
+    },
+    "packages/db/test/scoped-credits-postgres.test.ts": {
+      "sha256": "9b3c9b88ae0e60c6da8685a5f54031587489eb04742fb8dc7f9d9f7b948f3ab2",
+      "planningWeight": 12660
+    },
+    "packages/db/test/session-app-actions.test.ts": {
+      "sha256": "d118f9216686e53eae3641b715cc479ae7612917c37e0b69b5fef614bd095176",
+      "planningWeight": 11450
+    },
+    "packages/db/test/session-archive-postgres.test.ts": {
+      "sha256": "ad6b92627148834ce4187e0d02b096ae0a47ee97ed06d92073eab0ab904ad89c",
+      "planningWeight": 14130
+    },
+    "packages/db/test/session-authorization-facts-plan.test.ts": {
+      "sha256": "fc104a292390454c2edb472857bd32552c02ef97ead94a5df25ab81da448440e",
+      "planningWeight": 39800
+    },
+    "packages/db/test/session-control-plane.test.ts": {
+      "sha256": "9847c1136c05dbdcb6bb36e797422a2635d9d55d969cd443d51d5ec6c143522f",
+      "planningWeight": 34480
+    },
+    "packages/db/test/session-event-conversation-large-page.test.ts": {
+      "sha256": "bd8be48964a5f3a5045d9925d1b1994f29b0e4f0f3fabf1d5e4047208c7c9802",
+      "planningWeight": 61290
+    },
+    "packages/db/test/session-event-monitoring.test.ts": {
+      "sha256": "6a061f94d2f46c1ad655870ba482c0cb61fbbd1469351714db8fce498be34c8c",
+      "planningWeight": 46280
+    },
+    "packages/db/test/session-event-page-plan.test.ts": {
+      "sha256": "a2633b822638a607d7f9415bb47dbb87576268dcdd5dada6cad050473f989fd2",
+      "planningWeight": 57940
+    },
+    "packages/db/test/session-event-slices.test.ts": {
+      "sha256": "d7cd4875c314c6b76fcf37d5178589d3151213a708269fec4843511e5f3e0a58",
+      "planningWeight": 49960
+    },
+    "packages/db/test/session-event-writer-audit.test.ts": {
+      "sha256": "c231fba5b8044282a7a80b38980d6cae9b86ea7d5379a9cd8aaef6d92439be51",
+      "planningWeight": 14890
+    },
+    "packages/db/test/session-fork-machine-postgres.test.ts": {
+      "sha256": "e9aef69458e8e913b3dfa8e17e5b94c9bbcebd2fcf6f56f4a943f66cee3f57a8",
+      "planningWeight": 18040
+    },
+    "packages/db/test/session-fork-workflow-identity-postgres.test.ts": {
+      "sha256": "d303a82dcce8ec4a5fc65287ce4c144528b1456ab3b022a0b171b963c52833a4",
+      "planningWeight": 14480
+    },
+    "packages/db/test/session-human-input.test.ts": {
+      "sha256": "de804c9427c1b7d887db0b72810a9ff9394f89a8c582bfc8c40fecd50a4500bc",
+      "planningWeight": 12680
+    },
+    "packages/db/test/session-list-mine-filter.test.ts": {
+      "sha256": "4720992e621b83d87b41aca6c84908310381809f11097deeee3f5e2ace345ded",
+      "planningWeight": 56730
+    },
+    "packages/db/test/session-list-scheduled-runs-postgres.test.ts": {
+      "sha256": "05e8930fa82568eb1195117165913120c00a7c343e5dd511b7b1dbddc4021001",
+      "planningWeight": 12600
+    },
+    "packages/db/test/session-list-totals-plan.test.ts": {
+      "sha256": "f36219b00904c12bec2d25fcbc1002214eec7cde2060e778dcd7e0964c49d63c",
+      "planningWeight": 84090
+    },
+    "packages/db/test/session-message-search.test.ts": {
+      "sha256": "e62f370601af8216b456c0cf95c225b498e98bc2db2a6a4c040a2f7ed3086d28",
+      "planningWeight": 67650
+    },
+    "packages/db/test/session-pins.test.ts": {
+      "sha256": "ea749f45da0a658c833a9e547e8a2bca07951c97fd85ddff4985c129eb1cb3d0",
+      "planningWeight": 56730
+    },
+    "packages/db/test/session-prompt-epochs.test.ts": {
+      "sha256": "fd508fc8af873c52fa1b33eea0eea3ba27c0b422f67a0de712a2e081b33fb630",
+      "planningWeight": 14670
+    },
+    "packages/db/test/session-realtime-ledger.test.ts": {
+      "sha256": "dd6bff6ad69cc8c36d311afe072767d2275ec3e710ee77b30178c850b63dd3f1",
+      "planningWeight": 23850
+    },
+    "packages/db/test/session-retry.test.ts": {
+      "sha256": "920006483efdbc9a67aa084e116dc45bcd86b608aaf9be97c08f6f1c1e56a47d",
+      "planningWeight": 12080
+    },
+    "packages/db/test/session-secret-redaction-postgres.test.ts": {
+      "sha256": "8c17356a935bc252e82c64d85c76382419f03d9b96302c2fbc657450ae4347b1",
+      "planningWeight": 17870
+    },
+    "packages/db/test/session-stop-postgres.test.ts": {
+      "sha256": "6720168231f54160a0020304d1ada0550c932ba781d7fd91a0a72c4260cc4bc6",
+      "planningWeight": 15040
+    },
+    "packages/db/test/session-title-operations-postgres.test.ts": {
+      "sha256": "bdb9f6b10f7c162564d87dadecebe5f27365d22cd0f1b92e0c421720d8a0c505",
+      "planningWeight": 10780
+    },
+    "packages/db/test/session-usage-limits-postgres.test.ts": {
+      "sha256": "26889175d186f25c3843c2af19ca5c23f61631a40f1b70e51faac8f75ff0672b",
+      "planningWeight": 25620
+    },
+    "packages/db/test/session-work-reconciler-postgres.test.ts": {
+      "sha256": "2e6cfbfb00de03aa15ecd506c05c645da68dea4ad80aaf75993afd075f945a18",
+      "planningWeight": 15770
+    },
+    "packages/db/test/session-workflow-wake-outbox.test.ts": {
+      "sha256": "128502ad58c456e5aa9b4cf310bf94d1afaf487a0bcab89f4edefb280eaa53d6",
+      "planningWeight": 27170
+    },
+    "packages/db/test/settled-current-owner-recovery.test.ts": {
+      "sha256": "5ee12617ac6f7674bbd9a86663d334a23e46b928c358bc3728a1d603dc8e17c5",
+      "planningWeight": 15820
+    },
+    "packages/db/test/shared-slack-event-sources.test.ts": {
+      "sha256": "1eb4acbca3aeb402506f12921a6f13e133534db51bf909f232bb66af590492de",
+      "planningWeight": 10610
+    },
+    "packages/db/test/signup-denied-network-postgres.test.ts": {
+      "sha256": "702dbc15e6e4aa85fb7bb4eb99685128d0f0d5e668a2c41b7a5ab66d75924472",
+      "planningWeight": 13070
+    },
+    "packages/db/test/signup-email-cluster-postgres.test.ts": {
+      "sha256": "e98213b0b863acf40e8907ad4a30acfe5f3a4e423ae7bdd1ff28abd7a6dd6ea3",
+      "planningWeight": 20000
+    },
+    "packages/db/test/signup-heedeo-postgres.test.ts": {
+      "sha256": "3ce5d7375bc01b7bcd74ec5dab9f4c11a5639edea8084cd1372d5c2cfa536ddf",
+      "planningWeight": 19800
+    },
+    "packages/db/test/signup-network-velocity-postgres.test.ts": {
+      "sha256": "141d4811ce4d663be41356569282eb1dc868e870687ef389917671fcdb72aff1",
+      "planningWeight": 13950
+    },
+    "packages/db/test/signup-network-velocity-sign-in-postgres.test.ts": {
+      "sha256": "556158377ccee5b96bd7200d51fea5fdd4fbfe10db61d1020f348bc9d6e47815",
+      "planningWeight": 21010
+    },
+    "packages/db/test/slack-agent-update-sweep-postgres.test.ts": {
+      "sha256": "dd9aedf78c15f70685826fad4d2e728be139203f27f04b363ea529106bd5492b",
+      "planningWeight": 14580
+    },
+    "packages/db/test/slack-delivery-and-due-reader-owner-rls-postgres.test.ts": {
+      "sha256": "86cb6a86035d3a5dfbf744c83dc2362764bfbe9c3e815bd993c09134ec193bcc",
+      "planningWeight": 15710
+    },
+    "packages/db/test/slack-tenancy-probe-owner.test.ts": {
+      "sha256": "5f4e64e75d210dddfcfe107be7eb62040e8b30215b470eeab1c8920e88f93fe7",
+      "planningWeight": 10710
+    },
+    "packages/db/test/subscription-authority-compat-paths-postgres.test.ts": {
+      "sha256": "0aee14401fa77cd8adf2117762780732a727b7017234309150f2c82c93008353",
+      "planningWeight": 12100
+    },
+    "packages/db/test/subscription-codex-twin-retirement-posture-postgres.test.ts": {
+      "sha256": "75547f8479e3ef77d83c632711ab4876620b15b30b1088cca9bb89a4d38d43f2",
+      "planningWeight": 11590
+    },
+    "packages/db/test/subscription-core-administered-connections-postgres.test.ts": {
+      "sha256": "1633858fa2b8ce4b9e9a37fa63585573d66343c7ede1e472aa2bc485b630d8e1",
+      "planningWeight": 38640
+    },
+    "packages/db/test/subscription-core-claude-conformance-postgres.test.ts": {
+      "sha256": "586753897150e3d012dfcf2b3d76dc7adc19e73ccc00f7fe1b2a6c00e1be0eeb",
+      "planningWeight": 57650
+    },
+    "packages/db/test/subscription-core-claude-copy-paths-postgres.test.ts": {
+      "sha256": "6e5708bab6afc5fa365058b052eece583dc1299684d003b9104b04b8456444f5",
+      "planningWeight": 11390
+    },
+    "packages/db/test/subscription-core-claude-setup-token-conformance-postgres.test.ts": {
+      "sha256": "1b5ebc0c9ba2f613e0f3d39b805f9a17c015e24162a8d14d7522e83c90d8be82",
+      "planningWeight": 39810
+    },
+    "packages/db/test/subscription-core-codex-chat-postgres.test.ts": {
+      "sha256": "295a26fb2f0fbb230d4f4f2e2e9cbd3a10d45abdbe28449baef9bc39545d8f09",
+      "planningWeight": 11280
+    },
+    "packages/db/test/subscription-core-codex-conformance-postgres.test.ts": {
+      "sha256": "e2718dbb091b1f3ec74aba0d16c27595faf87750e98810a7b7067faf887dc31b",
+      "planningWeight": 50880
+    },
+    "packages/db/test/subscription-core-codex-consumers-postgres.test.ts": {
+      "sha256": "cc4167b22d92fb54785899eb8f1c3367a23994ffd710e5b7302a68c617ca1af9",
+      "planningWeight": 11900
+    },
+    "packages/db/test/subscription-core-codex-operations-postgres.test.ts": {
+      "sha256": "068f021077297ebc599161cc2e648447e696e15d7b74d8f274fe53f0ca5c180b",
+      "planningWeight": 15400
+    },
+    "packages/db/test/subscription-core-codex-writers-postgres.test.ts": {
+      "sha256": "ff3c781ddf85cf985990c0a582d11f64d5ef0f4219445ff116a50cb03fd2b7d6",
+      "planningWeight": 16890
+    },
+    "packages/db/test/subscription-core-failover-postgres.test.ts": {
+      "sha256": "6f62939e31b8211d048c8f7c7a1e6c44e3c865db969b47d1a5f33921dc5be61f",
+      "planningWeight": 25800
+    },
+    "packages/db/test/subscription-core-fake-api-key-conformance-postgres.test.ts": {
+      "sha256": "0a3f83b86db629532de3a95a7d436f5dec332f4acec55b56c4fe8acb709954da",
+      "planningWeight": 42340
+    },
+    "packages/db/test/subscription-core-xai-conformance-postgres.test.ts": {
+      "sha256": "44f6f42aeedb92123e9e7f04d6b7c18c21487f50eef29a8faea9859f9cf7111b",
+      "planningWeight": 36910
+    },
+    "packages/db/test/subscription-failover-wait-recovery-postgres.test.ts": {
+      "sha256": "0b2893552992386dd13e8811334ac7f287ad8acfe1439f48fa79c4184d978283",
+      "planningWeight": 10050
+    },
+    "packages/db/test/subscription-plan-maintenance-postgres.test.ts": {
+      "sha256": "682fb5ceceb035dc28fa451ef9a8295fd35a60583255fe4854a9ee1bbf2605fe",
+      "planningWeight": 22340
+    },
+    "packages/db/test/subscription-plans-postgres.test.ts": {
+      "sha256": "a66cbc9c4a5e6b2992e9c7ee09d4ec0a9c2c177f1739c58407eb68ab904a2478",
+      "planningWeight": 19070
+    },
+    "packages/db/test/subscription-relogin-notices-postgres.test.ts": {
+      "sha256": "2689e400206736c82f38c84db2dff88b91fef1a749005cc9fbcf76d359b3f0ce",
+      "planningWeight": 11450
+    },
+    "packages/db/test/subscription-settings-postgres.test.ts": {
+      "sha256": "9528a6480ca1570e690a73306a3c8308c34e1aad9f528841f2cc09f34e498423",
+      "planningWeight": 15440
+    },
+    "packages/db/test/subscription-shared-personal-choice-postgres.test.ts": {
+      "sha256": "da6debd49c3d1e71771da5d48d2787856ff02f625b256cfe598b429fefa67760",
+      "planningWeight": 14370
+    },
+    "packages/db/test/tool-name-event-pages.test.ts": {
+      "sha256": "3d7d73570ebf642b50c845468e7319257a56374729050ba41d95191b6d1cd767",
+      "planningWeight": 10220
+    },
+    "packages/db/test/transaction-admission-retry.test.ts": {
+      "sha256": "010c7eb631eff03b191f5f2fc2b9394d8fc2c9851ffb9786f3348e5945ef7ecb",
+      "planningWeight": 14020
+    },
+    "packages/db/test/turn-credit-usage-postgres.test.ts": {
+      "sha256": "01d7424f790a8d34e414b947d29bca738f2944fda61ab7c3144ce56754f11022",
+      "planningWeight": 33400
+    },
+    "packages/db/test/turn-initiator.test.ts": {
+      "sha256": "0cc968cd4c25cbcaa886ae00457b2de4211a5e0b3778ba4337e876af434eeb8b",
+      "planningWeight": 10490
+    },
+    "packages/db/test/turn-startup-milestone-ledger.test.ts": {
+      "sha256": "dcc0be1ea612e2b5b811173b9570950a00d74a1ca4d87d2815bd5e6ee550c130",
+      "planningWeight": 12330
+    },
+    "packages/db/test/unified-knowledge-postgres.test.ts": {
+      "sha256": "bce5524053e31a8eb98bf1070028887d8aed5ab7151a55ec9f6f65a0573578f1",
+      "planningWeight": 10510
+    },
+    "packages/db/test/usage-allowances-postgres.test.ts": {
+      "sha256": "191a5bd0bcf8c7ed2cf76e9e7db915e52baf281525ebbaf084e8c348bafc4d87",
+      "planningWeight": 34880
+    },
+    "packages/db/test/video-allowance-refunds-postgres.test.ts": {
+      "sha256": "320002cb53736262f611dac756c4cb608697435b15f189436578daa28cbe6eb4",
+      "planningWeight": 13450
+    },
+    "packages/db/test/work-claims-owner.test.ts": {
+      "sha256": "d746532f66f6e8af59dedc7ff7a12f6b712a82c9aac095219f689f460951513f",
+      "planningWeight": 11590
+    },
+    "packages/ogtool/test/cli.test.ts": {
+      "sha256": "a328a7a1e08fb56556f27d66f9eb886cb80c04cd658561c7c446addb8176624c",
+      "planningWeight": 48430
+    },
+    "packages/react/src/app/components/command-menu/command-menu.test.tsx": {
+      "sha256": "eeb86a09f75865d4cb07ff3d89a9c6ac6108832abbfa87ad1dcc80d12a3429e7",
+      "planningWeight": 11500
+    },
+    "packages/react/src/meetings/meetings-pages.test.tsx": {
+      "sha256": "1192b3844f36d9ebaa957d704231ffe4694f2ee47283771382f969362d6f212d",
+      "planningWeight": 29810
+    },
+    "packages/react/test/appearance-theme.test.ts": {
+      "sha256": "9d8910b9f40620630055d76429c030d28e2a9e7c358b574e9f7adf5b17e52e06",
+      "planningWeight": 20050
+    },
+    "packages/react/test/browser-interaction.test.tsx": {
+      "sha256": "f0eaabd2ae775d014579fb6f1e0dd2852d4995e38bd8fb26e8f778da783ea601",
+      "planningWeight": 20160
+    },
+    "packages/react/test/composer-draft-conflict.test.tsx": {
+      "sha256": "159db0fda903697279d04f31458e372b3a87022574e1073cd79aa967e1735686",
+      "planningWeight": 29630
+    },
+    "packages/react/test/composer-draft-slot.test.tsx": {
+      "sha256": "08bc01f400839fffdf1680481f04248845a1f3cb5683db6ca0bba6a062511666",
+      "planningWeight": 18020
+    },
+    "packages/react/test/computer-interaction.test.tsx": {
+      "sha256": "86f59f371590c47b80218423b55cc716fe45048ba5b892fef74b9b0aa734f80c",
+      "planningWeight": 14790
+    },
+    "packages/react/test/tool-renderer-redaction.test.tsx": {
+      "sha256": "1ccdb851c09bbf7a640642bcf358cc74250662e907dbe5da2aca63b7122c1d83",
+      "planningWeight": 13170
+    },
+    "packages/react/test/use-recordings.test.tsx": {
+      "sha256": "9ec6c3978f41f2e1943eb032e5156f29253d5949bc06a5aebab25dcb3dbcca9f",
+      "planningWeight": 18360
+    },
+    "packages/runtime/test/browser-control-client.test.ts": {
+      "sha256": "70217795a8444b605ac02538e1dbd853275e98631a66528e968c17f87646ae95",
+      "planningWeight": 16050
+    },
+    "packages/runtime/test/channel-a-git-fanout.test.ts": {
+      "sha256": "5e8707296f36db7ca0ccc92558f9134458f2c0e6335552a004c0740201a6f42a",
+      "planningWeight": 20320
+    },
+    "packages/runtime/test/channel-a.test.ts": {
+      "sha256": "a0ff2b60d8b94d3a2afaf24e05bda5678118f47271aaba4625afd96f8e8a8e0d",
+      "planningWeight": 12970
+    },
+    "packages/runtime/test/compute-backend.test.ts": {
+      "sha256": "1de6c5eaeb23e5599442a489bdf78f34175df5ab666eaf11a4cd95b7087d0532",
+      "planningWeight": 73720
+    },
+    "packages/runtime/test/durable-shell-process.test.ts": {
+      "sha256": "d32083bdc4c0f77ce64471c0242b202363bf30f8d28ec58108a9b0972abeeabc",
+      "planningWeight": 15150
+    },
+    "packages/runtime/test/lifecycle-scripts-home-isolation.test.ts": {
+      "sha256": "f660a1dc0dfab3e62b6c69fa4eb8c506f7f45775db6fd3eb087e7f6ca47a34e7",
+      "planningWeight": 28570
+    },
+    "packages/runtime/test/lifecycle-scripts.test.ts": {
+      "sha256": "feca126e2b51924cce273285a35d435f80c6f5cec745dc9c4964ec25462aa715",
+      "planningWeight": 18350
+    },
+    "packages/runtime/test/modal-command-recovery-contract.test.ts": {
+      "sha256": "321d039335486f8a744b866478bb038ae08ef12eab560248e5f97261ac01b7fd",
+      "planningWeight": 12870
+    },
+    "packages/runtime/test/modal-command-router-wire.test.ts": {
+      "sha256": "907756f4f2faacd09ef48e6cc40bd42c524c668c956a679de2902231e5ea3bfd",
+      "planningWeight": 11180
+    },
+    "packages/runtime/test/modal-exited-command-tail.test.ts": {
+      "sha256": "b28f5dfd56b9b8d8040a1fa8b1b06cdcbdd40ff39b5288774e0ec84fd1b6f932",
+      "planningWeight": 12990
+    },
+    "packages/runtime/test/modal-sdk-command-start-recovery.test.ts": {
+      "sha256": "653f70c5339334aca8c5c122f3742215555c02adc272e40ed6d2130fca9802f5",
+      "planningWeight": 55280
+    },
+    "packages/runtime/test/model-image-sizing.test.ts": {
+      "sha256": "915abe97937e1023855eefa6254d1f59dcb829a7b6033e8ae27cb0b3abcbb4d8",
+      "planningWeight": 13320
+    },
+    "packages/runtime/test/run-credential-argv.test.ts": {
+      "sha256": "ac241f4bd8e36c31a6f0810d20a75bb98926905442ef151d8ef6f75e20d5d9c0",
+      "planningWeight": 34660
+    },
+    "packages/runtime/test/run-credentials.test.ts": {
+      "sha256": "38a9f44d21c8d15d9f40dd56ff24e42d5f9f267196187f4016dedb4ebbbfc07a",
+      "planningWeight": 10710
+    },
+    "packages/runtime/test/turn-tool-admission-refusal.test.ts": {
+      "sha256": "f20b9e12f1b1e0343dd4eeb5969471a99b53666426c74b626652fe7627a1d0d2",
+      "planningWeight": 25210
+    },
+    "packages/runtime/test/turn-tool-cancellation.test.ts": {
+      "sha256": "b0eebc8eb7fbb2e992a1d10a7b662b775ce125971057a9c69d5db8152032bb9d",
+      "planningWeight": 27600
+    },
+    "packages/runtime/test/turn-tool-cut-polling.test.ts": {
+      "sha256": "f3fed92a1d0a4910c05b7b1d7b782a6cecc0d6e432407d10f9ecd1b65a04d5c3",
+      "planningWeight": 25360
+    },
+    "packages/sdk/test/billing-credit-notifications.test.ts": {
+      "sha256": "1964e2c498490591f78e908bdb5e08de2fa74c80896f416f3eb265e80acc2555",
+      "planningWeight": 73780
+    },
+    "packages/sdk/test/browser-recorder-devices.test.ts": {
+      "sha256": "bbd039f7d5501ae001a9f2db841da1ae8d6ecdd1b8408b85024dbaca2381b547",
+      "planningWeight": 16620
+    },
+    "packages/testing/test/shared-pg-required.test.ts": {
+      "sha256": "cb3ac6c586988097012ead32189cef8567ed44aab472f54fcee920fcf45a859c",
+      "planningWeight": 10680
+    },
+    "scripts/ci/impact.test.ts": {
+      "sha256": "49f99a3ec01a28e28009c4128ce97fae1a5bf01e6db63104ad7c8834a224b3e4",
+      "planningWeight": 109080
+    },
+    "scripts/ci/pr-ci-escapes.test.ts": {
+      "sha256": "c4b78a0674bcb9e84eb5f521d2705c0c964155a85b998f63dbc5f147e5301727",
+      "planningWeight": 32900
+    },
+    "scripts/dev-stack-readiness.test.ts": {
+      "sha256": "7900fc861e03e3ecb6f05fa0dddf7f4cc44c7e9f25eddd8c3860481da8174568",
+      "planningWeight": 13830
+    },
+    "scripts/operator/backfill-event-identities.test.ts": {
+      "sha256": "0976367ca2e4495d168634b6befabc76cd05047e20cf61de5ad123aee8fe8830",
+      "planningWeight": 10150
+    },
+    "scripts/operator/launch-burst/offline.test.ts": {
+      "sha256": "0eae848586bc14bc5d3cf3ec01693edf37813cdbd1187c50fdca2f5393be21d5",
+      "planningWeight": 20250
+    },
+    "scripts/release/descendant-release-admission.test.ts": {
+      "sha256": "b36ed2007c3b22b962128bf4598b940e81d9c76a46ac7c68c3e2e07f9f1ffd0f",
+      "planningWeight": 13900
+    },
+    "scripts/sandbox-docker.test.ts": {
+      "sha256": "2f85b8d7d9f7be442b85165c1ab1162afd775bd6ab778ee498e11bc2ec5bcb51",
+      "planningWeight": 13920
+    },
+    "scripts/test/native-codemode-approval.test.ts": {
+      "sha256": "f41393d2462feaed14114715e82787ea22970cc44ca1689acb7504425c05cfab",
+      "planningWeight": 94320
+    },
+    "scripts/upsert-model-catalog.test.ts": {
+      "sha256": "5d30dac7d7b620c274792e9c05a917e85f2566f70c97c0f8d004d4ad2b3d4322",
+      "planningWeight": 13220
+    },
+    "test/e2e/self-closing-popup.test.ts": {
+      "sha256": "9b30e9cd5bf8871a378a6a832a6e3cf9a2a75756121cdf5590c4285307b03880",
+      "planningWeight": 54010
+    },
+    "test/mobile-call-routing.test.ts": {
+      "sha256": "1bd816aa0bb8a153873131907b2d0ab4bbda0bca4f6717bbf73ab4a09b31ba2b",
+      "planningWeight": 15040
+    }
+  }
+}

@@ -139,8 +139,24 @@ test("only a response's own pre-tool items settle alongside its usage", () => {
     "handoff_requested",
   ])
     expect(responseSettlementOverlaps(item(name))).toBe(false);
-  // Provider-hosted calls carry their own results and media.
+  // A call the provider settled in the response is one of its items; a hosted
+  // call still awaiting a response (an MCP approval request) is not.
+  for (const rawItem of [
+    { type: "hosted_tool_call", name: "web_search_call", status: "completed" },
+    { type: "hosted_tool_call", name: "image_generation_call", status: "completed" },
+    { type: "hosted_tool_call", name: "code_interpreter_call", status: "failed" },
+  ])
+    expect(responseSettlementOverlaps(item("tool_called", rawItem))).toBe(true);
   expect(responseSettlementOverlaps(item("tool_called", { type: "hosted_tool_call" }))).toBe(false);
+  expect(
+    responseSettlementOverlaps(
+      item("tool_called", {
+        type: "hosted_tool_call",
+        name: "mcp_approval_request",
+        status: "in_progress",
+      }),
+    ),
+  ).toBe(false);
   expect(responseSettlementOverlaps({ type: "raw_model_stream_event" })).toBe(false);
 });
 
@@ -148,6 +164,10 @@ test("a response's items close for its usage commit once every streamed item is 
   const call = { type: "tool_call_item", rawItem: { type: "function_call" } };
   const message = { type: "message_output_item", rawItem: { type: "message" } };
   const hosted = { type: "tool_call_item", rawItem: { type: "hosted_tool_call" } };
+  const search = {
+    type: "tool_call_item",
+    rawItem: { type: "hosted_tool_call", name: "web_search_call", status: "completed" },
+  };
   const output = { type: "tool_call_output_item", rawItem: { type: "function_call_result" } };
   const closed = (bundle: { closed: Promise<void> }) =>
     Promise.race([bundle.closed.then(() => true), Bun.sleep(5).then(() => false)]);
@@ -158,9 +178,19 @@ test("a response's items close for its usage commit once every streamed item is 
   early.read(message);
   expect(await closed(early)).toBe(false);
   early.read(call);
-  // Hosted calls and outputs are not collected; they end collection on their own.
+  // Unsettled hosted calls and outputs are not collected; they end collection
+  // on their own.
   expect(await closed(early)).toBe(true);
   expect(early.isOpen()).toBe(false);
+
+  // A call the provider settled is collected with the reply beside it.
+  const hostedReply = createResponseItemBundle<string, string>();
+  hostedReply.streamed([search, message]);
+  hostedReply.read(search);
+  expect(await closed(hostedReply)).toBe(false);
+  hostedReply.read(message);
+  expect(await closed(hostedReply)).toBe(true);
+  expect(hostedReply.streamedItems()).toEqual([search, message]);
 
   // Or after the consumer has read them all.
   const late = createResponseItemBundle<string, string>();

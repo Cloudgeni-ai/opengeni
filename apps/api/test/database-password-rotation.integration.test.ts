@@ -409,7 +409,7 @@ describe("runtime database password rotation", () => {
         await admin`
           select pg_terminate_backend(pid) from pg_stat_activity
           where datname = current_database() and usename = 'opengeni_app'
-            and query = 'select current_schema() as schema'`;
+            and (query = 'select current_schema() as schema' or query like 'with beat as (%')`;
         await waitFor(async () => generation.listenEvents.slice(before).includes("disconnected"), {
           timeoutMs: 5_000,
           intervalMs: 20,
