@@ -865,6 +865,14 @@ async function explained(work: (tx: postgres.TransactionSql) => Promise<unknown>
 }
 const buffers = (plan: { Plan: Record<string, unknown> }) =>
   Number(plan.Plan["Shared Hit Blocks"]) + Number(plan.Plan["Shared Read Blocks"]);
+/** Every scan of `relation` in a plan, subplans and CTEs included. */
+function scans(node: Record<string, unknown>, relation: string): Record<string, unknown>[] {
+  const children = (node.Plans as Record<string, unknown>[] | undefined) ?? [];
+  return [
+    ...(node["Relation Name"] === relation ? [node] : []),
+    ...children.flatMap((child) => scans(child, relation)),
+  ];
+}
 /** Buffers of the activity maintenance a write's triggers ran, after `SELECT 'measure'`. */
 function maintenance(
   plans: { "Query Text": string; Plan: Record<string, unknown> }[],
@@ -960,6 +968,18 @@ test("maintenance and reads stay keyed for an organization new to the table stat
   expect(config!.proconfig).toContain("enable_nestloop=off");
   // One archived entry touches its collection's members, not the organization.
   expect(write).toBeLessThan(2_000);
+  // Every entry looked up by id, in maintenance and in reads, is found by its
+  // primary key. With the organization in the index condition, this
+  // organization looks like one row, and an organization-led index such as
+  // knowledge_entries_scope_idx looks as cheap while it reads every entry of
+  // the organization to find one (migration 2013). PostgreSQL plans its own
+  // foreign-key checks.
+  const byId = plans
+    .filter((p) => !p["Query Text"].trimStart().startsWith("SELECT 1 FROM ONLY"))
+    .flatMap((p) => scans(p.Plan, "knowledge_entries"))
+    .filter((scan) => /(^|\()id = /.test(String(scan["Index Cond"] ?? "")));
+  expect(byId.length).toBeGreaterThan(0);
+  expect([...new Set(byId.map((scan) => scan["Index Name"]))]).toEqual(["knowledge_entries_pkey"]);
   // Ordering costs about what the unordered list costs.
   expect(ordered).toBeLessThan(unordered * 1.2);
 }, 300_000);
