@@ -8,6 +8,7 @@
  * requests.
  */
 import {
+  AGENT_SETUP_TOOLS_MAX,
   commonAgentTriggers,
   type AgentRepository,
   type AgentTemplate,
@@ -64,6 +65,25 @@ export interface AgentSetupChoice {
 /** The event key for "another event", chosen in the trigger dialog once it is added. */
 export const AGENT_SETUP_OTHER_EVENT = "other";
 
+/** The tool an event's source listens to. */
+const EVENT_SOURCE_TOOL: Record<string, string> = {
+  github: "github.com",
+  slack: AGENT_SETUP_SLACK,
+  linear: "linear.app",
+};
+
+/** The tools an event listens to (a pull request opening listens to GitHub), once each. */
+export function agentSetupEventTools(event: AgentSetupEvent | undefined): string[] {
+  return [
+    ...new Set(
+      (event?.suggestion?.triggers ?? []).flatMap((trigger) => {
+        const tool = EVENT_SOURCE_TOOL[trigger.source.kind];
+        return tool ? [tool] : [];
+      }),
+    ),
+  ];
+}
+
 /**
  * One event that can start it: a suggestion of its template, a common
  * trigger, or another event (no suggestion) picked in the trigger dialog.
@@ -94,8 +114,10 @@ export type AgentSetupRecord =
 
 /**
  * The events that can start it: a ready-made agent's own event suggestions
- * first, then the common ones, then another event (any source, type, filter
- * or webhook, picked in the trigger dialog when it is turned on).
+ * (its job's own, such as a pull request opening), or the common ones when
+ * it has none, then another event (any source, type, filter or webhook,
+ * picked in the trigger dialog when it is turned on). A job's own events
+ * already cover what the common ones would offer it.
  */
 export function agentSetupEvents(
   template: Pick<AgentTemplate, "suggestedTriggers"> | null,
@@ -115,16 +137,33 @@ export function agentSetupEvents(
       ? [{ key: `template:${index}`, name: suggestion.name, suggestion }]
       : [],
   );
-  const names = new Set(own.map((event) => event.name.toLowerCase()));
-  const common: AgentSetupEvent[] = commonAgentTriggers({ agentName }).flatMap((entry) =>
-    entry.trigger.triggers.length > 0 && !names.has(entry.trigger.name.toLowerCase())
-      ? [{ key: `common:${entry.key}`, name: entry.trigger.name, suggestion: entry.trigger }]
-      : [],
+  const hasOwn = (template?.suggestedTriggers ?? []).some(
+    (suggestion) => suggestion.triggers.length > 0,
   );
+  const common: AgentSetupEvent[] = hasOwn
+    ? []
+    : commonAgentTriggers({ agentName }).flatMap((entry) =>
+        entry.trigger.triggers.length > 0
+          ? [{ key: `common:${entry.key}`, name: entry.trigger.name, suggestion: entry.trigger }]
+          : [],
+      );
   return [
     ...own,
     ...common,
     { key: AGENT_SETUP_OTHER_EVENT, name: "Another event", suggestion: null },
+  ];
+}
+
+/** The provider domains its job's sources offer (`setup.sources`), once each. */
+export function agentSetupSourceProviders(
+  template: Pick<AgentTemplate, "setup"> | null | undefined,
+): string[] {
+  return [
+    ...new Set(
+      (template?.setup?.sources ?? []).flatMap((source) =>
+        source.providers.map((provider) => provider.trim().toLowerCase()),
+      ),
+    ),
   ];
 }
 
@@ -164,9 +203,11 @@ export function agentSetupDefaultCadence(
 
 /**
  * Where setup starts: when its template's first suggestion runs it (the job
- * decides when), and the tools its template suggests that are already
- * connected. An agent described in words starts on the schedule they name
- * ("every Friday"), else When asked, with the tools the description names.
+ * decides when), and the tools its template suggests or its sources offer
+ * that are already connected. Where events don't run, a job that starts on
+ * one starts on its schedule or when asked; the card says why. An agent
+ * described in words starts on the schedule they name ("every Friday"), else
+ * When asked, with the tools the description names.
  */
 export function initialAgentSetupChoice(input: {
   template: Pick<AgentTemplate, "suggestedTriggers" | "setup"> | null;
@@ -197,11 +238,23 @@ export function initialAgentSetupChoice(input: {
         : named?.ok
           ? { kind: "schedule", cadence: { rule: named.rule, timeZone: input.timeZone } }
           : { kind: "manual" };
-  const suggested = (input.template?.setup?.connections ?? []).map(
-    (connection) => connection.provider,
-  );
+  const suggested = [
+    ...(input.template?.setup?.connections ?? []).map((connection) =>
+      connection.provider.trim().toLowerCase(),
+    ),
+    ...agentSetupSourceProviders(input.template),
+  ];
+  // Listening to an app means using it, connected or not.
+  const listened = when.kind === "event" ? agentSetupEventTools(events[0]) : [];
   const tools = input.template
-    ? suggested.filter((key) => input.tools.some((tool) => tool.key === key && tool.connected))
+    ? [
+        ...new Set([
+          ...listened,
+          ...suggested.filter((key) =>
+            input.tools.some((tool) => tool.key === key && tool.connected),
+          ),
+        ]),
+      ].slice(0, AGENT_SETUP_TOOLS_MAX)
     : agentSetupNamedTools(input.describe ?? "", input.tools);
   return { when, tools, updates: null, repositories: [], scope: null, approvals: [] };
 }

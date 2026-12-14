@@ -6,6 +6,7 @@ import {
   ReadyMadeSetup,
 } from "@opengeni/contracts";
 import { agentTemplateByKey, agentTemplates } from "../src/index";
+import sharedCatalog from "../../../data/catalog/integrations-snapshot.json";
 
 describe("ready-made agents", () => {
   test("every content file is valid and in gallery order", () => {
@@ -350,6 +351,38 @@ describe("ready-made agents", () => {
       "product-analyst": ["posthog.com"],
       optimizer: [],
     });
+  });
+
+  test("job sources name real catalog connections people sign in to, and the clouds they read", () => {
+    const signIn = new Set(
+      (sharedCatalog.importRows as { domain: string; authKind: string }[])
+        .filter((row) => row.authKind !== "none")
+        .map((row) => row.domain),
+    );
+    for (const template of agentTemplates()) {
+      for (const source of template.setup?.sources ?? []) {
+        for (const provider of source.providers) {
+          expect({ template: template.key, source: source.label, provider, real: true }).toEqual({
+            template: template.key,
+            source: source.label,
+            provider,
+            real: signIn.has(provider),
+          });
+        }
+        expect(source.providers.length + source.clouds.length).toBeGreaterThan(0);
+      }
+    }
+    // The jobs that read cost, logs, traces, queries and alerts offer them up front.
+    const labels = (key: string) =>
+      agentTemplateByKey(key)?.setup?.sources.map((source) => source.label);
+    expect(labels("optimizer")).toEqual(["Cloud costs", "Logs and traces", "Query analytics"]);
+    expect(labels("incident-responder")).toEqual(["Alerts", "Logs and traces"]);
+    // Unknown fields stay out: a source is display data, not a rule.
+    expect(
+      ReadyMadeSetup.safeParse({
+        sources: [{ label: "Logs", why: "Reads logs.", providers: [], required: true }],
+      }).success,
+    ).toBe(false);
   });
 
   test("every line of what it won't do without asking is one of its own Can use rules", () => {

@@ -45,6 +45,34 @@
         "why": "Reads CI runs and opens pull requests for the changes."
       }
     ],
+    "sources": [
+      {
+        "label": "Cloud costs",
+        "why": "Finds spend to cut and what drives it.",
+        "providers": ["vantage.sh"],
+        "clouds": ["aws", "gcp", "azure"]
+      },
+      {
+        "label": "Logs and traces",
+        "why": "Finds slow requests, errors and noisy services.",
+        "providers": [
+          "sentry.io",
+          "honeycomb.io",
+          "newrelic.com",
+          "axiom.co",
+          "betterstack.com",
+          "signoz.io",
+          "groundcover.com"
+        ],
+        "clouds": ["aws", "gcp", "azure"]
+      },
+      {
+        "label": "Query analytics",
+        "why": "Finds slow and costly database queries.",
+        "providers": ["supabase.com", "neon.com", "pscale.dev"],
+        "clouds": ["aws", "gcp", "azure"]
+      }
+    ],
     "repository": null,
     "worksWellWith": null,
     "wontDoWithoutAsking": [

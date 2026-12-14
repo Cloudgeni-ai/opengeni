@@ -295,7 +295,7 @@ function AgentSetupSubject({
   const [busy, setBusy] = useState(false);
   const timeZone = viewerTimeZone();
   const name = template?.name ?? "New agent";
-  // Where events don't run, it runs on a schedule or when asked.
+  // Where events don't run, Event says why and it starts on a schedule or when asked.
   const eventsEnabled = context.clientConfig?.eventTriggers?.enabled === true;
   // Slack channel messages never start work in a Personal workspace.
   const slackChannels = !isPersonalWorkspace(
@@ -303,8 +303,8 @@ function AgentSetupSubject({
     context.managedSelfContext,
   );
   const events = useMemo(
-    () => (eventsEnabled ? agentSetupEvents(template, undefined, { slackChannels }) : []),
-    [eventsEnabled, slackChannels, template],
+    () => agentSetupEvents(template, undefined, { slackChannels }),
+    [slackChannels, template],
   );
   const defaultCadence = useMemo(
     () => agentSetupDefaultCadence(template, timeZone),
@@ -407,6 +407,7 @@ function AgentSetupSubject({
           <DetailSkeleton sections={1} />
         ) : (
           <AgentSetupCard
+            workspaceId={workspaceId}
             agentName={name}
             initial={initialAgentSetupChoice({
               template,
@@ -417,11 +418,13 @@ function AgentSetupSubject({
               slackChannels,
             })}
             events={events}
+            eventsEnabled={eventsEnabled}
             tools={tools}
             defaultCadence={defaultCadence}
             suggested={(template?.setup?.connections ?? []).map((connection) =>
               connection.provider.trim().toLowerCase(),
             )}
+            sources={template?.setup?.sources}
             busy={busy}
             disabled={Boolean(startUnavailable)}
             footer={startUnavailable ?? footer}

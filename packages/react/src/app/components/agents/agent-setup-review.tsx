@@ -36,6 +36,7 @@ import type { AuthNeededItem } from "../../../timeline";
 import { userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
 import { Input } from "../../../ui/input";
+import { CloudMark } from "../../../ui/cloud-marks";
 import { LogoTile } from "../../../ui/logo-tile";
 import { StatusBadge } from "../../../ui/status-badge";
 import { useAppContext } from "../../app-context";
@@ -50,6 +51,12 @@ import { SessionCapabilityCard } from "../capabilities/session-capability-card";
 import { withAgentRule } from "./agent-can-use";
 import { AgentRepositoryPicker } from "./agent-repositories";
 import { AgentSetupCard } from "./agent-setup-card";
+import {
+  AGENT_SETUP_CLOUD_NAMES,
+  agentSetupCloudDefaults,
+  agentSetupClouds,
+  useAgentSetupClouds,
+} from "./agent-setup-clouds";
 import {
   AGENT_SETUP_GITHUB,
   AGENT_SETUP_METADATA_KEY,
@@ -273,15 +280,14 @@ function AgentSetupChatParts({
     ? (offers.templates?.find((entry) => entry.key === templateKey) ?? null)
     : null;
   const tools = useAgentSetupTools(workspaceId, template);
-  const eventsEnabled = context.clientConfig?.eventTriggers?.enabled === true;
   // As the setup page: no Slack channel events in a Personal workspace.
   const slackChannels = !isPersonalWorkspace(
     context.workspaces?.find((row) => row.id === workspaceId) ?? null,
     context.managedSelfContext,
   );
   const agentEvents = useMemo(
-    () => (eventsEnabled ? agentSetupEvents(template, undefined, { slackChannels }) : []),
-    [eventsEnabled, slackChannels, template],
+    () => agentSetupEvents(template, undefined, { slackChannels }),
+    [slackChannels, template],
   );
   // The server keeps the choice with the chat. Another tab or device can
   // change it or turn it on without a chat event, so it is read again when
@@ -580,6 +586,16 @@ function AgentSetupReviewBody({
     setupRef.current = setup;
   }, [setup]);
   const canAdd = hasWorkspacePermission(accessContext, workspaceId, "sessions:create");
+  const eventsEnabled = context.clientConfig?.eventTriggers?.enabled === true;
+  // The clouds its job reads from, through the workspace's default identity for each.
+  const jobClouds = agentSetupClouds(template);
+  const cloudState = useAgentSetupClouds(workspaceId, jobClouds.length > 0);
+  const usedClouds =
+    cloudState.personal || cloudState.identities === null
+      ? []
+      : agentSetupCloudDefaults(cloudState.identities, jobClouds).flatMap((entry) =>
+          entry.identity ? [{ cloud: entry.cloud, identity: entry.identity }] : [],
+        );
   const timeZone = viewerTimeZone();
   const defaultCadence = useMemo(
     () => agentSetupDefaultCadence(template, timeZone),
@@ -695,14 +711,17 @@ function AgentSetupReviewBody({
     return (
       <div className="mb-1" data-agent-setup-change="">
         <AgentSetupCard
+          workspaceId={workspaceId}
           agentName={name}
           initial={choice}
           events={agentEvents}
+          eventsEnabled={eventsEnabled}
           tools={tools}
           defaultCadence={defaultCadence}
           suggested={(template.setup?.connections ?? []).map((connection) =>
             connection.provider.trim().toLowerCase(),
           )}
+          sources={template.setup?.sources}
           busy={sending}
           footer={
             <button
@@ -904,7 +923,7 @@ function AgentSetupReviewBody({
         </div>
         <div className="border-t border-border px-4 pt-3 pb-2">
           <h3 className="m-0 text-xs font-medium text-fg-muted">What it uses</h3>
-          {choice.tools.length === 0 && !choice.updates ? (
+          {choice.tools.length === 0 && !choice.updates && usedClouds.length === 0 ? (
             <p className="m-0 py-2 text-xs leading-[18px] text-fg-muted" data-review-no-tools="">
               No tools: it works from what you share in its chat.
             </p>
@@ -916,6 +935,21 @@ function AgentSetupReviewBody({
                   <ReviewToolRow key={key} tool={tool} label={tool.name} data-review-tool={key} />
                 );
               })}
+              {usedClouds.map(({ cloud, identity }) => (
+                <li
+                  key={cloud}
+                  className="flex min-w-0 items-center gap-3 py-1.5"
+                  data-review-cloud={cloud}
+                >
+                  <LogoTile size="sm" icon={<CloudMark cloud={cloud} />} />
+                  <p className="m-0 min-w-0 flex-1 truncate text-sm text-fg">
+                    {`${AGENT_SETUP_CLOUD_NAMES[cloud]}, as ${identity.name}`}
+                  </p>
+                  <StatusBadge variant="dot" tone="success">
+                    Connected
+                  </StatusBadge>
+                </li>
+              ))}
               {choice.updates ? (
                 <ReviewToolRow
                   tool={{ ...slack, name: "Slack" }}

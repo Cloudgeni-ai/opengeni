@@ -10924,11 +10924,6 @@
       min-width: calc(var(--spacing) * 20);
     }
   }
-:where(.og-root).sm\:min-w-72,:where(.og-root) .sm\:min-w-72 {
-    @media (width >= 40rem) {
-      min-width: calc(var(--spacing) * 72);
-    }
-  }
 :where(.og-root).sm\:flex-1,:where(.og-root) .sm\:flex-1 {
     @media (width >= 40rem) {
       flex: 1;

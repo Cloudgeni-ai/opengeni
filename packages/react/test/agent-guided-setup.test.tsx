@@ -146,6 +146,21 @@ const TOOLS = [
   { key: "slack.com", name: "Slack", logo: null, why: null, connected: false },
 ];
 
+/** A connection this workspace offers, as the capability catalog lists it. */
+function catalogItem(domain: string, name: string, enabled: boolean) {
+  return {
+    id: `cap-${domain}`,
+    name,
+    kind: "mcp",
+    source: "integration",
+    enabled,
+    providerDomain: domain,
+    connectionRef: { providerDomain: domain },
+    tools: [{ kind: "mcp", id: domain }],
+    metadata: {},
+  };
+}
+
 // --- What the choices say ------------------------------------------------------
 
 test("a ready-made agent starts on its job's own suggestion, with its connected tools on", () => {
@@ -171,6 +186,24 @@ test("a ready-made agent starts on its job's own suggestion, with its connected 
     timeZone: "Europe/Oslo",
   });
   expect(alerts.when).toEqual({ kind: "event", key: "template:0" });
+  // Starting on a pull request opening listens to GitHub, so GitHub starts on
+  // even before it's connected (its Connect card asks for it).
+  const reviews = model.initialAgentSetupChoice({
+    template: reviewer as never,
+    tools: TOOLS,
+    timeZone: "Europe/Oslo",
+  });
+  expect(reviews.when).toEqual({ kind: "event", key: "template:0" });
+  expect(reviews.tools).toContain("github.com");
+  // Where events don't run, it starts on no event, and nothing is turned on for one.
+  const offline = model.initialAgentSetupChoice({
+    template: reviewer as never,
+    tools: TOOLS,
+    timeZone: "Europe/Oslo",
+    eventsEnabled: false,
+  });
+  expect(offline.when.kind).not.toBe("event");
+  expect(offline.tools).toEqual([]);
   // A described agent uses the tools its words name.
   const described = model.initialAgentSetupChoice({
     template: null,
@@ -318,11 +351,23 @@ test("New agent features PR reviewer, Optimizer and Incident responder; another 
   expect(linked.querySelector("h1")?.textContent).toContain("Triage");
 });
 
-test("setup shows one sentence for when it runs, details only on Change, and optional tools", async () => {
+test("setup shows when it runs up front, its job's sources in their own groups, and other tools apart", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   const starts: unknown[] = [];
   const container = await render(
-    <AgentsTestHost context={setupContext(client)}>
+    <AgentsTestHost
+      context={setupContext(client, {
+        workspaceCapabilityCatalog: [
+          catalogItem("sentry.io", "Sentry", true),
+          catalogItem("honeycomb.io", "Honeycomb", false),
+          catalogItem("axiom.co", "Axiom", false),
+          catalogItem("supabase.com", "Supabase", false),
+          catalogItem("neon.com", "Neon Postgres", false),
+          catalogItem("pscale.dev", "PlanetScale", false),
+          catalogItem("linear.app", "Linear", true),
+        ],
+      })}
+    >
       <AgentSetupPage
         workspaceId={WORKSPACE_ID}
         templateKey="optimizer"
@@ -340,16 +385,52 @@ test("setup shows one sentence for when it runs, details only on Change, and opt
   expect(
     (container.textContent ?? "").split("Finds cost, performance and CI improvements").length - 1,
   ).toBe(1);
-  expect(card.querySelector("[data-setup-when-summary]")?.textContent).toBe(
-    "Every Monday at 09:00",
+  // When it runs is open, not behind Change: its schedule is picked, and
+  // Event says why it can't be picked where events don't run.
+  expect(card.querySelector("[data-setup-when-summary]")).toBeNull();
+  expect([...card.querySelectorAll("button")].some((entry) => entry.textContent === "Change")).toBe(
+    false,
   );
-  expect(card.querySelector("[data-setup-when]")).toBeNull();
-  await act(async () => button(card, "Change").click());
-  expect(card.querySelector("[data-setup-when]")).not.toBeNull();
-  await act(async () => button(card, "Done").click());
-  expect(card.querySelector("[data-setup-when]")).toBeNull();
+  const segments = [...card.querySelectorAll<HTMLElement>("[data-setup-when] [role='radio']")];
+  expect(segments.map((entry) => entry.textContent)).toEqual(["Event", "Schedule", "When asked"]);
+  expect(segments[1]!.getAttribute("aria-checked")).toBe("true");
+  expect(segments[0]!.getAttribute("aria-disabled")).toBe("true");
+  // Its job has no event of its own, so there is nothing more to say about events.
+  expect(card.querySelector("[data-setup-events-off]")).toBeNull();
+  // Its sources, each with only the providers this workspace offers; connected ones first and on.
+  const groups = [...card.querySelectorAll<HTMLElement>("[data-setup-source]")];
+  expect(groups.map((group) => group.dataset.setupSource)).toEqual([
+    "Logs and traces",
+    "Query analytics",
+  ]);
+  const logs = groups[0]!;
+  expect(
+    [...logs.querySelectorAll<HTMLElement>("[data-setup-tool]")].map(
+      (entry) => entry.dataset.setupTool,
+    ),
+  ).toEqual(["sentry.io"]);
+  expect(logs.querySelector("[data-setup-tool='sentry.io']")?.getAttribute("aria-checked")).toBe(
+    "true",
+  );
+  expect(logs.querySelector("[aria-label='Add to Logs and traces']")).not.toBeNull();
+  // None connected: the first two are offered, off.
+  const queries = groups[1]!;
+  expect(
+    [...queries.querySelectorAll<HTMLElement>("[data-setup-tool]")].map((entry) => [
+      entry.dataset.setupTool,
+      entry.getAttribute("aria-checked"),
+    ]),
+  ).toEqual([
+    ["supabase.com", "false"],
+    ["neon.com", "false"],
+  ]);
+  // Other tools are their own section, apart from GitHub and the sources.
+  const other = card.querySelector<HTMLElement>("[data-setup-other-tools]")!;
+  expect(other.querySelector("[aria-label='Add a tool']")).not.toBeNull();
+  expect(other.querySelector("[data-setup-tool]")).toBeNull();
   // GitHub is suggested, off until switched on; with no tools it's an ordinary chat.
   expect(card.querySelector("[data-setup-tool='github.com']")).not.toBeNull();
+  await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='sentry.io']")!.click());
   expect(card.querySelector("[data-setup-no-tools]")).not.toBeNull();
   expect(card.textContent).not.toMatch(/paste/iu);
   // Slack updates are off by default.
@@ -357,6 +438,13 @@ test("setup shows one sentence for when it runs, details only on Change, and opt
   expect(updates.getAttribute("aria-checked")).toBe("false");
   expect(card.querySelector("[data-setup-updates-channel]")).toBeNull();
   await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='github.com']")!.click());
+  // Its repositories sit right under GitHub's row, not under other tools.
+  const repositories = card.querySelector<HTMLElement>("[data-setup-repositories]")!;
+  expect(
+    repositories.previousElementSibling?.querySelector("[data-setup-tool='github.com']"),
+  ).not.toBeNull();
+  expect(other.contains(repositories)).toBe(false);
+  await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='neon.com']")!.click());
   await act(async () => button(card, "Continue").click());
   await flush();
   expect(starts).toHaveLength(1);
@@ -366,16 +454,129 @@ test("setup shows one sentence for when it runs, details only on Change, and opt
     profile: { title: string };
     metadata: { agentSetup: unknown };
   };
-  expect(start.text).toBe("Every Monday at 09:00. Use GitHub.");
+  expect(start.text).toBe("Every Monday at 09:00. Use GitHub and Neon Postgres.");
   expect(start.profile.title).toBe("Set up Optimizer");
   expect(start.metadata.agentSetup).toMatchObject({
     v: 1,
     templateKey: "optimizer",
-    choice: { tools: ["github.com"], updates: null, when: { kind: "schedule" } },
+    choice: { tools: ["github.com", "neon.com"], updates: null, when: { kind: "schedule" } },
   });
-  // Only GitHub is missing, so only GitHub is asked for; nothing is turned on in the chat.
-  expect(start.instructions).toContain("Not connected yet: GitHub.");
+  // Only what isn't connected is asked for; nothing is turned on in the chat.
+  expect(start.instructions).toContain("Not connected yet: GitHub and Neon Postgres.");
   expect(start.instructions).toContain("don't turn anything on");
+});
+
+test("PR reviewer's own events are picked up front; where events don't run, Event says why", async () => {
+  const client = fakeAgentsClient([], { templates: [reviewer] });
+  const starts: { metadata: { agentSetup: { choice: unknown } }; text: string }[] = [];
+  const page = (events: boolean) => (
+    <AgentsTestHost
+      context={setupContext(client, {
+        ...(events ? { clientConfig: { eventTriggers: { enabled: true } } } : {}),
+        githubStatus: { status: "bound" },
+      })}
+    >
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey="pr-reviewer"
+        startChat={async (start) => {
+          starts.push(start as never);
+          return true;
+        }}
+      />
+    </AgentsTestHost>
+  );
+  let container = await render(page(true));
+  let card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  // It starts on a pull request opening, and its events show without Change.
+  const options = [...card.querySelectorAll<HTMLElement>("[data-setup-events] [role='radio']")];
+  expect(options).toHaveLength(3);
+  expect(options[0]!.textContent).toBe("When a pull request opens");
+  expect(options[1]!.textContent).toBe("Review when mentioned on a PR");
+  expect(options[2]!.textContent).toContain("Another event");
+  expect(options[0]!.getAttribute("aria-checked")).toBe("true");
+  await act(async () => options[1]!.click());
+  await act(async () => button(card, "Continue").click());
+  await flush();
+  expect(starts[0]!.metadata.agentSetup.choice).toMatchObject({
+    when: { kind: "event", key: "template:1" },
+    tools: ["github.com"],
+  });
+  expect(starts[0]!.text.startsWith("Review when mentioned on a PR.")).toBe(true);
+  await unmount();
+  // Where events don't run, it doesn't quietly become "when asked": Event
+  // can't be picked and the card says why.
+  container = await render(page(false));
+  card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  const event = [...card.querySelectorAll<HTMLElement>("[data-setup-when] [role='radio']")][0]!;
+  expect(event.getAttribute("aria-disabled")).toBe("true");
+  expect(card.querySelector("[data-setup-events]")).toBeNull();
+  expect(card.querySelector("[data-setup-events-off]")?.textContent).toBe(
+    "Events aren't on for this server, so it can't start when a pull request opens. Whoever runs it can turn them on.",
+  );
+});
+
+test("a job's clouds show the workspace's default identity once, or where to add one", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] }) as ReturnType<
+    typeof fakeAgentsClient
+  > & { listAgentCloudIdentities: () => Promise<unknown[]> };
+  let identities: unknown[] = [
+    { id: "aws-1", cloud: "aws", name: "prod-readonly", default: true, enabled: true },
+    { id: "gcp-1", cloud: "gcp", name: "paused-one", default: true, enabled: false },
+  ];
+  client.listAgentCloudIdentities = async () => identities;
+  const page = (admin: boolean) => (
+    <AgentsTestHost
+      context={setupContext(client, {
+        accessContext: {
+          subjectId: "user-me",
+          subjectLabel: "Maja",
+          workspaceGrants: [
+            {
+              workspaceId: WORKSPACE_ID,
+              subjectId: "user-me",
+              permissions: [
+                "sessions:read",
+                "sessions:create",
+                ...(admin ? ["workspace:admin"] : []),
+              ],
+            },
+          ],
+          accountGrants: [],
+        },
+        workspaces: [{ id: WORKSPACE_ID, accountId: "acct", kind: "shared", name: "Team" }],
+      })}
+    >
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey="optimizer"
+        startChat={async () => true}
+      />
+    </AgentsTestHost>
+  );
+  let container = await render(page(false));
+  // Only the cloud whose default identity is on, once, in the first group naming it.
+  const clouds = [...container.querySelectorAll<HTMLElement>("[data-setup-cloud]")];
+  expect(clouds.map((entry) => entry.dataset.setupCloud)).toEqual(["aws"]);
+  expect(clouds[0]!.closest("[data-setup-source]")?.getAttribute("data-setup-source")).toBe(
+    "Cloud costs",
+  );
+  expect(container.textContent).toContain("Through the workspace identity prod-readonly");
+  // Someone who can't add one isn't sent to Settings for the others.
+  expect(container.querySelector("[data-setup-cloud-missing]")).toBeNull();
+  await unmount();
+  // An admin is shown where to add the others.
+  container = await render(page(true));
+  expect(container.querySelector("[data-setup-cloud-missing]")?.textContent).toBe(
+    "Google Cloud or Azure",
+  );
+  expect(container.querySelector("[data-setup-cloud-settings]")).not.toBeNull();
+  await unmount();
+  // With none on, nobody is told it's connected.
+  identities = [];
+  container = await render(page(false));
+  expect(container.querySelector("[data-setup-cloud]")).toBeNull();
+  expect(container.textContent).toContain("No cloud identity yet. An admin adds one in Settings.");
 });
 
 test("tool search puts names that start with the search first", () => {
@@ -893,9 +1094,9 @@ test("Change reopens setup with the choices kept, saves them, then tells the cha
   );
   await act(async () => button(container, "Change").click());
   const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
-  expect(card.querySelector("[data-setup-when-summary]")?.textContent).toBe(
-    "Every Monday at 09:00",
-  );
+  expect(
+    card.querySelector("[data-setup-when] [role='radio'][aria-checked='true']")?.textContent,
+  ).toBe("Schedule");
   expect(
     card.querySelector<HTMLElement>("[data-setup-tool='github.com']")?.getAttribute("aria-checked"),
   ).toBe("true");
@@ -1018,12 +1219,23 @@ test("someone else's setup chat shows no review", async () => {
   expect(client.calls.some((call) => call[0] === "getAgentSetup")).toBe(false);
 });
 
-test("events offer the job's own, the common ones and any other event", () => {
+test("events offer the job's own (else the common ones) and any other event", () => {
   const events = model.agentSetupEvents(incident as never);
   expect(events[0]!.key).toBe("template:0");
   expect(events.at(-1)).toEqual({ key: "other", name: "Another event", suggestion: null });
-  expect(events.some((event) => event.key.startsWith("common:"))).toBe(true);
-  expect(new Set(events.map((event) => event.name.toLowerCase())).size).toBe(events.length);
+  // Its own events cover it: no common ones, such as a pull request opening, for an incident.
+  expect(events.some((event) => event.key.startsWith("common:"))).toBe(false);
+  // PR reviewer's own "when mentioned" isn't repeated by the common one.
+  const reviews = model.agentSetupEvents(reviewer as never);
+  expect(reviews.map((event) => event.name)).toEqual([
+    "When a pull request opens",
+    "Review when mentioned on a PR",
+    "Another event",
+  ]);
+  // A job with no event of its own is offered the common ones.
+  const common = model.agentSetupEvents(optimizer as never);
+  expect(common.some((event) => event.key.startsWith("common:"))).toBe(true);
+  expect(new Set(common.map((event) => event.name.toLowerCase())).size).toBe(common.length);
   expect(model.agentSetupWhenSentence({ kind: "event", key: "other" }, events)).toBe(
     "On an event you choose",
   );

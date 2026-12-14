@@ -74,6 +74,27 @@
         "why": "Finds the change that caused it."
       }
     ],
+    "sources": [
+      {
+        "label": "Alerts",
+        "why": "Reads the alert, who is on call and what else fired.",
+        "providers": ["pagerduty.com", "incident.io", "rootly.com", "checklyhq.com"]
+      },
+      {
+        "label": "Logs and traces",
+        "why": "Finds the errors and slow requests behind it.",
+        "providers": [
+          "sentry.io",
+          "honeycomb.io",
+          "newrelic.com",
+          "axiom.co",
+          "betterstack.com",
+          "signoz.io",
+          "groundcover.com"
+        ],
+        "clouds": ["aws", "gcp", "azure"]
+      }
+    ],
     "repository": null,
     "worksWellWith": "bug-fixer",
     "wontDoWithoutAsking": [

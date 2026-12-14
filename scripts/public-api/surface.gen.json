@@ -29834,6 +29834,8 @@
         "$.firstJob": "string! null",
         "$.firstMessage": "string! null",
         "$.repository": "enum! null=[\"\\\"optional\\\"\",\"\\\"required\\\"\"]",
+        "$.sources": "array!",
+        "$.sources[]": "ref(SetupSource)",
         "$.wontDoWithoutAsking": "array!",
         "$.wontDoWithoutAsking[]": "ref(SetupGuardrail)",
         "$.worksWellWith": "string! null"
@@ -34396,6 +34398,20 @@
       "shape": {
         "$": "object",
         "$.readiness": "ref(SetupReadiness)!"
+      }
+    },
+    "SetupSource": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.clouds": "array!",
+        "$.clouds[]": "enum=[\"\\\"aws\\\"\",\"\\\"azure\\\"\",\"\\\"gcp\\\"\"]",
+        "$.label": "string!",
+        "$.providers": "array!",
+        "$.providers[]": "string",
+        "$.why": "string!"
       }
     },
     "SharedSession": {

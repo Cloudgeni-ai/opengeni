@@ -992,18 +992,33 @@ should do" box, then the Ready-made cards). Code:
 `packages/react/src/app/components/agents/agent-setup-*.ts(x)`.
 
 - A ready-made agent is a job: its template decides what it does, not which
-  tools it gets. The setup card says when it runs as one sentence (its first
-  suggested trigger, in the viewer's time zone) with **Change**, which opens
-  When asked / Schedule / Event (the template's event suggestions; the common
-  triggers for a described agent) and the schedule picker. A described agent
-  starts on the schedule its words name ("every Friday" is every Friday at
-  09:00), else When asked. **What it uses**
-  lists its template's suggested connections (off unless already connected)
-  and a searchable **Add a tool** for any other connection here, one per
-  provider, names that start with the query first. Tools are optional: with
-  none, the chat is an ordinary chat that
-  works from what the person shares. When it runs on its own, **Send updates
-  to Slack** (off by default) asks for a channel.
+  tools it gets. **When it runs** is open on the card: Event / Schedule /
+  When asked, starting on its first suggested trigger (in the viewer's time
+  zone). Event lists the template's own event suggestions (PR reviewer: a
+  pull request opening, or being mentioned on one), or the common triggers
+  when it has none (and for a described agent), then **Another event**, as
+  one radio list. Where the server doesn't run event triggers
+  (`OPENGENI_EVENT_TRIGGERS_ENABLED` off), Event can't be picked and says why,
+  and a job whose first suggestion is an event says it can't start on it
+  there; it never quietly becomes When asked. A described agent starts on the
+  schedule its words name ("every Friday" is every Friday at 09:00), else
+  When asked.
+- **What it uses** lists its template's own connections (off unless already
+  connected), with GitHub's repositories right under GitHub's row. Then one
+  group per kind of data its job reads (`setup.sources`: Optimizer has Cloud
+  costs, Logs and traces, Query analytics; Incident responder has Alerts and
+  Logs and traces), each with a line on what it uses it for, the providers
+  this workspace's catalog offers for it (connected and chosen ones first and
+  on, else the first two, off; the rest under the group's **+**), and, for
+  the clouds a source names, the workspace's default cloud identity for each
+  cloud whose default is on (an agent with no identity of its own uses it).
+  A cloud with none says so, with a link to Settings > Cloud identities for
+  people who can add one. A Personal workspace has no cloud identities and
+  shows none. **Other tools** is its own section: any other connection here,
+  one per provider, names that start with the query first. Tools are
+  optional: with none, the chat is an ordinary chat that works from what the
+  person shares. When it runs on its own, **Send updates to Slack** (off by
+  default) asks for a channel.
 - **Continue** starts an ordinary chat (`context.startSession`, the
   workspace's model, shown with its payment source) whose first message is the
   choices in words, with session `instructions` that say what to do with them
@@ -1286,6 +1301,13 @@ agent's Instructions works without the other agent ("If there is a PR
 reviewer agent here, it may review; if there isn't, just open the pull
 request"). `ReadyMadeSetup` is strict, and core's template tests fail when
 a template requires another agent or setup.
+
+`setup.sources` (at most 4) are display only: the kinds of data a job reads
+(`label`, a one-line `why`, `providers` as catalog domains, and `clouds`
+among `aws`, `azure` and `gcp`), offered as groups in guided setup. They are
+never required, and choosing a provider only adds it to the agent's tools.
+Core's template tests fail when a source names a domain the shared catalog
+doesn't list as a connection people sign in to.
 
 ### First run
 
