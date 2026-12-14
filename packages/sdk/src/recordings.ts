@@ -207,7 +207,7 @@ export class OpenGeniRecordingsClient {
 
   /**
    * The caller's own meetings with a join link that start in the next 20
-   * minutes (or started in the last 5), from their connected Google Calendar
+   * minutes (or started in the last 15), from their connected Google Calendar
    * or Outlook, soonest first. `calendar` is `none` when they have none
    * connected. Pass a meeting's `{ provider, id }` as `calendarEvent` when
    * recording it.

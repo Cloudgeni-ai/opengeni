@@ -36930,6 +36930,7 @@
         "$.private": "boolean!",
         "$.provider": "enum!=[\"\\\"google\\\"\",\"\\\"microsoft\\\"\"]",
         "$.service": "string!",
+        "$.source": "string?",
         "$.startsAt": "string!",
         "$.title": "string!",
         "$.unanswered": "boolean!"
@@ -36944,7 +36945,9 @@
         "$.calendar": "enum!=[\"\\\"connected\\\"\",\"\\\"none\\\"\"]",
         "$.complete": "boolean?",
         "$.meetings": "array!",
-        "$.meetings[]": "ref(UpcomingMeeting)"
+        "$.meetings[]": "ref(UpcomingMeeting)",
+        "$.unread": "array?",
+        "$.unread[]": "string"
       }
     },
     "UpdateAgentRequest": {

@@ -570,13 +570,15 @@ export const UpcomingMeeting = /* @__PURE__ */ defineSchema(() =>
     service: z.string(),
     /** The caller hasn't answered the invitation. */
     unanswered: z.boolean(),
+    /** The calendar it was read from; `unread` names calendars the same way. */
+    source: z.string().optional(),
   }),
 );
 export type UpcomingMeeting = z.infer<typeof UpcomingMeeting>;
 
 /**
  * `GET /v1/workspaces/:workspaceId/upcoming-meetings`: the caller's meetings
- * with a join link that start in the next 20 minutes or started in the last 5,
+ * with a join link that start in the next 20 minutes or started in the last 15,
  * soonest first. `calendar` is `none` when the caller has no calendar this
  * deployment can read (Google Calendar or Outlook, connected as themselves).
  */
@@ -588,6 +590,12 @@ export const UpcomingMeetingsResponse = /* @__PURE__ */ defineSchema(() =>
      * missing meetings, so a reminder already showing stays.
      */
     complete: z.boolean().optional(),
+    /**
+     * With `complete: false`, the calendars (each meeting's `source`) that
+     * couldn't be read in time; the others' meetings are all listed. Absent:
+     * any of them may be missing meetings.
+     */
+    unread: z.array(z.string()).optional(),
     meetings: z.array(UpcomingMeeting),
   }),
 );

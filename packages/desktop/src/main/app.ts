@@ -390,6 +390,8 @@ export class DesktopShell {
       dataDir: app.getPath("userData"),
       logDir: app.getPath("logs"),
       iconPath: config.appIconPath,
+      // The other participants' audio, for telling a meeting tab left open after its meeting.
+      audioQuietSince: () => this.systemAudio.quietSince(),
       reveal: () => {
         app.focus({ steal: true });
         this.reveal();
