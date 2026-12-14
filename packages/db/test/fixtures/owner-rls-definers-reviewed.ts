@@ -124,6 +124,8 @@ export const OWNER_RLS_DEFINERS_REVIEWED: Readonly<Record<string, string>> = {
   "<data>.undo_governed_learning_activation(uuid,uuid,uuid,uuid)": SCOPE,
   "<data>.upsert_organization_plan(uuid,text,text,text,timestamp with time zone,timestamp with time zone,boolean)": TENANT,
   "<data>.upsert_organization_shared_workspace_member(uuid,uuid,text,uuid,text,text,jsonb,boolean)": TENANT,
+  "<data>.usage_allowance_boundary_between(uuid,timestamp with time zone,timestamp with time zone)":
+    INNER_CAPABILITY,
   "<data>.usage_allowance_effective_period(uuid,jsonb,timestamp with time zone)": INNER_CAPABILITY,
   "<data>.usage_allowance_members(uuid,uuid)": TENANT,
   "<data>.usage_allowance_read(jsonb,uuid,uuid)": INNER_CAPABILITY,

@@ -1754,6 +1754,161 @@ describe("allowance writes take no workspace-wide lock (2009)", () => {
     expect({ read, folded }).toMatchObject({ read: expected, folded: expected });
   });
 
+  // Round 13: main's settling writer held the allowance lock until it
+  // committed, so maintenance skipped the workspace and no write moved past
+  // a boundary the settlement had settled before. A pass, or a fold of usage
+  // settling later, must not either.
+  test("usage settling before a grant expires, still open when a pass runs after it, spends the grant", async () => {
+    for (const later of [false, true]) {
+      const scope = await fixture(1);
+      const expiresAt = new Date(Date.now() + 1_500);
+      await grantWorkspaceCredits(app.db, {
+        ...scope,
+        operationId: "expiring",
+        credits: 100,
+        expiresAt: expiresAt.toISOString(),
+      });
+      const commitUsage = await holdUsage(scope, 101);
+      await until(expiresAt);
+      // With `later`, usage settling after the expiry commits and folds first.
+      if (later) {
+        await shared.admin`select count_unbilled_allowance_usage(${scope.accountId}::uuid,
+          ${scope.workspaceId}::uuid,${scope.subjectId},5,'public')`;
+      }
+      // Nothing waits for the open settlement: passes, a fold, a debit, a check.
+      await within(2_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+      await within(2_000, foldUsageAllowances(shared.admin, scope.workspaceId));
+      await within(2_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+      await within(2_000, applyCreditLedgerEntry(app.db, debitInput(scope, 2)));
+      await within(2_000, checkWorkspaceAllowance(app.db, scope));
+      await commitUsage();
+      const used = 101 + 2 + (later ? 5 : 0);
+      const expected = { used, includedUsed: 1, grantsUsed: 100, grantsRemaining: 0 };
+      const read = await rawUsage(scope);
+      await foldUsageAllowances(shared.admin, scope.workspaceId);
+      await maintainWorkspaceAllowances(app.db, { limit: 100 });
+      expect({ later, read, folded: await rawUsage(scope) }).toMatchObject({
+        later,
+        read: expected,
+        folded: expected,
+      });
+      expect(await pendingRows(scope.workspaceId)).toBe(0);
+    }
+  });
+
+  test("usage settling before a period ends, still open when a pass runs after it, counts in that period", async () => {
+    const scope = await fixture(1_000);
+    const end = new Date(Date.now() + 1_500);
+    await oldWindowEndingAt(scope, end);
+    const commitUsage = await holdUsage(scope, 40);
+    await until(end);
+    await within(2_000, maintainWorkspaceAllowances(app.db, { limit: 100 }));
+    await within(2_000, foldUsageAllowances(shared.admin, scope.workspaceId));
+    // The pass left the period open for the settlement.
+    const closedWhileOpen = (await snapshot(scope, "2000-01")).closed;
+    await commitUsage();
+    const read = { current: await rawUsage(scope), old: await periodUsage(scope, "2000-01") };
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    const folded = { current: await rawUsage(scope), old: await periodUsage(scope, "2000-01") };
+    const expected = { current: { used: 0 }, old: { used: 40 } };
+    expect({ closedWhileOpen, read, folded }).toMatchObject({
+      closedWhileOpen: false,
+      read: expected,
+      folded: expected,
+    });
+    // Once it committed, the next pass closed the period.
+    expect((await snapshot(scope, "2000-01")).closed).toBe(true);
+  });
+
+  test("usage settling before a grant expires, committing while a pass folds, spends the grant", async () => {
+    const scope = await fixture(2);
+    const expiresAt = new Date(Date.now() + 1_500);
+    await grantWorkspaceCredits(app.db, {
+      ...scope,
+      operationId: "expiring",
+      credits: 100,
+      expiresAt: expiresAt.toISOString(),
+    });
+    await shared.admin`select count_unbilled_allowance_usage(${scope.accountId}::uuid,
+      ${scope.workspaceId}::uuid,${scope.subjectId},1,'public')`;
+    const commitUsage = await holdUsage(scope, 101);
+    await until(expiresAt);
+    // The pass folds the committed row and, before it decides whether to
+    // roll the workspace over, the open settlement commits. A recorded fold
+    // failure keeps the pass's first stage off the workspace, so the fold
+    // that clears it is the one inside the rollover stage; a trigger on that
+    // clearing waits for the test.
+    const key = 913_013;
+    await shared.admin`update opengeni_private.usage_allowance_fold_state
+      set fold_error='test hook',fold_failed_at=now() where workspace_id=${scope.workspaceId}`;
+    await shared.admin
+      .unsafe(`create or replace function public.lockfree_test_fold_hook() returns trigger
+      language plpgsql as $$ begin perform pg_advisory_xact_lock_shared(${key}); return null; end $$`);
+    await shared.admin.unsafe(`create trigger lockfree_test_fold_hook
+      after update on opengeni_private.usage_allowance_fold_state for each row
+      when (new.workspace_id='${scope.workspaceId}' and old.fold_error is not null and new.fold_error is null)
+      execute function public.lockfree_test_fold_hook()`);
+    const gate = await shared.admin.reserve();
+    try {
+      await gate`select pg_advisory_lock(${key})`;
+      const pass = maintainWorkspaceAllowances(app.db, { limit: 100 });
+      const deadline = Date.now() + 5_000;
+      for (;;) {
+        const [row] = await shared.admin`select count(*)::int as n from pg_locks
+          where locktype='advisory' and not granted and objid=${key}`;
+        if (row!.n > 0) break;
+        if (Date.now() > deadline) throw new Error("the pass never reached the hook");
+        await Bun.sleep(10);
+      }
+      await commitUsage();
+      await gate`select pg_advisory_unlock(${key})`;
+      await within(5_000, pass);
+    } finally {
+      gate.release();
+      await shared.admin.unsafe(
+        "drop trigger if exists lockfree_test_fold_hook on opengeni_private.usage_allowance_fold_state",
+      );
+      await shared.admin.unsafe("drop function if exists public.lockfree_test_fold_hook()");
+    }
+    // Main: the settling writer held the lock, so the pass skipped the
+    // workspace and the usage counted before the expiry.
+    const expected = { used: 102, includedUsed: 2, grantsUsed: 100, grantsRemaining: 0 };
+    const read = await rawUsage(scope);
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    expect({ read, folded: await rawUsage(scope) }).toMatchObject({
+      read: expected,
+      folded: expected,
+    });
+    expect(await pendingRows(scope.workspaceId)).toBe(0);
+  });
+
+  test("an edit waits for a settlement already open, so it counts before the edit", async () => {
+    const scope = await fixture(1);
+    const expiresAt = new Date(Date.now() + 1_500);
+    await grantWorkspaceCredits(app.db, {
+      ...scope,
+      operationId: "expiring",
+      credits: 100,
+      expiresAt: expiresAt.toISOString(),
+    });
+    const commitUsage = await holdUsage(scope, 101);
+    await until(expiresAt);
+    // The settlement commits while the edit waits for it.
+    const committing = Bun.sleep(150).then(commitUsage);
+    const started = Date.now();
+    await grantWorkspaceCredits(app.db, { ...scope, operationId: "after-expiry", credits: 5 });
+    const waited = Date.now() - started;
+    await committing;
+    // Main: the grant waited for the settlement's lock, so the usage counted
+    // at its settlement, before the expiry, and left the new grant alone.
+    expect({ waited: waited >= 100, read: await rawUsage(scope) }).toMatchObject({
+      waited: true,
+      read: { used: 101, includedUsed: 1, grantsUsed: 100, grantsRemaining: 5 },
+    });
+  });
+
   test("a queue of only unbilled usage the policy ignores folds away without a failure", async () => {
     const scope = await fixture(1_000);
     await setWorkspaceAllowance(app.db, {

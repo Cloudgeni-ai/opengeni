@@ -51,18 +51,22 @@
 --   settles while a grant is open across its expiry never spends it, usage
 --   that settles while an edit is open across a period end counts in the
 --   new period, and usage that raced a grant both committing before its
---   expiry spends it however late the fold. Two exceptions, each bounded:
+--   expiry spends it however late the fold. Three exceptions, each bounded:
 --   an edit already running the previous release's code when this
---   migration commits (see Rolling), and the edit's own commit sequence.
+--   migration commits (see Rolling), a settlement open more than 500 ms
+--   when an edit starts (below), and the edit's own commit sequence.
 --   The stamp is taken when the commit starts; until the edit is visible
 --   and its lock released the transaction still fires the deferred
 --   triggers queued after its last edit, writes and flushes its commit
 --   record and waits for any synchronous standby. A trigger that waited for
 --   the lock counted after all that; a row that did not see the edit counts
---   at the stamp or its settlement, if later. So only a grant expiry or a
---   period end inside that commit sequence differs from waiting: usage
---   settling in it before the boundary can spend the expiring grant or
---   count in the old period, which waiting would not, and only that usage.
+--   at the stamp or its settlement, if later. So a grant expiry or a period
+--   end inside that commit sequence (from the stamp to the lock's release:
+--   deferred work after the stamp, the commit flush and any synchronous
+--   standby wait, normally milliseconds) differs from waiting for every
+--   row that raced the edit and is still queued, wherever it settled: such
+--   a row counts at the stamp, before the boundary, so it can spend the
+--   expiring grant or count in the old period, which waiting would not.
 --   (SET CONSTRAINTS ALL IMMEDIATE inside the edit's transaction would stamp
 --   at the end of the edit's statement instead; nothing in the app sets
 --   constraint timing.) A committed edit with no stamp (triggers disabled
@@ -80,6 +84,34 @@
 --   an edit move, and only to the edit's commit: maintenance visits a
 --   workspace after a policy or grant edit on its next pass, and the queued
 --   row's own fold takes the lock too.
+-- * Nothing moves the watermark past a grant expiry or a period end while a
+--   settlement that may have settled before it is still open, as nothing
+--   could while that writer held the lock. Each writer holds a shared
+--   advisory lock keyed by its workspace and the second its transaction
+--   started, taken before it reads its settlement clock, until it commits;
+--   no one takes that key exclusively, so writers never wait on it or on
+--   each other. One read of pg_locks gives the earliest an open settlement
+--   can have settled (usage_allowance_settlement_horizon). A fold whose
+--   next row would move the watermark past a boundary after that stops
+--   before the row and leaves it and the rest queued (a read still replays
+--   them); maintenance skips the rollover and watermark of a workspace with
+--   such a settlement open or still queued, as it skipped a busy workspace,
+--   and it stays due. Settlements opened later
+--   carry later keys, so a steady stream of short ones never holds a
+--   boundary back; one long settlement holds back only its own workspace's
+--   boundaries until it commits. Debits, reads, other workspaces and edits
+--   are not held behind it.
+--   Edits and refunds (which hold the lock and so cannot stop short) first
+--   wait, polling and before taking the lock, for the settlements open when
+--   they start, as they waited for those writers' lock before, so those
+--   count before the edit; a settlement opened after it started and still
+--   queued when it folds counts no earlier than the edit's commit, as one
+--   that waited for its lock did. The wait is
+--   capped at 500 ms: a settlement already open for longer when an edit
+--   starts counts at the edit's commit, and only if a grant expiry or a
+--   period end falls between its settlement and that commit does that
+--   differ from waiting (it then loses the expiring credit or counts in the
+--   new period).
 -- * Readers stay exact against committed debits without the lock. usage and
 --   check (usage_allowance_read) add the unfolded rows in the same snapshot:
 --   the amount to used and to its member, and the included/grant split in
@@ -469,6 +501,77 @@ CREATE OR REPLACE FUNCTION usage_allowance_fold_mark(p_account uuid, p_workspace
 $body$
 $create$, data_schema);
 
+  -- The earliest moment a settlement still open in the workspace can have
+  -- settled at: every writer (count_workspace_allowance_debit,
+  -- count_unbilled_allowance_usage) holds the shared lock (hash of the
+  -- workspace, seconds since 2020 of its transaction's start) until it
+  -- commits, taken before it reads the clock it settles at, and no one ever
+  -- takes that key exclusively, so a writer never waits for it. One read of
+  -- pg_locks: the start of the oldest second held by another transaction,
+  -- or, with none, the time just before the read. A settlement that is not
+  -- open then settles later, and one that has committed is visible to the
+  -- caller's next statement. With p_wait, first waits up to that long for
+  -- the settlements open at the call to end (polling, so no writer ever
+  -- waits behind it).
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION usage_allowance_settlement_horizon(p_workspace uuid, p_wait interval)
+  RETURNS timestamptz
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+DECLARE
+  fence oid := (hashtext('usage-allowance-open:'||p_workspace::text)::bigint & 4294967295)::oid;
+  db oid := (SELECT d.oid FROM pg_database d WHERE d.datname=current_database());
+  open_now text[]; deadline timestamptz; cutoff timestamptz; oldest bigint;
+BEGIN
+  IF p_wait>interval '0' THEN
+    deadline := clock_timestamp()+p_wait;
+    SELECT array_agg(l.virtualtransaction) INTO open_now FROM pg_locks l
+      WHERE l.locktype='advisory' AND l.database=db AND l.classid=fence AND l.objsubid=2 AND l.granted
+        AND l.pid IS DISTINCT FROM pg_backend_pid();
+    WHILE open_now IS NOT NULL AND clock_timestamp()<deadline LOOP
+      PERFORM pg_sleep(0.002);
+      SELECT array_agg(l.virtualtransaction) INTO open_now FROM pg_locks l
+        WHERE l.locktype='advisory' AND l.database=db AND l.classid=fence AND l.objsubid=2 AND l.granted
+          AND l.pid IS DISTINCT FROM pg_backend_pid() AND l.virtualtransaction=ANY(open_now);
+    END LOOP;
+  END IF;
+  cutoff := clock_timestamp();
+  SELECT min(l.objid::bigint) INTO oldest FROM pg_locks l
+    WHERE l.locktype='advisory' AND l.database=db AND l.classid=fence AND l.objsubid=2 AND l.granted
+      AND l.pid IS DISTINCT FROM pg_backend_pid();
+  RETURN least(cutoff,timestamptz '2020-01-01 00:00:00+00'+oldest*interval '1 second');
+END $body$
+$create$, data_schema);
+
+  -- Whether a grant with credit left expires, or the active period ends,
+  -- after p_after (NULL: ever) and no later than p_by. The caller holds the
+  -- workspace's 'usage-allowance:' lock and has opened its capability.
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION usage_allowance_boundary_between(p_workspace uuid, p_after timestamptz,
+    p_by timestamptz)
+  RETURNS boolean
+  LANGUAGE plpgsql STABLE SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+DECLARE saved opengeni_private.workspace_usage_allowances%%ROWTYPE; after_at timestamptz;
+BEGIN
+  IF coalesce(p_after,'-infinity')>=p_by THEN RETURN false; END IF;
+  IF EXISTS (SELECT 1 FROM opengeni_private.workspace_allowance_grants g WHERE g.workspace_id=p_workspace
+      AND g.remaining>0 AND g.expires_at>coalesce(p_after,'-infinity') AND g.expires_at<=p_by) THEN
+    RETURN true;
+  END IF;
+  SELECT * INTO saved FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=p_workspace;
+  IF saved.config IS NULL THEN RETURN false; END IF;
+  after_at := greatest(p_after,saved.active_start_at);
+  RETURN (CASE WHEN after_at IS NULL OR after_at='-infinity' THEN saved.active_period_key
+      ELSE (SELECT period_key FROM usage_allowance_effective_period_from(saved.active_period_key,
+        saved.active_start_at,saved.active_end_at,saved.config,after_at)) END)
+    IS DISTINCT FROM (SELECT period_key FROM usage_allowance_effective_period_from(saved.active_period_key,
+      saved.active_start_at,saved.active_end_at,saved.config,p_by));
+END $body$
+$create$, data_schema);
+
   -- Marks the workspace's rosters behind the account's live membership
   -- revision as superseded (the change has committed, so only a debit that
   -- read the older revision and is still open could need one), then drops
@@ -521,8 +624,18 @@ $create$, data_schema);
   -- Applies up to p_limit (null: all) queued rows of one workspace, in id
   -- order, exactly as the triggers applied each before 2009. The caller holds
   -- the workspace's 'usage-allowance:' lock. Returns the rows taken.
+  -- It never moves the watermark past a grant expiry or a period end that a
+  -- settlement still open may have settled before: it stops before the
+  -- first row that would, and leaves it and the rows after it queued for a
+  -- fold after that settlement commits. p_horizon is the earliest a
+  -- settlement still open can have settled at; NULL reads it
+  -- (usage_allowance_settlement_horizon) when a boundary has passed since
+  -- the watermark. Edits and refunds pass 'infinity': they waited for the
+  -- settlements open when they started, and any opened since counts no
+  -- earlier than their commit.
   EXECUTE format($create$
-CREATE OR REPLACE FUNCTION fold_usage_allowance_pending(p_account uuid, p_workspace uuid, p_limit integer)
+CREATE OR REPLACE FUNCTION fold_usage_allowance_pending(p_account uuid, p_workspace uuid, p_limit integer,
+    p_horizon timestamptz DEFAULT NULL)
   RETURNS integer
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
@@ -550,6 +663,7 @@ DECLARE
   seg_open boolean := false; seg_key text; seg_used bigint; seg_grants bigint;
   seg_at timestamptz; seg_now timestamptz; seg_last integer;
   included bigint; grant_used bigint; pending bigint; take bigint; allocations jsonb;
+  h timestamptz; lo timestamptz;
 BEGIN
   PERFORM 1 FROM workspaces WHERE id=p_workspace AND account_id=p_account FOR KEY SHARE;
   IF NOT FOUND THEN
@@ -563,6 +677,20 @@ BEGIN
     DELETE FROM opengeni_private.usage_allowance_rosters
       WHERE workspace_id=p_workspace AND data_schema=v_data_schema;
     RETURN n;
+  END IF;
+  INSERT INTO opengeni_private.usage_allowance_capabilities VALUES
+    (pg_backend_pid(),pg_current_xact_id(),v_data_schema,p_account,p_workspace)
+    ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS opened = ROW_COUNT;
+  -- Read before the rows: a settlement open at the read settles no earlier
+  -- than h, and one that committed before it is among the rows below.
+  h := p_horizon;
+  IF h IS NULL THEN
+    h := clock_timestamp();
+    IF usage_allowance_boundary_between(p_workspace,(SELECT state.watermark
+        FROM opengeni_private.usage_allowance_fold_state state WHERE state.workspace_id=p_workspace),h) THEN
+      h := usage_allowance_settlement_horizon(p_workspace,interval '0');
+    END IF;
   END IF;
   -- The latest edit, if another transaction made it, has committed (it held
   -- the lock this fold holds until then) and stamped its commit
@@ -593,11 +721,13 @@ BEGIN
           AND unseen.edit_xid IS DISTINCT FROM own),9223372036854775807))
     ORDER BY id LIMIT p_limit) q;
   n := coalesce(array_length(r_id,1),0);
-  IF n=0 THEN RETURN 0; END IF;
-  INSERT INTO opengeni_private.usage_allowance_capabilities VALUES
-    (pg_backend_pid(),pg_current_xact_id(),v_data_schema,p_account,p_workspace)
-    ON CONFLICT DO NOTHING;
-  GET DIAGNOSTICS opened = ROW_COUNT;
+  IF n=0 THEN
+    IF opened=1 THEN
+      DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
+        AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=v_data_schema AND workspace_id=p_workspace;
+    END IF;
+    RETURN 0;
+  END IF;
   SELECT * INTO saved FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=p_workspace;
   cfg := saved.config;
   list_price := coalesce(cfg->>'unbilledUsage'='list_price',false);
@@ -624,6 +754,22 @@ BEGIN
       -- earlier than the edit's commit, as the trigger counted a debit that
       -- waited for the edit's lock.
       eff := greatest(r_settled[i],wm,CASE WHEN r_edit[i] IS DISTINCT FROM f_edit THEN f_seen END);
+      -- A grant with credit left expiring, or a period ending, after h and
+      -- by this row: a settlement still open may have settled before it,
+      -- and would count after it once this row moved the watermark past it.
+      -- Main's writer held the lock until it committed. Stop here.
+      IF eff>h AND cfg IS NOT NULL THEN
+        lo := greatest(wm,h);
+        IF EXISTS (SELECT 1 FROM unnest(g_remaining,g_expires) g(remaining,expires_at)
+            WHERE g.remaining>0 AND g.expires_at>lo AND g.expires_at<=eff)
+          OR (SELECT period_key FROM usage_allowance_effective_period_from(cur_key,cur_start,cur_end,cfg,lo))
+            IS DISTINCT FROM (SELECT period_key FROM usage_allowance_effective_period_from(cur_key,cur_start,
+              cur_end,cfg,eff)) THEN
+          n := i-1;
+        END IF;
+      END IF;
+    END IF;
+    IF i<=n THEN
       wm := eff;
       CONTINUE WHEN r_kind[i]<>'debit' AND NOT list_price;
       SELECT * INTO p FROM usage_allowance_effective_period_from(cur_key,cur_start,cur_end,cfg,eff);
@@ -716,8 +862,8 @@ BEGIN
   -- Any fold that applies rows (background, edit, refund, maintenance)
   -- clears a failure recorded by an earlier background fold.
   UPDATE opengeni_private.usage_allowance_fold_state SET fold_error=NULL,fold_failed_at=NULL
-    WHERE workspace_id=p_workspace AND fold_error IS NOT NULL;
-  DELETE FROM opengeni_private.usage_allowance_pending WHERE id=ANY(r_id);
+    WHERE workspace_id=p_workspace AND fold_error IS NOT NULL AND n>0;
+  DELETE FROM opengeni_private.usage_allowance_pending WHERE id=ANY(r_id[1:n]);
   PERFORM usage_allowance_prune_rosters(p_account,p_workspace);
   IF opened=1 THEN
     DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
@@ -749,6 +895,12 @@ BEGIN
   IF NEW.workspace_id IS NULL OR NEW.amount_micros >= 0 THEN RETURN NULL; END IF;
   PERFORM 1 FROM workspaces WHERE id=NEW.workspace_id AND account_id=NEW.account_id FOR KEY SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'allowance debit workspace mismatch' USING ERRCODE='23503'; END IF;
+  -- Open until commit, before the settlement clock is read: a fold never
+  -- moves the watermark past a boundary this row may settle before
+  -- (usage_allowance_settlement_horizon). Shared, and never taken
+  -- exclusively, so it never waits.
+  PERFORM pg_advisory_xact_lock_shared(hashtext('usage-allowance-open:'||NEW.workspace_id::text),
+    floor(extract(epoch FROM now())-1577836800)::integer);
   -- The capability only lets this definer read the attribution receipts.
   INSERT INTO opengeni_private.usage_allowance_capabilities VALUES
     (pg_backend_pid(),pg_current_xact_id(),TG_TABLE_SCHEMA,NEW.account_id,NEW.workspace_id)
@@ -864,6 +1016,9 @@ BEGIN
   IF p_workspace_id IS NULL OR coalesce(p_amount,0) <= 0 THEN RETURN; END IF;
   PERFORM 1 FROM workspaces WHERE id=p_workspace_id AND account_id=p_account_id FOR KEY SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'allowance debit workspace mismatch' USING ERRCODE='23503'; END IF;
+  -- Open until commit, as for a debit (count_workspace_allowance_debit).
+  PERFORM pg_advisory_xact_lock_shared(hashtext('usage-allowance-open:'||p_workspace_id::text),
+    floor(extract(epoch FROM now())-1577836800)::integer);
   INSERT INTO opengeni_private.usage_allowance_capabilities VALUES
     (pg_backend_pid(),pg_current_xact_id(),p_data_schema,p_account_id,p_workspace_id)
     ON CONFLICT DO NOTHING;
@@ -1248,7 +1403,9 @@ REVOKE ALL ON FUNCTION capture_usage_allowance_period_at(uuid, uuid, jsonb, time
 REVOKE ALL ON FUNCTION capture_usage_allowance_period(uuid, uuid, jsonb, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION usage_allowance_fold_mark(uuid, uuid, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION usage_allowance_prune_rosters(uuid, uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION fold_usage_allowance_pending(uuid, uuid, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION usage_allowance_settlement_horizon(uuid, interval) FROM PUBLIC;
+REVOKE ALL ON FUNCTION usage_allowance_boundary_between(uuid, timestamp with time zone, timestamp with time zone) FROM PUBLIC;
+REVOKE ALL ON FUNCTION fold_usage_allowance_pending(uuid, uuid, integer, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION count_workspace_allowance_debit() FROM PUBLIC;
 REVOKE ALL ON FUNCTION count_unbilled_allowance_usage(uuid, uuid, text, bigint, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION usage_allowance_read(jsonb, uuid, uuid) FROM PUBLIC;
@@ -1320,6 +1477,14 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'allowance workspace not found' USING ERRCODE='23503'; END IF;
   -- One fence shared by policy mutations, folds, refunds and maintenance.
   -- usage and check read the counters plus the queue without it.
+  -- An edit first waits (up to 500 ms) for the settlements already open in
+  -- the workspace, as it waited for their lock before, so that they count
+  -- before it; a settlement opened since counts no earlier than its commit.
+  -- It waits by polling, before taking the fence, so it holds up no writer
+  -- and joins no lock cycle.
+  IF action IN ('set','clear','member','grant') THEN
+    PERFORM usage_allowance_settlement_horizon(w,interval '500 milliseconds');
+  END IF;
   IF action NOT IN ('usage','check') THEN
     PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:' || w::text, 0));
   END IF;
@@ -1332,7 +1497,7 @@ BEGIN
   END IF;
   -- An edit applies after every debit already queued.
   IF action IN ('set','clear','member','grant') THEN
-    PERFORM fold_usage_allowance_pending(a,w,NULL);
+    PERFORM fold_usage_allowance_pending(a,w,NULL,'infinity');
   END IF;
   SELECT * INTO prior FROM opengeni_private.workspace_usage_allowances WHERE workspace_id = w AND account_id = a;
   IF action='member' AND p_input->>'actorSubjectId' NOT LIKE 'api_key:%%'
@@ -1548,13 +1713,16 @@ BEGIN
   -- grants, policy edits, rollover snapshots, and another refund.
   PERFORM 1 FROM workspaces WHERE id=NEW.workspace_id AND account_id=NEW.account_id FOR KEY SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Video allowance refund workspace mismatch' USING ERRCODE='23503'; END IF;
+  -- Restored credit is an edit: first wait for the settlements already
+  -- open, as an edit does (usage_allowance_command).
+  PERFORM usage_allowance_settlement_horizon(NEW.workspace_id,interval '500 milliseconds');
   PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:'||NEW.workspace_id::text,0));
   INSERT INTO opengeni_private.usage_allowance_capabilities VALUES
     (pg_backend_pid(),pg_current_xact_id(),TG_TABLE_SCHEMA,NEW.account_id,NEW.workspace_id)
     ON CONFLICT DO NOTHING;
   GET DIAGNOSTICS opened=ROW_COUNT;
   -- The debit's allocation is written when its queued row is folded.
-  PERFORM fold_usage_allowance_pending(NEW.account_id,NEW.workspace_id,NULL);
+  PERFORM fold_usage_allowance_pending(NEW.account_id,NEW.workspace_id,NULL,'infinity');
   SELECT * INTO allocation FROM opengeni_private.workspace_video_allowance_allocations
     WHERE account_id=NEW.account_id AND workspace_id=NEW.workspace_id
       AND operation_id::text=NEW.source_id FOR UPDATE;
@@ -1691,6 +1859,7 @@ DECLARE
   -- Rows one pass folds at most, so a pass after a backlog stays short and
   -- holds each workspace lock it took only briefly.
   fold_budget integer:=50000; fold_rows integer; fold_cap integer;
+  as_of timestamptz; maintained_wm timestamptz; open_from timestamptz; crossing_open boolean;
 BEGIN
   -- Fold the workspaces with the oldest queued debits first. Every workspace
   -- lock this routine takes is a try-lock, so two passes never wait for each
@@ -1869,15 +2038,37 @@ BEGIN
       fold_rows:=fold_usage_allowance_pending(target.account_id,target.workspace_id,fold_cap);
       fold_budget:=fold_budget-fold_rows;
       SELECT * INTO saved FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=target.workspace_id;
+      -- Maintenance rolls the period and moves the watermark to now. A
+      -- settlement still open, or still queued (the fold above stopped
+      -- short of it, or it committed after the fold read the queue), that
+      -- may have settled before a grant expiry or a period end since the
+      -- watermark would then count after it; main's writer held the lock
+      -- until it committed and the pass skipped the workspace. Skip it the
+      -- same way: it stays due for the next pass. The open settlements are
+      -- read before the queue, so one that commits in between is in the
+      -- queue.
+      as_of:=clock_timestamp();
+      maintained_wm:=(SELECT state.watermark FROM opengeni_private.usage_allowance_fold_state state
+        WHERE state.workspace_id=target.workspace_id);
+      crossing_open:=false;
+      IF usage_allowance_boundary_between(target.workspace_id,maintained_wm,as_of) THEN
+        open_from:=usage_allowance_settlement_horizon(target.workspace_id,interval '0');
+        open_from:=least(open_from,(SELECT min(q.settled_at) FROM opengeni_private.usage_allowance_pending q
+          WHERE q.workspace_id=target.workspace_id AND q.data_schema=v_data_schema));
+        crossing_open:=usage_allowance_boundary_between(target.workspace_id,
+          greatest(maintained_wm,open_from),as_of);
+      END IF;
       IF fold_rows>=fold_cap AND EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending
           WHERE workspace_id=target.workspace_id AND data_schema=v_data_schema) THEN
         NULL;
+      ELSIF crossing_open THEN
+        busy:=busy+1;
       ELSIF saved.config IS NOT NULL AND (saved.maintenance_next_at<=clock_timestamp()
         OR (saved.maintenance_error IS NULL AND saved.maintenance_membership_revision<target.membership_target_revision)) THEN
         IF saved.maintenance_membership_revision<target.membership_target_revision THEN
           saved.maintenance_cursor:=NULL;
         END IF;
-        SELECT * INTO p FROM usage_allowance_effective_period(target.workspace_id,saved.config,clock_timestamp());
+        SELECT * INTO p FROM usage_allowance_effective_period(target.workspace_id,saved.config,as_of);
         IF saved.active_period_key IS DISTINCT FROM p.period_key THEN
           UPDATE opengeni_private.workspace_allowance_periods SET closed_at=coalesce(saved.active_end_at,clock_timestamp())
             WHERE workspace_id=target.workspace_id AND period_key=saved.active_period_key AND closed_at IS NULL;
@@ -1912,7 +2103,7 @@ BEGIN
               WHERE workspace_id=target.workspace_id AND remaining>0 AND expires_at>clock_timestamp())) END,
           maintenance_error=NULL WHERE workspace_id=target.workspace_id;
         processed:=processed+1;
-        PERFORM usage_allowance_fold_mark(target.account_id,target.workspace_id,clock_timestamp());
+        PERFORM usage_allowance_fold_mark(target.account_id,target.workspace_id,as_of);
       END IF;
     EXCEPTION WHEN OTHERS THEN
       UPDATE opengeni_private.workspace_usage_allowances SET maintenance_next_at=clock_timestamp()+interval '1 minute',

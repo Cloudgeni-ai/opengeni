@@ -340,6 +340,63 @@ async function grantOpenAcross(
 }
 
 /**
+ * Grants credit expiring at `expiresAt`, then settles a debit larger than
+ * the included credits in a transaction of `racer` held open across the
+ * expiry. Returns the commit and what the usage read inside that
+ * transaction, before the expiry: once it commits, after passes and folds
+ * that ran past the expiry while it was open, the read must not change
+ * (round 13; main's writer held the lock, so those passes skipped it).
+ */
+async function settlementOpenAcross(run: Run, expiresAt: Date, racer: postgres.Sql) {
+  const { scope } = run;
+  await grantWorkspaceCredits(app.db, {
+    ...scope,
+    operationId: `g${(run.grants += 1)}`,
+    credits: 60,
+    expiresAt: expiresAt.toISOString(),
+  });
+  const settled = Promise.withResolvers<ReturnType<typeof shapeRead>>();
+  const release = Promise.withResolvers<void>();
+  const usage = racer.begin(async (tx) => {
+    await tx`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+        source_type,source_id,idempotency_key)
+      values (${scope.accountId},${scope.workspaceId},'model_usage_debit',-5000,'test',
+        ${crypto.randomUUID()},${crypto.randomUUID()})`;
+    const [row] =
+      await tx`select usage_allowance_read(${tx.json({ action: "usage", accountId: scope.accountId, workspaceId: scope.workspaceId })}::jsonb,
+        ${scope.accountId}::uuid,${scope.workspaceId}::uuid) as r`;
+    settled.resolve(shapeRead(row!.r as RawRead));
+    await release.promise;
+  });
+  usage.catch(settled.reject);
+  const inside = await settled.promise;
+  return {
+    run,
+    inside,
+    commit: async () => {
+      release.resolve();
+      await usage;
+    },
+  };
+}
+
+type RawRead = {
+  used: number;
+  includedUsed: number;
+  grantsUsed: number;
+  members: Array<{ subjectId: string; used: number }>;
+};
+
+function shapeRead(read: RawRead) {
+  return {
+    used: read.used,
+    includedUsed: read.includedUsed,
+    grantsUsed: read.grantsUsed,
+    members: read.members.map(({ subjectId, used }) => ({ subjectId, used })),
+  };
+}
+
+/**
  * What the workspace's usage read says was spent, without the lock (the
  * credit left on grants falls at their expiry by itself).
  */
@@ -348,18 +405,7 @@ async function usageRead(run: Run) {
   const [row] =
     await shared.admin`select usage_allowance_read(${shared.admin.json({ action: "usage", accountId, workspaceId })}::jsonb,
       ${accountId}::uuid,${workspaceId}::uuid) as r`;
-  const read = row!.r as {
-    used: number;
-    includedUsed: number;
-    grantsUsed: number;
-    members: Array<{ subjectId: string; used: number }>;
-  };
-  return {
-    used: read.used,
-    includedUsed: read.includedUsed,
-    grantsUsed: read.grantsUsed,
-    members: read.members.map(({ subjectId, used }) => ({ subjectId, used })),
-  };
+  return shapeRead(row!.r as RawRead);
 }
 
 /** Every read before and after folding the queue in one transaction, which is rolled back. */
@@ -456,27 +502,54 @@ test("the check's in-memory replay reads exactly what the fold leaves, field for
   // On two of the others, both commit before the expiry: what they read then
   // stays what they read after it, however late the first fold.
   const racing = runs.filter((run) => run.seed % 2 === 0);
-  const racer = postgres(shared.adminUrl, { max: racing.length, onnotice: () => undefined });
+  // On three of the others, a settlement open across the expiry, while
+  // passes and folds run after it (round 13).
+  const open = runs.filter((run) => run.seed % 4 === 1);
+  const racer = postgres(shared.adminUrl, {
+    max: racing.length + open.length,
+    onnotice: () => undefined,
+  });
   const races = await Promise.all(
     racing.map((run) =>
       grantOpenAcross(run, expiry, racer, run.seed % 4 === 0, run.seed % 8 === 2),
     ),
   );
+  const settlements = await Promise.all(
+    open.map((run) => settlementOpenAcross(run, expiry, racer)),
+  );
   await Bun.sleep(Math.max(0, expiry.getTime() - Date.now() + 100));
+  for (let pass = 0; pass < 2; pass += 1) {
+    await shared.admin`select maintain_usage_allowances(100, 100)`;
+    for (const { run } of settlements)
+      await foldUsageAllowances(shared.admin, run.scope.workspaceId);
+  }
   for (const { commit } of races) await commit();
+  for (const { commit } of settlements) await commit();
   await racer.end();
+  // Each settlement spent the expiring credit it read before the expiry.
+  expect(settlements.length).toBe(3);
+  for (const { run, inside } of settlements) {
+    expect(inside.grantsUsed).toBeGreaterThan(0);
+    expect({ seed: run.seed, read: await usageRead(run) }).toEqual({
+      seed: run.seed,
+      read: inside,
+    });
+  }
   const committedEarly = races.flatMap(({ early }) => (early ? [early] : []));
   expect(committedEarly.length).toBeGreaterThanOrEqual(1);
   for (const { run, read } of committedEarly) {
     expect({ seed: run.seed, read: await usageRead(run) }).toEqual({ seed: run.seed, read });
   }
-  // Each race queued its debit and usage without seeing the grant committed.
+  // Each race held open across the expiry queued its debit and usage
+  // without seeing the grant committed (the passes above folded the races
+  // that committed before it).
+  const heldOpen = racing.filter((run) => run.seed % 8 !== 2);
   const [raced] = await shared.admin`select count(*)::int as n
     from opengeni_private.usage_allowance_pending q
     join opengeni_private.usage_allowance_fold_state s on s.workspace_id=q.workspace_id
-    where q.workspace_id in ${shared.admin(racing.map((run) => run.scope.workspaceId))}
+    where q.workspace_id in ${shared.admin(heldOpen.map((run) => run.scope.workspaceId))}
       and q.edit_xid is distinct from s.edit_xid`;
-  expect(raced!.n).toBeGreaterThanOrEqual(racing.length * 2);
+  expect(raced!.n).toBeGreaterThanOrEqual(heldOpen.length * 2);
   await each(runs, parity);
   for (const run of runs) run.quietUntil = Number.POSITIVE_INFINITY;
   await play((plan) => plan.afterExpiry);
