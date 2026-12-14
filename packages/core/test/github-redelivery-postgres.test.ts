@@ -496,6 +496,30 @@ describe("GitHub webhook reconciler", () => {
     expect(await pass(github)).toMatchObject({ redelivered: 2, unsettled: 2 });
   });
 
+  test("a redelivery request that got no answer isn't sent again before a scan reads past it", async () => {
+    const github = fakeGitHub();
+    const failed = github.add("failed", 20 * MINUTE, 502);
+    // GitHub takes the request, but its answer times out.
+    github.hooks.redeliver = (attempt) => {
+      github.add(attempt.guid, 0, 200, true);
+      return new DOMException("The operation timed out.", "TimeoutError");
+    };
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 1 });
+    expect(github.redeliverCalls).toEqual([failed.id]);
+    github.hooks.redeliver = () => null;
+    // The next pass can't read the newest page, which shows the redelivery.
+    github.advance(5 * MINUTE);
+    const calls = github.listCalls.length;
+    github.hooks.failList = (call) =>
+      call === calls + 1 ? new DOMException("The operation timed out.", "TimeoutError") : null;
+    await expect(pass(github)).rejects.toThrow("list_deliveries: The operation timed out.");
+    expect(github.redeliverCalls).toEqual([failed.id]);
+    // Once a scan has read it, the delivery is settled.
+    github.advance(5 * MINUTE);
+    expect(await pass(github)).toMatchObject({ redelivered: 0, unsettled: 0 });
+    expect(github.redeliverCalls).toEqual([failed.id]);
+  });
+
   test("a pass whose page listing fails still asks for the redeliveries earlier pages found", async () => {
     const github = busyApp(3);
     const lost = github.attempts.at(-1)!;

@@ -300,7 +300,8 @@ export async function listDueGitHubWebhookRedeliveries(
 
 /**
  * Record what came of asking GitHub to redeliver a delivery, while this pass
- * still holds its claim: `requested` or `refused` (asked for either way: its
+ * still holds its claim: `requested`, `refused` or `uncertain` (no answer, or
+ * one that doesn't say whether GitHub took it; asked for either way: its
  * wait doubles), `refusal_confirmed` (the refusal was about this delivery,
  * not throttling: given up at the `giveUpAfter`th) or `gone` (GitHub no
  * longer has it; given up). `settled` tells whether it is given up or
@@ -311,12 +312,11 @@ export async function recordGitHubWebhookRedelivery(
   appId: string,
   generation: number,
   input:
-    | { guid: string; outcome: "requested" | "refused"; at: Date }
+    | { guid: string; outcome: "requested" | "refused" | "uncertain"; at: Date }
     | { guid: string; outcome: "refusal_confirmed"; giveUpAfter: number }
     | { guid: string; outcome: "gone" },
 ): Promise<{ recorded: boolean; settled: boolean }> {
-  const at =
-    input.outcome === "requested" || input.outcome === "refused" ? input.at.toISOString() : null;
+  const at = "at" in input ? input.at.toISOString() : null;
   const confirmed = input.outcome === "refusal_confirmed";
   const giveUpAfter = input.outcome === "refusal_confirmed" ? Math.max(1, input.giveUpAfter) : 1;
   const rows = await rawRows<{ guid: string; settled: boolean }>(

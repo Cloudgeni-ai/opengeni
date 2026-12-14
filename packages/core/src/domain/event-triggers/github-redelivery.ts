@@ -432,6 +432,14 @@ async function redeliverDue(
         stopped = true;
         break;
       }
+      // No answer, a timeout or a server error: GitHub may have taken it, so
+      // it waits like a request and is asked for again only once a scan has
+      // read past it.
+      await recordGitHubWebhookRedelivery(db, github.appId, generation, {
+        guid: delivery.guid,
+        outcome: "uncertain",
+        at: clock(),
+      });
       failures += 1;
       if (failures >= MAX_REDELIVERY_FAILURES_PER_PASS) {
         stopped = true;
