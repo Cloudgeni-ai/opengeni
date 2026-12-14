@@ -20,7 +20,7 @@ import {
   type WebhookEventAdapter,
   WebhookFormat,
 } from "@opengeni/contracts";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
@@ -218,14 +218,20 @@ export type CreateEventSourceInput = {
   connectionId?: string | null;
   /** A GitHub source's routes are keyed with this (see githubInstallationRouteKey). */
   routeSecret?: Uint8Array | null;
+  /**
+   * A webhook only: a create with the same key by the same creator and owner,
+   * adapter and format returns the source it made (`created: false`) while
+   * that source isn't disabled. Creates with one key are serialized.
+   */
+  idempotencyKey?: string | null;
 };
 
 /**
- * Create a source. Webhook sources are always new and get a routed URL. App,
- * MCP and "This workspace" sources are one per installation, mailbox,
- * connection or person: creating one that exists returns it unchanged
- * (`created: false`), except that a GitHub source's routes are recomputed
- * either way, which repairs lost ones.
+ * Create a source. Webhook sources are new and get a routed URL, unless an
+ * idempotency key names one already made. App, MCP and "This workspace"
+ * sources are one per installation, mailbox, connection or person: creating
+ * one that exists returns it unchanged (`created: false`), except that a
+ * GitHub source's routes are recomputed either way, which repairs lost ones.
  */
 export async function createEventSource(
   db: Database,
@@ -233,6 +239,50 @@ export async function createEventSource(
 ): Promise<{ source: EventSourceRecord; created: boolean }> {
   return await withWorkspaceRls(db, input.workspaceId, async (scoped) =>
     scoped.transaction(async (tx) => {
+      const idempotent =
+        input.kind === "webhook" && input.idempotencyKey
+          ? webhookIdempotencyKey(input.idempotencyKey)
+          : null;
+      if (idempotent) {
+        // One create per key at a time, across every API process.
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`event-source-idempotency:${input.workspaceId}:${input.createdBySubjectId}:${idempotent}`}, 0))`,
+        );
+        const [existing] = await tx
+          .select()
+          .from(schema.eventSources)
+          .where(
+            and(
+              eq(schema.eventSources.workspaceId, input.workspaceId),
+              eq(schema.eventSources.kind, "webhook"),
+              eq(schema.eventSources.externalKey, idempotent),
+              eq(schema.eventSources.createdBySubjectId, input.createdBySubjectId),
+              input.ownerSubjectId === null
+                ? isNull(schema.eventSources.ownerSubjectId)
+                : eq(schema.eventSources.ownerSubjectId, input.ownerSubjectId),
+              eq(schema.eventSources.adapter, input.adapter ?? "standard"),
+              input.format
+                ? sql`${schema.eventSources.webhookFormat} = ${JSON.stringify(input.format)}::jsonb`
+                : isNull(schema.eventSources.webhookFormat),
+              sql`${schema.eventSources.status} <> 'disabled'`,
+            ),
+          )
+          .orderBy(desc(schema.eventSources.createdAt))
+          .limit(1);
+        if (existing) {
+          const [route] = await tx
+            .select({ routeId: schema.eventIngressRoutes.routeId })
+            .from(schema.eventIngressRoutes)
+            .where(
+              and(
+                eq(schema.eventIngressRoutes.sourceId, existing.id),
+                eq(schema.eventIngressRoutes.kind, "webhook"),
+              ),
+            )
+            .limit(1);
+          return { source: mapSource(existing, route?.routeId ?? null), created: false };
+        }
+      }
       const values = {
         accountId: input.accountId,
         workspaceId: input.workspaceId,
@@ -247,7 +297,7 @@ export async function createEventSource(
         ...(input.status
           ? { status: input.status, ...storedStatusReason(input.status, input.statusReason) }
           : {}),
-        externalKey: input.externalKey ?? null,
+        externalKey: idempotent ?? input.externalKey ?? null,
         mcpServerId: input.mcpServerId ?? null,
         mcpServerUrl: input.mcpServerUrl ?? null,
         connectionId: input.connectionId ?? null,
@@ -327,6 +377,14 @@ export async function createEventSource(
  */
 export function eventSourceKindHasFeed(kind: EventSourceKind): boolean {
   return kind === "gmail" || kind === "workspace" || kind === "github_personal";
+}
+
+/**
+ * How a webhook's idempotency key is stored in its `external_key`: hashed, so
+ * any key fits and none is kept as sent.
+ */
+function webhookIdempotencyKey(key: string): string {
+  return `idempotency:${createHash("sha256").update(key).digest("hex")}`;
 }
 
 /** Have the feed pump read these sources' feeds now. */

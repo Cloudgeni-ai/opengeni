@@ -1315,6 +1315,116 @@ describe("event sources", () => {
     expect(String((refused as Error | undefined)?.message)).toContain("event_sources_shape_chk");
   });
 
+  test("a webhook create with an idempotency key makes one source, even from concurrent requests; only its maker sees the secret", async () => {
+    const f = await fixture({ enabled: true });
+    const create = async (headers: Record<string, string>, body: Record<string, unknown>) => {
+      const response = await f.app.request(f.sources, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, body: await f.json(response) };
+    };
+    const standard = (key?: string) => ({
+      kind: "webhook",
+      adapter: "standard",
+      name: "Linear issues",
+      ...(key ? { idempotencyKey: key } : {}),
+    });
+    const alerts = (key: string) => ({
+      kind: "webhook",
+      adapter: "custom",
+      name: "Alerts",
+      format: { signature: { scheme: "url_token" }, type: { path: "event" } },
+      idempotencyKey: key,
+    });
+    const rows = async (key: string) => {
+      const ours = await shared.admin<{ id: string }[]>`
+        select id from event_sources
+        where workspace_id = ${f.workspace.id} and kind = 'webhook'
+          and external_key = ${`idempotency:${createHash("sha256").update(key).digest("hex")}`}`;
+      return ours.map((row) => row.id);
+    };
+
+    // Two dialogs, or a double press, send at once: one source, one secret.
+    const key = `agent-setup:${crypto.randomUUID()}:linear`;
+    const racing = await Promise.all(
+      Array.from({ length: 6 }, () => create(f.owner.headers, standard(key))),
+    );
+    const made = racing.filter((entry) => entry.status === 201);
+    expect(made).toHaveLength(1);
+    expect(made[0]!.body.signingSecret).toStartWith("whsec_");
+    const source = made[0]!.body.source;
+    for (const entry of racing.filter((each) => each.status !== 201)) {
+      expect(entry.status).toBe(200);
+      expect(entry.body.signingSecret).toBeUndefined();
+      expect(entry.body.source.id).toBe(source.id);
+      expect(entry.body.source.webhookUrl).toBe(source.webhookUrl);
+    }
+    expect(await rows(key)).toEqual([source.id]);
+
+    // Later repeats return it too; a padded key is the same key.
+    const again = await create(f.owner.headers, standard(` ${key} `));
+    expect(again.status).toBe(200);
+    expect(again.body.signingSecret).toBeUndefined();
+    expect(again.body.source).toMatchObject({ id: source.id, status: "active" });
+
+    // Webhooks made on purpose stay separate: no key, another key, another
+    // person with the same key, or another kind of webhook.
+    const plain = [
+      await create(f.owner.headers, standard()),
+      await create(f.owner.headers, standard()),
+    ];
+    const otherKey = await create(f.owner.headers, standard(`${key}:2`));
+    const otherPerson = await create(f.other.headers, standard(key));
+    const custom = await create(f.owner.headers, alerts(key));
+    const separate = [...plain, otherKey, otherPerson, custom];
+    for (const entry of separate) {
+      expect(entry.status).toBe(201);
+      expect(entry.body.source.id).not.toBe(source.id);
+    }
+    for (const entry of [...plain, otherKey, otherPerson]) {
+      expect(entry.body.signingSecret).toStartWith("whsec_");
+    }
+    expect(otherPerson.body.source.ownerSubjectId).toBe(f.other.subjectId);
+    expect(new Set(separate.map((entry) => entry.body.source.id)).size).toBe(5);
+    // A custom webhook waiting for its app's secret is returned while it waits.
+    const customAgain = await create(f.owner.headers, alerts(key));
+    expect(customAgain.status).toBe(200);
+    expect(customAgain.body.source).toMatchObject({
+      id: custom.body.source.id,
+      status: "blocked",
+    });
+
+    // Once the person turns it off, or deletes it, the key makes a new one.
+    const off = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ status: "disabled" }),
+    });
+    expect(off.status).toBe(200);
+    const afterOff = await create(f.owner.headers, standard(key));
+    expect(afterOff.status).toBe(201);
+    expect(afterOff.body.signingSecret).toStartWith("whsec_");
+    expect(afterOff.body.source.id).not.toBe(source.id);
+    const removed = await f.app.request(`${f.sources}/${afterOff.body.source.id}`, {
+      method: "DELETE",
+      headers: f.owner.headers,
+    });
+    expect(removed.status).toBe(200);
+    const afterDelete = await create(f.owner.headers, standard(key));
+    expect(afterDelete.status).toBe(201);
+    expect(afterDelete.body.signingSecret).toStartWith("whsec_");
+    expect(new Set([source.id, afterOff.body.source.id, afterDelete.body.source.id]).size).toBe(3);
+
+    // Only webhooks take a key, and it can't be blank or long.
+    expect((await create(f.owner.headers, { kind: "github", idempotencyKey: key })).status).toBe(
+      400,
+    );
+    expect((await create(f.owner.headers, standard("   "))).status).toBe(400);
+    expect((await create(f.owner.headers, standard("k".repeat(201)))).status).toBe(400);
+  });
+
   test("an idle dispatch pump starts an automation when its events settle, no later than the old 2 s poll", async () => {
     const f = await fixture({ enabled: true });
     const created = await f.json(

@@ -170,6 +170,15 @@ answer 401; a body the adapter cannot read is stored as `failed` and answers
 400, so it can be replayed after an adapter fix. A disabled source stores the
 delivery as `ignored`.
 
+A webhook create may carry an `idempotencyKey` (the guided agent setup sends
+one per setup and source). The same person's create with the same key,
+adapter and format returns the source the first one made, with 200 and no
+secret, while that source isn't disabled or deleted; otherwise it makes a new
+one. The key is stored hashed in the source's `external_key`, and creates with
+one key are serialized by a transaction advisory lock, so concurrent requests
+make one source and only its maker sees the secret. Without a key every create
+makes a new source.
+
 A body digest key (a delivery whose sender gave it no id of its own) only
 tells a retry from its original: it deduplicates within 24 hours
 (`BODY_HASH_DEDUPE_WINDOW_MS`). The same body arriving later is a new event,

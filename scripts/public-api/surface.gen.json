@@ -19519,6 +19519,7 @@
         "$|kind=webhook": "object",
         "$|kind=webhook.adapter": "ref(WebhookEventAdapter)!",
         "$|kind=webhook.format": "ref(WebhookFormat)?",
+        "$|kind=webhook.idempotencyKey": "string?",
         "$|kind=webhook.kind": "const!=[\"\\\"webhook\\\"\"]",
         "$|kind=webhook.name": "string!",
         "$|kind=webhook.signingSecret": "string?",

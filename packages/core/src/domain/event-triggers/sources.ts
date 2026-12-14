@@ -208,7 +208,7 @@ export async function createEventSourceForViewer(
     billingOrigin?: BillingOrigin;
   } & McpEventSourceNetwork &
     GitHubEventSourceAccess,
-): Promise<CreateEventSourceResponse> {
+): Promise<CreateEventSourceResponse & { replayed?: true }> {
   const request = input.request;
   if (request.kind === "mcp") {
     const source = await addMcpEventSource({
@@ -274,7 +274,7 @@ export async function createEventSourceForViewer(
   }
   // A workspace-level caller owns nothing, so its sources are the workspace's.
   const owner = input.viewer.subjectId;
-  const { source } = await createEventSource(input.db, {
+  const { source, created } = await createEventSource(input.db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
     createdBySubjectId: input.createdBySubjectId,
@@ -291,7 +291,11 @@ export async function createEventSourceForViewer(
       : { status: "blocked" as const, statusReason: awaitingSecretReason(format) }),
     // A secret, or the format that says how deliveries are verified and read.
     ...(secret || format !== null ? secretHolder(input.billingOrigin) : {}),
+    ...(request.idempotencyKey ? { idempotencyKey: request.idempotencyKey } : {}),
   });
+  // A repeated create returns the source its key made; its secret was shown
+  // only to the create that made it.
+  if (!created) return { source: eventSourceForClient(source, input.baseUrl), replayed: true };
   return {
     source: eventSourceForClient(source, input.baseUrl),
     ...(generated ? { signingSecret: generated } : {}),
