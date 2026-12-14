@@ -83563,7 +83563,8 @@ export class AgentSetupTriggerBusyError extends Error {
  * lock every `pollMs` and gives up with AgentSetupTriggerBusyError after
  * `waitMs`, so waiters can't fill the pool the holder needs. The lock is held
  * on its own idle transaction; `work` uses its own connections and never
- * this lock, so it can't wait on itself.
+ * this lock, so it can't wait on itself. Should the holder hang, Postgres
+ * ends its idle transaction after a minute, releasing the lock.
  */
 export async function withSessionAgentSetupTriggerLock<T>(
   db: Database,
@@ -83575,6 +83576,7 @@ export async function withSessionAgentSetupTriggerLock<T>(
   const pollMs = options.pollMs ?? 250;
   for (;;) {
     const result = await db.transaction(async (tx) => {
+      await tx.execute(sql`select set_config('idle_in_transaction_session_timeout', '60s', true)`);
       const [lock] = await rawRows<{ acquired: boolean }>(
         tx,
         sql`select pg_try_advisory_xact_lock(hashtextextended(
