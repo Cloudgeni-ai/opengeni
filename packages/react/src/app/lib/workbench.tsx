@@ -622,6 +622,11 @@ export function useWorkbenchRoute({
   const previous = useRef<{ workspaceId: string; item: PaneItem | null } | null>(null);
   const change = workbench?.change;
   const workspaceId = workbench?.workspaceId ?? null;
+  // Another page of the same app (only its path or query changed) moves
+  // nothing, but is what goes beside the page if it later moves.
+  const held = previous.current;
+  if (held && held.workspaceId === workspaceId && routeItem && sameItem(held.item, routeItem))
+    held.item = routeItem;
   useEffect(() => {
     if (!change || workspaceId === null) return;
     const before = previous.current?.workspaceId === workspaceId ? previous.current.item : null;

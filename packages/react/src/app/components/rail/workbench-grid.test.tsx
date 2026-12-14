@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 
 import {
   APP_DRAG_TYPE,
+  APP_HREF_DRAG_TYPE,
   PANE_DRAG_TYPE,
   SESSION_DRAG_TYPE,
   SESSION_WORKSPACE_DRAG_TYPE,
@@ -421,4 +422,61 @@ test("closing a pane returns the cursor to the page's chat; closing the page's o
   ]);
   await act(async () => root.unmount());
   container.remove();
+});
+
+test("an open app's entry for another of its pages opens that page, in its pane or on the page", async () => {
+  const calls: Call[] = [];
+  const layout: LayoutNode = {
+    type: "split",
+    id: "s",
+    direction: "row",
+    children: [
+      SINGLE_PAGE,
+      { type: "pane", id: "p1", item: { kind: "app", appId: APP, href: "/reports" } },
+    ],
+    sizes: [0.5, 0.5],
+  };
+  const view = await mountDropZone({ calls, layout });
+  const entry = (href: string) => {
+    const row = document.createElement("a");
+    row.setAttribute("data-app-drag", APP);
+    row.setAttribute("data-app-href", href);
+    document.body.append(row);
+    return row;
+  };
+  const drag = (href: string) => ({ [APP_DRAG_TYPE]: APP, [APP_HREF_DRAG_TYPE]: href });
+  // The page it already shows, onto its own pane: nowhere to go.
+  let row = entry("/reports");
+  await view.start(drag("/reports"), row);
+  await view.start(drag("/reports"));
+  await view.over({ x: 750, y: 300 }, drag("/reports"));
+  expect(view.preview()).toBeNull();
+  row.remove();
+  await act(async () => {
+    window.dispatchEvent(new Event("dragend"));
+  });
+  // Another of its pages, onto its own pane's centre: that page there.
+  row = entry("/admin?tab=users");
+  await view.start(drag("/admin?tab=users"), row);
+  await view.start(drag("/admin?tab=users"));
+  await view.over({ x: 750, y: 300 }, drag("/admin?tab=users"));
+  expect(view.preview()?.getAttribute("data-workbench-drop-preview")).toBe("center");
+  await view.drop({ x: 750, y: 300 }, drag("/admin?tab=users"));
+  expect(calls).toEqual([
+    ["open", { kind: "app", appId: APP, href: "/admin?tab=users" }, "p1", "center"],
+  ]);
+  row.remove();
+  await view.unmount();
+
+  // The app is the page: another of its pages opens on the page.
+  const onPage: Call[] = [];
+  const page = await mountDropZone({
+    calls: onPage,
+    layout,
+    routeItem: { kind: "app", appId: APP, href: "/reports" },
+  });
+  await page.start(drag("/team"));
+  await page.drop({ x: 250, y: 300 }, drag("/team"));
+  expect(onPage).toEqual([["page", { kind: "app", appId: APP, href: "/team" }]]);
+  await page.unmount();
 });

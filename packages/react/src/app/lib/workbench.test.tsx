@@ -762,7 +762,10 @@ describe("the panes follow the page", () => {
 
   test("an app the page showed at one of its pages keeps that page in the pane it moves to", async () => {
     store(beside(CHAT_B));
-    const view = await arrive("me", `/workspaces/${WORKSPACE}/apps/${APP}/reports`, "?tab=2");
+    const view = await arrive("me", `/workspaces/${WORKSPACE}/apps/${APP}`);
+    // Within the app, from page to page: nothing moves.
+    await view.navigate(`/workspaces/${WORKSPACE}/apps/${APP}/reports`, "?tab=2");
+    expect(shape(view.workbench().layout)).toBe("row(P,2b)");
     await view.navigate(chatPath(CHAT_B));
     expect(shape(view.workbench().layout)).toBe("row(app:4d,P)");
     expect(leaves(view.workbench().layout)[0]!.item).toEqual({

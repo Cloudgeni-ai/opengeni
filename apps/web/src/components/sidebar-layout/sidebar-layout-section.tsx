@@ -556,6 +556,9 @@ function AppRow({
         // row around it adds where it goes in the sidebar.
         draggable
         data-app-drag={appId}
+        data-app-href={
+          location.splat || location.at ? `/${location.splat}${location.at ?? ""}` : undefined
+        }
         onDragStart={(event) => {
           event.dataTransfer.setData(APP_DRAG_TYPE, appId);
           // An entry for one of the app's pages opens that page in a pane too.

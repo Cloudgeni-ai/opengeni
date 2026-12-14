@@ -29,6 +29,7 @@ import {
   type Workbench,
 } from "../../lib/workbench";
 import {
+  appItem,
   canAddPane,
   findLeaf,
   fits,
@@ -37,6 +38,7 @@ import {
   leafWithItem,
   movePane,
   sameItem,
+  samePage,
   splitPane,
   zoneAt,
   zoneRect,
@@ -281,11 +283,12 @@ export function WorkbenchDropZone({
       const pane = source?.closest("[data-pane-drag]");
       draggedPane.current = pane?.getAttribute("data-pane-drag") ?? null;
       const rowChat = row?.getAttribute("data-session-row");
-      const rowApp = source?.closest("[data-app-drag]")?.getAttribute("data-app-drag");
+      const appRow = source?.closest("[data-app-drag]");
+      const rowApp = appRow?.getAttribute("data-app-drag");
       draggedItem.current = rowChat
         ? { kind: "chat", sessionId: rowChat.toLowerCase() }
         : rowApp
-          ? { kind: "app", appId: rowApp.toLowerCase() }
+          ? appItem(rowApp, appRow?.getAttribute("data-app-href"))
           : null;
       if (!row && !pane) return;
       pageDrag =
@@ -351,7 +354,12 @@ export function WorkbenchDropZone({
   const allowed = (at: Target, moving: string | null): boolean => {
     if (!room) return false;
     if (moving !== null) {
-      if (moving === at.paneId) return false;
+      // Onto its own pane: only another page of the app, at the centre.
+      if (moving === at.paneId) {
+        const shown =
+          at.paneId === PAGE_PANE_ID ? pageItem.current : findLeaf(current, at.paneId)?.item;
+        return at.zone === "center" && !samePage(draggedItem.current, shown ?? null);
+      }
       const moved = movePane(current, moving, at.paneId, at.zone);
       return moved !== current && fits(moved, room.width, room.height);
     }
@@ -421,6 +429,8 @@ export function WorkbenchDropZone({
         // What the page shows moves with the page's pane.
         if (sameItem(dragged.item, pageItem.current)) {
           if (at.paneId !== PAGE_PANE_ID) workbench.movePane(PAGE_PANE_ID, at.paneId, at.zone);
+          // An entry for another of the app's pages opens that page there.
+          if (!samePage(dragged.item, pageItem.current)) onOpenOnPage(dragged.item);
           return;
         }
         if (at.paneId === PAGE_PANE_ID && at.zone === "center") {

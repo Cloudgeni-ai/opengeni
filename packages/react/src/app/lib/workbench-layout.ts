@@ -86,6 +86,12 @@ export function withAppPage(root: LayoutNode, id: string, item: PaneItem): Layou
   );
 }
 
+/** The same item at the same page (an app's own page counts; a chat is itself). */
+export function samePage(a: PaneItem | null, b: PaneItem | null): boolean {
+  if (!sameItem(a, b)) return false;
+  return a?.kind !== "app" || b?.kind !== "app" || (a.href ?? undefined) === (b.href ?? undefined);
+}
+
 let counter = 0;
 /** A fresh pane or split id. */
 export function newNodeId(prefix: "p" | "s" = "p"): string {
