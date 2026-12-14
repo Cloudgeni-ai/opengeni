@@ -1478,7 +1478,8 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
         secondEdit.reject(new Error("ended early"));
       });
       await firstEdit.promise;
-      await (await holdUsage(scope, 60))();
+      const commitUsage = await holdUsage(scope, 60);
+      await commitUsage();
       usageCommitted.resolve();
       await secondEdit.promise;
       if (second !== "rolled back") await until(expiresAt);
