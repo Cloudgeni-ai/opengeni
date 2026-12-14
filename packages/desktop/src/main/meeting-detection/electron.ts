@@ -96,6 +96,12 @@ export interface CreateMeetingDetectionOptions {
   describePage?: MeetingDetectionOptions["describePage"];
   /** A page started or stopped recording. */
   recordingChanged?: MeetingDetectionOptions["recordingChanged"];
+  /**
+   * Since when the computer audio being recorded has been silent, or null
+   * when none is: `SystemAudioCaptures.quietSince`. Without it, a call left
+   * on the microphone after its calendar meeting is never asked about.
+   */
+  audioQuietSince?: MeetingDetectionOptions["audioQuietSince"];
   /** How long a recording page has to say it stopped. {@link STOP_CONFIRM_MS} by default. */
   stopConfirmMs?: number;
   log?: (message: string, error?: unknown) => void;
@@ -144,6 +150,7 @@ export function createMeetingDetection(options: CreateMeetingDetectionOptions): 
     ...(options.revealPage ? { revealPage: options.revealPage } : {}),
     ...(options.describePage ? { describePage: options.describePage } : {}),
     ...(options.recordingChanged ? { recordingChanged: options.recordingChanged } : {}),
+    ...(options.audioQuietSince ? { audioQuietSince: options.audioQuietSince } : {}),
     ...(options.stopConfirmMs !== undefined ? { stopConfirmMs: options.stopConfirmMs } : {}),
     log,
   });

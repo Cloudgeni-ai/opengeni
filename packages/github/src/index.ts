@@ -289,6 +289,8 @@ export class GitHubAppConfigurationError extends Error {
 }
 
 export class GitHubAppApiError extends Error {
+  override name = "GitHubAppApiError";
+
   constructor(
     message: string,
     readonly status: number | null = null,
@@ -1359,7 +1361,7 @@ type GitHubAppFetch = (url: string, init: RequestInit) => Promise<Response>;
 async function githubAppRequest(
   settings: GitHubAppSigningSettings,
   path: string,
-  init: { method?: "GET" | "PATCH" | "POST"; body?: unknown },
+  init: { method?: "GET" | "PATCH" | "POST"; body?: unknown; timeoutMs?: number },
   fetchImpl: GitHubAppFetch,
 ): Promise<Response> {
   const jwt = await createGitHubAppJwt(settings);
@@ -1370,7 +1372,7 @@ async function githubAppRequest(
       ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
     },
     ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(init.timeoutMs ?? 10_000),
   });
 }
 
@@ -1414,6 +1416,8 @@ export type GitHubAppWebhookDeliveryAttempt = {
 /**
  * One page of the App's recent webhook delivery attempts, newest first.
  * GitHub keeps them for three days. `cursor` continues from a previous page.
+ * Pages deep into a busy App's record can take GitHub many seconds, so this
+ * waits longer than other App requests.
  */
 export async function listGitHubAppWebhookDeliveries(
   settings: GitHubAppSigningSettings,
@@ -1425,7 +1429,7 @@ export async function listGitHubAppWebhookDeliveries(
   const response = await githubAppRequest(
     settings,
     `/app/hook/deliveries?${query.toString()}`,
-    {},
+    { timeoutMs: 30_000 },
     fetchImpl,
   );
   if (!response.ok)

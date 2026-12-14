@@ -35,7 +35,7 @@ class Page implements SystemAudioTarget {
   }
 }
 
-function captures(mode = "ok", startTimeoutMs?: number) {
+function captures(mode = "ok", startTimeoutMs?: number, now?: () => number) {
   process.env.FAKE_CAPTURE_MODE = mode;
   return new SystemAudioCaptures({
     helperPath: process.execPath,
@@ -46,6 +46,7 @@ function captures(mode = "ok", startTimeoutMs?: number) {
     platform: "linux",
     osRelease: "6.8.0",
     ...(startTimeoutMs === undefined ? {} : { startTimeoutMs }),
+    ...(now ? { now } : {}),
   });
 }
 
@@ -76,6 +77,43 @@ describe("system audio", () => {
     expect(all[249]).toBeCloseTo(0.249, 5);
     // Batches of at least a tenth of a second, the rest when the capture ends.
     for (const batch of page.samples.slice(0, -1)) expect(batch.length).toBeGreaterThanOrEqual(100);
+  });
+
+  test("tells since when the audio has been silent: from its start, or the last time someone was heard", async () => {
+    /**
+     * Since when it was quiet once `samples` sound samples arrived, with the
+     * clock moved on first. The last part of a batch may wait for the next,
+     * so `samples` leaves a batch (100) out.
+     */
+    async function quietAfter(mode: string, samples: number) {
+      let clock = 1_000;
+      const audio = captures(mode, undefined, () => clock);
+      // Nothing recorded: it can't tell.
+      expect(audio.quietSince()).toBeNull();
+      const page = new Page(1);
+      const started = await audio.start(page);
+      // Only silence so far: quiet since the audio started flowing.
+      expect(audio.quietSince()).toBe(1_000);
+      // The sound comes 300 ms after the start: by then, it is 3_000.
+      clock = 3_000;
+      const heard = () =>
+        page.samples.reduce((sum, batch) => sum + batch.filter((sample) => sample > 0).length, 0);
+      const deadline = Date.now() + 5_000;
+      while (heard() < samples) {
+        if (Date.now() > deadline) throw new Error("the sound never came");
+        await Bun.sleep(10);
+      }
+      const quiet = audio.quietSince();
+      audio.stop(started.captureId, page);
+      // Ending: it can't tell any more.
+      expect(audio.quietSince()).toBeNull();
+      await page.whenEnded();
+      return quiet;
+    }
+    // A quarter second of sound, like a notification's chime: nobody was heard.
+    expect(await quietAfter("late-sound", 100)).toBe(1_000);
+    // Three and a half seconds of it: someone was, and it is quiet only since then.
+    expect(await quietAfter("late-talk", 3_300)).toBe(3_000);
   });
 
   test("a helper error rejects the start with the app's plain sentence", async () => {

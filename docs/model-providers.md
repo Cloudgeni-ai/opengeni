@@ -1495,7 +1495,20 @@ runtime tools (`exec_command`, `write_stdin`, `apply_patch`, `view_image`,
 and exact session MCP refs marked
 `eager: true`, never the deferred MCP catalogue or Browser/Computer/`generate_image`/
 `generate_video`/`get_video_generation_capabilities` schemas. A search result carries only bounded
-matching definitions. A valid `tool_invoke` call is renamed to the exact real authorized tool and
+matching definitions, and tells the model to call those tools through `tool_invoke` only: the
+request never declares them, and a provider that accepts only declared function names turns a call
+by the tool's own name into a call to a tool the request did declare. A by-name call that a
+provider passes through is still bound. A tool first declared under the earlier call-by-name text is
+declared once more, with the `tool_invoke`-only text, the first time it is loaded again. Every
+adapter sends the `tool_invoke`-only text only to a request that declares `tool_invoke`
+(`requestToolRouter`): a native-search request shows the declaration in the native form (load with
+`tool_search`, then call by name), and a request with no router (tool search turned off for a chat
+that keeps none) names the tools it declares itself as callable by name, or leaves the declaration
+out when it declares none of them. Stored history is not changed. The marker field that selects the
+`tool_invoke`-only text (`invokeOnly`) is additive: a worker from before it reads the same receipt as
+an earlier one and sends the earlier call-by-name text, so during a rolling deploy a chat that moves
+between old and new workers may get the earlier wording and miss the prompt cache, as with any
+release that rewords the prompt ([prompt epochs](prompt-epochs.md#existing-sessions)). A valid `tool_invoke` call is renamed to the exact real authorized tool and
 bound through `resolveMissingFunctionTool` in that same model response before
 normal approval, guardrail, timeout, MCP error, and event handling. Leftover
 historical registration items stay out of provider and user-visible history.

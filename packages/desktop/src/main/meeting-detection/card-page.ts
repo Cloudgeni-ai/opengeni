@@ -175,6 +175,13 @@ function render(state) {
   card.classList.add("in");
   return Math.ceil(document.body.getBoundingClientRect().height);
 }
+// A waiting reminder says again when its meeting started, in place; returns
+// the window height it now needs, or null when that card isn't asking.
+function retell(shown, reason) {
+  if (shown !== token || !settle) return null;
+  document.getElementById("reason").textContent = reason;
+  return Math.ceil(document.body.getBoundingClientRect().height);
+}
 </script>
 </body>
 </html>`;
