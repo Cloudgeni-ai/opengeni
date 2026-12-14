@@ -206,6 +206,9 @@ describe("agent setup records", () => {
       "\u180b",
       "\ufe0f\ufe0f",
       "\ufe0e\ufe0f",
+      "\u200c\u200c",
+      "\u200d\u200c",
+      "\u00ad",
     ];
     for (const control of hidden) {
       expect(
@@ -219,6 +222,15 @@ describe("agent setup records", () => {
     expect(read("Café, naïve — 日本語 ✅ ❤\ufe0f ✔\ufe0e")).toBe(
       "Café, naïve — 日本語 ✅ ❤\ufe0f ✔\ufe0e",
     );
+    // A joiner or non-joiner at a time is ordinary text: Persian, joined emoji.
+    for (const text of ["می\u200cخواهم", "👨\u200d👩\u200d👧", "❤\ufe0f\u200d🔥"]) {
+      expect(read(text)).toBe(text);
+    }
+    // The refusal names the character, so the chat can fix it.
+    expect(
+      UpdateAgentSetupRequest.safeParse({ expectedRevision: 2, plan: "Label\u202e first." }).error
+        ?.issues[0]?.message,
+    ).toBe("A plan is plain text: remove the hidden or control character U+202E.");
     // Turn on names the plan the person saw.
     expect(ActivateAgentSetupRequest.parse({ expectedRevision: 3, plan: " A plan. " }).plan).toBe(
       "A plan.",

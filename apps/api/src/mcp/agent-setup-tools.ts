@@ -6,7 +6,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   AGENT_SETUP_PLAN_MAX_LENGTH,
-  AGENT_SETUP_PLAN_TEXT,
+  agentSetupPlanTextIssue,
   agentSetupRecordOf,
   type AccessGrant,
 } from "@opengeni/contracts";
@@ -56,7 +56,10 @@ export function registerAgentSetupTools(input: {
           .string()
           .trim()
           .max(AGENT_SETUP_PLAN_MAX_LENGTH)
-          .refine((text) => AGENT_SETUP_PLAN_TEXT.test(text), { message: "A plan is plain text." })
+          .superRefine((text, ctx) => {
+            const issue = agentSetupPlanTextIssue(text);
+            if (issue) ctx.addIssue({ code: "custom", message: issue });
+          })
           .nullable()
           .describe("The plan, in plain text; null removes it."),
       },
