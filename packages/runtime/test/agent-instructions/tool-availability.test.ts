@@ -170,7 +170,7 @@ describe("deriveAgentPromptToolAvailability", () => {
     const composed = compose(view);
     expect(composed).toContain("## Tool discovery");
     expect(composed).toContain(
-      "Once its schema is in context, call the tool by name or through `tool_invoke`",
+      "Once its schema is in context, call the tool through `tool_invoke` where that tool is offered, otherwise by name",
     );
     expect(composed).toContain("`generate_image` is a runtime tool");
     expect(composed).toContain("Use `command_input` only to send input where supported");

@@ -198,11 +198,11 @@ export function isOpeningToolLoadResponse(value: unknown): boolean {
 const INTERNAL_DISPATCH_REGISTRATION_CALL_PREFIX = "opengeni:lazy-dispatch:register:";
 
 const SEARCH_DESCRIPTION =
-  "Find currently authorized tools by capability. Describe the action and resource you need; separate independent tasks with semicolons and include useful context. Loads the strongest few matches and returns compact alternatives; ranking is not certainty, so check the match. If a decision model is configured, it can select tools for ambiguous searches. With schemasLoaded:true, only tools have loaded schemas; suggestions are unloaded alternatives. With schemasLoaded:false, load chosen exact names with query:'' before invoking. Known exact names bypass ranking and inference. Call loaded tools by name or through tool_invoke. Search is not exhaustive: tool_list view:'groups' shows available groups. Discovery never grants access.";
+  "Find currently authorized tools by capability. Describe the action and resource you need; separate independent tasks with semicolons and include useful context. Loads the strongest few matches and returns compact alternatives; ranking is not certainty, so check the match. If a decision model is configured, it can select tools for ambiguous searches. With schemasLoaded:true, only tools have loaded schemas; suggestions are unloaded alternatives. With schemasLoaded:false, load chosen exact names with query:'' before invoking. Known exact names bypass ranking and inference. Call loaded tools through tool_invoke, not by their own names. Search is not exhaustive: tool_list view:'groups' shows available groups. Discovery never grants access.";
 const NATIVE_SEARCH_DESCRIPTION =
   "Find currently authorized tools by capability. Describe the action and resource you need; separate independent tasks with semicolons and include useful context. Loads complete schemas for the strongest matches; ranking is not certainty, so check the match. If a decision model is configured, it can select tools for ambiguous searches. Call loaded functions directly. For compact alternatives or an empty result, use tool_list view:'groups' and browse a group, then load chosen exact names with query:''. Known exact names bypass ranking and inference. Discovery never grants access.";
 const INVOKE_DESCRIPTION =
-  "Invoke a tool whose complete schema was loaded by tool_search or an entry-tool disclosure. Pass its exact name and put its arguments in the nested arguments object.";
+  "Invoke a tool whose complete schema was loaded by tool_search or an entry-tool disclosure. Pass its exact name and put its arguments in the nested arguments object. Call such a tool only this way: a call by its own name may run a different tool.";
 
 const SEARCH_PARAMETERS = {
   type: "object",
@@ -269,6 +269,12 @@ type GenericSearchMarker = {
    * person's other connected accounts.
    */
   notice?: string;
+  /**
+   * Generic routes: the disclosure tells the model to call these tools through
+   * tool_invoke only (see toolDisclosureItem). Absent on a search recorded
+   * before this existed, which keeps the text it was first sent with.
+   */
+  invokeOnly?: true;
 };
 
 /** A search decided but not yet recorded in the turn's search state. */
@@ -850,6 +856,8 @@ type FamilyDisclosureMarker = {
    * Preserve the originating route on replay, never rewrite an old receipt.
    */
   viaToolInvoke: boolean;
+  /** As GenericSearchMarker.invokeOnly. */
+  invokeOnly?: true;
 };
 
 type FunctionCallItem = {
@@ -3081,13 +3089,15 @@ function transformGenericDispatchCall(
         ...candidate,
         providerData: {
           ...providerData,
-          [SEARCH_MARKER_KEY]:
-            preparedSearch ??
-            ({
-              version: 2,
-              output: runtime.genericSearchOutput(candidate.arguments),
-              tools: structuredClone(runtime.searchDisclosure(candidate.arguments)),
-            } satisfies GenericSearchMarker),
+          [SEARCH_MARKER_KEY]: {
+            ...(preparedSearch ??
+              ({
+                version: 2,
+                output: runtime.genericSearchOutput(candidate.arguments),
+                tools: structuredClone(runtime.searchDisclosure(candidate.arguments)),
+              } satisfies GenericSearchMarker)),
+            ...(runtime.transport === "generic_dispatch" ? { invokeOnly: true as const } : {}),
+          } satisfies GenericSearchMarker,
         },
       },
     ];
@@ -3338,21 +3348,32 @@ async function withFamilyDisclosure(
         version: 1,
         tools,
         viaToolInvoke: runtime.transport === "generic_dispatch",
+        ...(runtime.transport === "generic_dispatch" ? { invokeOnly: true as const } : {}),
       } satisfies FamilyDisclosureMarker,
     },
   };
 }
 
-function familyDisclosure(
-  candidate: Record<string, unknown>,
-): { tools: Record<string, unknown>[]; viaToolInvoke: boolean } | null {
+type PendingDisclosure = {
+  tools: Record<string, unknown>[];
+  viaToolInvoke: boolean;
+  invokeOnly: boolean;
+};
+
+function familyDisclosure(candidate: Record<string, unknown>): PendingDisclosure | null {
   const providerData = isRecord(candidate.providerData) ? candidate.providerData : null;
   const marker = providerData?.[FAMILY_DISCLOSURE_MARKER_KEY];
   if (!isRecord(marker) || marker.version !== 1 || !Array.isArray(marker.tools)) return null;
   const tools = marker.tools.filter(
     (tool): tool is Record<string, unknown> => isRecord(tool) && typeof tool.name === "string",
   );
-  return tools.length > 0 ? { tools, viaToolInvoke: marker.viaToolInvoke === true } : null;
+  return tools.length > 0
+    ? {
+        tools,
+        viaToolInvoke: marker.viaToolInvoke === true,
+        invokeOnly: marker.viaToolInvoke === true && marker.invokeOnly === true,
+      }
+    : null;
 }
 
 function disclosedToolNames(tools: unknown): string[] {
@@ -3383,25 +3404,30 @@ const STEP_RESULT_ITEM_TYPES = new Set([
  * as one tool-disclosure item placed after that step's results, where a
  * developer message would go. Each provider projection renders it in its own
  * standard form (see projectHistoryForProvider). Tools the history already
- * disclosed are not repeated. The item depends only on earlier items, so every
- * later request reproduces the identical prefix.
+ * disclosed are not repeated, except once when a tool_invoke-only load follows
+ * a declaration under the earlier text. The item depends only on earlier
+ * items, so every later request reproduces the identical prefix.
  */
 export function expandInteractionFamilyDisclosures<T>(input: T[]): T[] {
-  const pending = new Map<string, { tools: Record<string, unknown>[]; viaToolInvoke: boolean }>();
+  const pending = new Map<string, PendingDisclosure>();
   const disclosed = new Set<string>();
+  const disclosedInvokeOnly = new Set<string>();
   // Native search results cannot carry text, so a native search's notice (see
   // GenericSearchMarker.notice) follows that step's results as a developer message.
   const pendingNotices = new Map<string, string>();
   let ready: Record<string, unknown>[] = [];
   let readyNotices: string[] = [];
   let readyViaToolInvoke = false;
+  let readyInvokeOnly = false;
   let readyAfter: object | null = null;
   let noticeAfter: object | null = null;
   let expanded = null as T[] | null;
   const flush = (index: number) => {
     if (readyAfter && ready.length > 0) {
       expanded ??= input.slice(0, index);
-      expanded.push(cachedToolDisclosureItem(readyAfter, ready, readyViaToolInvoke) as T);
+      expanded.push(
+        cachedToolDisclosureItem(readyAfter, ready, readyViaToolInvoke, readyInvokeOnly) as T,
+      );
     }
     if (noticeAfter && readyNotices.length > 0) {
       expanded ??= input.slice(0, index);
@@ -3410,6 +3436,7 @@ export function expandInteractionFamilyDisclosures<T>(input: T[]): T[] {
     ready = [];
     readyNotices = [];
     readyViaToolInvoke = false;
+    readyInvokeOnly = false;
     readyAfter = null;
     noticeAfter = null;
   };
@@ -3448,7 +3475,11 @@ export function expandInteractionFamilyDisclosures<T>(input: T[]): T[] {
         } else if (searchMarker.version === 2 && Array.isArray(searchMarker.tools)) {
           const id = callId(candidate);
           if (id)
-            pending.set(id, { tools: searchMarker.tools.filter(isRecord), viaToolInvoke: true });
+            pending.set(id, {
+              tools: searchMarker.tools.filter(isRecord),
+              viaToolInvoke: true,
+              invokeOnly: searchMarker.invokeOnly === true,
+            });
         }
       }
       const id = callId(candidate);
@@ -3466,10 +3497,17 @@ export function expandInteractionFamilyDisclosures<T>(input: T[]): T[] {
     pending.delete(id);
     for (const tool of disclosure.tools) {
       const name = String(tool.name);
-      if (disclosed.has(name)) continue;
+      // A tool first declared under the earlier text, which allowed a call by
+      // its own name, is declared once more by the first tool_invoke-only
+      // load. A chat whose prompt and tool descriptions predate that text
+      // then reads it when it loads the tool again. The earlier message stays
+      // as it was sent.
+      if (disclosure.invokeOnly ? disclosedInvokeOnly.has(name) : disclosed.has(name)) continue;
       disclosed.add(name);
+      if (disclosure.invokeOnly) disclosedInvokeOnly.add(name);
       ready.push(tool);
       readyViaToolInvoke ||= disclosure.viaToolInvoke;
+      readyInvokeOnly ||= disclosure.invokeOnly;
     }
     readyAfter = candidate;
   }
@@ -3491,11 +3529,12 @@ function cachedToolDisclosureItem(
   after: object,
   tools: Record<string, unknown>[],
   viaToolInvoke: boolean,
+  invokeOnly: boolean,
 ): Record<string, unknown> {
-  const key = `${viaToolInvoke}\u0000${tools.map((tool) => String(tool.name)).join("\u0000")}`;
+  const key = `${viaToolInvoke}\u0000${invokeOnly}\u0000${tools.map((tool) => String(tool.name)).join("\u0000")}`;
   const cached = toolDisclosureItemCache.get(after);
   if (cached?.key === key) return cached.item;
-  const item = toolDisclosureItem(tools, { viaToolInvoke });
+  const item = toolDisclosureItem(tools, { viaToolInvoke, invokeOnly });
   toolDisclosureItemCache.set(after, { key, item });
   return item;
 }
