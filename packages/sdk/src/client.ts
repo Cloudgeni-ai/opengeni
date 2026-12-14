@@ -9199,9 +9199,9 @@ export class OpenGeniClient {
   }
 
   /**
-   * Saves a changed choice at `expectedRevision`; 409
-   * `agent_setup_revision_conflict` when another view saved first. Only the
-   * person who started the setup may.
+   * Saves a changed choice or plan at `expectedRevision`; a field left out is
+   * kept. 409 `agent_setup_revision_conflict` when another view saved first.
+   * Only the person who started the setup may.
    */
   async updateAgentSetup(
     workspaceId: string,

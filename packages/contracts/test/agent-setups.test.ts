@@ -4,9 +4,12 @@ import {
   AGENT_SETUP_PLAN_MAX_LENGTH,
   AgentSetup,
   AgentSetupChoice,
+  FIRST_PARTY_MCP_TOOL_NAMES,
+  IncidentTelemetryPreflight,
   ReadyMadeSetup,
   UpdateAgentSetupRequest,
   agentSetupRecordOf,
+  isSetupChatFirstPartyMcpTool,
 } from "../src/index";
 
 // A guided setup's record on its chat, as the draft client wrote it and as
@@ -183,11 +186,32 @@ describe("agent setup records", () => {
     expect(UpdateAgentSetupRequest.safeParse({ expectedRevision: 2, plan: "a\n\tb" }).success).toBe(
       true,
     );
-    for (const control of ["\u0000", "\u0007", "\u001b[2J", "\u007f"]) {
+    // Nor anything the person can't see in the review but the agent would read.
+    const hidden = [
+      "\u0000",
+      "\u0007",
+      "\u001b[2J",
+      "\u007f",
+      "\r",
+      "\u0085",
+      "\u200b",
+      "\u202e",
+      "\u2028",
+      "\ufeff",
+      "\u{e0041}\u{e006c}",
+      "\ud800",
+      "\ue000",
+    ];
+    for (const control of hidden) {
       expect(
         UpdateAgentSetupRequest.safeParse({ expectedRevision: 2, plan: `a${control}b` }).success,
       ).toBe(false);
+      expect(
+        ActivateAgentSetupRequest.safeParse({ expectedRevision: 2, plan: `a${control}b` }).success,
+      ).toBe(false);
+      expect(read(`a${control}b`)).toBeNull();
     }
+    expect(read("Café, naïve — 日本語 ✅")).toBe("Café, naïve — 日本語 ✅");
     // Turn on names the plan the person saw.
     expect(ActivateAgentSetupRequest.parse({ expectedRevision: 3, plan: " A plan. " }).plan).toBe(
       "A plan.",
@@ -207,6 +231,15 @@ describe("agent setup records", () => {
       triggerTaskId: null,
     });
     expect(setup.plan).toBeNull();
+  });
+
+  test("only the setup chat's own tool is a setup-chat tool, and no preflight can name it", () => {
+    const setupTools = FIRST_PARTY_MCP_TOOL_NAMES.filter(isSetupChatFirstPartyMcpTool);
+    expect(setupTools).toEqual(["agent_setup_plan_save"]);
+    const names = (tool: string) =>
+      IncidentTelemetryPreflight.shape.requiredFirstPartyMcpTools.safeParse([tool]).success;
+    for (const tool of setupTools) expect(names(tool)).toBe(false);
+    expect(names("session_get")).toBe(true);
   });
 
   test("activation requests are strict", () => {

@@ -210,6 +210,7 @@ import {
   canonicalPublicOrigin,
   codemodeWorkspaceUrl,
   personalGitHubOffersWorkflowScope,
+  resolveFirstPartyMcpToolPolicy,
   servedSandboxBackends,
   sandboxSizeOffered,
   type Settings,
@@ -1673,9 +1674,11 @@ export function buildOpenGeniMcpServer(
       fullAccess: appActions.fullAccess,
     },
     deps.observability,
-    // Within the deployment's tool ceiling, like every other tool.
+    // Within the deployment's tool ceiling, like every other tool, and only
+    // for a grant minted for the ordinary surface (it signs a selection).
     options.setupChat === true &&
-      allowedFirstPartyMcpToolsForSession(deps.settings, ["agent_setup_plan_save"]).length > 0,
+      signedSelection !== undefined &&
+      resolveFirstPartyMcpToolPolicy(deps.settings).allowed.includes("agent_setup_plan_save"),
   );
   // One authority for everything this session does as a person: the app
   // action tools, and the session tools' chats in other workspaces, which

@@ -98,6 +98,7 @@ import {
   FIRST_PARTY_MCP_TOOL_NAMES,
   FirstPartyMcpToolName,
   firstPartyMcpToolAliasTarget,
+  isSetupChatFirstPartyMcpTool,
   normalizeSitesDomain,
   OpenGeniSlackBotDisplayName,
   SandboxBackend,
@@ -8494,7 +8495,24 @@ export function resolveFirstPartyMcpToolPolicy(
   };
 }
 
-/** Apply the deployment ceiling to an existing durable session selection. */
+/**
+ * The deployment's tool policy as a client may select from it: without the
+ * tools only a ready-made agent's setup chat lists, which no selection holds.
+ */
+export function selectableFirstPartyMcpToolPolicy(
+  settings: FirstPartyMcpToolPolicySettings,
+): FirstPartyMcpToolPolicy {
+  const policy = resolveFirstPartyMcpToolPolicy(settings);
+  return {
+    default: policy.default.filter((tool) => !isSetupChatFirstPartyMcpTool(tool)),
+    allowed: policy.allowed.filter((tool) => !isSetupChatFirstPartyMcpTool(tool)),
+  };
+}
+
+/**
+ * Apply the deployment ceiling to an existing durable session selection. A
+ * setup chat's own tools are never selected: that chat lists them itself.
+ */
 export function allowedFirstPartyMcpToolsForSession(
   settings: FirstPartyMcpToolPolicySettings,
   selected: readonly FirstPartyMcpToolNameType[] | null | undefined,
@@ -8504,7 +8522,7 @@ export function allowedFirstPartyMcpToolsForSession(
   const tools = new Set(currentAgentLearningToolSelection(selected ?? policy.default));
   // Existing sessions with pause authority also receive its resume counterpart.
   if (tools.has("goal_pause")) tools.add("goal_resume");
-  return [...tools].filter((tool) => allowed.has(tool));
+  return [...tools].filter((tool) => allowed.has(tool) && !isSetupChatFirstPartyMcpTool(tool));
 }
 
 /** Resolve durable selection intent before freezing a new attempt's catalog. */

@@ -98,7 +98,7 @@ import {
   orgAgentsEnabledForAccount,
   resolveFirstPartyDelegationVerificationSecrets,
   resolveBetterAuthVerificationSecrets,
-  resolveFirstPartyMcpToolPolicy,
+  selectableFirstPartyMcpToolPolicy,
   UnsupportedLatencyModeError,
   voiceInputPricingIssues,
   type Settings,
@@ -346,7 +346,7 @@ import {
   mcpMessageNeedsSlackBotAvailability,
   resolveSlackBotToolAvailability,
 } from "./mcp/server";
-import { readyMadeAgentSetup } from "./mcp/agent-setup-tools";
+import { isAgentSetupChat } from "./mcp/agent-setup-tools";
 import {
   buildWorkspaceToolGatewayMcpServer,
   approveWorkspaceToolGatewayCall,
@@ -2118,7 +2118,7 @@ export function createAppComposition(
           id: server.id,
           name: server.name ?? server.id,
         })),
-        firstPartyMcpTools: resolveFirstPartyMcpToolPolicy(deps.settings),
+        firstPartyMcpTools: selectableFirstPartyMcpToolPolicy(deps.settings),
         codeSearch: codeSearchDeploymentPolicy(residencySettings),
         // Archiving needs object storage; without it the worker never archives.
         ...(deps.settings.sessionArchiveEnabled && objectStorage
@@ -2642,7 +2642,7 @@ export function createAppComposition(
             ]),
           );
         const startedByPerson = sessionFacts?.startedByPerson ?? false;
-        const setupChat = readyMadeAgentSetup(sessionFacts?.agentSetup ?? null);
+        const setupChat = isAgentSetupChat(sessionFacts);
         reads.handOffToToolDispatch();
         const mcp = buildOpenGeniMcpServer(mcpDeps, grant, {
           requestOrigin: new URL(c.req.url).origin,
@@ -3593,7 +3593,7 @@ export function configuredCodemodeSessionProxyTools(
 ): FirstPartyMcpToolName[] | null {
   if (!session.agent) return null;
   const families = resolveAgentToolFamilies(session.agent);
-  return resolveFirstPartyMcpToolPolicy(settings).allowed.filter((tool) =>
+  return selectableFirstPartyMcpToolPolicy(settings).allowed.filter((tool) =>
     families.allowsFirstPartyTool(tool),
   );
 }

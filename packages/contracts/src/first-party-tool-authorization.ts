@@ -451,3 +451,13 @@ export function permissionsRequiredByFirstPartyTools(
   }
   return [...required];
 }
+
+/**
+ * A tool only a ready-made agent's setup chat lists (`setupChatRequired`). It
+ * is never part of any session's selection, so no other chat's tools, prompt
+ * or tool router change because it exists.
+ */
+export function isSetupChatFirstPartyMcpTool(name: FirstPartyMcpToolName): boolean {
+  const policy: FirstPartyToolAuthorization | undefined = FIRST_PARTY_TOOL_AUTHORIZATION[name];
+  return policy?.setupChatRequired === true;
+}
