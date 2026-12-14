@@ -132,7 +132,11 @@ import { useCapabilityToolDefaults } from "./lib/use-capability-tool-defaults";
 import { useSimplifiedInterface } from "./lib/simplified-interface";
 import { simplifiedInterfaceModelPolicy } from "./lib/simplified-interface-model";
 import { useManualRepositoryCatalogReconciliation } from "./lib/use-manual-repository-catalog-reconciliation";
-import { mergeListedWorkspaces, upsertWorkspace } from "./lib/workspaces";
+import {
+  createWorkspaceChangeLog,
+  upsertWorkspace,
+  type WorkspaceListChange,
+} from "./lib/workspaces";
 import { deleteWorkspaceWithReconciliation } from "./lib/workspace-deletion";
 import {
   beginWorkspaceOperation,
@@ -462,6 +466,13 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     accessContextRef.current = accessContext;
   }, [accessContext]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  // Local changes to the list are logged, so a principal-access refresh whose
+  // list was read before them replays them instead of undoing them.
+  const [workspaceChanges] = useState(() => createWorkspaceChangeLog());
+  const changeWorkspaces = (change: WorkspaceListChange) => {
+    workspaceChanges.record(change);
+    setWorkspaces(change);
+  };
   const [managedSelfContext, setManagedSelfContext] = useState<ManagedSelfContext | null>(null);
   const [slackLinkContinuationWorkspaceId, setSlackLinkContinuationWorkspaceId] = useState<
     string | null
@@ -1349,7 +1360,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       });
       return null;
     }
-    setWorkspaces((current) => upsertWorkspace(current, created));
+    changeWorkspaces((current) => upsertWorkspace(current, created));
     captureProductEvent("workspace_created", {
       $insert_id: `workspace_created:${created.id}`,
       account_id: created.accountId,
@@ -1383,7 +1394,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         request: async () => await client.updateWorkspace(workspaceId, { name }),
       });
       if (update.status === "stale") return null;
-      setWorkspaces((current) => upsertWorkspace(current, update.value));
+      changeWorkspaces((current) => upsertWorkspace(current, update.value));
       return update.value;
     } catch (error) {
       toast.error("Failed to rename workspace", {
@@ -1411,7 +1422,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     });
     if (update.status === "stale") return false;
     const response = update.value;
-    setWorkspaces((all) =>
+    changeWorkspaces((all) =>
       all.map((workspace) =>
         workspace.id === workspaceId
           ? {
@@ -1439,7 +1450,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         request: async () => await client.getWorkspace(workspaceId),
       });
       if (refresh.status === "stale") return;
-      setWorkspaces((current) => upsertWorkspace(current, refresh.value));
+      changeWorkspaces((current) => upsertWorkspace(current, refresh.value));
     },
     [captureWorkspaceInvocation, client, ownsWorkspaceInvocation],
   );
@@ -1459,7 +1470,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         request: async () => await client.updateWorkspaceSettings(workspaceId, settings),
       });
       if (update.status === "stale") return null;
-      setWorkspaces((current) => upsertWorkspace(current, update.value));
+      changeWorkspaces((current) => upsertWorkspace(current, update.value));
       return update.value;
     } catch (error) {
       toast.error("Failed to update workspace settings", {
@@ -1484,7 +1495,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           }),
       });
       if (update.status === "stale") return null;
-      setWorkspaces((current) => upsertWorkspace(current, update.value));
+      changeWorkspaces((current) => upsertWorkspace(current, update.value));
       return update.value;
     } catch (error) {
       toast.error("Failed to update the workspace default sandbox environment", {
@@ -1675,7 +1686,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
       });
       return false;
     }
-    setWorkspaces((current) => current.filter((workspace) => workspace.id !== workspaceId));
+    changeWorkspaces((current) => current.filter((workspace) => workspace.id !== workspaceId));
     try {
       const accessRefresh = await runCurrentTransitionInvocation({
         isCurrent: ownsInvocation,
@@ -2862,6 +2873,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
           request: () => client.listOrganizationMemberships(),
         })
       : Promise.resolve(null);
+    const workspaceChangesBeforeRead = workspaceChanges.mark();
     const [nextAccessContext, nextWorkspaces, nextManagedSelfContext] = await Promise.all([
       client.getAccessContext(),
       client.listWorkspaces(),
@@ -2894,7 +2906,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     accessPrincipalIdRef.current = nextAccessContext.subjectId;
     claimHumanInputDraftOwner(nextAccessContext.subjectId);
     setAccessContext(nextAccessContext);
-    setWorkspaces((current) => mergeListedWorkspaces(current, nextWorkspaces));
+    setWorkspaces(workspaceChanges.replay(nextWorkspaces, workspaceChangesBeforeRead));
     setManagedSelfContext(nextManagedSelfContext);
     return true;
   }

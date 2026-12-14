@@ -92,15 +92,29 @@ export function upsertWorkspace(workspaces: Workspace[], workspace: Workspace): 
   return [...workspaces, workspace];
 }
 
+/** A local change to the workspace list (create, rename, delete, …). */
+export type WorkspaceListChange = (workspaces: Workspace[]) => Workspace[];
+
 /**
- * A freshly listed set of workspaces, keeping any copy already in state that
- * is newer (a rename saved while the list was in flight). The list decides
- * which workspaces there are.
+ * Local workspace changes, so a list read while they happened can replay
+ * them: a refresh's list may predate a rename or deletion saved meanwhile.
  */
-export function mergeListedWorkspaces(current: Workspace[], listed: Workspace[]): Workspace[] {
-  const known = new Map(current.map((workspace) => [workspace.id, workspace]));
-  return listed.map((workspace) => {
-    const held = known.get(workspace.id);
-    return held && Date.parse(held.updatedAt) > Date.parse(workspace.updatedAt) ? held : workspace;
-  });
+export function createWorkspaceChangeLog(limit = 100) {
+  let sequence = 0;
+  let log: { sequence: number; change: WorkspaceListChange }[] = [];
+  return {
+    /** Where the log stands now; a refresh notes this before it reads. */
+    mark: () => sequence,
+    record(change: WorkspaceListChange) {
+      sequence += 1;
+      log.push({ sequence, change });
+      if (log.length > limit) log = log.slice(-limit);
+    },
+    /** The listed workspaces with every change made since `mark` applied on top. */
+    replay(listed: Workspace[], since: number): Workspace[] {
+      return log
+        .filter((entry) => entry.sequence > since)
+        .reduce((workspaces, entry) => entry.change(workspaces), listed);
+    },
+  };
 }
