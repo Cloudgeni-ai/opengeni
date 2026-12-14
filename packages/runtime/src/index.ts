@@ -52,6 +52,8 @@ import {
   dropSandboxSetupNotices,
 } from "./sandbox-setup-notices";
 export { queueSandboxSetupNotice, takeSandboxSetupNotices } from "./sandbox-setup-notices";
+import { installToolResultFollowUp, type ToolResultFollowUp } from "./tool-result-follow-up";
+export type { ToolResultFollowUp, ToolResultFollowUpCall } from "./tool-result-follow-up";
 export {
   installToolOutputSecretRedaction,
   isPlaintextSecretReadTool,
@@ -147,6 +149,7 @@ import { isRunMcpCredentialError, RunMcpCredentials } from "./mcp-run-credential
 import {
   mcpToolRecommendsApproval,
   normalizeCredentialProviderMcpUrl,
+  resourcesIncludeRepository,
   toolPolicyActionName,
   toolReviewContextFromSchema,
 } from "@opengeni/contracts";
@@ -3301,6 +3304,12 @@ export type BuildAgentOptions = {
    * (sandbox-setup-notices.ts), so audit views can show the tool's own output.
    */
   onSandboxSetupNoticeDelivered?: (appended: string) => void;
+  /**
+   * Runs after each function tool returns and may replace the result the
+   * model reads (tool-result-follow-up.ts). Results only: the tools list and
+   * instructions stay the same.
+   */
+  toolResultFollowUp?: ToolResultFollowUp;
 };
 
 /** @deprecated Persistent display metadata is no longer model-visible. */
@@ -3928,6 +3937,16 @@ export function appendGenesisTitleDirective(instructions: string, titleHint?: bo
 
 const agentFileDownloads = new WeakMap<object, SandboxFileDownload[]>();
 const agentRepositoryCloneHooks = new WeakMap<object, SandboxLifecycleHook[]>();
+// What the agent's repository-clone hook was built from, so a repository
+// attached during the turn joins it (addTurnAttachedRepository).
+const agentCloneInputs = new WeakMap<
+  object,
+  {
+    settings: Settings;
+    resources: ResourceRef[];
+    activeSandboxBackend: Settings["sandboxBackend"] | undefined;
+  }
+>();
 const agentArtifactRuntimeHooks = new WeakMap<object, SandboxLifecycleHook[]>();
 // TOKEN-BROKER (B1): the per-turn provider git token seeds, stashed alongside
 // the agent's repository-clone hooks (a parallel map keyed by the agent). Kept
@@ -4595,6 +4614,9 @@ export function buildOpenGeniAgent(
       );
     }
     installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+    if (options.toolResultFollowUp) {
+      installToolResultFollowUp(agent, options.toolResultFollowUp);
+    }
     if (options.toolOutputSecretRedaction) {
       installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
     }
@@ -4692,6 +4714,11 @@ export function buildOpenGeniAgent(
     ),
     ...sandboxRepositoryCloneHooks(settings, resources, options.activeSandboxBackend),
   ]);
+  agentCloneInputs.set(agent, {
+    settings,
+    resources,
+    activeSandboxBackend: options.activeSandboxBackend,
+  });
   if (artifactRuntimeAvailable) {
     agentArtifactRuntimeHooks.set(
       agent,
@@ -4768,6 +4795,9 @@ export function buildOpenGeniAgent(
     );
   }
   installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+  if (options.toolResultFollowUp) {
+    installToolResultFollowUp(agent, options.toolResultFollowUp);
+  }
   if (options.toolOutputSecretRedaction) {
     installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
   }
@@ -16171,6 +16201,104 @@ function sandboxRepositoryCloneHooks(
       },
     },
   ];
+}
+
+/**
+ * Add a repository attached to the chat during this turn to the agent's
+ * repository-clone hook, so every later setup of the attempt clones it with
+ * the turn's own repositories (one credential helper covers them all). The
+ * agent's instructions and tools stay as they are. `present`: the turn
+ * already clones it. `unsupported`: the platform doesn't clone it into this
+ * agent's sandbox (a Connected Machine, or an agent without a sandbox).
+ */
+export function addTurnAttachedRepository(
+  agent: Agent<any, any>,
+  resource: Extract<ResourceRef, { kind: "repository" }>,
+): "added" | "present" | "unsupported" {
+  const inputs = agentCloneInputs.get(agent);
+  if (!inputs) return "unsupported";
+  const backend = inputs.activeSandboxBackend ?? inputs.settings.sandboxBackend;
+  if (!repositoryUsesSandboxClone(inputs.settings, resource, backend)) return "unsupported";
+  if (resourcesIncludeRepository(inputs.resources, resource.uri)) return "present";
+  inputs.resources = [...inputs.resources, resource];
+  agentRepositoryCloneHooks.set(agent, [
+    ...(agentRepositoryCloneHooks.get(agent) ?? []).filter(
+      (hook) => hook.id !== "repository-clone",
+    ),
+    ...sandboxRepositoryCloneHooks(inputs.settings, inputs.resources, inputs.activeSandboxBackend),
+  ]);
+  return "added";
+}
+
+/**
+ * Replace the Git credentials the agent's later setups write (newly minted to
+ * cover a repository attached during the turn).
+ */
+export function replaceAgentGitCredentials(
+  agent: Agent<any, any>,
+  credentials: { gitTokens: GitTokenSeeds; bindings: GitCredentialBindingSeed[] },
+): void {
+  if (Object.keys(credentials.gitTokens).length > 0) {
+    agentGitTokenSeeds.set(agent, { ...credentials.gitTokens });
+  } else {
+    agentGitTokenSeeds.delete(agent);
+  }
+  if (credentials.bindings.length > 0) {
+    agentGitCredentialBindings.set(agent, credentials.bindings);
+  } else {
+    agentGitCredentialBindings.delete(agent);
+  }
+}
+
+/**
+ * Run only the agent's repository-clone hook now, in the chat's own Git
+ * credential directory: repositories already in the sandbox are skipped, new
+ * ones are cloned, and the chat's credential helper is written for all of
+ * them. Used after a repository is attached mid-turn; does nothing on a
+ * Connected Machine. Returns the mount paths of optional repositories the
+ * clone skipped (unreachable, or a folder already in the way).
+ */
+export async function runAgentRepositoryClone(
+  agent: Agent<any, any>,
+  session: SandboxSessionLike,
+  opts: {
+    environment: Record<string, string>;
+    onRuntimeEvent?: SandboxLifecycleHookContext["onRuntimeEvent"];
+    commandRunner?: SandboxLifecycleCommandRunner;
+  },
+): Promise<{ skippedMountPaths: string[] }> {
+  const skippedMountPaths: string[] = [];
+  const inputs = agentCloneInputs.get(agent);
+  if (!inputs || agentActiveSandboxBackend.get(agent) === "selfhosted") {
+    return { skippedMountPaths };
+  }
+  const hooks = sandboxRepositoryCloneHooksForAgent(agent).filter(
+    (hook) => hook.id === "repository-clone",
+  );
+  if (hooks.length === 0) return { skippedMountPaths };
+  const chatGitSessionKey = gitSessionKeyForAgent(agent);
+  const setupSession = chatGitSessionKey
+    ? withGitSessionSession(session, chatGitSessionKey)
+    : session;
+  const gitTokenSeeds = gitTokenSeedsForAgent(agent) ?? {};
+  const gitCredentialBindings = gitCredentialBindingsForAgent(agent);
+  await runBeforeAgentStartHooks(setupSession, hooks, {
+    environment: opts.environment,
+    onRuntimeEvent: async (event) => {
+      const skipped = (event.payload as { skippedOptionalRepositories?: unknown })
+        .skippedOptionalRepositories;
+      if (event.type === "sandbox.operation.completed" && Array.isArray(skipped)) {
+        skippedMountPaths.push(...skipped.filter((path) => typeof path === "string"));
+      }
+      await opts.onRuntimeEvent?.(event);
+    },
+    ...(Object.keys(gitTokenSeeds).length > 0 ? { gitTokenSeeds } : {}),
+    ...(gitCredentialBindings ? { gitCredentialBindings } : {}),
+    ...(chatGitSessionKey ? { gitSessionKey: chatGitSessionKey } : {}),
+    sandboxBackend: sandboxBackendForAgent(agent, inputs.settings),
+    ...(opts.commandRunner ? { commandRunner: opts.commandRunner } : {}),
+  });
+  return { skippedMountPaths };
 }
 
 /**

@@ -29,6 +29,7 @@ import {
   setSessionLastInputTokensForTurnAttempt,
   getMaterializedSandboxFileResources,
   markSandboxFileResourcesMaterialized,
+  getSessionResourcesForAuthority,
 } from "@opengeni/db";
 import {
   sandboxOperationMetricObserver,
@@ -174,7 +175,8 @@ import { prepareRunCredentials } from "./run-credentials";
 import { prepareTurnToolPolicy, prepareTurnToolRuntime } from "./tool-environment";
 import { applyTurnGitHubRepositoryBindings } from "./github-repository-bindings";
 import { dropUnavailableOptionalRepositories } from "./optional-repositories";
-import { buildTurnAgent } from "./agent-build";
+import { buildTurnAgent, type BuildTurnAgentOk } from "./agent-build";
+import { createSameTurnRepositoryAttach } from "./same-turn-repository-attach";
 import { createPromptEpochBinding, promptEpochSkillVersions } from "./prompt-epoch";
 import { assertTurnSandboxBackendServed, shouldDeferRepositorySkillIndex } from "./sandbox-route";
 import { runAuxiliaryProviderDispatch } from "../auxiliary-provider-dispatch";
@@ -1802,6 +1804,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             initialGitCredentials,
             startRunGitCredentialsMint,
             attachGitCredentialRenewal,
+            mintGitCredentialsForAttachedRepository,
             prepareCodemodeTokenSeed,
             attachCodemodeTokenRenewal,
             attachRunCredentialRenewal,
@@ -2014,7 +2017,30 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             mcpAvailabilityNote,
           } = toolRuntime;
 
+          // A repository a person approves attaching mid-turn is cloned into
+          // this turn's sandbox once the attach tool returns.
+          let sameTurnAttachAgent: BuildTurnAgentOk["agent"] | null = null;
+          const sameTurnRepositoryAttach = createSameTurnRepositoryAttach({
+            sessionId: input.sessionId,
+            liveResources: () =>
+              getSessionResourcesForAuthority(db, input.workspaceId, input.sessionId),
+            agent: () => sameTurnAttachAgent,
+            sandbox: () => sandboxState.resolvedSandbox,
+            setupSession: (sandbox) =>
+              (!sandboxState.lazyOwnedSandbox && sandboxState.setupBoxSession) ||
+              sandbox.established.session,
+            sandboxEnvironment,
+            commandFence: () => eventing.toolCancellationFenceRef.current,
+            mintGitCredentials: mintGitCredentialsForAttachedRepository,
+            attachGitCredentialRenewal,
+            runWorkspaceMutationForSandbox,
+            publish: async (event) => {
+              await eventing.publish?.([{ type: event.type, payload: event.payload }], true);
+            },
+            warn: (message, fields) => observability.warn(message, fields),
+          });
           const builtAgent = await buildTurnAgent({
+            toolResultFollowUp: sameTurnRepositoryAttach,
             vaultAccess,
             skillCatalog: toolRuntime.skillCatalog,
             mcpServers: toolRuntime.mcpServers,
@@ -2103,6 +2129,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             toolsStepStartedAt: toolRuntime.toolsStepStartedAt,
           });
           const { agent, modelVisibleSkillCatalogText, postAgentPreparationStartedAt } = builtAgent;
+          sameTurnAttachAgent = agent;
           // Every model request of this attempt sends the session's prompt
           // epoch: the system prompt and tool texts its live history started
           // with (docs/prompt-epochs.md).
