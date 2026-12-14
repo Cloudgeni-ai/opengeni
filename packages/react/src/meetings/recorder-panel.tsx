@@ -69,6 +69,7 @@ import {
   useMeetingImagePicker,
 } from "./meeting-images";
 import { ScreenshotShortcutLine } from "./screenshot-shortcut";
+import { useMeetingScreenPicker } from "./screen-picker";
 import { useRecordingImages, type RecordingsClientOverride } from "../hooks/use-recordings";
 import { OpenGeniContext } from "../session-context";
 
@@ -1102,11 +1103,18 @@ function RecordingImageButtonContent({
   const position = useCallback(() => elapsed.current, []);
   useMeetingImagePaste(images.supported ? adder : null, position);
   const picker = useMeetingImagePicker(images.supported ? adder : null, position);
+  // In a desktop app: pick a window or screen, or still a file.
+  const screens = useMeetingScreenPicker(images.supported ? adder : null, position, picker.open);
   if (!images.supported) return null;
   return (
     <>
-      <AddImageButton variant="ghost" onClick={picker.open} adding={adder.pending.length > 0} />
+      <AddImageButton
+        variant="ghost"
+        onClick={screens?.open ?? picker.open}
+        adding={adder.pending.length > 0}
+      />
       {picker.input}
+      {screens?.dialog}
     </>
   );
 }

@@ -1,0 +1,349 @@
+/**
+ * Adding an image while recording, in a desktop app built on the Opengeni
+ * desktop kit: "Add image" opens a list of the windows and screens on this
+ * computer, each with a small picture, and clicking one adds a screenshot of
+ * it to the meeting at that moment. The app's own window stays where it is,
+ * so a window behind it can be picked too, and a file can still be chosen
+ * instead. Outside such an app, "Add image" chooses a file as before.
+ */
+import {
+  getDesktopBridge,
+  type DesktopBridge,
+  type DesktopScreenSource,
+} from "@opengeni/sdk/desktop-bridge";
+import { AppWindowIcon, LoaderCircleIcon, MonitorIcon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import { useOpenGeniText } from "../messages/runtime";
+import { Button } from "../ui/button";
+import { Skeleton } from "../ui/skeleton";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../ui/dialog";
+import { cn } from "../lib/cn";
+import { meetingImageContext } from "./meeting-image-context";
+import type { MeetingImageAdder } from "./meeting-images";
+import { MeetingsOverlayScope } from "./overlay-scope";
+
+type ScreenPickerBridge = NonNullable<DesktopBridge["screenPicker"]>;
+type AppShotsBridge = DesktopBridge["appShots"];
+
+type PickerState =
+  | { kind: "loading" }
+  | { kind: "ready"; sources: DesktopScreenSource[] }
+  | { kind: "permission" }
+  | { kind: "error" };
+
+/** The desktop app's screen picker; null outside a desktop app that has one. */
+function screenPickerBridge(): {
+  picker: ScreenPickerBridge;
+  appShots: AppShotsBridge;
+} | null {
+  const desktop = getDesktopBridge();
+  if (!desktop?.capabilities.includes("screenPicker") || !desktop.screenPicker) return null;
+  return {
+    picker: desktop.screenPicker,
+    appShots: desktop.appShots,
+  };
+}
+
+/**
+ * "Add image" while recording: in a desktop app with a screen picker,
+ * `open` shows it; elsewhere it is null and the caller chooses a file.
+ * Render `dialog` once. The screenshot goes to the moment `position` gives
+ * when a window or screen is clicked.
+ */
+export function useMeetingScreenPicker(
+  adder: MeetingImageAdder | null,
+  position: () => number,
+  chooseFile: () => void,
+): { open: () => void; dialog: ReactNode } | null {
+  const [bridge] = useState(screenPickerBridge);
+  const [open, setOpen] = useState(false);
+  if (!bridge || !adder) return null;
+  return {
+    open: () => setOpen(true),
+    dialog: (
+      <MeetingScreenPickerDialog
+        open={open}
+        onOpenChange={setOpen}
+        bridge={bridge}
+        adder={adder}
+        position={position}
+        chooseFile={chooseFile}
+      />
+    ),
+  };
+}
+
+export function MeetingScreenPickerDialog(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  bridge: { picker: ScreenPickerBridge; appShots: AppShotsBridge };
+  adder: MeetingImageAdder;
+  position: () => number;
+  chooseFile: () => void;
+}) {
+  return (
+    <MeetingsOverlayScope>
+      <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+        {props.open ? <PickerContent {...props} /> : null}
+      </Dialog>
+    </MeetingsOverlayScope>
+  );
+}
+
+function PickerContent({
+  onOpenChange,
+  bridge,
+  adder,
+  position,
+  chooseFile,
+}: {
+  onOpenChange: (open: boolean) => void;
+  bridge: { picker: ScreenPickerBridge; appShots: AppShotsBridge };
+  adder: MeetingImageAdder;
+  position: () => number;
+  chooseFile: () => void;
+}) {
+  const msg = useOpenGeniText();
+  const [state, setState] = useState<PickerState>({ kind: "loading" });
+  const [taking, setTaking] = useState<string | null>(null);
+  const live = useRef(true);
+  const load = useCallback(() => {
+    void bridge.picker.sources().then(
+      (result) => {
+        if (!live.current) return;
+        if (result.ok) setState({ kind: "ready", sources: result.sources });
+        else if (result.code === "permission") setState({ kind: "permission" });
+        else setState({ kind: "error" });
+      },
+      () => {
+        if (live.current) setState({ kind: "error" });
+      },
+    );
+  }, [bridge]);
+  useEffect(() => {
+    live.current = true;
+    load();
+    // Allowing Screen Recording in System Settings lists them at once.
+    const stop = bridge.appShots?.onChange(load);
+    return () => {
+      live.current = false;
+      stop?.();
+    };
+  }, [bridge, load]);
+
+  const take = async (source: DesktopScreenSource) => {
+    if (taking) return;
+    // The moment of the click, not of the upload.
+    const at = position();
+    setTaking(source.id);
+    const result = await bridge.picker.capture(source.id).catch(() => null);
+    if (!live.current) return;
+    setTaking(null);
+    if (!result?.ok) {
+      if (result?.code === "permission") {
+        setState({ kind: "permission" });
+        return;
+      }
+      toast.error(
+        result?.code === "no_window"
+          ? msg("meetings.screenPicker.gone")
+          : msg("meetings.screenshots.couldntCapture"),
+      );
+      load();
+      return;
+    }
+    const { shot } = result;
+    adder.addFiles([new Blob([new Uint8Array(shot.image)], { type: shot.mimeType })], at, {
+      source: "screenshot",
+      context: meetingImageContext(shot),
+    });
+    onOpenChange(false);
+  };
+
+  const windows = state.kind === "ready" ? state.sources.filter((s) => s.kind === "window") : [];
+  const screens = state.kind === "ready" ? state.sources.filter((s) => s.kind === "screen") : [];
+  return (
+    <DialogContent className="gap-5 sm:max-w-3xl" data-meeting-screen-picker="">
+      <DialogHeader>
+        <DialogTitle>{msg("meetings.screenPicker.title")}</DialogTitle>
+        <DialogDescription>{msg("meetings.screenPicker.description")}</DialogDescription>
+      </DialogHeader>
+      <div className="-mx-1 max-h-[min(60vh,36rem)] overflow-y-auto px-1">
+        {state.kind === "loading" ? (
+          <div
+            role="status"
+            aria-label={msg("meetings.screenPicker.loading")}
+            className="grid grid-cols-2 gap-3 sm:grid-cols-3"
+          >
+            {Array.from({ length: 6 }, (_, index) => (
+              <div key={index} className="grid gap-2">
+                <Skeleton className="aspect-[16/10] w-full rounded-[10px]" />
+                <Skeleton className="h-4 w-3/4" />
+              </div>
+            ))}
+          </div>
+        ) : state.kind === "permission" ? (
+          <div className="grid justify-items-start gap-3 rounded-[12px] border border-border bg-surface-2 p-4">
+            <p className="text-sm text-fg">{msg("meetings.screenPicker.allowScreenRecording")}</p>
+            {bridge.appShots ? (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() =>
+                  void bridge.appShots
+                    ?.requestPermission("screenRecording")
+                    .then(load, () => undefined)
+                }
+              >
+                {msg("meetings.screenshots.allow")}
+              </Button>
+            ) : null}
+          </div>
+        ) : state.kind === "error" ? (
+          <div className="grid justify-items-start gap-3 rounded-[12px] border border-border bg-surface-2 p-4">
+            <p className="text-sm text-fg">{msg("meetings.screenPicker.couldntList")}</p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setState({ kind: "loading" });
+                load();
+              }}
+            >
+              {msg("meetings.screenPicker.tryAgain")}
+            </Button>
+          </div>
+        ) : (
+          <div className="grid gap-5">
+            <SourceSection
+              heading={msg("meetings.screenPicker.windows")}
+              empty={msg("meetings.screenPicker.noWindows")}
+              sources={windows}
+              taking={taking}
+              onTake={(source) => void take(source)}
+            />
+            {screens.length > 0 ? (
+              <SourceSection
+                heading={msg("meetings.screenPicker.screens")}
+                empty={null}
+                sources={screens}
+                taking={taking}
+                onTake={(source) => void take(source)}
+              />
+            ) : null}
+          </div>
+        )}
+      </div>
+      <DialogFooter className="sm:justify-between">
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => {
+            onOpenChange(false);
+            chooseFile();
+          }}
+        >
+          {msg("meetings.screenPicker.chooseFile")}
+        </Button>
+        <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          {msg("meetings.screenPicker.cancel")}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  );
+}
+
+function SourceSection({
+  heading,
+  empty,
+  sources,
+  taking,
+  onTake,
+}: {
+  heading: string;
+  empty: string | null;
+  sources: DesktopScreenSource[];
+  taking: string | null;
+  onTake: (source: DesktopScreenSource) => void;
+}) {
+  const msg = useOpenGeniText();
+  return (
+    <section className="grid gap-2.5">
+      <h3 className="text-xs font-medium text-fg-muted">{heading}</h3>
+      {sources.length === 0 && empty ? (
+        <p className="text-sm text-fg-muted">{empty}</p>
+      ) : (
+        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {sources.map((source) => {
+            const label =
+              source.app && source.name
+                ? `${source.app}: ${source.name}`
+                : source.app || source.name;
+            const busy = taking === source.id;
+            return (
+              <li key={source.id} className="min-w-0">
+                <button
+                  type="button"
+                  disabled={taking !== null}
+                  aria-busy={busy || undefined}
+                  aria-label={msg("meetings.screenPicker.addScreenshotOf", { name: label })}
+                  onClick={() => onTake(source)}
+                  className={cn(
+                    "group/source grid w-full min-w-0 gap-1.5 rounded-[12px] p-1.5 text-left transition-colors duration-[120ms]",
+                    "hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden",
+                    "disabled:cursor-default",
+                    taking !== null && !busy && "opacity-50",
+                  )}
+                >
+                  <span className="relative grid aspect-[16/10] w-full place-items-center overflow-hidden rounded-[8px] border border-border bg-surface-2">
+                    <img
+                      src={source.thumbnail}
+                      alt=""
+                      draggable={false}
+                      className="max-h-full max-w-full object-contain"
+                    />
+                    {busy ? (
+                      <span className="absolute inset-0 grid place-items-center bg-background/60">
+                        <LoaderCircleIcon aria-hidden="true" className="size-5 animate-spin" />
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="flex min-w-0 items-center gap-1.5 px-0.5 text-xs leading-4">
+                    {source.appIcon ? (
+                      <img src={source.appIcon} alt="" className="size-4 shrink-0" />
+                    ) : source.kind === "screen" ? (
+                      <MonitorIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+                    ) : (
+                      <AppWindowIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+                    )}
+                    <span className="min-w-0 truncate">
+                      {source.app ? (
+                        <span className="font-medium text-fg">{source.app}</span>
+                      ) : null}
+                      {source.app && source.name ? (
+                        <span className="text-fg-muted"> · {source.name}</span>
+                      ) : (
+                        <span className={source.app ? "" : "font-medium text-fg"}>
+                          {source.app ? "" : source.name}
+                        </span>
+                      )}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}

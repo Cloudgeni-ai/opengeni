@@ -10,7 +10,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { DesktopAppShotModifier, DesktopAppShotPermissionId } from "../../contract";
-import { MAC_CAPTURE_SCRIPT, MAC_MODIFIER_PAIR_SCRIPT, MAC_PERMISSIONS_SCRIPT } from "./mac-script";
+import {
+  MAC_CAPTURE_SCRIPT,
+  MAC_MODIFIER_PAIR_SCRIPT,
+  MAC_PERMISSIONS_SCRIPT,
+  MAC_WINDOWS_SCRIPT,
+} from "./mac-script";
 import { AppShotError, type AppShotPlatform, type CapturedWindow } from "./platform";
 
 /** Most window text kept, as the server stores it. */
@@ -20,6 +25,7 @@ export const APP_SHOT_READ_BUDGET_MS = 3_000;
 /** A capture whose helper never reports back is abandoned after this long. */
 const CAPTURE_HELPER_TIMEOUT_MS = APP_SHOT_READ_BUDGET_MS + 7_000;
 const PERMISSION_HELPER_TIMEOUT_MS = 10_000;
+const WINDOWS_HELPER_TIMEOUT_MS = 5_000;
 
 const OSASCRIPT = "/usr/bin/osascript";
 const SCREENCAPTURE = "/usr/sbin/screencapture";
@@ -47,6 +53,36 @@ export interface MacWindowInfo {
   app: string;
   bundleId: string;
   title: string;
+}
+
+/** An ordinary app's window on screen, from the window list. */
+export interface MacListedWindow {
+  windowId: number;
+  app: string;
+  bundleId: string;
+}
+
+/** The window list script's output: in front first; anything malformed is left out. */
+export function parseWindowList(stdout: string): MacListedWindow[] {
+  let value: unknown;
+  try {
+    value = JSON.parse(stdout.trim());
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry: unknown) => {
+    if (!entry || typeof entry !== "object") return [];
+    const { windowId, app, bundleId } = entry as Record<string, unknown>;
+    if (typeof windowId !== "number" || !Number.isSafeInteger(windowId) || windowId <= 0) return [];
+    return [
+      {
+        windowId,
+        app: typeof app === "string" ? app : "",
+        bundleId: typeof bundleId === "string" ? bundleId : "",
+      },
+    ];
+  });
 }
 
 /** The capture script's first report, `window {...}`, or null for any other line. */
@@ -217,7 +253,17 @@ export class MacAppShots implements AppShotPlatform {
     this.watchForGrant(id);
   }
 
-  async capture(options: { onPicture?: () => void }): Promise<CapturedWindow> {
+  /** The ordinary apps' windows on screen, in front first, with their apps. */
+  async listWindows(): Promise<MacListedWindow[]> {
+    const result = await this.run(
+      OSASCRIPT,
+      ["-l", "JavaScript", "-e", MAC_WINDOWS_SCRIPT, String(this.deps.ownPid)],
+      { timeoutMs: WINDOWS_HELPER_TIMEOUT_MS },
+    );
+    return parseWindowList(result.stdout);
+  }
+
+  async capture(options: { onPicture?: () => void; windowId?: number }): Promise<CapturedWindow> {
     const permissions = await this.permissions();
     if (!permissions.find((permission) => permission.id === "screenRecording")?.granted) {
       throw new AppShotError(
@@ -241,6 +287,7 @@ export class MacAppShots implements AppShotPlatform {
           String(this.deps.ownPid),
           String(APP_SHOT_TEXT_MAX_CHARS),
           String(APP_SHOT_READ_BUDGET_MS),
+          ...(options.windowId ? [String(options.windowId)] : []),
         ],
         {
           timeoutMs: CAPTURE_HELPER_TIMEOUT_MS,
@@ -265,7 +312,10 @@ export class MacAppShots implements AppShotPlatform {
       const found = window as MacWindowInfo | null;
       if (!found || !picture) {
         if (text.kind === "error" && text.error === "no_window") {
-          throw new AppShotError("no_window", "No other app's window is on screen.");
+          throw new AppShotError(
+            "no_window",
+            options.windowId ? "That window has closed." : "No other app's window is on screen.",
+          );
         }
         throw new AppShotError("failed", "Couldn't find the window in front.");
       }
@@ -377,7 +427,8 @@ export class MacAppShots implements AppShotPlatform {
     this.grantWatch = { id, timer: setTimeout(() => void tick(), GRANT_WATCH_MS) };
   }
 
-  private playCaptureSound(): void {
+  /** The sound macOS makes for its own screenshots. */
+  playCaptureSound(): void {
     if (!existsSync(CAPTURE_SOUND)) return;
     const player = spawn(AFPLAY, [CAPTURE_SOUND], { stdio: "ignore" });
     player.once("error", () => undefined);
