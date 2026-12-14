@@ -121,7 +121,9 @@ export type GitHubWebhookReconcilerDeps = {
   db: Database;
   settings: Pick<Settings, "publicBaseUrl" | "webhookBaseUrl">;
   github: GitHubWebhookRedeliveryPort;
-  observability?: Pick<Observability, "info" | "warn" | "error"> | undefined;
+  observability?:
+    | (Pick<Observability, "warn" | "error"> & Partial<Pick<Observability, "info">>)
+    | undefined;
   now?: () => Date;
 };
 
