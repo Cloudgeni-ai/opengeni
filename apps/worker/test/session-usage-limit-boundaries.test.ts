@@ -194,7 +194,13 @@ test("a reached limit refuses the first request and the parallel title request b
         runSettings: settings,
         db: {} as db.Database,
         runtime,
-        observability: { metrics, observeHistogram() {}, incrementCounter() {}, info() {} },
+        observability: {
+          metrics,
+          observeHistogram() {},
+          incrementCounter() {},
+          info() {},
+          warn() {},
+        },
         attempt: { turnId: crypto.randomUUID(), executionGeneration: 1 },
         turn: {
           id: crypto.randomUUID(),
