@@ -60,6 +60,15 @@ describe("createWorkspaceChangeLog", () => {
     expect(replayed[1]!.inferenceControl.revision).toBe(3);
   });
 
+  test("a replayed update keeps a newer pause state from the list", () => {
+    const changes = createWorkspaceChangeLog();
+    const since = changes.mark();
+    changes.record(workspaceUpdated(ws("a", "Renamed", undefined, 5)));
+    const replayed = changes.replay([ws("a", "Old name", undefined, 6)], since);
+    expect(names(replayed)).toEqual(["Renamed"]);
+    expect(replayed[0]!.inferenceControl.revision).toBe(6);
+  });
+
   test("keeps only the newest changes", () => {
     const changes = createWorkspaceChangeLog(2);
     for (const name of ["1", "2", "3"]) {

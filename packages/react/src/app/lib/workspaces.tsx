@@ -120,15 +120,21 @@ export function workspaceCreated(workspace: Workspace): WorkspaceListChange {
  * older listed copy; never re-adds one the list no longer has.
  */
 export function workspaceUpdated(workspace: Workspace): WorkspaceListChange {
-  const replace = (all: Workspace[], whenListed: boolean) =>
-    all.map((candidate) =>
-      candidate.id === workspace.id && (!whenListed || newerOrSame(workspace, candidate))
-        ? workspace
-        : candidate,
-    );
   return {
     apply: (all) => upsertWorkspace(all, workspace),
-    replay: (listed) => replace(listed, true),
+    replay: (listed) =>
+      listed.map((candidate) =>
+        candidate.id === workspace.id && newerOrSame(workspace, candidate)
+          ? {
+              ...workspace,
+              // Pausing doesn't touch updatedAt; its own revision decides.
+              inferenceControl:
+                candidate.inferenceControl.revision > workspace.inferenceControl.revision
+                  ? candidate.inferenceControl
+                  : workspace.inferenceControl,
+            }
+          : candidate,
+      ),
   };
 }
 
