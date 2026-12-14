@@ -871,7 +871,9 @@ export async function meetingsSharedWith(
   );
   const sources = new Map<string, string[]>();
   for (const row of rows) {
-    sources.set(row.workspaceId, [...(sources.get(row.workspaceId) ?? []), row.sharedBy]);
+    const group = sources.get(row.workspaceId);
+    if (group) group.push(row.sharedBy);
+    else sources.set(row.workspaceId, [row.sharedBy]);
   }
   return [...sources].map(([workspaceId, sharedBy]) => ({ workspaceId, sharedBy }));
 }

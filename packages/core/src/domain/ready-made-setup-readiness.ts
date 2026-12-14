@@ -458,7 +458,9 @@ export async function agentsReadinessPurposes(
     const agentId = task.agentConfig.agentId;
     if (!agentId || !ids.includes(agentId)) continue;
     const into = task.status === "paused" ? paused : active;
-    into.set(agentId, [...(into.get(agentId) ?? []), task]);
+    const group = into.get(agentId);
+    if (group) group.push(task);
+    else into.set(agentId, [task]);
   }
   const triggersByAgent = new Map<string, ScheduledTask[]>(paused);
   for (const [agentId, own] of active) triggersByAgent.set(agentId, own);

@@ -100,7 +100,13 @@ import {
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { ToolResultStore } from "./tool-result-store";
 import { attendanceChangeNote } from "./unattended";
-import { createEagerOwnedSandboxSetup, hasEagerOwnedSandboxSetup } from "./owned-sandbox-setup";
+import {
+  createEagerOwnedSandboxSetup,
+  deliveredSandboxDirectories,
+  eagerSandboxIdentity,
+  hasEagerOwnedSandboxSetup,
+  type DeliveredSandboxDirectories,
+} from "./owned-sandbox-setup";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { createTurnHistorySink } from "./history-sink";
@@ -2330,6 +2336,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           try {
             let fileMaterializationFailures: SandboxFileDownloadFailure[] = [];
             let fileDownloadsMaterializedForRun = false;
+            let deliveredFileDirectories: DeliveredSandboxDirectories | undefined;
             if (
               sandboxState.resolvedSandbox &&
               sandboxState.setupBoxSession &&
@@ -2340,6 +2347,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               let fileMaterializationCache: "hit" | "miss" = "miss";
               try {
                 const boxInstanceId = sandboxState.resolvedSandbox.established.instanceId;
+                const deliveryBox = eagerSandboxIdentity(sandboxState);
                 // A successful transfer is durable for this exact filesystem instance.
                 // Do not turn later model startup into an integrity scan. If an owner or
                 // agent removes the file, it can be restored explicitly through the
@@ -2395,6 +2403,11 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                   const succeededFileIds = downloadsToMaterialize
                     .map((download) => download.fileId)
                     .filter((fileId) => !failedFileIds.has(fileId));
+                  deliveredFileDirectories = deliveredSandboxDirectories(
+                    deliveryBox,
+                    downloadsToMaterialize,
+                    failedFileIds,
+                  );
                   if (succeededFileIds.length > 0) {
                     await markSandboxFileResourcesMaterialized(db, {
                       accountId: input.accountId,
@@ -2497,6 +2510,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               modelUsageDispatchId,
               workerPreparationStartedAt,
               fileDownloadsMaterializedForRun,
+              ...(deliveredFileDirectories ? { deliveredFileDirectories } : {}),
               eagerOwnedSandboxSetup,
               unavailableSandboxFilesNote,
               runCredentialsNote,

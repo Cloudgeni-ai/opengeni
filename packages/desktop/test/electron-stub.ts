@@ -91,6 +91,7 @@ export const electronStub = {
   clipboard: {},
   ClipboardItem: FakeClipboardItem,
   contextBridge: { exposeInMainWorld: (_key: string, _api: unknown): void => {} },
+  desktopCapturer: { getSources: async (): Promise<unknown[]> => [] },
   globalShortcut: {},
   ipcMain: new EventEmitter(),
   ipcRenderer: new EventEmitter(),

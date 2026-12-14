@@ -800,6 +800,30 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   // linked-identity guard. No selection, credential or authority is cached.
   // Join every scope before proceeding or failing; executable preparation and
   // the ordered, fenced history writes still happen at their original boundary.
+  // The agent chain and the tool-router history fact read nothing the steps
+  // between here and their use write, so they start with the metadata instead
+  // of each waiting for the step before it. Each is used, and its failure
+  // raised, where it was read before: an earlier step's failure still wins.
+  // The initiating human is not started here. It is read under the turn's
+  // cancellation wait further down, and started early it could take the last
+  // free pool connection ahead of a read this join waits for, which would
+  // hold Stop behind a join that cannot be cancelled.
+  const canUseAgentsRead =
+    session.agentId ||
+    session.rootSessionId !== session.id ||
+    sessionSlackAgent(session.metadata) !== null
+      ? getSessionAgentChain(db, {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+        })
+      : Promise.resolve([]);
+  const toolRouterHistoryRead = session.agent
+    ? sessionHasToolRouterHistory(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+      })
+    : Promise.resolve(false);
   const [workspaceResult, skillConfigurationResult, sharedSkillsResult] = await Promise.allSettled([
     scheduledTurnMcpServerIds(turn) === null
       ? requireWorkspace(db, input.workspaceId)
@@ -818,6 +842,8 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
           },
           { personalSkillMarkdownMaxBytes: PERSONAL_SKILL_MARKDOWN_MAX_BYTES },
         ),
+    canUseAgentsRead,
+    toolRouterHistoryRead,
   ]);
   if (workspaceResult.status === "rejected") throw workspaceResult.reason;
   if (skillConfigurationResult.status === "rejected") throw skillConfigurationResult.reason;
@@ -892,15 +918,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   // one): the strictest of their Can use rules raises every connector call's
   // decision, whatever the connection type. Read once per attempt; a
   // top-level chat without an agent (its own, or a Slack agent's) has none.
-  const canUseAgents =
-    session.agentId ||
-    session.rootSessionId !== session.id ||
-    sessionSlackAgent(session.metadata) !== null
-      ? await getSessionAgentChain(db, {
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-        })
-      : [];
+  const canUseAgents = await canUseAgentsRead;
   const agentCanUse = agentCanUseFor({
     ruleSets: canUseAgents.flatMap((agent) =>
       agentToolPermissionSetsForEnforcement(agent).map((rules) => ({
@@ -1443,13 +1461,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   ].filter((tool) => attemptToolFamilies.allowsFunctionTool(tool.modelName));
   // Frozen per turn: router history, the prepared refs, the first-party
   // selection and the function tools. Decides whether anything is deferred.
-  const toolRouterInHistory = session.agent
-    ? await sessionHasToolRouterHistory(db, {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-      })
-    : false;
+  const toolRouterInHistory = await toolRouterHistoryRead;
   // Frozen per session, recorded before its first model request: whether
   // list_models and privacy_facts are searchable rather than in every request.
   const firstRequestToolsRevision = await settleSessionFirstRequestToolsRevision(db, {

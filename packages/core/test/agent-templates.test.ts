@@ -202,6 +202,40 @@ describe("ready-made agents", () => {
     );
   });
 
+  test("PR reviewer says when a review starts and how it ended, and never waits on an empty chat", () => {
+    const instructions = agentTemplateByKey("pr-reviewer")?.instructions ?? "";
+    const numbered = instructions.indexOf("\nFor each pull request:");
+    const started = instructions.indexOf("Show that you started.");
+    // The first thing it does, before the review steps.
+    expect(started).toBeGreaterThan(-1);
+    expect(started).toBeLessThan(numbered);
+    const status = instructions.slice(started, numbered);
+    expect(status).toContain("`🔍 Reviewing abc1234…`");
+    // A new comment per review, so it shows under the newest commits.
+    expect(status).toContain("Post a new one for every review");
+    expect(status).toContain("react to it with 👀");
+    // The same comment ends as the result, never as a stale "Reviewing".
+    expect(status).toContain(
+      "`✅ Reviewed abc1234 in 4 min · 🔴 Changes needed · 1 Bug → [review](link)`",
+    );
+    expect(status).toContain("If you cannot finish, say why in that comment.");
+    expect(status).toContain('Never leave it at "Reviewing…".');
+    // A partial review never reads as a clean one.
+    expect(instructions).toContain(
+      'If you could not fetch the head commit or read part of the change, the verdict is "⚪ Review incomplete" instead',
+    );
+    // What a maintainer decided stays decided, and a requested fix is made.
+    expect(instructions).toContain(
+      "do not raise again a finding they called known, accepted or a false positive unless later code changes the risk",
+    );
+    expect(instructions).toContain(
+      "When a maintainer asks you to fix something, make the change on the pull request's branch",
+    );
+    // Nobody answers a question in a triggered run's chat.
+    expect(instructions).toContain("never stop to ask a question or wait for an approval there");
+    expect(instructions).toContain("End your answer in this chat with the same summary");
+  });
+
   test("they stay general: no Opengeni-internal skills or names", () => {
     for (const template of agentTemplates()) {
       const text = JSON.stringify(template).toLowerCase();
@@ -226,9 +260,26 @@ describe("ready-made agents", () => {
       "pull_request.reopened",
       "pull_request.synchronize",
     ]);
-    // One run per pull request, after pushes settle; drafts still wait.
+    // One run per pull request, soon after a push; drafts still wait. Pushes
+    // during a review wait for it and become the next run.
     expect(opens?.runPerSubject).toBe(true);
-    expect(opens?.quietSeconds).toBe(120);
+    expect(opens?.quietSeconds).toBe(30);
+    // A run that starts late has nothing to review twice.
+    expect(opens?.instructions).toContain(
+      "If it is closed, merged or a draft by now, or you already posted a finished review of its current head, stop without posting",
+    );
+    // A review that could not read the change is retried, not counted as done.
+    expect(opens?.instructions).toContain(
+      'a "Review incomplete" one is not finished, so review that commit again.',
+    );
+    // Only a recent start comment means a review is under way: one left behind
+    // by a run that ended early must not keep the commit unreviewed.
+    expect(opens?.instructions).toContain(
+      'a "Reviewing" comment of yours for it that is less than 30 minutes old',
+    );
+    expect(opens?.instructions).toContain(
+      "An older one was left behind by a run that ended early, so review the commit",
+    );
     expect(opens?.triggers[0]?.conditions).toEqual([
       { field: "data.pull_request.draft", op: "equals", value: false },
     ]);

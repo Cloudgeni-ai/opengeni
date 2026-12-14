@@ -54,6 +54,7 @@ import {
 export { queueSandboxSetupNotice, takeSandboxSetupNotices } from "./sandbox-setup-notices";
 import { installToolResultFollowUp, type ToolResultFollowUp } from "./tool-result-follow-up";
 export type { ToolResultFollowUp, ToolResultFollowUpCall } from "./tool-result-follow-up";
+export { recordDeliveredDirectories } from "./lazy-manifest";
 export {
   installToolOutputSecretRedaction,
   isPlaintextSecretReadTool,

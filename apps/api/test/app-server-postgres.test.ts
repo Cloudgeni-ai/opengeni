@@ -437,6 +437,7 @@ test("a member without their own connection gets shared-account data from the ap
   // The member's identity reaches the code; the call ran on the shared account
   // with the publisher's authority, never the member's or a personal account.
   const run = f.runs.at(-1)!;
+  expect(run.context).not.toHaveProperty("syncRunId");
   expect(run.context.viewer).toMatchObject({ id: `user:${f.member.subjectId}`, kind: "member" });
   expect(f.toolCalls).toEqual([
     { serverId: "linear__team", toolName: "list_issues", subjectId: f.owner.subjectId, args: {} },
@@ -1174,6 +1175,7 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
   // owner, recorded as a `sync` run, and its answer is the stored record.
   const run = f.runs.at(-1)!;
   expect(run.context.trigger).toBe("sync");
+  expect(run.context.syncRunId).toBe(settled!.id);
   expect(run.context.viewer).toMatchObject({ id: `user:${syncOwner.subjectId}`, kind: "member" });
   expect(run.request).toMatchObject({ method: "POST", path: "/refresh" });
   expect(f.toolCalls.at(-1)).toMatchObject({
@@ -1212,6 +1214,30 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
   // Refused for the code's connector (Linear), so the run's own mark is what refuses it.
   expect(JSON.stringify(refused.json)).toContain("Linear");
   f.setInventory(reachable);
+
+  // The first executor already ran the code when a second executor reclaims
+  // its expired lease. Both executions belong to the same logical sync.
+  let expire = true;
+  const priorAttempts = f.runs.length;
+  f.setIsolate(async () => {
+    if (expire) {
+      expire = false;
+      await shared.admin`update app_sync_queue set lease_until = now() - interval '1 second'
+        where task_id = ${syncId}`;
+      await drainAppSyncRuns(f.deps, { limit: 50 });
+    }
+    return { bodyBase64: Buffer.from("{}").toString("base64") };
+  });
+  const reclaimed = await fire();
+  expect(reclaimed?.status).toBe("succeeded");
+  expect(reclaimed!.id).not.toBe(settled!.id);
+  const attempts = f.runs.slice(priorAttempts).map((attempt) => attempt.context);
+  expect(attempts.map((attempt) => attempt.syncRunId)).toEqual([reclaimed!.id, reclaimed!.id]);
+  const executionIds = attempts.map((attempt) => attempt.runId).sort();
+  expect(new Set(executionIds).size).toBe(2);
+  const stored = await shared.admin<{ id: string }[]>`select id from app_server_runs
+    where site_id = ${f.siteId} and sync_run_id = ${reclaimed!.id} order by id`;
+  expect(stored.map((row) => row.id)).toEqual(executionIds);
 
   // The code's own writes carry the sync run's chain depth, so a sync woken
   // by its own changes stops at the chain limit.

@@ -222,6 +222,7 @@ function appEnv(context, run) {
     app: Object.freeze({ id: context.appId, versionId: context.versionId }),
     trigger: context.trigger,
     runId: context.runId,
+    ...(context.trigger === "sync" && context.syncRunId ? { syncRunId: context.syncRunId } : {}),
     tools: Object.freeze({
       call: (tool, args = {}, options = {}) =>
         run.call("tools.call", { tool, arguments: args, ...(options && options.raw === true ? { raw: true } : {}) }),
