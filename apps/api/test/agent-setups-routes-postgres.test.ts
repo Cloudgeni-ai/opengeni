@@ -4,6 +4,7 @@ import { signDelegatedAccessToken } from "@opengeni/contracts";
 import {
   agentSetupAgentId,
   agentSetupCanUseRuleSets,
+  agentSetupInstructions,
   agentSetupPreviewRules,
   agentSetupTriggerTaskId,
   agentTemplateByKey,
@@ -599,11 +600,18 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     const alice = await bearer(workspace, "user:alice");
     const reviewer = agentTemplateByKey("pr-reviewer")!;
     const triage = agentTemplateByKey("triage")!;
-    // The PR reviewer offers the choice with "bugs" by default (its template sets this).
+    // The PR reviewer offers the choice with "bugs" by default. The template
+    // JSON comes with the UX change; until then the test sets it.
     const offered = reviewer.setup!.posts;
-    reviewer.setup!.posts = "bugs";
+    reviewer.setup!.posts = offered ?? "bugs";
+    expect(reviewer.setup!.posts).toBe("bugs");
     try {
-      const turnOn = async (templateKey: string, posts: string | null, changeTo?: string) => {
+      // `change` is a PUT before Turn on; a change without `posts` leaves it out.
+      const turnOn = async (
+        templateKey: string,
+        posts: string | null,
+        change?: { posts?: string | null; scope?: string },
+      ) => {
         const chat = await setupChat(workspace, alice, {
           v: 1,
           templateKey,
@@ -611,39 +619,41 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
         });
         const path = `/v1/workspaces/${workspace.workspaceId}/sessions/${chat}/agent-setup`;
         expect((await call(alice, "GET", path)).json.setup.choice.posts).toBe(posts);
+        const kept = change && "posts" in change ? change.posts : posts;
         let revision = 0;
-        if (changeTo) {
+        if (change) {
           const put = await call(alice, "PUT", path, {
             expectedRevision: 0,
-            choice: { when: { kind: "manual" }, tools: ["github.com"], posts: changeTo },
+            choice: { when: { kind: "manual" }, tools: ["github.com"], ...change },
           });
           expect(put.status, JSON.stringify(put.json)).toBe(200);
-          expect(put.json.setup.choice.posts).toBe(changeTo);
-          expect((await call(alice, "GET", path)).json.setup.choice.posts).toBe(changeTo);
+          expect(put.json.setup.choice.posts).toBe(kept);
+          expect((await call(alice, "GET", path)).json.setup.choice.posts).toBe(kept);
           revision = 1;
         }
         const on = await call(alice, "POST", `${path}/activate`, {
           expectedRevision: revision,
-          name: `${templateKey} ${posts ?? "default"} ${changeTo ?? ""}`.trim(),
+          name: `${templateKey} ${posts ?? "default"} ${JSON.stringify(change ?? null)}`,
         });
         expect(on.status, JSON.stringify(on.json)).toBe(200);
-        expect(on.json.setup.choice.posts).toBe(changeTo ?? posts);
+        expect(on.json.setup.choice.posts).toBe(kept);
         return on.json.agent.instructions as string;
       };
-      const posted = (words: string) =>
-        `\n\nWhat to post: review as thoroughly as always, then post ${words}. This applies to inline comments and the summary alike: the verdict and counts cover only what you post, and don't mention findings you left out. Findings you leave out still count when you decide whether to approve.`;
-      const base = reviewer.instructions.trim();
-      expect(await turnOn("pr-reviewer", "critical")).toBe(base + posted("only Critical findings"));
-      expect(await turnOn("pr-reviewer", "critical", "all")).toBe(
-        base + posted("every finding, with nits in the Nits block"),
+      // The exact words are checked in core; here, which level reaches the agent.
+      const posted = (posts: "critical" | "all", scope: string | null = null) =>
+        agentSetupInstructions(reviewer.instructions, scope, posts);
+      expect(await turnOn("pr-reviewer", "critical")).toBe(posted("critical"));
+      expect(await turnOn("pr-reviewer", "critical", { posts: "all" })).toBe(posted("all"));
+      expect(await turnOn("pr-reviewer", "all", { posts: "critical" })).toBe(posted("critical"));
+      // A client that predates `posts` keeps it; null goes back to the default.
+      expect(await turnOn("pr-reviewer", "all", { scope: "the API" })).toBe(
+        posted("all", "the API"),
       );
-      expect(await turnOn("pr-reviewer", "bugs")).toBe(
-        base + posted("only Critical and Bug findings, no nits"),
-      );
-      // No choice: the template's default.
-      expect(await turnOn("pr-reviewer", null)).toBe(
-        base + posted("only Critical and Bug findings, no nits"),
-      );
+      expect(await turnOn("pr-reviewer", "critical", { posts: null })).toBe(reviewer.instructions);
+      // The template's default, chosen or not, is what its Instructions already
+      // say, so the agent matches one added straight from the template.
+      expect(await turnOn("pr-reviewer", "bugs")).toBe(reviewer.instructions);
+      expect(await turnOn("pr-reviewer", null)).toBe(reviewer.instructions);
       // A template that offers no choice ignores one.
       expect(await turnOn("triage", "all")).toBe(triage.instructions);
     } finally {

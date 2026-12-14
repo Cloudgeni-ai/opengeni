@@ -137,6 +137,14 @@ describe("agent setup records", () => {
     expect(
       UpdateAgentSetupRequest.parse({ expectedRevision: 0, choice }).choice.updates,
     ).toBeNull();
+    expect(
+      UpdateAgentSetupRequest.parse({ expectedRevision: 0, choice: { ...choice, posts: null } })
+        .choice.posts,
+    ).toBeNull();
+    expect(
+      UpdateAgentSetupRequest.safeParse({ expectedRevision: 0, choice: { ...choice, posts: "x" } })
+        .success,
+    ).toBe(false);
     expect(UpdateAgentSetupRequest.safeParse({ choice }).success).toBe(false);
     expect(ActivateAgentSetupRequest.safeParse({ expectedRevision: 1, extra: 1 }).success).toBe(
       false,

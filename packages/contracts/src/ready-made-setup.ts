@@ -145,8 +145,10 @@ export const ReadyMadeSetup = /* @__PURE__ */ defineSchema(() =>
       /** One small first job to suggest at the end of Enable. */
       firstJob: z.string().trim().min(1).max(200).nullable().default(null),
       /**
-       * What it posts by default, when guided setup lets the person choose
-       * (a reviewer's findings). Null: no preference, and no choice offered.
+       * What it posts by default, when guided setup lets the person choose.
+       * Only for agents whose Instructions rate findings Critical, Bug and
+       * Nit, describe a Nits block, and post exactly this level unprompted
+       * (for `bugs`, "Leave nits out."). Null: no choice offered.
        */
       posts: AgentSetupPosts.nullable().default(null),
     })

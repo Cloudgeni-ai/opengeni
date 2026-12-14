@@ -236,10 +236,13 @@ describe("guided agent setup", () => {
     expect(agentSetupRunPrompt("Check the queue.", null)).toBe("Check the queue.");
   });
 
-  test("what it posts: the choice, else the template's default, only when the template offers it", () => {
-    expect(agentSetupPosts("bugs", null)).toBe("bugs");
+  test("what it posts: a choice other than the template's default, only when the template offers one", () => {
+    expect(agentSetupPosts("bugs", null)).toBeNull();
+    expect(agentSetupPosts("bugs", "bugs")).toBeNull();
+    expect(agentSetupPosts("bugs", "critical")).toBe("critical");
+    expect(agentSetupPosts("bugs", "all")).toBe("all");
+    expect(agentSetupPosts("all", "bugs")).toBe("bugs");
     for (const posts of ["critical", "bugs", "all"] as const) {
-      expect(agentSetupPosts("bugs", posts)).toBe(posts);
       expect(agentSetupPosts(null, posts)).toBeNull();
       expect(agentSetupPosts(undefined, posts)).toBeNull();
     }
@@ -247,14 +250,14 @@ describe("guided agent setup", () => {
 
   test("each posting level adds one paragraph before the scope; none adds nothing", () => {
     const shared =
-      "This applies to inline comments and the summary alike: the verdict and counts cover only what you post, and don't mention findings you left out. Findings you leave out still count when you decide whether to approve.";
+      "in inline comments and the summary alike. The verdict and counts cover only those findings, on re-reviews too. Don't mention the ones you left out, and don't approve while one is still open.";
     const levels = {
       critical: "only Critical findings",
       bugs: "only Critical and Bug findings, no nits",
       all: "every finding, with nits in the Nits block",
     } as const;
     for (const [posts, words] of Object.entries(levels) as [keyof typeof levels, string][]) {
-      const paragraph = `What to post: review as thoroughly as always, then post ${words}. ${shared}`;
+      const paragraph = `What to post: review as thoroughly as always, then post ${words}, ${shared}`;
       expect(agentSetupInstructions("Review.", null, posts)).toBe(`Review.\n\n${paragraph}`);
       expect(agentSetupInstructions(" Review. ", "the API", posts)).toBe(
         `Review.\n\n${paragraph}\n\nWhat to look at: the API`,
@@ -264,16 +267,21 @@ describe("guided agent setup", () => {
     expect(agentSetupInstructions("Review.", null)).toBe("Review.");
   });
 
-  test("a template that offers no posting choice gets the same Instructions whatever is chosen", () => {
+  test("a template's default posting level adds nothing, and one without a choice ignores it", () => {
     for (const template of agentTemplates()) {
-      if (template.setup?.posts) continue;
-      for (const posts of [null, "critical", "bugs", "all"] as const) {
+      const offered = template.setup?.posts ?? null;
+      if (offered) {
+        // The paragraph's words assume the template's own ratings and Nits block,
+        // and with no paragraph the template's Instructions are the default level.
+        for (const words of ["Critical:", "Bug:", "Nit:", "<summary>Nits</summary>"]) {
+          expect(template.instructions).toContain(words);
+        }
+        if (offered !== "all") expect(template.instructions).toContain("Leave nits out.");
+      }
+      const unchanged = offered ? [null, offered] : ([null, "critical", "bugs", "all"] as const);
+      for (const posts of unchanged) {
         expect(
-          agentSetupInstructions(
-            template.instructions,
-            "the API",
-            agentSetupPosts(template.setup?.posts, posts),
-          ),
+          agentSetupInstructions(template.instructions, "the API", agentSetupPosts(offered, posts)),
         ).toBe(agentSetupInstructions(template.instructions, "the API"));
       }
     }

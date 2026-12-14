@@ -1042,8 +1042,8 @@ should do" box, then the Ready-made cards). Code:
   way; the choice is kept as `posts` and written into its Instructions at
   Turn on. Its verdict, findings table and counts, on a first review and a
   re-review, cover only what it posts; with a limit and nothing open at that
-  level the verdict is "No findings at this level", and findings it leaves
-  out still count when it decides whether to approve.
+  level the verdict is "No findings at this level", and it doesn't approve
+  while a finding it left out is still open.
 - **Where should it report?** When it runs on its own: **In Opengeni** by
   default, or also to a Slack channel (**Also post to Slack**).
 - **Continue** starts an ordinary chat (`context.startSession`, the
@@ -1163,7 +1163,8 @@ routes in `apps/api/src/routes/agents.ts`.
   exists); 404 `agent_setup_not_found` for any other chat. A stored choice
   is read leniently: what can't be read is left out.
 - `PUT` (SDK `updateAgentSetup`) with `{expectedRevision, choice}` saves a
-  change for every view; a stale revision is 409
+  change for every view (a choice without `posts` keeps the stored one, so
+  older clients don't clear it; null resets it); a stale revision is 409
   `agent_setup_revision_conflict`, a setup already on 409
   `agent_setup_already_on`, and choices making more Can use rules than an
   agent keeps 422 `agent_setup_too_many_rules`. Only the person who started
@@ -1179,7 +1180,8 @@ routes in `apps/api/src/routes/agents.ts`.
   gives another: `editAccess: everyone`, the chosen
   repositories, the scope as "What to look at: …" in its Instructions, what
   it posts as "What to post: …" when the template's `setup.posts` offers a
-  choice (`critical`, `bugs` or `all`; the choice, else that default), and
+  choice (`critical`, `bugs` or `all`) and the person chose other than that
+  default (the template's Instructions already describe the default), and
   Can use made of the template's rules with the person's approvals, every
   unchosen connection blocked and the chosen ones allowed (Slack too when
   updates post through the person's Slack); a rule for any connection

@@ -212,14 +212,17 @@ export function agentSetupPreviewRules(
 }
 
 /**
- * What a ready-made agent posts: the person's choice, else the template's
- * default. Null when the template offers no choice, whatever was chosen.
+ * What a ready-made agent is told to post, beyond its template's own
+ * Instructions: the person's choice when the template offers one
+ * (`setup.posts`) and it differs from that default, which the template's
+ * Instructions already describe. Null otherwise, so the default is the same
+ * however the agent is added.
  */
 export function agentSetupPosts(
   templateDefault: AgentSetupPosts | null | undefined,
   chosen: AgentSetupPosts | null,
 ): AgentSetupPosts | null {
-  return templateDefault ? (chosen ?? templateDefault) : null;
+  return templateDefault && chosen && chosen !== templateDefault ? chosen : null;
 }
 
 const POSTS_WORDS: Record<AgentSetupPosts, string> = {
@@ -240,7 +243,7 @@ export function agentSetupInstructions(
   const paragraphs = [instructions.trim()];
   if (posts) {
     paragraphs.push(
-      `What to post: review as thoroughly as always, then post ${POSTS_WORDS[posts]}. This applies to inline comments and the summary alike: the verdict and counts cover only what you post, and don't mention findings you left out. Findings you leave out still count when you decide whether to approve.`,
+      `What to post: review as thoroughly as always, then post ${POSTS_WORDS[posts]}, in inline comments and the summary alike. The verdict and counts cover only those findings, on re-reviews too. Don't mention the ones you left out, and don't approve while one is still open.`,
     );
   }
   const words = scope?.trim();

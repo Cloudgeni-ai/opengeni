@@ -283,6 +283,10 @@ export const UpdateAgentSetupRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       expectedRevision: z.number().int().nonnegative(),
+      /**
+       * The whole choice. One without `posts` keeps the stored value, so a
+       * client that predates it doesn't clear it; null resets it.
+       */
       choice: AgentSetupChoice,
     })
     .strict(),
