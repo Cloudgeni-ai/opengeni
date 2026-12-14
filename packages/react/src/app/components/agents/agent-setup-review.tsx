@@ -943,11 +943,9 @@ function AgentSetupReviewBody({
                 >
                   <LogoTile size="sm" icon={<CloudMark cloud={cloud} />} />
                   <p className="m-0 min-w-0 flex-1 truncate text-sm text-fg">
-                    {`${AGENT_SETUP_CLOUD_NAMES[cloud]}, as ${identity.name}`}
+                    {AGENT_SETUP_CLOUD_NAMES[cloud]}
+                    <span className="text-fg-muted">{` through the workspace's default identity, ${identity.name}`}</span>
                   </p>
-                  <StatusBadge variant="dot" tone="success">
-                    Connected
-                  </StatusBadge>
                 </li>
               ))}
               {choice.updates ? (

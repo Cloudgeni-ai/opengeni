@@ -50,6 +50,7 @@
         "label": "Cloud costs",
         "why": "Finds spend to cut and what drives it.",
         "providers": ["vantage.sh"],
+        "matches": ["cloudzero", "kubecost", "finout", "cloudability"],
         "clouds": ["aws", "gcp", "azure"]
       },
       {
@@ -64,12 +65,24 @@
           "signoz.io",
           "groundcover.com"
         ],
+        "matches": [
+          "grafana",
+          "datadog",
+          "elastic",
+          "splunk",
+          "dynatrace",
+          "coralogix",
+          "prometheus",
+          "chronosphere",
+          "lightstep"
+        ],
         "clouds": ["aws", "gcp", "azure"]
       },
       {
         "label": "Query analytics",
         "why": "Finds slow and costly database queries.",
         "providers": ["supabase.com", "neon.com", "pscale.dev"],
+        "matches": ["pganalyze", "postgres", "mysql", "clickhouse", "snowflake", "bigquery"],
         "clouds": ["aws", "gcp", "azure"]
       }
     ],

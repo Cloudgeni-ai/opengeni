@@ -92,6 +92,12 @@ export const SetupSource = /* @__PURE__ */ defineSchema(() =>
         )
         .max(12)
         .default([]),
+      /**
+       * Words for other tools that fit (`grafana`, `datadog`): a connection
+       * already connected here whose name or domain has one shows with this
+       * source. Never offered when it isn't connected; no catalog entry needed.
+       */
+      matches: z.array(z.string().trim().toLowerCase().min(2).max(40)).max(16).default([]),
       clouds: z.array(SetupSourceCloud).max(3).default([]),
     })
     .strict(),

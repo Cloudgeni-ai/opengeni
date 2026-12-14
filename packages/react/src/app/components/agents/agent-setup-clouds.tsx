@@ -10,11 +10,7 @@
 import { useEffect, useState } from "react";
 import type { AgentCloudIdentityChoice, AgentTemplate } from "@opengeni/contracts";
 
-import { Button } from "../../../ui/button";
 import { CloudMark } from "../../../ui/cloud-marks";
-import { ListRow } from "../../../ui/list-row";
-import { LogoTile } from "../../../ui/logo-tile";
-import { StatusBadge } from "../../../ui/status-badge";
 import { useAppContext } from "../../app-context";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
 import { Link } from "../../lib/navigation";
@@ -94,25 +90,25 @@ export function useAgentSetupClouds(workspaceId: string, wanted: boolean): Agent
 
 function SettingsLink({ workspaceId }: { workspaceId: string }) {
   return (
-    <Button asChild type="button" variant="ghost" size="sm" className="pointer-coarse:h-11">
-      <Link
-        to="/workspaces/$workspaceId/settings"
-        params={{ workspaceId }}
-        search={{ section: "cloud" }}
-        data-setup-cloud-settings=""
-      >
-        Settings
-      </Link>
-    </Button>
+    <Link
+      to="/workspaces/$workspaceId/settings"
+      params={{ workspaceId }}
+      search={{ section: "cloud" }}
+      className="font-medium text-fg underline-offset-2 hover:underline"
+      data-setup-cloud-settings=""
+    >
+      Settings
+    </Link>
   );
 }
 
 /**
- * The rows for the clouds it reads from, inside a `RowList`: one per cloud
- * whose default identity is on, and, when one it reads from has none, one
- * row saying where to add it. Nothing until the identities are read.
+ * The clouds it reads from, as quiet lines (not choices): each cloud whose
+ * default identity is on says it uses that identity, inherited from the
+ * workspace; when one it reads from has none, one line says where to add it.
+ * Nothing until the identities are read.
  */
-export function AgentSetupCloudRows({
+export function AgentSetupCloudNotes({
   clouds,
   state,
 }: {
@@ -125,34 +121,37 @@ export function AgentSetupCloudRows({
     entry.identity ? [{ cloud: entry.cloud, identity: entry.identity }] : [],
   );
   const missing = defaults.filter((entry) => !entry.identity).map((entry) => entry.cloud);
+  const line = "m-0 flex min-w-0 items-center gap-2 py-1 text-xs leading-[18px] text-fg-muted";
   return (
-    <>
+    <div className="flex flex-col pt-1" data-setup-clouds="">
       {available.map(({ cloud, identity }) => (
-        <ListRow
-          key={cloud}
-          leading={<LogoTile size="sm" icon={<CloudMark cloud={cloud} />} />}
-          title={<span data-setup-cloud={cloud}>{AGENT_SETUP_CLOUD_NAMES[cloud]}</span>}
-          description={`Through the workspace identity ${identity.name}`}
-          status={
-            <StatusBadge variant="dot" tone="success">
-              Connected
-            </StatusBadge>
-          }
-        />
+        <p key={cloud} className={line} data-setup-cloud={cloud}>
+          <span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-4">
+            <CloudMark cloud={cloud} />
+          </span>
+          <span className="min-w-0 truncate">
+            {`${AGENT_SETUP_CLOUD_NAMES[cloud]} through the workspace's default identity, ${identity.name}`}
+          </span>
+        </p>
       ))}
       {missing.length > 0 && (available.length === 0 || state.canManage) ? (
-        <ListRow
-          leading={<LogoTile size="sm" icon={<CloudMark cloud={missing[0]!} />} />}
-          title={<span data-setup-cloud-missing="">{missingNames(missing)}</span>}
-          description={
-            state.canManage
-              ? "No cloud identity yet. Add one in Settings."
-              : "No cloud identity yet. An admin adds one in Settings."
-          }
-          control={state.canManage ? <SettingsLink workspaceId={state.workspaceId} /> : undefined}
-        />
+        <p className={line} data-setup-cloud-missing="">
+          <span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-4">
+            <CloudMark cloud={missing[0]!} />
+          </span>
+          <span className="min-w-0">
+            {`No ${missingNames(missing)} identity yet. `}
+            {state.canManage ? (
+              <>
+                Add one in <SettingsLink workspaceId={state.workspaceId} />.
+              </>
+            ) : (
+              "An admin adds one in Settings."
+            )}
+          </span>
+        </p>
       ) : null}
-    </>
+    </div>
   );
 }
 

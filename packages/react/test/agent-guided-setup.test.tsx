@@ -351,7 +351,7 @@ test("New agent features PR reviewer, Optimizer and Incident responder; another 
   expect(linked.querySelector("h1")?.textContent).toContain("Triage");
 });
 
-test("setup shows when it runs up front, its job's sources in their own groups, and other tools apart", async () => {
+test("setup asks when it runs in one sentence and what it has access to, with more one + away", async () => {
   const client = fakeAgentsClient([], { templates: [optimizer] });
   const starts: unknown[] = [];
   const container = await render(
@@ -365,6 +365,8 @@ test("setup shows when it runs up front, its job's sources in their own groups, 
           catalogItem("neon.com", "Neon Postgres", false),
           catalogItem("pscale.dev", "PlanetScale", false),
           catalogItem("linear.app", "Linear", true),
+          // Not in the template, but connected here and named like a source.
+          catalogItem("grafana.example.com", "Grafana Production", true),
         ],
       })}
     >
@@ -385,52 +387,65 @@ test("setup shows when it runs up front, its job's sources in their own groups, 
   expect(
     (container.textContent ?? "").split("Finds cost, performance and CI improvements").length - 1,
   ).toBe(1);
-  // When it runs is open, not behind Change: its schedule is picked, and
-  // Event says why it can't be picked where events don't run.
-  expect(card.querySelector("[data-setup-when-summary]")).toBeNull();
-  expect([...card.querySelectorAll("button")].some((entry) => entry.textContent === "Change")).toBe(
-    false,
+  // When should it run? One sentence, with its time zone; the editor opens on Change.
+  expect(card.textContent).toContain("When should it run?");
+  expect(card.querySelector("[data-setup-when-summary]")?.textContent).toMatch(
+    /^Every Monday at 09:00, /u,
+  );
+  expect(card.querySelector("[data-setup-when]")).toBeNull();
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Change when it runs']")!.click(),
   );
   const segments = [...card.querySelectorAll<HTMLElement>("[data-setup-when] [role='radio']")];
   expect(segments.map((entry) => entry.textContent)).toEqual(["Event", "Schedule", "When asked"]);
   expect(segments[1]!.getAttribute("aria-checked")).toBe("true");
   expect(segments[0]!.getAttribute("aria-disabled")).toBe("true");
+  expect(card.querySelector("[data-setup-when-summary]")).toBeNull();
   // Its job has no event of its own, so there is nothing more to say about events.
   expect(card.querySelector("[data-setup-events-off]")).toBeNull();
-  // Its sources, each with only the providers this workspace offers; connected ones first and on.
-  const groups = [...card.querySelectorAll<HTMLElement>("[data-setup-source]")];
-  expect(groups.map((group) => group.dataset.setupSource)).toEqual([
-    "Logs and traces",
-    "Query analytics",
+  // What should it have access to? Its own connection, then what's connected here
+  // that fits its sources (Grafana by name, with no catalog entry for it), on.
+  expect(card.textContent).toContain("What should it have access to?");
+  const rows = () =>
+    [...card.querySelectorAll<HTMLElement>("[data-setup-access] [data-setup-tool]")].map(
+      (entry) => [entry.dataset.setupTool, entry.getAttribute("aria-checked")],
+    );
+  expect(rows()).toEqual([
+    ["github.com", "false"],
+    ["sentry.io", "true"],
+    ["grafana.example.com", "true"],
   ]);
-  const logs = groups[0]!;
-  expect(
-    [...logs.querySelectorAll<HTMLElement>("[data-setup-tool]")].map(
-      (entry) => entry.dataset.setupTool,
-    ),
-  ).toEqual(["sentry.io"]);
-  expect(logs.querySelector("[data-setup-tool='sentry.io']")?.getAttribute("aria-checked")).toBe(
-    "true",
+  expect(card.textContent).toContain("Logs and traces");
+  // Vendors it could use aren't listed up front.
+  expect(card.querySelector("[data-setup-tool='supabase.com']")).toBeNull();
+  expect(card.querySelector("[data-setup-source]")).toBeNull();
+  // One + adds the rest: each source's tools under its name, then other tools.
+  const trigger = card.querySelector<HTMLElement>("[aria-label='Add a tool']")!;
+  expect(card.querySelectorAll("[aria-label='Add a tool']")).toHaveLength(1);
+  await act(async () => trigger.click());
+  await flush();
+  const menu = document.body.textContent ?? "";
+  for (const heading of ["Query analytics", "Other tools"]) expect(menu).toContain(heading);
+  const offered = [...document.querySelectorAll<HTMLElement>("[role='option']")].map(
+    (entry) => entry.textContent ?? "",
   );
-  expect(logs.querySelector("[aria-label='Add to Logs and traces']")).not.toBeNull();
-  // None connected: the first two are offered, off.
-  const queries = groups[1]!;
-  expect(
-    [...queries.querySelectorAll<HTMLElement>("[data-setup-tool]")].map((entry) => [
-      entry.dataset.setupTool,
-      entry.getAttribute("aria-checked"),
-    ]),
-  ).toEqual([
-    ["supabase.com", "false"],
-    ["neon.com", "false"],
-  ]);
-  // Other tools are their own section, apart from GitHub and the sources.
-  const other = card.querySelector<HTMLElement>("[data-setup-other-tools]")!;
-  expect(other.querySelector("[aria-label='Add a tool']")).not.toBeNull();
-  expect(other.querySelector("[data-setup-tool]")).toBeNull();
-  // GitHub is suggested, off until switched on; with no tools it's an ordinary chat.
-  expect(card.querySelector("[data-setup-tool='github.com']")).not.toBeNull();
-  await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='sentry.io']")!.click());
+  const at = (name: string) => offered.findIndex((entry) => entry.includes(name));
+  expect(at("Honeycomb")).toBeGreaterThanOrEqual(0);
+  expect(at("Honeycomb")).toBeLessThan(at("Supabase"));
+  expect(at("Supabase")).toBeLessThan(at("Linear"));
+  const neon = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((entry) =>
+    entry.textContent?.includes("Neon Postgres"),
+  )!;
+  await act(async () => neon.click());
+  await flush();
+  // Added and on, said as not connected yet: the chat connects it.
+  const neonRow = card.querySelector<HTMLElement>("[data-setup-tool='neon.com']")!;
+  expect(neonRow.getAttribute("aria-checked")).toBe("true");
+  expect(neonRow.closest("li")?.textContent).toContain("Not connected");
+  // No tools: an ordinary chat.
+  for (const key of ["grafana.example.com", "sentry.io", "neon.com"]) {
+    await act(async () => card.querySelector<HTMLElement>(`[data-setup-tool='${key}']`)!.click());
+  }
   expect(card.querySelector("[data-setup-no-tools]")).not.toBeNull();
   expect(card.textContent).not.toMatch(/paste/iu);
   // Slack updates are off by default.
@@ -438,12 +453,11 @@ test("setup shows when it runs up front, its job's sources in their own groups, 
   expect(updates.getAttribute("aria-checked")).toBe("false");
   expect(card.querySelector("[data-setup-updates-channel]")).toBeNull();
   await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='github.com']")!.click());
-  // Its repositories sit right under GitHub's row, not under other tools.
+  // Its repositories sit right under GitHub's row.
   const repositories = card.querySelector<HTMLElement>("[data-setup-repositories]")!;
   expect(
     repositories.previousElementSibling?.querySelector("[data-setup-tool='github.com']"),
   ).not.toBeNull();
-  expect(other.contains(repositories)).toBe(false);
   await act(async () => card.querySelector<HTMLElement>("[data-setup-tool='neon.com']")!.click());
   await act(async () => button(card, "Continue").click());
   await flush();
@@ -464,6 +478,41 @@ test("setup shows when it runs up front, its job's sources in their own groups, 
   // Only what isn't connected is asked for; nothing is turned on in the chat.
   expect(start.instructions).toContain("Not connected yet: GitHub and Neon Postgres.");
   expect(start.instructions).toContain("don't turn anything on");
+});
+
+test("at most 20 tools: the rest can't be switched on, and the card says why", async () => {
+  const many = Array.from({ length: 22 }, (_, index) =>
+    catalogItem(`tool${index}.example.com`, `Tool ${index}`, true),
+  );
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, { workspaceCapabilityCatalog: many })}>
+      <AgentSetupPage
+        workspaceId={WORKSPACE_ID}
+        templateKey="optimizer"
+        startChat={async () => true}
+      />
+    </AgentsTestHost>,
+  );
+  const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  for (let index = 0; index < 20; index += 1) {
+    const trigger = card.querySelector<HTMLElement>("[aria-label='Add a tool']")!;
+    await act(async () => trigger.click());
+    await flush();
+    const all = [...document.querySelectorAll<HTMLElement>("[role='option']")];
+    const option = all.find((entry) => entry.textContent?.endsWith(`Tool ${index}Connected`));
+    if (!option) throw new Error(`${index}: ${all.map((entry) => entry.textContent).join("|")}`);
+    await act(async () => option.click());
+    await flush();
+  }
+  expect(card.querySelectorAll("[data-setup-access] [aria-checked='true']")).toHaveLength(20);
+  expect(card.querySelector("[aria-label='Add a tool']")).toBeNull();
+  expect(card.querySelector("[data-setup-tools-full]")?.textContent).toBe(
+    "Up to 20 tools. Turn one off to add another.",
+  );
+  const github = card.querySelector<HTMLElement>("[data-setup-tool='github.com']")!;
+  expect(github.getAttribute("aria-checked")).toBe("false");
+  expect(github.hasAttribute("disabled")).toBe(true);
 });
 
 test("PR reviewer's own events are picked up front; where events don't run, Event says why", async () => {
@@ -488,7 +537,17 @@ test("PR reviewer's own events are picked up front; where events don't run, Even
   );
   let container = await render(page(true));
   let card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
-  // It starts on a pull request opening, and its events show without Change.
+  // It starts on a pull request opening, said in one sentence, with GitHub on.
+  expect(card.querySelector("[data-setup-when-summary]")?.textContent).toBe(
+    "When a pull request opens",
+  );
+  expect(card.querySelector("[data-setup-tool='github.com']")?.getAttribute("aria-checked")).toBe(
+    "true",
+  );
+  // Change lists its own events, then any other.
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Change when it runs']")!.click(),
+  );
   const options = [...card.querySelectorAll<HTMLElement>("[data-setup-events] [role='radio']")];
   expect(options).toHaveLength(3);
   expect(options[0]!.textContent).toBe("When a pull request opens");
@@ -508,6 +567,12 @@ test("PR reviewer's own events are picked up front; where events don't run, Even
   // can't be picked and the card says why.
   container = await render(page(false));
   card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  expect(card.querySelector("[data-setup-when-summary]")?.textContent).not.toMatch(
+    /pull request/iu,
+  );
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Change when it runs']")!.click(),
+  );
   const event = [...card.querySelectorAll<HTMLElement>("[data-setup-when] [role='radio']")][0]!;
   expect(event.getAttribute("aria-disabled")).toBe("true");
   expect(card.querySelector("[data-setup-events]")).toBeNull();
@@ -555,20 +620,22 @@ test("a job's clouds show the workspace's default identity once, or where to add
     </AgentsTestHost>
   );
   let container = await render(page(false));
-  // Only the cloud whose default identity is on, once, in the first group naming it.
+  // Only the cloud whose default identity is on, once, said as inherited:
+  // a quiet line, not a choice, with no switch and no "Connected".
   const clouds = [...container.querySelectorAll<HTMLElement>("[data-setup-cloud]")];
   expect(clouds.map((entry) => entry.dataset.setupCloud)).toEqual(["aws"]);
-  expect(clouds[0]!.closest("[data-setup-source]")?.getAttribute("data-setup-source")).toBe(
-    "Cloud costs",
+  expect(clouds[0]!.textContent).toContain(
+    "AWS through the workspace's default identity, prod-readonly",
   );
-  expect(container.textContent).toContain("Through the workspace identity prod-readonly");
+  expect(clouds[0]!.querySelector("[role='switch']")).toBeNull();
+  expect(container.querySelector("[data-setup-clouds]")?.textContent).not.toContain("Connected");
   // Someone who can't add one isn't sent to Settings for the others.
   expect(container.querySelector("[data-setup-cloud-missing]")).toBeNull();
   await unmount();
   // An admin is shown where to add the others.
   container = await render(page(true));
-  expect(container.querySelector("[data-setup-cloud-missing]")?.textContent).toBe(
-    "Google Cloud or Azure",
+  expect(container.querySelector("[data-setup-cloud-missing]")?.textContent).toContain(
+    "No Google Cloud or Azure identity yet. Add one in Settings.",
   );
   expect(container.querySelector("[data-setup-cloud-settings]")).not.toBeNull();
   await unmount();
@@ -576,7 +643,9 @@ test("a job's clouds show the workspace's default identity once, or where to add
   identities = [];
   container = await render(page(false));
   expect(container.querySelector("[data-setup-cloud]")).toBeNull();
-  expect(container.textContent).toContain("No cloud identity yet. An admin adds one in Settings.");
+  expect(container.querySelector("[data-setup-cloud-missing]")?.textContent).toContain(
+    "No AWS, Google Cloud or Azure identity yet. An admin adds one in Settings.",
+  );
 });
 
 test("tool search puts names that start with the search first", () => {
@@ -1094,6 +1163,12 @@ test("Change reopens setup with the choices kept, saves them, then tells the cha
   );
   await act(async () => button(container, "Change").click());
   const card = container.querySelector<HTMLElement>("[data-agent-setup-card]")!;
+  expect(card.querySelector("[data-setup-when-summary]")?.textContent).toMatch(
+    /^Every Monday at 09:00, /u,
+  );
+  await act(async () =>
+    card.querySelector<HTMLElement>("[aria-label='Change when it runs']")!.click(),
+  );
   expect(
     card.querySelector("[data-setup-when] [role='radio'][aria-checked='true']")?.textContent,
   ).toBe("Schedule");

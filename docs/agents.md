@@ -991,34 +991,42 @@ without either it is **New agent**: a composer-like "Describe what the agent
 should do" box, then the Ready-made cards). Code:
 `packages/react/src/app/components/agents/agent-setup-*.ts(x)`.
 
-- A ready-made agent is a job: its template decides what it does, not which
-  tools it gets. **When it runs** is open on the card: Event / Schedule /
-  When asked, starting on its first suggested trigger (in the viewer's time
-  zone). Event lists the template's own event suggestions (PR reviewer: a
-  pull request opening, or being mentioned on one), or the common triggers
-  when it has none (and for a described agent), then **Another event**, as
-  one radio list. Where the server doesn't run event triggers
-  (`OPENGENI_EVENT_TRIGGERS_ENABLED` off), Event can't be picked and says why,
-  and a job whose first suggestion is an event says it can't start on it
-  there; it never quietly becomes When asked. A described agent starts on the
-  schedule its words name ("every Friday" is every Friday at 09:00), else
-  When asked.
-- **What it uses** lists its template's own connections (off unless already
-  connected), with GitHub's repositories right under GitHub's row. Then one
-  group per kind of data its job reads (`setup.sources`: Optimizer has Cloud
-  costs, Logs and traces, Query analytics; Incident responder has Alerts and
-  Logs and traces), each with a line on what it uses it for, the providers
-  this workspace's catalog offers for it (connected and chosen ones first and
-  on, else the first two, off; the rest under the group's **+**), and, for
-  the clouds a source names, the workspace's default cloud identity for each
-  cloud whose default is on (an agent with no identity of its own uses it).
+- The card asks two short questions. A ready-made agent is a job: its
+  template decides what it does, not which tools it gets. **When should it
+  run?** is one sentence for its first suggested trigger ("When a pull
+  request opens", "Every Monday at 09:00, Oslo time" in the viewer's time
+  zone, "When an alert arrives"), with a pencil (**Change when it runs**)
+  that opens the editor: Event / Schedule / When asked. Event lists the
+  template's own event suggestions (PR reviewer: a pull request opening, or
+  being mentioned on one), or the common triggers when it has none (and for
+  a described agent), then **Another event**, as one radio list. Starting on
+  an event turns on the app it listens to (GitHub for a pull request). An
+  event that comes in through a webhook says so: its URL is made when the
+  agent is turned on, to add in the tool that sends the alerts. Where the
+  server doesn't run event triggers (`OPENGENI_EVENT_TRIGGERS_ENABLED` off),
+  Event can't be picked and says why, and a job whose first suggestion is an
+  event says it can't start on it there; it never quietly becomes When
+  asked. A described agent starts on the schedule its words name ("every
+  Friday" is every Friday at 09:00), else When asked.
+- **What should it have access to?** lists only what matters for the job:
+  its template's own connections (off unless already connected), with
+  GitHub's repositories right under GitHub's row; the tools already
+  connected here that fit its sources, on (a source's catalog `providers`,
+  and other connections whose name or domain has one of its `matches` words,
+  such as Grafana or Datadog for logs and traces); and the clouds its sources
+  read, as quiet lines rather than choices: each cloud whose workspace
+  default identity is on, inherited by an agent with no identity of its own.
   A cloud with none says so, with a link to Settings > Cloud identities for
   people who can add one. A Personal workspace has no cloud identities and
-  shows none. **Other tools** is its own section: any other connection here,
-  one per provider, names that start with the query first. Tools are
-  optional: with none, the chat is an ordinary chat that works from what the
-  person shares. When it runs on its own, **Send updates to Slack** (off by
-  default) asks for a channel.
+  shows none. Everything else is one **+** away (**Add a tool**): each
+  source's other providers under its name (Cloud costs, Logs and traces,
+  Query analytics, Alerts), then **Other tools**; a search is one list,
+  names that start with it first. Each row has the same switch; a chosen
+  tool that isn't connected says **Not connected**, and the chat connects
+  it. At most 20 tools: past that, the switches that are off can't be turned
+  on and the card says so. Tools are optional: with none, the chat is an
+  ordinary chat that works from what the person shares. When it runs on its
+  own, **Send updates to Slack** (off by default) asks for a channel.
 - **Continue** starts an ordinary chat (`context.startSession`, the
   workspace's model, shown with its payment source) whose first message is the
   choices in words, with session `instructions` that say what to do with them
@@ -1040,7 +1048,9 @@ should do" box, then the Ready-made cards). Code:
   choice without them and tells the chat. The chat itself never asks to connect anything. Until it is
   turned on, the server keeps the setup chat to a read-only first look
   (connections not chosen are blocked, GitHub reads only, other chosen tools
-  ask first), whatever its instructions say. The chat doesn't ask what to
+  ask first), whatever its instructions say. That floor covers connections,
+  not cloud access: the chat can use the workspace's default cloud identity,
+  and only its instructions ask it to change nothing there. The chat doesn't ask what to
   look at: the review is where repositories and scope are chosen. A
   described agent follows the bundled `agents` Skill with exactly the chosen
   trigger; it is saved when the person confirms there, as before. Its tools
@@ -1303,8 +1313,9 @@ request"). `ReadyMadeSetup` is strict, and core's template tests fail when
 a template requires another agent or setup.
 
 `setup.sources` (at most 4) are display only: the kinds of data a job reads
-(`label`, a one-line `why`, `providers` as catalog domains, and `clouds`
-among `aws`, `azure` and `gcp`), offered as groups in guided setup. They are
+(`label`, a one-line `why`, `providers` as catalog domains, `matches` as
+words for other connections that fit when they are connected here, and
+`clouds` among `aws`, `azure` and `gcp`), offered in guided setup. They are
 never required, and choosing a provider only adds it to the agent's tools.
 Core's template tests fail when a source names a domain the shared catalog
 doesn't list as a connection people sign in to.

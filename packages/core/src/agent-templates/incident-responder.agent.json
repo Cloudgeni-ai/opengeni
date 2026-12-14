@@ -78,7 +78,8 @@
       {
         "label": "Alerts",
         "why": "Reads the alert, who is on call and what else fired.",
-        "providers": ["pagerduty.com", "incident.io", "rootly.com", "checklyhq.com"]
+        "providers": ["pagerduty.com", "incident.io", "rootly.com", "checklyhq.com"],
+        "matches": ["opsgenie", "firehydrant", "victorops", "squadcast", "statuspage"]
       },
       {
         "label": "Logs and traces",
@@ -91,6 +92,17 @@
           "betterstack.com",
           "signoz.io",
           "groundcover.com"
+        ],
+        "matches": [
+          "grafana",
+          "datadog",
+          "elastic",
+          "splunk",
+          "dynatrace",
+          "coralogix",
+          "prometheus",
+          "chronosphere",
+          "lightstep"
         ],
         "clouds": ["aws", "gcp", "azure"]
       }

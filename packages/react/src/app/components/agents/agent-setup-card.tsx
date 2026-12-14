@@ -1,40 +1,44 @@
 /**
- * Set up an agent: when it runs, what it uses, and optionally where it
- * posts updates. Everything a job needs is up front: when it runs is one
- * segmented choice with its details open (the job's own events listed, so a
- * pull request opening is one click), and what it uses lists the job's own
- * connections, its repositories right under GitHub, then one group per kind
- * of data the job reads (cloud costs, logs and traces, query analytics,
- * alerts) with the providers that have it and the workspace's cloud
- * identities. Other tools are their own section. Where events don't run,
- * Event shows why instead of disappearing. The same card opens again from
- * the chat's review with the choices kept.
+ * Set up an agent in two short questions. When should it run? One sentence
+ * for the job's own start (a pull request opening, every Monday at 09:00 in
+ * the person's time zone, an alert arriving), and Change opens the editor:
+ * Event, Schedule or When asked, its events and its cadence. What should it
+ * have access to? Only what matters for its job: its own connections (its
+ * repositories right under GitHub), the tools already connected here that fit
+ * its sources, and the clouds it reads through the workspace's default
+ * identities. Everything else is one + away, grouped by the kind of data the
+ * job reads (cloud costs, logs and traces, query analytics, alerts), then
+ * other tools. Choosing a tool isn't connecting it: the chat connects what's
+ * missing. Where events don't run, it says so instead of quietly running when
+ * asked. The same card opens again from the chat's review with the choices
+ * kept.
  */
 import { Fragment, useId, useMemo, useState, type ReactNode } from "react";
+import { PencilIcon } from "lucide-react";
 import { AGENT_SETUP_TOOLS_MAX, type AgentRepository, type SetupSource } from "@opengeni/contracts";
 
 import { Button } from "../../../ui/button";
 import type { CadenceValue } from "../../../ui/cadence-model";
 import { CadencePicker } from "../../../ui/cadence-picker";
 import { ChoiceCard, ChoiceCards } from "../../../ui/choice-cards";
+import { IconButton } from "../../../ui/icon-button";
 import { Input } from "../../../ui/input";
 import { ListRow, RowList } from "../../../ui/list-row";
 import { LogoTile } from "../../../ui/logo-tile";
 import { SegmentedControl } from "../../../ui/segmented-control";
-import { SelectMenu, filterSelectOptions } from "../../../ui/select-menu";
+import { SelectMenu, filterSelectOptions, type SelectOption } from "../../../ui/select-menu";
 import { StatusBadge } from "../../../ui/status-badge";
 import { Switch } from "../../../ui/switch";
-import {
-  AgentSetupCloudRows,
-  useAgentSetupClouds,
-  type AgentSetupCloud,
-} from "./agent-setup-clouds";
+import { timeZoneLabel } from "../../../ui/time-format";
+import { AgentSetupCloudNotes, useAgentSetupClouds } from "./agent-setup-clouds";
 import {
   AGENT_SETUP_GITHUB,
   AGENT_SETUP_OTHER_EVENT,
   AGENT_SETUP_SLACK,
   agentSetupChannel,
   agentSetupEventTools,
+  agentSetupSourceMatches,
+  agentSetupWhenSentence,
   rankToolMatches,
   type AgentSetupChoice,
   type AgentSetupEvent,
@@ -52,20 +56,20 @@ export const AGENT_SETUP_EVENTS_OFF =
 
 const NO_SUGGESTIONS: readonly string[] = [];
 const NO_SOURCES: readonly SetupSource[] = [];
-/** A source group shows this many providers before its Add menu, when none is connected. */
-const SOURCE_PREVIEW = 2;
+const MANUAL_NOTE = "It runs when you ask in its chat, or mention it in another.";
+const OTHER_EVENT_NOTE = "Pick its source, event and filters when you turn it on.";
+const WEBHOOK_NOTE =
+  "Needs a webhook: you get its URL when you turn it on, to add in the tool that sends the alerts.";
 
 function ToolLogo({ tool }: { tool: AgentSetupTool }) {
   return <LogoTile size="sm" src={tool.logo ?? undefined} name={tool.name} />;
 }
 
-/** One kind of data the job reads, with the providers the viewer's catalog offers for it. */
+/** One kind of data the job reads, with the tools here that have it. */
 interface SourceGroup {
   source: SetupSource;
-  /** Its providers this workspace offers, in the template's order. */
-  providers: string[];
-  /** The clouds shown in this group: each cloud once, in the first group naming it. */
-  clouds: AgentSetupCloud[];
+  /** Connected tools that fit it by name, then its catalog providers offered here. */
+  keys: string[];
 }
 
 export function AgentSetupCard({
@@ -113,6 +117,8 @@ export function AgentSetupCard({
   const [eventKey, setEventKey] = useState<string | null>(
     initial.when.kind === "event" ? initial.when.key : (events[0]?.key ?? null),
   );
+  // One sentence until Change opens the editor.
+  const [editingWhen, setEditingWhen] = useState(false);
   const [chosen, setChosen] = useState<string[]>(initial.tools);
 
   const byKey = useMemo(() => new Map(tools.map((tool) => [tool.key, tool])), [tools]);
@@ -125,65 +131,48 @@ export function AgentSetupCard({
       connected: false,
     };
 
-  // Each source's providers this workspace offers; a provider it doesn't
-  // offer isn't shown. Each cloud shows once, in the first group naming it.
+  // Each source's tools here; a tool shows in the first source naming it.
   const groups = useMemo<SourceGroup[]>(() => {
-    const seenProviders = new Set<string>(suggested);
-    const seenClouds = new Set<AgentSetupCloud>();
+    const seen = new Set<string>(suggested);
     return sources.map((source) => {
-      const providers = source.providers
-        .map((provider) => provider.trim().toLowerCase())
-        .filter((provider) => byKey.has(provider) && !seenProviders.has(provider));
-      for (const provider of providers) seenProviders.add(provider);
-      const clouds = (source.clouds ?? []).filter((cloud) => !seenClouds.has(cloud));
-      for (const cloud of clouds) seenClouds.add(cloud);
-      return { source, providers, clouds };
+      const keys = [
+        ...new Set([
+          ...agentSetupSourceMatches(source, tools),
+          ...source.providers
+            .map((provider) => provider.trim().toLowerCase())
+            .filter((provider) => byKey.has(provider)),
+        ]),
+      ].filter((key) => !seen.has(key));
+      for (const key of keys) seen.add(key);
+      return { source, keys };
     });
-  }, [byKey, sources, suggested]);
-  const groupOf = (key: string) => groups.find((group) => group.providers.includes(key));
-  const clouds = useAgentSetupClouds(
-    workspaceId,
-    groups.some((group) => group.clouds.length > 0),
+  }, [byKey, sources, suggested, tools]);
+  const groupOf = (key: string) => groups.find((group) => group.keys.includes(key));
+  const sourceClouds = useMemo(
+    () => [...new Set(sources.flatMap((source) => source.clouds ?? []))],
+    [sources],
   );
+  const clouds = useAgentSetupClouds(workspaceId, sourceClouds.length > 0);
 
-  // Its own connections first, then what was added by search, in the order added.
+  // Its own connections, then what's chosen, then what was added, in that order.
   const [shown, setShown] = useState<string[]>(() => [
-    ...new Set([...suggested, ...initial.tools.filter((key) => !groupOf(key))]),
+    ...new Set([...suggested, ...initial.tools]),
   ]);
-  // Per source: its connected and chosen providers, else the first few.
-  const [groupShown, setGroupShown] = useState<Record<string, string[]>>(() =>
-    Object.fromEntries(
-      groups.map((group) => {
-        const ready = group.providers.filter(
-          (key) => initial.tools.includes(key) || byKey.get(key)?.connected,
-        );
-        return [
-          group.source.label,
-          ready.length > 0 ? ready : group.providers.slice(0, SOURCE_PREVIEW),
-        ];
-      }),
-    ),
-  );
   const [updatesOn, setUpdatesOn] = useState(initial.updates !== null);
   const [channel, setChannel] = useState(initial.updates?.channel ?? "");
   const [repositories, setRepositories] = useState<AgentRepository[]>(initial.repositories);
 
+  const full = chosen.length >= AGENT_SETUP_TOOLS_MAX;
   const toggle = (key: string, on: boolean) =>
     setChosen((current) =>
       on
-        ? [...current.filter((entry) => entry !== key), key]
+        ? current.includes(key) || current.length >= AGENT_SETUP_TOOLS_MAX
+          ? current
+          : [...current, key]
         : current.filter((entry) => entry !== key),
     );
   const add = (key: string) => {
-    const group = groupOf(key);
-    if (group) {
-      setGroupShown((current) => {
-        const list = current[group.source.label] ?? [];
-        return list.includes(key) ? current : { ...current, [group.source.label]: [...list, key] };
-      });
-    } else {
-      setShown((current) => (current.includes(key) ? current : [...current, key]));
-    }
+    setShown((current) => (current.includes(key) ? current : [...current, key]));
     toggle(key, true);
   };
   const pickEvent = (key: string) => {
@@ -210,31 +199,57 @@ export function AgentSetupCard({
         : event
           ? { kind, key: event.key }
           : { kind: "manual" };
+  const whenSentence =
+    when.kind === "schedule"
+      ? `${agentSetupWhenSentence(when, events)}, ${timeZoneLabel(when.cadence.timeZone)}`
+      : agentSetupWhenSentence(when, events);
+  const webhook =
+    when.kind === "event" &&
+    (event?.suggestion?.triggers ?? []).some((trigger) => trigger.source.kind === "webhook");
+  const whenNote =
+    when.kind === "manual"
+      ? MANUAL_NOTE
+      : webhook
+        ? WEBHOOK_NOTE
+        : when.kind === "event" && event?.key === AGENT_SETUP_OTHER_EVENT && !editingWhen
+          ? OTHER_EVENT_NOTE
+          : null;
   // The job's own event (a pull request opening), said when events can't run here.
   const jobEvent = events.find((entry) => entry.key.startsWith("template:")) ?? null;
 
-  const displayed = [...shown, ...groups.flatMap((group) => groupShown[group.source.label] ?? [])];
-  const ordered = [...new Set([...displayed, ...chosen])]
+  const ordered = [...new Set([...shown, ...chosen])]
     .filter((key) => chosen.includes(key))
     .slice(0, AGENT_SETUP_TOOLS_MAX);
-  const own = shown.filter((key) => suggested.includes(key));
-  const others = shown.filter((key) => !suggested.includes(key));
-  const jobSections = suggested.length > 0 || groups.length > 0;
-  const searchable = tools.filter((tool) => !displayed.includes(tool.key));
   const [toolQuery, setToolQuery] = useState("");
-  const toolOptions = rankToolMatches(
-    filterSelectOptions(
-      searchable.map((tool) => ({
-        value: tool.key,
-        label: tool.name,
-        meta: tool.connected ? "Connected" : undefined,
-        keywords: [tool.key],
-        leading: <ToolLogo tool={tool} />,
-      })),
-      toolQuery,
-    ),
-    toolQuery,
+  const optionOf = (tool: AgentSetupTool, group?: string): SelectOption<string> => ({
+    value: tool.key,
+    label: tool.name,
+    meta: tool.connected ? "Connected" : undefined,
+    keywords: [tool.key],
+    leading: <ToolLogo tool={tool} />,
+    group,
+  });
+  // More to add, on demand: each source's tools under its name, then the rest.
+  const sourceOptions = groups.flatMap((group) =>
+    group.keys
+      .filter((key) => !shown.includes(key))
+      .map((key) => optionOf(toolOf(key), group.source.label)),
   );
+  const otherOptions = tools
+    .filter((tool) => !shown.includes(tool.key) && !groupOf(tool.key))
+    .map((tool) => optionOf(tool, sourceOptions.length > 0 ? "Other tools" : undefined));
+  const addOptions = toolQuery.trim()
+    ? // Searching: one list, names that start with the search first.
+      rankToolMatches(
+        filterSelectOptions(
+          [...sourceOptions, ...otherOptions].map((option) => ({ ...option, group: undefined })),
+          toolQuery,
+        ),
+        toolQuery,
+      )
+    : [...sourceOptions, ...otherOptions];
+  const canAdd = !full && sourceOptions.length + otherOptions.length > 0;
+
   const runsOnItsOwn = when.kind !== "manual";
   const updatesChannel = runsOnItsOwn && updatesOn ? agentSetupChannel(channel) : "";
   // The same channel keeps its stored Slack bot details; another one starts fresh.
@@ -247,17 +262,23 @@ export function AgentSetupCard({
     runsOnItsOwn && updatesOn && !updatesChannel ? "Name the Slack channel for updates." : null;
   const slack = toolOf(AGENT_SETUP_SLACK);
 
-  const toolRow = (key: string, describe: boolean) => {
+  const toolRow = (key: string) => {
     const tool = toolOf(key);
+    const on = chosen.includes(key);
     return (
       <ListRow
         leading={<ToolLogo tool={tool} />}
         title={tool.name}
-        description={describe ? (tool.why ?? undefined) : undefined}
+        description={tool.why ?? groupOf(key)?.source.label ?? undefined}
         status={
           tool.connected ? (
             <StatusBadge variant="dot" tone="success">
               Connected
+            </StatusBadge>
+          ) : on ? (
+            // Chosen, not connected: the chat connects it.
+            <StatusBadge variant="dot" tone="neutral">
+              Not connected
             </StatusBadge>
           ) : undefined
         }
@@ -266,7 +287,8 @@ export function AgentSetupCard({
             size="sm"
             aria-label={`Use ${tool.name}`}
             data-setup-tool={key}
-            checked={chosen.includes(key)}
+            checked={on}
+            disabled={!on && full}
             onCheckedChange={(next) => toggle(key, next)}
           />
         }
@@ -285,36 +307,6 @@ export function AgentSetupCard({
       )}
     </li>
   ) : null;
-  const rows = (keys: readonly string[], describe: boolean) =>
-    keys.map((key) => (
-      <Fragment key={key}>
-        {toolRow(key, describe)}
-        {key === AGENT_SETUP_GITHUB ? repositoriesRow : null}
-      </Fragment>
-    ));
-  const addTool = (label: string, className: string) =>
-    searchable.length > 0 ? (
-      <SelectMenu<string>
-        variant="combobox"
-        aria-label={label}
-        placeholder={label}
-        searchPlaceholder="Search tools"
-        size="sm"
-        className={className}
-        value={null}
-        // Filtered here so names that start with the search come first.
-        filterLocally={false}
-        onSearchChange={setToolQuery}
-        options={toolOptions}
-        onValueChange={add}
-      />
-    ) : null;
-  const noTools =
-    ordered.length === 0 ? (
-      <p className="m-0 py-1 text-xs leading-[18px] text-fg-muted" data-setup-no-tools="">
-        No tools: it works from what you share in its chat.
-      </p>
-    ) : null;
 
   return (
     <section
@@ -323,136 +315,133 @@ export function AgentSetupCard({
       className="overflow-hidden rounded-[14px] border border-border bg-surface"
     >
       <div className="flex flex-col gap-3 px-4 pt-3.5 pb-4" data-setup-when-section="">
-        <h3 id={headingId} className="m-0 text-xs font-medium text-fg-muted">
-          When it runs
-        </h3>
-        <SegmentedControl<Kind>
-          aria-labelledby={headingId}
-          size="sm"
-          fullWidth
-          options={kinds}
-          value={kind}
-          onValueChange={(next) => {
-            setKind(next);
-            if (next === "event" && event) pickEvent(event.key);
-          }}
-          data-setup-when=""
-        />
-        {kind === "event" ? (
-          <div data-setup-events="">
-            <ChoiceCards
-              variant="list"
-              aria-label="Event"
-              value={event?.key ?? ""}
-              onValueChange={pickEvent}
-            >
-              {events.map((entry) => (
-                <ChoiceCard
-                  key={entry.key}
-                  value={entry.key}
-                  title={entry.name}
-                  description={
-                    entry.key === AGENT_SETUP_OTHER_EVENT
-                      ? "Pick its source, event and filters when you turn it on."
-                      : undefined
-                  }
-                />
-              ))}
-            </ChoiceCards>
+        <div className="flex min-w-0 items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <h3 id={headingId} className="m-0 text-xs font-medium text-fg-muted">
+              When should it run?
+            </h3>
+            {editingWhen ? null : (
+              <p
+                className="m-0 pt-1 text-sm leading-5 font-medium text-fg"
+                data-setup-when-summary=""
+              >
+                {whenSentence}
+              </p>
+            )}
           </div>
-        ) : kind === "schedule" ? (
-          <CadencePicker
-            aria-labelledby={headingId}
-            value={cadence}
-            onChange={setCadence}
-            frequencies={["daily", "weekdays", "weekly", "monthly"]}
-            previewCount={1}
-          />
-        ) : (
-          <p className="m-0 text-xs leading-[18px] text-fg-muted">
-            It runs when you ask in its chat, or mention it in another.
+          {editingWhen ? null : (
+            <IconButton
+              label="Change when it runs"
+              data-setup-when-change=""
+              onClick={() => setEditingWhen(true)}
+            >
+              <PencilIcon />
+            </IconButton>
+          )}
+        </div>
+        {editingWhen ? (
+          <>
+            <SegmentedControl<Kind>
+              aria-labelledby={headingId}
+              size="sm"
+              fullWidth
+              options={kinds}
+              value={kind}
+              onValueChange={(next) => {
+                setKind(next);
+                if (next === "event" && event) pickEvent(event.key);
+              }}
+              data-setup-when=""
+            />
+            {kind === "event" ? (
+              <div data-setup-events="">
+                <ChoiceCards
+                  variant="list"
+                  aria-label="Event"
+                  value={event?.key ?? ""}
+                  onValueChange={pickEvent}
+                >
+                  {events.map((entry) => (
+                    <ChoiceCard
+                      key={entry.key}
+                      value={entry.key}
+                      title={entry.name}
+                      description={
+                        entry.key === AGENT_SETUP_OTHER_EVENT ? OTHER_EVENT_NOTE : undefined
+                      }
+                    />
+                  ))}
+                </ChoiceCards>
+              </div>
+            ) : kind === "schedule" ? (
+              <CadencePicker
+                aria-labelledby={headingId}
+                value={cadence}
+                onChange={setCadence}
+                frequencies={["daily", "weekdays", "weekly", "monthly"]}
+                previewCount={1}
+              />
+            ) : null}
+          </>
+        ) : null}
+        {whenNote ? (
+          <p className="m-0 text-xs leading-[18px] text-fg-muted" data-setup-when-note="">
+            {whenNote}
           </p>
-        )}
+        ) : null}
         {!eventsEnabled && jobEvent ? (
           <p className="m-0 text-xs leading-[18px] text-fg-muted" data-setup-events-off="">
             {`Events aren't on for this server, so it can't start ${lowerFirst(jobEvent.name)}. Whoever runs it can turn them on.`}
           </p>
         ) : null}
       </div>
-      <div className="flex flex-col gap-1 border-t border-border px-4 pt-3.5 pb-3">
-        <h3 className="m-0 text-xs font-medium text-fg-muted">What it uses</h3>
-        {(jobSections ? own : others).length > 0 ? (
-          <RowList label="What it uses" flush>
-            {rows(jobSections ? own : others, true)}
+      <div
+        className="flex flex-col gap-1 border-t border-border px-4 pt-3.5 pb-3"
+        data-setup-access=""
+      >
+        <div className="flex min-h-8 min-w-0 items-center gap-2">
+          <h3 className="m-0 min-w-0 flex-1 text-xs font-medium text-fg-muted">
+            What should it have access to?
+          </h3>
+          {canAdd ? (
+            <SelectMenu<string>
+              variant="combobox"
+              trigger="icon"
+              align="end"
+              aria-label="Add a tool"
+              searchPlaceholder="Search tools"
+              size="sm"
+              value={null}
+              // Filtered here so names that start with the search come first.
+              filterLocally={false}
+              onSearchChange={setToolQuery}
+              options={addOptions}
+              onValueChange={add}
+            />
+          ) : null}
+        </div>
+        {shown.length > 0 ? (
+          <RowList label="What it has access to" flush>
+            {shown.map((key) => (
+              <Fragment key={key}>
+                {toolRow(key)}
+                {key === AGENT_SETUP_GITHUB ? repositoriesRow : null}
+              </Fragment>
+            ))}
           </RowList>
         ) : null}
-        {groups.map((group) => {
-          const label = group.source.label;
-          const visible = groupShown[label] ?? [];
-          const more = group.providers.filter((key) => !visible.includes(key));
-          // A group with no provider here shows only for its clouds, once they're read.
-          const cloudsShown =
-            group.clouds.length > 0 && !clouds.personal && clouds.identities !== null;
-          if (visible.length === 0 && more.length === 0 && !cloudsShown) return null;
-          return (
-            <div key={label} className="flex flex-col pt-2.5" data-setup-source={label}>
-              <div className="flex min-w-0 items-start gap-2">
-                <div className="min-w-0 flex-1">
-                  <h4 className="m-0 text-sm leading-5 font-medium text-fg">{label}</h4>
-                  <p className="m-0 text-xs leading-[18px] text-fg-muted">{group.source.why}</p>
-                </div>
-                {more.length > 0 ? (
-                  <SelectMenu<string>
-                    variant="combobox"
-                    trigger="icon"
-                    align="end"
-                    aria-label={`Add to ${label}`}
-                    searchPlaceholder="Search"
-                    size="sm"
-                    value={null}
-                    options={more.map((key) => {
-                      const tool = toolOf(key);
-                      return {
-                        value: key,
-                        label: tool.name,
-                        meta: tool.connected ? "Connected" : undefined,
-                        keywords: [key],
-                        leading: <ToolLogo tool={tool} />,
-                      };
-                    })}
-                    onValueChange={add}
-                  />
-                ) : null}
-              </div>
-              <RowList label={label} flush>
-                <AgentSetupCloudRows clouds={group.clouds} state={clouds} />
-                {rows(visible, false)}
-              </RowList>
-            </div>
-          );
-        })}
-        {jobSections ? noTools : null}
-        {!jobSections ? (
-          <>
-            {noTools}
-            {addTool("Add a tool", "mt-1 w-full sm:w-64")}
-          </>
+        <AgentSetupCloudNotes clouds={sourceClouds} state={clouds} />
+        {ordered.length === 0 ? (
+          <p className="m-0 py-1 text-xs leading-[18px] text-fg-muted" data-setup-no-tools="">
+            No tools: it works from what you share in its chat.
+          </p>
+        ) : null}
+        {full ? (
+          <p className="m-0 py-1 text-xs leading-[18px] text-fg-muted" data-setup-tools-full="">
+            {`Up to ${AGENT_SETUP_TOOLS_MAX} tools. Turn one off to add another.`}
+          </p>
         ) : null}
       </div>
-      {jobSections && (others.length > 0 || searchable.length > 0) ? (
-        <div
-          className="flex flex-col gap-1 border-t border-border px-4 pt-3.5 pb-3"
-          data-setup-other-tools=""
-        >
-          <h3 className="m-0 text-xs font-medium text-fg-muted">Other tools</h3>
-          {others.length > 0 ? (
-            <RowList label="Other tools" flush>
-              {rows(others, true)}
-            </RowList>
-          ) : null}
-          {addTool("Add a tool", "mt-1 w-full sm:w-64")}
-        </div>
-      ) : null}
       {runsOnItsOwn ? (
         <div
           className="flex flex-col gap-2 border-t border-border px-4 pt-2 pb-3"

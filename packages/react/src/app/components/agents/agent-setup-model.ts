@@ -167,6 +167,33 @@ export function agentSetupSourceProviders(
   ];
 }
 
+/**
+ * The connected tools here that fit a source by its `matches` words
+ * (Grafana for logs and traces): a word in the tool's name, or a part of
+ * its domain that starts with it. Only connected tools; in list order.
+ */
+export function agentSetupSourceMatches(
+  source: { matches?: readonly string[] | undefined },
+  tools: readonly AgentSetupTool[],
+): string[] {
+  const words = (source.matches ?? []).map((word) => word.trim().toLowerCase()).filter(Boolean);
+  if (words.length === 0) return [];
+  return tools
+    .filter((tool) => {
+      if (!tool.connected) return false;
+      const name = tool.name.toLowerCase();
+      const parts = tool.key.toLowerCase().split(/[.-]/u);
+      return words.some(
+        (word) =>
+          new RegExp(
+            `(^|[^a-z0-9])${word.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}([^a-z0-9]|$)`,
+            "u",
+          ).test(name) || parts.some((part) => part.startsWith(word)),
+      );
+    })
+    .map((tool) => tool.key);
+}
+
 /** Its template's schedule suggestion, if it has one. */
 export function agentSetupScheduleSuggestion(
   template: Pick<AgentTemplate, "suggestedTriggers"> | null,
@@ -243,6 +270,9 @@ export function initialAgentSetupChoice(input: {
       connection.provider.trim().toLowerCase(),
     ),
     ...agentSetupSourceProviders(input.template),
+    ...(input.template?.setup?.sources ?? []).flatMap((source) =>
+      agentSetupSourceMatches(source, input.tools),
+    ),
   ];
   // Listening to an app means using it, connected or not.
   const listened = when.kind === "event" ? agentSetupEventTools(events[0]) : [];

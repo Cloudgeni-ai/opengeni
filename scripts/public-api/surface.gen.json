@@ -34410,6 +34410,8 @@
         "$.clouds": "array!",
         "$.clouds[]": "enum=[\"\\\"aws\\\"\",\"\\\"azure\\\"\",\"\\\"gcp\\\"\"]",
         "$.label": "string!",
+        "$.matches": "array!",
+        "$.matches[]": "string",
         "$.providers": "array!",
         "$.providers[]": "string",
         "$.why": "string!"
