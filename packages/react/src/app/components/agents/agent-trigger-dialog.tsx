@@ -493,15 +493,15 @@ function AgentTriggerDialogBody({
     let created;
     try {
       created = await client.createEventSource(workspaceId, keyed ?? request);
-    } catch (error) {
+    } catch (refusal) {
       // The key made one from another view's request (another language or visibility).
-      if (keyed && (error as { status?: unknown } | null)?.status === 409) {
+      if (keyed && (refusal as { status?: unknown } | null)?.status === 409) {
         throw new Error("This webhook was already added in another view. Reload to use it.", {
-          cause: error,
+          cause: refusal,
         });
       }
       // An older server refuses the key; it still takes the rest.
-      if (!keyed || !refusesIdempotencyKey(error)) throw error;
+      if (!keyed || !refusesIdempotencyKey(refusal)) throw refusal;
       created = await client.createEventSource(workspaceId, request);
     }
     setAdded((current) => [...current, created.source]);
