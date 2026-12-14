@@ -86,6 +86,16 @@ if sync; then fail "a failed role fails the sync"; fi
 rm "$w/fail-opengeni-vm"
 sync || fail "sync after the failure"
 [ "$(runs)" = "opengeni-vm d apply sandbox-host e 1" ] || fail "a failed role is applied again on the next sync"
+# Settings whose install fails, then the earlier settings again: they are
+# installed again, because the failed install may have written its own.
+touch "$w/fail-sandbox-host"
+echo "export SETTING=f" >"$w/bucket/hosts/vm.env"
+if sync; then fail "settings whose install fails fail the sync"; fi
+runs >/dev/null
+rm "$w/fail-sandbox-host"
+echo "export SETTING=e" >"$w/bucket/hosts/vm.env"
+sync || fail "sync after going back to the earlier settings"
+[ "$(runs)" = "opengeni-vm d 1 sandbox-host e apply" ] || fail "going back to the earlier settings after a failed install applies them again"
 
 # A new runner and adapter in the bucket replace the machine's, and the run
 # starts again with them: the roles still run once.
