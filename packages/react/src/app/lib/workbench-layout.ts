@@ -119,6 +119,15 @@ export function appPageHref(splat: string, at: unknown): string {
   return comparablePath(`/${wholePath}`) === comparablePath(path) ? whole : path;
 }
 
+/**
+ * The app page's search, as its route keeps it: `at` when it's an address
+ * `appPageHref` can use (a `?`/`#` rest, or a checked whole address).
+ */
+export function appPageSearch(search: Record<string, unknown>): { at?: string } {
+  const at = search.at;
+  return typeof at === "string" && (/^[?#]/u.test(at) || appHref(at) !== undefined) ? { at } : {};
+}
+
 /** A path as the router keeps it: no doubled slashes, no trailing slash. */
 function routerPath(path: string): string {
   const collapsed = path.replace(/\/{2,}/gu, "/");

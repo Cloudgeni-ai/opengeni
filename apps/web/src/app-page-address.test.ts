@@ -7,7 +7,7 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { appPageLocation, matchAppPage } from "@opengeni/react/app/routes/app-page";
+import { appPageLocation, appPageSearch, matchAppPage } from "@opengeni/react/app/routes/app-page";
 
 const WORKSPACE = "0f1e2d3c-4b5a-4968-8776-655443322110";
 const APP = "4d5e6f7a-8b9c-4d4e-9f5a-6b7c8d9e0f1a";
@@ -17,6 +17,8 @@ test("an app's address comes back as it was after a trip through the router", as
   const app = createRoute({
     getParentRoute: () => root,
     path: "/workspaces/$workspaceId/apps/$appId/$",
+    // The web app's own check (App.tsx): what reaches the page is what it allows.
+    validateSearch: appPageSearch,
   });
   const router = createRouter({
     routeTree: root.addChildren([app]),
