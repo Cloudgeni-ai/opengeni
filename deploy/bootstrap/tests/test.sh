@@ -32,6 +32,10 @@ eval "$(sed -n '/^host_args() {/,/^}/p' "$here/sandbox-host.sh")"
   fail "host_args blocks the public address and every BLOCK range"
 [ "$(PUBLIC_IP='' BLOCK='' HOST_ARGS='--reach sts.eu-north-1.amazonaws.com:443' host_args)" = " --reach sts.eu-north-1.amazonaws.com:443" ] ||
   fail "host_args passes HOST_ARGS on"
+# azure-vm's host settings: the WireServer BLOCK line, then HOST_ARGS.
+[ "$(PUBLIC_IP='' BLOCK='' HOST_ARGS='' bash -c '. /dev/stdin; '"$(declare -f host_args)"'; host_args' <<<"export BLOCK='168.63.129.16/32'
+export HOST_ARGS='--reach llm.internal.example.com:443 --reach 10.0.5.4:5432'")" = " --block 168.63.129.16/32 --reach llm.internal.example.com:443 --reach 10.0.5.4:5432" ] ||
+  fail "host_args blocks BLOCK's ranges and then passes HOST_ARGS on from one settings file"
 [ -z "$(PUBLIC_IP='' BLOCK='' HOST_ARGS='' host_args)" ] || fail "host_args adds nothing without a public address, BLOCK or HOST_ARGS"
 
 # Azure's state_disk before the data disk is attached (no LUN links here):

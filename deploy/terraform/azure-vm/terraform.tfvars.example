@@ -34,3 +34,8 @@ images = {
 #   name     = "<deployment name>"
 #   api_key  = "<key>"
 # }
+
+# Optional: private destinations sandboxes may open, such as a private
+# endpoint or a private LiteLLM gateway reached through a private DNS zone
+# linked to the virtual network (README, Private destinations).
+# host_args = "--reach llm.internal.example.com:443 --reach <vault>.vault.azure.net:443"

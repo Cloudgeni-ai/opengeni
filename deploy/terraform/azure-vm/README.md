@@ -201,6 +201,32 @@ to it) are all unreachable.
 With `existing_control`, sandboxes can also reach compute-control's hosts
 endpoint on its public address; it accepts only hosts' certificates.
 
+## Private destinations
+
+Sandboxes reach the internet but never private ranges, so a private
+endpoint, or a private model gateway such as LiteLLM, in the virtual
+network is closed to them until it is listed in `host_args`. Add one
+`--reach <name>:<ports>` per destination:
+
+```hcl
+host_args = "--reach llm.internal.example.com:443 --reach <vault>.vault.azure.net:443"
+```
+
+Each host resolves the names with its own resolver (Azure DNS) when its
+agent starts, so names in private DNS zones linked to the virtual network
+work, such as a private endpoint's `privatelink` zone. Sandboxes' DNS then
+answers each name with those addresses. If an address moves, restart the
+agent (`sudo systemctl restart compute-host`; its sandboxes keep
+running). A changed `host_args` reaches the hosts like any other setting
+and restarts their agents itself.
+
+Every sandbox on every host this module creates, the Opengeni VM's own
+included, may then reach the listed ports of those addresses, and nothing
+else on the network. `host_args` also takes the host agent's other network
+flags (`--offer`, `--block`, `--dns`; `compute/docs/operations.md`,
+Network). Flags the install already sets are refused. The WireServer
+block stays either way.
+
 ## Model through Azure OpenAI
 
 `model` takes any OpenAI-compatible endpoint with a key. With

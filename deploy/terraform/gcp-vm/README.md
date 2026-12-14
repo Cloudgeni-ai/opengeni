@@ -128,6 +128,30 @@ Vertex AI** with a key file for a separate service account that has the
 Vertex AI User role; see
 [model providers](../../../docs/model-providers.md#google-vertex-ai).
 
+## Private destinations
+
+Sandboxes reach the internet but never private ranges, so a Private
+Service Connect endpoint, an internal load balancer or another private
+address in the VPC is closed to them until it is listed in `host_args`.
+Add one `--reach <name>:<ports>` per destination:
+
+```hcl
+host_args = "--reach api.internal.example.com:443 --reach 10.80.5.20:5432"
+```
+
+Each host resolves the names with its own resolver (the VPC's metadata
+server) when its agent starts, so names in Cloud DNS private zones visible
+to the VPC work. Sandboxes' DNS then answers each name with those
+addresses. If an address moves, restart the agent (`sudo systemctl
+restart compute-host`; its sandboxes keep running). A changed `host_args`
+reaches the hosts like any other setting and restarts their agents itself.
+
+Every sandbox on every host this module creates, the stack machine's own
+included, may then reach the listed ports of those addresses, and nothing
+else on the network. `host_args` also takes the host agent's other network
+flags (`--offer`, `--block`, `--dns`; `compute/docs/operations.md`,
+Network). Flags the install already sets are refused.
+
 ## Opengeni on GKE
 
 For Opengeni on a GKE cluster, take the sandbox hosts from
