@@ -220,6 +220,17 @@ agent (`sudo systemctl restart compute-host`; its sandboxes keep
 running). A changed `host_args` reaches the hosts like any other setting
 and restarts their agents itself.
 
+Check the names before you apply. The agent retries for about a
+minute and then refuses to start while a `--reach` name does not resolve to
+an IPv4 address, and the setting goes to
+every host, so one missing record stops the agent on all of them, not only
+that destination. From a host, `getent ahostsv4 <name>` must print an
+address for each name; link the private DNS zone to the virtual network
+first if it doesn't. If hosts stop reporting after an apply, read the agent's
+log (`journalctl -u compute-host`), which names the flag that failed, then
+fix the record or apply again with the previous `host_args`. Until its
+agent starts again, a host's sandboxes cannot be used.
+
 Every sandbox on every host this module creates, the Opengeni VM's own
 included, may then reach the listed ports of those addresses, and nothing
 else on the network. `host_args` also takes the host agent's other network
