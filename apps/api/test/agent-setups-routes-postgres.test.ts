@@ -915,6 +915,21 @@ describe("guided agent setup through the API (real PostgreSQL)", () => {
     expect(await claimOf()).toBeNull();
     expect((await call(alice, "GET", path)).json.setup).not.toHaveProperty("triggerClaim");
 
+    // A claim ending later than any lease could (written with the chat, not
+    // by a Turn on) doesn't hold the setup either.
+    await shared.admin`
+      update sessions set metadata = jsonb_set(metadata, '{agentSetup,triggerAdded}', 'false')
+      where id = ${chat}`;
+    await claimFor(3_600_000);
+    const startedAt = Date.now();
+    const notHeld = await turnOnAndRun(workspace, alice, chat, { expectedRevision: 0, trigger });
+    expect(Date.now() - startedAt).toBeLessThan(10_000);
+    expect(notHeld.json).toMatchObject({
+      triggerError: null,
+      setup: { triggerAdded: true, triggerTaskId: agentSetupTriggerTaskId(chat) },
+    });
+    expect(await claimOf()).toBeNull();
+
     // Held past the wait, it gives up without running the work, and the
     // other's claim stays.
     await claimFor(60_000);
