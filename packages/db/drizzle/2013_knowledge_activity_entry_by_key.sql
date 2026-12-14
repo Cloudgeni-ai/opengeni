@@ -11,10 +11,12 @@
 -- a new organization grew quadratically, and a newest-first list of
 -- collections paid it once per collection.
 --
--- Each lookup now asks for the id alone behind an OFFSET 0 fence, so only the
--- primary key can answer it, and checks the organization on the row above the
--- fence (as 1032 already does for knowledge_collection_activity's member
--- index). The functions return exactly what they returned before: ids are
+-- Each lookup now asks for the id alone behind an OFFSET 0 fence, so the
+-- primary key is the only index that can seek to it, and checks the
+-- organization on the row above the fence (as 1032 already does for
+-- knowledge_collection_activity's member index). Only statistics that say the
+-- whole table is empty still make a full scan of another index look as cheap.
+-- The functions return exactly what they returned before: ids are
 -- globally unique, and the organization is still checked. Older binaries call
 -- the same functions with the same arguments.
 --

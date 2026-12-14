@@ -865,13 +865,34 @@ async function explained(work: (tx: postgres.TransactionSql) => Promise<unknown>
 }
 const buffers = (plan: { Plan: Record<string, unknown> }) =>
   Number(plan.Plan["Shared Hit Blocks"]) + Number(plan.Plan["Shared Read Blocks"]);
-/** Every scan of `relation` in a plan, subplans and CTEs included. */
-function scans(node: Record<string, unknown>, relation: string): Record<string, unknown>[] {
-  const children = (node.Plans as Record<string, unknown>[] | undefined) ?? [];
-  return [
-    ...(node["Relation Name"] === relation ? [node] : []),
-    ...children.flatMap((child) => scans(child, relation)),
-  ];
+type PlanNode = Record<string, unknown>;
+/**
+ * Every scan of `relation` in a plan, subplans and CTEs included: how it reads
+ * (a bitmap scan by the index its bitmap came from) and every condition it
+ * applies.
+ */
+function scans(node: PlanNode, relation: string): { how: string; conditions: string }[] {
+  const children = (node.Plans as PlanNode[] | undefined) ?? [];
+  const own = (n: PlanNode) =>
+    [n["Index Cond"], n["Recheck Cond"], n.Filter].filter((c) => c !== undefined).join(" ");
+  const bitmaps = (n: PlanNode): PlanNode[] =>
+    n["Node Type"] === "Bitmap Index Scan"
+      ? [n]
+      : ((n.Plans as PlanNode[] | undefined) ?? []).flatMap(bitmaps);
+  const scan =
+    node["Relation Name"] !== relation
+      ? []
+      : node["Node Type"] === "Bitmap Heap Scan"
+        ? [
+            {
+              how: `Bitmap Heap Scan:${bitmaps(node)
+                .map((b) => b["Index Name"])
+                .join(",")}`,
+              conditions: [own(node), ...bitmaps(node).map(own)].join(" "),
+            },
+          ]
+        : [{ how: `${node["Node Type"]}:${node["Index Name"] ?? ""}`, conditions: own(node) }];
+  return [...scan, ...children.flatMap((child) => scans(child, relation))];
 }
 /** Buffers of the activity maintenance a write's triggers ran, after `SELECT 'measure'`. */
 function maintenance(
@@ -922,7 +943,12 @@ async function bulkLibrary(
 test("maintenance and reads stay keyed for an organization new to the table statistics", async () => {
   const f = await fixture();
   const reader = actor(f.subjectId, true);
-  // Statistics that do not know this organization: it looks like one row.
+  // Statistics that know the table but not this organization: it looks like
+  // one row. Another organization's committed library makes the table known,
+  // whatever ran before; statistics of an empty table make every index look
+  // as cheap as the key.
+  const known = await fixture();
+  await shared.admin.begin((tx) => bulkLibrary(tx, known, [null, 0], [200, 200]));
   for (const table of [
     "knowledge_entries",
     "knowledge_entry_revisions",
@@ -977,9 +1003,9 @@ test("maintenance and reads stay keyed for an organization new to the table stat
   const byId = plans
     .filter((p) => !p["Query Text"].trimStart().startsWith("SELECT 1 FROM ONLY"))
     .flatMap((p) => scans(p.Plan, "knowledge_entries"))
-    .filter((scan) => /(^|\()id = /.test(String(scan["Index Cond"] ?? "")));
+    .filter((scan) => /(^|\()id = /.test(scan.conditions));
   expect(byId.length).toBeGreaterThan(0);
-  expect([...new Set(byId.map((scan) => scan["Index Name"]))]).toEqual(["knowledge_entries_pkey"]);
+  expect([...new Set(byId.map((scan) => scan.how))]).toEqual(["Index Scan:knowledge_entries_pkey"]);
   // Ordering costs about what the unordered list costs.
   expect(ordered).toBeLessThan(unordered * 1.2);
 }, 300_000);
