@@ -161,6 +161,9 @@ export const CANARY_WRITE_RESEND_WINDOW_MS = 15 * 60_000;
 // npm tags a brand-new package `latest: 0.0.0-stage` while its first version
 // waits in the staged-publishing queue for a maintainer's 2FA approval.
 const NPM_STAGED_PLACEHOLDER_VERSION = "0.0.0-stage";
+// A dist-tags read that npm answered 401; readRegistryPackage decides whether
+// the package is absent.
+const UNAUTHORIZED_TAGS = Symbol("unauthorized dist-tags");
 // Poll each still-invisible version after 5s, 10s, 20s, 40s, then every minute.
 const CANARY_RECEIPT_FIRST_POLL_MS = 5_000;
 const CANARY_RECEIPT_MAX_POLL_MS = 60_000;
@@ -309,6 +312,7 @@ async function readRegistryDocument(
   url: string,
   request: RegistryRequest,
   options: RegistryReadOptions,
+  unauthorizedMayBeAbsent = false,
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -339,6 +343,7 @@ async function readRegistryDocument(
     ? await options.custody.capture(name, response, options.signal)
     : await boundedCanaryBody(response, options.signal);
   if (response.status === 404) return undefined;
+  if (response.status === 401 && unauthorizedMayBeAbsent) return UNAUTHORIZED_TAGS;
   if (response.status === 429 || response.status >= 500) {
     throw new CanaryRegistryUnavailable(`Registry metadata for ${name} failed: ${response.status}`);
   }
@@ -370,7 +375,26 @@ export async function readRegistryPackage(
       `${base}/-/package/${encodeURIComponent(name)}/dist-tags${suffix}`,
       request,
       options,
+      true,
     );
+    if (tagsDocument === UNAUTHORIZED_TAGS) {
+      // npm answers 401, not 404, for the dist-tags of a package it has never
+      // published (a brand-new workspace package's first canary). Only a 404
+      // for the package itself proves that; anything else keeps the 401.
+      options.signal?.throwIfAborted();
+      options.beforeAdditionalRequest?.();
+      options.custody?.record("READ_SELECTION", { package: name, selection: "package" });
+      const packageDocument = await readRegistryDocument(
+        name,
+        `${base}/${encodeURIComponent(name)}${suffix}`,
+        request,
+        options,
+      );
+      if (packageDocument !== undefined) {
+        throw new Error(`Registry metadata for ${name} failed: 401`);
+      }
+      return { "dist-tags": {}, versions: {} };
+    }
     const tags = tagsDocument === undefined ? {} : tagsDocument;
     if (
       !tags ||
