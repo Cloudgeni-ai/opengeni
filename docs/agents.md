@@ -1140,7 +1140,8 @@ should do" box, then the Ready-made cards). Code:
   rather than creating another; **Create webhook** first checks for one made
   since the step opened (another tab) and uses it if it is active and fits,
   and it sends the setup's key (`idempotencyKey`), so two tabs pressing it
-  together get one webhook, the second without its secret. A chosen webhook (made before, or already in
+  together get one webhook, the second without its secret (an older server
+  that refuses the key gets the create again without it). A chosen webhook (made before, or already in
   the workspace) shows its URL above its source; its signing secret shows
   only once, when it is created, and isn't kept while the step is closed;
   without it, the URL's hint links to the source's page (in a new tab) to

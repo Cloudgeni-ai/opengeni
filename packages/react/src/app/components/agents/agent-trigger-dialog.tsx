@@ -485,10 +485,19 @@ function AgentTriggerDialogBody({
   /** Adds a source of the chosen kind; its events can start the agent right away. */
   const addSourceHere = async (choice: EventSourceChoice, idempotencyKey?: string) => {
     const request = createEventSourceRequest(t, { choice, name: "", visibility });
-    const created = await client.createEventSource(
-      workspaceId,
-      idempotencyKey && request.kind === "webhook" ? { ...request, idempotencyKey } : request,
-    );
+    const keyed =
+      idempotencyKey && request.kind === "webhook"
+        ? // Visibility is in the key: the same key with another request is refused.
+          { ...request, idempotencyKey: `${idempotencyKey}:${visibility}` }
+        : null;
+    let created;
+    try {
+      created = await client.createEventSource(workspaceId, keyed ?? request);
+    } catch (error) {
+      // An older server refuses the key; it still takes the rest.
+      if (!keyed || !refusesIdempotencyKey(error)) throw error;
+      created = await client.createEventSource(workspaceId, request);
+    }
     setAdded((current) => [...current, created.source]);
     return created;
   };
@@ -1090,6 +1099,20 @@ function SetupStep({
     <p data-agent-trigger-setup={setup} className="m-0 text-sm leading-5 text-fg-muted">
       {text}
     </p>
+  );
+}
+
+/** An older server's refusal of a create's `idempotencyKey` (its schema doesn't know it). */
+function refusesIdempotencyKey(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { status, body, message } = error as {
+    status?: unknown;
+    body?: unknown;
+    message?: unknown;
+  };
+  return (
+    status === 400 &&
+    [body, message].some((text) => typeof text === "string" && text.includes("idempotencyKey"))
   );
 }
 

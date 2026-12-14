@@ -1918,6 +1918,32 @@ test("Create webhook names the setup, so two tabs pressing it together make one 
   expect(count("createEventSource")).toBe(2);
 });
 
+test("an older server that refuses the key still makes the webhook, once, without it", async () => {
+  const { client, count, open, webhookUrl } = await renderFirstAlert();
+  const create = client.createEventSource.bind(client);
+  client.createEventSource = async (ws, request) => {
+    if ((request as { idempotencyKey?: string }).idempotencyKey) {
+      client.calls.push(["createEventSource", ws, request]);
+      throw Object.assign(new Error("Unrecognized key(s) in object: 'idempotencyKey'"), {
+        status: 400,
+        body: '{"error":"Unrecognized key(s) in object: \'idempotencyKey\'"}',
+      });
+    }
+    return create(ws, request);
+  };
+  const dialog = await open();
+  await act(async () => button(dialog, "Create webhook").click());
+  await flush();
+  await flush();
+  const requests = client.calls
+    .filter((call) => call[0] === "createEventSource")
+    .map((call) => call[2] as { idempotencyKey?: string });
+  expect(count("createEventSource")).toBe(2);
+  expect(requests[1]!.idempotencyKey).toBeUndefined();
+  expect(webhookUrl(dialog)).toStartWith("https://hooks.example.com/");
+  expect(dialog.textContent).toContain("Signing secret");
+});
+
 test("a keyed Create webhook that gets another tab's webhook shows its URL, not a secret", async () => {
   const { client, open, webhookUrl } = await renderFirstAlert();
   client.listEventSources = async () => [];
