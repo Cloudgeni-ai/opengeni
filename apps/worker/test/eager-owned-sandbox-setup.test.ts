@@ -4,12 +4,28 @@ import { buildManifest, buildOpenGeniAgent, runOwnedSandboxSetup } from "@openge
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  normalizeResourceMountPath,
+  resourceMountPath,
+  type ResourceRef,
+} from "@opengeni/contracts";
+import {
   createEagerOwnedSandboxSetup,
+  eagerSandboxIdentity,
   runEagerOwnedSandboxSetup,
   type EagerOwnedSandboxSetupDeps,
   type EagerOwnedSandboxSetupOptions,
 } from "../src/activities/agent-turn/owned-sandbox-setup";
 import { createObservability } from "@opengeni/observability";
+
+// The pinned SDK's own provided-session manifest step, which runs when a run starts.
+const { applyManifestToProvidedSession } = (await import(
+  new URL(
+    "./sandbox/runtime/providedSessionManifest.mjs",
+    import.meta.resolve("@openai/agents-core"),
+  ).href
+)) as {
+  applyManifestToProvidedSession: (session: unknown, manifest: unknown) => Promise<void>;
+};
 
 function depsFor(sandbox: { leaseEpoch: number; instanceId: string }) {
   const sandboxState = {
@@ -276,5 +292,106 @@ describe("a prestarted setup on a full /workspace", () => {
     expect(preparedInput.input).toContain(
       "- The workspace tools in the shell (ogtool and the Codemode client) were not installed.",
     );
+  });
+});
+
+describe("directories the worker delivered before the first model request", () => {
+  const environment = { HOME: "/workspace" };
+  const settings = testSettings({ sandboxBackend: "modal", webSearchEnabled: false });
+  const files: ResourceRef[] = [
+    { kind: "file", fileId: "00000000-0000-4000-8000-0000000000a1" },
+    { kind: "file", fileId: "00000000-0000-4000-8000-0000000000a2" },
+  ];
+  const downloads = files.map((resource) => ({
+    fileId: (resource as { fileId: string }).fileId,
+    filename: "report.pdf",
+    mountPath: resourceMountPath(resource),
+    url: "https://storage.test/report.pdf?sig=x",
+  }));
+  const deliveredPaths = new Set(
+    downloads.map((download) => normalizeResourceMountPath(download.mountPath)),
+  );
+
+  /** An eager box whose per-entry SDK materialization takes one provider
+   * round trip, like a mkdir command on a remote box. */
+  function eagerTurn(options: { lazy?: boolean } = {}) {
+    const materialized: string[] = [];
+    const box = {
+      state: { manifest: buildManifest(settings, [], environment) },
+      materializeEntry: async ({ path }: { path: string }) => {
+        await Bun.sleep(400);
+        materialized.push(path);
+      },
+    };
+    const agent = {
+      defaultManifest: buildManifest(settings, files, environment, downloads),
+    };
+    const sandboxState = {
+      resolvedSandbox: { leaseEpoch: 1, established: { instanceId: "box-a", session: box } },
+      lazyOwnedSandbox: options.lazy ? { session: box } : null,
+    };
+    const deps = { sandboxState, agent } as unknown as EagerOwnedSandboxSetupDeps;
+    return { box, agent, deps, sandboxState, materialized };
+  }
+
+  test("the run creates no delivered directory again", async () => {
+    const turn = eagerTurn();
+    const setup = createEagerOwnedSandboxSetup(
+      turn.deps,
+      { fileDownloadsMaterialized: true },
+      async () => undefined,
+    );
+    await setup.beforeModelStream(
+      { fileDownloadsMaterialized: true },
+      { box: eagerSandboxIdentity(turn.sandboxState as never)!, paths: deliveredPaths },
+    );
+    // What the SDK does with a provided session when the run starts. Before
+    // this change it created each delivered directory again, one at a time.
+    const started = performance.now();
+    await applyManifestToProvidedSession(turn.box, turn.agent.defaultManifest);
+    expect(performance.now() - started).toBeLessThan(300);
+    expect(turn.materialized).toEqual([]);
+    expect(Object.keys(turn.box.state.manifest.entries).sort()).toEqual([...deliveredPaths].sort());
+  });
+
+  test("a box rebound after delivery, or a lazy box, still gets the SDK's directories", async () => {
+    const rebound = eagerTurn();
+    const setup = createEagerOwnedSandboxSetup(rebound.deps, undefined, async () => undefined);
+    rebound.sandboxState.resolvedSandbox = {
+      leaseEpoch: 2,
+      established: { instanceId: "box-b", session: rebound.box },
+    };
+    await setup.beforeModelStream(
+      { fileDownloadsMaterialized: true },
+      { box: "1:box-a", paths: deliveredPaths },
+    );
+    await applyManifestToProvidedSession(rebound.box, rebound.agent.defaultManifest);
+    expect(rebound.materialized.sort()).toEqual([...deliveredPaths].sort());
+
+    const lazy = eagerTurn({ lazy: true });
+    await createEagerOwnedSandboxSetup(
+      lazy.deps,
+      undefined,
+      async () => undefined,
+    ).beforeModelStream(
+      { fileDownloadsMaterialized: true },
+      { box: "1:box-a", paths: deliveredPaths },
+    );
+    expect(Object.keys(lazy.box.state.manifest.entries)).toEqual([]);
+  }, 10_000);
+
+  test("a failed setup records nothing and surfaces its own error", async () => {
+    const turn = eagerTurn();
+    const failure = new Error("clone failed");
+    const setup = createEagerOwnedSandboxSetup(turn.deps, undefined, async () => {
+      throw failure;
+    });
+    await expect(
+      setup.beforeModelStream(
+        { fileDownloadsMaterialized: true },
+        { box: "1:box-a", paths: deliveredPaths },
+      ),
+    ).rejects.toBe(failure);
+    expect(Object.keys(turn.box.state.manifest.entries)).toEqual([]);
   });
 });

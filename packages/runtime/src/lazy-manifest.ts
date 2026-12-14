@@ -63,3 +63,47 @@ async function recordLazyMaterializedDirectoriesUnscoped(
     entries: { ...currentEntries, ...targetEntries },
   });
 }
+
+/**
+ * Record the plain directory placeholders of file downloads the worker itself
+ * delivered into this session's box, so the run does not create each of those
+ * directories again, one provider round trip at a time, before its first model
+ * request. `delivered` holds normalized manifest paths whose directories the
+ * delivery created. Only an addition that is such a path and a plain empty
+ * directory is recorded; everything else stays with the SDK's normal
+ * validation and materialization, which also reports any refusal as before.
+ */
+export function recordDeliveredDirectories(
+  session: SandboxSessionLike,
+  target: Manifest,
+  delivered: ReadonlySet<string>,
+): void {
+  const current = session.state?.manifest;
+  if (!current || delivered.size === 0) return;
+  const { entries: currentEntries, ...currentMetadata } = current;
+  const { entries: targetEntries, ...targetMetadata } = target;
+  if (!isDeepStrictEqual(currentMetadata, targetMetadata)) return;
+  if (
+    Object.entries(currentEntries).some(
+      ([path, entry]) => path in targetEntries && !isDeepStrictEqual(entry, targetEntries[path]),
+    )
+  )
+    return;
+  try {
+    // The SDK validates every logical path the same way before it applies one.
+    if (Array.from(target.iterEntries()).length === 0) return;
+  } catch {
+    return;
+  }
+  const emptyDirectory = new Manifest({ entries: { placeholder: { type: "dir" } } }).entries
+    .placeholder;
+  const recorded = Object.entries(targetEntries).filter(
+    ([path, entry]) =>
+      !(path in currentEntries) && delivered.has(path) && isDeepStrictEqual(entry, emptyDirectory),
+  );
+  if (recorded.length === 0) return;
+  session.state.manifest = new Manifest({
+    ...current,
+    entries: { ...currentEntries, ...Object.fromEntries(recorded) },
+  });
+}

@@ -19,7 +19,11 @@ import { orgAgentEndUserSubject, resolveOrgAgentToolLogins } from "./org-agent-t
 import { lazyProvisionEnabled, routingEnabled } from "../../sandbox-routing";
 import { gitTokensMintedByOpengeni } from "../../standalone-git-credentials";
 import { createAttemptVaultAccess } from "./secret-resolver";
-import { promptEpochModelKey, resolveAgentToolFamilies } from "@opengeni/contracts";
+import {
+  normalizeResourceMountPath,
+  promptEpochModelKey,
+  resolveAgentToolFamilies,
+} from "@opengeni/contracts";
 import {
   freezeAgentLearningPolicy,
   recoverLegacyKnowledgeConfirmations,
@@ -99,7 +103,12 @@ import {
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { ToolResultStore } from "./tool-result-store";
 import { attendanceChangeNote } from "./unattended";
-import { createEagerOwnedSandboxSetup, hasEagerOwnedSandboxSetup } from "./owned-sandbox-setup";
+import {
+  createEagerOwnedSandboxSetup,
+  eagerSandboxIdentity,
+  hasEagerOwnedSandboxSetup,
+  type DeliveredSandboxDirectories,
+} from "./owned-sandbox-setup";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { createTurnHistorySink } from "./history-sink";
@@ -2303,6 +2312,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           try {
             let fileMaterializationFailures: SandboxFileDownloadFailure[] = [];
             let fileDownloadsMaterializedForRun = false;
+            let deliveredFileDirectories: DeliveredSandboxDirectories | undefined;
             if (
               sandboxState.resolvedSandbox &&
               sandboxState.setupBoxSession &&
@@ -2313,6 +2323,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               let fileMaterializationCache: "hit" | "miss" = "miss";
               try {
                 const boxInstanceId = sandboxState.resolvedSandbox.established.instanceId;
+                const deliveryBox = eagerSandboxIdentity(sandboxState);
                 // A successful transfer is durable for this exact filesystem instance.
                 // Do not turn later model startup into an integrity scan. If an owner or
                 // agent removes the file, it can be restored explicitly through the
@@ -2368,6 +2379,23 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                   const succeededFileIds = downloadsToMaterialize
                     .map((download) => download.fileId)
                     .filter((fileId) => !failedFileIds.has(fileId));
+                  // Each delivered file's directory now exists in this box as a
+                  // real directory. A path any failed download shares stays
+                  // with the SDK.
+                  const failedPaths = new Set(
+                    downloadsToMaterialize
+                      .filter((download) => failedFileIds.has(download.fileId))
+                      .map((download) => normalizeResourceMountPath(download.mountPath)),
+                  );
+                  const deliveredPaths = new Set(
+                    downloadsToMaterialize
+                      .filter((download) => !failedFileIds.has(download.fileId))
+                      .map((download) => normalizeResourceMountPath(download.mountPath))
+                      .filter((path) => !failedPaths.has(path)),
+                  );
+                  if (deliveryBox && deliveredPaths.size > 0) {
+                    deliveredFileDirectories = { box: deliveryBox, paths: deliveredPaths };
+                  }
                   if (succeededFileIds.length > 0) {
                     await markSandboxFileResourcesMaterialized(db, {
                       accountId: input.accountId,
@@ -2470,6 +2498,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               modelUsageDispatchId,
               workerPreparationStartedAt,
               fileDownloadsMaterializedForRun,
+              ...(deliveredFileDirectories ? { deliveredFileDirectories } : {}),
               eagerOwnedSandboxSetup,
               unavailableSandboxFilesNote,
               runCredentialsNote,

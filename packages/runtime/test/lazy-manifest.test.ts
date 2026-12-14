@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { RunContext } from "@openai/agents";
 import { dir, file, Manifest, SandboxAgent, type SandboxSessionLike } from "@openai/agents/sandbox";
-import { recordLazyMaterializedDirectories } from "../src/lazy-manifest";
+import {
+  recordDeliveredDirectories,
+  recordLazyMaterializedDirectories,
+} from "../src/lazy-manifest";
 import { workspaceSkills } from "../src/workspace-skills";
 import { RoutingSandboxSession, type RoutableBackendSession } from "../src/sandbox";
 import { UnixLocalSandboxClient } from "@openai/agents/sandbox/local";
@@ -13,6 +16,14 @@ import { join } from "node:path";
 const { SandboxRuntimeManager } = await import(
   new URL("./sandbox/runtime/manager.mjs", import.meta.resolve("@openai/agents-core")).href
 );
+const { applyManifestToProvidedSession } = (await import(
+  new URL(
+    "./sandbox/runtime/providedSessionManifest.mjs",
+    import.meta.resolve("@openai/agents-core"),
+  ).href
+)) as {
+  applyManifestToProvidedSession: (session: unknown, manifest: Manifest) => Promise<void>;
+};
 
 function backend(manifest = new Manifest()): SandboxSessionLike {
   return {
@@ -223,4 +234,71 @@ describe("lazy logical manifest handoff", () => {
       expect(scans).toBe(before + 1);
     });
   }
+});
+
+describe("delivered file directories", () => {
+  /** A provided session whose SDK materialization is recorded. */
+  function provided(manifest: Manifest) {
+    const materialized: string[] = [];
+    const session = {
+      state: { manifest },
+      materializeEntry: async ({ path }: { path: string }) => {
+        materialized.push(path);
+      },
+    };
+    return { session: session as unknown as SandboxSessionLike, materialized };
+  }
+
+  const base = new Manifest({ environment: { HOME: "/workspace" } });
+  const target = new Manifest({
+    ...base,
+    entries: {
+      repo: dir(),
+      "files/a": dir(),
+      "files/b": dir(),
+      "files/inline": dir({ children: { "note.txt": file({ content: "x" }) } }),
+    },
+  });
+
+  test("records only delivered plain directories; the SDK still applies the rest", async () => {
+    const { session, materialized } = provided(base);
+    recordDeliveredDirectories(session, target, new Set(["files/a", "files/inline", "missing"]));
+    expect(Object.keys(session.state.manifest.entries).sort()).toEqual(["files/a"]);
+    await applyManifestToProvidedSession(session, target);
+    expect(materialized.sort()).toEqual(["files/b", "files/inline", "repo"]);
+    // The end state is the one the SDK alone reaches.
+    const alone = provided(base);
+    await applyManifestToProvidedSession(alone.session, target);
+    expect(alone.materialized.sort()).toEqual(["files/a", "files/b", "files/inline", "repo"]);
+    expect(session.state.manifest.entries).toEqual(alone.session.state.manifest.entries);
+  });
+
+  test("leaves a different manifest or a conflicting entry to the SDK", async () => {
+    for (const current of [
+      new Manifest({ environment: { HOME: "/elsewhere" } }),
+      new Manifest({ ...base, entries: { "files/a": file({ content: "conflict" }) } }),
+    ]) {
+      const { session } = provided(current);
+      recordDeliveredDirectories(session, target, new Set(["files/a", "files/b"]));
+      expect(session.state.manifest).toBe(current);
+    }
+    // The SDK still reports its own refusal of the conflicting entry.
+    const { session } = provided(
+      new Manifest({ ...base, entries: { "files/a": file({ content: "conflict" }) } }),
+    );
+    recordDeliveredDirectories(session, target, new Set(["files/a"]));
+    await expect(applyManifestToProvidedSession(session, target)).rejects.toThrow(
+      "cannot replace manifest entry types",
+    );
+  });
+
+  test("nothing delivered or nothing new keeps the manifest object", () => {
+    const { session } = provided(base);
+    recordDeliveredDirectories(session, target, new Set());
+    expect(session.state.manifest).toBe(base);
+    recordDeliveredDirectories(session, target, new Set(["files/a"]));
+    const recorded = session.state.manifest;
+    recordDeliveredDirectories(session, target, new Set(["files/a"]));
+    expect(session.state.manifest).toBe(recorded);
+  });
 });

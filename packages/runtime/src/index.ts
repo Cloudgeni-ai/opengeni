@@ -52,6 +52,7 @@ import {
   dropSandboxSetupNotices,
 } from "./sandbox-setup-notices";
 export { queueSandboxSetupNotice, takeSandboxSetupNotices } from "./sandbox-setup-notices";
+export { recordDeliveredDirectories } from "./lazy-manifest";
 export {
   installToolOutputSecretRedaction,
   isPlaintextSecretReadTool,
