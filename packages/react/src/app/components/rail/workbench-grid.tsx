@@ -34,6 +34,7 @@ import {
   fits,
   layoutRects,
   dragDivider,
+  leafWithItem,
   movePane,
   sameItem,
   splitPane,
@@ -256,6 +257,8 @@ export function WorkbenchDropZone({
   alone.current = !splitShown;
   // The pane whose header is being dragged (its id is readable only on drop).
   const draggedPane = useRef<string | null>(null);
+  // The chat or app a row of this window is dragging (readable only on drop).
+  const draggedItem = useRef<PaneItem | null>(null);
   useEffect(() => {
     let idle: ReturnType<typeof setTimeout> | undefined;
     // A drag of what the page shows, alone, which has nowhere to go.
@@ -277,8 +280,14 @@ export function WorkbenchDropZone({
       const row = source?.closest("[data-session-row][draggable=true]");
       const pane = source?.closest("[data-pane-drag]");
       draggedPane.current = pane?.getAttribute("data-pane-drag") ?? null;
-      if (!row && !pane) return;
       const rowChat = row?.getAttribute("data-session-row");
+      const rowApp = source?.closest("[data-app-drag]")?.getAttribute("data-app-drag");
+      draggedItem.current = rowChat
+        ? { kind: "chat", sessionId: rowChat.toLowerCase() }
+        : rowApp
+          ? { kind: "app", appId: rowApp.toLowerCase() }
+          : null;
+      if (!row && !pane) return;
       pageDrag =
         alone.current &&
         rowChat !== undefined &&
@@ -300,6 +309,7 @@ export function WorkbenchDropZone({
     // later pane drag from another window is never mistaken for it.
     const onDragEnd = () => {
       draggedPane.current = null;
+      draggedItem.current = null;
       reset();
     };
     // Reset once the drop has been handled: a capture listener would
@@ -353,8 +363,15 @@ export function WorkbenchDropZone({
     });
     return canAddPane(probe, room);
   };
-  const movingDuringDrag = (types: readonly string[]): string | null =>
-    types.includes(PANE_DRAG_TYPE) ? draggedPane.current : null;
+  // What the drop moves rather than adds: a pane by its header, or the pane
+  // already showing the chat or app a row drags (a move needs no new room).
+  const movingDuringDrag = (types: readonly string[]): string | null => {
+    if (types.includes(PANE_DRAG_TYPE)) return draggedPane.current;
+    const item = draggedItem.current;
+    if (!item || !splitShown) return null;
+    if (sameItem(item, pageItem.current)) return PAGE_PANE_ID;
+    return leafWithItem(current, item)?.id ?? null;
+  };
   if (!dragging) return null;
   const preview = target ? panes.find((pane) => pane.id === target.paneId) : null;
   const shape = preview && target ? zoneRect(preview, target.zone) : null;

@@ -186,6 +186,7 @@ export function SiteSessionGroupHeading({
         // Drag onto a project to move the row there, like a chat row, or onto
         // the canvas to open the app beside what's there.
         draggable
+        data-app-drag={origin.siteId}
         onDragStart={(event) => {
           event.stopPropagation();
           event.dataTransfer.effectAllowed = "move";

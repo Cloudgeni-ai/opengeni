@@ -189,6 +189,22 @@ test("with six panes open, an edge offers no seventh, though a centre still open
   expect(view.preview()).toBeNull();
   await view.over({ x: 250, y: 600 }, appDrag);
   expect(view.preview()?.getAttribute("data-workbench-drop-preview")).toBe("center");
+  await act(async () => {
+    window.dispatchEvent(new Event("dragend"));
+  });
+  // A chat already in a pane moves there instead: no seventh pane needed.
+  const open = CHAT_TWO.replace(/.$/, "2");
+  const row = document.createElement("div");
+  row.setAttribute("data-session-row", open);
+  row.setAttribute("draggable", "true");
+  document.body.append(row);
+  const rowDrag = { [SESSION_DRAG_TYPE]: open, [SESSION_WORKSPACE_DRAG_TYPE]: WORKSPACE };
+  await view.start(rowDrag, row);
+  await view.over({ x: 250, y: 20 }, rowDrag);
+  expect(view.preview()?.getAttribute("data-workbench-drop-preview")).toBe("top");
+  await view.drop({ x: 250, y: 20 }, rowDrag);
+  expect(calls).toEqual([["open", { kind: "chat", sessionId: open }, PAGE_PANE_ID, "top"]]);
+  row.remove();
   await view.unmount();
 });
 

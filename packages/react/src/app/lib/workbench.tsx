@@ -24,6 +24,7 @@ import {
   closePagePane,
   findLeaf,
   fits,
+  carrySizes,
   fitToRoom,
   followRoute,
   isEntityId,
@@ -378,7 +379,17 @@ export function WorkbenchProvider(props: {
     [change, focusPane, roomFor],
   );
   const resize = useCallback(
-    (splitId: string, sizes: number[]) => change((current) => resizeSplit(current, splitId, sizes)),
+    (splitId: string, sizes: number[]) =>
+      // On the saved arrangement: panes a smaller window hides keep their place.
+      change(
+        (whole) => {
+          const size = roomRef.current;
+          const shown = size ? fitToRoom(whole, size.width, size.height) : whole;
+          if (shown === whole) return resizeSplit(whole, splitId, sizes);
+          return carrySizes(whole, resizeSplit(shown, splitId, sizes));
+        },
+        { whole: true },
+      ),
     [change],
   );
   // A pane that isn't shown can't be the focused one: once the panes hide,

@@ -330,6 +330,43 @@ export function panesInPageOrder(root: LayoutNode): PaneLeaf[] {
   return leaves(root).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
+function holds(node: LayoutNode, id: string): boolean {
+  return node.id === id || (node.type === "split" && node.children.some((c) => holds(c, id)));
+}
+
+/**
+ * The saved arrangement with the shares set on `shown` (the same arrangement
+ * fitted to a smaller window): each split keeps its hidden children's
+ * shares, and the children on screen divide the rest as shown, so a resize
+ * in a small window loses no pane.
+ */
+export function carrySizes(saved: LayoutNode, shown: LayoutNode): LayoutNode {
+  const splits = new Map<string, PaneSplit>();
+  const collect = (node: LayoutNode) => {
+    if (node.type !== "split") return;
+    splits.set(node.id, node);
+    node.children.forEach(collect);
+  };
+  collect(shown);
+  const carry = (node: LayoutNode): LayoutNode => {
+    if (node.type === "pane") return node;
+    const children = node.children.map(carry);
+    const seen = splits.get(node.id);
+    if (!seen) return { ...node, children };
+    // A shown child is this child, or what is left of it when fitting
+    // collapsed it to one of its own.
+    const at = node.children.map((child) =>
+      seen.children.findIndex((each) => holds(child, each.id)),
+    );
+    const shownShare = node.sizes.reduce((sum, size, i) => (at[i]! >= 0 ? sum + size : sum), 0);
+    const sizes = node.sizes.map((size, i) =>
+      at[i]! >= 0 ? (seen.sizes[at[i]!] ?? 0) * shownShare : size,
+    );
+    return { ...node, children, sizes: normalize(sizes) };
+  };
+  return carry(saved);
+}
+
 export type PaneRect = { id: string; x: number; y: number; width: number; height: number };
 export type DividerRect = {
   splitId: string;

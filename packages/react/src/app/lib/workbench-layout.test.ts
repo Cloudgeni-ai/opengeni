@@ -7,6 +7,7 @@ import {
   SINGLE_PAGE,
   closePagePane,
   canAddPane,
+  carrySizes,
   dragDivider,
   fitShares,
   fits,
@@ -281,6 +282,35 @@ describe("sizes", () => {
     expect(order(layout)).toEqual(["a", "b", PAGE_PANE_ID]);
     expect(order(swapPanes(layout, "a", "b"))).toEqual(order(layout));
     expect(order(movePane(layout, "b", PAGE_PANE_ID, "left"))).toEqual(order(layout));
+  });
+
+  test("shares set in a smaller window carry back to the whole arrangement, its hidden panes kept", () => {
+    const three = splitPane(
+      splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!,
+      "a",
+      "right",
+      leaf("b", chat(CHAT_B)),
+    )!;
+    const saved = resizeSplit(three, three.id, [1, 1, 1]);
+    const shown = fitToRoom(saved, 2 * PANE_MIN_WIDTH, 800);
+    expect(shape(shown)).toBe("row(P,a)");
+    const resized = resizeSplit(shown, shown.id, [0.3, 0.7]);
+    const carried = carrySizes(saved, resized);
+    expect(shape(carried)).toBe("row(P,a,b)");
+    // b keeps its third; P and a share the other two thirds as shown.
+    expect(sizesOf(carried)).toEqual([0.2, 0.47, 0.33]);
+    // A split fitting collapsed to one of its panes still takes its share.
+    const nested = splitPane(
+      splitPane(SINGLE_PAGE, PAGE_PANE_ID, "right", leaf("a", chat(CHAT_A)))!,
+      "a",
+      "bottom",
+      leaf("b", chat(CHAT_B)),
+    )!;
+    const low = fitToRoom(nested, 1000, PANE_MIN_HEIGHT);
+    expect(shape(low)).toBe("row(P,a)");
+    const outer = carrySizes(nested, resizeSplit(low, low.id, [0.3, 0.7]));
+    expect(shape(outer)).toBe("row(P,col(a,b))");
+    expect(sizesOf(outer)).toEqual([0.3, 0.7]);
   });
 });
 

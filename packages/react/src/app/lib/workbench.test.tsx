@@ -174,6 +174,24 @@ describe("the workbench", () => {
     await view.unmount();
   });
 
+  test("resizing in a smaller window keeps the panes it hides", async () => {
+    const view = await mountWorkbench({ subjectId: "me" });
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_A }, PAGE_PANE_ID, "right"),
+    );
+    const first = leaves(view.workbench().layout)[1]!.id;
+    await view.run((workbench) =>
+      workbench.open({ kind: "chat", sessionId: CHAT_B }, first, "right"),
+    );
+    await view.run((workbench) => workbench.setRoom({ width: 700, height: 900 }));
+    const shown = view.workbench().layout;
+    expect(shape(shown)).toBe("row(P,1a)");
+    await view.run((workbench) => workbench.resize(shown.id, [0.4, 0.6]));
+    await view.run((workbench) => workbench.setRoom(ROOM));
+    expect(shape(view.workbench().layout)).toBe("row(P,1a,2b)");
+    await view.unmount();
+  });
+
   test("two windows keep each other's workspaces' arrangements", async () => {
     const other = await mountWorkbench({ subjectId: "me", workspaceId: OTHER_WORKSPACE });
     const view = await mountWorkbench({ subjectId: "me" });
