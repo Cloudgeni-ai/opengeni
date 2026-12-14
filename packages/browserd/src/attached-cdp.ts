@@ -198,6 +198,8 @@ export const connectAttachedBrowserBridge: AttachedBrowserBridgeConnector = asyn
  * connection in this process records the tabs it holds here, so releasing a
  * tab detaches Chrome's debugger only once no other session still holds it.
  * Keyed by browser profile connection (device and connection generation).
+ * Controllers of other workspaces run in processes of their own; the agent,
+ * which relays every controller's requests, does the same across them.
  */
 const debuggerHolders = new Map<string, Set<AttachedChromeCdpConnection>>();
 
@@ -726,8 +728,14 @@ export class AttachedChromeCdpConnection implements BrowserCdpConnection {
       }
       if (!shown) return "unavailable";
       if (this.attachedTabs.has(tabId)) {
-        await this.bridge.request({ type: "debugger.detach", tabId });
+        const released = await this.bridge.request<{ heldElsewhere?: unknown }>({
+          type: "debugger.detach",
+          tabId,
+        });
         this.forgetReleasedAttachment(tabId);
+        // A controller of another workspace still debugs the tab, so Chrome
+        // would not close the dialog: leave the tab where it is.
+        if (released?.heldElsewhere === true) return "unavailable";
       }
       await this.bridge.request({ type: "tabs.activate", tabId: shown.id });
       // Give back only this switch, never one the person made meanwhile.

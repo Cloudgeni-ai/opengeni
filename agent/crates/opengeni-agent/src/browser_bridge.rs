@@ -7,7 +7,7 @@
 //! reusable [`BrowserIdentity`](https://docs.opengeni.ai/) state snapshot.
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     io::Write as _,
     net::Shutdown,
     path::{Path, PathBuf},
@@ -47,6 +47,10 @@ const MAX_AUTH_MESSAGE_BYTES: usize = 4 * 1024;
 const MAX_ATTACHED_PROFILES: usize = 1_000;
 const MAX_TABS_PER_PROFILE: usize = 100_000;
 const MAX_PENDING_COMMANDS: usize = 4_096;
+/// Tabs whose debugger holders are tracked at once; more are relayed as
+/// before, without holders.
+const MAX_DEBUGGER_HOLDER_TABS: usize = 4_096;
+const MAX_DEBUGGER_HOLDER_BYTES: usize = 128;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long past the caller's timeout an unanswered command still counts as
 /// work the extension is doing.
@@ -1149,6 +1153,10 @@ enum ControllerMessage {
         #[serde(rename = "expectedConnectionGeneration")]
         expected_connection_generation: String,
         payload: serde_json::Value,
+        /// The controller process that holds what this request attaches.
+        /// Controllers the agent started name the holder it gave them.
+        #[serde(default)]
+        holder: Option<String>,
     },
 }
 
@@ -1233,6 +1241,7 @@ struct InventoryState {
     profiles: BTreeMap<String, ConnectedProfile>,
     pending: HashMap<String, PendingCommand>,
     connection_ends: VecDeque<v1::AttachedBrowserConnectionEnd>,
+    debugger_holders: HashMap<DebuggerTab, DebuggerHolders>,
 }
 
 impl InventoryState {
@@ -1243,8 +1252,30 @@ impl InventoryState {
             profiles: BTreeMap::new(),
             pending: HashMap::new(),
             connection_ends: VecDeque::new(),
+            debugger_holders: HashMap::new(),
         }
     }
+}
+
+/// One tab of one profile's live state (device and placement generation),
+/// with the tab id as the controller sent it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DebuggerTab {
+    device_id: String,
+    placement_generation: String,
+    tab: String,
+}
+
+/// The controller processes using the extension's one debugger attachment to
+/// a tab. Chrome keeps one attachment per tab for the extension, so a
+/// controller's release detaches it only when no other controller holds it.
+#[derive(Debug)]
+struct DebuggerHolders {
+    /// The extension's number for the attachment the holders use; a new
+    /// attachment (Chrome ended the old one) starts a new set of holders.
+    attachment: Option<serde_json::Value>,
+    tab_id: serde_json::Value,
+    holders: BTreeSet<String>,
 }
 
 /// Why this bridge saw one extension connection end.
@@ -1331,6 +1362,149 @@ impl BrowserBridgeInventory {
             profile.device.state_generation.is_none()
                 && profile.device.connection_generation == placement
         })
+    }
+
+    /// A controller's request. Controllers of different workspaces can use
+    /// one tab, and the extension keeps one debugger attachment per tab: a
+    /// holder's attach is recorded here, where every controller's requests
+    /// meet, and its detach reaches the extension only once no other holder
+    /// uses the attachment. Requests without a holder are relayed as they are.
+    async fn controller_request(
+        &self,
+        request_id: &str,
+        device_id: &str,
+        expected_connection_generation: &str,
+        payload: serde_json::Value,
+        holder: Option<&str>,
+    ) -> Result<ExtensionCommandResult, BrowserBridgeError> {
+        let kind = payload.get("type").and_then(serde_json::Value::as_str);
+        let tab_id = payload.get("tabId").cloned();
+        let (Some(holder), Some(kind @ ("debugger.attach" | "debugger.detach")), Some(tab_id)) =
+            (holder, kind, tab_id)
+        else {
+            return self
+                .request(
+                    request_id,
+                    device_id,
+                    expected_connection_generation,
+                    payload,
+                )
+                .await;
+        };
+        let key = DebuggerTab {
+            device_id: device_id.to_string(),
+            placement_generation: expected_connection_generation.to_string(),
+            tab: tab_id.to_string(),
+        };
+        if kind == "debugger.detach" {
+            let held_elsewhere = {
+                let mut state = self.state.write().expect("browser bridge inventory lock");
+                match state.debugger_holders.get_mut(&key) {
+                    Some(entry) => {
+                        entry.holders.remove(holder);
+                        let held = !entry.holders.is_empty();
+                        if !held {
+                            state.debugger_holders.remove(&key);
+                        }
+                        held
+                    }
+                    None => false,
+                }
+            };
+            if held_elsewhere {
+                return Ok(ExtensionCommandResult {
+                    payload: Some(serde_json::json!({ "detached": false, "heldElsewhere": true })),
+                    error: None,
+                });
+            }
+            return self
+                .request(
+                    request_id,
+                    device_id,
+                    expected_connection_generation,
+                    payload,
+                )
+                .await;
+        }
+        let result = self
+            .request(
+                request_id,
+                device_id,
+                expected_connection_generation,
+                payload,
+            )
+            .await?;
+        if result.error.is_none() {
+            let attachment = result
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("attachment"))
+                .filter(|attachment| !attachment.is_null())
+                .cloned();
+            let mut state = self.state.write().expect("browser bridge inventory lock");
+            let tracked = state.debugger_holders.len();
+            match state.debugger_holders.get_mut(&key) {
+                Some(entry) => {
+                    if attachment.is_some() && entry.attachment != attachment {
+                        entry.attachment = attachment;
+                        entry.holders.clear();
+                    }
+                    entry.holders.insert(holder.to_string());
+                }
+                None if tracked < MAX_DEBUGGER_HOLDER_TABS => {
+                    state.debugger_holders.insert(
+                        key,
+                        DebuggerHolders {
+                            attachment,
+                            tab_id,
+                            holders: BTreeSet::from([holder.to_string()]),
+                        },
+                    );
+                }
+                None => {}
+            }
+        }
+        Ok(result)
+    }
+
+    /// A controller process ended: what it still held is released, and a tab
+    /// it was the last holder of is detached, as its own release would have.
+    pub fn release_debugger_holder(&self, holder: &str) {
+        let orphaned = {
+            let mut state = self.state.write().expect("browser bridge inventory lock");
+            let mut orphaned = Vec::new();
+            state.debugger_holders.retain(|key, entry| {
+                if !entry.holders.remove(holder) || !entry.holders.is_empty() {
+                    return true;
+                }
+                orphaned.push((key.clone(), entry.tab_id.clone()));
+                false
+            });
+            orphaned
+        };
+        if orphaned.is_empty() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        for (key, tab_id) in orphaned {
+            let inventory = self.clone();
+            runtime.spawn(async move {
+                let request_id = uuid::Uuid::new_v4().to_string();
+                if let Err(error) = inventory
+                    .request(
+                        &request_id,
+                        &key.device_id,
+                        &key.placement_generation,
+                        serde_json::json!({ "type": "debugger.detach", "tabId": tab_id }),
+                    )
+                    .await
+                {
+                    debug!(%error, "a departed controller's debugger attachment was not released");
+                }
+            });
+        }
     }
 
     async fn request(
@@ -1471,6 +1645,12 @@ impl BrowserBridgeInventory {
             None,
             BrowserBridgeRequestFailure::Fenced,
         );
+        // Attachments outlive a native reconnect of the same live state, and
+        // end with it.
+        let placement = device.placement_generation().to_string();
+        state
+            .debugger_holders
+            .retain(|key, _| key.device_id != device.id || key.placement_generation == placement);
         state.profiles.insert(
             device.id.clone(),
             ConnectedProfile {
@@ -1959,11 +2139,15 @@ async fn serve_controller(
             device_id,
             expected_connection_generation,
             payload,
+            holder,
         } = message;
         if protocol_version != BRIDGE_PROTOCOL_VERSION {
             return Err(BrowserBridgeError::Protocol(
                 "controller protocol version is unsupported".to_string(),
             ));
+        }
+        if let Some(holder) = &holder {
+            bounded_string(holder, 1, MAX_DEBUGGER_HOLDER_BYTES, "debugger holder")?;
         }
         let request_inventory = inventory.clone();
         let request_responses = responses.clone();
@@ -1987,11 +2171,12 @@ async fn serve_controller(
             async move {
                 let result = if accepted {
                     request_inventory
-                        .request(
+                        .controller_request(
                             &request_id,
                             &device_id,
                             &expected_connection_generation,
                             payload,
+                            holder.as_deref(),
                         )
                         .await
                 } else {
@@ -4215,6 +4400,117 @@ mod tests {
         let _ = chromium.kill().await;
         server.shutdown().await.expect("shutdown");
         assert!(status.success(), "browserd's restricted-page suite failed");
+    }
+
+    #[tokio::test]
+    async fn a_tab_debugger_shared_by_controllers_is_detached_by_its_last_holder() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let server = BrowserBridgeServer::start(directory.path())
+            .await
+            .expect("start");
+        let device_id = "11111111-1111-4111-8111-111111111111";
+        let mut extension =
+            test_support::connect_extension(directory.path(), device_id, "port-1", Some("live-1"))
+                .await;
+        while server.inventory().snapshot().devices.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // The extension answers each command, numbering attachments as it
+        // makes them; what it was sent is recorded.
+        let (sent_tx, mut sent) = mpsc::unbounded_channel::<serde_json::Value>();
+        let attachment = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let answering = Arc::clone(&attachment);
+        let answerer = tokio::spawn(async move {
+            while let Ok(Some(frame)) = read_native_frame(&mut extension).await {
+                let command: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+                let payload = command["payload"].clone();
+                let result = match payload["type"].as_str() {
+                    Some("debugger.attach") => json!({
+                        "attached": true,
+                        "attachment": answering.load(std::sync::atomic::Ordering::SeqCst)
+                    }),
+                    _ => json!({ "detached": true }),
+                };
+                sent_tx.send(payload).unwrap();
+                let reply = json!({
+                    "type": "command_result", "requestId": command["requestId"],
+                    "deviceId": device_id, "connectionGeneration": "port-1",
+                    "ok": true, "payload": result, "error": null
+                });
+                write_native_frame(&mut extension, &serde_json::to_vec(&reply).unwrap())
+                    .await
+                    .unwrap();
+            }
+        });
+        let inventory = server.inventory();
+        let call = |holder: &'static str, kind: &'static str| {
+            let inventory = inventory.clone();
+            async move {
+                inventory
+                    .controller_request(
+                        &uuid::Uuid::new_v4().to_string(),
+                        device_id,
+                        "live-1",
+                        json!({ "type": kind, "tabId": "5" }),
+                        Some(holder),
+                    )
+                    .await
+                    .unwrap()
+                    .payload
+                    .unwrap()
+            }
+        };
+        let mut next_sent = || {
+            sent.try_recv()
+                .ok()
+                .map(|payload| payload["type"].as_str().unwrap().to_string())
+        };
+
+        // Two controllers use one tab; the first one's release leaves the
+        // attachment to the second, and nothing reaches Chrome.
+        call("first", "debugger.attach").await;
+        call("second", "debugger.attach").await;
+        assert_eq!(next_sent().as_deref(), Some("debugger.attach"));
+        assert_eq!(next_sent().as_deref(), Some("debugger.attach"));
+        let released = call("first", "debugger.detach").await;
+        assert_eq!(released["heldElsewhere"], true);
+        assert_eq!(next_sent(), None);
+        // The last holder's release detaches.
+        assert_eq!(call("second", "debugger.detach").await["detached"], true);
+        assert_eq!(next_sent().as_deref(), Some("debugger.detach"));
+
+        // A controller that ends without releasing is released for it: the
+        // tab is detached once no one else holds it.
+        call("first", "debugger.attach").await;
+        call("second", "debugger.attach").await;
+        next_sent();
+        next_sent();
+        inventory.release_debugger_holder("second");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(next_sent(), None);
+        inventory.release_debugger_holder("first");
+        let mut detached = None;
+        for _ in 0..100 {
+            detached = next_sent();
+            if detached.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(detached.as_deref(), Some("debugger.detach"));
+
+        // Chrome ended an attachment and a controller made a new one: holders
+        // of the old one no longer keep it.
+        call("first", "debugger.attach").await;
+        next_sent();
+        attachment.store(2, std::sync::atomic::Ordering::SeqCst);
+        call("second", "debugger.attach").await;
+        next_sent();
+        assert_eq!(call("second", "debugger.detach").await["detached"], true);
+        assert_eq!(next_sent().as_deref(), Some("debugger.detach"));
+
+        answerer.abort();
+        server.shutdown().await.unwrap();
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@ import { macPersonInput } from "./macos-person-input";
 import { createCuaRuntime, missingLinuxLibraryError } from "./sdk";
 import { cuaWorkerGone, type CuaDesktopRuntime } from "./wire";
 import { windowsFronting } from "./windows-foreground";
+import { physicalDesktopInputLease } from "./desktop-input-lease";
 
 /** The part of the CUA SDK a desktop runtime uses. */
 type CuaSdk = {
@@ -202,6 +203,9 @@ export async function createCuaComputerDriver(
       process.platform === "win32" ? "windows" : process.platform === "linux" ? "linux" : "macos",
       {
         ...(context.cursorIdentity ? { cursorIdentity: context.cursorIdentity } : {}),
+        // A physical desktop's foreground input is shared with every other
+        // session on it, in this process and in other workspaces' controllers.
+        ...(physical ? { desktopInput: physicalDesktopInputLease() } : {}),
         ...(process.platform === "darwin"
           ? {
               ...(nativeBinary
