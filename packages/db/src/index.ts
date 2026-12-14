@@ -22732,6 +22732,37 @@ export async function getScheduledTaskIncludingDeleted(
   });
 }
 
+/**
+ * `getScheduledTaskIncludingDeleted` with the task's clock revision read in
+ * the same statement, so the revision is the one of the schedule read: a
+ * timing edit raises both in one transaction.
+ */
+export async function getScheduledTaskWithClockIncludingDeleted(
+  db: Database,
+  workspaceId: string,
+  taskId: string,
+): Promise<(ScheduledTask & { deletedAt: string | null; clockRevision: number }) | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const task = schema.scheduledTasks;
+    const [row] = await scopedDb
+      .select({
+        task,
+        clockRevision: sql<number>`coalesce((select clock_revision from scheduled_task_fire_state
+        where task_id = ${task.id}), 0)`,
+      })
+      .from(task)
+      .where(and(eq(task.workspaceId, workspaceId), eq(task.id, taskId)))
+      .limit(1);
+    return row
+      ? {
+          ...mapScheduledTask(row.task),
+          deletedAt: row.task.deletedAt?.toISOString() ?? null,
+          clockRevision: Number(row.clockRevision),
+        }
+      : null;
+  });
+}
+
 /** Task-first deletion lock; call only inside the surrounding lifecycle transaction. */
 export async function getScheduledTaskIncludingDeletedForUpdate(
   db: Database,

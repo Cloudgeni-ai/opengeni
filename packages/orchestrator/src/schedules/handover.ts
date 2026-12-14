@@ -9,8 +9,8 @@ import {
 } from "./fires";
 import {
   getScheduledTaskIncludingDeleted,
+  getScheduledTaskWithClockIncludingDeleted,
   markScheduledTaskTemporalSpecSynced,
-  readScheduledTaskClockRevision,
   withWorkspaceRls,
   type Database,
 } from "@opengeni/db";
@@ -130,10 +130,10 @@ export async function lockScheduledTaskScheduleWriter(
 }
 
 function liveTask(
-  task: (ScheduledTask & { deletedAt: string | null }) | null,
+  task: (ScheduledTask & { deletedAt: string | null; clockRevision?: number }) | null,
 ): ScheduledTask | null {
   if (!task || task.deletedAt !== null || task.schedule.type === "manual") return null;
-  const { deletedAt: _deletedAt, ...live } = task;
+  const { deletedAt: _deletedAt, clockRevision: _clockRevision, ...live } = task;
   return live;
 }
 
@@ -186,11 +186,14 @@ async function handoverStep(
   task: ScheduledTaskHandoverTask,
   target: ScheduledTaskOrchestrationBackend,
 ): Promise<StepOutcome> {
-  const current = await getScheduledTaskIncludingDeleted(tx, task.workspaceId, task.id);
+  // The task and its clock revision in one snapshot: what is applied below
+  // is stamped with the revision of the schedule it applies.
+  const current = await getScheduledTaskWithClockIncludingDeleted(tx, task.workspaceId, task.id);
   if (current && current.temporalScheduleId !== task.temporalScheduleId) {
     throw new Error("Scheduled task Temporal identity changed");
   }
   const live = liveTask(current);
+  const clockRevision = current?.clockRevision ?? 0;
   const row = await lockScheduledTaskOrchestration(tx, task.id);
   const temporal = context.temporal;
   const nowMs = await (context.clockMs ?? databaseClockMs)(tx);
@@ -226,16 +229,11 @@ async function handoverStep(
         handover: null,
         nextFireAtMs: nowMs,
       });
-      await recordScheduleSpecCurrent(tx, live);
+      await recordScheduleSpecCurrent(tx, live, clockRevision);
       return { kind: "continue" };
     }
-    await finishMoveToTemporal(
-      temporal,
-      live,
-      row,
-      await readScheduledTaskClockRevision(tx, { workspaceId: live.workspaceId, taskId: live.id }),
-    );
-    await recordScheduleSpecCurrent(tx, live);
+    await finishMoveToTemporal(temporal, live, row, clockRevision);
+    await recordScheduleSpecCurrent(tx, live, clockRevision);
     await deleteScheduledTaskOrchestration(tx, task.id);
     return { kind: "continue" };
   }
@@ -246,7 +244,7 @@ async function handoverStep(
       await deleteScheduledTaskOrchestration(tx, task.id);
       return stop("temporal", "settled");
     }
-    return await continueMoveToPostgres(context, tx, live, row, nowMs);
+    return await continueMoveToPostgres(context, tx, live, clockRevision, row, nowMs);
   }
 
   const owner = row?.backend ?? "temporal";
@@ -271,10 +269,11 @@ async function handoverStep(
         identity: identityOf(live),
         row: null,
         applied: appliedScheduleOf(live),
+        clockRevision,
         nowMs,
       });
       await saveScheduledTaskOrchestration(tx, applied.row);
-      await recordScheduleSpecCurrent(tx, live);
+      await recordScheduleSpecCurrent(tx, live, clockRevision);
       return stop("postgres", "settled");
     }
     const description = await temporal.describe(task.temporalScheduleId);
@@ -286,10 +285,11 @@ async function handoverStep(
         identity: identityOf(live),
         row: null,
         applied: appliedScheduleOf(live),
+        clockRevision,
         nowMs,
       });
       await saveScheduledTaskOrchestration(tx, applied.row);
-      await recordScheduleSpecCurrent(tx, live);
+      await recordScheduleSpecCurrent(tx, live, clockRevision);
       return stop("postgres", "settled");
     }
     const overlap = appliedScheduleOf(live).overlapPolicy;
@@ -297,7 +297,7 @@ async function handoverStep(
       return stop("temporal", "deferred");
     await saveScheduledTaskOrchestration(
       tx,
-      placeholderRow(live, nowMs, {
+      placeholderRow(live, clockRevision, nowMs, {
         direction: "to_postgres",
         phase: "pausing",
         atMs: nowMs,
@@ -344,15 +344,15 @@ async function handoverStep(
 export async function recordScheduleSpecCurrent(
   tx: Database,
   task: Pick<ScheduledTask, "id" | "workspaceId">,
+  clockRevision: number,
 ): Promise<void> {
   const identity = { workspaceId: task.workspaceId, taskId: task.id };
-  // Recorded only for the task's current clock (main's #8936): a stale
-  // revision would leave the mark unrecorded.
-  await readScheduledTaskClockRevision(tx, identity)
-    .then((clockRevision) =>
-      markScheduledTaskTemporalSpecSynced(tx, { ...identity, clockRevision }),
-    )
-    .catch(() => undefined);
+  // Recorded for the clock revision read with the schedule just applied
+  // (main's #8936): after a later edit the mark is not recorded, and that
+  // edit's own write records it.
+  await markScheduledTaskTemporalSpecSynced(tx, { ...identity, clockRevision }).catch(
+    () => undefined,
+  );
 }
 
 function identityOf(task: ScheduledTask) {
@@ -366,6 +366,7 @@ function identityOf(task: ScheduledTask) {
 
 function placeholderRow(
   task: ScheduledTask,
+  clockRevision: number,
   nowMs: number,
   handover: ScheduledTaskOrchestration["handover"],
 ): ScheduledTaskOrchestration {
@@ -376,6 +377,7 @@ function placeholderRow(
     appliedSchedule: applied.schedule,
     overlapPolicy: applied.overlapPolicy,
     paused: applied.paused,
+    appliedClockRevision: clockRevision,
     nextFireAtMs: null,
     processedThroughMs: nowMs,
     specUpdatedAtMs: nowMs,
@@ -391,6 +393,7 @@ async function continueMoveToPostgres(
   context: ScheduledTaskHandoverContext,
   tx: Database,
   task: ScheduledTask,
+  clockRevision: number,
   row: ScheduledTaskOrchestration,
   nowMs: number,
 ): Promise<StepOutcome> {
@@ -412,13 +415,14 @@ async function continueMoveToPostgres(
       appliedSchedule: applied.schedule,
       overlapPolicy: applied.overlapPolicy,
       paused: applied.paused,
+      appliedClockRevision: clockRevision,
       processedThroughMs: fromMs,
       specUpdatedAtMs: fromMs,
       remainingActions: task.schedule.type === "once" ? 1 : null,
       nextFireAtMs: nowMs,
       handover: null,
     });
-    await recordScheduleSpecCurrent(tx, task);
+    await recordScheduleSpecCurrent(tx, task, clockRevision);
     return { kind: "stop", result: { owner: "postgres", state: "settled" } };
   }
   if (!description.paused) {
@@ -463,6 +467,7 @@ async function continueMoveToPostgres(
     appliedSchedule: applied.schedule,
     overlapPolicy: applied.overlapPolicy,
     paused: applied.paused,
+    appliedClockRevision: clockRevision,
     processedThroughMs: watermarkMs,
     specUpdatedAtMs,
     bufferedFireAtMs,
@@ -472,7 +477,7 @@ async function continueMoveToPostgres(
     claimUntilMs: null,
     handover: { direction: "to_postgres", phase: "deleting", atMs: nowMs },
   });
-  await recordScheduleSpecCurrent(tx, task);
+  await recordScheduleSpecCurrent(tx, task, clockRevision);
   return { kind: "continue" };
 }
 

@@ -16,6 +16,7 @@ import {
   createScheduledTask,
   deleteScheduledTask,
   getScheduledTask,
+  readScheduledTaskClockRevision,
   updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
@@ -355,6 +356,14 @@ describe("Postgres schedule synchronizer", () => {
     });
     await sync!.sync(subject);
     const updated = await row(subject);
+    // The applied schedule carries the clock revision of the edit it applies;
+    // fires of the old schedule computed before that kept the old one.
+    const clockRevision = await readScheduledTaskClockRevision(client.db, {
+      workspaceId: scope.workspaceId,
+      taskId: subject.id,
+    });
+    expect(clockRevision).toBeGreaterThan(rewound!.appliedClockRevision);
+    expect(updated!.appliedClockRevision).toBe(clockRevision);
     const due = scheduleMatchingTimes(
       subject.schedule,
       rewound!.processedThroughMs,

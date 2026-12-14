@@ -3,7 +3,7 @@ import {
   createOrchestratorApiWorkflowClient,
   type TemporalScheduleWriters,
 } from "./orchestrator/workflow-client";
-import { trackedOrchestratorStarter } from "@opengeni/orchestrator";
+import { orchestratorTemporalFallbackStarter } from "@opengeni/orchestrator";
 // ---- end Postgres orchestrator ----
 import { startAccountDeletionDispatch } from "./account-deletion";
 import { checkDefaultOrganizationAtStartup } from "./auth/default-organization";
@@ -180,15 +180,18 @@ export async function createTemporalWorkflowClient(
   // only after the starts that began before it (OrchestratorStartsInFlight).
   // While a dormant orchestrator holds a listed workspace's starts
   // (holdWorkspaceStarts), they are refused rather than started here.
+  // A REJECT_DUPLICATE id (a retried manual trigger) first looks for a run
+  // the Postgres engine retains: a workspace moved back from Postgres is not
+  // listed once its move settles.
   let held: ((workspaceId: string) => boolean) | undefined;
   const starts = createApiNonSessionWorkflowStarts({
     settings,
     db,
-    workflow: trackedOrchestratorStarter(
-      temporal.workflow,
-      undefined,
-      (workspaceId) => held?.(workspaceId) ?? false,
-    ),
+    workflow: orchestratorTemporalFallbackStarter(temporal.workflow, {
+      db,
+      dbSchema: settings.dbSchema,
+      held: (workspaceId) => held?.(workspaceId) ?? false,
+    }),
   });
   const scheduleWriters = {
     withDeadline: <T>(deadline: number, work: () => Promise<T>) =>

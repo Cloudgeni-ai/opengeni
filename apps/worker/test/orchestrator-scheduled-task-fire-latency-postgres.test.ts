@@ -142,6 +142,8 @@ async function ownByPostgres(task: ScheduledTask): Promise<void> {
       },
       row: null,
       applied: appliedScheduleOf(task),
+      // A task just created: no clock change yet.
+      clockRevision: 0,
       nowMs: await databaseClockMs(tx),
     });
     await saveScheduledTaskOrchestration(tx, applied.row);

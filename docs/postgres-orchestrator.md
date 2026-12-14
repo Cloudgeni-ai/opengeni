@@ -367,6 +367,13 @@ tasks across tenants without a SECURITY DEFINER routine.
   repeated local minute, whichever engine started it. Applying a schedule
   records its spec as current (`markScheduledTaskTemporalSpecSynced`), so a
   Postgres-owned task never asks for a Temporal spec reconciliation.
+- **Clock revision.** Applying a schedule stores the task's clock revision
+  ([scheduled-task-access.md](scheduled-task-access.md), read in the same
+  statement as the schedule) as `applied_clock_revision`, and every fire of
+  that schedule carries it, as a Temporal Schedule's action does. Once a
+  timing edit or pause commits, a fire of the replaced schedule is obsolete
+  at admission, whether it was queued before the edit or ticked before the
+  synchronizer applied it.
 - **Tick** (control workers). Claims due claims rows with `SKIP LOCKED`,
   then per task, in its workspace scope, locks the row, runs one scheduler
   pass and enqueues each start as `scheduledTaskFireWorkflow` under

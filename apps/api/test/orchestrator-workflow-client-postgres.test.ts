@@ -3,6 +3,7 @@ import { createDb, type DbClient } from "@opengeni/db";
 import {
   OrchestratorWorkspaceStartsNotReadyError,
   createOrchestratorStartsInFlight,
+  orchestratorTemporalFallbackStarter,
   recordOrchestratorCutoverMarker,
   trackedOrchestratorStarter,
 } from "@opengeni/orchestrator";
@@ -149,6 +150,62 @@ describe("API workflow client composition", () => {
       await composed.close();
     }
     expect(created).toEqual([]);
+  });
+
+  // Review (PR #8574 round 12, r4914518928): the dormant API's Temporal
+  // starter did not look at the Postgres engine's retained runs, so a
+  // manual trigger retried after its workspace moved back to Temporal (and
+  // the move settled) started a second run there.
+  test("a manual trigger retried after a settled move back is not started again on Temporal", async () => {
+    if (!shared) return;
+    const task = {
+      id: crypto.randomUUID(),
+      accountId: crypto.randomUUID(),
+      workspaceId: crypto.randomUUID(),
+    } as never;
+    const trigger = (triggerWorkflowId: string) => ({
+      task,
+      agentRunUsageIdempotencyKey: `usage-${triggerWorkflowId}`,
+      triggerWorkflowId,
+      initiator: { kind: "system" } as never,
+    });
+    const triggerWorkflowId = `scheduled-task-trigger-${crypto.randomUUID()}`;
+    // The first trigger ran on Postgres, while the workspace was there.
+    const routed = await createOrchestratorApiWorkflowClient({
+      settings: testSettings({ dbSchema: shared.schema, orchestrator: "postgres" }),
+      db: client!.db,
+      temporal: async () => fakeTemporal([]),
+      engines: engines.postgresOnly,
+      handoverSweepIntervalMs: 0,
+    });
+    try {
+      await routed.client.triggerScheduledTask(trigger(triggerWorkflowId));
+    } finally {
+      await routed.close();
+      await shared.admin.unsafe(`delete from ${shared.schema}.orchestrator_cutover_marker`);
+    }
+    // The Temporal client's starts, as createTemporalWorkflowClient builds
+    // them, once nothing is listed any more and no engine runs here.
+    const started: string[] = [];
+    const starts = createApiNonSessionWorkflowStarts({
+      settings: testSettings(),
+      db: client!.db,
+      workflow: orchestratorTemporalFallbackStarter(
+        {
+          start: async (_type: string, options: { workflowId: string }) => {
+            started.push(options.workflowId);
+          },
+        } as never,
+        { db: client!.db, dbSchema: shared.schema, held: () => false },
+      ),
+    });
+    // The retry is the same run: refused as a duplicate, as on one engine.
+    await starts.client.triggerScheduledTask(trigger(triggerWorkflowId));
+    expect(started).toEqual([]);
+    // A new trigger has no run on record: it starts on Temporal.
+    const fresh = `scheduled-task-trigger-${crypto.randomUUID()}`;
+    await starts.client.triggerScheduledTask(trigger(fresh));
+    expect(started).toEqual([fresh]);
   });
 
   test("a Temporal-only API keeps serving through its own Temporal client when starting the Postgres engine in place fails", async () => {

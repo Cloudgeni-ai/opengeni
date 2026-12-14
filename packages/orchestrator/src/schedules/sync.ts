@@ -3,8 +3,7 @@ import type { OrchestratorEngines } from "@opengeni/config";
 import { appliedScheduleOf } from "./state";
 import { applyScheduledTaskSchedule, type ScheduledFireJobs } from "./fires";
 import {
-  getScheduledTaskIncludingDeleted,
-  readScheduledTaskClockRevision,
+  getScheduledTaskWithClockIncludingDeleted,
   withWorkspaceRls,
   WorkspaceNotFoundError,
   type Database,
@@ -148,10 +147,14 @@ export function createOrchestratedScheduleSynchronizer(input: {
     tx: Database,
     task: Pick<ScheduledTask, "id" | "workspaceId" | "temporalScheduleId">,
   ): Promise<void> {
-    const current = await getScheduledTaskIncludingDeleted(tx, task.workspaceId, task.id);
+    // The task and its clock revision in one snapshot, so the schedule
+    // applied below carries the revision of that schedule, not of an edit
+    // that commits in between.
+    const current = await getScheduledTaskWithClockIncludingDeleted(tx, task.workspaceId, task.id);
     if (current && current.temporalScheduleId !== task.temporalScheduleId) {
       throw new Error("Scheduled task Temporal identity changed");
     }
+    const clockRevision = current?.clockRevision ?? 0;
     const row = await lockScheduledTaskOrchestration(tx, task.id);
     if (
       row?.handover &&
@@ -173,21 +176,15 @@ export function createOrchestratedScheduleSynchronizer(input: {
       }
       // The Temporal schedule's fires carry the task's clock revision, so a
       // fire of a spec written before a later timing edit is fenced off.
-      const clockRevision = live
-        ? await readScheduledTaskClockRevision(tx, {
-            workspaceId: live.workspaceId,
-            taskId: live.id,
-          })
-        : 0;
       await temporal.withDeadline(Date.now() + WRITE_TIMEOUT_MS, async () => {
         if (!live) {
           await temporal.remove(task.temporalScheduleId);
           return;
         }
-        const { deletedAt: _deletedAt, ...latest } = live;
+        const { deletedAt: _deletedAt, clockRevision: _clockRevision, ...latest } = live;
         await temporal.upsert(latest, clockRevision);
       });
-      if (live) await recordScheduleSpecCurrent(tx, live);
+      if (live) await recordScheduleSpecCurrent(tx, live, clockRevision);
       if (!live && row) await deleteScheduledTaskOrchestration(tx, task.id);
       return;
     }
@@ -199,7 +196,7 @@ export function createOrchestratedScheduleSynchronizer(input: {
       if (row) await deleteScheduledTaskOrchestration(tx, task.id);
       return;
     }
-    const { deletedAt: _deletedAt, ...latest } = live;
+    const { deletedAt: _deletedAt, clockRevision: _clockRevision, ...latest } = live;
     const applied = await applyScheduledTaskSchedule({
       tx,
       jobs: input.jobs,
@@ -211,6 +208,7 @@ export function createOrchestratedScheduleSynchronizer(input: {
       },
       row,
       applied: appliedScheduleOf(latest),
+      clockRevision,
       nowMs: await databaseClockMs(tx),
     });
     // Removing the Temporal Schedule above finished a pending deletion step.
@@ -218,7 +216,7 @@ export function createOrchestratedScheduleSynchronizer(input: {
       ...applied.row,
       handover: temporal ? null : (row?.handover ?? null),
     });
-    await recordScheduleSpecCurrent(tx, latest);
+    await recordScheduleSpecCurrent(tx, latest, clockRevision);
   }
 }
 

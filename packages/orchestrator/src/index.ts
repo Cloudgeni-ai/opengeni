@@ -86,6 +86,7 @@ export {
   OrchestratorWorkspaceStartsNotReadyError,
   orchestratorStartFence,
   orchestratorRetainedRuns,
+  orchestratorTemporalFallbackStarter,
   orchestratorStartsInFlight,
   orchestratorStartWorkspaceId,
   trackedOrchestratorStarter,

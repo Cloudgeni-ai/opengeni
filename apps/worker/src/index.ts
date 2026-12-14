@@ -154,8 +154,7 @@ import {
 } from "./editable-artifact-pdf-converter-service";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
 import {
-  orchestratorRetainedRuns,
-  trackedOrchestratorStarter,
+  orchestratorTemporalFallbackStarter,
   type OrchestratorRoutedStarter,
 } from "@opengeni/orchestrator";
 import { sandboxLifecycleTaskQueue } from "./sandbox-reaper-contract";
@@ -672,12 +671,7 @@ export async function createWorkerWorkflowSignaler(
     // Postgres is not listed once its move settles.
     ...createWorkerWorkflowStarts(
       settings,
-      trackedOrchestratorStarter(
-        temporal.workflow,
-        undefined,
-        undefined,
-        orchestratorRetainedRuns(db, settings.dbSchema),
-      ),
+      orchestratorTemporalFallbackStarter(temporal.workflow, { db, dbSchema: settings.dbSchema }),
     ),
     temporalWorkflow: temporal.workflow,
     check: async () => {

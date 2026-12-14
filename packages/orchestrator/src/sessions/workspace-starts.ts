@@ -299,6 +299,32 @@ export function trackedOrchestratorStarter<W extends { start(...args: never[]): 
 export type OrchestratorRetainedRuns = (workflowId: string) => Promise<string | null>;
 
 /**
+ * The plain Temporal starter of a worker or API whose Postgres engine is not
+ * running (yet, or any more): trackedOrchestratorStarter with the engine's
+ * retained runs (orchestratorRetainedRuns) looked up for REJECT_DUPLICATE
+ * ids, so an id that ran on Postgres before a move back settled is refused
+ * here as the routed starts refuse it. `held` as for trackedOrchestratorStarter.
+ */
+export function orchestratorTemporalFallbackStarter<
+  W extends { start(...args: never[]): Promise<unknown> },
+>(
+  workflow: W,
+  input: {
+    db: Database;
+    dbSchema: string;
+    held?: (workspaceId: string) => boolean;
+    inFlight?: OrchestratorStartsInFlight;
+  },
+): W {
+  return trackedOrchestratorStarter(
+    workflow,
+    input.inFlight,
+    input.held,
+    orchestratorRetainedRuns(input.db, input.dbSchema),
+  );
+}
+
+/**
  * The Postgres engine's retained runs, read without its engine (one indexed
  * statement). A database without the job schema (42P01) or a role not
  * granted it yet (42501) has no runs there.

@@ -57,6 +57,12 @@ export type ScheduledTaskOrchestration = {
   appliedSchedule: ScheduledTaskScheduleSpec;
   overlapPolicy: ScheduledTaskAppliedOverlap;
   paused: boolean;
+  /**
+   * The task's clock revision read with `appliedSchedule` (in one snapshot).
+   * Every fire of the applied schedule carries it, so once a timing edit has
+   * committed, fires of the schedule it replaces are obsolete at admission.
+   */
+  appliedClockRevision: number;
   nextFireAtMs: number | null;
   processedThroughMs: number;
   specUpdatedAtMs: number;
@@ -78,6 +84,7 @@ type OrchestrationRow = {
   applied_schedule: ScheduledTaskScheduleSpec;
   overlap_policy: ScheduledTaskAppliedOverlap;
   paused: boolean;
+  applied_clock_revision: number;
   next_fire_at: number | null;
   processed_through: number;
   spec_updated_at: number;
@@ -97,7 +104,7 @@ const timestamp = (ms: number | null) =>
 const SELECT_COLUMNS = sql`
   o.task_id::text as task_id, o.account_id::text as account_id,
   o.workspace_id::text as workspace_id, o.backend, o.temporal_schedule_id,
-  o.applied_schedule, o.overlap_policy, o.paused,
+  o.applied_schedule, o.overlap_policy, o.paused, o.applied_clock_revision,
   ${epochMs(sql`c.next_fire_at`)} as next_fire_at,
   ${epochMs(sql`o.processed_through`)} as processed_through,
   ${epochMs(sql`o.spec_updated_at`)} as spec_updated_at,
@@ -120,6 +127,7 @@ function fromRow(row: OrchestrationRow): ScheduledTaskOrchestration {
     appliedSchedule: row.applied_schedule,
     overlapPolicy: row.overlap_policy,
     paused: row.paused,
+    appliedClockRevision: Number(row.applied_clock_revision),
     nextFireAtMs: row.next_fire_at === null ? null : Number(row.next_fire_at),
     processedThroughMs: Number(row.processed_through),
     specUpdatedAtMs: Number(row.spec_updated_at),
@@ -243,12 +251,12 @@ export async function saveScheduledTaskOrchestration(
     with saved as (
     insert into scheduled_task_orchestration (
       task_id, account_id, workspace_id, backend, temporal_schedule_id, applied_schedule,
-      overlap_policy, paused, processed_through, spec_updated_at,
+      overlap_policy, paused, applied_clock_revision, processed_through, spec_updated_at,
       buffered_fire_at, running_fire_key, remaining_actions, handover
     ) values (
       ${row.taskId}::uuid, ${row.accountId}::uuid, ${row.workspaceId}::uuid, ${row.backend},
       ${row.temporalScheduleId}, ${JSON.stringify(row.appliedSchedule)}::jsonb,
-      ${row.overlapPolicy}, ${row.paused},
+      ${row.overlapPolicy}, ${row.paused}, ${row.appliedClockRevision}::integer,
       ${timestamp(row.processedThroughMs)}, ${timestamp(row.specUpdatedAtMs)},
       ${timestamp(row.bufferedFireAtMs)}, ${row.runningFireKey}, ${row.remainingActions},
       ${row.handover === null ? null : JSON.stringify(row.handover)}::jsonb
@@ -259,6 +267,7 @@ export async function saveScheduledTaskOrchestration(
       applied_schedule = excluded.applied_schedule,
       overlap_policy = excluded.overlap_policy,
       paused = excluded.paused,
+      applied_clock_revision = excluded.applied_clock_revision,
       processed_through = excluded.processed_through,
       spec_updated_at = excluded.spec_updated_at,
       buffered_fire_at = excluded.buffered_fire_at,

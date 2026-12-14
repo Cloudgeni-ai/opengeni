@@ -12,7 +12,13 @@ import {
   scheduledTaskLocalMinute,
   scheduledTaskSpringForwardFires,
 } from "@opengeni/core";
-import { createDb, listScheduledTaskRuns, updateScheduledTask, type DbClient } from "@opengeni/db";
+import {
+  createDb,
+  getScheduledTaskWithClockIncludingDeleted,
+  listScheduledTaskRuns,
+  updateScheduledTask,
+  type DbClient,
+} from "@opengeni/db";
 import {
   advanceScheduledTaskFires,
   appliedScheduleOf,
@@ -195,6 +201,7 @@ function ownedRow(
     appliedSchedule: task.schedule,
     overlapPolicy,
     paused: false,
+    appliedClockRevision: 0,
     nextFireAtMs: sinceMs,
     processedThroughMs: sinceMs,
     specUpdatedAtMs: sinceMs,
@@ -494,6 +501,34 @@ describe("clock changes", () => {
 });
 
 describe("schedule edits", () => {
+  /** The API's synchronizer applying the task's current schedule at `nowMs`. */
+  async function applyEdit(task: ScheduledTask, jobs: ScheduledFireJobs, nowMs: number) {
+    await withScheduledTaskScope(client.db, task, async (tx) => {
+      // The schedule and its clock revision in one snapshot, as the synchronizer reads them.
+      const current = await getScheduledTaskWithClockIncludingDeleted(
+        tx,
+        task.workspaceId,
+        task.id,
+      );
+      const row = await lockScheduledTaskOrchestration(tx, task.id);
+      const applied = await applyScheduledTaskSchedule({
+        tx,
+        jobs,
+        identity: {
+          taskId: task.id,
+          accountId: task.accountId,
+          workspaceId: task.workspaceId,
+          temporalScheduleId: task.temporalScheduleId,
+        },
+        row,
+        applied: appliedScheduleOf(current!),
+        clockRevision: current!.clockRevision,
+        nowMs,
+      });
+      await saveScheduledTaskOrchestration(tx, applied.row);
+    });
+  }
+
   /**
    * A daily schedule in Oslo moved from `before` to `after` local time, after
    * the engine started the fire at `queuedIso` and before that fire ran; the
@@ -519,27 +554,10 @@ describe("schedule edits", () => {
       new Date(input.queuedIso).toISOString(),
     ]);
 
-    const edited = await updateScheduledTask(client.db, task.workspaceId, task.id, {
+    await updateScheduledTask(client.db, task.workspaceId, task.id, {
       schedule: daily("Europe/Oslo", ...input.after),
     });
-    // The edit as the API's synchronizer applies it.
-    await withScheduledTaskScope(client.db, task, async (tx) => {
-      const row = await lockScheduledTaskOrchestration(tx, task.id);
-      const applied = await applyScheduledTaskSchedule({
-        tx,
-        jobs,
-        identity: {
-          taskId: task.id,
-          accountId: task.accountId,
-          workspaceId: task.workspaceId,
-          temporalScheduleId: task.temporalScheduleId,
-        },
-        row,
-        applied: appliedScheduleOf(edited),
-        nowMs: Date.parse(input.editIso),
-      });
-      await saveScheduledTaskOrchestration(tx, applied.row);
-    });
+    await applyEdit(task, jobs, Date.parse(input.editIso));
     // The queued fire, processed now, belongs to the old schedule.
     expect(await fire(task, started[1]!)).toEqual({
       action: "blocked",
@@ -580,6 +598,84 @@ describe("schedule edits", () => {
       queuedIso: "2027-10-31T08:01:00Z",
       editIso: "2027-10-31T08:01:40Z",
       nextIso: "2027-10-31T08:02:00Z",
+    });
+  }, 180_000);
+
+  /**
+   * Daily 09:00 Oslo (summer time, UTC+2) edited to 15:00 on Tuesday 15 June
+   * 2027 at 06:50 UTC, before the edit is applied, so the engine still
+   * computes 09:00 local from its applied schedule. A Temporal Schedule
+   * written before the edit fires that time too, with the old revision,
+   * and its fire is obsolete (main's #8936). `reach` brings the old time's
+   * fire about while the edit is not applied yet.
+   */
+  async function staleApply(
+    reach: (task: ScheduledTask, jobs: ScheduledFireJobs) => Promise<void>,
+  ) {
+    const task = await syncTask(daily("Europe/Oslo", 9, 0));
+    const { jobs, started } = recordingJobs();
+    const sinceMs = Date.parse("2027-06-14T07:00:00Z") - 10 * 60_000;
+    await tick(task, jobs, sinceMs, ownedRow(task, sinceMs, "buffer_one"));
+    await tick(task, jobs, Date.parse("2027-06-14T07:00:30Z"));
+    expect(await fire(task, started[0]!)).toMatchObject({ action: "handed_off" });
+
+    await updateScheduledTask(client.db, task.workspaceId, task.id, {
+      schedule: daily("Europe/Oslo", 15, 0),
+    });
+    await reach(task, jobs);
+    expect(started.slice(1).map((id) => new Date(nominalOf(id)).toISOString())).toEqual([
+      "2027-06-15T07:00:00.000Z",
+    ]);
+    expect(await fire(task, started[1]!)).toEqual({
+      action: "blocked",
+      reason: "scheduled_fire_obsolete",
+    });
+
+    // Once applied, the new time fires with the edit's revision and runs.
+    await applyEdit(task, jobs, Date.parse("2027-06-15T08:00:00Z"));
+    await tick(task, jobs, Date.parse("2027-06-15T13:00:30Z"));
+    expect(started.slice(2).map((id) => new Date(nominalOf(id)).toISOString())).toEqual([
+      "2027-06-15T13:00:00.000Z",
+    ]);
+    expect(await fire(task, started[2]!)).toMatchObject({ action: "handed_off" });
+    expect(await runCount(task)).toBe(2);
+  }
+
+  test("a fire of the old time ticked after an edit committed but before it is applied creates no run", async () => {
+    await staleApply(async (task, jobs) => {
+      const old = await tick(task, jobs, Date.parse("2027-06-15T07:00:30Z"));
+      expect(old.appliedSchedule).toEqual(daily("Europe/Oslo", 9, 0));
+    });
+  }, 180_000);
+
+  test("a fire of the old time from a late sync's pass over the old schedule creates no run", async () => {
+    // No tick before the synchronizer applies the edit at 07:10 UTC: its
+    // first pass fires what came due under the old schedule.
+    await staleApply(async (task, jobs) => {
+      await applyEdit(task, jobs, Date.parse("2027-06-15T07:10:00Z"));
+    });
+  }, 180_000);
+
+  test("with Temporal unreachable side by side, the old time's fire during the outage creates no run", async () => {
+    // The synchronizer removes a leftover Temporal Schedule before applying
+    // the edit; with Temporal down that fails, the edit stays pending, and
+    // the row keeps the old time for the whole outage.
+    await staleApply(async (task, jobs) => {
+      const synchronizer = createOrchestratedScheduleSynchronizer({
+        db: client.db,
+        jobs,
+        primary: "postgres",
+        temporal: {
+          withDeadline: async <T>(_deadline: number, work: () => Promise<T>) => await work(),
+          remove: async () => {
+            throw new Error("Temporal is unreachable");
+          },
+        } as unknown as ScheduledTaskTemporalPort,
+        logger: quiet,
+      });
+      await expect(synchronizer.sync(task)).rejects.toThrow("Temporal is unreachable");
+      const old = await tick(task, jobs, Date.parse("2027-06-15T07:00:30Z"));
+      expect(old.appliedSchedule).toEqual(daily("Europe/Oslo", 9, 0));
     });
   }, 180_000);
 });

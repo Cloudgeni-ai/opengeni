@@ -1,4 +1,4 @@
-import { readScheduledTaskClockRevision, type Database } from "@opengeni/db";
+import type { Database } from "@opengeni/db";
 import type { OrchestratorJobs } from "../sql/jobs";
 import type { ScheduledTaskOrchestration } from "../sql/schedules";
 import { scheduledActionWorkflowId } from "./calculator";
@@ -23,10 +23,12 @@ import {
  * gives a Schedule's action (`<temporal schedule id>-workflow-<RFC 3339
  * nominal time>`), started with REJECT_DUPLICATE. The fire workflow uses
  * that id as the run's producer key, so a nominal time fired by both
- * backends records one run. A fire carries the task's clock revision when
- * it is enqueued (omitted while it is zero), so a fire still queued when the
- * timing rule changes, or the task is paused, creates no run, as a Temporal
- * fire of the replaced schedule does (docs/scheduled-task-access.md).
+ * backends records one run. A fire carries the clock revision its schedule
+ * was applied with (`appliedClockRevision`, omitted while it is zero), like
+ * a Temporal Schedule's action does, so once a timing edit or pause commits,
+ * a fire of the replaced schedule creates no run, whether it was queued
+ * before the edit or ticked before the synchronizer applied it
+ * (docs/scheduled-task-access.md).
  *
  * This module only imports types from the job queue; the caller passes the
  * OrchestratorJobs instance it constructed.
@@ -99,8 +101,7 @@ export async function advanceScheduledTaskFires(input: {
   const started: string[] = [];
   const alreadyStarted: string[] = [];
   let runningFireKey = row.overlapPolicy === "allow_all" ? null : row.runningFireKey;
-  const clockRevision =
-    result.starts.length > 0 ? await readScheduledTaskClockRevision(tx, row) : 0;
+  const clockRevision = row.appliedClockRevision;
   for (const nominalMs of result.starts) {
     const workflowId = scheduledActionWorkflowId(row.temporalScheduleId, nominalMs);
     const outcome = await jobs.startWorkflow(
@@ -155,7 +156,10 @@ export type ScheduledTaskOrchestrationIdentity = Pick<
  * Schedule update (or create) does: process what is due under the schedule
  * applied so far, replace the schedule and its state (update time = now),
  * then drain the buffer under the new schedule. Without a row the schedule
- * is created at `nowMs`. Returns the row to save and every fire it enqueued.
+ * is created at `nowMs`. `clockRevision` is the task's clock revision read
+ * in the same snapshot as `applied`; fires due under the old schedule keep
+ * the revision it was applied with. Returns the row to save and every fire
+ * it enqueued.
  */
 export async function applyScheduledTaskSchedule(input: {
   tx: Database;
@@ -163,6 +167,7 @@ export async function applyScheduledTaskSchedule(input: {
   identity: ScheduledTaskOrchestrationIdentity;
   row: ScheduledTaskOrchestration | null;
   applied: AppliedSchedule;
+  clockRevision: number;
   nowMs: number;
 }): Promise<{ row: ScheduledTaskOrchestration; started: string[]; alreadyStarted: string[] }> {
   const { tx, jobs, applied, nowMs } = input;
@@ -184,6 +189,7 @@ export async function applyScheduledTaskSchedule(input: {
       appliedSchedule: applied.schedule,
       overlapPolicy: applied.overlapPolicy,
       paused: applied.paused,
+      appliedClockRevision: input.clockRevision,
       nextFireAtMs: null,
       processedThroughMs: nowMs,
       specUpdatedAtMs: nowMs,
@@ -205,6 +211,7 @@ export async function applyScheduledTaskSchedule(input: {
       appliedSchedule: applied.schedule,
       overlapPolicy: applied.overlapPolicy,
       paused: applied.paused,
+      appliedClockRevision: input.clockRevision,
       processedThroughMs: state.processedThroughMs,
       specUpdatedAtMs: state.specUpdatedAtMs,
       bufferedFireAtMs: state.bufferedFireAtMs,

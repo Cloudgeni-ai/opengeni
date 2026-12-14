@@ -116,6 +116,7 @@ async function owned(
     appliedSchedule: of.schedule,
     overlapPolicy: "allow_all",
     paused: false,
+    appliedClockRevision: 0,
     nextFireAtMs: sinceMs,
     processedThroughMs: sinceMs,
     specUpdatedAtMs: sinceMs,

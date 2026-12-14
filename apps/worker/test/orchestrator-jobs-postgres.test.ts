@@ -1004,6 +1004,7 @@ describe("job engine on PostgreSQL", () => {
         appliedSchedule: task.schedule,
         overlapPolicy: "allow_all",
         paused: false,
+        appliedClockRevision: 0,
         nextFireAtMs: nowMs - 1_000,
         processedThroughMs: nowMs - 5_000,
         specUpdatedAtMs: nowMs - 5_000,

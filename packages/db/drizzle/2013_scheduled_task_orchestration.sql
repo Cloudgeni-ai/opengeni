@@ -15,6 +15,12 @@
 --                         the schedule as last applied by a sync, like a
 --                         Temporal Schedule's spec, policy and state; the
 --                         tick reads this copy, never the live task row
+--   applied_clock_revision
+--                         the task's clock revision (migration 2009) read
+--                         with that schedule; its fires carry it, so a fire
+--                         of the applied schedule after a timing edit
+--                         committed is obsolete, as a fire of a Temporal
+--                         spec written before the edit is
 --   processed_through, spec_updated_at, buffered_fire_at, remaining_actions
 --                         the Temporal scheduler's LastProcessedTime,
 --                         UpdateTime, BUFFER_ONE entry and remaining actions
@@ -60,6 +66,7 @@ CREATE TABLE scheduled_task_orchestration (
   applied_schedule jsonb NOT NULL CHECK (jsonb_typeof(applied_schedule) = 'object'),
   overlap_policy text NOT NULL CHECK (overlap_policy IN ('skip', 'buffer_one', 'allow_all')),
   paused boolean NOT NULL DEFAULT false,
+  applied_clock_revision integer NOT NULL DEFAULT 0 CHECK (applied_clock_revision >= 0),
   processed_through timestamptz NOT NULL,
   spec_updated_at timestamptz NOT NULL,
   buffered_fire_at timestamptz,

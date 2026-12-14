@@ -84,6 +84,7 @@ function row(of: ScheduledTask, nowMs: number, patch: Partial<ScheduledTaskOrche
     appliedSchedule: of.schedule,
     overlapPolicy: "buffer_one",
     paused: false,
+    appliedClockRevision: 0,
     nextFireAtMs: nowMs - 1_000,
     processedThroughMs: nowMs - 60_000,
     specUpdatedAtMs: nowMs - 60_000,
