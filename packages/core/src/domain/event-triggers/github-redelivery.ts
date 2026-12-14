@@ -79,8 +79,8 @@ export type GitHubWebhookAttempt = {
   deliveredAt: Date;
   /** The receiver's HTTP status; 0 when GitHub got no response. */
   statusCode: number;
-  /** A redelivery of an earlier attempt, rather than the delivery's first attempt. */
-  redelivery: boolean;
+  /** A redelivery of an earlier attempt, rather than the delivery's first attempt (false when left out). */
+  redelivery?: boolean;
 };
 
 /** The App's webhook settings and delivery record on GitHub. */
@@ -275,7 +275,11 @@ export async function reconcileGitHubWebhookDeliveries(
         caughtUp = page.nextCursor === null || inRange.length < page.attempts.length;
         step = "database";
         const saved = await saveGitHubWebhookScanPage(db, appId, claim.generation, {
-          attempts: inRange.map((attempt) => ({ ...attempt, id: String(attempt.id) })),
+          attempts: inRange.map((attempt) => ({
+            ...attempt,
+            id: String(attempt.id),
+            redelivery: attempt.redelivery === true,
+          })),
           position: caughtUp
             ? { kind: "finished", through: topAt }
             : { kind: "continue", cursor: page.nextCursor!, topAt },
