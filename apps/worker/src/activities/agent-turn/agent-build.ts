@@ -764,7 +764,11 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       layout: workspaceFilesystemLayout(eventing.modelRunSettings, runtimeResources, {
         ...workspacePlacement,
         homeSandboxBackend: runSettings.sandboxBackend,
-        ...(session.agent ? { renderer: session.agent.renderer } : {}),
+        ...(session.agent ? { renderer: session.agent.renderer, agentConfig: session.agent } : {}),
+        // The frozen tool view the system prompt reads, search router included.
+        ...(session.agent && promptToolAvailability
+          ? { agentPromptToolAvailability: promptToolAvailability }
+          : {}),
         ...(activeSandboxBackend !== "selfhosted" && sandboxGitCredentialBindings
           ? { gitCredentialBindings: sandboxGitCredentialBindings }
           : {}),

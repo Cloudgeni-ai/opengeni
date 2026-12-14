@@ -35,6 +35,22 @@ export function attachNamedRepositoryGuidance(toolSearch: boolean): string {
   );
 }
 
+/**
+ * The attach guidance for work in a managed sandbox, or null with workspace
+ * connectors off or with a tool it names proven absent. A chat whose home is a
+ * managed sandbox reads it in the system prompt; a chat whose home is a
+ * Connected Machine reads it in the workspace layout of a managed sandbox it
+ * moved into (`workspaceFilesystemLayout`).
+ */
+export function managedSandboxAttachRepositoryGuidance(
+  context: Pick<AgentPromptContext, "capabilities" | "toolAvailability">,
+): string | null {
+  if (!context.capabilities.workspaceConnectors) return null;
+  if (!toolsAvailable(context, ["github_repositories_list", "github_repository_attach"]))
+    return null;
+  return attachNamedRepositoryGuidance(toolSearchAvailable(context));
+}
+
 function workspacePathRule(context: AgentPromptContext): string {
   const { managedSandbox, connectedMachine } = context.resources;
   if (managedSandbox && connectedMachine) {
@@ -77,10 +93,7 @@ export const sandboxModule: AgentPromptModule = {
         "If a library or tool the task needs is missing, install it (for example with `pip install` or `npm install`) and continue; report a blocker only if the install fails.",
         context.resources.connectedMachine &&
           "On a Connected Machine, install into a project or user-level environment, never with `sudo` or `--break-system-packages`.",
-        context.resources.managedSandbox &&
-          context.capabilities.workspaceConnectors &&
-          toolsAvailable(context, ["github_repositories_list", "github_repository_attach"]) &&
-          attachNamedRepositoryGuidance(toolSearchAvailable(context)),
+        context.resources.managedSandbox && managedSandboxAttachRepositoryGuidance(context),
         "Do not chain shell commands with separators like `echo \"====\";` or `printf '---'`; they make the output noisy for the user.",
         "Exercise caution when escaping text for exec_command calls - backticks and `$()` passed to shell command input will still execute. DO NOT use escape sequences that risk accidental exposure of sensitive data in tool call outputs.",
         "When declaring env vars or script variables, always avoid common system options. Never repurpose `$HOME` or `$home`. Instead, use a task-specific variable name.",

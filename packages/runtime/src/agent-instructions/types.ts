@@ -154,7 +154,9 @@ export type AgentPromptToolAvailability = {
 };
 
 /** False only when the attempt proved it has no tool search router. */
-export function toolSearchAvailable(context: AgentPromptContext): boolean {
+export function toolSearchAvailable(
+  context: Pick<AgentPromptContext, "toolAvailability">,
+): boolean {
   return context.toolAvailability?.toolSearchAbsent !== true;
 }
 
@@ -181,13 +183,16 @@ export function canWaitOrSchedule(context: AgentPromptContext): boolean {
 }
 
 /** False only when the attempt proved the named tool absent. */
-export function toolAvailable(context: AgentPromptContext, name: FirstPartyMcpToolName): boolean {
+export function toolAvailable(
+  context: Pick<AgentPromptContext, "toolAvailability">,
+  name: FirstPartyMcpToolName,
+): boolean {
   return !context.toolAvailability?.unavailable.includes(name);
 }
 
 /** True when none of the named tools was proven absent. */
 export function toolsAvailable(
-  context: AgentPromptContext,
+  context: Pick<AgentPromptContext, "toolAvailability">,
   names: readonly FirstPartyMcpToolName[],
 ): boolean {
   return names.every((name) => toolAvailable(context, name));

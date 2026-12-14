@@ -24,6 +24,13 @@ chat's home backend, so a chat that moves onto a Connected Machine keeps the
 bullet, and the workspace layout it receives there already says that guidance
 about managed sandboxes does not apply on that machine.
 
+The other direction: a configured chat created on a Connected Machine has no
+managed-sandbox guidance in its system prompt. When it moves into a managed
+sandbox, the workspace layout it receives there carries the same guidance,
+under the same conditions (`workspaceFilesystemLayout`). Its system prompt is
+unchanged. Such a chat already in a managed sandbox gets one new layout item
+on its next turn.
+
 An attempt with no search router has the two tools attached directly, so the
 sentence about loading them with `tool_search` is left out there.
 

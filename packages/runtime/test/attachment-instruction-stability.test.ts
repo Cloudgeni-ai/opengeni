@@ -10,6 +10,7 @@ import {
   type ResourceRef,
 } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
+import { attachNamedRepositoryGuidance } from "../src/agent-instructions/modules/sandbox";
 import {
   agentPromptResourcesFor,
   buildOpenGeniAgent,
@@ -230,6 +231,48 @@ describe("file attachments and the cached instruction prefix", () => {
         gitCredentialBindings: [binding("app")],
       }),
     ).toBe(movedToManaged);
+    // A configured chat created on a Connected Machine has no managed-sandbox
+    // guidance in its system prompt, so in a managed sandbox its layout says
+    // to attach a named repository, under the system prompt's own conditions.
+    const moved = (options: Parameters<typeof workspaceFilesystemLayout>[2]) =>
+      workspaceFilesystemLayout(settings, [REPOSITORY], {
+        ...homeOnMachine,
+        activeSandboxBackend: settings.sandboxBackend,
+        ...options,
+      });
+    expect(moved({ agentConfig })).toBe(
+      `${movedToManaged}\n\n${attachNamedRepositoryGuidance(true)}`,
+    );
+    // No search router: the tools are attached directly.
+    const withoutSearch = moved({
+      agentConfig,
+      agentPromptToolAvailability: { unavailable: [], toolSearchAbsent: true },
+    });
+    expect(withoutSearch).toBe(`${movedToManaged}\n\n${attachNamedRepositoryGuidance(false)}`);
+    expect(withoutSearch).not.toContain("tool_search");
+    expect(
+      moved({
+        agentConfig,
+        agentPromptToolAvailability: { unavailable: ["github_repository_attach"] },
+      }),
+    ).toBe(movedToManaged);
+    expect(
+      moved({
+        agentConfig: {
+          capabilities: { ...allAgentCapabilities(), workspaceConnectors: false },
+        },
+      }),
+    ).toBe(movedToManaged);
+    // A chat whose home is a managed sandbox reads it in its system prompt,
+    // and nothing asks to attach a repository on a Connected Machine.
+    expect(workspaceFilesystemLayout(settings, [REPOSITORY], { agentConfig })).toBe(managed);
+    expect(
+      workspaceFilesystemLayout(settings, [REPOSITORY], {
+        activeSandboxBackend: "selfhosted",
+        sandboxWorkspaceRoot: "/home/user",
+        agentConfig,
+      }),
+    ).toBe(onMachine);
     expect(
       workspaceFilesystemLayout({ ...settings, sandboxBackend: "selfhosted" }, [REPOSITORY], {
         ...homeOnMachine,

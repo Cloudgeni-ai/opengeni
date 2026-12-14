@@ -75,6 +75,7 @@ export {
 import { DRIVE_MCP_BRIDGE_ADAPTER, type DriveMcpBridgeContext } from "./drive-mcp";
 import { KNOWLEDGE_GUIDANCE } from "./agent-instructions/modules/knowledge";
 import { connectedMachineGuidance } from "./agent-instructions/modules/machines";
+import { managedSandboxAttachRepositoryGuidance } from "./agent-instructions/modules/sandbox";
 import { measureMcpPhase, recordToolCatalogLimit } from "@opengeni/observability";
 import { interactionToolErrorOutput, type InteractionToolErrorResult } from "./interaction-tools";
 import { createMcpTransportLogger } from "./mcp-transport-logger";
@@ -15266,6 +15267,16 @@ export function workspaceFilesystemLayout(
     /** The Git credential bindings installed in the turn's managed sandbox. */
     gitCredentialBindings?: GitCredentialBindingSeed[];
     /**
+     * The configured agent and its frozen tool view, as the system prompt reads
+     * them. A chat created on a Connected Machine has no managed-sandbox
+     * guidance in its system prompt, so in a managed sandbox its layout carries
+     * the attach-a-named-repository guidance under the same conditions
+     * (`managedSandboxAttachRepositoryGuidance`). Omitted for a plain chat,
+     * whose prompt has no such guidance on either kind of compute.
+     */
+    agentConfig?: Pick<ResolvedAgentConfig, "capabilities"> | null;
+    agentPromptToolAvailability?: AgentPromptToolAvailability;
+    /**
      * The Connected Machine's agent runs gh through the person's GitHub
      * gateway (`github_gateway_proxy`), so gh there acts as the person for the
      * chat's Your GitHub repositories.
@@ -15297,7 +15308,19 @@ export function workspaceFilesystemLayout(
       gitBindingDiscoveryApplies(options.gitCredentialBindings, activeBackend)
         ? `${MANAGED_SANDBOX_NOT_CONNECTED_MACHINE_GUIDANCE} ${GIT_BINDING_DISCOVERY_DIRECTIVE}`
         : MANAGED_SANDBOX_NOT_CONNECTED_MACHINE_GUIDANCE,
-    ].join("\n\n");
+      // The managed-sandbox system prompt would say this; a chat created on a
+      // Connected Machine reads it here instead.
+      options.agentConfig
+        ? managedSandboxAttachRepositoryGuidance({
+            capabilities: options.agentConfig.capabilities,
+            ...(options.agentPromptToolAvailability
+              ? { toolAvailability: options.agentPromptToolAvailability }
+              : {}),
+          })
+        : null,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   // The system prompt describes the deployment's own kind of compute
   // (promptSandboxBackend). A session that moved onto a Connected Machine
   // learns what that means here, with the layout that changes with the move.
