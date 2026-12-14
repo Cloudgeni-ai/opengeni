@@ -1123,6 +1123,67 @@ describe("allowance writes take no workspace-wide lock (2008)", () => {
     expect(kept!.n).toBe(rosters);
   });
 
+  test("dropping expired rosters reads a large queue once", async () => {
+    // 100,000 queued rows (none referencing the rosters) and 1,000 expired
+    // rosters, with too little work_mem to hash the queue's rows.
+    const scope = await fixture(1_000);
+    await queueDirect(scope, 100_000);
+    await shared.admin`insert into opengeni_private.usage_allowance_rosters
+        (data_schema,workspace_id,account_id,revision,members,created_at,superseded_at)
+      select 'public',${scope.workspaceId},${scope.accountId},revision,array['user:expired'],
+        '2000-01-01','2000-01-01'
+      from generate_series(1,1000) revision`;
+    // As autovacuum would: the planner knows the queue is large.
+    await shared.admin`analyze opengeni_private.usage_allowance_pending`;
+    try {
+      const started = performance.now();
+      await shared.admin.begin(async (tx) => {
+        await tx`set local work_mem='64kB'`;
+        await tx`select usage_allowance_prune_rosters(${scope.accountId}::uuid,${scope.workspaceId}::uuid)`;
+      });
+      const elapsed = performance.now() - started;
+      console.info(`expired roster cleanup over a 100,000-row queue: ${elapsed.toFixed(0)} ms`);
+      expect(elapsed).toBeLessThan(CHECK_BOUND_MS);
+      const [left] =
+        await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_rosters
+        where workspace_id=${scope.workspaceId}`;
+      expect(left!.n).toBe(0);
+    } finally {
+      await shared.admin`delete from opengeni_private.usage_allowance_pending
+        where workspace_id=${scope.workspaceId}`;
+    }
+  });
+
+  test("a busy workspace with many due rosters does not keep the others from being cleaned up", async () => {
+    const busy = await fixture(1_000);
+    const other = await fixture(1_000);
+    const due = async (scope: Scope, at: string, count: number) =>
+      await shared.admin`insert into opengeni_private.usage_allowance_rosters
+          (data_schema,workspace_id,account_id,revision,members,created_at,superseded_at)
+        select 'public',${scope.workspaceId},${scope.accountId},revision,array['user:expired'],
+          ${at}::timestamptz,${at}::timestamptz
+        from generate_series(1,${count}::int) revision`;
+    const left = async (scope: Scope) => {
+      const [row] =
+        await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_rosters
+        where workspace_id=${scope.workspaceId}`;
+      return row!.n as number;
+    };
+    // The busy workspace's rosters are due first, and outnumber the pass's limit.
+    await due(busy, "2000-01-01", 5);
+    await due(other, "2000-01-02", 1);
+    const release = await holdFence(busy);
+    try {
+      await shared.admin`select maintain_usage_allowances(3, 100)`;
+      expect(await left(other)).toBe(0);
+      expect(await left(busy)).toBe(5);
+    } finally {
+      await release();
+    }
+    await shared.admin`select maintain_usage_allowances(3, 100)`;
+    expect(await left(busy)).toBe(0);
+  });
+
   test("a read of an earlier period leaves a queue it cannot affect alone, and takes no fence", async () => {
     // Debits queued in the current window, then a grant with credit left
     // expires: a current read replays them, an earlier period is unaffected.
