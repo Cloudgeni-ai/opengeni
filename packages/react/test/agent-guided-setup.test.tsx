@@ -2335,6 +2335,39 @@ test("a Turn on the agent route refuses keeps the review open to change", async 
   expect(button(panel, "Change").disabled).toBe(false);
 });
 
+test("a Turn on refused while another window is adding its trigger reads the setup again and can be pressed again", async () => {
+  const client = fakeAgentsClient([], { templates: [optimizer] });
+  const server = withSetupServer(client, WEEKLY);
+  server.state.refuse = () =>
+    setupError(409, "agent_setup_trigger_busy", "Another view is still adding its trigger.");
+  const container = await render(
+    <AgentsTestHost context={setupContext(client, GITHUB_ON)}>
+      <AgentSetupReview
+        session={setupSession(WEEKLY)}
+        events={[{ type: "turn.completed" } as never]}
+        onSend={async () => null}
+      />
+    </AgentsTestHost>,
+  );
+  const panel = container.querySelector<HTMLElement>("[data-agent-setup-review]")!;
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  const activation = client.calls.findIndex((call) => call[0] === "activateAgentSetup");
+  expect(activation).toBeGreaterThan(-1);
+  expect(client.calls.slice(activation + 1).some((call) => call[0] === "getAgentSetup")).toBe(true);
+  expect(server.state.agentAdded).toBe(false);
+  expect(container.querySelector("[data-agent-setup-done]")).toBeNull();
+  expect(container.querySelector("[data-review-name]")).toBeNull();
+  expect(button(panel, "Turn on").disabled).toBe(false);
+  server.state.refuse = null;
+  await act(async () => button(panel, "Turn on").click());
+  await flush();
+  expect(client.calls.filter((call) => call[0] === "activateAgentSetup")).toHaveLength(2);
+  expect(container.querySelector("[data-agent-setup-done]")?.textContent).toContain(
+    "Optimizer is on.",
+  );
+});
+
 /** Two open views of one setup chat, each re-rendered with its own props. */
 async function twoViews() {
   const views = [0, 1].map(() => {

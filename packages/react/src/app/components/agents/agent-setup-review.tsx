@@ -971,6 +971,15 @@ function AgentSetupReviewBody({
       return;
     }
     const code = setupErrorCode(error);
+    if (code === "agent_setup_trigger_busy") {
+      // Another view is still adding its trigger: show where that got to.
+      const latest = await client.getAgentSetup(workspaceId, session.id).catch(() => null);
+      if (latest) onSetup(latest);
+      toast.error(`${name} is still turning on in another window`, {
+        description: "Wait a moment, then check here again.",
+      });
+      return;
+    }
     if (code === "agent_slack_name_taken" || code === "agent_slack_name_invalid") {
       setNameIssue(userErrorText(error));
       setNameDraft((current) => current || name);
