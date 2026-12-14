@@ -71,7 +71,10 @@ import {
   wakeScheduledTaskEventSubscriptions,
 } from "./event-triggers";
 import { enqueueScheduledTaskScheduleReconciliation } from "./scheduled-task-lifecycle";
-import { requireCurrentScheduledTaskClock } from "./scheduled-task-fire-state";
+import {
+  ObsoleteScheduledTaskFire,
+  requireCurrentScheduledTaskClock,
+} from "./scheduled-task-fire-state";
 export {
   listExhaustedScheduledTasks,
   retireExhaustedScheduledTask,
@@ -23848,20 +23851,11 @@ export async function createScheduledTaskRun(
       eq(schema.scheduledTasks.id, input.taskId),
       isNull(schema.scheduledTasks.deletedAt),
     );
-    const [taskRow] =
-      input.beforeFreshAgentRunCommit || input.clockRevision !== undefined
-        ? await scopedDb
-            .select()
-            .from(schema.scheduledTasks)
-            .where(taskFilter)
-            .for("update")
-            .limit(1)
-        : await scopedDb.select().from(schema.scheduledTasks).where(taskFilter).limit(1);
+    const [taskRow] = input.beforeFreshAgentRunCommit
+      ? await scopedDb.select().from(schema.scheduledTasks).where(taskFilter).for("update").limit(1)
+      : await scopedDb.select().from(schema.scheduledTasks).where(taskFilter).limit(1);
     if (!taskRow) {
       throw new Error(`Scheduled task not found: ${input.taskId}`);
-    }
-    if (!replayedProducerRow) {
-      await requireCurrentScheduledTaskClock(scopedDb, taskRow.id, input.clockRevision);
     }
     const actionKind = ((taskRow.action as ScheduledTaskAction | null)?.kind ??
       "agent_turn") satisfies ScheduledTaskActionKind;
@@ -23945,6 +23939,12 @@ export async function createScheduledTaskRun(
             ${JSON.stringify(acceptedExecutionSnapshot)}::jsonb
           ) as id`,
         );
+        // SQL admission takes the task lock and checks the execution digest.
+        // Check the clock in its transaction, with a fresh post-lock snapshot,
+        // before any usage, session or handoff. A mismatch rolls back the run.
+        // Do not take the lock earlier: a competing cold producer must still be
+        // able to bind a reusable session before this snapshot is submitted.
+        await requireCurrentScheduledTaskClock(scopedDb, taskRow.id, input.clockRevision);
         if (created) {
           [inserted] = await scopedDb
             .select()
@@ -23953,6 +23953,17 @@ export async function createScheduledTaskRun(
             .limit(1);
         }
       } else {
+        // Direct inserts (including App sync) have no SQL admission routine.
+        if (input.clockRevision !== undefined) {
+          const [locked] = await scopedDb
+            .select({ id: schema.scheduledTasks.id })
+            .from(schema.scheduledTasks)
+            .where(taskFilter)
+            .for("update")
+            .limit(1);
+          if (!locked) throw new ObsoleteScheduledTaskFire();
+          await requireCurrentScheduledTaskClock(scopedDb, locked.id, input.clockRevision);
+        }
         [inserted] = input.producerKey
           ? await scopedDb
               .insert(schema.scheduledTaskRuns)
