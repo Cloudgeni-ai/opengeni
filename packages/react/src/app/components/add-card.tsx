@@ -9,6 +9,7 @@ import {
   noteCardVerified,
   readCardVerificationReturn,
   rememberedCardVerificationReturn,
+  settleCardContinue,
   type CardRequiredDetail,
 } from "../lib/card-verification";
 import { usePage } from "../lib/navigation";
@@ -74,18 +75,25 @@ function useCardVerificationReturn(): void {
       for (const key of Object.values(CARD_RETURN_QUERY)) current.delete(key);
       page.replaceQuery(current, { keepHistoryState: true });
     }
-    if (returned?.outcome !== "success") return;
+    if (returned?.outcome !== "success") {
+      // Cancelled: the chat that asked for this card does not continue.
+      if (returned) settleCardContinue(returned.attempt, false);
+      return;
+    }
     client
       .confirmBillingCardVerification({
         accountId: returned.accountId,
         checkoutSessionId: returned.checkoutSessionId,
       })
       .then((status) => {
+        // Before the event: the chat reads this when it hears the card is verified.
+        settleCardContinue(returned.attempt, status.verified);
         if (!status.verified) return;
         toast.success("Card added");
         noteCardVerified();
       })
       .catch((error: unknown) => {
+        settleCardContinue(returned.attempt, false);
         toast.error("Couldn't verify the card", { description: userErrorText(error) });
       });
     // Once per mount: the return is in the address the page opened with.

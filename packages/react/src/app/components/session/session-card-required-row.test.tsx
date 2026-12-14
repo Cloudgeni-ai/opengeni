@@ -3,14 +3,19 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 
-import { CARD_VERIFIED_EVENT } from "../../lib/card-verification";
+import { OpenGeniApiError } from "@opengeni/sdk";
+
+import {
+  CARD_VERIFIED_EVENT,
+  settleCardContinue,
+  startCardVerification,
+} from "../../lib/card-verification";
 import type { ChatSendContext } from "../capabilities/session-github-repositories";
 
 GlobalRegistrator.register({ url: "https://app.opengeni.test/workspaces/w/sessions/s" });
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
-const { CARD_ADDED_MESSAGE, SessionCardRequiredRow, rememberCardContinue } =
-  await import("./session-card-required-row");
+const { CARD_ADDED_MESSAGE, SessionCardRequiredRow } = await import("./session-card-required-row");
 afterAll(() => {
   GlobalRegistrator.unregister();
 });
@@ -20,9 +25,11 @@ const workspaceId = "22222222-2222-4222-8222-222222222222";
 const sessionId = "33333333-3333-4333-8333-333333333333";
 let status = { accountId, required: true, verified: false, canVerify: true, card: null };
 const getBillingCardVerification = mock(async () => status);
-const createBillingCardVerificationSession = mock(async () => ({
-  url: "https://checkout.stripe.test/c/pay",
-}));
+const createBillingCardVerificationSession = mock(
+  async (_request: { idempotencyKey: string; successUrl: string; cancelUrl: string }) => ({
+    url: "https://checkout.stripe.test/c/pay",
+  }),
+);
 const sendMessage = mock(async (..._request: unknown[]) => ({}));
 const client = {
   getBillingCardVerification,
@@ -36,6 +43,9 @@ beforeEach(() => {
   window.sessionStorage.clear();
   getBillingCardVerification.mockClear();
   createBillingCardVerificationSession.mockClear();
+  createBillingCardVerificationSession.mockImplementation(async () => ({
+    url: "https://checkout.stripe.test/c/pay",
+  }));
   sendMessage.mockClear();
   sendMessage.mockImplementation(async () => ({}));
   status = { accountId, required: true, verified: false, canVerify: true, card: null };
@@ -60,7 +70,23 @@ async function render(canMessage = true) {
   return { host, root };
 }
 
-test("a refused step shows Add a card first, and remembers the chat to continue", async () => {
+/** The press a chat started, as the return address names it. */
+function pressed(): string {
+  const [request] = createBillingCardVerificationSession.mock.calls.at(-1)!;
+  return new URL(request.successUrl.replace("{CHECKOUT_SESSION_ID}", "cs_x")).searchParams.get(
+    "cardAttempt",
+  )!;
+}
+
+/** Add a card pressed in a chat; `verified` says how that checkout returned. */
+async function chatCheckout(chatSessionId: string, verified: boolean | null): Promise<string> {
+  await startCardVerification(client!, accountId, { continueSessionId: chatSessionId });
+  const attempt = pressed();
+  if (verified !== null) settleCardContinue(attempt, verified);
+  return attempt;
+}
+
+test("a refused step shows Add a card first, and names the press in its return address", async () => {
   const { host, root } = await render();
   expect(host.textContent).toContain("Add a card to continue");
   expect(host.textContent).toContain("You won't be charged.");
@@ -68,28 +94,27 @@ test("a refused step shows Add a card first, and remembers the chat to continue"
   expect(button?.textContent).toContain("Add a card");
   await act(async () => button?.click());
   expect(createBillingCardVerificationSession).toHaveBeenCalledTimes(1);
-  expect(window.sessionStorage.getItem("opengeni:card-continue-session")).toContain(sessionId);
-  // Nothing is sent until the card is verified.
+  const [request] = createBillingCardVerificationSession.mock.calls[0]!;
+  expect(request.idempotencyKey).toBe(pressed());
+  expect(request.cancelUrl).toContain(`cardAttempt=${pressed()}`);
+  // Nothing is sent until that checkout returns verified.
   expect(sendMessage).not.toHaveBeenCalled();
   await act(async () => root.unmount());
 });
 
 test("back from adding the card, it is verified and the chat continues by itself, once", async () => {
-  rememberCardContinue(sessionId);
+  const attempt = await chatCheckout(sessionId, null);
   const { host, root } = await render();
   expect(host.textContent).toContain("Add a card to continue");
   status = { ...status, verified: true };
   await act(async () => {
+    settleCardContinue(attempt, true);
     window.dispatchEvent(new Event(CARD_VERIFIED_EVENT));
   });
   expect(host.textContent).toContain("Card added");
   expect(host.querySelector("button")).toBeNull();
   expect(sendMessage.mock.calls).toEqual([
-    [
-      workspaceId,
-      sessionId,
-      { text: CARD_ADDED_MESSAGE, model: "m", clientEventId: expect.any(String) },
-    ],
+    [workspaceId, sessionId, { text: CARD_ADDED_MESSAGE, model: "m", clientEventId: attempt }],
   ]);
   await act(async () => root.unmount());
   // Opening the chat again sends nothing more.
@@ -99,8 +124,58 @@ test("back from adding the card, it is verified and the chat continues by itself
   await act(async () => again.root.unmount());
 });
 
-test("a card verified from somewhere else leaves the chat as it is", async () => {
-  rememberCardContinue("44444444-4444-4444-8444-444444444444");
+test("a status that already read verified still continues when the return is confirmed", async () => {
+  // The webhook recorded the card before this page confirmed the return.
+  const attempt = await chatCheckout(sessionId, null);
+  status = { ...status, verified: true };
+  const { root } = await render();
+  expect(sendMessage).not.toHaveBeenCalled();
+  await act(async () => {
+    settleCardContinue(attempt, true);
+    window.dispatchEvent(new Event(CARD_VERIFIED_EVENT));
+  });
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  await act(async () => root.unmount());
+});
+
+test("a cancelled checkout never continues the chat, even once the card is verified elsewhere", async () => {
+  await chatCheckout(sessionId, false);
+  // The owner then verifies the card from Billing, in the same tab.
+  await startCardVerification(client!, accountId);
+  status = { ...status, verified: true };
+  const { host, root } = await render();
+  await act(async () => {
+    settleCardContinue(pressed(), true);
+    window.dispatchEvent(new Event(CARD_VERIFIED_EVENT));
+  });
+  expect(host.textContent).toContain("Card added");
+  expect(sendMessage).not.toHaveBeenCalled();
+  await act(async () => root.unmount());
+});
+
+test("a checkout left open is forgotten by a later one started elsewhere", async () => {
+  // Add a card pressed in the chat, never returned; then Billing's own checkout.
+  await chatCheckout(sessionId, null);
+  await startCardVerification(client!, accountId);
+  settleCardContinue(pressed(), true);
+  status = { ...status, verified: true };
+  const { root } = await render();
+  expect(sendMessage).not.toHaveBeenCalled();
+  await act(async () => root.unmount());
+});
+
+test("a checkout that could not start leaves nothing to continue", async () => {
+  createBillingCardVerificationSession.mockImplementationOnce(async () => {
+    throw new Error("offline");
+  });
+  await startCardVerification(client!, accountId, { continueSessionId: sessionId }).catch(
+    () => undefined,
+  );
+  expect(window.sessionStorage.length).toBe(0);
+});
+
+test("a card verified for another chat leaves this chat as it is", async () => {
+  await chatCheckout("44444444-4444-4444-8444-444444444444", true);
   status = { ...status, verified: true };
   const { host, root } = await render();
   expect(host.textContent).toContain("Card added");
@@ -109,7 +184,7 @@ test("a card verified from somewhere else leaves the chat as it is", async () =>
 });
 
 test("a chat waiting on the person's answer offers Continue instead of sending", async () => {
-  rememberCardContinue(sessionId);
+  await chatCheckout(sessionId, true);
   chat = { ...chat, awaitingHuman: true };
   status = { ...status, verified: true };
   const { host, root } = await render();
@@ -123,8 +198,8 @@ test("a chat waiting on the person's answer offers Continue instead of sending",
   await act(async () => root.unmount());
 });
 
-test("a send that fails says so and offers Continue", async () => {
-  rememberCardContinue(sessionId);
+test("an unclear send failure offers Continue, which repeats the same request", async () => {
+  const attempt = await chatCheckout(sessionId, true);
   sendMessage.mockImplementationOnce(async () => {
     throw new Error("offline");
   });
@@ -132,12 +207,63 @@ test("a send that fails says so and offers Continue", async () => {
   const { host, root } = await render();
   expect(sendMessage).toHaveBeenCalledTimes(1);
   expect(host.textContent).toContain("Couldn't continue.");
-  expect(host.querySelector("button")?.textContent).toBe("Continue");
+  // What a Send would carry has changed since; the retry does not.
+  chat = { ...chat, extras: { model: "other" } };
+  const button = host.querySelector("button");
+  expect(button?.textContent).toBe("Continue");
+  await act(async () => button?.click());
+  const sent = { text: CARD_ADDED_MESSAGE, model: "m", clientEventId: attempt };
+  expect(sendMessage.mock.calls).toEqual([
+    [workspaceId, sessionId, sent],
+    [workspaceId, sessionId, sent],
+  ]);
+  await act(async () => root.unmount());
+});
+
+test("a send the server refused is retried with what a Send carries now, under the same id", async () => {
+  const attempt = await chatCheckout(sessionId, true);
+  sendMessage.mockImplementationOnce(async () => {
+    throw new OpenGeniApiError(
+      409,
+      JSON.stringify({ error: { code: "conflict", message: "Stale" } }),
+      {
+        mutation: true,
+      },
+    );
+  });
+  status = { ...status, verified: true };
+  const { host, root } = await render();
+  chat = { ...chat, extras: { model: "other" } };
+  await act(async () => host.querySelector("button")?.click());
+  expect(sendMessage.mock.calls.at(-1)).toEqual([
+    workspaceId,
+    sessionId,
+    { text: CARD_ADDED_MESSAGE, model: "other", clientEventId: attempt },
+  ]);
+  await act(async () => root.unmount());
+});
+
+test("a late answer from an older status read never brings Add a card back", async () => {
+  const attempt = await chatCheckout(sessionId, null);
+  let releaseFirst: (value: typeof status) => void = () => undefined;
+  getBillingCardVerification.mockImplementationOnce(
+    () => new Promise<typeof status>((resolve) => (releaseFirst = resolve)),
+  );
+  const { host, root } = await render();
+  const stale = { ...status };
+  status = { ...status, verified: true };
+  await act(async () => {
+    settleCardContinue(attempt, true);
+    window.dispatchEvent(new Event(CARD_VERIFIED_EVENT));
+  });
+  expect(host.textContent).toContain("Card added");
+  await act(async () => releaseFirst(stale));
+  expect(host.textContent).toContain("Card added");
   await act(async () => root.unmount());
 });
 
 test("someone who cannot write in the chat never sends, and another member asks the owner", async () => {
-  rememberCardContinue(sessionId);
+  await chatCheckout(sessionId, true);
   status = { ...status, canVerify: false };
   const member = await render(false);
   expect(member.host.textContent).toContain("Ask the organization owner to add a card.");

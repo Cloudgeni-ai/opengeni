@@ -45,8 +45,31 @@ mock.module("../app-context", () => ({
 
 const { createRoot } = await import("react-dom/client");
 const { CardRequiredGate } = await import("./add-card");
-const { CARD_VERIFIED_EVENT, rememberCardVerificationReturn, rememberedCardVerificationReturn } =
-  await import("../lib/card-verification");
+const {
+  CARD_VERIFIED_EVENT,
+  rememberCardVerificationReturn,
+  rememberedCardVerificationReturn,
+  startCardVerification,
+  takeCardContinue,
+} = await import("../lib/card-verification");
+
+const chat = "33333333-3333-4333-8333-333333333333";
+/** Add a card pressed in a chat; resolves the query that checkout returns with. */
+async function pressInChat(outcome: "success" | "cancelled"): Promise<URLSearchParams> {
+  let returns = { successUrl: "", cancelUrl: "" };
+  await startCardVerification(
+    {
+      createBillingCardVerificationSession: async (request: typeof returns) => {
+        returns = request;
+        return { url: "https://checkout.stripe.test/c/pay" };
+      },
+    } as never,
+    "account-card",
+    { continueSessionId: chat },
+  );
+  const url = outcome === "success" ? returns.successUrl : returns.cancelUrl;
+  return new URL(url.replace("{CHECKOUT_SESSION_ID}", "cs_test_chat")).searchParams;
+}
 
 beforeEach(() => {
   document.body.replaceChildren();
@@ -54,6 +77,7 @@ beforeEach(() => {
   replaced.length = 0;
   address = new URLSearchParams();
   confirmBillingCardVerification.mockClear();
+  window.sessionStorage.clear();
   rememberCardVerificationReturn("");
 });
 
@@ -114,4 +138,43 @@ test("a page opened without a return confirms nothing", async () => {
   await mountGate();
   expect(confirmBillingCardVerification).not.toHaveBeenCalled();
   expect(replaced).toEqual([]);
+});
+
+test("the chat that asked for the card continues only after its own checkout returns verified", async () => {
+  address = await pressInChat("success");
+  // Not before the return is confirmed.
+  expect(takeCardContinue(chat)).toBeNull();
+  address = await pressInChat("success");
+  const attempt = address.get("cardAttempt");
+  await mountGate();
+  expect(replaced).toEqual([""]);
+  expect(takeCardContinue(chat)).toBe(attempt);
+  // Once.
+  expect(takeCardContinue(chat)).toBeNull();
+});
+
+test("a cancelled or unverified return leaves the chat as it is", async () => {
+  address = await pressInChat("cancelled");
+  await mountGate();
+  expect(window.sessionStorage.length).toBe(0);
+  expect(takeCardContinue(chat)).toBeNull();
+
+  address = await pressInChat("success");
+  confirmBillingCardVerification.mockImplementationOnce(async () => {
+    throw new Error("card refused");
+  });
+  await mountGate();
+  expect(toasts).toEqual(["error: Couldn't verify the card"]);
+  expect(takeCardContinue(chat)).toBeNull();
+});
+
+test("a return from another checkout does not continue the chat", async () => {
+  await pressInChat("success");
+  // Billing's own return: no press named, or another one.
+  address = new URLSearchParams(
+    "cardVerification=success&cardAccount=account-card&cardSession=cs_test_3&cardAttempt=44444444-4444-4444-8444-444444444444",
+  );
+  await mountGate();
+  expect(toasts).toEqual(["success: Card added"]);
+  expect(takeCardContinue(chat)).toBeNull();
 });

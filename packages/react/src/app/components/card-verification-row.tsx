@@ -14,16 +14,21 @@ export function CardVerificationRow(props: { client: CardVerificationClient; acc
   const { client, accountId } = props;
   const [needed, setNeeded] = useState<{ accountId: string; value: boolean } | null>(null);
   useEffect(() => {
+    // Only the newest read counts: one started before the card was confirmed
+    // may answer after the one started by the confirmation.
+    let newest = 0;
     let active = true;
     const load = () => {
+      const read = ++newest;
+      const current = () => active && read === newest;
       client
         .getBillingCardVerification({ accountId })
         .then((status) => {
-          if (active) setNeeded({ accountId, value: status.required && !status.verified });
+          if (current()) setNeeded({ accountId, value: status.required && !status.verified });
         })
         .catch(() => {
           // Unknown: say nothing here; a refused sandbox still asks for the card.
-          if (active) setNeeded({ accountId, value: false });
+          if (current()) setNeeded({ accountId, value: false });
         });
     };
     load();

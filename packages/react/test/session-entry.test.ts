@@ -263,7 +263,9 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/hooks/use-steer-all-queued.ts"))).toBe(true);
     expect(reactSources.some((id) => id.endsWith("/src/queued-turns.ts"))).toBe(true);
     expect(reactSources.some((id) => id.endsWith("/src/queue-presentation-model.ts"))).toBe(false);
-    expect(reactSources.length).toBe(77);
+    // Pure reader for a tool refused for a missing verified card (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/timeline/card-required.ts"))).toBe(true);
+    expect(reactSources.length).toBe(78);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

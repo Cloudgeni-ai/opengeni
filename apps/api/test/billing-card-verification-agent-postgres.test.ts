@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { Hono } from "hono";
-import RealStripe from "stripe";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -17,17 +16,12 @@ import type { Permission } from "@opengeni/contracts";
 const createSession = mock(async (_params: Record<string, unknown>, _options?: unknown) => ({
   url: "https://checkout.stripe.test/c/pay/cs_test_agent",
 }));
-class FakeStripe extends RealStripe {
-  constructor(key: string) {
-    super(key);
-    Object.assign(this, {
-      customers: {
-        create: async (params: { email?: string }) => ({ id: "cus_agent", email: params.email }),
-        update: async (id: string, params: { email?: string }) => ({ id, email: params.email }),
-      },
-      checkout: { sessions: { create: createSession } },
-    });
-  }
+class FakeStripe {
+  customers = {
+    create: async (params: { email?: string }) => ({ id: "cus_agent", email: params.email }),
+    update: async (id: string, params: { email?: string }) => ({ id, email: params.email }),
+  };
+  checkout = { sessions: { create: createSession } };
 }
 mock.module("stripe", () => ({ default: FakeStripe }));
 const { registerBillingCardVerificationRoutes } =

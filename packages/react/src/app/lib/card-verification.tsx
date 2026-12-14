@@ -34,47 +34,133 @@ export function cardVerificationReturnUrl(
   href: string,
   accountId: string,
   outcome: "success" | "cancelled",
+  attempt?: string,
 ): string {
   const url = new URL(href);
   url.hash = "";
   for (const key of Object.values(CARD_RETURN_QUERY)) url.searchParams.delete(key);
   url.searchParams.set(CARD_RETURN_QUERY.outcome, outcome);
   url.searchParams.set(CARD_RETURN_QUERY.account, accountId);
+  if (attempt) url.searchParams.set(CARD_RETURN_QUERY.attempt, attempt);
   // Appended raw: URL encoding would turn Stripe's placeholder into %7B…%7D.
   return outcome === "success"
     ? `${url.toString()}&${CARD_RETURN_QUERY.session}={CHECKOUT_SESSION_ID}`
     : url.toString();
 }
 
-/** Opens Stripe Checkout for the card in this tab. */
+/**
+ * Opens Stripe Checkout for the card in this tab. `continueSessionId` names
+ * the chat that asked for the card: that chat continues by itself once this
+ * very checkout returns verified (see `takeCardContinue`). Any other start
+ * forgets an earlier chat's wish, so only the latest press can continue one.
+ */
 export async function startCardVerification(
   client: CardVerificationClient,
   accountId: string,
+  options: { continueSessionId?: string | undefined } = {},
 ): Promise<void> {
   const href = window.location.href;
-  const { url } = await client.createBillingCardVerificationSession({
-    accountId,
-    idempotencyKey: crypto.randomUUID(),
-    successUrl: cardVerificationReturnUrl(href, accountId, "success"),
-    cancelUrl: cardVerificationReturnUrl(href, accountId, "cancelled"),
-  });
-  window.location.assign(url);
+  const attempt = crypto.randomUUID();
+  writeCardContinue(
+    options.continueSessionId
+      ? { sessionId: options.continueSessionId, attempt, at: Date.now(), confirmed: false }
+      : null,
+  );
+  try {
+    const { url } = await client.createBillingCardVerificationSession({
+      accountId,
+      idempotencyKey: attempt,
+      successUrl: cardVerificationReturnUrl(href, accountId, "success", attempt),
+      cancelUrl: cardVerificationReturnUrl(href, accountId, "cancelled", attempt),
+    });
+    window.location.assign(url);
+  } catch (error) {
+    // Nothing was started, so nothing continues.
+    settleCardContinue(attempt, false);
+    throw error;
+  }
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
 export type CardVerificationReturn =
-  | { outcome: "success"; accountId: string; checkoutSessionId: string }
-  | { outcome: "cancelled" };
+  | { outcome: "success"; accountId: string; checkoutSessionId: string; attempt: string | null }
+  | { outcome: "cancelled"; attempt: string | null };
 
 export function readCardVerificationReturn(query: URLSearchParams): CardVerificationReturn | null {
   const outcome = query.get(CARD_RETURN_QUERY.outcome);
-  if (outcome === "cancelled") return { outcome };
+  const named = query.get(CARD_RETURN_QUERY.attempt);
+  const attempt = named && UUID.test(named) ? named : null;
+  if (outcome === "cancelled") return { outcome, attempt };
   if (outcome !== "success") return null;
   const accountId = query.get(CARD_RETURN_QUERY.account);
   const checkoutSessionId = query.get(CARD_RETURN_QUERY.session);
   if (!accountId || !checkoutSessionId || !/^cs_[A-Za-z0-9_]{1,250}$/u.test(checkoutSessionId)) {
     return null;
   }
-  return { outcome, accountId, checkoutSessionId };
+  return { outcome, accountId, checkoutSessionId, attempt };
+}
+
+// The chat that continues once its own card checkout returns verified. One
+// press at a time: `attempt` is that press, and only its confirmed return
+// lets the chat continue.
+const CONTINUE_KEY = "opengeni:card-continue";
+const CONTINUE_FRESH_MS = 30 * 60_000;
+type CardContinue = { sessionId: string; attempt: string; at: number; confirmed: boolean };
+
+function readCardContinue(): CardContinue | null {
+  try {
+    const stored = JSON.parse(
+      window.sessionStorage.getItem(CONTINUE_KEY) ?? "null",
+    ) as Partial<CardContinue> | null;
+    if (
+      !stored ||
+      typeof stored.sessionId !== "string" ||
+      typeof stored.attempt !== "string" ||
+      typeof stored.at !== "number"
+    ) {
+      return null;
+    }
+    return {
+      sessionId: stored.sessionId,
+      attempt: stored.attempt,
+      at: stored.at,
+      confirmed: stored.confirmed === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCardContinue(value: CardContinue | null): void {
+  try {
+    if (value) window.sessionStorage.setItem(CONTINUE_KEY, JSON.stringify(value));
+    else window.sessionStorage.removeItem(CONTINUE_KEY);
+  } catch {
+    // Storage may be unavailable; the chat then continues by hand.
+  }
+}
+
+/**
+ * Record how a card checkout ended. A verified return lets the chat that
+ * started that very checkout continue; a cancelled, refused or failed one
+ * forgets it. A return for any other press changes nothing.
+ */
+export function settleCardContinue(attempt: string | null, verified: boolean): void {
+  const pending = readCardContinue();
+  if (!pending || pending.attempt !== attempt) return;
+  writeCardContinue(verified ? { ...pending, confirmed: true } : null);
+}
+
+/**
+ * The press whose verified return lets this chat continue, once (and forgets
+ * it); null when this chat's own checkout has not returned verified.
+ */
+export function takeCardContinue(sessionId: string): string | null {
+  const pending = readCardContinue();
+  if (!pending || pending.sessionId !== sessionId || !pending.confirmed) return null;
+  writeCardContinue(null);
+  return Date.now() - pending.at < CONTINUE_FRESH_MS ? pending.attempt : null;
 }
 
 /** The card return in the address the app opened with, until the page reads it. */

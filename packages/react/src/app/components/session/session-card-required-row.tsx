@@ -1,48 +1,21 @@
 import type { BillingCardVerificationStatus } from "@opengeni/contracts";
-import type { ChatClient } from "@opengeni/sdk";
+import { OpenGeniApiError, type ChatClient, type SendMessageInput } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { CheckIcon, CreditCardIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
-import { CARD_VERIFIED_EVENT, type CardVerificationClient } from "../../lib/card-verification";
+import {
+  CARD_VERIFIED_EVENT,
+  takeCardContinue,
+  type CardVerificationClient,
+} from "../../lib/card-verification";
 import { AddCardButton } from "../add-card-button";
 import type { ChatSendContext } from "../capabilities/session-github-repositories";
 
 /** What the person's chat sends once their card is verified. */
 export const CARD_ADDED_MESSAGE = "I added a card. Please continue.";
-
-const CONTINUE_KEY = "opengeni:card-continue-session";
-const CONTINUE_FRESH_MS = 30 * 60_000;
-
-/**
- * Remember, before leaving for the card page, that this chat continues once
- * the card is verified. Only the chat the person added the card from continues
- * by itself; a card verified from anywhere else leaves every chat as it is.
- */
-export function rememberCardContinue(sessionId: string): void {
-  try {
-    window.sessionStorage.setItem(CONTINUE_KEY, JSON.stringify({ sessionId, at: Date.now() }));
-  } catch {
-    // Storage may be unavailable; the row then offers Continue by hand.
-  }
-}
-
-/** True once for the chat the card was added from (and forgets it). */
-export function takeCardContinue(sessionId: string): boolean {
-  try {
-    const stored = JSON.parse(window.sessionStorage.getItem(CONTINUE_KEY) ?? "null") as {
-      sessionId?: unknown;
-      at?: unknown;
-    } | null;
-    if (!stored || stored.sessionId !== sessionId) return false;
-    window.sessionStorage.removeItem(CONTINUE_KEY);
-    return typeof stored.at === "number" && Date.now() - stored.at < CONTINUE_FRESH_MS;
-  } catch {
-    return false;
-  }
-}
 
 type SendClient = Pick<ChatClient<OpenGeniBrowserClient>, "sendMessage">;
 
@@ -67,67 +40,96 @@ export function SessionCardRequiredRow(props: {
   const [continuing, setContinuing] = useState<"idle" | "sending" | "sent" | "offer">("idle");
   const [sendError, setSendError] = useState<string | null>(null);
 
+  // Raised each time this page hears a card was verified, so the row looks
+  // again for its own checkout's return even when its status did not change.
+  const [heard, setHeard] = useState(0);
   useEffect(() => {
     if (!client || !accountId) return;
+    // Only the newest read counts: one started before the card was confirmed
+    // may answer after the one started by the confirmation.
+    let newest = 0;
     let active = true;
     const load = () => {
+      const read = ++newest;
       client
         .getBillingCardVerification({ accountId })
         .then((next) => {
-          if (active) setStatus(next);
+          if (active && read === newest) setStatus(next);
         })
         .catch(() => {
           // Unknown: the button below still asks, and setup explains a refusal.
         });
     };
+    const verified = () => {
+      setHeard((count) => count + 1);
+      load();
+    };
     load();
-    window.addEventListener(CARD_VERIFIED_EVENT, load);
+    window.addEventListener(CARD_VERIFIED_EVENT, verified);
     return () => {
       active = false;
-      window.removeEventListener(CARD_VERIFIED_EVENT, load);
+      window.removeEventListener(CARD_VERIFIED_EVENT, verified);
     };
   }, [client, accountId]);
 
+  // The one message this row sends, kept whole: a retry after an unclear
+  // failure repeats the same request, so the server never takes it twice.
+  const request = useRef<SendMessageInput | null>(null);
+  const eventId = useRef<string | null>(null);
   const sending = useRef(false);
-  const sendContinue = useCallback(async () => {
-    if (!client || sending.current) return;
-    const chat = sendContext?.() ?? { blocked: null, awaitingHuman: false, extras: {} };
-    if (chat.blocked) {
-      setSendError(chat.blocked);
-      setContinuing("offer");
-      return;
-    }
-    sending.current = true;
-    setContinuing("sending");
-    setSendError(null);
-    try {
-      await client.sendMessage(workspaceId, sessionId, {
+  const sendContinue = useCallback(
+    async (attempt?: string) => {
+      if (!client || sending.current) return;
+      const chat = sendContext?.() ?? { blocked: null, awaitingHuman: false, extras: {} };
+      if (chat.blocked) {
+        setSendError(chat.blocked);
+        setContinuing("offer");
+        return;
+      }
+      request.current ??= {
         text: CARD_ADDED_MESSAGE,
         ...chat.extras,
-        clientEventId: crypto.randomUUID(),
-      });
-      setContinuing("sent");
-    } catch (failure) {
-      setSendError(userErrorText(failure, "Try again."));
-      setContinuing("offer");
-    } finally {
-      sending.current = false;
-    }
-  }, [client, sendContext, sessionId, workspaceId]);
+        clientEventId: eventId.current ?? attempt ?? crypto.randomUUID(),
+      };
+      eventId.current = request.current.clientEventId ?? null;
+      sending.current = true;
+      setContinuing("sending");
+      setSendError(null);
+      try {
+        await client.sendMessage(workspaceId, sessionId, request.current);
+        setContinuing("sent");
+      } catch (failure) {
+        // A definite refusal took nothing, so the next try carries what a Send
+        // would carry then, under the same id. An unclear failure repeats the
+        // request as it was sent.
+        if (failure instanceof OpenGeniApiError && !failure.outcomeUnknown) request.current = null;
+        setSendError(userErrorText(failure, "Try again."));
+        setContinuing("offer");
+      } finally {
+        sending.current = false;
+      }
+    },
+    [client, sendContext, sessionId, workspaceId],
+  );
 
   const done = status !== null && (status.verified || !status.required);
   const verified = status?.verified === true;
+  // The press this row continues for, kept so Continue repeats the same message.
+  const continued = useRef<string | null>(null);
   useEffect(() => {
-    // Only a verified card continues the chat, only the chat it was added
-    // from, and only once.
-    if (!verified || !canMessage || !takeCardContinue(sessionId)) return;
+    // Only a verified card continues the chat, only after the checkout this
+    // chat started returned verified, and only once.
+    if (!verified || !canMessage) return;
+    const attempt = takeCardContinue(sessionId);
+    if (!attempt) return;
+    continued.current = attempt;
     // A chat waiting on the person's answer is not replaced by this message.
     if (sendContext?.().awaitingHuman) {
       setContinuing("offer");
       return;
     }
-    void sendContinue();
-  }, [verified, canMessage, sessionId, sendContext, sendContinue]);
+    void sendContinue(attempt);
+  }, [verified, heard, canMessage, sessionId, sendContext, sendContinue]);
 
   return (
     <div
@@ -152,7 +154,11 @@ export function SessionCardRequiredRow(props: {
             ) : null}
             {continuing === "offer" && canMessage ? (
               <div className="mt-2">
-                <Button type="button" size="sm" onClick={() => void sendContinue()}>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void sendContinue(continued.current ?? undefined)}
+                >
                   Continue
                 </Button>
               </div>
@@ -165,11 +171,7 @@ export function SessionCardRequiredRow(props: {
               Sandboxes and browsers on the Free plan need a verified card. You won't be charged.
             </p>
             <div className="mt-2">
-              <AddCardButton
-                client={client}
-                accountId={accountId}
-                onStart={() => rememberCardContinue(sessionId)}
-              />
+              <AddCardButton client={client} accountId={accountId} continueSessionId={sessionId} />
             </div>
           </>
         )}

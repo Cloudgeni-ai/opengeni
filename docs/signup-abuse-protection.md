@@ -563,7 +563,10 @@ point to that prompt, not to start card setup itself or send the person to
 payment settings. Back from Stripe the card is confirmed without another
 step, and the chat the person added it from continues by itself (it sends
 "I added a card. Please continue." once; a chat waiting on the person's own
-answer offers Continue instead). A host that shows no purchase prompts only
+answer offers Continue instead). Each Add a card press names itself in its
+return address (`cardAttempt`), and only that press's verified return
+continues its chat: a cancelled or refused checkout, or a card verified from
+Billing or another chat, continues nothing. A host that shows no purchase prompts only
 says the sandbox is unavailable.
 
 An agent acting as the owner (an app action the owner approves in a chat, or

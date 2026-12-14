@@ -79,3 +79,20 @@ test("a failed status read shows nothing rather than a wrong prompt", async () =
   expect(host.textContent).toBe("");
   await act(async () => root.unmount());
 });
+
+test("a late answer from an older status read never brings the row back", async () => {
+  let releaseFirst: (value: typeof status) => void = () => undefined;
+  getBillingCardVerification.mockImplementationOnce(
+    () => new Promise<typeof status>((resolve) => (releaseFirst = resolve)),
+  );
+  const { host, root } = await render();
+  const stale = { ...status };
+  status = { ...status, verified: true };
+  await act(async () => {
+    window.dispatchEvent(new Event(CARD_VERIFIED_EVENT));
+  });
+  expect(host.textContent).toBe("");
+  await act(async () => releaseFirst(stale));
+  expect(host.textContent).toBe("");
+  await act(async () => root.unmount());
+});

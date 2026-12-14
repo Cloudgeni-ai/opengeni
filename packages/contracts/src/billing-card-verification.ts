@@ -22,7 +22,8 @@ export const SANDBOX_CARD_REQUIRED_AGENT_MESSAGE =
 /**
  * The query Stripe Checkout returns to the app with after a card verification:
  * the outcome (`success` or `cancelled`), the organization and, on success,
- * the checkout session the page then confirms. The app reads it on whichever
+ * the checkout session the page then confirms. `attempt` names the press that
+ * started it, so the app continues only what that press asked for. The app reads it on whichever
  * page Checkout returns to; the API writes it when a caller names no return
  * page.
  */
@@ -30,6 +31,8 @@ export const CARD_VERIFICATION_RETURN_QUERY = {
   outcome: "cardVerification",
   account: "cardAccount",
   session: "cardSession",
+  /** The app's own id for one Add a card press, when it set one. */
+  attempt: "cardAttempt",
 } as const;
 
 /**
