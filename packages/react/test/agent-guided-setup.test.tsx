@@ -52,6 +52,8 @@ const { NewSessionAgentSuggestions } =
 const review = await import("../src/app/components/agents/agent-setup-review");
 const { invalidateSharedQueries } = await import("../src/app/lib/shared-query");
 const { buildCreateSessionRequest } = await import("../src/app/lib/session-create");
+const sessionTools = await import("../src/app/lib/session-tools");
+const contracts = await import("@opengeni/contracts");
 const optimizer = (await import("../../core/src/agent-templates/optimizer.agent.json")).default;
 const incident = (await import("../../core/src/agent-templates/incident-responder.agent.json"))
   .default;
@@ -2315,4 +2317,20 @@ test("a trigger's failure reads as the server's sentence, never a raw API error"
     "Add its trigger on its page.",
   );
   expect(review.agentSetupTriggerErrorText({ message: "  " })).toBe("Add its trigger on its page.");
+});
+
+test("the setup chat's plan tool is never offered in a tool picker, even without the server's list", () => {
+  const policy = sessionTools.clientFirstPartyMcpToolPolicy({});
+  expect(policy.allowed).not.toContain("agent_setup_plan_save");
+  expect(policy.allowed).toContain("bot_template_save");
+  const options = sessionTools
+    .firstPartySessionToolOptionsFor(undefined)
+    .map((option) => option.id);
+  expect(options).not.toContain("agent_setup_plan_save");
+  expect(options).toContain("bot_template_save");
+  // The picker's own list matches the contracts' setup-chat-only tools.
+  const { FIRST_PARTY_MCP_TOOL_NAMES, isSetupChatFirstPartyMcpTool } = contracts;
+  expect([...sessionTools.SETUP_CHAT_ONLY_FIRST_PARTY_MCP_TOOLS].sort()).toEqual(
+    FIRST_PARTY_MCP_TOOL_NAMES.filter((name) => isSetupChatFirstPartyMcpTool(name)).sort(),
+  );
 });
