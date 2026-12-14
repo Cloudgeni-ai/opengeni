@@ -179,8 +179,11 @@ if (origin && window.location.origin === origin) {
       onChange: (listener) => subscribe(DESKTOP_IPC.appShotsChanged, () => listener()),
     },
     screenPicker: {
-      sources: () =>
-        ipcRenderer.invoke(DESKTOP_IPC.screenPickerSources) as Promise<DesktopScreenSourcesResult>,
+      sources: (kind) =>
+        ipcRenderer.invoke(
+          DESKTOP_IPC.screenPickerSources,
+          kind,
+        ) as Promise<DesktopScreenSourcesResult>,
       capture: (sourceId) =>
         ipcRenderer.invoke(
           DESKTOP_IPC.screenPickerCapture,

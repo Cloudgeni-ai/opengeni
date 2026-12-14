@@ -72,7 +72,7 @@ function shot(): DesktopAppShotResult {
 }
 
 function setup(options: {
-  sources?: () => Promise<DesktopScreenSourcesResult>;
+  sources?: (kind?: "window" | "screen") => Promise<DesktopScreenSourcesResult>;
   capture?: (id: string) => Promise<DesktopAppShotResult>;
 }) {
   const captured: string[] = [];
@@ -177,6 +177,34 @@ describe("the screen picker", () => {
       },
     });
     expect(view.isOpen()).toBe(false);
+    await act(async () => view.root.unmount());
+    view.container.remove();
+  });
+
+  test("shows the screens while the windows are still coming", async () => {
+    let windowsReady: (() => void) | null = null;
+    const asked: (string | undefined)[] = [];
+    const view = setup({
+      sources: async (kind) => {
+        asked.push(kind);
+        if (kind === "window") {
+          await new Promise<void>((resolve) => {
+            windowsReady = resolve;
+          });
+        }
+        return SOURCES;
+      },
+    });
+    await act(async () => view.render());
+    await flush();
+    expect(asked.sort()).toEqual(["screen", "window"]);
+    expect(button("Add a screenshot of Built-in Display")).toBeDefined();
+    expect(button("Add a screenshot of Safari: Pricing")).toBeUndefined();
+    expect(picker()?.querySelector('[role="status"]')).not.toBeNull();
+    await act(async () => windowsReady?.());
+    await flush();
+    expect(button("Add a screenshot of Safari: Pricing")).toBeDefined();
+    expect(picker()?.querySelector('[role="status"]')).toBeNull();
     await act(async () => view.root.unmount());
     view.container.remove();
   });

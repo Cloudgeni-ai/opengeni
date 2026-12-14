@@ -350,8 +350,8 @@ export interface DesktopScreenSource {
   name: string;
   /** The app a window belongs to, where the system says. */
   app?: string;
-  /** A small picture of it now, as an image data URL. */
-  thumbnail: string;
+  /** A small picture of it now, as an image data URL, when the system gave one. */
+  thumbnail?: string;
   /** The app's icon, as a PNG data URL, where there is one. */
   appIcon?: string;
 }
@@ -855,8 +855,12 @@ export interface DesktopBridge {
    * The app's own windows aren't listed, and its window stays where it is.
    */
   readonly screenPicker?: {
-    /** The windows open now (in front first, where the system says) and the screens. */
-    sources(): Promise<DesktopScreenSourcesResult>;
+    /**
+     * The windows open now (in front first, where the system says) and the
+     * screens; only one kind when `kind` says. The screens come at once, and
+     * the windows can take a second or two, so a list can ask for each.
+     */
+    sources(kind?: DesktopScreenSource["kind"]): Promise<DesktopScreenSourcesResult>;
     /**
      * The picture of one source, full size. A window carries its app, title
      * and, where the system allows, its text and page address, as the

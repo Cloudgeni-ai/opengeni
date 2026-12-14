@@ -1975,6 +1975,9 @@
 :where(.og-root).max-h-\[min\(40rem\,var\(--radix-dropdown-menu-content-available-height\)\)\],:where(.og-root) .max-h-\[min\(40rem\,var\(--radix-dropdown-menu-content-available-height\)\)\] {
     max-height: min(40rem, var(--radix-dropdown-menu-content-available-height));
   }
+:where(.og-root).max-h-\[min\(60vh\,36rem\)\],:where(.og-root) .max-h-\[min\(60vh\,36rem\)\] {
+    max-height: min(60vh, 36rem);
+  }
 :where(.og-root).max-h-\[min\(480px\,70dvh\)\],:where(.og-root) .max-h-\[min\(480px\,70dvh\)\] {
     max-height: min(480px, 70dvh);
   }
@@ -3974,6 +3977,12 @@
   }
 :where(.og-root).bg-background,:where(.og-root) .bg-background {
     background-color: var(--color-background);
+  }
+:where(.og-root).bg-background\/60,:where(.og-root) .bg-background\/60 {
+    background-color: var(--color-background);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-background) 60%, transparent);
+    }
   }
 :where(.og-root).bg-bg,:where(.og-root) .bg-bg {
     background-color: var(--color-bg);
@@ -10793,6 +10802,11 @@
 :where(.og-root).sm\:w-full,:where(.og-root) .sm\:w-full {
     @media (width >= 40rem) {
       width: 100%;
+    }
+  }
+:where(.og-root).sm\:max-w-3xl,:where(.og-root) .sm\:max-w-3xl {
+    @media (width >= 40rem) {
+      max-width: var(--container-3xl);
     }
   }
 :where(.og-root).sm\:max-w-5xl,:where(.og-root) .sm\:max-w-5xl {

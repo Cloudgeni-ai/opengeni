@@ -70,15 +70,17 @@ function installDesktopShortcut(enabledAtStart: boolean): void {
       },
     },
     screenPicker: {
-      sources: async () => ({
+      sources: async (only?: "window" | "screen") => ({
         ok: true,
-        sources: FAKE_SOURCES.map(({ id, kind, name, app, color }) => ({
-          id,
-          kind,
-          name,
-          ...(app ? { app } : {}),
-          thumbnail: fakeSourcePicture(kind, name, color),
-        })),
+        sources: FAKE_SOURCES.filter((source) => !only || source.kind === only).map(
+          ({ id, kind, name, app, color }) => ({
+            id,
+            kind,
+            name,
+            ...(app ? { app } : {}),
+            thumbnail: fakeSourcePicture(kind, name, color),
+          }),
+        ),
       }),
       capture: async (id: string) => {
         const source = FAKE_SOURCES.find((entry) => entry.id === id);

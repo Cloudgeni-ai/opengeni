@@ -33,11 +33,15 @@ import { MeetingsOverlayScope } from "./overlay-scope";
 type ScreenPickerBridge = NonNullable<DesktopBridge["screenPicker"]>;
 type AppShotsBridge = DesktopBridge["appShots"];
 
+/** One kind's list; null while it loads. */
+type Listing = DesktopScreenSource[] | null;
+
 type PickerState =
-  | { kind: "loading" }
-  | { kind: "ready"; sources: DesktopScreenSource[] }
+  | { kind: "listing"; screens: Listing; windows: Listing }
   | { kind: "permission" }
   | { kind: "error" };
+
+const LOADING: PickerState = { kind: "listing", screens: null, windows: null };
 
 /** The desktop app's screen picker; null outside a desktop app that has one. */
 function screenPickerBridge(): {
@@ -112,21 +116,40 @@ function PickerContent({
   chooseFile: () => void;
 }) {
   const msg = useOpenGeniText();
-  const [state, setState] = useState<PickerState>({ kind: "loading" });
+  const [state, setState] = useState<PickerState>(LOADING);
   const [taking, setTaking] = useState<string | null>(null);
   const live = useRef(true);
+  const generation = useRef(0);
+  // The screens come at once and the windows take a second or two, so each
+  // kind is asked for on its own and shown as it comes. A list on screen
+  // stays until its new one comes.
   const load = useCallback(() => {
-    void bridge.picker.sources().then(
-      (result) => {
-        if (!live.current) return;
-        if (result.ok) setState({ kind: "ready", sources: result.sources });
-        else if (result.code === "permission") setState({ kind: "permission" });
-        else setState({ kind: "error" });
-      },
-      () => {
-        if (live.current) setState({ kind: "error" });
-      },
-    );
+    generation.current += 1;
+    const current = generation.current;
+    let failed = false;
+    const settle = (next: PickerState | ((previous: PickerState) => PickerState)) => {
+      if (!live.current || current !== generation.current || failed) return;
+      if (typeof next !== "function" && next.kind !== "listing") failed = true;
+      setState(next);
+    };
+    for (const kind of ["screen", "window"] as const) {
+      void bridge.picker.sources(kind).then(
+        (result) => {
+          if (!result.ok) {
+            settle(result.code === "permission" ? { kind: "permission" } : { kind: "error" });
+            return;
+          }
+          const sources = result.sources.filter((source) => source.kind === kind);
+          settle((previous) => {
+            const base = previous.kind === "listing" ? previous : LOADING;
+            return kind === "screen"
+              ? { ...base, screens: sources }
+              : { ...base, windows: sources };
+          });
+        },
+        () => settle({ kind: "error" }),
+      );
+    }
   }, [bridge]);
   useEffect(() => {
     live.current = true;
@@ -168,8 +191,6 @@ function PickerContent({
     onOpenChange(false);
   };
 
-  const windows = state.kind === "ready" ? state.sources.filter((s) => s.kind === "window") : [];
-  const screens = state.kind === "ready" ? state.sources.filter((s) => s.kind === "screen") : [];
   return (
     <DialogContent className="gap-5 sm:max-w-3xl" data-meeting-screen-picker="">
       <DialogHeader>
@@ -177,20 +198,7 @@ function PickerContent({
         <DialogDescription>{msg("meetings.screenPicker.description")}</DialogDescription>
       </DialogHeader>
       <div className="-mx-1 max-h-[min(60vh,36rem)] overflow-y-auto px-1">
-        {state.kind === "loading" ? (
-          <div
-            role="status"
-            aria-label={msg("meetings.screenPicker.loading")}
-            className="grid grid-cols-2 gap-3 sm:grid-cols-3"
-          >
-            {Array.from({ length: 6 }, (_, index) => (
-              <div key={index} className="grid gap-2">
-                <Skeleton className="aspect-[16/10] w-full rounded-[10px]" />
-                <Skeleton className="h-4 w-3/4" />
-              </div>
-            ))}
-          </div>
-        ) : state.kind === "permission" ? (
+        {state.kind === "permission" ? (
           <div className="grid justify-items-start gap-3 rounded-[12px] border border-border bg-surface-2 p-4">
             <p className="text-sm text-fg">{msg("meetings.screenPicker.allowScreenRecording")}</p>
             {bridge.appShots ? (
@@ -215,7 +223,7 @@ function PickerContent({
               size="sm"
               variant="outline"
               onClick={() => {
-                setState({ kind: "loading" });
+                setState(LOADING);
                 load();
               }}
             >
@@ -224,22 +232,24 @@ function PickerContent({
           </div>
         ) : (
           <div className="grid gap-5">
-            <SourceSection
-              heading={msg("meetings.screenPicker.windows")}
-              empty={msg("meetings.screenPicker.noWindows")}
-              sources={windows}
-              taking={taking}
-              onTake={(source) => void take(source)}
-            />
-            {screens.length > 0 ? (
+            {state.screens === null || state.screens.length > 0 ? (
               <SourceSection
                 heading={msg("meetings.screenPicker.screens")}
                 empty={null}
-                sources={screens}
+                sources={state.screens}
+                placeholders={1}
                 taking={taking}
                 onTake={(source) => void take(source)}
               />
             ) : null}
+            <SourceSection
+              heading={msg("meetings.screenPicker.windows")}
+              empty={msg("meetings.screenPicker.noWindows")}
+              sources={state.windows}
+              placeholders={6}
+              taking={taking}
+              onTake={(source) => void take(source)}
+            />
           </div>
         )}
       </div>
@@ -266,12 +276,16 @@ function SourceSection({
   heading,
   empty,
   sources,
+  placeholders,
   taking,
   onTake,
 }: {
   heading: string;
   empty: string | null;
-  sources: DesktopScreenSource[];
+  /** Null while it loads. */
+  sources: DesktopScreenSource[] | null;
+  /** How many tiles to hold while it loads. */
+  placeholders: number;
   taking: string | null;
   onTake: (source: DesktopScreenSource) => void;
 }) {
@@ -279,7 +293,20 @@ function SourceSection({
   return (
     <section className="grid gap-2.5">
       <h3 className="text-xs font-medium text-fg-muted">{heading}</h3>
-      {sources.length === 0 && empty ? (
+      {sources === null ? (
+        <div
+          role="status"
+          aria-label={msg("meetings.screenPicker.loading")}
+          className="grid grid-cols-2 gap-3 sm:grid-cols-3"
+        >
+          {Array.from({ length: placeholders }, (_, index) => (
+            <div key={index} className="grid gap-1.5 p-1.5">
+              <Skeleton className="aspect-[16/10] w-full rounded-[8px]" />
+              <Skeleton className="h-4 w-3/4" />
+            </div>
+          ))}
+        </div>
+      ) : sources.length === 0 && empty ? (
         <p className="text-sm text-fg-muted">{empty}</p>
       ) : (
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -305,12 +332,20 @@ function SourceSection({
                   )}
                 >
                   <span className="relative grid aspect-[16/10] w-full place-items-center overflow-hidden rounded-[8px] border border-border bg-surface-2">
-                    <img
-                      src={source.thumbnail}
-                      alt=""
-                      draggable={false}
-                      className="max-h-full max-w-full object-contain"
-                    />
+                    {source.thumbnail ? (
+                      <img
+                        src={source.thumbnail}
+                        alt=""
+                        draggable={false}
+                        className="max-h-full max-w-full object-contain"
+                      />
+                    ) : source.appIcon ? (
+                      <img src={source.appIcon} alt="" draggable={false} className="size-10" />
+                    ) : source.kind === "screen" ? (
+                      <MonitorIcon aria-hidden="true" className="size-8 text-fg-muted" />
+                    ) : (
+                      <AppWindowIcon aria-hidden="true" className="size-8 text-fg-muted" />
+                    )}
                     {busy ? (
                       <span className="absolute inset-0 grid place-items-center bg-background/60">
                         <LoaderCircleIcon aria-hidden="true" className="size-5 animate-spin" />

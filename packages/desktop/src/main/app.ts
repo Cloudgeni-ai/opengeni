@@ -70,7 +70,7 @@ import {
 } from "./accounts";
 import { AppShots, AppShotSettingsStore, MacAppShots } from "./app-shots";
 import { meetingImageNotice } from "./app-shots/meeting-notice";
-import { ScreenPicker } from "./app-shots/screen-picker";
+import { ScreenPicker, stepAside as stepAsideWindows } from "./app-shots/screen-picker";
 import type { Dictation } from "./dictation";
 import { createDesktopDictation } from "./dictation/electron";
 import { handleDictationIpc } from "./dictation/ipc";
@@ -454,16 +454,14 @@ export class DesktopShell {
             onPermissionsChange: () => this.broadcast(DESKTOP_IPC.appShotsChanged),
           })
         : null;
+    const pickerPlatform =
+      process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux";
     this.screenPicker = new ScreenPicker({
-      platform:
-        process.platform === "darwin"
-          ? "macos"
-          : process.platform === "win32"
-            ? "windows"
-            : "linux",
+      platform: pickerPlatform,
       getSources: (options) => desktopCapturer.getSources(options),
       displays: () => screen.getAllDisplays(),
       ownSourceIds: () => BrowserWindow.getAllWindows().map((window) => window.getMediaSourceId()),
+      stepAside: () => stepAsideWindows(BrowserWindow.getAllWindows(), pickerPlatform),
       mac: macAppShots,
       log: (message, caught) => console.warn(message, caught ?? ""),
     });
@@ -1515,7 +1513,9 @@ export class DesktopShell {
         await this.appShots.requestPermission(id as DesktopAppShotPermissionId);
       }
     });
-    handle(DESKTOP_IPC.screenPickerSources, () => this.screenPicker.sources());
+    handle(DESKTOP_IPC.screenPickerSources, (_account, kind) =>
+      this.screenPicker.sources(kind === "window" || kind === "screen" ? kind : undefined),
+    );
     handle(DESKTOP_IPC.screenPickerCapture, (_account, id) => this.screenPicker.capture(id));
     handleSystemAudioIpc({
       ipcMain,

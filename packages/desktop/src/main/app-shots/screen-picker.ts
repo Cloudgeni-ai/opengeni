@@ -52,6 +52,12 @@ export interface ScreenPickerDeps {
   }[];
   /** The media source ids of the app's own windows, which are left out. */
   ownSourceIds(): readonly string[];
+  /**
+   * Takes the app's own windows off the screen while a screen's picture is
+   * taken, so the picture shows the screen behind them and not the picker;
+   * gives back how to put them back.
+   */
+  stepAside?: () => Promise<() => void>;
   /** macOS: the permission check, the window list and the app-shot capture. */
   mac?: {
     permissions(): Promise<{ id: string; granted: boolean }[]>;
@@ -75,27 +81,79 @@ export function macWindowNumber(sourceId: string): number | null {
   return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 
-function jpegDataUrl(image: PickerImage): string {
-  return `data:image/jpeg;base64,${Buffer.from(image.toJPEG(THUMBNAIL_JPEG_QUALITY)).toString("base64")}`;
+/** The picture as a JPEG data URL, or null when the system gave none. */
+function jpegDataUrl(image: PickerImage): string | null {
+  if (image.isEmpty()) return null;
+  const bytes = image.toJPEG(THUMBNAIL_JPEG_QUALITY);
+  return bytes.byteLength > 0
+    ? `data:image/jpeg;base64,${Buffer.from(bytes).toString("base64")}`
+    : null;
 }
 
 function pngDataUrl(image: PickerImage): string {
   return `data:image/png;base64,${Buffer.from(image.toPNG()).toString("base64")}`;
 }
 
+/** What stepping aside needs of Electron's `BrowserWindow`. */
+export interface SteppingWindow {
+  isDestroyed(): boolean;
+  isVisible(): boolean;
+  getOpacity(): number;
+  setOpacity(opacity: number): void;
+  hide(): void;
+  show(): void;
+}
+
+/** Long enough for the system to draw the screen without the windows. */
+export const STEP_ASIDE_SETTLE_MS = 150;
+
+/**
+ * Takes the app's visible windows off the screen and gives back how to put
+ * them back. On macOS and Windows they turn see-through, which keeps their
+ * place and focus; Linux can't do that, so there they hide and come back.
+ */
+export async function stepAside(
+  windows: readonly SteppingWindow[],
+  platform: DesktopPlatform,
+  settleMs = STEP_ASIDE_SETTLE_MS,
+): Promise<() => void> {
+  const shown = windows
+    .filter((window) => !window.isDestroyed() && window.isVisible())
+    .map((window) => ({ window, opacity: window.getOpacity() }));
+  if (shown.length === 0) return () => undefined;
+  const seeThrough = platform !== "linux";
+  for (const { window } of shown) {
+    if (seeThrough) window.setOpacity(0);
+    else window.hide();
+  }
+  await new Promise((resolve) => setTimeout(resolve, settleMs));
+  let restored = false;
+  return () => {
+    if (restored) return;
+    restored = true;
+    for (const { window, opacity } of shown) {
+      if (window.isDestroyed()) continue;
+      if (seeThrough) window.setOpacity(opacity);
+      else window.show();
+    }
+  };
+}
+
 export class ScreenPicker {
   constructor(private readonly deps: ScreenPickerDeps) {}
 
-  async sources(): Promise<DesktopScreenSourcesResult> {
+  /** Both kinds, or only the one `kind` names. */
+  async sources(kind?: DesktopScreenSource["kind"]): Promise<DesktopScreenSourcesResult> {
     try {
       await this.requireScreenRecording();
+      const wantWindows = kind !== "screen";
       const [sources, macWindows] = await Promise.all([
         this.deps.getSources({
-          types: ["window", "screen"],
+          types: kind ? [kind] : ["window", "screen"],
           thumbnailSize: PICKER_THUMBNAIL_SIZE,
-          fetchWindowIcons: true,
+          ...(wantWindows ? { fetchWindowIcons: true } : {}),
         }),
-        this.deps.mac
+        this.deps.mac && wantWindows
           ? this.deps.mac.listWindows().catch((caught: unknown) => {
               this.deps.log?.("screen picker window list failed", caught);
               return null;
@@ -108,29 +166,59 @@ export class ScreenPicker {
       const listed = macWindows
         ? new Map(macWindows.map((window, index) => [window.windowId, { ...window, index }]))
         : null;
+      const kept = sources.filter((source) => {
+        if (own.has(source.id) || !SOURCE_ID.test(source.id)) return false;
+        if (source.id.startsWith("screen:") || !listed) return true;
+        const number = macWindowNumber(source.id);
+        return number !== null && listed.has(number);
+      });
+      const pictures = new Map(kept.map((source) => [source.id, jpegDataUrl(source.thumbnail)]));
+      // The system now and then gives an empty picture of a screen, or of a
+      // window macOS lists as on screen, mostly just after the app starts:
+      // ask once more for those. Elsewhere a window without a picture is
+      // minimized, and is left out below.
+      const missing = kept.filter(
+        (source) =>
+          pictures.get(source.id) === null && (source.id.startsWith("screen:") || listed !== null),
+      );
+      if (missing.length > 0) {
+        const types = (["window", "screen"] as const).filter((type) =>
+          missing.some((source) => source.id.startsWith(`${type}:`)),
+        );
+        const again = await this.deps
+          .getSources({ types: [...types], thumbnailSize: PICKER_THUMBNAIL_SIZE })
+          .catch((caught: unknown) => {
+            this.deps.log?.("screen picker pictures failed", caught);
+            return [];
+          });
+        for (const source of again) {
+          if (pictures.get(source.id) === null) {
+            pictures.set(source.id, jpegDataUrl(source.thumbnail));
+          }
+        }
+      }
       const windows: (DesktopScreenSource & { order: number })[] = [];
       const screens: DesktopScreenSource[] = [];
-      sources.forEach((source, index) => {
-        if (own.has(source.id) || !SOURCE_ID.test(source.id)) return;
+      kept.forEach((source, index) => {
+        const thumbnail = pictures.get(source.id) ?? null;
         if (source.id.startsWith("screen:")) {
           screens.push({
             id: source.id,
             kind: "screen",
             name: this.screenName(source, screens.length),
-            thumbnail: jpegDataUrl(source.thumbnail),
+            ...(thumbnail ? { thumbnail } : {}),
           });
           return;
         }
-        if (source.thumbnail.isEmpty()) return;
+        if (!thumbnail && !listed) return;
         const number = listed ? macWindowNumber(source.id) : null;
         const entry = number !== null ? listed?.get(number) : undefined;
-        if (listed && !entry) return;
         windows.push({
           id: source.id,
           kind: "window",
           name: source.name,
           ...(entry?.app ? { app: entry.app } : {}),
-          thumbnail: jpegDataUrl(source.thumbnail),
+          ...(thumbnail ? { thumbnail } : {}),
           ...(source.appIcon && !source.appIcon.isEmpty()
             ? { appIcon: pngDataUrl(source.appIcon) }
             : {}),
@@ -187,10 +275,18 @@ export class ScreenPicker {
         Math.round(display.size.height * display.scaleFactor),
       );
     }
-    const sources = await this.deps.getSources({
-      types: [screen ? "screen" : "window"],
-      thumbnailSize,
-    });
+    // A screen's picture would show the app's own window, with the picker
+    // and its small pictures in it: the app steps aside for it.
+    const restore = screen && this.deps.stepAside ? await this.deps.stepAside() : null;
+    let sources: PickerSource[];
+    try {
+      sources = await this.deps.getSources({
+        types: [screen ? "screen" : "window"],
+        thumbnailSize,
+      });
+    } finally {
+      restore?.();
+    }
     const source = sources.find((candidate) => candidate.id === sourceId);
     if (!source || source.thumbnail.isEmpty()) {
       throw new AppShotError(

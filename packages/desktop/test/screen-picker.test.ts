@@ -6,9 +6,11 @@ import {
   macWindowNumber,
   PICKER_THUMBNAIL_SIZE,
   ScreenPicker,
+  stepAside,
   type PickerImage,
   type PickerSource,
   type ScreenPickerDeps,
+  type SteppingWindow,
 } from "../src/main/app-shots/screen-picker";
 
 function image(bytes: number[]): PickerImage {
@@ -140,6 +142,152 @@ describe("listing what to pick", () => {
     const result = await subject.sources();
     expect(result.ok && result.sources.map((entry) => [entry.id, entry.app])).toEqual([
       ["window:7:0", "Mail"],
+      ["window:5:0", "Safari"],
+    ]);
+  });
+
+  test("asks once more for a screen's empty picture, and lists the screen even without one", async () => {
+    const { picker: subject, calls } = picker({
+      getSources: async (options) => {
+        calls.push(options);
+        return calls.length === 1
+          ? [
+              source("screen:1:0", "Entire screen", { display_id: "1", thumbnail: image([]) }),
+              source("screen:2:0", "Screen 2", { display_id: "2", thumbnail: image([]) }),
+            ]
+          : [
+              source("screen:1:0", "Entire screen", { display_id: "1" }),
+              source("screen:2:0", "Screen 2", { display_id: "2", thumbnail: image([]) }),
+            ];
+      },
+    });
+    const result = await subject.sources();
+    expect(calls[1]).toEqual({ types: ["screen"], thumbnailSize: PICKER_THUMBNAIL_SIZE });
+    expect(calls).toHaveLength(2);
+    expect(result).toEqual({
+      ok: true,
+      sources: [
+        {
+          id: "screen:1:0",
+          kind: "screen",
+          name: "Built-in Display",
+          thumbnail: `data:image/jpeg;base64,${Buffer.from([2, 3]).toString("base64")}`,
+        },
+        { id: "screen:2:0", kind: "screen", name: "Screen 2" },
+      ],
+    });
+  });
+
+  test("treats a picture that encodes to nothing as missing", async () => {
+    const blank: PickerImage = {
+      isEmpty: () => false,
+      toPNG: () => new Uint8Array(),
+      toJPEG: () => new Uint8Array(),
+    };
+    const { picker: subject, calls } = picker({
+      getSources: async (options) => {
+        calls.push(options);
+        return [source("screen:1:0", "Entire screen", { display_id: "1", thumbnail: blank })];
+      },
+    });
+    const result = await subject.sources();
+    expect(calls).toHaveLength(2);
+    expect(result).toEqual({
+      ok: true,
+      sources: [{ id: "screen:1:0", kind: "screen", name: "Built-in Display" }],
+    });
+  });
+
+  test("on macOS, asks once more for a listed window's empty picture", async () => {
+    const { picker: subject, calls } = picker({
+      platform: "macos",
+      getSources: async (options) => {
+        calls.push(options);
+        return calls.length === 1
+          ? [
+              source("window:5:0", "Docs", { thumbnail: image([]) }),
+              source("window:6:0", "Helper", { thumbnail: image([]) }),
+              source("window:7:0", "Inbox", { thumbnail: image([]) }),
+            ]
+          : [source("window:5:0", "Docs"), source("window:7:0", "Inbox", { thumbnail: image([]) })];
+      },
+      mac: {
+        permissions: granted,
+        listWindows: async () => [
+          { windowId: 5, app: "Safari", bundleId: "com.apple.Safari" },
+          { windowId: 7, app: "Mail", bundleId: "com.apple.mail" },
+        ],
+        capture: async () => {
+          throw new Error("not used");
+        },
+        playCaptureSound: () => undefined,
+      },
+    });
+    const result = await subject.sources();
+    expect(calls[1]).toEqual({ types: ["window"], thumbnailSize: PICKER_THUMBNAIL_SIZE });
+    expect(result).toEqual({
+      ok: true,
+      sources: [
+        {
+          id: "window:5:0",
+          kind: "window",
+          name: "Docs",
+          app: "Safari",
+          thumbnail: `data:image/jpeg;base64,${Buffer.from([2, 3]).toString("base64")}`,
+        },
+        { id: "window:7:0", kind: "window", name: "Inbox", app: "Mail" },
+      ],
+    });
+  });
+
+  test("lists everything it has when asking again fails", async () => {
+    const { picker: subject, calls } = picker({
+      getSources: async (options) => {
+        calls.push(options);
+        if (calls.length > 1) throw new Error("gone");
+        return [source("screen:1:0", "Entire screen", { display_id: "1", thumbnail: image([]) })];
+      },
+    });
+    expect(await subject.sources()).toEqual({
+      ok: true,
+      sources: [{ id: "screen:1:0", kind: "screen", name: "Built-in Display" }],
+    });
+  });
+
+  test("lists only the kind asked for, without the macOS window list for screens", async () => {
+    let listedWindows = 0;
+    const { picker: subject, calls } = picker({
+      platform: "macos",
+      getSources: async (options) => {
+        calls.push(options);
+        return options.types.includes("window")
+          ? [source("window:5:0", "Docs")]
+          : [source("screen:1:0", "Entire screen", { display_id: "1" })];
+      },
+      mac: {
+        permissions: granted,
+        listWindows: async () => {
+          listedWindows += 1;
+          return [{ windowId: 5, app: "Safari", bundleId: "com.apple.Safari" }];
+        },
+        capture: async () => {
+          throw new Error("not used");
+        },
+        playCaptureSound: () => undefined,
+      },
+    });
+    const screens = await subject.sources("screen");
+    expect(calls).toEqual([{ types: ["screen"], thumbnailSize: PICKER_THUMBNAIL_SIZE }]);
+    expect(listedWindows).toBe(0);
+    expect(screens.ok && screens.sources.map((entry) => entry.id)).toEqual(["screen:1:0"]);
+    const windows = await subject.sources("window");
+    expect(calls[1]).toEqual({
+      types: ["window"],
+      thumbnailSize: PICKER_THUMBNAIL_SIZE,
+      fetchWindowIcons: true,
+    });
+    expect(listedWindows).toBe(1);
+    expect(windows.ok && windows.sources.map((entry) => [entry.id, entry.app])).toEqual([
       ["window:5:0", "Safari"],
     ]);
   });
@@ -373,5 +521,67 @@ describe("the macOS capture of a picked window", () => {
       code: "no_window",
       message: "That window has closed.",
     });
+  });
+});
+
+function steppingWindow(visible = true, destroyed = false) {
+  const events: string[] = [];
+  let opacity = 1;
+  const window: SteppingWindow = {
+    isDestroyed: () => destroyed,
+    isVisible: () => visible,
+    getOpacity: () => opacity,
+    setOpacity: (value) => {
+      opacity = value;
+      events.push(`opacity ${value}`);
+    },
+    hide: () => void events.push("hide"),
+    show: () => void events.push("show"),
+  };
+  return { window, events };
+}
+
+describe("stepping aside for a screen's picture", () => {
+  test("turns the app's visible windows see-through, and back once", async () => {
+    const shown = steppingWindow();
+    const hidden = steppingWindow(false);
+    const gone = steppingWindow(true, true);
+    const restore = await stepAside([shown.window, hidden.window, gone.window], "macos", 0);
+    expect(shown.events).toEqual(["opacity 0"]);
+    restore();
+    restore();
+    expect(shown.events).toEqual(["opacity 0", "opacity 1"]);
+    expect(hidden.events).toEqual([]);
+    expect(gone.events).toEqual([]);
+  });
+
+  test("hides and shows them on Linux, which has no see-through windows", async () => {
+    const shown = steppingWindow();
+    const restore = await stepAside([shown.window], "linux", 0);
+    expect(shown.events).toEqual(["hide"]);
+    restore();
+    expect(shown.events).toEqual(["hide", "show"]);
+  });
+
+  test("steps aside only while a screen's picture is taken, even when it fails", async () => {
+    const events: string[] = [];
+    const { picker: subject } = picker({
+      stepAside: async () => {
+        events.push("aside");
+        return () => void events.push("back");
+      },
+      getSources: async (options) => {
+        events.push(`picture ${options.types.join()}`);
+        if (events.length > 4) throw new Error("gone");
+        return options.types.includes("screen")
+          ? [source("screen:1:0", "Entire screen", { display_id: "1" })]
+          : [source("window:5:0", "Docs")];
+      },
+    });
+    expect((await subject.capture("screen:1:0")).ok).toBe(true);
+    expect((await subject.capture("window:5:0")).ok).toBe(true);
+    expect(events).toEqual(["aside", "picture screen", "back", "picture window"]);
+    expect((await subject.capture("screen:1:0")).ok).toBe(false);
+    expect(events.slice(4)).toEqual(["aside", "picture screen", "back"]);
   });
 });
