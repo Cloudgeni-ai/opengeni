@@ -7,7 +7,11 @@
 import { ImageIcon, ImagePlusIcon, LoaderCircleIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { type RecordingImage, type RecordingImageSource } from "@opengeni/contracts";
+import {
+  type RecordingImage,
+  type RecordingImageContext,
+  type RecordingImageSource,
+} from "@opengeni/contracts";
 import { prepareMeetingImage } from "./meeting-image-file";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { Button } from "../ui/button";
@@ -38,8 +42,15 @@ export type PendingMeetingImage = {
 
 export type MeetingImageAdder = {
   pending: readonly PendingMeetingImage[];
-  /** Add pictures the person chose or pasted, at `positionMilliseconds`. */
-  addFiles: (files: readonly Blob[], positionMilliseconds: number) => void;
+  /**
+   * Add pictures the person chose or pasted, at `positionMilliseconds`; a
+   * screenshot names its source and what it shows.
+   */
+  addFiles: (
+    files: readonly Blob[],
+    positionMilliseconds: number,
+    options?: { source?: RecordingImageSource; context?: RecordingImageContext },
+  ) => void;
 };
 
 /**
@@ -64,7 +75,7 @@ export function useMeetingImageAdder(
   );
   return {
     pending,
-    addFiles: (files, positionMilliseconds) => {
+    addFiles: (files, positionMilliseconds, options) => {
       if (!add) return;
       for (const file of files) {
         const entry: PendingMeetingImage = {
@@ -79,9 +90,10 @@ export function useMeetingImageAdder(
             await add({
               image: prepared.image,
               positionMilliseconds,
-              source,
+              source: options?.source ?? source,
               width: prepared.width,
               height: prepared.height,
+              ...(options?.context ? { context: options.context } : {}),
             });
           } catch (error) {
             toast.error(msg("meetings.images.couldntAddImage"), {
