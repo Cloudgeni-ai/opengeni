@@ -627,7 +627,7 @@ export function useSessionCapabilities(
                 if (cardRequired && typeof window !== "undefined") {
                   window.dispatchEvent(
                     new CustomEvent("opengeni:card-required", {
-                      detail: { workspaceId, accountId: null },
+                      detail: { workspaceId, accountId: null, sessionId },
                     }),
                   );
                 }

@@ -1183,7 +1183,7 @@ test("a chat its owner's machine isn't allowed for offers Allow in place of Retr
 });
 
 const cardVerificationStatus = { canVerify: true };
-const createBillingCardVerificationSession = mock(async () => ({
+const createBillingCardVerificationSession = mock(async (_request: { successUrl: string }) => ({
   url: "https://checkout.stripe.test/c/pay/cs_test_1",
 }));
 const cardAppContext = {
@@ -1202,7 +1202,8 @@ const cardAppContext = {
 
 test("a missing card offers Add a card and continues the chat once the card is added", async () => {
   const { AppContext } = await import("../../app-context");
-  const { noteCardVerified } = await import("../../lib/card-verification");
+  const { noteCardVerified, settleCardContinue, startCardVerification } =
+    await import("../../lib/card-verification");
   const cardFailure = {
     ...failure,
     failureCode: "sandbox_card_required",
@@ -1243,6 +1244,7 @@ test("a missing card offers Add a card and continues the chat once the card is a
         failure={cardFailure}
         actions={{ onRetry, retryBlocker: null }}
         workspaceId="ws-1"
+        sessionId="session-a"
         canBuyCredits
       />
     </AppContext.Provider>,
@@ -1252,9 +1254,29 @@ test("a missing card offers Add a card and continues the chat once the card is a
   expect(buttons).toEqual(["Add a card"]);
   expect(owner.querySelector("button")!.disabled).toBe(false);
   expect(onRetry).not.toHaveBeenCalled();
-  // Back from checkout with the card verified: the refused chat continues once.
+  /** The press named in the newest checkout's return address. */
+  const pressed = () =>
+    new URL(createBillingCardVerificationSession.mock.calls.at(-1)![0].successUrl).searchParams.get(
+      "cardAttempt",
+    );
+
+  // A card verified from Billing, or from another chat, retries nothing here.
+  await act(async () => noteCardVerified());
+  await startCardVerification(cardAppContext.client, "acct-1", {
+    continueSessionId: "session-b",
+  });
+  settleCardContinue(pressed(), true);
+  await act(async () => noteCardVerified());
+  expect(onRetry).not.toHaveBeenCalled();
+
+  // Add a card pressed in this banner, and back from checkout with the card
+  // verified: the refused chat continues, once.
+  await act(async () => owner.querySelector("button")!.click());
+  await act(async () => noteCardVerified());
+  expect(onRetry).not.toHaveBeenCalled();
+  settleCardContinue(pressed(), true);
   await act(async () => noteCardVerified());
   expect(onRetry).toHaveBeenCalledTimes(1);
   await act(async () => noteCardVerified());
-  expect(onRetry).toHaveBeenCalledTimes(2);
+  expect(onRetry).toHaveBeenCalledTimes(1);
 });

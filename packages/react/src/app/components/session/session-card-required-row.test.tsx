@@ -220,6 +220,80 @@ test("an unclear send failure offers Continue, which repeats the same request", 
   await act(async () => root.unmount());
 });
 
+test("a reload after an unclear send failure offers Continue with the same request", async () => {
+  const attempt = await chatCheckout(sessionId, true);
+  sendMessage.mockImplementationOnce(async () => {
+    throw new Error("offline");
+  });
+  status = { ...status, verified: true };
+  const first = await render();
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  await act(async () => first.root.unmount());
+  document.body.replaceChildren();
+
+  // The page loads again: nothing is sent by itself, and Continue is there.
+  chat = { ...chat, extras: { model: "other" } };
+  const { host, root } = await render();
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  const button = host.querySelector("button");
+  expect(button?.textContent).toBe("Continue");
+  await act(async () => button?.click());
+  const sent = { text: CARD_ADDED_MESSAGE, model: "m", clientEventId: attempt };
+  expect(sendMessage.mock.calls).toEqual([
+    [workspaceId, sessionId, sent],
+    [workspaceId, sessionId, sent],
+  ]);
+  expect(host.querySelector("button")).toBeNull();
+  await act(async () => root.unmount());
+  document.body.replaceChildren();
+
+  // The server took it: another load has nothing left to continue.
+  const after = await render();
+  expect(sendMessage).toHaveBeenCalledTimes(2);
+  expect(after.host.querySelector("button")).toBeNull();
+  await act(async () => after.root.unmount());
+});
+
+test("a reload after a refused send offers Continue, built anew under the same id", async () => {
+  const attempt = await chatCheckout(sessionId, true);
+  sendMessage.mockImplementationOnce(async () => {
+    throw new OpenGeniApiError(
+      409,
+      JSON.stringify({ error: { code: "conflict", message: "Stale" } }),
+      { mutation: true },
+    );
+  });
+  status = { ...status, verified: true };
+  const first = await render();
+  await act(async () => first.root.unmount());
+  document.body.replaceChildren();
+  chat = { ...chat, extras: { model: "other" } };
+  const { host, root } = await render();
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  await act(async () => host.querySelector("button")?.click());
+  expect(sendMessage.mock.calls.at(-1)).toEqual([
+    workspaceId,
+    sessionId,
+    { text: CARD_ADDED_MESSAGE, model: "other", clientEventId: attempt },
+  ]);
+  await act(async () => root.unmount());
+});
+
+test("two refused steps in one chat continue it once, from one of them", async () => {
+  await chatCheckout(sessionId, true);
+  sendMessage.mockImplementationOnce(async () => {
+    throw new Error("offline");
+  });
+  status = { ...status, verified: true };
+  const first = await render();
+  const second = await render();
+  expect(sendMessage).toHaveBeenCalledTimes(1);
+  expect(first.host.querySelector("button")?.textContent).toBe("Continue");
+  expect(second.host.querySelector("button")).toBeNull();
+  await act(async () => first.root.unmount());
+  await act(async () => second.root.unmount());
+});
+
 test("a send the server refused is retried with what a Send carries now, under the same id", async () => {
   const attempt = await chatCheckout(sessionId, true);
   sendMessage.mockImplementationOnce(async () => {

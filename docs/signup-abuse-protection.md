@@ -566,8 +566,13 @@ step, and the chat the person added it from continues by itself (it sends
 answer offers Continue instead). Each Add a card press names itself in its
 return address (`cardAttempt`), and only that press's verified return
 continues its chat: a cancelled or refused checkout, or a card verified from
-Billing or another chat, continues nothing. A host that shows no purchase prompts only
-says the sandbox is unavailable.
+Billing or another chat, continues nothing. The same holds for a failed
+turn's banner, which retries the turn only after the checkout started from
+its own chat returns verified. The message the chat sends is kept in the tab
+until the server takes it, so after a failed send or a reload the chat offers
+Continue with that same request instead of losing it or sending a second
+one. A host that shows no purchase prompts only says the sandbox is
+unavailable.
 
 An agent acting as the owner (an app action the owner approves in a chat, or
 a connected agent with billing access) may start the setup too: it gets the

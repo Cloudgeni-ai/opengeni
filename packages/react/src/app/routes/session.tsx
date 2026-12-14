@@ -4833,6 +4833,7 @@ function SessionChatPane(props: {
         <Suspense fallback={failureFallback}>
           <LazyFailedSessionBanner
             key={props.session.id}
+            sessionId={props.session.id}
             failure={props.failure}
             shownInTimeline={timelineShowsFailure(timelineWithStartup, {
               failureEventId: props.failure.failureEventId,

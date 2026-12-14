@@ -29,12 +29,14 @@ export type CardVerificationClient = Pick<
 export const CARD_REQUIRED_EVENT = "opengeni:card-required";
 /** Raised (on `window`) once a card is verified on return from checkout. */
 export const CARD_VERIFIED_EVENT = "opengeni:card-verified";
-export type CardRequiredDetail = { workspaceId: string; accountId: string | null };
+export type CardRequiredDetail = {
+  workspaceId: string;
+  accountId: string | null;
+  /** The chat that was refused, which continues once the card is added from here. */
+  sessionId?: string | null | undefined;
+};
 
 export const CARD_RETURN_QUERY = CARD_VERIFICATION_RETURN_QUERY;
-
-const VERIFIED_KEY = "opengeni:card-verified-at";
-const VERIFIED_FRESH_MS = 10 * 60_000;
 
 export function cardVerificationReturnUrl(
   href: string,
@@ -69,7 +71,14 @@ export async function startCardVerification(
   const attempt = crypto.randomUUID();
   writeCardContinue(
     options.continueSessionId
-      ? { sessionId: options.continueSessionId, attempt, at: Date.now(), confirmed: false }
+      ? {
+          sessionId: options.continueSessionId,
+          attempt,
+          at: Date.now(),
+          confirmed: false,
+          tried: false,
+          request: null,
+        }
       : null,
   );
   try {
@@ -109,10 +118,18 @@ export function readCardVerificationReturn(query: URLSearchParams): CardVerifica
 
 // The chat that continues once its own card checkout returns verified. One
 // press at a time: `attempt` is that press, and only its confirmed return
-// lets the chat continue.
+// lets the chat continue. `tried` and `request` keep a message the chat's row
+// sent until the server takes it, so a reload offers the same request again.
 const CONTINUE_KEY = "opengeni:card-continue";
 const CONTINUE_FRESH_MS = 30 * 60_000;
-type CardContinue = { sessionId: string; attempt: string; at: number; confirmed: boolean };
+type CardContinue = {
+  sessionId: string;
+  attempt: string;
+  at: number;
+  confirmed: boolean;
+  tried: boolean;
+  request: unknown;
+};
 
 function readCardContinue(): CardContinue | null {
   try {
@@ -132,6 +149,8 @@ function readCardContinue(): CardContinue | null {
       attempt: stored.attempt,
       at: stored.at,
       confirmed: stored.confirmed === true,
+      tried: stored.tried === true,
+      request: stored.request ?? null,
     };
   } catch {
     return null;
@@ -140,11 +159,27 @@ function readCardContinue(): CardContinue | null {
 
 function writeCardContinue(value: CardContinue | null): void {
   try {
-    if (value) window.sessionStorage.setItem(CONTINUE_KEY, JSON.stringify(value));
-    else window.sessionStorage.removeItem(CONTINUE_KEY);
+    if (!value) return window.sessionStorage.removeItem(CONTINUE_KEY);
+    let stored: string;
+    try {
+      stored = JSON.stringify(value);
+    } catch {
+      // A request that cannot be kept is built again on the next try.
+      stored = JSON.stringify({ ...value, request: null });
+    }
+    window.sessionStorage.setItem(CONTINUE_KEY, stored);
   } catch {
     // Storage may be unavailable; the chat then continues by hand.
   }
+}
+
+/** This chat's own checkout, once it returned verified and while it is recent. */
+function confirmedCardContinue(sessionId: string): CardContinue | null {
+  const pending = readCardContinue();
+  if (!pending || pending.sessionId !== sessionId || !pending.confirmed) return null;
+  if (Date.now() - pending.at < CONTINUE_FRESH_MS) return pending;
+  writeCardContinue(null);
+  return null;
 }
 
 /**
@@ -160,33 +195,44 @@ export function settleCardContinue(attempt: string | null, verified: boolean): v
 
 /**
  * The press whose verified return lets this chat continue, once (and forgets
- * it); null when this chat's own checkout has not returned verified.
+ * it): for a continuation that needs nothing kept, the failed turn's Retry.
+ * Null when this chat's own checkout has not returned verified, or its row
+ * already started continuing.
  */
 export function takeCardContinue(sessionId: string): string | null {
-  const pending = readCardContinue();
-  if (!pending || pending.sessionId !== sessionId || !pending.confirmed) return null;
+  const pending = confirmedCardContinue(sessionId);
+  if (!pending || pending.tried) return null;
   writeCardContinue(null);
-  return Date.now() - pending.at < CONTINUE_FRESH_MS ? pending.attempt : null;
+  return pending.attempt;
 }
 
-/** Remembers a fresh verification so the refused chat continues once. */
+/**
+ * What the chat's row continues with, kept until `finishCardContinue`: the
+ * press, whether a message was already tried, and that message when its
+ * outcome is unknown. Null when this chat's own checkout has not returned
+ * verified.
+ */
+export function pendingCardContinue(
+  sessionId: string,
+): { attempt: string; tried: boolean; request: unknown } | null {
+  const pending = confirmedCardContinue(sessionId);
+  return pending
+    ? { attempt: pending.attempt, tried: pending.tried, request: pending.request }
+    : null;
+}
+
+/** The row started continuing: keep the request it sends (null: build it again). */
+export function holdCardContinue(sessionId: string, request: unknown): void {
+  const pending = confirmedCardContinue(sessionId);
+  if (pending) writeCardContinue({ ...pending, tried: true, request: request ?? null });
+}
+
+/** The server took the row's message: nothing is left to continue. */
+export function finishCardContinue(sessionId: string): void {
+  if (readCardContinue()?.sessionId === sessionId) writeCardContinue(null);
+}
+
+/** Tells the page a card was just verified, so what shows its status reads it again. */
 export function noteCardVerified(): void {
-  try {
-    window.sessionStorage.setItem(VERIFIED_KEY, String(Date.now()));
-  } catch {
-    // Storage may be unavailable; the person can retry by hand.
-  }
   window.dispatchEvent(new Event(CARD_VERIFIED_EVENT));
-}
-
-/** True once after a fresh verification (and forgets it). */
-export function takeCardVerified(): boolean {
-  try {
-    const at = Number(window.sessionStorage.getItem(VERIFIED_KEY));
-    if (!at) return false;
-    window.sessionStorage.removeItem(VERIFIED_KEY);
-    return Date.now() - at < VERIFIED_FRESH_MS;
-  } catch {
-    return false;
-  }
 }

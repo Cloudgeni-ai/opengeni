@@ -39,13 +39,27 @@ const confirmBillingCardVerification = mock(
     card: { brand: "visa", last4: "4242" },
   }),
 );
+const appClient = {
+  confirmBillingCardVerification,
+  getBillingCardVerification: async () => ({
+    accountId: "account-card",
+    required: true,
+    verified: false,
+    canVerify: true,
+    card: null,
+  }),
+  createBillingCardVerificationSession: async (_request: { successUrl: string }) => ({
+    url: "https://checkout.stripe.test/c/pay",
+  }),
+};
 mock.module("../app-context", () => ({
-  useAppContext: () => ({ client: { confirmBillingCardVerification }, workspaces: [] }),
+  useAppContext: () => ({ client: appClient, workspaces: [] }),
 }));
 
 const { createRoot } = await import("react-dom/client");
 const { CardRequiredGate } = await import("./add-card");
 const {
+  CARD_REQUIRED_EVENT,
   CARD_VERIFIED_EVENT,
   rememberCardVerificationReturn,
   rememberedCardVerificationReturn,
@@ -177,6 +191,38 @@ test("a return from another checkout does not continue the chat", async () => {
   await mountGate();
   expect(toasts).toEqual(["success: Card added"]);
   expect(takeCardContinue(chat)).toBeNull();
+});
+
+test("a card added from the dialog a refused chat opened continues that chat", async () => {
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  await act(async () => root.render(<CardRequiredGate />));
+  await act(async () => {
+    window.dispatchEvent(
+      new CustomEvent(CARD_REQUIRED_EVENT, {
+        detail: { workspaceId: "workspace-card", accountId: "account-card", sessionId: chat },
+      }),
+    );
+  });
+  // The dialog loads on demand, then reads whether this person may add a card.
+  const addCard = () =>
+    [...document.body.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent === "Add a card" && !candidate.disabled,
+    );
+  for (let waited = 0; waited < 100 && !addCard(); waited += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  }
+  const button = addCard();
+  expect(button).toBeDefined();
+  await act(async () => {
+    button!.click();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  const kept = JSON.parse(window.sessionStorage.getItem("opengeni:card-continue") ?? "null");
+  expect(kept).toMatchObject({ sessionId: chat, confirmed: false, tried: false });
+  await act(async () => root.unmount());
 });
 
 test("the launch leaf reads the same key the contract names", async () => {

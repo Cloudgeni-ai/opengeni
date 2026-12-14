@@ -8,11 +8,17 @@ import { userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
 import {
   CARD_VERIFIED_EVENT,
-  takeCardContinue,
+  finishCardContinue,
+  holdCardContinue,
+  pendingCardContinue,
   type CardVerificationClient,
 } from "../../lib/card-verification";
 import { AddCardButton } from "../add-card-button";
 import type { ChatSendContext } from "../capabilities/session-github-repositories";
+
+// One row continues a chat: with several refused steps on the page, the
+// others stay as they are.
+const continuingRows = new Map<string, symbol>();
 
 /** What the person's chat sends once their card is verified. */
 export const CARD_ADDED_MESSAGE = "I added a card. Please continue.";
@@ -72,64 +78,83 @@ export function SessionCardRequiredRow(props: {
     };
   }, [client, accountId]);
 
-  // The one message this row sends, kept whole: a retry after an unclear
-  // failure repeats the same request, so the server never takes it twice.
+  // The one message this row sends, kept whole (here and across a reload)
+  // until the server takes it: a retry after an unclear failure repeats the
+  // same request, so the server never takes it twice.
   const request = useRef<SendMessageInput | null>(null);
   const eventId = useRef<string | null>(null);
-  const sending = useRef(false);
-  const sendContinue = useCallback(
-    async (attempt?: string) => {
-      if (!client || sending.current) return;
-      const chat = sendContext?.() ?? { blocked: null, awaitingHuman: false, extras: {} };
-      if (chat.blocked) {
-        setSendError(chat.blocked);
-        setContinuing("offer");
-        return;
-      }
-      request.current ??= {
-        text: CARD_ADDED_MESSAGE,
-        ...chat.extras,
-        clientEventId: eventId.current ?? attempt ?? crypto.randomUUID(),
-      };
-      eventId.current = request.current.clientEventId ?? null;
-      sending.current = true;
-      setContinuing("sending");
-      setSendError(null);
-      try {
-        await client.sendMessage(workspaceId, sessionId, request.current);
-        setContinuing("sent");
-      } catch (failure) {
-        // A definite refusal took nothing, so the next try carries what a Send
-        // would carry then, under the same id. An unclear failure repeats the
-        // request as it was sent.
-        if (failure instanceof OpenGeniApiError && !failure.outcomeUnknown) request.current = null;
-        setSendError(userErrorText(failure, "Try again."));
-        setContinuing("offer");
-      } finally {
-        sending.current = false;
-      }
+  const [row] = useState(() => Symbol("card-required-row"));
+  useEffect(
+    () => () => {
+      if (continuingRows.get(sessionId) === row) continuingRows.delete(sessionId);
     },
-    [client, sendContext, sessionId, workspaceId],
+    [sessionId, row],
   );
-
-  const done = status !== null && (status.verified || !status.required);
-  const verified = status?.verified === true;
-  // The press this row continues for, kept so Continue repeats the same message.
-  const continued = useRef<string | null>(null);
-  useEffect(() => {
-    // Only a verified card continues the chat, only after the checkout this
-    // chat started returned verified, and only once.
-    if (!verified || !canMessage) return;
-    const attempt = takeCardContinue(sessionId);
-    if (!attempt) return;
-    continued.current = attempt;
-    // A chat waiting on the person's answer is not replaced by this message.
-    if (sendContext?.().awaitingHuman) {
+  const sending = useRef(false);
+  const sendContinue = useCallback(async () => {
+    if (!client || sending.current) return;
+    const chat = sendContext?.() ?? { blocked: null, awaitingHuman: false, extras: {} };
+    if (chat.blocked) {
+      holdCardContinue(sessionId, request.current);
+      setSendError(chat.blocked);
       setContinuing("offer");
       return;
     }
-    void sendContinue(attempt);
-  }, [verified, heard, canMessage, sessionId, sendContext, sendContinue]);
+    request.current ??= {
+      text: CARD_ADDED_MESSAGE,
+      ...chat.extras,
+      clientEventId: eventId.current ?? crypto.randomUUID(),
+    };
+    holdCardContinue(sessionId, request.current);
+    sending.current = true;
+    setContinuing("sending");
+    setSendError(null);
+    try {
+      await client.sendMessage(workspaceId, sessionId, request.current);
+      finishCardContinue(sessionId);
+      setContinuing("sent");
+    } catch (failure) {
+      // A definite refusal took nothing, so the next try carries what a Send
+      // would carry then, under the same id. An unclear failure repeats the
+      // request as it was sent.
+      if (failure instanceof OpenGeniApiError && !failure.outcomeUnknown) {
+        request.current = null;
+        holdCardContinue(sessionId, null);
+      }
+      setSendError(userErrorText(failure, "Try again."));
+      setContinuing("offer");
+    } finally {
+      sending.current = false;
+    }
+  }, [client, sendContext, sessionId, workspaceId]);
+
+  const done = status !== null && (status.verified || !status.required);
+  const verified = status?.verified === true;
+  useEffect(() => {
+    // Only a verified card continues the chat, and only after the checkout
+    // this chat started returned verified.
+    if (!verified || !canMessage) return;
+    const pending = pendingCardContinue(sessionId);
+    if (!pending) return;
+    const continuingRow = continuingRows.get(sessionId) ?? row;
+    if (continuingRow !== row) return;
+    continuingRows.set(sessionId, row);
+    eventId.current = pending.attempt;
+    if (pending.tried) {
+      // A message was already tried (before a reload, or a moment ago): offer
+      // Continue with that same request rather than sending by itself again.
+      request.current ??= (pending.request as SendMessageInput | null) ?? null;
+      setContinuing((current) => (current === "idle" ? "offer" : current));
+      return;
+    }
+    // A chat waiting on the person's answer is not replaced by this message.
+    if (sendContext?.().awaitingHuman) {
+      holdCardContinue(sessionId, null);
+      setContinuing("offer");
+      return;
+    }
+    void sendContinue();
+  }, [verified, heard, canMessage, sessionId, sendContext, sendContinue, row]);
 
   return (
     <div
@@ -154,11 +179,7 @@ export function SessionCardRequiredRow(props: {
             ) : null}
             {continuing === "offer" && canMessage ? (
               <div className="mt-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => void sendContinue(continued.current ?? undefined)}
-                >
+                <Button type="button" size="sm" onClick={() => void sendContinue()}>
                   Continue
                 </Button>
               </div>

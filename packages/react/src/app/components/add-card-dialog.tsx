@@ -13,6 +13,8 @@ import { AddCardButton } from "./add-card-button";
 export function CardRequiredDialog(props: {
   client: CardVerificationClient | null | undefined;
   accountId: string | null;
+  /** The chat that was refused, which continues once the card is added. */
+  continueSessionId?: string | undefined;
   onClose: () => void;
 }) {
   return (
@@ -25,7 +27,11 @@ export function CardRequiredDialog(props: {
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <AddCardButton client={props.client} accountId={props.accountId} />
+          <AddCardButton
+            client={props.client}
+            accountId={props.accountId}
+            continueSessionId={props.continueSessionId}
+          />
         </DialogFooter>
       </DialogContent>
     </Dialog>

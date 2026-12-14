@@ -50,7 +50,12 @@ export function CardRequiredGate() {
     null;
   return (
     <Suspense fallback={null}>
-      <CardRequiredDialog client={client} accountId={accountId} onClose={() => setRequired(null)} />
+      <CardRequiredDialog
+        client={client}
+        accountId={accountId}
+        continueSessionId={required.sessionId ?? undefined}
+        onClose={() => setRequired(null)}
+      />
     </Suspense>
   );
 }

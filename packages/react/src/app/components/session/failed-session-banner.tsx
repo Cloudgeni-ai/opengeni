@@ -30,7 +30,7 @@ import { useOptionalAppContext } from "../../app-context";
 import {
   CARD_VERIFIED_EVENT,
   SANDBOX_CARD_REQUIRED_CODE,
-  takeCardVerified,
+  takeCardContinue,
 } from "../../lib/card-verification";
 import {
   SandboxRecoveryActions,
@@ -54,6 +54,7 @@ export function FailedSessionBanner({
   freeCreditGap = null,
   onChooseModel,
   workspaceId,
+  sessionId,
   canBuyCredits: hasBillingPermission = false,
   onAddCredits,
   canConnectModel = false,
@@ -80,6 +81,8 @@ export function FailedSessionBanner({
   /** Select a model in the composer; offered for a covered model after a free-credit gap. */
   onChooseModel?: ((modelId: string) => void) | undefined;
   workspaceId?: string | undefined;
+  /** The failed chat: a card added from this banner continues it, and only it. */
+  sessionId?: string | undefined;
   canBuyCredits?: boolean | undefined;
   /** Opens the add-credits prompt in the chat; without it, Add credits opens billing. */
   onAddCredits?: (() => void) | undefined;
@@ -152,7 +155,7 @@ export function FailedSessionBanner({
   const cardAccountId = cardRequired
     ? (workspaces.find((workspace) => workspace.id === workspaceId)?.accountId ?? null)
     : null;
-  useContinueAfterCard(showPurchasePrompts && cardRequired, actions?.onRetry);
+  useContinueAfterCard(showPurchasePrompts && cardRequired, sessionId, actions?.onRetry);
   // Offer the switch until the composer selects a model that can run. An
   // own-key or API stop has one fix, never another model.
   const switchTo =
@@ -205,7 +208,11 @@ export function FailedSessionBanner({
     <AllowMachineButton action={machineAllow} />
   ) : cardRequired ? (
     showPurchasePrompts ? (
-      <AddCardButton client={appContext?.client} accountId={cardAccountId} />
+      <AddCardButton
+        client={appContext?.client}
+        accountId={cardAccountId}
+        continueSessionId={sessionId}
+      />
     ) : null
   ) : codexUsageFailure ? (
     <>
@@ -337,22 +344,27 @@ export function FailedSessionBanner({
   );
 }
 
-/** Retries the refused turn once, right after a card is verified on return from checkout. */
+/**
+ * Retries the refused turn once, after the card checkout this chat started
+ * returned verified. A card verified from Billing or another chat retries
+ * nothing here.
+ */
 function useContinueAfterCard(
   cardRequired: boolean,
+  sessionId: string | undefined,
   onRetry: (() => Promise<boolean>) | undefined,
 ): void {
   const retry = useRef(onRetry);
   retry.current = onRetry;
   useEffect(() => {
-    if (!cardRequired) return;
+    if (!cardRequired || !sessionId) return;
     const continueIfVerified = () => {
-      if (retry.current && takeCardVerified()) void retry.current();
+      if (retry.current && takeCardContinue(sessionId)) void retry.current();
     };
     continueIfVerified();
     window.addEventListener(CARD_VERIFIED_EVENT, continueIfVerified);
     return () => window.removeEventListener(CARD_VERIFIED_EVENT, continueIfVerified);
-  }, [cardRequired]);
+  }, [cardRequired, sessionId]);
 }
 
 /** The banner's one unblocking action is the primary; next to Connect it is the outline. */
