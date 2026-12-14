@@ -14,6 +14,10 @@ import { testSettings } from "@opengeni/testing/settings";
 import { OPENGENI_API_CONTRACT_HEADER, OPENGENI_API_CONTRACT_REVISION } from "@opengeni/contracts";
 import type { Hono } from "hono";
 import { createApp } from "../src/app";
+import {
+  databaseCatalogSettings,
+  withDatabaseModelCatalog,
+} from "./fixtures/database-model-catalog";
 
 // A workspace's own OpenAI, Azure OpenAI and OpenAI-compatible model keys
 // carry a price like an organization's models, over real PostgreSQL through
@@ -43,12 +47,12 @@ let reportedModel: string | undefined;
 const checks: { url: string; authorization: string | null }[] = [];
 const signedIn = new Map<string, { authSessionId: string; userId: string; email: string }>();
 
-function fullApp(): Hono {
+function fullApp(appSettings = settings): Hono {
   const noop = async () => undefined;
   return createApp({
     db: client!.db,
     bus: new MemoryEventBus(),
-    settings,
+    settings: appSettings,
     workflowClient: {
       signalUserMessage: noop,
       wakeSessionWorkflow: noop,
@@ -341,5 +345,38 @@ describe.skipIf(!realDb)("workspace model key prices", () => {
     expect(
       checks.slice(sent).every((check) => check.url.startsWith("http://localhost:11434/")),
     ).toBe(true);
+  });
+
+  test("with a database catalog, a key's price is judged against the catalog, not the environment's registry", async () => {
+    // Hosted production: the environment's model registry only supplies the
+    // catalog's host transports and does not read as a catalog of its own.
+    const admin = await signIn("database-catalog-owner");
+    const saved = app;
+    app = fullApp({ ...settings, ...databaseCatalogSettings });
+    try {
+      await withDatabaseModelCatalog(shared!.admin, async () => {
+        reportedModel = "gpt-6-astra";
+        const connection = await connectKey(
+          admin,
+          { provider: "azure_openai", model: "team-catalog", endpoint: ENDPOINT },
+          "contoso.openai.azure.com",
+        );
+        expect(await listed(admin, connection.id)).toMatchObject({
+          listPrice: { basis: "model", modelId: "gpt-6-astra" },
+          listPriceKnown: true,
+        });
+        const cleared = await call(
+          admin,
+          "PUT",
+          `/v1/workspaces/${admin.workspaceId}/connections/${connection.id}/list-price`,
+          { listPrice: null },
+        );
+        expect(cleared.status).toBe(200);
+        expect(cleared.json.connection).toMatchObject({ listPrice: null, listPriceKnown: false });
+        expect(await listed(admin, connection.id)).toMatchObject({ listPriceKnown: false });
+      });
+    } finally {
+      app = saved;
+    }
   });
 });

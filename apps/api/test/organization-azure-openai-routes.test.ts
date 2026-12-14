@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import type { Settings } from "@opengeni/config";
+import { applyModelCatalogDocument, configuredModels, type Settings } from "@opengeni/config";
 import type { ApiRouteDeps } from "@opengeni/core";
 import * as opengeniDb from "@opengeni/db";
 import { testSettings } from "@opengeni/testing";
@@ -8,6 +8,10 @@ import { HTTPException } from "hono/http-exception";
 
 import * as codexRoutes from "../src/routes/codex";
 import { registerOrganizationModelProviderRoutes } from "../src/routes/organization-model-providers";
+import {
+  databaseCatalogDocument,
+  databaseCatalogSettings,
+} from "./fixtures/database-model-catalog";
 
 const ORGANIZATION = "00000000-0000-4000-8000-0000000000a1";
 const ADMIN = "user:organization-admin";
@@ -72,6 +76,17 @@ describe("organization Azure OpenAI provider routes", () => {
     registerOrganizationModelProviderRoutes(app, {
       db: {} as opengeniDb.Database,
       settings,
+      // The catalog a deployment resolves: its environment in code mode, the
+      // database document over the environment's host transports otherwise.
+      resolveCatalogSettings: async () => ({
+        settings:
+          settings.modelCatalogSource === "database"
+            ? applyModelCatalogDocument(settings, databaseCatalogDocument)
+            : settings,
+        source: settings.modelCatalogSource,
+        version: null,
+        modelNotes: {},
+      }),
       directModelFetch: (async (url: string, init: RequestInit) => {
         if (url.startsWith("https://login.microsoftonline.com/")) {
           tokenRequests.push({ url, body: new URLSearchParams(String(init.body)) });
@@ -364,6 +379,30 @@ describe("organization Azure OpenAI provider routes", () => {
     expect(upsert.mock.calls.at(-1)![1]).toMatchObject({
       models: ["prod-reasoning"],
       modelListPrices: { "prod-reasoning": { basis: "model", modelId: "gpt-6-astra" } },
+    });
+  });
+
+  test("with a database catalog, deployments are priced from the catalog, not the environment's registry", async () => {
+    mount(databaseCatalogSettings);
+    // The environment's registry is only the catalog's host transports.
+    expect(() =>
+      configuredModels(testSettings({ ...databaseCatalogSettings, openaiModel: "gpt-6-luna" })),
+    ).toThrow(/collides with model\/provider bedrock\/claude-opus-5-5/);
+    reportedModel = "gpt-6-astra";
+    const added = await addDeployment("prod-reasoning");
+    expect(added.status).toBe(201);
+    expect(await added.json()).toMatchObject({
+      listPrice: { basis: "model", modelId: "gpt-6-astra" },
+      listPriceKnown: true,
+    });
+    const saved = await create.mock.results.at(-1)!.value;
+    spies.push(
+      spyOn(opengeniDb, "listOrganizationModelProviderCustomModels").mockResolvedValue([saved]),
+    );
+    const list = await app.request(`${BASE}/azure_openai/custom-models`, { headers: browser });
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({
+      models: [{ upstreamModelId: "prod-reasoning", listPriceKnown: true }],
     });
   });
 
