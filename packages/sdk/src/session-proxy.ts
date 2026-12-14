@@ -1,4 +1,12 @@
 import type { OpenGeniEmbeddingClient } from "./embedding-client";
+import { TextChoiceRequest, textChoiceRoute, type TextChoices } from "./text-choices";
+export type {
+  TextChoices,
+  TextChoiceCatalog,
+  TextChoicePolicy,
+  TextChoiceInput,
+  TextChoiceIdentity,
+} from "./text-choices";
 import { OpenGeniApiError, OpenGeniSetupError } from "./errors";
 import { chatDefaults, type Chats } from "./chats";
 import { SESSION_SCOPE_HEADER } from "./message-links";
@@ -280,6 +288,12 @@ export type SessionProxyToolServer = {
 };
 
 export type SessionProxyHandlerOptions = {
+  /**
+   * Opt into a text-only public wire contract at /v1/text-choices/… . Requires
+   * createSession. Use createTextChoiceFetch in the web or native client.
+   * The normal /v1 routes are not served by this handler in this mode.
+   */
+  textChoices?: TextChoices | undefined;
   /**
    * Private (default) uses personal Knowledge and session-only reach; shared uses
    * workspace Knowledge and reach. Isolated also gives each user their own tenant workspace.
@@ -577,6 +591,10 @@ export function createSessionProxyHandler(
   const modelSelection = options.modelSelection ?? true;
   const heartbeatMs = options.heartbeatMs ?? SESSION_PROXY_DEFAULT_HEARTBEAT_MS;
   const serverOwnsSetup = options.createSession !== undefined;
+  const choices = options.textChoices;
+  if (choices && (!serverOwnsSetup || options.modelSelection !== undefined)) {
+    throw new TypeError("textChoices requires createSession and replaces modelSelection.");
+  }
   const chats = options.chats ?? "private";
   const defaults = chatDefaults(chats);
   const toolServer = options.toolServer ? normalizeToolServer(options.toolServer) : undefined;
@@ -595,7 +613,7 @@ export function createSessionProxyHandler(
     return subject;
   };
 
-  return async (request) => {
+  const serve = async (request: Request, text?: TextChoiceRequest): Promise<Response> => {
     try {
       const method = request.method;
       if (!PROXY_METHODS.includes(method)) {
@@ -612,7 +630,7 @@ export function createSessionProxyHandler(
       }
       const url = new URL(request.url);
       const reading = method === "GET" || method === "HEAD";
-      if (reading) {
+      if (reading && !text) {
         // Catalog logos beside connectors and tools; not user data.
         const asset = catalogAssetPath(url.pathname, options.basePath);
         if (asset) {
@@ -632,7 +650,7 @@ export function createSessionProxyHandler(
           }
         }
       }
-      const segments = routeSegments(url.pathname, options.basePath);
+      const segments = text ? text.segments : routeSegments(url.pathname, options.basePath);
       if (!segments) return notAllowed();
 
       if (!reading) {
@@ -656,6 +674,7 @@ export function createSessionProxyHandler(
         source,
         client,
       };
+      if (text) text.context = context;
       const call = { signal: request.signal };
       const query = Object.fromEntries(url.searchParams);
       const uploadsEnabled = resolved.visitor !== true || options.visitorUploads === true;
@@ -717,7 +736,7 @@ export function createSessionProxyHandler(
               workspaceId,
               source,
               query,
-              editableLiveUrl,
+              editableLiveUrl: text ? null : editableLiveUrl,
               uploadsEnabled,
               modelSelection: options.modelSelection,
               chatConnections: !serverOwnsSetup,
@@ -802,6 +821,11 @@ export function createSessionProxyHandler(
         if (refused instanceof Response) return refused;
         if (refused) return notAllowed();
       }
+      if (text?.route === "catalog") return json({}); // Built from the host catalog on exit.
+      const readMessage = async () => {
+        const body = (await readJsonBody(request, maxBodyBytes))!;
+        return text ? text.message(body) : body;
+      };
 
       const attachmentOrigin =
         method === "POST" &&
@@ -847,7 +871,7 @@ export function createSessionProxyHandler(
           await upstream.body?.cancel().catch(() => undefined);
           upstream = await send();
         }
-        const relayed = relayResponse(upstream, heartbeatMs, rejectedKeyNotice);
+        const relayed = relayResponse(upstream, text ? undefined : heartbeatMs, rejectedKeyNotice);
         // A record-only hook returns `void`, which is `undefined` at runtime.
         const answered = await options.afterForward?.(routeInfo, relayed, context);
         return (answered as Response | undefined) ?? relayed;
@@ -965,7 +989,7 @@ export function createSessionProxyHandler(
       };
 
       if (route.length === 1 && route[0] === "sessions" && method === "POST") {
-        const body = (await readJsonBody(request, maxBodyBytes))!;
+        const body = await readMessage();
         if (!options.createSession) {
           // Opengeni's own create request, as the user, with the server's additions.
           const { modelContext: sent, ...created } = browserPayload(body) as CreateSessionRequest;
@@ -1068,7 +1092,7 @@ export function createSessionProxyHandler(
       if (inSession && sessionId) {
         switch (op) {
           case "POST events": {
-            const body = await readJsonBody(request, maxBodyBytes);
+            const body = await readMessage();
             const event = body as Record<string, unknown>;
             if (event.type === "user.message") {
               const sent = await userMessage(event.payload, {
@@ -1103,7 +1127,7 @@ export function createSessionProxyHandler(
             return await forward(event);
           }
           case "POST steer": {
-            const body = await readJsonBody(request, maxBodyBytes);
+            const body = await readMessage();
             return await forwardMessage(body, {
               sessionId,
               delivery: "steer",
@@ -1111,7 +1135,7 @@ export function createSessionProxyHandler(
             });
           }
           case "POST composer-draft/submit": {
-            const body = await readJsonBody(request, maxBodyBytes);
+            const body = await readMessage();
             return await forwardMessage(body, {
               sessionId,
               delivery: "submit",
@@ -1129,7 +1153,7 @@ export function createSessionProxyHandler(
           }
           case "POST retry": {
             // A retried turn may pick its model, like a new message.
-            const body = browserPayload(await readJsonBody(request, maxBodyBytes));
+            const body = browserPayload(await readMessage());
             if (!modelSelection) for (const field of MODEL_FIELDS) delete body[field];
             return await forwardRestart(body, {
               sessionId,
@@ -1138,10 +1162,7 @@ export function createSessionProxyHandler(
             });
           }
           case "PUT composer-draft": {
-            const message = sanitizeMessage(
-              await readJsonBody(request, maxBodyBytes),
-              modelSelection,
-            );
+            const message = sanitizeMessage(await readMessage(), modelSelection);
             if (modelSelection) return await forward(message);
             // Use this actor's durable draft, not browser choices. A draft that
             // follows the chat's settings is saved without them so it keeps
@@ -1225,7 +1246,33 @@ export function createSessionProxyHandler(
       }
       return await forward();
     } catch (error) {
+      if (text && error instanceof TextChoiceRequest.Refused)
+        return errorJson(400, "invalid_choice", "Invalid choice.");
       return errorResponse(error, rejectedKeyNotice);
+    }
+  };
+  // A framework may pass an environment or a server as the second argument.
+  // Never let that become a request's projection state.
+  if (!choices) return (request) => serve(request);
+  return async (request) => {
+    const url = new URL(request.url);
+    const path = routeSegments(url.pathname, options.basePath);
+    if (!path || path.shift() !== "text-choices") return notAllowed();
+    const route = textChoiceRoute(request.method, path);
+    // resultMode=compact is a single audit result, not a compact event page.
+    if (
+      !route ||
+      (route === "events" &&
+        url.searchParams.getAll("resultMode").some((mode) => mode !== "events"))
+    )
+      return notAllowed();
+    const text = new TextChoiceRequest(choices, route, path);
+    const response = await serve(request, text);
+    try {
+      return await text.response(response, (body) => withHeartbeat(body, heartbeatMs));
+    } catch {
+      void response.body?.cancel().catch(() => undefined);
+      return errorJson(502, "invalid_response", "Unable to read the conversation.");
     }
   };
 }
@@ -1339,7 +1386,7 @@ function forwardedHeaders(request: Request, jsonBody: boolean): Headers {
  */
 function relayResponse(
   upstream: Response,
-  heartbeatMs: number,
+  heartbeatMs: number | undefined,
   rejectedKeyNotice: { sent: boolean },
 ): Response {
   if (upstream.status === 401) warnRejectedApiKey(upstream, rejectedKeyNotice);
@@ -1369,7 +1416,10 @@ function relayResponse(
   if (/^text\/event-stream\b/i.test(upstream.headers.get("content-type") ?? "")) {
     headers.set("Cache-Control", "no-cache, no-transform");
     headers.delete("content-length");
-    return new Response(withHeartbeat(upstream.body, heartbeatMs), { status, headers });
+    return new Response(
+      heartbeatMs === undefined ? upstream.body : withHeartbeat(upstream.body, heartbeatMs),
+      { status, headers },
+    );
   }
   return new Response(upstream.body, { status, headers });
 }

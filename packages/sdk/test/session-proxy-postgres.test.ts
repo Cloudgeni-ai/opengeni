@@ -21,6 +21,8 @@ import {
   type ClientConfig,
 } from "../src/index";
 import { getSessionProxyWorkspaceGrant } from "../src/session-proxy";
+import { createTextChoiceFetch } from "../src/browser";
+import { parseSseStream } from "../src/sse";
 
 // Explicit native opt-in runs the same full-migration/FORCE-RLS fixture as CI.
 // REQUIRE_REAL_DB must fail, not silently pass, when no real fixture is available.
@@ -380,5 +382,83 @@ describe("session proxy real PostgreSQL", () => {
         .listTurns(f.workspace.id, session.id);
       expect(turnUsage(relayed) ?? null).toBeNull();
     }, 180_000);
+
+    test("text choices project the same durable conversation over HTTP and SSE", async () => {
+      const f = await fixture();
+      const workspaceId = f.workspace.id;
+      const session = await createSession(db.db, {
+        accountId: f.accountId,
+        workspaceId,
+        initialMessage: "Hello",
+        resources: [],
+        metadata: { private: "example-internal" },
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+        createdBy: { kind: "subject", subjectId: f.identity.subjectId },
+        createdByContext: {},
+      });
+      await appendSessionEvents(db.db, workspaceId, session.id, [
+        { type: "agent.message.delta", payload: { text: "Hi " } },
+        { type: "agent.message.delta", payload: { text: "there" } },
+        { type: "agent.reasoning.delta", payload: { text: "example-internal" } },
+        { type: "agent.message.completed", payload: { text: "Hi there", model: "scripted-model" } },
+      ]);
+      const handler = createSessionProxyHandler(f.service, {
+        resolve: () => ({ workspaceId, user: f.identity.externalId, source: SOURCE }),
+        createSession: ({ initialMessage }) => ({ initialMessage }),
+        textChoices: {
+          catalog: () => ({
+            choices: [{ id: "quick", label: "Quick", available: true }],
+            defaultChoiceId: "quick",
+          }),
+          identify: ({ policy }) => (policy.model === "scripted-model" ? "quick" : null),
+          resolve: () => null,
+        },
+      });
+      const browser = new OpenGeniClient({
+        baseUrl: PRODUCT,
+        fetch: createTextChoiceFetch({
+          baseUrl: PRODUCT,
+          fetch: async (input, init) => {
+            const response = await handler(new Request(input, init));
+            if (!response.headers.get("content-type")?.includes("event-stream")) {
+              expect(await response.clone().text()).not.toMatch(
+                /scripted-model|example-internal|"(?:model|reasoningEffort|latencyMode|accountId|usage)":/,
+              );
+            }
+            return response;
+          },
+        }),
+      });
+      expect((await browser.getSession(workspaceId, session.id)).model).toBe("quick");
+      const page = await browser.listEventPage(workspaceId, session.id, {
+        after: 0,
+        compact: true,
+      });
+      expect(page.events.find((e) => e.type === "agent.message.delta")?.payload).toMatchObject({
+        text: "Hi there",
+      });
+      expect(page.events.at(-1)?.payload).toEqual({ text: "Hi there" });
+      const abort = new AbortController();
+      const frames = [];
+      try {
+        const stream = await browser.openEventStream(workspaceId, session.id, {
+          signal: abort.signal,
+        });
+        for await (const frame of parseSseStream(stream)) {
+          frames.push(JSON.parse(frame.data));
+          if (Number(frame.id) === page.coveredSequence?.last) break;
+        }
+      } finally {
+        abort.abort();
+      }
+      expect(frames).toEqual(page.events);
+      await f.service.removeWorkspaceMember(workspaceId, f.identity.subjectId);
+      await expect(browser.listEvents(workspaceId, session.id)).rejects.toMatchObject({
+        status: 403,
+      });
+    }, 30_000);
   });
 });

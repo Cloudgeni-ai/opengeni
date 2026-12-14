@@ -74,6 +74,72 @@ Stop, tool approvals, attachments, human-input forms, live voice, optimistic del
 `ChatComposer` alone is only the input surface. Hosts with deliberately custom
 flows can still compose the individual hooks and components.
 
+### Public text choices
+
+If the product offers its own choices rather than a model picker, mount a
+dedicated `createSessionProxyHandler` with `createSession` and `textChoices`
+instead of `modelSelection`. This is a **text conversation** endpoint, not a
+filter on a general-purpose API. It serves `/v1/text-choices/…` only. Point
+both the SDK and `createTextChoiceFetch` from `@opengeni/sdk/browser` at the
+same base URL (the mount, without `/v1`), passing the adapter as the SDK's
+`fetch`. Supply the resolved workspace ID or read it from client config.
+Do not expose a second unrestricted relay to the same client. A client on an
+older handler gets a refusal, not a retry against the unrestricted route.
+
+The three `textChoices` hooks can be async. They run on the server, in the
+resolved actor's `SessionProxyContext`:
+
+- `catalog(context)` returns `{ choices: [{ id, label, available }], defaultChoiceId }`.
+  Use distinct stable public IDs and display labels, not deployment names.
+  Keep a retired choice with `available: false` for history. Use an empty
+  array and null default to offer no choice. The default shown must match
+  what `createSession` uses when no choice was made.
+- `resolve(input, context)` authorizes `create`, `send`, `steer`, `save`,
+  `submit` and `retry`. `choiceId` is null for omission: return `"inherit"`
+  to leave the request unset, including a draft following its session.
+  For an available explicit choice return the complete `{model, reasoningEffort,
+  latencyMode}`. Return null to refuse. This replaces only the selection;
+  message text, server context, credential refresh and API revision checks
+  still follow the ordinary relay path.
+- `identify(input, context)` maps a session, exact turn, or draft revision
+  back to its **original** choice ID, or null when unknown. Only catalog IDs
+  are returned. Two choices may resolve to identical settings. Don't infer
+  a choice from the most recent turn or guess at ambiguous historical data.
+
+The host owns durable identity. At resolution, bind the scoped actor,
+workspace, action, session, operation ID and public request (including omission)
+to the frozen selection before forwarding. Reject changed input under the same
+key. For a matching retry return `{ replay: true, policy }` with that exact
+policy, even after retiring the choice. A save uses `expectedRevision`, not
+an operation key; keep its choice with the committed revision. A submit must
+use the policy for `expectedDraftRevision`, not the newest draft. Use the
+native response in `afterForward` to associate accepted IDs and revisions.
+The SDK doesn't store receipts or guarantee idempotency for unkeyed requests.
+
+The public response contains choices, conversation fields, files and action
+reviews, not inference policy, telemetry or raw failures. The adapter uses the
+public ID as the local model key with one inert effort (`low`) and speed
+(`standard`); configure any custom picker levels with these display values.
+It does not change event data. Unshown events keep their sequence with empty
+payloads. Even forensic replay is a projection, not an exact audit export.
+This protects **service metadata**, not words in titles, user/agent messages,
+files, tool display values, or labels supplied by your product. Message and
+tool IDs remain opaque correlation keys; approval IDs must round-trip. Use
+product-facing tool names and reviews. A client cannot recover raw tool
+arguments or output here. Configure a review loader for approvals; access
+upgrades, secret and Skill questions, and MCP elicitation are outside this
+contract. Don't enable tools that require those flows on a text-only client.
+
+Use this mount for client config and catalog, session creation/list/detail,
+attention, pins, archive, existing-chat drafts, queue, turns, control, retry,
+approvals and review details, message events, SSE, replay and file transfers.
+Other routes, including admin, connections, voice, workspace-wide streams
+and new-chat draft storage, are not part of it. Use `compact=1` for coalesced
+event pages; `resultMode=compact` is a separate, unsupported audit read.
+A direct media connection is
+not hidden by projecting HTTP responses. Existing relays without `textChoices`
+are unchanged.
+
 **Automations in the host.** `AutomationsPanel` from
 `@opengeni/react/automations` lists, creates and edits automations inside the
 host's own dialog or page, so people can have the agent pick a chat up again

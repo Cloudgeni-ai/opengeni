@@ -43266,6 +43266,7 @@
       "ConnectorToolPermission": "type",
       "ConnectorToolPermissionEntry": "type",
       "ConnectorToolPermissionsResponse": "type",
+      "createTextChoiceFetch": "value",
       "FetchLike": "type",
       "FetchResponse": "type",
       "formatErrorMessage": "value",
@@ -44366,7 +44367,12 @@
       "SessionProxyResolution": "type",
       "SessionProxyResolve": "type",
       "SessionProxyRoute": "type",
-      "SessionProxyToolServer": "type"
+      "SessionProxyToolServer": "type",
+      "TextChoiceCatalog": "type",
+      "TextChoiceIdentity": "type",
+      "TextChoiceInput": "type",
+      "TextChoicePolicy": "type",
+      "TextChoices": "type"
     },
     "@opengeni/sdk/session-usage-limits": {
       "formatSessionUsageMicros": "value",
@@ -51760,6 +51766,12 @@
       "code",
       "outcomeUnknown",
       "retryable"
+    ],
+    "TextChoiceRequest": [
+      "Refused",
+      "context",
+      "message",
+      "response"
     ],
     "ToolRequestError": [
       "status",
