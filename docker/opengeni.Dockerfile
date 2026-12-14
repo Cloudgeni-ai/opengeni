@@ -182,12 +182,17 @@ COPY --from=workspace-manifests / /app/
 # Retry only this dependency-install boundary, never later builds or doctors.
 # A private retry cache avoids reusing a failed download/extraction without
 # deleting the original cache or changing the frozen dependency selection.
-RUN bun install --frozen-lockfile || { \
+# Each attempt gets 300 seconds. On linux/arm64 this install runs under QEMU and
+# has stalled with no output until the image job's time limit, while a normal
+# install takes under a minute on either architecture. A stalled attempt is
+# stopped and retried like a failed one.
+RUN timeout --kill-after=10 300 bun install --frozen-lockfile || { \
       status=$?; \
       for attempt in 1 2; do \
+        echo "bun install exited with status $status; retrying with a fresh cache" >&2; \
         sleep "$((attempt * 5))" || exit "$?"; \
         retry_cache="$(mktemp -d)" || exit "$?"; \
-        if BUN_INSTALL_CACHE_DIR="$retry_cache" bun install --frozen-lockfile; then \
+        if BUN_INSTALL_CACHE_DIR="$retry_cache" timeout --kill-after=10 300 bun install --frozen-lockfile; then \
           exit 0; \
         else \
           status=$?; \

@@ -11,19 +11,24 @@ const sourceBase = dockerfile
   .split("FROM oven/bun:${BUN_VERSION} AS source-base\n")[1]!
   .split("\nFROM ")[0]!;
 const sourceLines = sourceBase.split("\n");
-const runIndex = sourceLines.findIndex((line) => line.startsWith("RUN bun install "));
+const attemptLimit = "timeout --kill-after=10 300 bun install --frozen-lockfile";
+const runIndex = sourceLines.findIndex((line) => line.startsWith(`RUN ${attemptLimit} `));
 if (runIndex < 0) throw new Error("source-base install instruction is missing");
 const runLines = [sourceLines[runIndex]!.slice(4)];
 for (let index = runIndex; sourceLines[index]!.endsWith("\\"); index += 1) {
   runLines.push(sourceLines[index + 1]!);
 }
 // Execute the actual Docker RUN recipe with its default POSIX shell. Only Bun
-// and sleep are replaced; mktemp and shell control flow remain real.
+// and sleep are replaced; timeout, mktemp and shell control flow remain real.
 const installRecipe = runLines.join("\n");
+const retryNotice = /^bun install exited with status (\d+); retrying with a fresh cache$/;
+const stalled = -1;
 
 type Trace = { installs: Array<{ args: string[]; cache: string | null }>; sleeps: string[][] };
 
-async function executeInstall(statuses: number[], sleepStatus = 0) {
+// A status of `stalled` makes that install hang, as it has under ARM64
+// emulation; attemptSeconds shortens the recipe's per-attempt limit for it.
+async function executeInstall(statuses: number[], sleepStatus = 0, attemptSeconds = 300) {
   const fixture = await mkdtemp(join(tmpdir(), "opengeni-frozen-install-"));
   const bin = join(fixture, "bin");
   const existingCache = join(fixture, "existing-cache");
@@ -48,13 +53,18 @@ if (command === 'bun') {
   status = Number(process.env.OPENGENI_INSTALL_TEST_SLEEP_STATUS);
 }
 await Bun.write(path, JSON.stringify(trace));
+if (status === ${stalled}) await Bun.sleep(600_000);
 process.exit(status);
 `;
     for (const command of ["bun", "sleep"]) {
       await writeFile(join(bin, command), stub);
       await chmod(join(bin, command), 0o755);
     }
-    const child = Bun.spawn(["/bin/sh", "-c", installRecipe], {
+    const recipe = installRecipe.replaceAll(
+      attemptLimit,
+      attemptLimit.replace(" 300 ", ` ${attemptSeconds} `),
+    );
+    const child = Bun.spawn(["/bin/sh", "-c", recipe], {
       cwd: fixture,
       env: {
         PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
@@ -70,7 +80,9 @@ process.exit(status);
     const exitCode = await child.exited;
     const stderr = await new Response(child.stderr).text();
     const trace = JSON.parse(await readFile(tracePath, "utf8")) as Trace;
-    expect(stderr).toBe("");
+    const notices = stderr.split("\n").filter(Boolean);
+    for (const notice of notices) expect(notice).toMatch(retryNotice);
+    expect(notices).toHaveLength(trace.sleeps.length);
     for (const call of trace.installs) expect(call.args).toEqual(["install", "--frozen-lockfile"]);
     expect(trace.installs[0]!.cache).toBe(existingCache);
     expect(await readFile(join(existingCache, "preserve"), "utf8")).toBe("existing cache survives");
@@ -81,7 +93,7 @@ process.exit(status);
       expect(cache!.startsWith(`${fixture}/`)).toBe(true);
       expect((await stat(cache!)).mode & 0o777).toBe(0o700);
     }
-    return { exitCode, trace };
+    return { exitCode, trace, notices };
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }
@@ -114,6 +126,14 @@ describe("workload source-base frozen install recovery", () => {
     expect(exitCode).toBe(42);
     expect(trace.installs).toHaveLength(3);
     expect(trace.sleeps).toEqual([["5"], ["10"]]);
+  });
+
+  test("a stalled install is stopped at its limit and retried with a private cache", async () => {
+    const { exitCode, trace, notices } = await executeInstall([stalled, 0], 0, 1);
+    expect(exitCode).toBe(0);
+    expect(trace.installs).toHaveLength(2);
+    expect(trace.sleeps).toEqual([["5"]]);
+    expect(notices).toEqual(["bun install exited with status 124; retrying with a fresh cache"]);
   });
 
   test("a failed backoff fails closed before another install", async () => {

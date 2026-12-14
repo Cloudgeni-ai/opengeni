@@ -31,7 +31,7 @@ function keepsSpecializedWorkloadPackagesCoalesced(source: string): boolean {
 
   return (
     sourceBase.startsWith("FROM oven/bun:${BUN_VERSION} AS source-base") &&
-    sourceBase.includes("RUN bun install --frozen-lockfile") &&
+    sourceBase.includes("RUN timeout --kill-after=10 300 bun install --frozen-lockfile") &&
     aptTransactions(sourceBase) === 0 &&
     base.startsWith("FROM source-base AS base") &&
     aptTransactions(base) === 1 &&
