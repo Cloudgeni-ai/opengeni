@@ -1,5 +1,19 @@
 # @opengeni/db
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/codemode@6.56.0
+- @opengeni/codex@6.56.0
+- @opengeni/config@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/network@6.56.0
+- @opengeni/observability@6.56.0
+- @opengeni/subscriptions@6.56.0
+- @opengeni/vaults@6.56.0
+- @opengeni/xai-subscription@6.56.0
+
 ## 6.55.1
 
 ### Patch Changes

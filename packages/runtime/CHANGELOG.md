@@ -1,5 +1,25 @@
 # @opengeni/runtime
 
+## 6.56.0
+
+### Patch Changes
+
+- @opengeni/agent-proto@6.56.0
+- @opengeni/capabilities@6.56.0
+- @opengeni/codemode@6.56.0
+- @opengeni/codex@6.56.0
+- @opengeni/config@6.56.0
+- @opengeni/contracts@6.56.0
+- @opengeni/decisions@6.56.0
+- @opengeni/interaction@6.56.0
+- @opengeni/jev@6.56.0
+- @opengeni/network@6.56.0
+- @opengeni/observability@6.56.0
+- @opengeni/sdk@6.56.0
+- @opengeni/tool-gateway@6.56.0
+- @opengeni/vaults@6.56.0
+- @opengeni/xai-subscription@6.56.0
+
 ## 6.55.1
 
 ### Patch Changes

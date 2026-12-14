@@ -1,5 +1,7 @@
 # @opengeni/contracts
 
+## 6.56.0
+
 ## 6.55.1
 
 ### Patch Changes
