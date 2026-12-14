@@ -377,6 +377,11 @@ prompt that merely describes a question is not equivalent support.
 ## Waiting on a person
 
 An open question or approval also sets the chat's `waitingOn` (the person the
-turn works for), shown as "Waiting on <person>" in the header and the session
-list. The agent can name someone else with `set_waiting_on`. See
+turn works for, with what the card asks as its reason), shown as "Waiting on
+<person>" in the header and the session list, and in the session list's hover
+card. In the chat, the composer's status row leads with "Needs your approval"
+(or "Needs your answer") and the card's title; tapping it brings the card into
+view. Nothing is added to the model's context for this. The inbox item and the
+phone push for the same pause already name the card's title. The agent can
+name someone else with `set_waiting_on`. See
 [session-status-and-links.md](session-status-and-links.md).

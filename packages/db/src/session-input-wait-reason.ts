@@ -69,6 +69,7 @@ type PauseRecord = {
   subjectId: string | null;
   approvalSequence: number | null;
   approvalCount: number | null;
+  reviewTitle: string | null;
   approvalTitle: string | null;
   approvalToolName: string | null;
   approvalConnector: string | null;
@@ -94,12 +95,13 @@ function pauseOf(row: PauseRecord): SessionInputWaitPause | null {
     };
   }
   if (approval === null) return null;
-  // A later pause of the same turn names its remaining approvals without
-  // their display; the call keeps the words its first pause showed.
+  // The card's own title (its review) leads. A later pause of the same turn
+  // names its remaining approvals without their display; the call keeps the
+  // words its first pause showed.
   const earlier = !clean(row.approvalTitle) && clean(row.earlierTitle);
   return {
     kind: "approval",
-    title: earlier ? row.earlierTitle : row.approvalTitle,
+    title: clean(row.reviewTitle) || (earlier ? row.earlierTitle : row.approvalTitle),
     toolName: row.approvalToolName,
     connector: earlier ? row.earlierConnector : row.approvalConnector,
     accountLabel: earlier ? row.earlierAccountLabel : row.approvalAccountLabel,
@@ -113,8 +115,9 @@ function pauseOf(row: PauseRecord): SessionInputWaitPause | null {
  * what its newest pause asks of them. One query in the caller's RLS scope;
  * each turn reads only its own newest approval and question events (and, for
  * a later pause without display, the newest earlier one for the same call)
- * through `session_events_workspace_turn_type_idx`, and only the few payload
- * fields the line needs, never the arguments.
+ * through `session_events_workspace_turn_type_idx`, the first waiting call's
+ * review title through `connector_action_requests_identity_uq`, and only the
+ * few fields the line needs, never the arguments.
  */
 export async function sessionInputWaitFacts(
   db: Database,
@@ -128,6 +131,7 @@ export async function sessionInputWaitFacts(
     sql`
       select turn.id as "turnId", turn.initiating_human_subject_id as "subjectId",
         approval.sequence as "approvalSequence", approval.count as "approvalCount",
+        review.title as "reviewTitle",
         approval.title as "approvalTitle", approval.tool_name as "approvalToolName",
         approval.connector as "approvalConnector",
         approval.account_label as "approvalAccountLabel",
@@ -180,6 +184,16 @@ export async function sessionInputWaitFacts(
         ) waiting
         where waiting.count > 0
       ) approval on true
+      left join lateral (
+        -- The title the call's approval card shows once its review loads.
+        select request.review_context ->> 'title' as title
+        from connector_action_requests request
+        where request.workspace_id = turn.workspace_id
+          and request.session_id = turn.session_id
+          and request.turn_id = turn.id
+          and request.approval_id = approval.approval_id
+        limit 1
+      ) review on true
       left join lateral (
         select candidate.value #>> '{display,title}' as title,
           candidate.value #>> '{display,connector}' as connector,

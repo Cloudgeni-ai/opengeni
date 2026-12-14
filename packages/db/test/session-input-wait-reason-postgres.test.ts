@@ -103,7 +103,12 @@ async function pause(started: Started, events: Array<{ type: string; payload: un
       ),
       humanInputRequests: events.flatMap((event) =>
         event.type === "session.humanInput.requested"
-          ? [{ ...(event.payload as { request: object }).request, toolCallId: "ask-call" }]
+          ? [
+              {
+                ...(event.payload as { request: { id: string } }).request,
+                toolCallId: "ask-call",
+              } as never,
+            ]
           : [],
       ),
     },
@@ -169,8 +174,43 @@ describe("waitingOn says what the open card asks", () => {
       payload: { approvalId: "call-attach", decision: "approve" },
     });
     expect(decided.action).toBe("accepted");
-      // The decided approval leaves the line; the one still waiting leads.
-      expect((await waitingOn(started))?.reason).toBe("Send message");
+    // The decided approval leaves the line; the one still waiting leads.
+    expect((await waitingOn(started))?.reason).toBe("Send message");
+  });
+
+  test("the card's own review title leads the display title", async () => {
+    if (!client) return;
+    const started = await startTurn();
+    // As the worker records a repository attach: a generic display title,
+    // and the card's title on the call's connector action request.
+    await pause(started, [
+      {
+        type: "session.requiresAction",
+        payload: {
+          approvals: [
+            {
+              ...attach,
+              display: { title: "Github repository attach", toolName: "github_repository_attach" },
+            },
+          ],
+        },
+      },
+    ]);
+    expect((await waitingOn(started))?.reason).toBe("Github repository attach");
+    await shared!.admin`
+      insert into connector_action_requests
+        (account_id, workspace_id, session_id, turn_id, creation_attempt_id,
+         creation_execution_generation, approval_id, initiator_kind, initiator_subject_id,
+         connection_id, server_id, tool_name, action_name, policy_source, policy_decision,
+         action_fingerprint, review_context, status)
+      values (${started.grant.accountId}, ${started.workspaceId}, ${started.session.id},
+        ${started.turn.id}, ${started.attemptId}, ${started.turn.executionGeneration},
+        'call-attach', 'subject', ${started.grant.subjectId}, 'session-mcp:opengeni:hash',
+        'opengeni', 'github_repository_attach', 'github_repository_attach', 'default', 'ask',
+        ${"f".repeat(64)},
+        ${shared!.admin.json({ kind: "generic", title: "Attach acme/api to this chat" })},
+        'pending')`;
+    expect((await waitingOn(started))?.reason).toBe("Attach acme/api to this chat");
   });
 
   test("a later pause without display keeps the words the first one showed", async () => {

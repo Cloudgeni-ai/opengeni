@@ -143,7 +143,6 @@ import {
 import { MACHINES_SESSION_POLL_MS } from "../../machines";
 import {
   ApprovalSurface,
-  approvalCardTitle,
   ToolActionReviewDetails,
   MessageTimeline,
   ToolReviewHistoryProvider,
@@ -395,9 +394,11 @@ import { resolveWorkspaceBusySend, stableJson } from "@opengeni/contracts";
 import { connectProviderAcceptsRequestedScopes } from "@opengeni/contracts/connect";
 import { findConnectRecoveryTarget } from "../lib/connect-recovery-account";
 import type { CardStepUpOutcome } from "../lib/connection-step-up";
-import type {
-  ApprovalSurfaceProps,
-  ToolReviewAccessNeeded,
+import {
+  approvalCardTitle,
+  approvalReviewTitle,
+  type ApprovalSurfaceProps,
+  type ToolReviewAccessNeeded,
 } from "../../components/approval-surface";
 import { useFollowUpRepositories } from "../lib/use-follow-up-repositories";
 import type { ChatSendContext } from "../components/capabilities/session-github-repositories";
@@ -3146,9 +3147,24 @@ function SessionChatPane(props: {
     path: string;
     origin?: string | undefined;
   } | null>(null);
+  // The title each approval's card shows once its review loads, so the
+  // status row says what the card says (no second read).
+  const [reviewTitles, setReviewTitles] = useState<Record<string, string>>({});
   const loadToolReview = useCallback(
-    (approval: PendingApproval) =>
-      context.client.getToolActionReview(props.session.workspaceId, props.session.id, approval.id),
+    async (approval: PendingApproval) => {
+      const review = await context.client.getToolActionReview(
+        props.session.workspaceId,
+        props.session.id,
+        approval.id,
+      );
+      const title = review ? approvalReviewTitle(t, review) : null;
+      if (title) {
+        setReviewTitles((current) =>
+          current[approval.id] === title ? current : { ...current, [approval.id]: title },
+        );
+      }
+      return review;
+    },
     [context.client, props.session.workspaceId, props.session.id],
   );
   const loadRecordedToolReview = useCallback(
@@ -3251,7 +3267,7 @@ function SessionChatPane(props: {
       ? props.humanInput.requests[0]?.questions[0]
       : undefined;
   const needsYouTitle = firstWaitingApproval
-    ? approvalCardTitle(t, firstWaitingApproval)
+    ? (reviewTitles[firstWaitingApproval.id] ?? approvalCardTitle(t, firstWaitingApproval))
     : firstQuestion
       ? (firstQuestion.label ?? firstQuestion.prompt)
       : null;
